@@ -136,9 +136,6 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, input Input, di
 	if err != nil {
 		return Status{}, fmt.Errorf("lock location source binding: %w", err)
 	}
-	if err = lockLibrary(ctx, tx, pre.libraryID); err != nil {
-		return Status{}, err
-	}
 	state, err := lockState(ctx, tx, input.AssetID, pre.libraryID)
 	if err != nil {
 		return Status{}, err
@@ -280,20 +277,6 @@ func authorizedAsset(ctx context.Context, tx pgx.Tx, actor Actor, assetID string
 		return assetRow{}, ErrAccessDenied
 	}
 	return a, nil
-}
-func lockLibrary(ctx context.Context, tx pgx.Tx, libraryID string) error {
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO carlina.places_result_library_states (library_id, cursor_epoch)
-		VALUES ($1::uuid, 1) ON CONFLICT (library_id) DO NOTHING`, libraryID); err != nil {
-		return fmt.Errorf("ensure location library epoch: %w", err)
-	}
-	var ignored int
-	if err := tx.QueryRow(ctx, `SELECT cursor_epoch FROM carlina.places_result_library_states WHERE library_id=$1::uuid FOR UPDATE`, libraryID).Scan(&ignored); errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("lock location library epoch: %w", err)
-	}
-	return nil
 }
 func lockState(ctx context.Context, tx pgx.Tx, assetID, libraryID string) (stateRow, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.asset_location_authority_states(asset_id,library_id,generation) VALUES($1::uuid,$2::uuid,0) ON CONFLICT(asset_id) DO NOTHING`, assetID, libraryID); err != nil {
