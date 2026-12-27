@@ -69,12 +69,12 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		t.Fatalf("unauthorized status=%d calls=%d", unauthorized.Code, gallery.timelineCalls)
 	}
 
-	legacyRequest := authenticatedRequest(http.MethodGet,
+	fullRequest := authenticatedRequest(http.MethodGet,
 		"/api/v1/gallery/timeline?library_id="+authTestUUID(10)+"&limit=25&cursor=cursor"+
 			"&date_basis=import&direction=oldest&after=2026-08-01T10%3A00%3A00Z&before=2026-08-02T10%3A00%3A00Z"+
 			"&source_kind=nextcloud_dav&source_id="+authTestUUID(12)+"&folder=%2FTrips%2F2026%2F&location=present", "", false)
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, legacyRequest)
+	handler.ServeHTTP(response, fullRequest)
 	if response.Code != http.StatusOK || gallery.timelineCalls != 1 || gallery.timelineUserID != identityService.session.User.ID ||
 		gallery.timelineOptions.Limit != 25 || gallery.timelineOptions.Cursor != "cursor" ||
 		len(gallery.timelineOptions.LibraryIDs) != 1 || gallery.timelineOptions.DateBasis != "import" ||
@@ -83,151 +83,10 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		gallery.timelineOptions.Location != "present" || gallery.timelineOptions.After == nil || gallery.timelineOptions.Before == nil ||
 		!strings.Contains(response.Body.String(), "carlina.jpg") ||
 		!strings.Contains(response.Body.String(), `"previews":{"small":{"id":"`+authTestUUID(11)+`","width":540,"height":360}}`) ||
-		strings.Contains(response.Body.String(), `"capture_provenance"`) || strings.Contains(response.Body.String(), `"captured_local"`) {
+		!strings.Contains(response.Body.String(), `"capture_provenance":"exif_offset"`) ||
+		!strings.Contains(response.Body.String(), `"captured_local":"2026-08-04T12:34:56.125"`) {
 		t.Fatalf("timeline status=%d calls=%d user=%s options=%+v body=%s",
 			response.Code, gallery.timelineCalls, gallery.timelineUserID, gallery.timelineOptions, response.Body.String())
-	}
-
-	captureFacts := legacyRequest.Clone(legacyRequest.Context())
-	captureFacts.Header.Set(captureFactsProjectionHeader, "1")
-	captureFactsResponse := httptest.NewRecorder()
-	handler.ServeHTTP(captureFactsResponse, captureFacts)
-	if captureFactsResponse.Code != http.StatusOK || gallery.timelineCalls != 2 || !gallery.timelineOptions.CaptureFactProjection ||
-		!strings.Contains(captureFactsResponse.Body.String(), `"capture_provenance":"exif_offset"`) ||
-		!strings.Contains(captureFactsResponse.Body.String(), `"captured_local":"2026-08-04T12:34:56.125"`) {
-		t.Fatalf("capture facts timeline status=%d calls=%d options=%+v body=%s",
-			captureFactsResponse.Code, gallery.timelineCalls, gallery.timelineOptions, captureFactsResponse.Body.String())
-	}
-}
-
-func TestGalleryCaptureFactsV1DoesNotExposeTimezonePolicyShape(t *testing.T) {
-	t.Parallel()
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	capturedAt := authTestNow
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{{
-		AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
-		Filename: "policy-derived.jpg", CreatedAt: authTestNow, CapturedAt: &capturedAt,
-		CapturedLocal: "2026-08-04T12:34:56", CaptureProvenance: "filename_timezone_resolved",
-		CaptureTimezone: "Europe/Warsaw", CapturePrecision: "second",
-	}}}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	path := "/api/v1/gallery/timeline?library_id=" + authTestUUID(10)
-
-	legacy := authenticatedRequest(http.MethodGet, path, "", false)
-	legacy.Header.Set(captureFactsProjectionHeader, "1")
-	legacyResponse := httptest.NewRecorder()
-	handler.ServeHTTP(legacyResponse, legacy)
-	if legacyResponse.Code != http.StatusOK || strings.Contains(legacyResponse.Body.String(), "capture_provenance") ||
-		strings.Contains(legacyResponse.Body.String(), "captured_local") || strings.Contains(legacyResponse.Body.String(), "capture_timezone") ||
-		strings.Contains(legacyResponse.Body.String(), "capture_precision") {
-		t.Fatalf("v1 status=%d body=%s", legacyResponse.Code, legacyResponse.Body.String())
-	}
-
-	v2 := authenticatedRequest(http.MethodGet, path, "", false)
-	v2.Header.Set(captureFactsProjectionHeader, "2")
-	v2Response := httptest.NewRecorder()
-	handler.ServeHTTP(v2Response, v2)
-	if v2Response.Code != http.StatusOK || !gallery.timelineOptions.CaptureFactProjection || !gallery.timelineOptions.CaptureFactProjectionV2 ||
-		!strings.Contains(v2Response.Body.String(), `"capture_provenance":"filename_timezone_resolved"`) ||
-		!strings.Contains(v2Response.Body.String(), `"captured_local":"2026-08-04T12:34:56"`) ||
-		!strings.Contains(v2Response.Body.String(), `"capture_timezone":"Europe/Warsaw"`) ||
-		!strings.Contains(v2Response.Body.String(), `"capture_precision":"second"`) {
-		t.Fatalf("v2 status=%d options=%+v body=%s", v2Response.Code, gallery.timelineOptions, v2Response.Body.String())
-	}
-
-	absent := httptest.NewRecorder()
-	handler.ServeHTTP(absent, authenticatedRequest(http.MethodGet, path, "", false))
-	if absent.Code != http.StatusOK || strings.Contains(absent.Body.String(), "capture_provenance") ||
-		strings.Contains(absent.Body.String(), "captured_local") || strings.Contains(absent.Body.String(), "capture_timezone") ||
-		strings.Contains(absent.Body.String(), "capture_precision") {
-		t.Fatalf("absent status=%d body=%s", absent.Code, absent.Body.String())
-	}
-}
-
-func TestGalleryCaptureFactsCorrectionRequiresExactV3(t *testing.T) {
-	t.Parallel()
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	capturedAt := authTestNow
-	offset := int16(120)
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{{
-		AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
-		Filename: "corrected.jpg", CreatedAt: authTestNow, CapturedAt: &capturedAt,
-		CapturedLocal: "2026-08-04T12:34:56", CaptureProvenance: "user_correction",
-		CapturePrecision: "second", CaptureOffsetMinutes: &offset,
-	}}}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	path := "/api/v1/gallery/timeline?library_id=" + authTestUUID(10)
-
-	for _, projection := range []string{"", "1", "2"} {
-		request := authenticatedRequest(http.MethodGet, path, "", false)
-		if projection != "" {
-			request.Header.Set(captureFactsProjectionHeader, projection)
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		body := response.Body.String()
-		if response.Code != http.StatusOK || strings.Contains(body, "user_correction") ||
-			strings.Contains(body, "captured_local") || strings.Contains(body, "capture_offset_minutes") {
-			t.Fatalf("projection %q status=%d body=%s", projection, response.Code, body)
-		}
-	}
-
-	v3 := authenticatedRequest(http.MethodGet, path, "", false)
-	v3.Header.Set(captureFactsProjectionHeader, "3")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, v3)
-	body := response.Body.String()
-	if response.Code != http.StatusOK || !gallery.timelineOptions.CaptureFactProjectionV3 ||
-		!gallery.timelineOptions.CaptureFactProjectionV2 || !gallery.timelineOptions.CaptureFactProjection ||
-		!strings.Contains(body, `"capture_provenance":"user_correction"`) ||
-		!strings.Contains(body, `"captured_local":"2026-08-04T12:34:56"`) ||
-		!strings.Contains(body, `"capture_offset_minutes":120`) {
-		t.Fatalf("v3 status=%d options=%+v body=%s", response.Code, gallery.timelineOptions, body)
-	}
-}
-
-func TestGalleryCaptureFactsV2AttributesUnresolvedFilenamePrecision(t *testing.T) {
-	t.Parallel()
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{{
-		AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
-		Filename: "2026-08-04.jpg", CreatedAt: authTestNow,
-		CapturedLocal: "2026-08-04T00:00:00", CaptureProvenance: "filename_local_unresolved",
-		CapturePrecision: "day",
-	}}}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	path := "/api/v1/gallery/timeline?library_id=" + authTestUUID(10)
-
-	for _, test := range []struct {
-		name, projection string
-		want             bool
-	}{
-		{name: "absent"},
-		{name: "v1", projection: "1"},
-		{name: "v2", projection: "2", want: true},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			request := authenticatedRequest(http.MethodGet, path, "", false)
-			if test.projection != "" {
-				request.Header.Set(captureFactsProjectionHeader, test.projection)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			body := response.Body.String()
-			if response.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", response.Code, body)
-			}
-			hasAttribution := strings.Contains(body, `"capture_provenance":"filename_local_unresolved"`) &&
-				strings.Contains(body, `"captured_local":"2026-08-04T00:00:00"`) &&
-				strings.Contains(body, `"capture_precision":"day"`)
-			if hasAttribution != test.want {
-				t.Fatalf("attribution=%t want=%t body=%s", hasAttribution, test.want, body)
-			}
-			if !test.want && (strings.Contains(body, "capture_provenance") || strings.Contains(body, "capture_precision")) {
-				t.Fatalf("legacy response exposed v2 fields: %s", body)
-			}
-		})
 	}
 }
 
@@ -665,7 +524,7 @@ func TestGalleryFoldersRequiresSessionForwardsScopeAndRejectsMalformedQueries(t 
 	}
 }
 
-func TestGalleryFoldersShowCaptureFactsOnlyWhenAsked(t *testing.T) {
+func TestGalleryFoldersShowCaptureFacts(t *testing.T) {
 	t.Parallel()
 
 	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{
@@ -685,18 +544,9 @@ func TestGalleryFoldersShowCaptureFactsOnlyWhenAsked(t *testing.T) {
 	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
 	path := "/api/v1/gallery/folders?source_id=" + authTestUUID(12) + "&path=%2FTrips"
 
-	legacy := httptest.NewRecorder()
-	handler.ServeHTTP(legacy, authenticatedRequest(http.MethodGet, path, "", false))
-	if legacy.Code != http.StatusOK || !strings.Contains(legacy.Body.String(), `"previews":{}`) ||
-		strings.Contains(legacy.Body.String(), `"capture_provenance"`) || strings.Contains(legacy.Body.String(), `"captured_local"`) {
-		t.Fatalf("legacy folders status=%d body=%s", legacy.Code, legacy.Body.String())
-	}
-
-	captureFactsRequest := authenticatedRequest(http.MethodGet, path, "", false)
-	captureFactsRequest.Header.Set(captureFactsProjectionHeader, "1")
 	captureFacts := httptest.NewRecorder()
-	handler.ServeHTTP(captureFacts, captureFactsRequest)
-	if captureFacts.Code != http.StatusOK || gallery.foldersCalls != 2 || !gallery.folderOptions.CaptureFactProjection ||
+	handler.ServeHTTP(captureFacts, authenticatedRequest(http.MethodGet, path, "", false))
+	if captureFacts.Code != http.StatusOK || gallery.foldersCalls != 1 ||
 		!strings.Contains(captureFacts.Body.String(), `"capture_provenance":"exif_local_unresolved"`) ||
 		!strings.Contains(captureFacts.Body.String(), `"captured_local":"2026-08-04T12:34:56"`) {
 		t.Fatalf("capture facts folders status=%d calls=%d options=%+v body=%s",

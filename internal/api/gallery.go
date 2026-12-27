@@ -21,8 +21,6 @@ var (
 	gallerySHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-const captureFactsProjectionHeader = "X-Carlina-Capture-Facts"
-
 func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/gallery/timeline", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -57,13 +55,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeError(writer, request, http.StatusInternalServerError, "gallery_query_failed", "the gallery timeline could not be loaded")
 			return
 		}
-		if !options.CaptureFactProjection {
-			page = withoutTimelineCaptureFacts(page)
-		} else if !options.CaptureFactProjectionV2 {
-			page = withoutTimelineCaptureTimezoneV2(page)
-		} else if !options.CaptureFactProjectionV3 {
-			page = withoutTimelineCaptureCorrectionV3(page)
-		}
 		writeJSON(writer, http.StatusOK, page)
 	})
 	mux.HandleFunc("GET /api/v1/gallery/folders", func(writer http.ResponseWriter, request *http.Request) {
@@ -93,13 +84,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 				writeError(writer, request, http.StatusInternalServerError, "gallery_query_failed", "the gallery folders could not be loaded")
 			}
 			return
-		}
-		if !options.CaptureFactProjection {
-			page = withoutFolderCaptureFacts(page)
-		} else if !options.CaptureFactProjectionV2 {
-			page = withoutFolderCaptureTimezoneV2(page)
-		} else if !options.CaptureFactProjectionV3 {
-			page = withoutFolderCaptureCorrectionV3(page)
 		}
 		writeJSON(writer, http.StatusOK, page)
 	})
@@ -286,128 +270,6 @@ func decodeEmptyGalleryJSONObject(writer http.ResponseWriter, request *http.Requ
 	return true
 }
 
-// Capture facts are separately response-versioned because the existing SPA
-// uses strict item decoders. A caller must ask for exactly v1; older servers
-// can safely ignore the header and newer servers keep legacy item shapes by
-// default.
-func withoutTimelineCaptureFacts(page catalog.TimelinePage) catalog.TimelinePage {
-	items := make([]catalog.TimelineItem, len(page.Items))
-	copy(items, page.Items)
-	page.Items = items
-	for index := range page.Items {
-		page.Items[index].CapturedLocal = ""
-		page.Items[index].CaptureProvenance = ""
-		page.Items[index].CaptureTimezone = ""
-		page.Items[index].CapturePrecision = ""
-		page.Items[index].CaptureOffsetMinutes = nil
-	}
-	return page
-}
-
-func withoutFolderCaptureFacts(page catalog.FolderPage) catalog.FolderPage {
-	entries := make([]catalog.FolderEntry, len(page.Entries))
-	copy(entries, page.Entries)
-	page.Entries = entries
-	for index := range page.Entries {
-		if page.Entries[index].Item == nil {
-			continue
-		}
-		item := *page.Entries[index].Item
-		item.CapturedLocal = ""
-		item.CaptureProvenance = ""
-		item.CaptureTimezone = ""
-		item.CapturePrecision = ""
-		item.CaptureOffsetMinutes = nil
-		page.Entries[index].Item = &item
-	}
-	return page
-}
-
-// v1 must never gain policy-derived fields or provenance values. A resolved
-// policy result still supplies captured_at/date_basis, but its new fact shape
-// is removed so the existing strict browser decoder stays valid.
-func withoutTimelineCaptureTimezoneV2(page catalog.TimelinePage) catalog.TimelinePage {
-	items := make([]catalog.TimelineItem, len(page.Items))
-	copy(items, page.Items)
-	page.Items = items
-	for index := range page.Items {
-		item := &page.Items[index]
-		item.CaptureTimezone = ""
-		item.CapturePrecision = ""
-		item.CaptureOffsetMinutes = nil
-		if !captureProvenanceV1(item.CaptureProvenance) {
-			item.CapturedLocal, item.CaptureProvenance = "", ""
-		}
-	}
-	return page
-}
-
-func withoutFolderCaptureTimezoneV2(page catalog.FolderPage) catalog.FolderPage {
-	entries := make([]catalog.FolderEntry, len(page.Entries))
-	copy(entries, page.Entries)
-	page.Entries = entries
-	for index := range page.Entries {
-		if page.Entries[index].Item == nil {
-			continue
-		}
-		item := *page.Entries[index].Item
-		item.CaptureTimezone = ""
-		item.CapturePrecision = ""
-		item.CaptureOffsetMinutes = nil
-		if !captureProvenanceV1(item.CaptureProvenance) {
-			item.CapturedLocal, item.CaptureProvenance = "", ""
-		}
-		page.Entries[index].Item = &item
-	}
-	return page
-}
-
-func captureProvenanceV1(value string) bool {
-	switch value {
-	case "", "exif_offset", "exif_local_unresolved", "legacy_resolved":
-		return true
-	default:
-		return false
-	}
-}
-
-// v2 is also frozen. A correction changes the established captured_at and
-// date_basis values because it is now the effective authority, but its new
-// provenance vocabulary and explicit offset require exact v3 negotiation.
-func withoutTimelineCaptureCorrectionV3(page catalog.TimelinePage) catalog.TimelinePage {
-	items := make([]catalog.TimelineItem, len(page.Items))
-	copy(items, page.Items)
-	page.Items = items
-	for index := range page.Items {
-		item := &page.Items[index]
-		item.CaptureOffsetMinutes = nil
-		if item.CaptureProvenance == "user_correction" {
-			item.CapturedLocal, item.CaptureProvenance = "", ""
-			item.CaptureTimezone, item.CapturePrecision = "", ""
-		}
-	}
-	return page
-}
-
-func withoutFolderCaptureCorrectionV3(page catalog.FolderPage) catalog.FolderPage {
-	entries := make([]catalog.FolderEntry, len(page.Entries))
-	copy(entries, page.Entries)
-	page.Entries = entries
-	for index := range page.Entries {
-		if page.Entries[index].Item == nil {
-			continue
-		}
-		item := *page.Entries[index].Item
-		item.CaptureOffsetMinutes = nil
-		if item.CaptureProvenance == "user_correction" {
-			item.CapturedLocal, item.CaptureProvenance = "", ""
-			item.CaptureTimezone, item.CapturePrecision = "", ""
-		}
-		page.Entries[index].Item = &item
-	}
-	return page
-}
-
 // timelineQueryRejectionReason preserves a small operational fact without
 // logging query values, folder names, opaque cursors, or other browser input.
 func timelineQueryRejectionReason(err error) string {
@@ -456,11 +318,10 @@ func parseTimelineOptions(request *http.Request) (catalog.TimelineOptions, error
 			return catalog.TimelineOptions{}, fmt.Errorf("unknown timeline query parameter")
 		}
 	}
-	captureFactHeader := request.Header.Get(captureFactsProjectionHeader)
 	options := catalog.TimelineOptions{
-		CaptureFactProjection:   captureFactHeader == "1" || captureFactHeader == "2" || captureFactHeader == "3",
-		CaptureFactProjectionV2: captureFactHeader == "2" || captureFactHeader == "3",
-		CaptureFactProjectionV3: captureFactHeader == "3",
+		CaptureFactProjection:   true,
+		CaptureFactProjectionV2: true,
+		CaptureFactProjectionV3: true,
 	}
 	if value, present, err := timelineQueryValue(values, "limit"); err != nil {
 		return catalog.TimelineOptions{}, err
@@ -692,12 +553,11 @@ func parseFolderOptions(request *http.Request) (catalog.FolderOptions, error) {
 			return catalog.FolderOptions{}, fmt.Errorf("unknown folder query parameter")
 		}
 	}
-	captureFactHeader := request.Header.Get(captureFactsProjectionHeader)
 	options := catalog.FolderOptions{
 		Path:                    "/",
-		CaptureFactProjection:   captureFactHeader == "1" || captureFactHeader == "2" || captureFactHeader == "3",
-		CaptureFactProjectionV2: captureFactHeader == "2" || captureFactHeader == "3",
-		CaptureFactProjectionV3: captureFactHeader == "3",
+		CaptureFactProjection:   true,
+		CaptureFactProjectionV2: true,
+		CaptureFactProjectionV3: true,
 	}
 	if value, present, err := folderQueryValue(values, "source_id"); err != nil {
 		return catalog.FolderOptions{}, err

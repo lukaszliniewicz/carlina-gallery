@@ -137,14 +137,6 @@ func registerSearchResultRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeSearchResultInternalError(writer, request, dependencies, "commit Search result timeline")
 			return
 		}
-		captureFacts := request.Header.Get(captureFactsProjectionHeader)
-		if captureFacts != "1" && captureFacts != "2" && captureFacts != "3" {
-			page = withoutTimelineCaptureFacts(page)
-		} else if captureFacts == "1" {
-			page = withoutTimelineCaptureFacts(page)
-		} else if captureFacts == "2" {
-			page = withoutTimelineCaptureTimezoneV2(page)
-		}
 		writeJSON(writer, http.StatusOK, page)
 	})
 }

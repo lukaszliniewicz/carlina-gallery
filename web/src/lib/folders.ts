@@ -110,8 +110,7 @@ export async function getFolders(
     const suffix = parameters.size ? `?${parameters}` : '';
     const response = await fetcher(`/api/v1/gallery/folders${suffix}`, {
       headers: {
-        Accept: 'application/json',
-        'X-Carlina-Capture-Facts': '3'
+        Accept: 'application/json'
       },
       credentials: 'same-origin',
       signal: controller.signal
