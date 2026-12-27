@@ -19,9 +19,6 @@ var (
 	// ErrReadOnlyStore means a mutating operation was requested from a store
 	// intentionally opened without write access.
 	ErrReadOnlyStore = errors.New("storage store is read-only")
-	// ErrReclamationUnsupported means the store or platform cannot exclude
-	// publication while physically reclaiming objects.
-	ErrReclamationUnsupported = errors.New("storage reclamation exclusion is unsupported")
 )
 
 // StagedObject is a durable but unpublished upload. Its token is intentionally
@@ -67,14 +64,4 @@ type ObjectStore interface {
 	Delete(context.Context, string) error
 	CleanupStaging(context.Context, time.Time, int) (int, error)
 	Probe(context.Context) error
-}
-
-// ReclamationGuard is an optional capability excluding Commit across every
-// current-version writer using the same store. The exclusion lasts until the
-// callback returns or panics, independently of cancellation or database leases.
-// The callback may Stat, Open and Delete; it must not call Commit or
-// WithReclamationGuard, which are not reentrant. Stores without this capability
-// must be treated as ErrReclamationUnsupported by reclaimers.
-type ReclamationGuard interface {
-	WithReclamationGuard(context.Context, func() error) error
 }

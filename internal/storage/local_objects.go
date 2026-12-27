@@ -297,11 +297,6 @@ func (store *LocalStore) Commit(ctx context.Context, staged StagedObject, key st
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	release, err := store.acquireMutationGuard(ctx, false)
-	if err != nil {
-		return ObjectInfo{}, err
-	}
-	defer release()
 	if err := store.ensureObjectParent(objectPath); err != nil {
 		return ObjectInfo{}, err
 	}
@@ -542,7 +537,7 @@ func validateObjectKey(key string) error {
 		if segment == "" || segment == "." || segment == ".." {
 			return fmt.Errorf("invalid storage object key")
 		}
-		if index == 0 && (segment == stagingDirectoryName || segment == mutationGuardName) {
+		if index == 0 && segment == stagingDirectoryName {
 			return fmt.Errorf("invalid storage object key")
 		}
 	}
