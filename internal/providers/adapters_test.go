@@ -16,9 +16,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +54,7 @@ func TestOpenCLIPRegistryProbeAndEmbeddings(t *testing.T) {
 	}))
 	defer server.Close()
 
-	registry, space := testRegistryAndSpace(t, testManifest(server.URL, search.ProviderOpenCLIP))
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
 	probe := registry.Probe(context.Background(), space)
 	if !probe.Healthy || probe.Dimension != 128 || probe.Code != "ok" {
 		t.Fatalf("Probe() = %+v", probe)
@@ -116,12 +113,12 @@ func TestLlamaCPPRegistryUsesDynamicMediaMarkerAndLastPooling(t *testing.T) {
 	}))
 	defer server.Close()
 
-	manifest := testManifest(server.URL, search.ProviderLlamaCPP)
-	manifest.Providers[0].Spaces[0].QueryInstruction = "Retrieve matching photos"
-	manifest.Providers[0].Spaces[0].DocumentInstruction = "Represent this photo"
-	manifest.Providers[0].Spaces[0].AttestationSHA256 = vectorFingerprint(normalizedTestVector(t, vector))
-	manifest.Providers[0].Spaces[0].AttestationImageSHA256 = vectorFingerprint(normalizedTestVector(t, vector))
-	registry, space := testRegistryAndSpace(t, manifest)
+	config := testProvider(server.URL, search.ProviderLlamaCPP)
+	config.Spaces[0].QueryInstruction = "Retrieve matching photos"
+	config.Spaces[0].DocumentInstruction = "Represent this photo"
+	config.Spaces[0].AttestationSHA256 = vectorFingerprint(normalizedTestVector(t, vector))
+	config.Spaces[0].AttestationImageSHA256 = vectorFingerprint(normalizedTestVector(t, vector))
+	registry, space := testRegistryAndSpace(t, config, "")
 	if probe := registry.Probe(context.Background(), space); !probe.Healthy || probe.Dimension != 128 {
 		t.Fatalf("Probe() = %+v", probe)
 	}
@@ -185,10 +182,10 @@ func TestLlamaCPPRegistryProbeRejectsImageAttestationMismatch(t *testing.T) {
 	}))
 	defer server.Close()
 
-	manifest := testManifest(server.URL, search.ProviderLlamaCPP)
-	manifest.Providers[0].Spaces[0].AttestationSHA256 = vectorFingerprint(normalizedTestVector(t, textVector))
-	manifest.Providers[0].Spaces[0].AttestationImageSHA256 = vectorFingerprint(normalizedTestVector(t, testVector(128, 8, 15)))
-	registry, space := testRegistryAndSpace(t, manifest)
+	config := testProvider(server.URL, search.ProviderLlamaCPP)
+	config.Spaces[0].AttestationSHA256 = vectorFingerprint(normalizedTestVector(t, textVector))
+	config.Spaces[0].AttestationImageSHA256 = vectorFingerprint(normalizedTestVector(t, testVector(128, 8, 15)))
+	registry, space := testRegistryAndSpace(t, config, "")
 	probe := registry.Probe(context.Background(), space)
 	mutex.Lock()
 	imageWasSent := sawImage
@@ -309,7 +306,7 @@ func TestRegistryClassifiesRemoteRateLimit(t *testing.T) {
 		http.Error(writer, "slow down", http.StatusTooManyRequests)
 	}))
 	defer server.Close()
-	registry, space := testRegistryAndSpace(t, testManifest(server.URL, search.ProviderOpenCLIP))
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
 	_, err := registry.EmbedText(context.Background(), space, "flower")
 	providerError, ok := err.(*ProviderError)
 	if !ok || providerError.Code != "provider.rate_limited" || !providerError.Retryable {
@@ -337,7 +334,7 @@ func TestRegistryFencesProviderConfigurationBeforeAdapterCalls(t *testing.T) {
 	}))
 	defer server.Close()
 
-	registry, space := testRegistryAndSpace(t, testManifest(server.URL, search.ProviderOpenCLIP))
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
 	matchingDigest := space.ProviderConfigDigest
 	for _, invalid := range []string{"", strings.Repeat("0", 64)} {
 		space.ProviderConfigDigest = invalid
@@ -380,195 +377,77 @@ func TestRegistryFencesProviderConfigurationBeforeAdapterCalls(t *testing.T) {
 	}
 }
 
-func TestRegistryDigestBindsSamePathBearerRotation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("provider credential mode enforcement requires POSIX file permissions")
+func TestAnotherKeyFencesTheProvider(t *testing.T) {
+	t.Parallel()
+	var keys [2]string
+	for index := range keys {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[index] = vertexServiceAccount(t, key)
 	}
-	for _, kind := range []search.ProviderKind{search.ProviderOpenCLIP, search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal} {
-		t.Run(string(kind), func(t *testing.T) {
-			firstKey := strings.Repeat("a", minimumBearerSecretBytes)
-			secondKey := strings.Repeat("b", minimumBearerSecretBytes)
-			keyPath := filepath.Join(t.TempDir(), "provider-api.key")
-			writeProtectedTestFile(t, keyPath, []byte(firstKey+"\n"))
-
-			var mutex sync.Mutex
-			requests := 0
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				mutex.Lock()
-				requests++
-				mutex.Unlock()
-				if request.Header.Get("Authorization") != "Bearer "+secondKey {
-					http.Error(writer, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-				writer.Header().Set("Content-Type", "application/json")
-				vector := testVector(128, 3, 4)
-				if kind == search.ProviderLlamaCPP && request.URL.Path == "/embeddings" {
-					_ = json.NewEncoder(writer).Encode([]any{map[string]any{
-						"index": 0, "embedding": [][]float32{vector},
-					}})
-					return
-				}
-				if kind == search.ProviderOpenCLIP && request.URL.Path == "/v1/embeddings" {
-					_ = json.NewEncoder(writer).Encode(map[string]any{
-						"model": "test-model", "revision": "sha256:test-revision", "dimension": 128,
-						"data": []any{map[string]any{"index": 0, "embedding": vector}},
-					})
-					return
-				}
-				if kind == search.ProviderOpenAIMultimodal && request.URL.Path == "/v1/embeddings" {
-					_ = json.NewEncoder(writer).Encode(map[string]any{
-						"data": []any{map[string]any{"index": 0, "embedding": vector}},
-					})
-					return
-				}
-				http.NotFound(writer, request)
-			}))
+	var spread bytes.Buffer
+	if err := json.Indent(&spread, []byte(keys[0]), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		kind                search.ProviderKind
+		first, same, second string
+	}{
+		{search.ProviderOpenCLIP, "first-secret", "first-secret\n", "second-secret"},
+		{search.ProviderLlamaCPP, "first-secret", " first-secret", "second-secret"},
+		{search.ProviderOpenAIMultimodal, "first-secret", "first-secret", ""},
+		{search.ProviderVertex, keys[0], spread.String(), keys[1]},
+	} {
+		t.Run(string(test.kind), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 			defer server.Close()
-
-			manifest := testManifest(server.URL, kind)
-			manifest.Providers[0].APIKeyFile = keyPath
-			firstRegistry, firstSpace := testRegistryAndSpace(t, manifest)
-			writeProtectedTestFile(t, keyPath, []byte(secondKey+"\n"))
-			secondRegistry, secondSpace := testRegistryAndSpace(t, manifest)
-			if firstSpace.ProviderConfigDigest == secondSpace.ProviderConfigDigest {
-				t.Fatal("same-path bearer rotation did not change provider config digest")
+			config := testProvider(server.URL, test.kind)
+			former, space := testRegistryAndSpace(t, config, test.first)
+			if _, same := testRegistryAndSpace(t, config, test.same); same.ProviderConfigDigest != space.ProviderConfigDigest {
+				t.Fatal("the same key in another form has another digest")
 			}
-
-			_, err := firstRegistry.EmbedText(context.Background(), secondSpace, "flower")
-			if !errors.Is(err, ErrProviderConfigMismatch) {
-				t.Fatalf("stale registry EmbedText() error = %v, want config mismatch", err)
+			current, changed := testRegistryAndSpace(t, config, test.second)
+			if changed.ProviderConfigDigest == space.ProviderConfigDigest {
+				t.Fatal("another key has the same digest")
 			}
-			_, err = firstRegistry.EmbedImage(context.Background(), secondSpace,
-				"image/jpeg", []byte("private image bytes"))
-			if !errors.Is(err, ErrProviderConfigMismatch) {
-				t.Fatalf("stale registry EmbedImage() error = %v, want config mismatch", err)
+			if _, err := former.EmbedText(context.Background(), changed, "flower"); !errors.Is(err, ErrProviderConfigMismatch) {
+				t.Fatalf("a text with the former key: %v", err)
 			}
-			mutex.Lock()
-			staleRequests := requests
-			mutex.Unlock()
-			if staleRequests != 0 {
-				t.Fatalf("stale registry made %d adapter requests, want 0", staleRequests)
+			if _, err := current.EmbedImage(context.Background(), space, "image/jpeg", []byte("private")); !errors.Is(err, ErrProviderConfigMismatch) {
+				t.Fatalf("work of the former key with the new one: %v", err)
 			}
-			if _, err := secondRegistry.EmbedText(context.Background(), secondSpace, "flower"); err != nil {
-				t.Fatalf("rotated registry EmbedText() error = %v", err)
+			if requests.Load() != 0 {
+				t.Fatalf("%d requests were sent", requests.Load())
 			}
-			mutex.Lock()
-			rotatedRequests := requests
-			mutex.Unlock()
-			if rotatedRequests != 1 {
-				t.Fatalf("rotated registry adapter requests = %d, want 1", rotatedRequests)
-			}
-			_, providerDefinitions, spaceDefinitions := secondRegistry.Definitions()
-			document, err := json.Marshal(struct {
-				Providers any `json:"providers"`
-				Spaces    any `json:"spaces"`
-			}{providerDefinitions, spaceDefinitions})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Contains(document, []byte(firstKey)) || bytes.Contains(document, []byte(secondKey)) {
-				t.Fatal("public provider definitions exposed bearer credential material")
+			provider, spaces := current.Definitions(config.Key)
+			document, err := json.Marshal([]any{provider, spaces})
+			if err != nil || bytes.Contains(document, []byte("secret")) || bytes.Contains(document, []byte("PRIVATE KEY")) {
+				t.Fatalf("definitions contain a key, or %v", err)
 			}
 		})
 	}
 }
 
-func TestRegistryBearerLengthFollowsProviderContract(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("provider credential mode enforcement requires POSIX file permissions")
-	}
-	keyPath := filepath.Join(t.TempDir(), "short-api.key")
-	writeProtectedTestFile(t, keyPath, []byte(strings.Repeat("x", minimumBearerSecretBytes-1)))
-	for _, kind := range []search.ProviderKind{search.ProviderOpenCLIP, search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal} {
-		manifest := testManifest("http://127.0.0.1:18096", kind)
-		manifest.Providers[0].APIKeyFile = keyPath
-		_, err := NewRegistry(manifest)
-		if kind == search.ProviderOpenCLIP {
-			if err == nil || !strings.Contains(err.Error(), "at least 32 bytes") {
-				t.Fatalf("managed CPU key policy: %v", err)
-			}
-		} else if err != nil {
-			t.Fatalf("operator-provided %s key was refused: %v", kind, err)
+func TestKeysThatCannotBeUsedAreRefusedWithoutRepeatingThem(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		kind search.ProviderKind
+		key  string
+	}{
+		"two lines":           {search.ProviderOpenCLIP, "do-not-repeat\nsecond"},
+		"too long":            {search.ProviderLlamaCPP, strings.Repeat("do-not-repeat", 400)},
+		"no Google key":       {search.ProviderVertex, ""},
+		"no JSON":             {search.ProviderVertex, "do-not-repeat"},
+		"no service account":  {search.ProviderVertex, `{"private_key":"do-not-repeat"}`},
+		"too long for Google": {search.ProviderVertex, strings.Repeat("do-not-repeat", 1400)},
+	} {
+		err := NewRegistry().Add(testProvider("http://127.0.0.1:18096", test.kind), []byte(test.key))
+		if !errors.Is(err, ErrInvalidCredential) || strings.Contains(err.Error(), "do-not-repeat") {
+			t.Errorf("%s: %v, want ErrInvalidCredential without the key", name, err)
 		}
-	}
-}
-
-func TestProviderCredentialReadersRejectDirectSymlinks(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	target := filepath.Join(directory, "provider-secret.target")
-	link := filepath.Join(directory, "provider-secret.link")
-	writeProtectedTestFile(t, target, []byte(strings.Repeat("x", minimumBearerSecretBytes)))
-	if err := os.Symlink(target, link); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skipf("creating a test symlink requires Windows Developer Mode or elevated privilege: %v", err)
-		}
-		t.Fatal(err)
-	}
-	if _, err := readSecretLine(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Fatalf("readSecretLine(symlink) error = %v, want direct-symlink rejection", err)
-	}
-	if _, err := readProtectedFile(link, 4096); err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Fatalf("readProtectedFile(symlink) error = %v, want direct-symlink rejection", err)
-	} else if strings.Contains(err.Error(), link) || strings.Contains(err.Error(), target) {
-		t.Fatalf("readProtectedFile(symlink) disclosed operator reference: %v", err)
-	}
-}
-
-func TestProviderCredentialReadersRejectOversizeFiles(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "oversize-provider-secret")
-	writeProtectedTestFile(t, path, bytes.Repeat([]byte("x"), 4097))
-	if _, err := readSecretLine(path); err == nil || !strings.Contains(err.Error(), "at most 4096 bytes") {
-		t.Fatalf("readSecretLine(oversize) error = %v, want size rejection", err)
-	}
-	if _, err := readProtectedFile(path, 4096); err == nil || !strings.Contains(err.Error(), "bounded") {
-		t.Fatalf("readProtectedFile(oversize) error = %v, want size rejection", err)
-	}
-}
-
-func TestBoundedProviderReadRejectsGrowthAfterStat(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "growing-provider-secret")
-	writeProtectedTestFile(t, path, []byte(strings.Repeat("x", minimumBearerSecretBytes)))
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || info.Size() != minimumBearerSecretBytes {
-		t.Fatalf("initial provider secret stat = %+v, %v", info, err)
-	}
-	if _, err := file.WriteAt(bytes.Repeat([]byte("y"), 4097), 0); err != nil {
-		t.Fatal(err)
-	}
-	contents, err := readBoundedProviderContents(file, 4096)
-	if !errors.Is(err, errProviderReferenceOversized) || contents != nil {
-		t.Fatalf("readBoundedProviderContents(grown file) = %d bytes, %v", len(contents), err)
-	}
-}
-
-func TestBearerCredentialStrengthAndIdentity(t *testing.T) {
-	t.Parallel()
-	if err := validateBearerSecret(strings.Repeat("x", minimumBearerSecretBytes-1)); err == nil {
-		t.Fatal("short bearer credential was accepted")
-	}
-	secret := strings.Repeat("x", minimumBearerSecretBytes)
-	if err := validateBearerSecret(secret); err != nil {
-		t.Fatalf("production-strength bearer credential was rejected: %v", err)
-	}
-	openCLIP := bearerCredentialIdentity(ProviderConfig{Kind: search.ProviderOpenCLIP}, secret)
-	if openCLIP != bearerCredentialIdentity(ProviderConfig{Kind: search.ProviderOpenCLIP}, secret) ||
-		!lowerSHA256Pattern.MatchString(openCLIP) {
-		t.Fatalf("bearer credential identity is unstable or malformed: %q", openCLIP)
-	}
-	if openCLIP == bearerCredentialIdentity(ProviderConfig{Kind: search.ProviderOpenCLIP}, strings.Repeat("y", minimumBearerSecretBytes)) {
-		t.Fatal("bearer credential identity ignored rotated secret material")
-	}
-	if openCLIP == bearerCredentialIdentity(ProviderConfig{Kind: search.ProviderLlamaCPP}, secret) {
-		t.Fatal("bearer credential identity was not provider-kind domain separated")
 	}
 }
 
@@ -601,63 +480,17 @@ func TestVertexCredentialIdentityBindsMetadataAndPublicKey(t *testing.T) {
 	}
 }
 
-func TestVertexRegistryDigestBindsSamePathPublicKeyRotation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("provider credential mode enforcement requires POSIX file permissions")
-	}
-	firstKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
+func testRegistryAndSpace(t *testing.T, config ProviderConfig, key string) (*Registry, search.Space) {
+	t.Helper()
+	registry := NewRegistry()
+	if err := registry.Add(config, []byte(key)); err != nil {
 		t.Fatal(err)
 	}
-	secondKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialPath := filepath.Join(t.TempDir(), "vertex.json")
-	writeVertexCredential(t, credentialPath, firstKey, false)
-	manifest := testManifest("", search.ProviderVertex)
-	manifest.Providers[0].CredentialFile = credentialPath
-	manifest.Providers[0].Spaces[0].ModelID = "gemini-embedding-2"
-	firstRegistry, firstSpace := testRegistryAndSpace(t, manifest)
-
-	writeVertexCredential(t, credentialPath, firstKey, true)
-	_, equivalentSpace := testRegistryAndSpace(t, manifest)
-	if equivalentSpace.ProviderConfigDigest != firstSpace.ProviderConfigDigest {
-		t.Fatal("equivalent Vertex credential formatting changed provider config digest")
-	}
-	writeVertexCredential(t, credentialPath, secondKey, false)
-	_, rotatedSpace := testRegistryAndSpace(t, manifest)
-	if rotatedSpace.ProviderConfigDigest == firstSpace.ProviderConfigDigest {
-		t.Fatal("same-path Vertex public-key rotation did not change provider config digest")
-	}
-	transport := &countingRoundTripper{}
-	firstRegistry.providers[manifest.Providers[0].Key].adapter.(*vertexAdapter).client.Transport = transport
-	_, err = firstRegistry.EmbedText(context.Background(), rotatedSpace, "flower")
-	if !errors.Is(err, ErrProviderConfigMismatch) {
-		t.Fatalf("stale Vertex registry EmbedText() error = %v, want config mismatch", err)
-	}
-	if transport.calls.Load() != 0 {
-		t.Fatalf("stale Vertex registry made %d adapter requests, want 0", transport.calls.Load())
-	}
-}
-
-func testRegistryAndSpace(t *testing.T, manifest Manifest) (*Registry, search.Space) {
-	t.Helper()
-	registry, err := NewRegistry(manifest)
-	if err != nil {
-		t.Fatalf("NewRegistry() error = %v", err)
-	}
-	return registry, testSpaceForRegistry(t, registry, manifest)
-}
-
-func testSpaceForRegistry(t *testing.T, registry *Registry, manifest Manifest) search.Space {
-	t.Helper()
-	_, providerDefinitions, definitions := registry.Definitions()
+	provider, definitions := registry.Definitions(config.Key)
 	definition := definitions[0]
-	provider := manifest.Providers[0]
-	return search.Space{
+	return registry, search.Space{
 		ProviderKey: provider.Key, ProviderKind: provider.Kind,
-		ProviderConfigDigest: providerDefinitions[0].ConfigDigest,
+		ProviderConfigDigest: provider.ConfigDigest,
 		Key:                  definition.Key, Version: definition.Version, DisplayName: definition.DisplayName,
 		ModelID: definition.ModelID, ModelRevision: definition.ModelRevision,
 		Dimension: definition.Dimension, NativeDimension: definition.NativeDimension,
@@ -668,43 +501,21 @@ func testSpaceForRegistry(t *testing.T, registry *Registry, manifest Manifest) s
 	}
 }
 
-func writeProtectedTestFile(t *testing.T, path string, contents []byte) {
-	t.Helper()
-	if err := os.WriteFile(path, contents, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func writeVertexCredential(t *testing.T, path string, key *rsa.PrivateKey, indented bool) {
+func vertexServiceAccount(t *testing.T, key *rsa.PrivateKey) string {
 	t.Helper()
 	privateKey, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	document := vertexCredentialFile{
+	document, err := json.Marshal(vertexCredentialFile{
 		Type: "service_account", ProjectID: "example-project", PrivateKeyID: "key-one",
 		PrivateKey:  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey})),
 		ClientEmail: "gallery@example-project.iam.gserviceaccount.com", TokenURI: googleTokenURI,
-	}
-	var encoded []byte
-	if indented {
-		encoded, err = json.MarshalIndent(document, "", "  ")
-	} else {
-		encoded, err = json.Marshal(document)
-	}
-	clear(privateKey)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeProtectedTestFile(t, path, encoded)
-	clear(encoded)
-}
-
-type countingRoundTripper struct{ calls atomic.Int32 }
-
-func (transport *countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
-	transport.calls.Add(1)
-	return nil, errors.New("unexpected provider request")
+	return string(document)
 }
 
 type vertexEmbeddingTransport struct {

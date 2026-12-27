@@ -19,14 +19,17 @@ import (
 )
 
 var (
-	ErrProviderNotConfigured  = errors.New("embedding provider is not configured")
-	ErrProviderConfigMismatch = errors.New("embedding provider configuration does not match runtime configuration")
-	ErrSpaceMismatch          = errors.New("embedding space does not match runtime configuration")
+	ErrInvalidCredential      = errors.New("the provider key cannot be used")
+	ErrProviderNotConfigured  = errors.New("embedding provider is not connected or has lost its key")
+	ErrProviderConfigMismatch = errors.New("embedding provider was changed since the work began")
+	ErrSpaceMismatch          = errors.New("embedding space was changed since the work began")
 	ErrProviderUnavailable    = errors.New("embedding provider is unavailable")
 	ErrProviderResponse       = errors.New("embedding provider returned an invalid response")
 )
 
 type ProviderError struct {
+	// Models are names that the server offers instead of the requested one.
+	Models         []string
 	googleStatus   string
 	parameterHints []string
 	HTTPStatus     int
@@ -59,11 +62,6 @@ type ProbeResult struct {
 	Code        string              `json:"code"`
 	LatencyMS   float64             `json:"latency_ms"`
 	Dimension   int                 `json:"dimension,omitempty"`
-	// ObservedProviderConfigDigest and ObservedSpaceDefinitionDigest fence a
-	// probe result to the exact runtime configuration that produced it. They
-	// are deliberately omitted from public doctor output.
-	ObservedProviderConfigDigest  string `json:"-"`
-	ObservedSpaceDefinitionDigest string `json:"-"`
 }
 
 type adapter interface {
@@ -77,87 +75,59 @@ type providerRuntime struct {
 	adapter adapter
 }
 
+// Registry holds the connected providers, ready for use.
 type Registry struct {
-	manifest  Manifest
 	providers map[string]providerRuntime
 }
 
-func NewRegistry(manifest Manifest) (*Registry, error) {
-	normalized, err := normalizeManifest(manifest)
-	if err != nil {
-		return nil, err
-	}
-	return newRegistry(normalized, newFileAdapter)
+func NewRegistry() *Registry {
+	return &Registry{providers: map[string]providerRuntime{}}
 }
 
-// NewRegistryWithCredentials builds a registry from a database-resolved
-// manifest and credential material that has already been loaded into memory.
-// It never opens a credential path. The constructor takes ownership of all
-// credential byte buffers and wipes them before returning on every path.
-func NewRegistryWithCredentials(manifest Manifest, credentials []ProviderCredential) (*Registry, error) {
-	defer wipeProviderCredentials(credentials)
-	normalized, err := normalizeRuntimeManifest(manifest)
+// Add prepares a provider with its key. The bytes of the key stay with the
+// caller, who clears them.
+func (registry *Registry) Add(config ProviderConfig, credential []byte) error {
+	config, err := config.Normalize()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	indexed, err := indexProviderCredentials(normalized, credentials)
+	if _, duplicate := registry.providers[config.Key]; duplicate {
+		return fmt.Errorf("embedding provider key %q is duplicated", config.Key)
+	}
+	runtime, err := newProviderRuntime(config, credential)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return newRegistry(normalized, func(config ProviderConfig) (adapter, string, error) {
-		credential := indexed[config.Key]
-		switch config.Kind {
-		case search.ProviderOpenCLIP:
-			return newOpenCLIPAdapterFromBearer(config, credential.Bearer)
-		case search.ProviderVertex:
-			return newVertexAdapterFromMaterial(config, credential.VertexServiceAccountJSON)
-		case search.ProviderLlamaCPP:
-			return newLlamaCPPAdapterFromBearer(config, credential.Bearer)
-		case search.ProviderOpenAIMultimodal:
-			return newOpenAIMultimodalAdapterFromBearer(config, credential.Bearer)
-		default:
-			return nil, "", fmt.Errorf("unsupported embedding provider kind %q", config.Kind)
-		}
-	})
+	registry.providers[config.Key] = runtime
+	return nil
 }
 
-type adapterConstructor func(ProviderConfig) (adapter, string, error)
-
-func newRegistry(normalized Manifest, construct adapterConstructor) (*Registry, error) {
-	registry := &Registry{manifest: normalized, providers: make(map[string]providerRuntime, len(normalized.Providers))}
-	for index := range registry.manifest.Providers {
-		config := registry.manifest.Providers[index]
-		implementation, credentialIdentity, err := construct(config)
-		if err != nil {
-			return nil, fmt.Errorf("prepare embedding provider %q: %w", config.Key, err)
-		}
-		// Bind definitions and runtime calls to the exact credential material
-		// loaded by this adapter construction. No path re-read is permitted here:
-		// that would create a credential/digest TOCTOU window.
-		config.configDigest = credentialBoundProviderDigest(config.configDigest, credentialIdentity)
-		registry.manifest.Providers[index] = config
-		registry.providers[config.Key] = providerRuntime{config: config, adapter: implementation}
-	}
-	return registry, nil
-}
-
-func newFileAdapter(config ProviderConfig) (adapter, string, error) {
+func newProviderRuntime(config ProviderConfig, credential []byte) (providerRuntime, error) {
+	var implementation adapter
+	var identity string
+	var err error
 	switch config.Kind {
 	case search.ProviderOpenCLIP:
-		return newOpenCLIPAdapter(config)
+		implementation, identity, err = newOpenCLIPAdapter(config, credential)
 	case search.ProviderVertex:
-		return newVertexAdapter(config)
+		implementation, identity, err = newVertexAdapter(config, credential)
 	case search.ProviderLlamaCPP:
-		return newLlamaCPPAdapter(config)
+		implementation, identity, err = newLlamaCPPAdapter(config, credential)
 	case search.ProviderOpenAIMultimodal:
-		return newOpenAIMultimodalAdapter(config)
+		implementation, identity, err = newOpenAIMultimodalAdapter(config, credential)
 	default:
-		return nil, "", fmt.Errorf("unsupported embedding provider kind %q", config.Kind)
+		err = fmt.Errorf("unsupported embedding provider kind %q", config.Kind)
 	}
+	if err != nil {
+		return providerRuntime{}, fmt.Errorf("prepare embedding provider %q: %w", config.Key, err)
+	}
+	config.configDigest = privateCredentialIdentity("provider-config", []byte(config.destinationDigest()), []byte(identity))
+	return providerRuntime{config: config, adapter: implementation}, nil
 }
 
-func (registry *Registry) Definitions() (int64, []search.ProviderDefinition, []search.SpaceDefinition) {
-	return registry.manifest.Definitions()
+// Definitions returns what the search tables store about one provider.
+func (registry *Registry) Definitions(key string) (search.ProviderDefinition, []search.SpaceDefinition) {
+	return registry.providers[key].config.definitions()
 }
 
 func (registry *Registry) Probe(ctx context.Context, space search.Space) ProbeResult {
@@ -165,28 +135,48 @@ func (registry *Registry) Probe(ctx context.Context, space search.Space) ProbeRe
 	runtime, config, err := registry.runtimeSpace(space)
 	result := ProbeResult{
 		ProviderKey: space.ProviderKey, Kind: space.ProviderKind, Code: "ok",
-		ObservedSpaceDefinitionDigest: space.DefinitionDigest,
-	}
-	if configured, exists := registry.providers[space.ProviderKey]; exists {
-		result.ObservedProviderConfigDigest = configured.config.configDigest
 	}
 	if err == nil {
-		result.Dimension, err = runtime.adapter.probe(ctx, runtime.config, config)
-	}
-	if err == nil && config.AttestationText != "" {
-		err = probeAttestation(ctx, runtime, config)
+		result.Dimension, err = runtime.check(ctx, config)
 	}
 	result.LatencyMS = float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {
-		result.Healthy = false
-		result.Code = providerErrorCode(err)
+		result.Code = ErrorCode(err)
 		return result
 	}
-	result.Healthy = result.Dimension == space.NativeDimension || result.Dimension == space.Dimension
-	if !result.Healthy {
-		result.Code = "provider.dimension_mismatch"
-	}
+	result.Healthy = true
 	return result
+}
+
+// Verify tries a provider with a known model before it is saved.
+func Verify(ctx context.Context, config ProviderConfig, credential []byte) error {
+	registry := NewRegistry()
+	if err := registry.Add(config, credential); err != nil {
+		return err
+	}
+	runtime := registry.providers[config.Key]
+	for _, space := range runtime.config.Spaces {
+		if _, err := runtime.check(ctx, space); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (runtime providerRuntime) check(ctx context.Context, space SpaceConfig) (int, error) {
+	dimension, err := runtime.adapter.probe(ctx, runtime.config, space)
+	if err != nil {
+		return dimension, err
+	}
+	if space.AttestationText != "" {
+		if err := probeAttestation(ctx, runtime, space); err != nil {
+			return dimension, err
+		}
+	}
+	if dimension != space.NativeDimension && dimension != space.Dimension {
+		return dimension, &ProviderError{Code: "provider.dimension_mismatch", Err: ErrProviderResponse}
+	}
+	return dimension, nil
 }
 
 func probeAttestation(ctx context.Context, runtime providerRuntime, config SpaceConfig) error {
@@ -391,9 +381,10 @@ func vectorFingerprint(vector []float32) string {
 	return fmt.Sprintf("%x", hash[:])
 }
 
-func providerErrorCode(err error) string {
+// ErrorCode names what went wrong without any detail of the answer.
+func ErrorCode(err error) string {
 	var providerError *ProviderError
-	if errors.As(err, &providerError) && manifestIdentifierPattern.MatchString(providerError.Code) {
+	if errors.As(err, &providerError) && identifierPattern.MatchString(providerError.Code) {
 		return providerError.Code
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

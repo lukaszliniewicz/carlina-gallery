@@ -22,8 +22,8 @@ func TestOpenAIMultimodalRegistryWireAndNativeDimension(t *testing.T) {
 	imageVector := testVector(768, 5, 12)
 	contrastVector := testVector(768, 8, 15)
 	userImage := []byte("synthetic-webp-payload")
-	manifest := testManifest("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
-	spaceConfig := &manifest.Providers[0].Spaces[0]
+	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
+	spaceConfig := &config.Spaces[0]
 	spaceConfig.Dimension = 128
 	spaceConfig.NativeDimension = 768
 	spaceConfig.QueryInstruction = "  Find images related to  "
@@ -121,9 +121,9 @@ func TestOpenAIMultimodalRegistryWireAndNativeDimension(t *testing.T) {
 		_ = json.NewEncoder(writer).Encode(response)
 	}))
 	defer server.Close()
-	manifest.Providers[0].Endpoint = server.URL
+	config.Endpoint = server.URL
 
-	registry, space := testRegistryAndSpace(t, manifest)
+	registry, space := testRegistryAndSpace(t, config, "")
 	probe := registry.Probe(context.Background(), space)
 	if !probe.Healthy || probe.Code != "ok" || probe.Dimension != 768 {
 		t.Fatalf("Probe() = %+v, want configured native dimension 768 despite n_embd=512", probe)
@@ -166,7 +166,7 @@ func TestOpenAIMultimodalProbeRejectsMalformedMissingAndDuplicateModels(t *testi
 				_, _ = fmt.Fprint(writer, test.body)
 			}))
 			defer server.Close()
-			adapter := &openAIMultimodalAdapter{client: newProviderHTTPClient(0)}
+			adapter := &openAIMultimodalAdapter{client: newProviderHTTPClient(ProviderConfig{})}
 			_, err := adapter.probe(context.Background(), ProviderConfig{Endpoint: server.URL},
 				SpaceConfig{ModelID: "test-model", NativeDimension: 768})
 			if err == nil {
@@ -197,7 +197,7 @@ func TestOpenAIMultimodalEmbedRejectsInvalidResponseShapes(t *testing.T) {
 				_, _ = fmt.Fprint(writer, test.body)
 			}))
 			defer server.Close()
-			adapter := &openAIMultimodalAdapter{client: newProviderHTTPClient(0)}
+			adapter := &openAIMultimodalAdapter{client: newProviderHTTPClient(ProviderConfig{})}
 			_, err := adapter.embedText(context.Background(), ProviderConfig{Endpoint: server.URL},
 				SpaceConfig{ModelID: "test-model"}, "flower")
 			if err == nil {
@@ -219,8 +219,8 @@ func TestOpenAIMultimodalRegistryRejectsWrongVectorLength(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	manifest := testManifest(server.URL, search.ProviderOpenAIMultimodal)
-	registry, space := testRegistryAndSpace(t, manifest)
+	config := testProvider(server.URL, search.ProviderOpenAIMultimodal)
+	registry, space := testRegistryAndSpace(t, config, "")
 	_, err := registry.EmbedText(context.Background(), space, "flower")
 	var providerError *ProviderError
 	if !errors.As(err, &providerError) || providerError.Code != "provider.dimension_mismatch" {
@@ -232,8 +232,8 @@ func TestOpenAIMultimodalCanaryRejectsIgnoredImageInput(t *testing.T) {
 	t.Parallel()
 	textVector := testVector(128, 3, 4)
 	imageVector := testVector(128, 5, 12)
-	manifest := testManifest("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
-	setOpenAIMultimodalCanaries(t, &manifest.Providers[0].Spaces[0], textVector, imageVector)
+	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
+	setOpenAIMultimodalCanaries(t, &config.Spaces[0], textVector, imageVector)
 	var mutex sync.Mutex
 	imageURLs := make([]string, 0, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -262,8 +262,8 @@ func TestOpenAIMultimodalCanaryRejectsIgnoredImageInput(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	manifest.Providers[0].Endpoint = server.URL
-	registry, space := testRegistryAndSpace(t, manifest)
+	config.Endpoint = server.URL
+	registry, space := testRegistryAndSpace(t, config, "")
 	probe := registry.Probe(context.Background(), space)
 	mutex.Lock()
 	gotImageURLs := append([]string(nil), imageURLs...)
@@ -274,47 +274,22 @@ func TestOpenAIMultimodalCanaryRejectsIgnoredImageInput(t *testing.T) {
 	}
 }
 
-func TestOpenAIMultimodalRuntimeCredentialBearerAndOptionalKey(t *testing.T) {
+func TestTheKeyOfAProviderIsSentAndMayBeMissing(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name   string
-		secret []byte
-	}{
-		{name: "bearer", secret: []byte(strings.Repeat("k", minimumBearerSecretBytes))},
-		{name: "operator service key", secret: []byte("local-key")},
-		{name: "empty optional bearer"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			secret := append([]byte(nil), test.secret...)
-			expectedAuthorization := ""
-			if len(secret) > 0 {
-				expectedAuthorization = "Bearer " + string(secret)
+	for key, want := range map[string]string{"local-key": "Bearer local-key", " local-key\n": "Bearer local-key", "": ""} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if got := request.Header.Get("Authorization"); got != want {
+				t.Errorf("key %q was sent as %q, want %q", key, got, want)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				if request.Header.Get("Authorization") != expectedAuthorization {
-					http.Error(writer, "unexpected authorization", http.StatusUnauthorized)
-					return
-				}
-				_ = json.NewEncoder(writer).Encode(map[string]any{
-					"data": []any{map[string]any{"index": 0, "embedding": testVector(128, 3, 4)}},
-				})
-			}))
-			defer server.Close()
-			manifest := testManifest(server.URL, search.ProviderOpenAIMultimodal)
-			credential := ProviderCredential{ProviderKey: manifest.Providers[0].Key,
-				Kind: search.ProviderOpenAIMultimodal, Bearer: secret}
-			registry, err := NewRegistryWithCredentials(manifest, []ProviderCredential{credential})
-			if err != nil {
-				t.Fatalf("NewRegistryWithCredentials() error = %v", err)
-			}
-			if len(secret) > 0 && !allZero(secret) {
-				t.Fatal("NewRegistryWithCredentials() did not wipe bearer source buffer")
-			}
-			space := testSpaceForRegistry(t, registry, manifest)
-			if _, err := registry.EmbedText(context.Background(), space, "flower"); err != nil {
-				t.Fatalf("EmbedText() error = %v", err)
-			}
-		})
+			_ = json.NewEncoder(writer).Encode(map[string]any{
+				"data": []any{map[string]any{"index": 0, "embedding": testVector(128, 3, 4)}},
+			})
+		}))
+		registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenAIMultimodal), key)
+		if _, err := registry.EmbedText(context.Background(), space, "flower"); err != nil {
+			t.Errorf("key %q: %v", key, err)
+		}
+		server.Close()
 	}
 }
 

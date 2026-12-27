@@ -120,17 +120,18 @@ func TestEmbeddingDisclosureMetadataUsesValidatedTransport(t *testing.T) {
 	}{
 		{search.ProviderOpenCLIP, "http://127.0.0.1:9000", false},
 		{search.ProviderOpenCLIP, "http://[::1]:9000", false},
-		{search.ProviderOpenCLIP, "http://localhost:9000", true},
+		{search.ProviderOpenCLIP, "http://localhost:9000", false},
+		{search.ProviderOpenCLIP, "http://openclip:8096", false},
+		{search.ProviderOpenCLIP, "http://192.168.1.20:8096", false},
+		{search.ProviderOpenCLIP, "https://127.0.0.1:9000", false},
 		{search.ProviderOpenCLIP, "https://embedding.example.test", true},
-		{search.ProviderOpenCLIP, "http://127.0.0.1/private", true},
 		{search.ProviderVertex, "", true},
 		{search.ProviderLlamaCPP, "http://127.0.0.1:9000", true},
 		{search.ProviderOpenAIMultimodal, "http://127.0.0.1:9000", true},
 	} {
-		manifest := Manifest{Providers: []ProviderConfig{{Key: "looks-local-cpu", Kind: test.kind, Endpoint: test.endpoint}}}
-		_, definitions, _ := manifest.Definitions()
-		if len(definitions) != 1 || definitions[0].RequiresDisclosure != test.requires {
-			t.Fatalf("%s %s metadata=%+v", test.kind, test.endpoint, definitions)
+		definition, _ := ProviderConfig{Key: "looks-local-cpu", Kind: test.kind, Endpoint: test.endpoint}.definitions()
+		if definition.RequiresDisclosure != test.requires {
+			t.Fatalf("%s %s metadata=%+v", test.kind, test.endpoint, definition)
 		}
 	}
 }

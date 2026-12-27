@@ -68,7 +68,9 @@ func TestForgetSecretsAsksFirstAndNeedsAStoppedGallery(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Repeat("k", 32)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	configureCLISettingsEnvironment(t, databaseURL, path, filepath.Join(t.TempDir(), "absent.json"))
+	t.Setenv("CARLINA_ENVIRONMENT", "test")
+	t.Setenv("CARLINA_DATABASE_URL", databaseURL)
+	t.Setenv("CARLINA_CREDENTIAL_KEY_FILE", path)
 	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{MaxConnections: 2, ConnectTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)

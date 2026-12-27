@@ -4,7 +4,9 @@ package nextcloudsettings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -83,15 +85,15 @@ func (service *Service) SaveServer(ctx context.Context, actor settings.Actor, ch
 		}
 		chosen.URL = address
 	}
-	previous, err := service.Server(ctx)
-	if err != nil {
-		return Server{}, err
-	}
-	err = service.records.WriteWith(ctx, actor, topic, chosen, func(ctx context.Context, transaction pgx.Tx) error {
-		if chosen.URL == "" {
-			return nil
+	err := service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error) {
+		var previous Server
+		if err := json.Unmarshal(current, &previous); err != nil {
+			return nil, fmt.Errorf("decode the saved Nextcloud server: %w", err)
 		}
-		return service.accounts.MoveNextcloudAccounts(ctx, transaction, chosen.URL, previous.OwnNetwork)
+		if chosen.URL == "" {
+			return chosen, nil
+		}
+		return chosen, service.accounts.MoveNextcloudAccounts(ctx, transaction, chosen.URL, previous.OwnNetwork)
 	})
 	return chosen, err
 }

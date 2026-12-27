@@ -102,12 +102,12 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	defer closeObservability()
 	startupContext, finishStartup := observability.Start(ctx, observability.StartupRuntime)
 	defer finishStartup(observability.Failed)
-	dependencies, err := openRuntimeDependencies(startupContext, cfg, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})
+	dependencies, err := openEmbeddingDependencies(startupContext, cfg, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})
 	if err != nil {
 		return err
 	}
 	defer dependencies.Close()
-	if _, err := dependencies.resolver.Registry(ctx); err != nil {
+	if _, err := dependencies.ai.Registry(ctx); err != nil {
 		// The worker keeps waiting: an administrator can repair the settings in
 		// the running gallery.
 		fmt.Fprintf(stderr, "embedding work is paused because its settings cannot be used: %v\n", err)
@@ -117,7 +117,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 		return err
 	}
 	worker, err := workers.NewEmbedding(dependencies.search, dependencies.jobs,
-		dependencies.resolver, stores, workers.EmbeddingOptions{
+		dependencies.ai, stores, workers.EmbeddingOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			ExpansionSize: *expansionSize, PurgeSize: *purgeSize, MaximumBytes: cfg.EmbeddingMaxImageBytes,
 		})

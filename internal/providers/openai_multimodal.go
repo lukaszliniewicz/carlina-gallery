@@ -48,32 +48,12 @@ type openAIMultimodalEmbeddingResponse struct {
 	} `json:"data"`
 }
 
-func newOpenAIMultimodalAdapter(config ProviderConfig) (adapter, string, error) {
-	bearer := ""
-	var err error
-	if config.APIKeyFile != "" {
-		var material []byte
-		material, err = readProviderBearerFileWithMinimum(config.APIKeyFile, 0o007, 1)
-		if err != nil {
-			return nil, "", err
-		}
-		bearer = string(material)
-		clear(material)
-	}
-	identity := bearerCredentialIdentity(config, bearer)
-	return &openAIMultimodalAdapter{client: newProviderHTTPClient(config.timeout), bearer: bearer}, identity, nil
-}
-
-func newOpenAIMultimodalAdapterFromBearer(config ProviderConfig, material []byte) (adapter, string, error) {
-	bearer, err := normalizeBearerCredentialMaterialWithMinimum(material, 1)
+func newOpenAIMultimodalAdapter(config ProviderConfig, credential []byte) (adapter, string, error) {
+	bearer, identity, err := bearerCredential(config.Kind, credential)
 	if err != nil {
 		return nil, "", err
 	}
-	identity := bearerCredentialIdentityBytes(config, bearer)
-	// The HTTP header API necessarily retains this one string copy for the
-	// lifetime of the adapter. NewRegistryWithCredentials wipes the borrowed
-	// mutable source buffer before it returns.
-	return &openAIMultimodalAdapter{client: newProviderHTTPClient(config.timeout), bearer: string(bearer)}, identity, nil
+	return &openAIMultimodalAdapter{client: newProviderHTTPClient(config), bearer: bearer}, identity, nil
 }
 
 func (adapter *openAIMultimodalAdapter) probe(ctx context.Context, provider ProviderConfig,
@@ -85,14 +65,15 @@ func (adapter *openAIMultimodalAdapter) probe(ctx context.Context, provider Prov
 		return 0, err
 	}
 	matches := 0
+	names := make([]string, 0, len(response.Data))
 	for _, model := range response.Data {
+		names = append(names, model.ID)
 		if model.ID == space.ModelID {
 			matches++
 		}
 	}
 	if matches != 1 {
-		return 0, &ProviderError{Code: "provider.model_unavailable", Retryable: false,
-			Err: ErrProviderUnavailable}
+		return 0, modelNotFound(names)
 	}
 	// OpenAI-compatible /v1/models responses do not reliably expose the actual
 	// embedding width. Registry attestation validates vectors against this

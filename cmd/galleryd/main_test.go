@@ -83,17 +83,6 @@ func TestRunAdminRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
-func TestRunArgsSettingsDispatchRejectsMissingTargetBeforeConfiguration(t *testing.T) {
-	// An invalid environment makes an accidental config load visible. The
-	// settings dispatcher must parse its command before contacting any process
-	// authority so operators get useful local usage errors.
-	t.Setenv("CARLINA_ENVIRONMENT", "not-a-valid-environment")
-	err := runArgs([]string{"settings"}, buildinfo.New("v1", "commit", "time"), &bytes.Buffer{}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "settings requires a target") {
-		t.Fatalf("runArgs(settings) error = %v", err)
-	}
-}
-
 func TestReadPasswordFileTrimsOneLineEnding(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "password")

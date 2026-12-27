@@ -14,7 +14,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
 func TestRunStopsCleanlyWhenContextIsCancelled(t *testing.T) {
@@ -195,7 +194,7 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 	}
 }
 
-func TestRunSourceWiresEncryptionKeyAndRuntimeSettings(t *testing.T) {
+func TestRunSourceWiresEncryptionKeyAndAISettings(t *testing.T) {
 	t.Parallel()
 
 	_, filename, _, ok := runtime.Caller(0)
@@ -211,10 +210,10 @@ func TestRunSourceWiresEncryptionKeyAndRuntimeSettings(t *testing.T) {
 	}
 	for _, required := range []string{
 		"cfg.CredentialKeyFile",
-		"RuntimeSettings: runtimeSettingsService",
+		"AISettings: aiSettings",
 	} {
 		if !strings.Contains(string(source), required) {
-			t.Errorf("run.go does not wire browser runtime settings through %q", required)
+			t.Errorf("run.go does not wire the AI settings through %q", required)
 		}
 	}
 }
@@ -242,8 +241,8 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 	assertSourceOrder(t, contents,
 		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
-		"settings.NewRepository(",
 		"identity.NewWithOptions(",
+		"aisettings.New(pool, credentialCipher, searchRepository)",
 	)
 }
 
@@ -308,23 +307,6 @@ func assertSourceOrder(t *testing.T, source string, calls ...string) {
 		}
 		from += index + len(call)
 	}
-}
-
-type fakeEmbeddingProbeRepository struct {
-	listCalls   int
-	recordCalls int
-}
-
-func (repository *fakeEmbeddingProbeRepository) ListSpaces(context.Context) ([]search.Space, error) {
-	repository.listCalls++
-	return nil, nil
-}
-
-func (repository *fakeEmbeddingProbeRepository) RecordSpaceProbe(context.Context,
-	string, string, string, string,
-) error {
-	repository.recordCalls++
-	return nil
 }
 
 type backgroundPregenerationStub struct {

@@ -134,6 +134,25 @@ type Space struct {
 	CreatedAt            time.Time `json:"created_at"`
 }
 
+// RememberedSpace is a space that is or was connected.
+type RememberedSpace struct {
+	Version             int
+	QueryInstruction    string
+	DocumentInstruction string
+	DefinitionDigest    string
+}
+
+// CheckedSpace is a connected space with the outcome of its last check.
+type CheckedSpace struct {
+	ID          string
+	ProviderKey string
+	Key         string
+	Version     int
+	Works       bool
+	Checked     bool // false until the first check after a start
+	Problem     string
+}
+
 type RunState string
 
 const (

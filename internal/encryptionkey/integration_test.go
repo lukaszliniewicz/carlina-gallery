@@ -15,11 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -111,11 +114,8 @@ func TestLoadDoesNotAdoptAKeyForValuesThatExist(t *testing.T) {
 	key := writeKey(t, "a")
 	for name, insert := range map[string]string{
 		"API key": `
-			WITH person AS (INSERT INTO carlina.users (display_name) VALUES ('Key test') RETURNING user_id),
-			slot AS (INSERT INTO carlina.runtime_secret_slots (slot_key, purpose, kind, created_by)
-				SELECT 'key-test', 'embedding.api_key', 'api_key', user_id FROM person RETURNING secret_slot_id, created_by)
-			INSERT INTO carlina.runtime_secret_materials (secret_slot_id, material_version, purpose, nonce, ciphertext, created_by)
-			SELECT secret_slot_id, 1, 'embedding.api_key', repeat('n', 12)::bytea, repeat('c', 17)::bytea, created_by FROM slot`,
+			INSERT INTO carlina.ai_provider_credentials (provider_key, nonce, ciphertext)
+			VALUES ('key-test', repeat('n', 12)::bytea, repeat('c', 17)::bytea)`,
 		"app password": `
 			WITH person AS (INSERT INTO carlina.users (display_name) VALUES ('Key test') RETURNING user_id),
 			account AS (INSERT INTO carlina.connector_accounts
@@ -212,14 +212,14 @@ func tableContents(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[st
 
 type gallery struct {
 	repository *identity.Repository
-	settings   *settings.Repository
+	ai         *aisettings.Service
 	server     *nextcloud.Connection
 	session    identity.Session
 }
 
 const cloudURL = "https://cloud.example.test"
 
-func openRepositories(t *testing.T, pool *pgxpool.Pool, cipher *identity.CredentialCipher) (*identity.Repository, *settings.Repository) {
+func openRepositories(t *testing.T, pool *pgxpool.Pool, cipher *identity.CredentialCipher) (*identity.Repository, *aisettings.Service) {
 	t.Helper()
 	hasher, err := identity.NewArgon2idHasher(identity.Argon2Parameters{
 		Memory: 19 * 1024, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32,
@@ -234,11 +234,15 @@ func openRepositories(t *testing.T, pool *pgxpool.Pool, cipher *identity.Credent
 	if err != nil {
 		t.Fatal(err)
 	}
-	settingsRepository, err := settings.NewRepository(pool, cipher)
+	jobRepository, err := jobs.New(pool, jobs.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repository, settingsRepository
+	searchRepository, err := search.NewRepository(pool, jobRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repository, aisettings.New(pool, cipher, searchRepository)
 }
 
 func (g gallery) startFlow(t *testing.T, ctx context.Context) identity.NextcloudPoll {
@@ -279,7 +283,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := gallery{session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}}}
-	g.repository, g.settings = openRepositories(t, pool, cipher)
+	g.repository, g.ai = openRepositories(t, pool, cipher)
 	if err := testsupport.SaveNextcloudServer(ctx, pool, cloudURL); err != nil {
 		t.Fatal(err)
 	}
@@ -309,8 +313,12 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		[]byte("forget-test-old-app-password"), "forget_test"); err != nil {
 		t.Fatal(err)
 	}
-	input := settings.CreateSecretSlotInput{Key: "forget-test", Purpose: "embedding.api_key", Kind: "api_key"}
-	slot, reference, err := g.settings.EnsureSecretMaterial(ctx, fixture.Actor.UserID, input, []byte("forget-test-api-key"), "forget-test")
+	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model", Key: "forget-test-api-key"})
+	admin := settings.Actor{UserID: fixture.Actor.UserID, SessionID: fixture.Actor.SessionID, RequestID: "forget-test"}
+	provider, err := g.ai.Connect(ctx, admin, aisettings.NewProvider{
+		Kind: search.ProviderOpenAIMultimodal, Endpoint: server.URL, Credential: "forget-test-api-key",
+		Model: &aisettings.NewModel{ID: "model"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,9 +339,8 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		}
 	}
 	slices.Sort(changed)
-	if want := []string{"audit_events", "connector_accounts", "connector_credentials", "installation",
-		"nextcloud_credential_cleanups", "nextcloud_login_flows",
-		"runtime_secret_materials", "runtime_secret_slots"}; !slices.Equal(changed, want) {
+	if want := []string{"ai_provider_credentials", "audit_events", "connector_accounts", "connector_credentials", "installation",
+		"nextcloud_credential_cleanups", "nextcloud_login_flows", "settings"}; !slices.Equal(changed, want) {
 		t.Fatalf("changed tables = %v, want %v", changed, want)
 	}
 	for _, table := range []string{"assets", "libraries", "library_memberships", "sessions", "source_bindings", "source_grants", "users"} {
@@ -343,7 +350,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	}
 	var encrypted int
 	if err := pool.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM carlina.runtime_secret_materials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
+		SELECT (SELECT count(*) FROM carlina.ai_provider_credentials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.connector_credentials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.nextcloud_login_flows WHERE COALESCE(nonce, poll_token_ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE COALESCE(nonce, ciphertext) IS NOT NULL)`).
@@ -372,7 +379,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if cipher, err = Load(ctx, pool, writeKey(t, "b")); err != nil {
 		t.Fatalf("start with a new key: %v", err)
 	}
-	g.repository, g.settings = openRepositories(t, pool, cipher)
+	g.repository, g.ai = openRepositories(t, pool, cipher)
 	again := g.connect(t, ctx, "forget-test-app-password-two")
 	if again.ID != account.ID || again.State != "active" {
 		t.Fatalf("connected again = %+v, want account %s", again, account.ID)
@@ -381,24 +388,20 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil || string(credential.AppPassword) != "forget-test-app-password-two" {
 		t.Fatalf("app password after connecting again: %v", err)
 	}
-	if err := g.settings.WithSecretMaterial(ctx, *reference, func([]byte) error { return nil }); !errors.Is(err, settings.ErrNotFound) {
-		t.Fatalf("read the forgotten API key: %v", err)
+	connected, err := g.ai.Providers(ctx)
+	if err != nil || len(connected) != 1 || connected[0].HasCredential ||
+		connected[0].Models[0].State != aisettings.StateUnavailable || connected[0].Models[0].Problem != aisettings.ProblemCredentialRequired {
+		t.Fatalf("AI provider after forgetting its key = %+v, %v", connected, err)
 	}
-	current, err := g.settings.GetSecretSlot(ctx, slot.ID)
-	if err != nil || current.State != "unset" || current.ActiveMaterialVersion != nil {
-		t.Fatalf("slot after forgetting = %+v, %v", current, err)
+	change := aisettings.ProviderChange{Name: provider.Name, Endpoint: provider.Endpoint, TimeoutSeconds: provider.TimeoutSeconds}
+	if _, err := g.ai.Change(ctx, admin, provider.Key, change); !errors.Is(err, aisettings.ErrCredentialRequired) {
+		t.Fatalf("save the AI provider without its key: %v", err)
 	}
-	current, err = g.settings.AddSecretMaterial(ctx, fixture.Actor.UserID, settings.AddSecretMaterialInput{
-		SecretSlotID: slot.ID, ExpectedSlotRevision: current.Revision,
-	}, []byte("forget-test-new-api-key"), "forget-test")
-	if err != nil || current.State != "set" || current.ActiveMaterialVersion == nil || *current.ActiveMaterialVersion != 2 {
-		t.Fatalf("enter an API key again = %+v, %v", current, err)
-	}
-	var value string
-	if err := g.settings.WithSecretMaterial(ctx, settings.SecretMaterialReference{
-		SecretSlotID: slot.ID, MaterialVersion: 2,
-	}, func(plaintext []byte) error { value = string(plaintext); return nil }); err != nil || value != "forget-test-new-api-key" {
-		t.Fatalf("read the new API key: %v", err)
+	change.Credential = "forget-test-api-key"
+	renewed, err := g.ai.Change(ctx, admin, provider.Key, change)
+	if err != nil || !renewed.HasCredential || renewed.Models[0].State != aisettings.StateReady ||
+		renewed.Models[0].SpaceID != provider.Models[0].SpaceID {
+		t.Fatalf("enter the key of the AI provider again = %+v, %v", renewed, err)
 	}
 }
 
