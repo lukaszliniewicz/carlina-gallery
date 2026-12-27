@@ -206,23 +206,6 @@ func TestAnOrderSaysWhatIsWrongWithIt(t *testing.T) {
 }
 
 // The gallery itself works for the person of an entry, without a session.
-func TestTheGalleryDescribesPhotosItself(t *testing.T) {
-	f := open(t)
-	photos := f.photos(2)
-	id := f.add(order(func(order *queue.Order) { order.Writer = queue.Writer{Provider: "home", Model: "small"} }))
-	f.same("photos for a program", len(f.next(f.worker("small"), "", 1).Photos), 0)
-	itself := queue.Worker{Actor: queue.Actor{UserID: f.UserID}, Provider: "home", Model: "small"}
-	batch := f.next(itself, "", 1)
-	f.same("the answer", f.handIn(itself, batch.Claim, says(1, "A garden")), "[stored]")
-	f.same("the caption", f.caption(photos[0]), "small: A garden")
-	batch = f.next(itself, "", 1)
-	entry := f.entry(id)
-	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, entry.Writer), "running [{small   1}] {home small}")
-	f.must(f.queue.Change(t.Context(), f.owner, id, queue.Change{Writer: &queue.Writer{}}))
-	f.same("an answer after the change", f.handIn(itself, batch.Claim, says(1, "A house")), "[stored]")
-	f.same("the entry", f.counts(id), "finished 2: 2 done, 0 skipped, 0 failed")
-}
-
 func TestOneEntryIsLikeThatOfTheList(t *testing.T) {
 	f := open(t)
 	f.photos(1)

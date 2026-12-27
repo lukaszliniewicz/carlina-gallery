@@ -175,6 +175,35 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 	}
 }
 
+func TestTheQueueGoesOnWithAProviderThatWorksAgain(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		provider aisettings.Provider
+		method   string
+		path     string
+		body     string
+		last     string
+	}{
+		"checked":     {aisettings.Provider{CanDescribe: true, Describes: &aisettings.DescribingModel{}}, http.MethodPost, aiProviderPath + "/check", "", "try model-1 again"},
+		"changed":     {aisettings.Provider{CanDescribe: true}, http.MethodPut, aiProviderPath, `{"name":"Other","at_once":2,"extra":{"seed":1}}`, "try model-1 again"},
+		"connected":   {aisettings.Provider{CanDescribe: true}, http.MethodPost, aiSettingsPath + "/providers", aiConnectBody, "try model-1 again"},
+		"broken":      {aisettings.Provider{CanDescribe: true, Describes: &aisettings.DescribingModel{Problem: aisettings.ProblemUnreachable}}, http.MethodPost, aiProviderPath + "/check", "", ""},
+		"only search": {aisettings.Provider{}, http.MethodPost, aiProviderPath + "/check", "", ""},
+	} {
+		test.provider.Key = "model-1"
+		entries := &stubQueue{}
+		handler := New(Dependencies{
+			Config: config.Config{WebDirectory: t.TempDir()}, Identity: authenticatedStub(identity.SystemRoleAdmin),
+			AISettings: &stubAISettings{provider: test.provider}, Queue: entries, Logger: slog.New(slog.DiscardHandler),
+		})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(test.method, test.path, test.body, true))
+		if response.Code >= 300 || entries.last != test.last {
+			t.Errorf("%s: %d, the queue did %q", name, response.Code, entries.last)
+		}
+	}
+}
+
 func TestAIProviderErrorsSayWhatToDo(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

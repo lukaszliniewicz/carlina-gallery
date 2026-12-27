@@ -42,10 +42,11 @@ type Service struct {
 	pool    *pgxpool.Pool
 	lists   *photolist.Repository
 	changes *photochanges.Service
+	passed  passed
 }
 
 func New(pool *pgxpool.Pool, lists *photolist.Repository, changes *photochanges.Service) *Service {
-	return &Service{pool, lists, changes}
+	return &Service{pool: pool, lists: lists, changes: changes}
 }
 
 // Writer is an AI service that the gallery asks itself, with one of its models. An

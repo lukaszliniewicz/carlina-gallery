@@ -69,6 +69,10 @@ func (stub *stubQueue) Results(_ context.Context, _, id, state, after string) (q
 	return queue.Results{Photos: []queue.Result{}, Next: "more"}, stub.did("results %s %s %s", id, state, after)
 }
 
+func (stub *stubQueue) TryAgain(_ context.Context, provider string) error {
+	return stub.did("try %s again", provider)
+}
+
 func (stub *stubQueue) Decide(_ context.Context, _ queue.Actor, name, tag string, ignore bool) error {
 	return stub.did("decide %s %q %t", name, tag, ignore)
 }

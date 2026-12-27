@@ -139,6 +139,27 @@ func Allowed(ctx context.Context, database Querier, providerID string, purpose s
 	return parts, nil
 }
 
+// ForDescriptions returns what the gallery may send to a provider for descriptions at this
+// moment, of all libraries. With a digest, the provider also has to have this address and
+// key.
+func ForDescriptions(ctx context.Context, database Querier, provider, digest string) (Parts, error) {
+	rows, _ := database.Query(ctx, `
+		SELECT provider_id::text, ARRAY(SELECT library_id::text FROM carlina.libraries) FROM carlina.embedding_provider_profiles
+		WHERE provider_key = $1 AND state <> 'disabled' AND ($2::text = '' OR config_digest::text = $2::text)`, provider, digest)
+	type known struct {
+		ID        string
+		Libraries []string
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[known])
+	if err != nil {
+		return nil, fmt.Errorf("find a provider that describes photos: %w", err)
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	return Allowed(ctx, database, found[0].ID, source.ProcessingVisualAnalysis, found[0].Libraries)
+}
+
 // Given returns what some libraries have ever let a provider have, as far as it is still
 // there. The numbers are missing, because it may not count any more.
 func Given(ctx context.Context, database Querier, providerID string, libraries []string) (Parts, error) {

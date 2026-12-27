@@ -28,3 +28,22 @@ A model that you run or rent yourself has some more settings:
   time before they answer, which seldom makes a description better. For many of them,
   `{"chat_template_kwargs": {"enable_thinking": false}}` switches that off. An answer has up
   to 4096 tokens, unless you set `max_tokens` or `max_completion_tokens` here.
+
+## What the model gets
+
+For each photo, the model gets a smaller copy, what the entry in the queue asks for, and the
+names of the tags in the library. The date and the name of the place go with it if the entry
+says so, and so do the folder and the tags from people. The library has to allow the
+provider for the uploaded photos and for each folder, once for search and descriptions
+together. The gallery looks at this again right before it sends a photo.
+
+## When something goes wrong
+
+The queue needs nobody to look after it. If the provider does not answer, refuses the key or
+has reached a limit, the gallery rests for a minute, then for longer, up to half an hour, and
+tries again with one photo. The page of the queue shows what is wrong. After you have changed
+or checked the provider successfully, the gallery tries again at once.
+
+If a model fails with a single photo, the gallery asks it about a plain picture. When that
+works, the photo is to blame, and after three attempts it is set aside. You can let the
+gallery try those again from the page of the entry.

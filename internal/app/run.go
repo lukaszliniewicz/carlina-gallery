@@ -44,6 +44,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
 
 // Run starts galleryd and blocks until the context is cancelled or the HTTP
@@ -106,6 +107,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
 	var describing *queue.Service
+	var describer *workers.DescribingWorker
 	var retentionService retention.Service
 	var managedPurgeService managedpurge.Service
 	var managedUploadIngestor *catalog.Ingestor
@@ -156,7 +158,8 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare browser catalog: %w", catalogErr)
 		}
 		galleryService = browserCatalog
-		previewSettings = previews.New(pool, jobRepository)
+		previewRepository := previews.New(pool, jobRepository)
+		previewSettings = previewRepository
 		analysisRepository, analysisErr := analysis.NewRepository(pool)
 		if analysisErr != nil {
 			return fmt.Errorf("prepare analysis repository: %w", analysisErr)
@@ -233,6 +236,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		photoChanges = changes
 		describing = queue.New(pool, lists, changes)
+		describer = workers.NewDescribing(describing, aiSettings, previewRepository, previewStore, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
@@ -310,6 +314,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		defer inBackground(func(ctx context.Context) {
 			runPhotoListRepairs(ctx, repairPhotoList, 24*time.Hour, logger)
 		})()
+	}
+	if describer != nil {
+		defer inBackground(describer.Run)()
 	}
 	if describing != nil {
 		defer inBackground(func(ctx context.Context) {

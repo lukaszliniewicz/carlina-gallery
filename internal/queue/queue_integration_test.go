@@ -181,7 +181,8 @@ func moveClock(t testing.TB, pool *pgxpool.Pool, minutes int) {
 			UPDATE carlina.queue_photos SET not_before = not_before - $1 * interval '1 minute', claimed_until = claimed_until - $1 * interval '1 minute',
 				finished_at = finished_at - $1 * interval '1 minute'
 		)
-		UPDATE carlina.queue_entries SET looked_at = looked_at - $1 * interval '1 minute'`, minutes)
+		UPDATE carlina.queue_entries SET looked_at = looked_at - $1 * interval '1 minute',
+			problem_since = problem_since - $1 * interval '1 minute', rests_until = rests_until - $1 * interval '1 minute'`, minutes)
 }
 
 func says(number int, caption string) queue.Answer {

@@ -178,6 +178,15 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"the queue, which its page reads all the time", 3500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			entries, err := queue.New(pool, photolist.New(pool), nil).Entries(ctx, user)
 			return len(entries), err
+		}, 2},
+		{"what the gallery itself can do in the queue", 300, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			found, err := queue.New(pool, photolist.New(pool), nil).Jobs(ctx)
+			return len(found), err
+		}, 1},
+		{"a photo of the queue for a provider", 500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			batch, err := queue.New(pool, photolist.New(pool), nil).Next(ctx, queue.Worker{Actor: queue.Actor{UserID: user}, Provider: "home", Model: "example"},
+				queue.Wanted{Photos: 1, Minutes: 10})
+			return len(batch.Photos), err
 		}, 1},
 		{"photos of the queue for a model", 2600, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			batch, err := queue.New(pool, photolist.New(pool), nil).Next(ctx, worker, queue.Wanted{Photos: 8, Minutes: 10})
@@ -278,8 +287,8 @@ func jobQueue(t *testing.T, pool *pgxpool.Pool) *jobs.Repository {
 	return repository
 }
 
-// fillQueue adds an entry with all photos, of which 100,000 are finished. It returns
-// a claim on the next one.
+// fillQueue adds an entry with all photos, of which 100,000 are finished, and one with all
+// photos for a provider. It returns a claim on the next photo of the first one.
 func fillQueue(t *testing.T, pool *pgxpool.Pool, user string) (claim string) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `
@@ -300,6 +309,20 @@ func fillQueue(t *testing.T, pool *pgxpool.Pool, user string) (claim string) {
 		)
 		SELECT claim_id::text FROM added WHERE state = 'claimed'`, user).Scan(&claim); err != nil {
 		t.Fatal(err)
+	}
+	for _, statement := range []string{`
+		INSERT INTO carlina.embedding_provider_profiles (provider_key, kind, display_name, config_digest, requires_disclosure, state)
+		VALUES ('home', 'openai_compatible', 'At home', repeat('a', 64), FALSE, 'active')`, `
+		WITH entry AS (
+			INSERT INTO carlina.queue_entries (user_id, name, selection, details, provider, model, language, instructions, condition, facts, size, live, again, turn)
+			SELECT user_id, 'For a provider', selection, '{landmarks}', 'home', 'example', language, instructions, condition, facts, size, live, again, 2
+			FROM carlina.queue_entries RETURNING entry_id
+		)
+		INSERT INTO carlina.queue_photos (entry_id, asset_id, position) SELECT entry.entry_id, asset_id, position FROM entry, carlina.queue_photos`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return claim
 }
