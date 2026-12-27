@@ -82,17 +82,20 @@ func (renderer *Renderer) RenderPreviews(
 	}
 	defer os.RemoveAll(directory)
 	descriptor, _ := sourceDescriptor(source.Format)
-	original := stagedSourcePath(directory, descriptor)
-	if err := copyVerifiedSource(ctx, original, InspectionSource{
-		Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format,
-	}, renderer.options.MaximumSourceBytes); err != nil {
-		return err
+	original := source.verified
+	if original == "" {
+		original = stagedSourcePath(directory, descriptor)
+		if err := copyVerifiedSource(ctx, original, InspectionSource{
+			Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format,
+		}, renderer.options.MaximumSourceBytes); err != nil {
+			return err
+		}
 	}
 	return renderer.renderPreviews(ctx, directory, original, descriptor, source.Width, source.Height, sizes, use)
 }
 
-// renderPreviews works on an original that already lies in the private
-// directory. The width and height are those of the upright photo.
+// renderPreviews reads a checked original on the local disk and works in the
+// private directory. The width and height are those of the upright photo.
 func (renderer *Renderer) renderPreviews(
 	ctx context.Context, directory, original string, format imageformat.Descriptor, width, height int,
 	sizes []PreviewSize, use func(PreviewFile) error,

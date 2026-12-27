@@ -172,20 +172,49 @@ func (worker *MediaWorker) renderPreviews(
 	}
 	defer original.Reader.Close() //nolint:errcheck // Only read.
 
-	ids, err := worker.options.Previews.Reserve(ctx, work.StoreID, len(work.Sizes))
-	if err != nil {
-		return nil, nil, err
-	}
 	source := work.Source
 	source.Reader = original.Reader
-	renderContext, finishRender := observability.Start(ctx, observability.MediaRender)
-	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, source, work.Sizes, func(file media.PreviewFile) error {
+	pictures, err = worker.makePictures(ctx, destination, work, source)
+	return pictures, nil, err
+}
+
+// makeNewPreviews makes the previews of a photo while it is read. If that does
+// not work, the photo is shown all the same, and a job tries again. Reading the
+// photo has decoded it before, so its memory is enough for this too.
+func (worker *MediaWorker) makeNewPreviews(
+	ctx context.Context, target catalog.InspectionTarget, original media.Original,
+) previews.Finished {
+	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
+		return previews.Finished{}
+	}
+	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
+	destination, exists := worker.stores[work.BackendKey]
+	if err != nil || !exists {
+		return previews.Finished{}
+	}
+	pictures, err := worker.makePictures(ctx, destination, work, original)
+	if err != nil {
+		return previews.Finished{}
+	}
+	return previews.Finished{Work: work, Pictures: pictures}
+}
+
+// makePictures writes the files of the wanted pictures.
+func (worker *MediaWorker) makePictures(
+	ctx context.Context, destination storage.ObjectStore, work previews.Work, original media.Original,
+) (pictures []previews.Picture, err error) {
+	ids, err := worker.options.Previews.Reserve(ctx, work.StoreID, len(work.Sizes))
+	if err != nil {
+		return nil, err
+	}
+	renderContext, finish := observability.Start(ctx, observability.MediaRender)
+	defer func() { finish(observability.OutcomeForError(err)) }()
+	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, original, work.Sizes, func(file media.PreviewFile) error {
 		picture, err := storePreview(ctx, destination, ids[len(pictures)], file)
 		pictures = append(pictures, picture)
 		return err
 	})
-	finishRender(observability.OutcomeForError(err))
-	return pictures, nil, err
+	return pictures, err
 }
 
 func storePreview(ctx context.Context, store storage.ObjectStore, id string, file media.PreviewFile) (previews.Picture, error) {

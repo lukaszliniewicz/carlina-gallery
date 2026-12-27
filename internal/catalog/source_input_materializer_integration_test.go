@@ -25,6 +25,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -178,7 +179,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	completed, err := repository.CompleteInspection(ctx, inspectionJob.CurrentLease(), inspectionTarget, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: config.Width, SourceHeight: config.Height,
 		Width: config.Width, Height: config.Height, Orientation: 1,
-	})
+	}, previews.Finished{})
 	if err != nil || completed.State != jobs.StateSucceeded {
 		t.Fatalf("CompleteInspection(source witness) = %+v, %v", completed, err)
 	}

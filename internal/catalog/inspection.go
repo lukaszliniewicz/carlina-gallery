@@ -36,14 +36,6 @@ type InspectionTarget struct {
 	// SourceFormat is the closed normalized source format. The persisted
 	// filename and media type never cross the catalog/worker boundary.
 	SourceFormat imageformat.Format
-	// Inspection facts are set only by CompleteInspection, after the result has
-	// passed its catalog boundary validation. They let typed policies plan from the
-	// same immutable source facts which are published in this transaction.
-	SourceWidth  int
-	SourceHeight int
-	Width        int
-	Height       int
-	Orientation  int
 }
 
 // LoadInspectionTarget resolves only a currently leased media.inspect job and
@@ -107,13 +99,15 @@ func resolveTargetSourceFormat(filename, mediaType string) (imageformat.Format, 
 	return descriptor.Format, nil
 }
 
-// CompleteInspection atomically publishes normalized revision/location facts,
-// transitions the fenced job, and appends a coordinate-free asset event.
+// CompleteInspection shows a photo that was read: its facts, its place and the
+// pictures that were made on the way, all in one transaction that also ends the
+// job.
 func (repository *Repository) CompleteInspection(
 	ctx context.Context,
 	lease jobs.Lease,
 	target InspectionTarget,
 	inspection media.Inspection,
+	pictures previews.Finished,
 ) (jobs.Job, error) {
 	if target.JobID != lease.JobID {
 		return jobs.Job{}, fmt.Errorf("media inspection target does not match the claimed job")
@@ -253,7 +247,7 @@ func (repository *Repository) CompleteInspection(
 		target.RevisionID, inspection.Version, locationPoint); err != nil {
 		return jobs.Job{}, err
 	}
-	if _, err := previews.Request(ctx, transaction, []string{target.AssetID}, false, previews.PriorityNew); err != nil {
+	if err := previews.PublishNew(ctx, transaction, target.AssetID, pictures); err != nil {
 		return jobs.Job{}, err
 	}
 	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})

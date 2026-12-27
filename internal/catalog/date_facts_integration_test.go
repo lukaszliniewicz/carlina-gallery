@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
@@ -158,7 +159,7 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 	inspection := media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 1, SourceHeight: 1, Width: 1, Height: 1, Orientation: 1,
 	}
-	if _, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection); !errors.Is(err, ErrSourceAuthorityLost) {
+	if _, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection, previews.Finished{}); !errors.Is(err, ErrSourceAuthorityLost) {
 		t.Fatalf("CompleteInspection(changed source) error = %v, want ErrSourceAuthorityLost", err)
 	}
 	var state, jobState string
@@ -175,7 +176,7 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, snapshot); err != nil {
 		t.Fatal(err)
 	}
-	completed, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection)
+	completed, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection, previews.Finished{})
 	if err != nil || completed.State != jobs.StateSucceeded {
 		t.Fatalf("CompleteInspection() = %+v, %v", completed, err)
 	}

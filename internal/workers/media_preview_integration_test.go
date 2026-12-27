@@ -21,13 +21,11 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -43,6 +41,7 @@ type previewFixture struct {
 	root     string
 	worker   *MediaWorker
 	photos   int
+	opened   int // how often the worker opened an original
 	// before runs in place of rendering and may refuse it.
 	before func(context.Context) error
 }
@@ -66,13 +65,25 @@ func newPreviewFixture(t *testing.T) *previewFixture {
 	}
 	f.Gallery = testsupport.NewGallery(t, pool, "photos")
 	f.previews = previews.New(pool, f.queue)
-	f.worker, err = NewMedia(f.catalog, f.queue, []storage.ObjectStore{f.store}, fixedInspector{}, MediaOptions{
+	inspector := fixedInspector{result: media.Inspection{Version: media.InspectionVersion,
+		SourceWidth: 3, SourceHeight: 2, Width: 3, Height: 2, Orientation: 1}}
+	f.worker, err = NewMedia(f.catalog, f.queue, []storage.ObjectStore{countingStore{f.store, &f.opened}}, inspector, MediaOptions{
 		WorkerID: "test", Previews: f.previews, PreviewRenderer: f,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return f
+}
+
+type countingStore struct {
+	storage.ObjectStore
+	opened *int
+}
+
+func (store countingStore) Open(ctx context.Context, key string, offset, length int64) (storage.ReadResult, error) {
+	*store.opened++
+	return store.ObjectStore.Open(ctx, key, offset, length)
 }
 
 func (f *previewFixture) RenderPreviews(
@@ -118,6 +129,25 @@ func (f *previewFixture) unseenPhoto(t *testing.T) testsupport.Photo {
 		t.Fatal(err)
 	}
 	return photo
+}
+
+// upload adds a photo that nobody has read yet.
+func (f *previewFixture) upload(t *testing.T) (photo testsupport.Photo) {
+	t.Helper()
+	ingestor, err := catalog.NewIngestor(f.catalog, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.photos++
+	content := fmt.Appendf([]byte("\xff\xd8\xff\xe0"), "upload %d", f.photos)
+	added, err := ingestor.Ingest(t.Context(), catalog.UploadRequest{
+		MaximumBytes: 1 << 20, LibraryID: f.LibraryID, IdempotencyKey: fmt.Sprintf("upload-%d", f.photos),
+		Filename: "photo.jpg", MediaType: "image/jpeg",
+	}, bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testsupport.Photo{AssetID: added.AssetID, RevisionID: added.RevisionID}
 }
 
 func (f *previewFixture) request(t *testing.T, photo testsupport.Photo) (state previews.State) {
@@ -227,6 +257,61 @@ func TestPreviewWorkerPublishesFiles(t *testing.T) {
 		}
 	}
 	f.run(t, MediaSummary{})
+}
+
+// An original may be on the other side of a slow network. It is opened once.
+func TestNewPhotoGetsItsPreviewsWhileItIsRead(t *testing.T) {
+	f := newPreviewFixture(t)
+	photo := f.upload(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if set := f.set(t, photo); set.Small == nil || set.Medium == nil || set.Large != nil || f.opened != 1 {
+		t.Fatalf("previews = %+v after opening the original %d times", set, f.opened)
+	}
+	f.run(t, MediaSummary{})
+	f.passTime(t, "30 days")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 2 {
+		t.Fatalf("files of the new photo: %v", files)
+	}
+	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := browser.Timeline(t.Context(), f.UserID, catalog.TimelineOptions{Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Previews.Small == nil || page.Items[0].Previews.Medium == nil {
+		t.Fatalf("timeline = %+v, %v", page, err)
+	}
+}
+
+func TestNewVersionOfAPhotoReplacesEveryPreview(t *testing.T) {
+	f := newPreviewFixture(t)
+	photo := f.upload(t)
+	f.AddPreview(t, photo, "large")
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if set := f.set(t, photo); set.Small == nil || set.Medium == nil || set.Large == nil || f.opened != 1 {
+		t.Fatalf("previews = %+v after opening the original %d times", set, f.opened)
+	}
+}
+
+func TestPhotoIsShownWhenItsPreviewsFail(t *testing.T) {
+	f := newPreviewFixture(t)
+	photo := f.upload(t)
+	f.before = func(context.Context) error {
+		return &media.RenderError{Code: "media.preview_encode", Message: "preview could not be encoded", Retryable: true}
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	var state string
+	if err := f.pool.QueryRow(t.Context(), `SELECT state FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, photo.RevisionID).Scan(&state); err != nil || state != "ready" {
+		t.Fatalf("the photo is %q, %v", state, err)
+	}
+	if set := f.set(t, photo); set != (previews.Set{}) {
+		t.Fatalf("previews = %+v", set)
+	}
+	f.before = func(context.Context) error { return nil }
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if set := f.set(t, photo); set.Small == nil || set.Medium == nil {
+		t.Fatalf("previews = %+v", set)
+	}
 }
 
 func TestPreviewWorkerDropsAPhotoThatChangedMeanwhile(t *testing.T) {
@@ -445,40 +530,5 @@ func TestMaintainPreviewsWaitsBetweenRounds(t *testing.T) {
 	}
 	if job := f.job(t, added); job.State != jobs.StateQueued || job.Priority != 100 {
 		t.Fatalf("job = %+v", job)
-	}
-}
-
-func TestAnUploadedPhotoGetsItsPreviews(t *testing.T) {
-	f := newPreviewFixture(t)
-	content, err := testmedia.InspectionJPEG()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ingestor, err := catalog.NewIngestor(f.catalog, f.store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uploaded, err := ingestor.Ingest(t.Context(), catalog.UploadRequest{
-		LibraryID: f.LibraryID, IdempotencyKey: "upload", Filename: "photo.jpg", MediaType: "image/jpeg", MaximumBytes: 1 << 20,
-	}, bytes.NewReader(content))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.worker.inspector = fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{
-		Version: media.InspectionVersion, SourceWidth: 24, SourceHeight: 16, Width: 24, Height: 16, Orientation: 1,
-	}}
-	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	photo := testsupport.Photo{AssetID: uploaded.AssetID, RevisionID: uploaded.RevisionID}
-	if job := f.job(t, photo); job.State != jobs.StateQueued || job.Priority != previews.PriorityNew {
-		t.Fatalf("job = %+v", job)
-	}
-	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := browser.Timeline(t.Context(), f.UserID, catalog.TimelineOptions{Limit: 10})
-	if err != nil || len(page.Items) != 1 || page.Items[0].Previews.Small == nil || page.Items[0].Previews.Medium == nil {
-		t.Fatalf("timeline = %+v, %v", page, err)
 	}
 }

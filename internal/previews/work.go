@@ -74,6 +74,50 @@ func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, err
 	return work, nil
 }
 
+// Finished holds the pictures that were made while a photo was read. It is
+// empty if there are none.
+type Finished struct {
+	Work     Work
+	Pictures []Picture
+}
+
+// LoadNew works out the previews of a photo that is being read, so that they are
+// made from the copy of the original that the reader has. A photo whose older
+// version had a large preview gets one again. There are no sizes while the
+// library has no store that takes new files.
+func (repository *Repository) LoadNew(ctx context.Context, assetID, libraryID, revisionID string) (Work, error) {
+	chosen, err := repository.Settings(ctx)
+	if err != nil {
+		return Work{}, err
+	}
+	work := Work{AssetID: assetID, LibraryID: libraryID, RevisionID: revisionID, round: chosen.Round}
+	var large bool
+	err = repository.pool.QueryRow(ctx, `
+		SELECT store.store_id::text, store.backend_key,
+			EXISTS (SELECT FROM carlina.previews WHERE asset_id = $2::uuid AND size = 'large')
+		FROM carlina.libraries AS library
+		JOIN carlina.stores AS store ON store.store_id = library.preview_store_id AND store.state = 'active'
+		WHERE library.library_id = $1::uuid`, libraryID, assetID).Scan(&work.StoreID, &work.BackendKey, &large)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return work, nil
+	}
+	if err != nil {
+		return Work{}, fmt.Errorf("load previews of a new photo: %w", err)
+	}
+	work.Sizes = missing(nil, jobPayload{Large: large}, chosen)
+	return work, nil
+}
+
+// PublishNew shows the new pictures in the transaction that shows the photo. If
+// there are none, a job makes them.
+func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, made Finished) error {
+	if len(made.Pictures) == 0 {
+		_, err := Request(ctx, transaction, []string{assetID}, false, PriorityNew)
+		return err
+	}
+	return replace(ctx, transaction, made.Work, made.Pictures)
+}
+
 // Reserve returns the IDs for new pictures. Their files are on the list of
 // files to delete until Publish takes them off, so nothing stays behind when
 // the worker stops in between.
