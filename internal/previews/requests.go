@@ -93,10 +93,13 @@ func request(
 			WHERE `+mayHavePreviews+`
 		), requested AS (
 			INSERT INTO carlina.jobs AS job (queue, kind, idempotency_key, priority, payload, available_at)
-			SELECT 'media', '`+JobKind+`', 'preview:' || asset_id, $3,
+			SELECT 'media', '`+JobKind+`', 'preview:' || asset_id, $3::smallint,
 				$2::jsonb || jsonb_build_object('asset_id', asset_id),
-				-- Photos of one request are made in the order in which they were given.
-				statement_timestamp() + position * interval '1 microsecond'
+				-- Photos of one request are made in the order in which they were given. What
+				-- somebody looks at now comes before what they have scrolled past, so for
+				-- them the time runs backwards.
+				CASE WHEN $3::smallint < $5::smallint THEN statement_timestamp() ELSE timestamptz '2000-01-01Z' - (statement_timestamp() - timestamptz '2000-01-01Z') END
+					+ position * interval '1 microsecond'
 			FROM photo WHERE NOT failed
 			ORDER BY asset_id
 			ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO UPDATE
@@ -110,13 +113,13 @@ func request(
 				last_error_message = CASE WHEN job.finished_at IS NULL THEN job.last_error_message END,
 				finished_at = NULL,
 				updated_at = statement_timestamp()
-			-- Pages ask again and again while they wait. That must not write.
+			-- Pages ask again and again while they wait. That must not write every time.
 			WHERE job.finished_at IS NOT NULL OR job.priority < excluded.priority
 			   OR NOT job.payload @> excluded.payload
-			   OR (job.state = 'queued' AND job.available_at > excluded.available_at)
+			   OR (job.state = 'queued' AND job.available_at > excluded.available_at + interval '3 seconds')
 		)
 		SELECT asset_id::text, CASE WHEN failed THEN 'failed' WHEN job_state = 'running' THEN 'making' ELSE 'waiting' END
-		FROM photo`, assetIDs, flags, priority, revive)
+		FROM photo`, assetIDs, flags, priority, revive, PriorityNext)
 	if err != nil {
 		return nil, fmt.Errorf("request previews: %w", err)
 	}

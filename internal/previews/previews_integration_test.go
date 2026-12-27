@@ -251,6 +251,36 @@ func TestRequestKeepsTheOrderOfThePage(t *testing.T) {
 	}
 }
 
+// Somebody who scrolls through a new gallery asks for many photos in a few seconds,
+// and looks at the last ones.
+func TestWhatIsOnTheScreenComesFirst(t *testing.T) {
+	f := newFixture(t)
+	passed, below, seen := f.photo(t), f.photo(t), f.photo(t)
+	f.request(t, passed, false, PriorityOpen)
+	f.request(t, below, false, PriorityOpen)
+	f.request(t, seen, false, PriorityOpen)
+	written := func() (last time.Time) {
+		t.Helper()
+		if err := f.pool.QueryRow(t.Context(), `SELECT max(updated_at) FROM carlina.jobs`).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		return last
+	}
+	before := written()
+	f.request(t, passed, false, PriorityOpen)
+	if !written().Equal(before) {
+		t.Error("a page that asks again at once writes again")
+	}
+	// Some seconds later, somebody has gone back up.
+	f.exec(t, `UPDATE carlina.jobs SET available_at = available_at + interval '4 seconds'`)
+	f.request(t, passed, false, PriorityOpen)
+	for _, photo := range []testsupport.Photo{passed, seen, below} {
+		if _, work := f.load(t); work.AssetID != photo.AssetID {
+			t.Fatalf("photo %s came too early", work.AssetID)
+		}
+	}
+}
+
 func TestRequestLeavesOutPhotosWithoutPreviews(t *testing.T) {
 	f := newFixture(t)
 	trashed, unread, withdrawn := f.photo(t), f.photo(t), f.AddFolderPhoto(t, f.original())
