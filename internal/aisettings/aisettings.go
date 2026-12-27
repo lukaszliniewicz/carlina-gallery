@@ -358,16 +358,18 @@ func (service *Service) CheckAll(ctx context.Context) ([]providers.ProbeResult, 
 }
 
 func (service *Service) check(ctx context.Context, key string) ([]providers.ProbeResult, error) {
+	// The spaces come first. A provider that changes after that has another digest,
+	// so nothing about the former one is saved for it.
+	spaces, err := service.search.ListSpaces(ctx)
+	if err != nil {
+		return nil, err
+	}
 	current, err := service.current(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if key != "" && current.record.find(key) < 0 {
 		return nil, ErrNotFound
-	}
-	spaces, err := service.search.ListSpaces(ctx)
-	if err != nil {
-		return nil, err
 	}
 	if key != "" {
 		spaces = slices.DeleteFunc(spaces, func(space search.Space) bool { return space.ProviderKey != key })
