@@ -26,8 +26,8 @@ import (
 // An invented tree of photos goes through random events, between scans and
 // during them: files and folders move, swap names, are edited, replaced,
 // uploaded, deleted and restored. Drives and Nextcloud go away and come back,
-// folders cannot be read, and the worker is killed before or after any
-// transaction. After every scan, a photo whose file exists is there and is the
+// folders cannot be read, Nextcloud leaves something out of an answer, and the
+// worker is killed before or after any transaction. After every scan, a photo whose file exists is there and is the
 // same photo. When everything has calmed down, the database equals the tree, and
 // another scan writes nothing but the row of the source.
 //
@@ -63,6 +63,7 @@ func TestScansOfAnInventedTree(t *testing.T) {
 			}
 			tree.comeBack()
 			tree.settle()
+			tree.scan() // looks again at folders that something has left
 			before := tree.g.rows(t)
 			tree.scan()
 			if after := tree.g.rows(t); after != before {
@@ -88,10 +89,11 @@ type inventedFile struct {
 	// moved: it was in another place at the last quiet scan, and edited: it had
 	// other content.
 	moved, edited bool
-	// hidden: it has moved to a folder that nobody could read since then.
+	// hidden: it has moved to a folder that nobody could read since then. Another
+	// file at its old place may have become its photo.
 	hidden bool
-	// overtaken counts how often the file moved while a scan was under way. Twice
-	// in a row can hide it for a moment.
+	// overtaken counts how often the file moved while a scan was under way, or was
+	// left out of an answer. Twice in a row can hide it for a moment.
 	overtaken int
 	// restore takes the file out of the trash of Nextcloud.
 	restore func()
@@ -115,6 +117,10 @@ type inventedTree struct {
 	forbidden string // a folder that cannot be read
 	killer    *killer
 	busy      bool // an event happens during a scan
+
+	known map[string]bool // folders that are where the last quiet scan saw them
+	// Two answers have to agree, so there is one bad one between two quiet scans.
+	badAnswer, hadBadAnswer bool
 }
 
 func newInventedTree(t *testing.T, seed uint64) *inventedTree {
@@ -136,7 +142,7 @@ func newInventedTree(t *testing.T, seed uint64) *inventedTree {
 		tree.where, tree.sourceID = "cloud:", g.nextcloud
 	}
 	g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 year' WHERE source_binding_id <> $1::uuid`, tree.sourceID)
-	g.cloud.Fault = tree.request
+	g.cloud.Fault, g.cloud.LeaveOut = tree.request, tree.leaveOut
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("this happened:\n%s", strings.Join(tree.history, "\n"))
@@ -160,6 +166,7 @@ func (tree *inventedTree) request(request, name string) error {
 	if tree.busy {
 		return nil // an upload looks for its own file
 	}
+	tree.badAnswer = false
 	if tree.killer.disturb != nil && tree.random.IntN(3) == 0 {
 		tree.killer.disturb()
 	}
@@ -169,7 +176,27 @@ func (tree *inventedTree) request(request, name string) error {
 	if tree.forbidden != "" && request == "list" && strings.HasPrefix(name+"/", cloudFolder+tree.forbidden+"/") {
 		return nextcloud.ErrDAVForbidden
 	}
+	if request == "list" && tree.killer.disturb != nil && !tree.hadBadAnswer && tree.random.IntN(6) == 0 {
+		tree.badAnswer, tree.hadBadAnswer = true, true
+	}
 	return nil
+}
+
+// leaveOut drops some of what the gallery knows from a bad answer. Something new
+// in it would stay unknown until the folder changes again.
+func (tree *inventedTree) leaveOut(name string) bool {
+	name = strings.TrimPrefix(name, cloudFolder)
+	file := tree.files[name]
+	if !tree.badAnswer || !(tree.known[name] || (file != nil && file.seen && file.recognised && !file.moved)) || tree.random.IntN(2) == 0 {
+		return false
+	}
+	tree.note("    Nextcloud leaves out %s", name)
+	for _, file := range tree.files {
+		if strings.HasPrefix(file.path+"/", name+"/") {
+			file.overtaken++
+		}
+	}
+	return true
 }
 
 // Places. A path begins with a slash and is relative to the chosen folder.
@@ -341,6 +368,7 @@ func (tree *inventedTree) moveFolder() {
 	}
 	tree.note("move the folder %s to %s", from, to)
 	tree.rename(from, to)
+	tree.forgetFolder(from)
 	for _, folder := range slices.Collect(maps.Keys(tree.folders)) {
 		if inside, found := strings.CutPrefix(folder+"/", from+"/"); found {
 			delete(tree.folders, folder)
@@ -354,6 +382,10 @@ func (tree *inventedTree) moveFolder() {
 			tree.files[file.path] = file
 		}
 	}
+}
+
+func (tree *inventedTree) forgetFolder(folder string) {
+	maps.DeleteFunc(tree.known, func(name string, _ bool) bool { return strings.HasPrefix(name+"/", folder+"/") })
 }
 
 func (tree *inventedTree) removeFile() {
@@ -375,6 +407,7 @@ func (tree *inventedTree) removeFolder() {
 	}
 	tree.note("delete the folder %s", folder)
 	tree.discard(folder)
+	tree.forgetFolder(folder)
 	maps.DeleteFunc(tree.folders, func(name string, _ bool) bool { return strings.HasPrefix(name+"/", folder+"/") })
 	maps.DeleteFunc(tree.files, func(name string, _ *inventedFile) bool { return strings.HasPrefix(name, folder+"/") })
 }
@@ -425,7 +458,7 @@ func (tree *inventedTree) trash() {
 		return
 	}
 	file := tree.anyFile(func(file *inventedFile) bool {
-		return file.photo != "" && file.recognised && !file.moved && file.overtaken == 0
+		return file.photo != "" && file.seen && file.recognised && !file.moved && file.overtaken == 0
 	})
 	if file == nil {
 		return
@@ -671,7 +704,7 @@ func (tree *inventedTree) settle() {
 		if want := photoTime.Add(time.Duration(file.age) * time.Minute); !exists || photo.Bytes != int64(len(jpegHeader+file.content)) || !photo.ModifiedAt.Equal(want) {
 			tree.t.Fatalf("the photo of %s is %+v (found: %t), want %d bytes of %s", name, photo, exists, len(jpegHeader+file.content), want)
 		}
-		if file.photo != "" && file.photo != photo.ID {
+		if file.photo != "" && file.photo != photo.ID && !file.hidden {
 			tree.t.Fatalf("%s is another photo now: %s, not %s", name, photo.ID, file.photo)
 		}
 		file.photo = photo.ID
@@ -692,6 +725,12 @@ func (tree *inventedTree) settle() {
 	}
 	if want := slices.Sorted(maps.Keys(tree.folders)); !slices.Equal(folders, want) {
 		tree.t.Fatalf("the folders are %v, want %v", folders, want)
+	}
+	tree.known, tree.hadBadAnswer = maps.Clone(tree.folders), false
+	for _, file := range tree.deleted {
+		if photos[file.photo].Active {
+			file.photo = "" // another file with its name has taken it over
+		}
 	}
 }
 
@@ -719,8 +758,8 @@ func (killer *killer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pg
 	return context.WithValue(ctx, committing{}, true)
 }
 
-func (killer *killer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ctx.Value(committing{}) == nil {
+func (killer *killer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, commit pgx.TraceQueryEndData) {
+	if ctx.Value(committing{}) == nil || commit.Err != nil { // it still has its locks
 		return
 	}
 	if killer.kill != nil && killer.commits == 0 {

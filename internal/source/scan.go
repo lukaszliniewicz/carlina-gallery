@@ -55,8 +55,11 @@ type scan struct {
 	libraryID string
 	source    sourceAccess
 	startedAt time.Time
-	tree      tree
-	binding   nextcloudBinding
+	// lastEnd is when the last scan ended that went through the whole source. Only
+	// what was missing by then can be gone.
+	lastEnd time.Time
+	tree    tree
+	binding nextcloudBinding
 
 	policyID  string
 	selection *CompiledSelection
@@ -65,6 +68,9 @@ type scan struct {
 	// Nextcloud the database knows them.
 	waiting      []scanFolder
 	lastProgress time.Time
+	// missed: some folder has to be listed again, because something in it was
+	// missing for the first time.
+	missed bool
 }
 
 // RunScans looks through all sources, each of them at the interval that the
@@ -246,7 +252,8 @@ func (scan *scan) begin(ctx context.Context) error {
 			UPDATE carlina.source_bindings
 			SET scan_started_at = clock_timestamp(), folders_left = COALESCE(folders_left, 0),
 				full_check_at = CASE WHEN $2 OR full_check_at IS NULL THEN clock_timestamp() ELSE full_check_at END
-			WHERE source_binding_id = $1::uuid RETURNING scan_started_at`, scan.sourceID, fullCheck).Scan(&scan.startedAt); err != nil {
+			WHERE source_binding_id = $1::uuid RETURNING scan_started_at, COALESCE(scan_finished_at, 'epoch')`,
+			scan.sourceID, fullCheck).Scan(&scan.startedAt, &scan.lastEnd); err != nil {
 			return fmt.Errorf("begin a scan: %w", err)
 		}
 		return nil
@@ -421,13 +428,14 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 }
 
 // finish draws the conclusions. What was not found where it was, and nowhere
-// else since then, is gone only if that was so before this scan began: it can
-// have moved to a folder that had been looked at before. So a scan that misses
-// something is followed by another one at once. Nothing is concluded about a
-// folder that could not be compared this time.
+// else since then, is gone only if a complete scan has missed it before: it can
+// have moved to a folder that had been looked at already. So a scan that misses
+// something is followed by another one at once, which lists the same folders
+// again. Nothing is concluded about a folder that could not be compared this time.
 func (scan *scan) finish(ctx context.Context) error {
 	const (
-		compared    = `folder.listed_etag IS NOT DISTINCT FROM folder.etag`
+		compared    = `(folder.listed_etag IS NOT DISTINCT FROM folder.etag)`
+		aboveFile   = `starts_with(file.path, rtrim(folder.path, '/') || '/')`
 		goneFolders = `
 			SELECT gone.folder_id FROM carlina.source_folders AS gone
 			JOIN carlina.source_folders AS folder ON folder.folder_id = gone.parent_id AND ` + compared + `
@@ -443,7 +451,11 @@ func (scan *scan) finish(ctx context.Context) error {
 					SELECT file.source_object_id FROM carlina.source_objects AS file
 					LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = file.folder_id
 					WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active'
-					  AND file.absent_since < $2 AND (folder.folder_id IS NULL OR `+compared+`)
+					  AND file.absent_since < $2
+					  AND CASE WHEN folder.folder_id IS NOT NULL THEN `+compared+` ELSE NOT EXISTS (
+						SELECT FROM carlina.source_folders AS folder
+						WHERE folder.source_binding_id = $1::uuid AND `+aboveFile+`
+						  AND folder.absent_since IS NULL AND NOT `+compared+`) END
 					UNION ALL
 					SELECT file.source_object_id FROM gone JOIN carlina.source_objects AS file ON file.folder_id = gone.folder_id
 					WHERE file.state = 'active' AND file.mutation_state = 'active'
@@ -451,7 +463,7 @@ func (scan *scan) finish(ctx context.Context) error {
 				)
 				UPDATE carlina.source_objects AS file
 				SET state = 'missing', missing_at = clock_timestamp(), absent_since = NULL, folder_id = NULL, updated_at = clock_timestamp()
-				WHERE source_object_id IN (SELECT source_object_id FROM lost)`, scan.sourceID, scan.startedAt, scanWrites)
+				WHERE source_object_id IN (SELECT source_object_id FROM lost)`, scan.sourceID, scan.lastEnd, scanWrites)
 			more = command.RowsAffected() > 0
 			return err
 		}); err != nil {
@@ -460,15 +472,27 @@ func (scan *scan) finish(ctx context.Context) error {
 	}
 	err := scan.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM carlina.source_folders WHERE folder_id IN (`+goneFolders+`)`, scan.sourceID, scan.startedAt); err != nil {
+			DELETE FROM carlina.source_folders WHERE folder_id IN (`+goneFolders+`)`, scan.sourceID, scan.lastEnd); err != nil {
 			return err
 		}
-		// No folder can tell whether these files still exist.
+		// These files were uploaded to a folder that was not known yet, or theirs is
+		// gone. The next scan lists all folders above them again.
 		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.source_objects SET absent_since = clock_timestamp()
-			WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active'
-			  AND folder_id IS NULL AND absent_since IS NULL`, scan.sourceID); err != nil {
+			WITH file AS (
+				UPDATE carlina.source_objects SET absent_since = clock_timestamp()
+				WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active'
+				  AND folder_id IS NULL AND absent_since IS NULL
+				RETURNING path
+			)
+			UPDATE carlina.source_folders AS folder SET listed_etag = NULL
+			WHERE folder.source_binding_id = $1::uuid AND EXISTS (
+				SELECT FROM file WHERE `+aboveFile+`)`, scan.sourceID); err != nil {
 			return err
+		}
+		// What was missing before waits together with what is missing now.
+		undecidedSince := scan.lastEnd
+		if scan.missed {
+			undecidedSince = time.Time{}
 		}
 		// Whoever wants another scan has set its time since this one began.
 		_, err := tx.Exec(ctx, `
@@ -479,7 +503,7 @@ func (scan *scan) finish(ctx context.Context) error {
 					OR EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid
 						AND state = 'active' AND mutation_state = 'active' AND absent_since >= $2)
 					THEN clock_timestamp() ELSE clock_timestamp() + $3::interval END
-			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.startedAt, scan.interval)
+			WHERE source_binding_id = $1::uuid`, scan.sourceID, undecidedSince, scan.interval)
 		return err
 	})
 	if err != nil {
