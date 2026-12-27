@@ -18,6 +18,10 @@ import (
 //
 // The date is what a clock showed where the photo was taken: as somebody has
 // corrected it, or by the camera, the name of the file or the file itself.
+//
+// A photo that somebody moves to the trash or back is at once where it is going.
+// One that is being deleted for good is listed until it is gone, because the
+// deletion can fail.
 const listed = `
 	SELECT asset.asset_id, revision.revision_id, COALESCE(source_asset.source_binding_id, asset.library_id) AS origin_id,
 		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at,
@@ -33,11 +37,13 @@ const listed = `
 			WHEN revision.name_date IS NULL
 				THEN (EXTRACT(EPOCH FROM file.taken_at - revision.source_modified_at AT TIME ZONE 'UTC') / 60)::smallint
 			END AS taken_offset,
-		LEAST(2.5, GREATEST(0.5, revision.width::real / revision.height))::real AS proportion
+		LEAST(2.5, GREATEST(0.5, revision.width::real / revision.height))::real AS proportion,
+		CASE WHEN asset.state NOT IN ('active', 'restore_pending') THEN asset.trashed_at END AS trashed_at
 	FROM carlina.assets AS asset
 	JOIN carlina.libraries AS library ON library.library_id = asset.library_id
 	JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
-	JOIN carlina.blobs AS original ON original.blob_id = revision.blob_id AND original.state = 'available'
+	JOIN carlina.blobs AS original
+	  ON original.blob_id = revision.blob_id AND (original.state = 'available' OR asset.state = 'purge_pending')
 	CROSS JOIN LATERAL (SELECT revision.source_modified_at AT TIME ZONE library.time_zone AS taken_at) AS file
 	LEFT JOIN carlina.capture_date_correction_states AS correction_state ON correction_state.asset_id = asset.asset_id
 	LEFT JOIN carlina.capture_date_correction_revisions AS correction
@@ -48,10 +54,10 @@ const listed = `
 	LEFT JOIN carlina.source_selection_decisions AS source_selection_decision
 	  ON source_selection_decision.source_object_id = source_asset.source_object_id
 	 AND source_selection_decision.policy_id = source_binding.active_policy_id
-	WHERE asset.state = 'active'
-	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.PermittedFileSQL + ` END`
+	WHERE ` + access.ListedStateSQL + `
+	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.ListedFileSQL + ` END`
 
-const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset, proportion`
+const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset, proportion, trashed_at`
 
 // refreshLimit is how many photos Repair puts right in one transaction.
 const refreshLimit = 1000

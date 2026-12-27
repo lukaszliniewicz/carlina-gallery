@@ -183,6 +183,11 @@ func (gallery *Gallery) SetTrashed(t testing.TB, assetID string, trashed bool) {
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE carlina.source_objects SET mutation_state = CASE WHEN $2 THEN 'trashed' ELSE 'active' END
+			WHERE source_object_id = (SELECT source_object_id FROM carlina.source_assets WHERE asset_id = $1::uuid)`, assetID, trashed); err != nil {
+			return err
+		}
 		return list(ctx, tx, assetID)
 	})
 }

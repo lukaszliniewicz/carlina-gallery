@@ -22,6 +22,7 @@ type PhotoLists interface {
 	Details(ctx context.Context, userID, id string) (photolist.Details, error)
 	Albums(ctx context.Context, userID string) ([]photolist.Album, error)
 	Album(ctx context.Context, userID, id string) (photolist.Album, error)
+	Moves(ctx context.Context, userID string) (photolist.Moves, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 }
 
@@ -53,6 +54,10 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/photos/{photoID}", showList(dependencies, nil,
 		func(request *http.Request, userID string, _ url.Values) (any, error) {
 			return lists.Details(request.Context(), userID, request.PathValue("photoID"))
+		}))
+	mux.HandleFunc("GET /api/v1/photos/trash/problems", showList(dependencies, nil,
+		func(request *http.Request, userID string, _ url.Values) (any, error) {
+			return lists.Moves(request.Context(), userID)
 		}))
 	mux.HandleFunc("GET /api/v1/places", showList(dependencies, []string{"text"},
 		func(request *http.Request, _ string, values url.Values) (any, error) {

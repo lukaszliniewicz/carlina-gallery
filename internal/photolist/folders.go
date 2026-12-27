@@ -141,7 +141,7 @@ func (search *search) countFolders(ctx context.Context, folders string, argument
 		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, counted.example::text
 		FROM (
 			SELECT inside.top, count(*)::integer AS photos, any_value(photo.asset_id) AS example
-			FROM (`+folders+`) AS inside JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id
+			FROM (`+folders+`) AS inside JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id AND photo.trashed_at IS NULL
 			GROUP BY inside.top
 		) AS counted JOIN carlina.source_folders AS top ON top.folder_id = counted.top
 		ORDER BY lower(normalize(top.path, NFC)), top.folder_id`, argument)

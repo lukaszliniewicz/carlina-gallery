@@ -60,6 +60,9 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 	}
 	search := &search{transaction: transaction, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
 	search.where = search.of(func(origin) bool { return true })
+	if !selection.trash {
+		search.where += " AND photo.trashed_at IS NULL"
+	}
 	if selection.matches != nil {
 		matches, err := selection.matches(ctx, search)
 		if err != nil {

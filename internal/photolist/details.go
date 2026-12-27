@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,6 +30,12 @@ type Details struct {
 	LibraryFavourite bool         `json:"library_favourite"`
 	AddedBy          string       `json:"added_by,omitempty"`
 	May              May          `json:"may"`
+	Trashed          *Trashed     `json:"trashed,omitempty"`
+}
+
+type Trashed struct {
+	At time.Time `json:"at"`
+	By string    `json:"by,omitempty"`
 }
 
 type Location struct {
@@ -83,7 +90,8 @@ type Tag struct {
 type May struct {
 	Change bool `json:"change"`
 	// Correct is about the date and the place.
-	Correct  bool `json:"correct"`
+	Correct bool `json:"correct"`
+	// Trash is about moving it there, or out of it again.
 	Trash    bool `json:"trash"`
 	Download bool `json:"download"`
 }
@@ -162,6 +170,18 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 		return err
 	}
 	details.May.Download = true
+	if details.Photo.Trashed != nil {
+		details.May = May{Trash: details.May.Trash}
+		details.Trashed = &Trashed{At: *details.Photo.Trashed}
+		if err := transaction.QueryRow(ctx, `
+			SELECT COALESCE((
+				SELECT person.display_name FROM carlina.source_mutation_intents AS move
+				JOIN carlina.users AS person ON person.user_id = move.created_by_user_id
+				WHERE move.asset_id = $1::uuid AND move.operation = 'trash' ORDER BY move.created_at DESC LIMIT 1), '')`,
+			details.Photo.ID).Scan(&details.Trashed.By); err != nil {
+			return err
+		}
+	}
 	if latitude != nil && longitude != nil {
 		located.Latitude, located.Longitude = *latitude, *longitude
 		details.Location = &located

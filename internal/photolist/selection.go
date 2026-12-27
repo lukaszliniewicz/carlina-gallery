@@ -48,8 +48,11 @@ func (err InputError) Error() string { return string(err) }
 //	{"rating": {"min": 4, "of": "mine" or "library"}}, without "of" as the lists show it
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
 //	{"photos": [IDs]}
+//	{"trashed": true} for the trash, which is in no selection without this condition
 type Selection struct {
 	matches condition
+	// trash says that there is a condition about the trash.
+	trash bool
 	// album is the one album whose photos these are, or some of them.
 	album string
 }
@@ -76,17 +79,32 @@ func ParseSelection(text string) (Selection, error) {
 		All []part
 	}
 	_ = json.Unmarshal([]byte(text), &parts) // it was valid just now
-	selection := Selection{matches: matches}
+	selection := Selection{matches: matches, trash: parser.trash}
 	for _, part := range append(parts.All, parts.part) {
 		if part.Album != "" && selection.album != "" {
-			return Selection{matches: matches}, nil
+			selection.album = ""
+			return selection, nil
 		}
 		selection.album = cmp.Or(selection.album, part.Album)
 	}
 	return selection, nil
 }
 
-type parser struct{ conditions int }
+// fits says what is wrong with an order for this selection.
+func (selection Selection) fits(sort string) error {
+	if sort == "album" && selection.album == "" {
+		return InputError(`only the photos of one album have the order "album"`)
+	}
+	if sort == "trashed" && !selection.trash {
+		return InputError(`only the trash has the order "trashed"`)
+	}
+	return nil
+}
+
+type parser struct {
+	conditions int
+	trash      bool
+}
 
 func (parser *parser) count(more int) error {
 	if parser.conditions += more; parser.conditions > maximumConditions {
@@ -192,6 +210,9 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		})
 	case "words":
 		return parser.withText(given, name, (*search).words)
+	case "trashed":
+		parser.trash = true
+		return yesOrNo(given, name, func(*search) string { return "photo.trashed_at IS NOT NULL" })
 	case "photos":
 		var ids []pgtype.UUID
 		if err := given.take(name, &ids); err != nil {

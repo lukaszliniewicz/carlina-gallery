@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // This file is deliberately separate from the focused Trash tests.  It uses
@@ -200,6 +202,7 @@ func TestTrashAcceptanceAuthorityMatrixPostgreSQL(t *testing.T) {
 			if err := test.mutate(ctx, pool, f); err != nil {
 				t.Fatalf("authority mutation: %v", err)
 			}
+			testsupport.Relist(t, pool, f.AssetID)
 			assertTrashHidden(t, ctx, repository, f.Actor, f.AssetID)
 		})
 	}
@@ -328,6 +331,9 @@ func completeManagedTrashAt(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	for _, fixture := range fixtures {
+		testsupport.Relist(t, pool, fixture.AssetID)
 	}
 }
 

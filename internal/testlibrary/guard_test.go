@@ -91,6 +91,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		}, 8},
 		{"months", 3500, months(photolist.Selection{}), 130_072},
 		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 17_762},
+		{"trash as a list", 2000, list(photolist.Query{Limit: 200, Sort: "trashed", Selection: choose(t, `{"trashed":true}`)}), 200},
 		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			repository, err := sourcemutation.NewRepository(pool, queue(t, pool))
 			if err != nil {
