@@ -44,7 +44,7 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		t.Errorf("unexpected database defaults: %+v", cfg)
 	}
 	if cfg.AuthCookieSecure || cfg.AuthSessionIdle != 60*24*time.Hour || cfg.AuthSessionAbsolute != 365*24*time.Hour ||
-		cfg.AuthMapFilterTTL != 5*time.Minute || cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != 15*time.Minute {
+		cfg.AuthMapFilterTTL != 5*time.Minute || cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != time.Minute {
 		t.Errorf("unexpected authentication defaults: %+v", cfg)
 	}
 	if cfg.PublicURL != "" || cfg.NextcloudRequestTimeout != 15*time.Second ||

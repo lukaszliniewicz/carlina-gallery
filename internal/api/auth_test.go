@@ -259,6 +259,7 @@ func authenticatedRequest(method, path, body string, withCSRF bool) *http.Reques
 }
 
 type stubIdentityService struct {
+	identity.Accounts
 	issued         identity.IssuedSession
 	session        identity.Session
 	memberships    []identity.Membership

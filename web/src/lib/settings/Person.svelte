@@ -2,6 +2,7 @@
 <script lang="ts">
   import { APIError, disableUser, revokeMembership, setMembership, type AuthenticatedSession, type LibraryDirectory, type Membership, type User } from '../auth';
   import { t } from '../text';
+  import { setPassword, switchOn } from './accounts';
 
   let { auth, person, libraries, onchanged }: {
     auth: AuthenticatedSession;
@@ -15,6 +16,9 @@
   let question = $state.raw<Question>();
   let busy = $state(false);
   let problem = $state('');
+  let message = $state('');
+  /** A new password for this person, while an administrator types it */
+  let password = $state<string>();
   /** Goes up when a choice was refused, so that the lists are drawn again with what is true. */
   let refused = $state(0);
 
@@ -29,7 +33,7 @@
   async function change(act: () => Promise<unknown>, failure = t.people.accessProblem) {
     if (busy) return;
     busy = true;
-    problem = '';
+    problem = message = '';
     try {
       await act();
       question = undefined;
@@ -51,6 +55,15 @@
       act: () => revokeMembership(library.library_id, person.id, auth.csrf_token),
       problem: t.people.accessProblem
     };
+  }
+
+  function givePassword(event: SubmitEvent) {
+    event.preventDefault();
+    return change(async () => {
+      await setPassword(person.id, password ?? '');
+      password = undefined;
+      message = t.people.passwordSet(person.display_name);
+    }, t.people.passwordProblem);
   }
 
   function askToDisable() {
@@ -112,10 +125,35 @@
         {/if}
       </div>
     {/each}
-    {#if person.id !== auth.user.id}
-      <div class="actions"><button class="secondary-action" type="button" disabled={busy} onclick={askToDisable}>{t.people.disable}</button></div>
+    {#if password !== undefined}
+      <form class="question" onsubmit={givePassword}>
+        <div class="field">
+          <label for="{id}-password">{t.people.newPassword(person.display_name)}</label>
+          <!-- svelte-ignore a11y_autofocus (somebody has just asked for this field) -->
+          <input
+            id="{id}-password" type="password" bind:value={password} required minlength="12" maxlength="1024" autocomplete="new-password"
+            autofocus aria-describedby="{id}-password-help"
+          />
+          <small id="{id}-password-help">{t.people.newPasswordHelp}</small>
+        </div>
+        <div class="actions">
+          <button class="primary-action" disabled={busy}>{t.people.setPassword}</button>
+          <button class="secondary-action" type="button" disabled={busy} onclick={() => (password = undefined)}>{t.common.cancel}</button>
+        </div>
+      </form>
+    {:else if person.id !== auth.user.id}
+      <div class="actions">
+        <button class="secondary-action" type="button" disabled={busy} onclick={() => { password = ''; message = ''; }}>{t.people.setPassword}</button>
+        <button class="secondary-action" type="button" disabled={busy} onclick={askToDisable}>{t.people.disable}</button>
+      </div>
     {/if}
+  {:else}
+    <p>{t.people.enableHelp}</p>
+    <div class="actions">
+      <button class="secondary-action" type="button" disabled={busy} onclick={() => change(() => switchOn(person.id), t.people.enableProblem)}>{t.people.enable}</button>
+    </div>
   {/if}
+  {#if message}<p class="form-message success" role="status">{message}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
 </li>
 

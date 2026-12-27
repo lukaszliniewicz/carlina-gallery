@@ -1,9 +1,13 @@
 <script lang="ts">
   import type { AuthenticatedSession, PublicConfig } from '../auth';
   import { t } from '../text';
+  import Devices from './Devices.svelte';
   import NextcloudAccounts from './NextcloudAccounts.svelte';
+  import Password from './Password.svelte';
 
   let { auth, config }: { auth: AuthenticatedSession; config: PublicConfig } = $props();
+
+  let devices = $state<Devices>();
 </script>
 
 <div class="settings-view">
@@ -18,4 +22,6 @@
     </dl>
   </section>
   {#if config.nextcloud_linking_enabled}<NextcloudAccounts {auth} />{/if}
+  <Password username={auth.user.username} onchanged={() => devices?.load()} />
+  <Devices bind:this={devices} />
 </div>

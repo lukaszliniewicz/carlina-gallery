@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { library, session, user as person } from '../../test/fixtures';
+import { session as current } from '../session.svelte';
 import People from './People.svelte';
 
 const bea = person(11, 'Bea');
@@ -23,6 +24,7 @@ function show(routes: Record<string, unknown> = {}) {
     [`DELETE ${members}/${bea.id}`]: status(204),
     ...routes
   });
+  current.signedIn(session());
   render(People, { auth: session() });
   return { server, user: userEvent.setup() };
 }
@@ -112,5 +114,25 @@ describe('people', () => {
       username: 'eve', display_name: 'Eve', system_role: 'user', password: 'long-test-password'
     });
     expect(server.calls(`PUT ${members}/${eve.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact' });
+  });
+
+  it('sets a new password for somebody who has forgotten theirs', async () => {
+    const address = `POST /api/v1/admin/users/${bea.id}/password`;
+    const { server, user } = show({ [address]: status(204) });
+    expect((await entry('Ada')).queryByRole('button', { name: 'Set a new password' })).toBeNull();
+    await user.click((await entry('Bea')).getByRole('button', { name: 'Set a new password' }));
+    await user.type(screen.getByLabelText('New password for Bea'), 'a new long password');
+    await user.click((await entry('Bea')).getByRole('button', { name: 'Set a new password' }));
+    expect(await screen.findByText('Bea has a new password.')).toBeTruthy();
+    expect(server.calls(address)[0].body).toEqual({ next: 'a new long password' });
+    expect(screen.queryByLabelText('New password for Bea')).toBeNull();
+  });
+
+  it('switches an account on again', async () => {
+    const address = `POST /api/v1/admin/users/${person(13, 'Dora').id}/enable`;
+    const { server, user } = show({ [address]: status(204) });
+    await user.click((await entry('Dora')).getByRole('button', { name: 'Switch on this account' }));
+    await waitFor(() => expect(server.calls(address)).toHaveLength(1));
+    await waitFor(() => expect(server.calls('GET /api/v1/admin/users')).toHaveLength(2));
   });
 });

@@ -121,6 +121,16 @@ scripts/restore.sh /mnt/backup/gallery
 
 It refuses to touch a gallery that already has an account.
 
+## If a password is lost
+
+An administrator can give everybody else a new password in the settings, under
+**People**. For the only administrator there is a command. It asks for the new
+password, and signs the account out everywhere:
+
+```sh
+docker compose exec gallery galleryd admin reset-password --username NAME
+```
+
 ## If the encryption key is lost
 
 The gallery encrypts the app passwords of connected Nextcloud accounts and the keys of

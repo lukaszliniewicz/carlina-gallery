@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,20 +14,24 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"golang.org/x/term"
 )
 
 func runAdmin(args []string, stdout io.Writer, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("admin requires a target; supported targets: bootstrap")
+		return fmt.Errorf("admin requires a target; supported targets: bootstrap, reset-password")
 	}
 	switch args[0] {
 	case "bootstrap":
 		return runAdminBootstrap(args[1:], stdout, stderr)
+	case "reset-password":
+		return runAdminResetPassword(args[1:], os.Stdin, stdout, stderr)
 	default:
-		return fmt.Errorf("unsupported admin target %q; supported targets: bootstrap", args[0])
+		return fmt.Errorf("unsupported admin target %q; supported targets: bootstrap, reset-password", args[0])
 	}
 }
 
@@ -62,36 +68,11 @@ func runAdminBootstrap(args []string, stdout io.Writer, stderr io.Writer) error 
 	}
 	defer clearBytes(password)
 
-	cfg, err := config.Load()
+	repository, operationContext, stop, err := openAccounts(*timeout)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	operationContext, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
-	pool, err := database.Open(operationContext, cfg.DatabaseURL, database.PoolSettings{
-		MaxConnections: cfg.DatabaseMaxConns, MinConnections: 0, ConnectTimeout: cfg.DatabaseConnect,
-	})
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	if err := database.RequireCurrent(operationContext, pool); err != nil {
-		return err
-	}
-	hasher, err := identity.NewArgon2idHasher(identity.DefaultArgon2Parameters())
-	if err != nil {
-		return err
-	}
-	repository, err := identity.New(pool, hasher, identity.SessionPolicy{
-		IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
-		MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
-		LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
-	})
-	if err != nil {
-		return err
-	}
 	user, err := repository.BootstrapAdmin(operationContext, identity.BootstrapInput{
 		Username: *username, DisplayName: *displayName, Email: *email, Password: password,
 	}, "cli-admin-bootstrap")
@@ -103,6 +84,111 @@ func runAdminBootstrap(args []string, stdout io.Writer, stderr io.Writer) error 
 	}
 	_, err = fmt.Fprintf(stdout, "Administrator created: %s (%s)\n", user.DisplayName, user.ID)
 	return err
+}
+
+// runAdminResetPassword is the way back in when nobody can sign in who could set
+// a new password in the gallery.
+func runAdminResetPassword(args []string, stdin *os.File, stdout io.Writer, stderr io.Writer) error {
+	flags := flag.NewFlagSet("galleryd admin reset-password", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	username := flags.String("username", "", "username of the account")
+	timeout := flags.Duration("timeout", 2*time.Minute, "overall operation timeout")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected admin reset-password argument %q", flags.Arg(0))
+	}
+	if strings.TrimSpace(*username) == "" {
+		return fmt.Errorf("--username is required")
+	}
+	if *timeout <= 0 {
+		return fmt.Errorf("--timeout must be positive")
+	}
+	password, err := askForPassword(stdin, stderr)
+	if err != nil {
+		return err
+	}
+	defer clearBytes(password)
+	repository, operationContext, stop, err := openAccounts(*timeout)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	if err := repository.ResetPassword(operationContext, *username, password, "cli-admin-reset-password"); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "The password is changed, and the account is signed out everywhere.")
+	return err
+}
+
+// askForPassword does not show what somebody types. Without a terminal it takes
+// the first line of the input.
+func askForPassword(stdin *os.File, stderr io.Writer) (password []byte, err error) {
+	if terminal := int(stdin.Fd()); term.IsTerminal(terminal) {
+		fmt.Fprint(stderr, "New password: ")
+		password, err = term.ReadPassword(terminal)
+		fmt.Fprintln(stderr)
+	} else {
+		password, err = bufio.NewReader(io.LimitReader(stdin, 1027)).ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the new password: %w", err)
+	}
+	password = trimOneLineEnding(password)
+	if err := identity.ValidatePassword(password); err != nil {
+		clearBytes(password)
+		return nil, err
+	}
+	return password, nil
+}
+
+func openAccounts(timeout time.Duration) (*identity.Repository, context.Context, func(), error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	interruptible, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithTimeout(interruptible, timeout)
+	stop := func() {
+		cancel()
+		stopSignals()
+	}
+	pool, err := database.Open(ctx, cfg.DatabaseURL, database.PoolSettings{
+		MaxConnections: cfg.DatabaseMaxConns, MinConnections: 0, ConnectTimeout: cfg.DatabaseConnect,
+	})
+	if err != nil {
+		stop()
+		return nil, nil, nil, err
+	}
+	closeAll := func() {
+		pool.Close()
+		stop()
+	}
+	repository, err := accountsIn(ctx, pool, cfg)
+	if err != nil {
+		closeAll()
+		return nil, nil, nil, err
+	}
+	return repository, ctx, closeAll, nil
+}
+
+func accountsIn(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) (*identity.Repository, error) {
+	if err := database.RequireCurrent(ctx, pool); err != nil {
+		return nil, err
+	}
+	hasher, err := identity.NewArgon2idHasher(identity.DefaultArgon2Parameters())
+	if err != nil {
+		return nil, err
+	}
+	return identity.New(pool, hasher, identity.SessionPolicy{
+		IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
+		MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
+		LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
+	})
 }
 
 func readPasswordFile(path string) ([]byte, error) {
