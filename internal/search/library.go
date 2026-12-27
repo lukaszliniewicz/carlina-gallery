@@ -8,7 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 // LibrarySearch is what the people who manage a library see of its search.
@@ -29,7 +31,7 @@ type LibraryModel struct {
 	Works    bool   `json:"works"`
 	Progress
 	// Approvals is what an external model may have, the uploaded photos first.
-	Approvals []Approval `json:"approvals"`
+	Approvals []consents.Approval `json:"approvals"`
 }
 
 // Progress counts photos. A photo whose preview cannot be made is in none of the
@@ -38,18 +40,6 @@ type Progress struct {
 	Ready   int `json:"ready"`
 	Waiting int `json:"waiting"`
 	Failed  int `json:"failed"`
-}
-
-// Approval is the answer to whether an external model may have the uploaded
-// photos of a library, or those of a source.
-type Approval struct {
-	SourceID string `json:"source_id"` // empty for uploaded photos
-	Allowed  bool   `json:"allowed"`
-	// Outdated means that it was allowed, but the provider, the source or its
-	// folders have changed since.
-	Outdated bool `json:"outdated"`
-	// Yours says whether the person who asks can decide about it.
-	Yours bool `json:"yours"`
 }
 
 // Actor is a signed-in person who changes the search of a library.
@@ -61,9 +51,6 @@ type Actor struct {
 // visibilityCheckLimit is up to how many waiting photos are counted without
 // those whose source is withdrawn. For a whole library that would take seconds.
 const visibilityCheckLimit = 5000
-
-// maximumApprovedSources limits one approval.
-const maximumApprovedSources = 256
 
 // Library returns the search settings of a library and how far the models are.
 func (repository *Repository) Library(ctx context.Context, userID, libraryID string) (LibrarySearch, error) {
@@ -92,7 +79,7 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 		}
 		result.Models = make([]LibraryModel, len(spaces))
 		for index, space := range spaces {
-			model := LibraryModel{SpaceID: space.ID, Name: space.ProviderName, External: space.External, Works: space.State == "active", Approvals: []Approval{}}
+			model := LibraryModel{SpaceID: space.ID, Name: space.ProviderName, External: space.External, Works: space.State == "active", Approvals: []consents.Approval{}}
 			allowed, err := readPermissions(ctx, transaction, space.ID, libraryID)
 			if err != nil {
 				return err
@@ -103,7 +90,7 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 				}
 			}
 			if space.External {
-				if model.Approvals, err = readApprovals(ctx, transaction, space.ID, libraryID, userID, allowed); err != nil {
+				if model.Approvals, err = consents.Approvals(ctx, transaction, userID, libraryID, space.ProviderID, source.ProcessingEmbedding); err != nil {
 					return err
 				}
 			}
@@ -115,8 +102,8 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 }
 
 // progress counts the photos of one library, or of all that have search.
-func progress(ctx context.Context, database querier, spaceID, libraryID string, allowed permissions) (Progress, error) {
-	uploads, sources := allowed.lists()
+func progress(ctx context.Context, database querier, spaceID, libraryID string, allowed consents.Parts) (Progress, error) {
+	uploads, sources := allowed.Lists()
 	const inLibrary = `library_id IN (SELECT library_id FROM carlina.library_search WHERE enabled AND ($4 = '' OR library_id = NULLIF($4, '')::uuid))`
 	const waiting = unknownPhoto + ` AND ` + notFailed + ` AND (picture.preview_id IS NOT NULL OR NOT ` + previews.FailedSQL + `)`
 	var result Progress
@@ -136,39 +123,6 @@ func progress(ctx context.Context, database querier, spaceID, libraryID string, 
 	return result, nil
 }
 
-func readApprovals(ctx context.Context, database querier, spaceID, libraryID, userID string, allowed permissions) ([]Approval, error) {
-	rows, err := database.Query(ctx, `
-		WITH approver AS (
-			SELECT approver.user_id, approver.role FROM `+approver+` WHERE approver.library_id = $2::uuid AND approver.user_id = $3::uuid
-		)
-		SELECT '' AS source_id, false, approval.library_id IS NOT NULL, EXISTS (SELECT FROM approver), timestamptz '-infinity' AS added
-		FROM (VALUES (1)) AS uploads
-		LEFT JOIN carlina.search_approvals AS approval
-		  ON approval.library_id = $2::uuid AND approval.space_id = $1::uuid AND approval.source_binding_id IS NULL
-		UNION ALL
-		SELECT binding.source_binding_id::text, false, approval.library_id IS NOT NULL,
-			EXISTS (SELECT FROM approver WHERE `+approverOfSource+`), binding.created_at
-		FROM carlina.source_bindings AS binding
-		LEFT JOIN carlina.search_approvals AS approval
-		  ON approval.library_id = binding.library_id AND approval.space_id = $1::uuid AND approval.source_binding_id = binding.source_binding_id
-		WHERE binding.library_id = $2::uuid AND `+liveSource+`
-		ORDER BY added, source_id`, spaceID, libraryID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("read what a library allows a search model: %w", err)
-	}
-	approvals := []Approval{}
-	var approval Approval
-	if _, err := pgx.ForEachRow(rows, []any{&approval.SourceID, &approval.Allowed, &approval.Outdated, &approval.Yours, nil}, func() error {
-		approval.Allowed = slices.ContainsFunc(allowed, func(one permission) bool { return one.SourceID == approval.SourceID })
-		approval.Outdated = approval.Outdated && !approval.Allowed
-		approvals = append(approvals, approval)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read what a library allows a search model: %w", err)
-	}
-	return approvals, nil
-}
-
 // SetLibrary switches search on or off for a library. Its vectors stay, so
 // switching it on again costs nothing.
 func (repository *Repository) SetLibrary(ctx context.Context, actor Actor, libraryID string, enabled bool) error {
@@ -183,68 +137,26 @@ func (repository *Repository) SetLibrary(ctx context.Context, actor Actor, libra
 	})
 }
 
-// Allow replaces what the actor lets an external model have: the uploaded photos
-// and those of some sources. Sources that others decide about are left alone.
+// Allow replaces what the actor lets the provider of an external model have. That is
+// the consent for everything that the gallery sends to this provider.
 func (repository *Repository) Allow(ctx context.Context, actor Actor, libraryID, spaceID string, uploaded bool, sourceIDs []string) error {
-	if !uuidPattern.MatchString(spaceID) || len(sourceIDs) > maximumApprovedSources ||
-		slices.ContainsFunc(sourceIDs, func(id string) bool { return !uuidPattern.MatchString(id) }) {
-		return ErrInvalidInput
-	}
 	return repository.changeLibrary(ctx, actor, libraryID, func(transaction pgx.Tx) error {
-		// The sources come before the provider, as for the worker.
-		if _, err := transaction.Exec(ctx, `
-			SELECT FROM carlina.source_bindings WHERE library_id = $1::uuid ORDER BY source_binding_id FOR SHARE`, libraryID); err != nil {
-			return fmt.Errorf("lock the sources of a library: %w", err)
-		}
 		models, err := modelsInUse(ctx, transaction)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(models, func(model Space) bool { return model.ID == spaceID && model.External }) {
+		index := slices.IndexFunc(models, func(model Space) bool { return model.ID == spaceID && model.External })
+		if index < 0 {
 			return ErrConflict
 		}
-		current, err := readApprovals(ctx, transaction, spaceID, libraryID, actor.UserID, nil)
-		if err != nil {
-			return err
-		}
-		mine := []string{}
-		for _, one := range current {
-			if one.Yours && one.SourceID != "" {
-				mine = append(mine, one.SourceID)
-			}
-		}
-		if !current[0].Yours || slices.ContainsFunc(sourceIDs, func(id string) bool { return !slices.Contains(mine, id) }) {
+		err = consents.Give(ctx, transaction, consents.Actor(actor), libraryID, models[index].ProviderID, uploaded, sourceIDs)
+		switch {
+		case errors.Is(err, consents.ErrInvalid):
+			return ErrInvalidInput
+		case errors.Is(err, consents.ErrForbidden):
 			return ErrForbidden
 		}
-		if _, err := transaction.Exec(ctx, `
-			DELETE FROM carlina.search_approvals AS approval
-			WHERE library_id = $1::uuid AND space_id = $2::uuid AND (source_binding_id IS NULL OR source_binding_id = ANY($3::uuid[])
-				OR NOT EXISTS (SELECT FROM carlina.source_bindings AS binding
-					WHERE binding.source_binding_id = approval.source_binding_id AND `+liveSource+`))`, libraryID, spaceID, mine); err != nil {
-			return fmt.Errorf("replace what a library allows a search model: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-			INSERT INTO carlina.search_approvals (library_id, space_id, source_binding_id, provider_config_digest,
-				authority_revision, selection_generation, processing_generation, approved_by)
-			SELECT $1::uuid, space.space_id, allowed.source_binding_id, provider.config_digest,
-				allowed.authority_revision, allowed.selection_generation, allowed.processing_generation, $5::uuid
-			FROM carlina.embedding_spaces AS space
-			JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-			CROSS JOIN (
-				SELECT NULL::uuid AS source_binding_id, 0::bigint AS authority_revision, 0::bigint AS selection_generation, 0::bigint AS processing_generation
-				WHERE $3::boolean
-				UNION ALL
-				SELECT binding.source_binding_id, binding.authority_revision, binding.selection_generation, COALESCE(rules.generation, 0)
-				FROM carlina.source_bindings AS binding
-				LEFT JOIN carlina.source_processing_bindings AS rules
-				  ON rules.source_binding_id = binding.source_binding_id AND rules.purpose = 'embedding'
-				WHERE binding.source_binding_id = ANY($4::uuid[])
-			) AS allowed
-			WHERE space.space_id = $2::uuid`, libraryID, spaceID, uploaded, sourceIDs, actor.UserID); err != nil {
-			return fmt.Errorf("save what a library allows a search model: %w", err)
-		}
-		return insertAudit(ctx, transaction, actor.UserID, libraryID, "search.external_model_allowed", "search_model", spaceID, actor.RequestID,
-			map[string]any{"uploaded": uploaded, "sources": len(sourceIDs)})
+		return err
 	})
 }
 

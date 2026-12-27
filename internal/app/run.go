@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -99,6 +100,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var repairPhotoList func(context.Context) (int, error)
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
+	var givenConsents *consents.Service
 	var uploadService upload.Service
 	var tagsService tags.Service
 	var albumChanges api.Albums
@@ -210,6 +212,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare semantic-search repository: %w", searchErr)
 		}
 		aiSettings = aisettings.New(pool, credentialCipher, searchRepository)
+		givenConsents = consents.New(pool)
 		// Settings that cannot be used must not keep the gallery from starting: an
 		// administrator can put them right in the running app.
 		if _, err := aiSettings.Registry(ctx); err != nil {
@@ -338,6 +341,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			LibrarySearch: librarySearch,
 
 			AISettings: aiSettings,
+			Consents:   givenConsents,
 
 			Uploads: uploadService,
 

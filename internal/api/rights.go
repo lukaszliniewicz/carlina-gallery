@@ -24,6 +24,7 @@ const (
 	forPeople  = "this is for a person, in a browser"
 	secret     = "passwords, keys and accounts are for a person, in a browser"
 	forGood    = "a person decides what is gone for good"
+	leaving    = "a person decides which photos may leave the house"
 	signingIn  = "signing in to Nextcloud needs a person, in a browser"
 	ownKeys    = "this has keys of its own"
 	goesAway   = "the queue of descriptions replaces this"
@@ -151,6 +152,9 @@ var rights = map[string]right{
 	"DELETE /api/v1/connectors/nextcloud/flows/{flowID}":    {closed: signingIn},
 	"POST /api/v1/connectors/nextcloud/flows/{flowID}/poll": {closed: signingIn},
 	"DELETE /api/v1/connectors/nextcloud/{connectorID}":     {closed: signingIn},
+
+	"GET /api/v1/libraries/{libraryID}/consents":            {closed: notYet},
+	"PUT /api/v1/libraries/{libraryID}/consents/{provider}": {closed: leaving},
 
 	"GET /api/v1/libraries/{libraryID}/retention-policy":                {closed: forGood},
 	"POST /api/v1/libraries/{libraryID}/retention-policy":               {closed: forGood},

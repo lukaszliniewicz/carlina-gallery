@@ -51,6 +51,7 @@ type Dependencies struct {
 	Gallery            catalog.GalleryService
 	LibrarySearch      LibrarySearch
 	AISettings         AISettings
+	Consents           Consents
 	Uploads            upload.Service
 	Tags               tags.Service
 	Albums             Albums
@@ -129,6 +130,7 @@ func register(dependencies Dependencies) *routes {
 	registerPreviewRoutes(mux, dependencies)
 	registerLibrarySearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
+	registerConsentRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
 	registerTimeZoneRoutes(mux, dependencies)
 	registerPhotoRoutes(mux, dependencies)

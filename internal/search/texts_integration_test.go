@@ -142,7 +142,7 @@ func TestAnExternalModelGetsNoTextWithoutApproval(t *testing.T) {
 	}{
 		{"without approval", func() {}, 0},
 		{"with approval", func() { f.allow(t, f.space) }, 1},
-		{"the approval was for another address or key", func() { f.exec(t, `UPDATE carlina.search_approvals SET provider_config_digest = repeat('0', 64)`) }, 1},
+		{"the approval was for another address or key", func() { f.exec(t, `UPDATE carlina.consents SET provider_config_digest = repeat('0', 64)`) }, 1},
 	} {
 		step.do()
 		transaction, err := f.pool.Begin(t.Context())

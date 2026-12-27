@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -21,7 +22,7 @@ type Photo struct {
 	AssetID    string
 	RevisionID string
 	attachment int64
-	permission permission
+	permission consents.Part
 }
 
 // errExcluded means that the rules for search of a source leave the photo out.
@@ -109,7 +110,7 @@ func (repository *Repository) Missing(ctx context.Context, space Space, limit in
 	if err != nil {
 		return nil, err
 	}
-	uploads, sources := allowed.lists()
+	uploads, sources := allowed.Lists()
 	rows, err := repository.pool.Query(ctx, `
 		SELECT asset.asset_id::text, asset.current_revision_id::text, asset.source_attachment_generation,
 			asset.library_id::text, COALESCE(asset.source_binding_id::text, '')
@@ -123,7 +124,7 @@ func (repository *Repository) Missing(ctx context.Context, space Space, limit in
 	var photo Photo
 	var libraryID, sourceID string
 	if _, err := pgx.ForEachRow(rows, []any{&photo.AssetID, &photo.RevisionID, &photo.attachment, &libraryID, &sourceID}, func() error {
-		index := slices.IndexFunc(allowed, func(one permission) bool { return one.LibraryID == libraryID && one.SourceID == sourceID })
+		index := slices.IndexFunc(allowed, func(one consents.Part) bool { return one.LibraryID == libraryID && one.SourceID == sourceID })
 		if index >= 0 {
 			photo.permission = allowed[index]
 			photos = append(photos, photo)
@@ -157,7 +158,7 @@ func requirePhotoTx(ctx context.Context, transaction pgx.Tx, space Space, photo 
 	} else if !inUse {
 		return ErrProviderConfigChanged
 	}
-	// This row also stands for the approvals of the library.
+	// This row also stands for the consents of the library.
 	if on, err := found("library", `
 		FROM carlina.library_search WHERE library_id = $1::uuid AND enabled FOR SHARE`, photo.permission.LibraryID); err != nil {
 		return err

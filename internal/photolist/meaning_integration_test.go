@@ -373,8 +373,9 @@ func TestTheTextOfAnAlbumStaysInTheHouse(t *testing.T) {
 		t.Errorf("without a permission: %v, asked for %q", err, model.asked)
 	}
 	testsupport.Exec(t, pool, `
-		INSERT INTO carlina.search_approvals (library_id, space_id, provider_config_digest, approved_by)
-		SELECT $1::uuid, search_space_id, repeat('a', 64), $2::uuid FROM carlina.installation`, gallery.LibraryID, gallery.UserID)
+		INSERT INTO carlina.consents (library_id, provider_id, provider_config_digest, given_by)
+		SELECT $1::uuid, space.provider_id, repeat('a', 64), $2::uuid
+		FROM carlina.installation JOIN carlina.embedding_spaces AS space ON space.space_id = search_space_id`, gallery.LibraryID, gallery.UserID)
 	if photos, err := number(`{"meaning":"boats"}`); err != nil || photos != 1 {
 		t.Errorf("with the permission of one library: %d photos, %v", photos, err)
 	}

@@ -170,7 +170,7 @@ func TestAChangeWaitsForEveryLibrary(t *testing.T) {
 	// A library without search has no say.
 	f.choose(t, f.space)
 	f.finish(t, true)
-	f.exec(t, `DELETE FROM carlina.search_approvals`)
+	f.exec(t, `DELETE FROM carlina.consents`)
 	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, false); err != nil {
 		t.Fatal(err)
 	}
