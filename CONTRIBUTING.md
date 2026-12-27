@@ -36,10 +36,12 @@ and Node versions named in `.go-version` and `.nvmrc`. Windows and macOS are fin
 for working on the web interface and its tests.
 
 `make dev-up` builds and starts everything in containers that belong to your
-checkout, and `make dev-seed` adds a few generated pictures. It never reads your
-own settings, photos or Nextcloud account. Open <http://127.0.0.1:8088> and sign in
-as `dev.admin` with the password in `var/dev/secrets/admin.password`. If the port is
-taken, choose another the first time: `python3 scripts/dev.py up --port 8188`.
+checkout, and `make dev-seed` adds a few generated pictures. With
+`make dev-seed PHOTOS=142000`, a whole invented library follows, with folders, dates,
+places, tags and albums. It never reads your own settings, photos or Nextcloud account.
+Open <http://127.0.0.1:8088> and sign in as `dev.admin` with the password in
+`var/dev/secrets/admin.password`. If the port is taken, choose another the first time:
+`python3 scripts/dev.py up --port 8188`.
 
 After a change to the web interface, run `make dev-web` and reload the page. After
 a change to Go code, run `make dev-up` again. `make dev-stop` stops everything, and

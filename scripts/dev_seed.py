@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Seed deterministic nonprivate images through real authenticated upload APIs."""
+"""Seed deterministic nonprivate images through real authenticated upload APIs.
+
+With --photos, a whole invented library follows, written straight into the database.
+"""
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import json
 import os
 import struct
+import subprocess
 import sys
+import tarfile
 import time
 import zlib
-from typing import Any
+from collections.abc import Iterable
+from typing import IO, Any
 from urllib.parse import urlencode
 
 from dev import Client, DevError, Scope
@@ -145,7 +152,97 @@ def seed(scope: Scope) -> None:
         client.logout()
 
 
+# Every invented photo gets the pictures of an uploaded pattern of the same shape.
+BORROW_PICTURES = """
+WITH pattern AS (
+    SELECT preview.*, row_number() OVER (alike ORDER BY preview_id) AS place, count(*) OVER alike AS total
+    FROM carlina.previews AS preview JOIN carlina.asset_revisions AS revision USING (revision_id)
+    WHERE source_filename LIKE 'dev-pattern-%'
+    WINDOW alike AS (PARTITION BY size, preview.height > preview.width)
+)
+UPDATE carlina.previews AS preview
+SET width = pattern.width, height = pattern.height, byte_length = pattern.byte_length, sha256 = pattern.sha256
+FROM pattern, carlina.asset_revisions AS revision
+WHERE revision.revision_id = preview.revision_id AND revision.inspection_version = 'library'
+    AND pattern.size = CASE preview.size WHEN 'large' THEN 'medium' ELSE preview.size END
+    AND (pattern.height > pattern.width) = (preview.height > preview.width)
+    AND pattern.place = 1 + abs(hashtext(preview.asset_id::text)) % pattern.total
+RETURNING preview.preview_id, pattern.preview_id
+"""
+
+
+def link_pictures(pairs: Iterable[bytes], archive: IO[bytes]) -> int:
+    """Write an archive that gives a file a second name. That takes no space."""
+
+    def path(preview_id: str) -> str:
+        return f"previews/{preview_id[:2]}/{preview_id}.jpg"
+
+    count = 0
+    with tarfile.open(fileobj=archive, mode="w|") as links:
+        for pair in pairs:
+            own, pattern = pair.decode().split()
+            link = tarfile.TarInfo(path(own))
+            link.type, link.linkname = tarfile.LNKTYPE, path(pattern)
+            links.addfile(link)
+            count += 1
+    return count
+
+
+def add_library(scope: Scope, photos: int) -> None:
+    psql = ["exec", "-T", "db", "psql", "-U", "postgres", "-d", "carlina_dev", "-qAt"]
+    psql += ["-F", " ", "-v", "ON_ERROR_STOP=1"]
+    options = ["-c", f"SET library.photos = {photos}", "-c", "SET library.person = 'dev.admin'"]
+    started = time.monotonic()
+    log = scope.directory / "logs" / "library.log"
+    with (
+        (scope.root / "internal/testlibrary/library.sql").open("rb") as script,
+        log.open("wb") as output,
+    ):
+        filled = subprocess.run(
+            scope.compose_command(*psql, *options, "-f", "-", "-c", "VACUUM ANALYZE"),
+            cwd=scope.root,
+            env=scope.env,
+            stdin=script,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if filled.returncode:
+        raise DevError(f"The library could not be written; it may be there already. See {log}.")
+    with (
+        subprocess.Popen(
+            scope.compose_command(*psql, "-c", BORROW_PICTURES),
+            cwd=scope.root,
+            env=scope.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        ) as pairs,
+        subprocess.Popen(
+            scope.compose_command(
+                "exec", "-T", "api", "tar", "--extract", "--directory", "/data/previews"
+            ),
+            cwd=scope.root,
+            env=scope.env,
+            stdin=subprocess.PIPE,
+        ) as store,
+    ):
+        assert pairs.stdout is not None and store.stdin is not None
+        pictures = link_pictures(pairs.stdout, store.stdin)
+        store.stdin.close()
+    if pairs.returncode or store.returncode:
+        raise DevError("The pictures of the library could not be linked.")
+    elapsed = round(time.monotonic() - started)
+    print(json.dumps({"photos": photos, "pictures": pictures, "elapsed_seconds": elapsed}))
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--photos", type=int, default=0, help="add a library of this size, at least 1000"
+    )
+    photos = parser.parse_args().photos
+    if photos and photos < 1000:
+        parser.error("a library has at least 1000 photos")
     scope = Scope()
     try:
         scope.initialize()
@@ -162,6 +259,8 @@ def main() -> None:
             except BlockingIOError:
                 raise DevError("Another development lifecycle operation is running.") from None
             seed(scope)
+            if photos:
+                add_library(scope, photos)
     except (DevError, OSError, ValueError) as error:
         message = str(error) if isinstance(error, DevError) else type(error).__name__
         sys.exit(f"dev-seed: {message}")
