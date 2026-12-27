@@ -42,7 +42,7 @@ func TestImageToolsDoNotSeeTheSettingsOfTheGallery(t *testing.T) {
 
 func TestCheckVIPSHeaderWantsTheAnswerOfThisVersion(t *testing.T) {
 	helper := func(answer string) string { return `[ "$1" = --inspection-contract ] && ` + answer }
-	const answer, otherVersion = "echo libvips-inspection-header-v1", "another version"
+	const answer, otherVersion = "echo libvips-inspection-header-v2", "another version"
 	for _, test := range []struct{ name, script, want string }{
 		{"works", helper(answer), ""},
 		{"does not start", "exit 1", "does not start"},

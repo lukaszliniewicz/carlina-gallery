@@ -10,9 +10,12 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#define CONTRACT "libvips-inspection-header-v1"
+#define CONTRACT "libvips-inspection-header-v2"
 #define MAX_MAX_BYTES UINT64_C(1099511627776)
-#define MAX_OUTPUT_BYTES 65536U
+#define MAX_FIELD_BYTES 1024U
+/* One block of EXIF, XMP or IPTC. The gallery reads them itself. */
+#define MAX_BLOCK_BYTES 1048576U
+#define MAX_OUTPUT_BYTES (65536U + 3U * 4U * ((MAX_BLOCK_BYTES + 2U) / 3U))
 
 typedef struct {
 	char data[MAX_OUTPUT_BYTES];
@@ -29,14 +32,13 @@ static const char *const header_fields[] = {
 	"exif-ifd2-DateTimeOriginal",
 	"exif-ifd2-OffsetTimeOriginal",
 	"exif-ifd2-SubSecTimeOriginal",
-	"exif-ifd3-GPSLatitude",
-	"exif-ifd3-GPSLatitudeRef",
-	"exif-ifd3-GPSLongitude",
-	"exif-ifd3-GPSLongitudeRef",
-	"exif-ifd3-GPSAltitude",
-	"exif-ifd3-GPSAltitudeRef",
-	"exif-ifd3-GPSImgDirection",
-	"exif-ifd3-GPSHPositioningError",
+	"raw-lens",
+};
+
+static const char *const blocks[][2] = {
+	{"exif", "exif-data"},
+	{"xmp", "xmp-data"},
+	{"iptc", "iptc-data"},
 };
 
 static void
@@ -136,6 +138,29 @@ append_json_string(JsonBuffer *buffer, const char *value)
 	return append_literal(buffer, "\"");
 }
 
+/* Photos without a block, and blocks that are too long, get null. */
+static int
+append_block(JsonBuffer *buffer, VipsImage *image, const char *name)
+{
+	const void *data;
+	size_t length;
+	gchar *encoded;
+	int ok;
+
+	if (vips_image_get_typeof(image, name) != VIPS_TYPE_BLOB)
+		return append_literal(buffer, "null");
+	if (vips_image_get_blob(image, name, &data, &length) != 0)
+		return 0;
+	if (length == 0 || length > MAX_BLOCK_BYTES)
+		return append_literal(buffer, "null");
+
+	encoded = g_base64_encode(data, length);
+	ok = append_literal(buffer, "\"") && append_literal(buffer, encoded) &&
+		append_literal(buffer, "\"");
+	g_free(encoded);
+	return ok;
+}
+
 static int
 build_header_json(VipsImage *image, JsonBuffer *buffer, int raw_mode)
 {
@@ -147,6 +172,8 @@ build_header_json(VipsImage *image, JsonBuffer *buffer, int raw_mode)
 	for (index = 0; index < sizeof(header_fields) / sizeof(header_fields[0]); index++) {
 		const char *field = header_fields[index];
 		char *value = NULL;
+		gchar *text;
+		int ok;
 
 		if ((index > 0 && !append_literal(buffer, ",")) ||
 			!append_json_string(buffer, field) || !append_literal(buffer, ":"))
@@ -166,11 +193,22 @@ build_header_json(VipsImage *image, JsonBuffer *buffer, int raw_mode)
 			g_free(value);
 			return 0;
 		}
-		if (!append_json_string(buffer, value)) {
-			g_free(value);
-			return 0;
-		}
+		/* Damaged text is no reason to refuse the photo. */
+		text = g_utf8_make_valid(value, (gssize) strnlen(value, MAX_FIELD_BYTES));
 		g_free(value);
+		ok = append_json_string(buffer, text);
+		g_free(text);
+		if (!ok)
+			return 0;
+	}
+
+	if (!append_literal(buffer, "},\"blocks\":{"))
+		return 0;
+	for (index = 0; index < sizeof(blocks) / sizeof(blocks[0]); index++) {
+		if ((index > 0 && !append_literal(buffer, ",")) ||
+			!append_json_string(buffer, blocks[index][0]) || !append_literal(buffer, ":") ||
+			!append_block(buffer, image, blocks[index][1]))
+			return 0;
 	}
 
 	return append_literal(buffer, "}}\n");
@@ -228,7 +266,7 @@ int
 main(int argc, char **argv)
 {
 	static const char contract_line[] = CONTRACT "\n";
-	JsonBuffer output = {0};
+	static JsonBuffer output;
 	VipsImage *image = NULL;
 	uint64_t maximum_bytes;
 	int raw_mode;

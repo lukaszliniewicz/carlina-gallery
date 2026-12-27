@@ -127,7 +127,7 @@ func TestRawInspectorUsesOnlyHelperOriginalTagsAfterStrictDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := inspector.Inspect(context.Background(), rawInspectionSource(imageformat.FormatNEF))
-	if err != nil || result.CaptureDate != nil || result.CapturedAt != nil || helperCalls != 1 || result.Location == nil {
+	if err != nil || result.CaptureDate != nil || result.CapturedAt != nil || helperCalls != 1 {
 		t.Fatalf("result=%+v error=%v calls=%d", result, err, helperCalls)
 	}
 	if base.headerCalls != 1 || !base.rawHeaderTimestampsNull {

@@ -118,77 +118,6 @@ func TestParseCaptureMetadataOmitsCandidateWhenDateTimeOriginalIsAbsent(t *testi
 	}
 }
 
-func TestParseLocationMetadataNormalizesDMSAndOptionalFacts(t *testing.T) {
-	t.Parallel()
-
-	location, warnings := parseLocationMetadata(metadataValues{
-		fieldGPSLatitude:          "50/1 3/1 30/1 (50.058333, 50d 3m 30s)",
-		fieldGPSLatitudeRef:       "N (North)",
-		fieldGPSLongitude:         "19/1 56/1 15/1 (19.9375, 19d 56m 15s)",
-		fieldGPSLongitudeRef:      "E (East)",
-		fieldGPSAltitude:          "2503/10 (250.3, 2503/10)",
-		fieldGPSAltitudeRef:       "Sea level (Sea level, Byte, 1 components, 1 bytes)",
-		fieldGPSImgDirection:      "1234/10 (123.4, 1234/10)",
-		fieldGPSHPositioningError: "35/10 (3.5, 35/10)",
-	})
-	if location == nil || len(warnings) != 0 {
-		t.Fatalf("location = %+v warnings = %v", location, warnings)
-	}
-	if !closeFloat(location.Latitude, 50.05833333333333) || !closeFloat(location.Longitude, 19.9375) ||
-		location.AltitudeMeters == nil || !closeFloat(*location.AltitudeMeters, 250.3) ||
-		location.DirectionDeg == nil || !closeFloat(*location.DirectionDeg, 123.4) ||
-		location.AccuracyMeters == nil || !closeFloat(*location.AccuracyMeters, 3.5) {
-		t.Fatalf("location = %+v", location)
-	}
-}
-
-func TestParseLocationMetadataUnderstandsLibvipsAltitudeReferenceLabels(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name      string
-		reference string
-		want      float64
-	}{
-		{name: "sea level", reference: "Sea level (Sea level, Byte, 1 components, 1 bytes)", want: 250.3},
-		{name: "below sea level", reference: "Below sea level (Below sea level, Byte, 1 components, 1 bytes)", want: -250.3},
-		{name: "numeric below", reference: "1 (below sea level)", want: -250.3},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			values := coordinateMetadata("50/1 0/1 0/1", "N", "19/1 0/1 0/1", "E")
-			values[fieldGPSAltitude] = "2503/10 (250.3)"
-			values[fieldGPSAltitudeRef] = test.reference
-			location, warnings := parseLocationMetadata(values)
-			if location == nil || location.AltitudeMeters == nil || !closeFloat(*location.AltitudeMeters, test.want) || len(warnings) != 0 {
-				t.Fatalf("location = %+v warnings = %v", location, warnings)
-			}
-		})
-	}
-}
-
-func TestParseLocationMetadataRejectsIncompleteAndOutOfBoundsCoordinates(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		values metadataValues
-		code   string
-	}{
-		{name: "incomplete", values: metadataValues{fieldGPSLatitude: "50/1 0/1 0/1"}, code: "gps_incomplete"},
-		{name: "zero denominator", values: coordinateMetadata("50/0 0/1 0/1", "N", "19/1 0/1 0/1", "E"), code: "gps_invalid"},
-		{name: "past pole", values: coordinateMetadata("90/1 1/1 0/1", "N", "19/1 0/1 0/1", "E"), code: "gps_invalid"},
-		{name: "bad hemisphere", values: coordinateMetadata("50/1 0/1 0/1", "Q", "19/1 0/1 0/1", "E"), code: "gps_invalid"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			location, warnings := parseLocationMetadata(test.values)
-			if location != nil || len(warnings) != 1 || warnings[0] != test.code {
-				t.Fatalf("location = %+v warnings = %v", location, warnings)
-			}
-		})
-	}
-}
-
 func TestVIPSInspectorVerifiesSourceAndNormalizesAllowlistedFields(t *testing.T) {
 	t.Parallel()
 
@@ -216,8 +145,7 @@ func TestVIPSInspectorVerifiesSourceAndNormalizesAllowlistedFields(t *testing.T)
 		result.SourceHeight != 16 || result.Width != 16 || result.Height != 24 || result.Orientation != 6 {
 		t.Fatalf("result = %+v decoded = %v header calls = %d calls = %d", result, runner.decoded, runner.headerCalls, runner.calls)
 	}
-	if result.CaptureDate == nil || result.CaptureDate.Status != CaptureDateStatusResolved || result.CapturedAt == nil || result.CapturedAt.Hour() != 10 || result.Location == nil ||
-		!closeFloat(result.Location.Latitude, 50.05833333333333) || len(result.Warnings) != 0 {
+	if result.CaptureDate == nil || result.CaptureDate.Status != CaptureDateStatusResolved || result.CapturedAt == nil || result.CapturedAt.Hour() != 10 || len(result.Warnings) != 0 {
 		t.Fatalf("result = %+v", result)
 	}
 	if len(runner.commands) != 2 || runner.commands[0].command != "test-vipsheader" ||
@@ -271,10 +199,10 @@ func TestVIPSInspectorAgainstConfiguredCommands(t *testing.T) {
 		t.Fatalf("Inspect() error = %v", err)
 	}
 	if result.SourceWidth != 24 || result.SourceHeight != 16 || result.Width != 16 || result.Height != 24 ||
-		result.Orientation != 6 || result.CaptureDate == nil || result.CapturedAt == nil || result.Location == nil ||
-		!closeFloat(result.Location.Latitude, 50.05833333333333) ||
-		!closeFloat(result.Location.Longitude, 19.9375) || result.Location.AltitudeMeters == nil ||
-		!closeFloat(*result.Location.AltitudeMeters, 250.3) || len(result.Warnings) != 0 {
+		result.Orientation != 6 || result.CaptureDate == nil || result.CapturedAt == nil || result.Details.Location == nil ||
+		!closeFloat(result.Details.Location.Latitude, 50.05833333333333) ||
+		!closeFloat(result.Details.Location.Longitude, 19.9375) || result.Details.Location.AltitudeM == nil ||
+		!closeFloat(*result.Details.Location.AltitudeM, 250.3) || len(result.Warnings) != 0 {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -631,29 +559,14 @@ func (function commandRunnerFunc) Run(ctx context.Context, command string, args 
 
 func inspectionFieldFixture() map[string]string {
 	return map[string]string{
-		"width":                   "24",
-		"height":                  "16",
-		"bands":                   "3",
-		"interpretation":          "((VipsInterpretation) VIPS_INTERPRETATION_sRGB)",
-		"orientation":             "6",
-		fieldDateTimeOriginal:     "2026:08:04 12:34:56 (2026:08:04 12:34:56)",
-		fieldOffsetTimeOriginal:   "+02:00 (+02:00)",
-		fieldSubSecTimeOriginal:   "125 (125)",
-		fieldGPSLatitude:          "50/1 3/1 30/1 (50.058333)",
-		fieldGPSLatitudeRef:       "N (North)",
-		fieldGPSLongitude:         "19/1 56/1 15/1 (19.9375)",
-		fieldGPSLongitudeRef:      "E (East)",
-		fieldGPSAltitude:          "2503/10 (250.3)",
-		fieldGPSAltitudeRef:       "Sea level (Sea level, Byte, 1 components, 1 bytes)",
-		fieldGPSImgDirection:      "1234/10 (123.4)",
-		fieldGPSHPositioningError: "35/10 (3.5)",
-	}
-}
-
-func coordinateMetadata(latitude, latitudeRef, longitude, longitudeRef string) metadataValues {
-	return metadataValues{
-		fieldGPSLatitude: latitude, fieldGPSLatitudeRef: latitudeRef,
-		fieldGPSLongitude: longitude, fieldGPSLongitudeRef: longitudeRef,
+		"width":                 "24",
+		"height":                "16",
+		"bands":                 "3",
+		"interpretation":        "((VipsInterpretation) VIPS_INTERPRETATION_sRGB)",
+		"orientation":           "6",
+		fieldDateTimeOriginal:   "2026:08:04 12:34:56 (2026:08:04 12:34:56)",
+		fieldOffsetTimeOriginal: "+02:00 (+02:00)",
+		fieldSubSecTimeOriginal: "125 (125)",
 	}
 }
 
