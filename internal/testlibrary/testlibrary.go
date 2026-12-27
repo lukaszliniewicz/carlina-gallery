@@ -24,6 +24,9 @@ import (
 //go:embed library.sql
 var script string
 
+//go:embed vectors.sql
+var vectors string
+
 // CSRFHash belongs to the session of every person.
 const CSRFHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
@@ -43,15 +46,23 @@ func New(t testing.TB, photos int) *Library {
 	}
 	t.Cleanup(pool.Close)
 	library.Pool = pool
-	if err := fill(t.Context(), library.url, photos); err != nil {
+	if err := run(t.Context(), library.url, script, photos); err != nil {
 		t.Fatalf("fill the library: %v", err)
 	}
 	return library
 }
 
-// fill uses a connection of its own, because the script leaves settings and
+// AddVectors lets a search model know all photos, with 768 numbers for each.
+func (library *Library) AddVectors(t testing.TB) {
+	t.Helper()
+	if err := run(t.Context(), library.url, vectors, 0); err != nil {
+		t.Fatalf("add vectors to the library: %v", err)
+	}
+}
+
+// run uses a connection of its own, because a script leaves settings and
 // functions behind.
-func fill(ctx context.Context, url string, photos int) error {
+func run(ctx context.Context, url, script string, photos int) error {
 	connection, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return err
