@@ -399,7 +399,7 @@ func newDeepZoomTestTransformer(t *testing.T, root string) *VIPSDerivativeTransf
 		t.Fatalf("write profile: %v", err)
 	}
 	transformer, err := newVIPSDerivativeTransformer(DerivativeOptions{
-		VIPSCommand: "/qualified/carlina-vips", VIPSHeaderCommand: "test-vipsheader", ICCProfile: profilePath,
+		VIPSCommand: "/qualified/carlina-vips", ICCProfile: profilePath,
 		MaximumSourceBytes: 1 << 20, MaximumOutputBytes: 1 << 20, TemporaryRoot: root,
 	}, fixedCommandRunner{})
 	if err != nil {

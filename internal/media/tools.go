@@ -53,24 +53,18 @@ func (tools Tools) Check(ctx context.Context, concurrency int, timeout time.Dura
 	return errors.Join(checkVIPSHeader(ctx, tools.VIPSHeader), report.problems())
 }
 
-// checkVIPSHeader asks the helper for the formats of its answers, which must be
-// the ones that this version of the gallery reads.
+// checkVIPSHeader asks the helper for the format of its answers, which must be the
+// one that this version of the gallery reads.
 func checkVIPSHeader(ctx context.Context, command string) error {
-	for _, answer := range []struct{ option, want string }{
-		{"--inspection-contract", vipsInspectionHeaderContract},
-		{"--image-facts-contract", imageFactsContract},
-		{"--jpeg-crop-render-contract", jpegCropRenderContract},
-	} {
-		output, err := execCommandRunner{}.Run(ctx, command, answer.option)
-		if ctx.Err() != nil {
-			return fmt.Errorf("%s did not answer in time", filepath.Base(command))
-		}
-		if err != nil {
-			return fmt.Errorf("%s does not start: %w", filepath.Base(command), err)
-		}
-		if string(output) != answer.want+"\n" {
-			return fmt.Errorf("%s belongs to another version of the gallery: %s", filepath.Base(command), answer.option)
-		}
+	output, err := execCommandRunner{}.Run(ctx, command, "--inspection-contract")
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not answer in time", filepath.Base(command))
+	}
+	if err != nil {
+		return fmt.Errorf("%s does not start: %w", filepath.Base(command), err)
+	}
+	if string(output) != vipsInspectionHeaderContract+"\n" {
+		return fmt.Errorf("%s belongs to another version of the gallery", filepath.Base(command))
 	}
 	return nil
 }

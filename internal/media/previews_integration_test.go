@@ -56,6 +56,18 @@ func previewPNG(t *testing.T, picture image.Image) []byte {
 	return contents.Bytes()
 }
 
+// withColourProfile embeds a profile that fits into one segment of a JPEG.
+func withColourProfile(t *testing.T, original, profile []byte) []byte {
+	t.Helper()
+	payload := append([]byte("ICC_PROFILE\x00\x01\x01"), profile...)
+	length := len(payload) + 2
+	if length > 0xffff {
+		t.Fatal("the profile needs more than one segment")
+	}
+	contents := append([]byte{0xff, 0xd8, 0xff, 0xe2, byte(length >> 8), byte(length)}, payload...)
+	return append(contents, original[2:]...)
+}
+
 // TestRenderPreviewsWithLibvips needs the image tools; see the variables below.
 func TestRenderPreviewsWithLibvips(t *testing.T) {
 	if os.Getenv("CARLINA_DERIVATIVE_TEST_ENABLED") != "1" {
@@ -131,9 +143,9 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 			imageformat.FormatPNG, 1200, 800, plain, previewGrey, previewWhite},
 		{"CMYK", convert(previewPNG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 1200, 800)), previewGrey, previewWhite)), ".jpg", "colourspace", "cmyk"),
 			imageformat.FormatJPEG, 1200, 800, plain, previewGrey, previewWhite},
-		{"another colour profile", qualificationAttachICC(t, previewJPEG(t, colours), exchanged), imageformat.FormatJPEG, 1200, 800, plain,
+		{"another colour profile", withColourProfile(t, previewJPEG(t, colours), exchanged), imageformat.FormatJPEG, 1200, 800, plain,
 			color.NRGBA{R: 30, G: 30, B: 220, A: 255}, color.NRGBA{R: 220, G: 30, B: 30, A: 255}},
-		{"unusable colour profile", qualificationAttachICC(t, previewJPEG(t, colours), testICCProfile()), imageformat.FormatJPEG, 1200, 800, plain,
+		{"unusable colour profile", withColourProfile(t, previewJPEG(t, colours), testICCProfile()), imageformat.FormatJPEG, 1200, 800, plain,
 			previewRed, previewBlue},
 		{"panorama", previewJPEG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 6000, 600)), previewRed, previewBlue)), imageformat.FormatJPEG, 6000, 600,
 			[3]image.Point{{X: 1080, Y: 108}, {X: 768, Y: 77}, {X: 2560, Y: 256}}, previewRed, previewBlue},

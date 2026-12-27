@@ -40,23 +40,15 @@ func TestImageToolsDoNotSeeTheSettingsOfTheGallery(t *testing.T) {
 	}
 }
 
-func TestCheckVIPSHeaderWantsTheAnswersOfThisVersion(t *testing.T) {
-	helper := func(inspection, facts, render string) string {
-		return `case "$1" in
---inspection-contract) ` + inspection + ` ;;
---image-facts-contract) ` + facts + ` ;;
---jpeg-crop-render-contract) ` + render + ` ;;
-esac`
-	}
-	const inspection, facts, render = "echo libvips-inspection-header-v1", "echo libvips-image-facts-v1", "echo libvips-jpeg-crop-render-v1"
+func TestCheckVIPSHeaderWantsTheAnswerOfThisVersion(t *testing.T) {
+	helper := func(answer string) string { return `[ "$1" = --inspection-contract ] && ` + answer }
+	const answer, otherVersion = "echo libvips-inspection-header-v1", "another version"
 	for _, test := range []struct{ name, script, want string }{
-		{"works", helper(inspection, facts, render), ""},
+		{"works", helper(answer), ""},
 		{"does not start", "exit 1", "does not start"},
-		{"old inspection", helper("echo libvips-inspection-header-v0", facts, render), "--inspection-contract"},
-		{"old facts", helper(inspection, "echo libvips-image-facts-v0", render), "--image-facts-contract"},
-		{"old rendering", helper(inspection, facts, "echo libvips-jpeg-crop-render-v0"), "--jpeg-crop-render-contract"},
-		{"more than the answer", helper(inspection+"; echo extra", facts, render), "--inspection-contract"},
-		{"no answer", helper(inspection, facts, "true"), "--jpeg-crop-render-contract"},
+		{"old answer", helper("echo libvips-inspection-header-v0"), otherVersion},
+		{"more than the answer", helper(answer + "; echo extra"), otherVersion},
+		{"no answer", helper("true"), otherVersion},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			command := filepath.Join(t.TempDir(), "header")
