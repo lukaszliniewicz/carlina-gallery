@@ -191,6 +191,18 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 		return
 	}
 	delivery, err := openGalleryOriginal(request, dependencies, session, requestedRange)
+	if begun := request.Header.Get("If-Range"); begun != "" && requestedRange.Present &&
+		(errors.Is(err, storage.ErrRangeNotSatisfiable) || err == nil && begun != originalETag(delivery)) {
+		// What the client has already is not the beginning of this file, so it gets
+		// all of it.
+		if err == nil {
+			delivery.Reader.Close() //nolint:errcheck
+		}
+		requestedRange = catalog.ByteRange{}
+		request = request.Clone(request.Context())
+		request.Header.Del("Range")
+		delivery, err = openGalleryOriginal(request, dependencies, session, requestedRange)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
@@ -209,7 +221,7 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 	headers.Set("Cross-Origin-Resource-Policy", "same-origin")
 	headers.Set("Content-Type", safeSourceOriginalMediaType(delivery.Filename, delivery.MediaType))
 	headers.Set("Content-Length", strconv.FormatInt(delivery.Length, 10))
-	headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
+	headers.Set("ETag", originalETag(delivery))
 	headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": delivery.Filename}))
 	if requestedRange.Present {
 		headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d",
@@ -233,6 +245,8 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 			"expected_bytes", delivery.Length, "sent_bytes", written, "error", err)
 	}
 }
+
+func originalETag(delivery catalog.Delivery) string { return `"sha256-` + delivery.SHA256 + `"` }
 
 // deliverDeepZoomTile serves only one ready, fixed JPEG coordinate. Unlike
 // original and ordinary preview delivery it intentionally does not accept
