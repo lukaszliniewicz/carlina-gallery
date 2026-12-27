@@ -67,6 +67,18 @@ jobs:
           cd dev
           npx playwright test --config playwright.installation.config.mjs --grep "new containers"
 
+      - name: Back up, lose everything and restore
+        run: |
+          scripts/backup.sh "$RUNNER_TEMP/backup"
+          scripts/backup.sh "$RUNNER_TEMP/backup"
+          docker compose down --volumes
+          docker compose up --detach --no-build --wait --wait-timeout 180
+          if scripts/backup.sh "$RUNNER_TEMP/backup"; then echo "a new gallery replaced the backup"; exit 1; fi
+          scripts/restore.sh "$RUNNER_TEMP/backup"
+          (cd dev && npx playwright test --config playwright.installation.config.mjs --grep "new containers")
+          if scripts/restore.sh "$RUNNER_TEMP/backup"; then echo "a gallery in use was replaced"; exit 1; fi
+          (cd dev && npx playwright test --config playwright.installation.config.mjs --grep "new containers")
+
       - name: Read a private photo folder as its owner
         run: |
           mkdir --mode=0700 "$RUNNER_TEMP/pictures"
@@ -82,6 +94,13 @@ jobs:
             --entrypoint chown gallery --recursive "$(id -u):$(id -g)" /data
           docker compose up --detach --no-build --wait --wait-timeout 180
           docker compose exec -T gallery ls /photos/Pictures/photo.jpg
+          (cd dev && npx playwright test --config playwright.installation.config.mjs --grep "new containers")
+
+      - name: Move that gallery to an empty machine
+        run: |
+          scripts/backup.sh "$RUNNER_TEMP/moved"
+          docker compose down --volumes
+          scripts/restore.sh "$RUNNER_TEMP/moved"
           cd dev
           npx playwright test --config playwright.installation.config.mjs --grep "new containers"
 
