@@ -205,6 +205,27 @@ func (repository *Repository) Cancel(ctx context.Context, lease jobs.Lease) (job
 	return job, nil
 }
 
+// Fail counts an attempt that failed because of the photo. If the photo has
+// another version by now, the failure says nothing about that one, and the job
+// ends like that of a photo that is gone.
+func (repository *Repository) Fail(ctx context.Context, lease jobs.Lease, work Work, failure jobs.Failure) (jobs.Job, error) {
+	var job jobs.Job
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
+		if err := lockPhoto(ctx, transaction, work); err != nil {
+			return err
+		}
+		job, err = repository.jobs.FailTx(ctx, transaction, lease, failure)
+		return err
+	})
+	if errors.Is(err, ErrGone) {
+		return repository.Cancel(ctx, lease)
+	}
+	if err != nil {
+		return jobs.Job{}, fmt.Errorf("record that previews failed: %w", err)
+	}
+	return job, nil
+}
+
 // lockPhoto keeps the photo and its source as they are until the end of the
 // transaction. The order of the locks is that of catalog.AcquireRevisionSourceInput.
 func lockPhoto(ctx context.Context, transaction pgx.Tx, work Work) error {

@@ -613,6 +613,22 @@ func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 			t.Fatalf("settings = %+v, %v, want %+v", got, err, step.want)
 		}
 	}
+	// Two changes at the same time both count.
+	var changes sync.WaitGroup
+	for number := range 10 {
+		changes.Go(func() {
+			if err := f.previews.MakeAllAgain(t.Context(), actor); err != nil {
+				t.Error(err)
+			}
+			if err := f.previews.SaveLargeInAdvance(t.Context(), actor, number%2 == 0); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	changes.Wait()
+	if got, err := f.previews.Settings(t.Context()); err != nil || got.Round != 13 {
+		t.Fatalf("after ten rounds at once: %+v, %v", got, err)
+	}
 	if err := f.previews.MakeAllAgain(t.Context(), settings.Actor{UserID: f.UserID}); !errors.Is(err, settings.ErrForbidden) {
 		t.Fatalf("without a session: %v", err)
 	}
