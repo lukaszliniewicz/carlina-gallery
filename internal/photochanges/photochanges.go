@@ -85,9 +85,19 @@ func New(pool *pgxpool.Pool, lists *photolist.Repository, moves *sourcemutation.
 	return &Service{pool, lists, moves, tags, logger}
 }
 
-// Apply changes photos, some at a time. If it cannot go on, the photos that are
-// left are Busy, because those before them have changed.
-func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.Which, change Change) (Result, error) {
+// Progress is how far a change has come.
+type Progress struct {
+	// Done counts the photos that have an outcome.
+	Done int `json:"done"`
+	Of   int `json:"of"`
+	// Changed says that some have changed, so there will be a Result.
+	Changed bool `json:"-"`
+}
+
+// Apply changes photos, some at a time, and reports after each of them. If it
+// cannot go on, the photos that are left are Busy, because those before them have
+// changed.
+func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.Which, change Change, report func(Progress)) (Result, error) {
 	ids, err := service.lists.Choose(ctx, actor.UserID, which)
 	if err != nil {
 		return Result{}, err
@@ -105,6 +115,8 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 		}
 	}
 
+	number := len(ids)
+	report(Progress{Of: number})
 	var all outcome
 	for tries := 0; len(ids) > 0; tries++ {
 		var again []string
@@ -121,6 +133,7 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 			}
 			again = append(again, done.again...)
 			all.add(done)
+			report(Progress{all.changed + all.unchanged + all.refusedTotal, number, all.changed > 0})
 		}
 		if tries == busyTries {
 			all.refuseAll(again, Busy)

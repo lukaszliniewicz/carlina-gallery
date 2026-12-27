@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
@@ -23,9 +24,13 @@ type stubPhotoChanges struct {
 	err   error
 	last  string
 	ended bool
+	steps func(report func(photochanges.Progress))
 }
 
-func (stub *stubPhotoChanges) Apply(ctx context.Context, actor photochanges.Actor, which photolist.Which, _ photochanges.Change) (photochanges.Result, error) {
+func (stub *stubPhotoChanges) Apply(ctx context.Context, actor photochanges.Actor, which photolist.Which, _ photochanges.Change, report func(photochanges.Progress)) (photochanges.Result, error) {
+	if stub.steps != nil {
+		stub.steps(report)
+	}
 	stub.last = fmt.Sprintf("%v %s", which.Photos, which.Selection)
 	if which.Expected != nil {
 		stub.last += fmt.Sprint(" ", *which.Expected)
@@ -76,5 +81,61 @@ func TestChangesOfPhotos(t *testing.T) {
 		if response.Code != test.status || changes.last != test.last || changes.ended || !strings.Contains(response.Body.String(), test.answer) || strings.Contains(response.Body.String(), "secret") {
 			t.Errorf("%s: %d %s, asked for %q, ended %t", name, response.Code, response.Body, changes.last, changes.ended)
 		}
+	}
+}
+
+// Whoever changes a whole library sees how far it has come.
+func TestALongChangeSaysHowFarItIs(t *testing.T) {
+	t.Parallel()
+	const result = `{"changed":2,"unchanged":0,"refused":[],"refused_total":0,"pending":false}` + "\n"
+	step := func(report func(photochanges.Progress), done int, changed bool, wait time.Duration) {
+		report(photochanges.Progress{Done: done, Of: 9000, Changed: changed})
+		time.Sleep(wait)
+	}
+	for name, test := range map[string]struct {
+		accept string
+		steps  func(report func(photochanges.Progress))
+		err    error
+		status int
+		want   string
+	}{
+		"many steps": {progressType, func(report func(photochanges.Progress)) {
+			step(report, 0, false, 300*time.Millisecond)
+			for done := 1000; done <= 9000; done += 1000 {
+				step(report, done, true, 210*time.Millisecond)
+			}
+		}, nil, 200, `{"done":1000,"of":9000}` + "\n" + `{"done":4000,"of":9000}` + "\n" + `{"done":6000,"of":9000}` + "\n" + `{"done":9000,"of":9000}` + "\n" + result},
+		"one long step": {progressType, func(report func(photochanges.Progress)) {
+			step(report, 0, false, time.Second)
+			step(report, 1000, true, 40*time.Second)
+		}, nil, 200, strings.Repeat(`{"done":1000,"of":9000}`+"\n", 3) + result},
+		"nobody lets go of the photos": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 20*time.Second) }, nil, 200,
+			`{"done":0,"of":9000}` + "\n" + result},
+		"a short change": {progressType, func(report func(photochanges.Progress)) { step(report, 9000, true, 100*time.Millisecond) }, nil, 200, result},
+		"another number": {progressType, nil, photolist.OtherNumber(815), 409, `"photos":815`},
+		"signed out": {progressType, func(report func(photochanges.Progress)) { step(report, 1000, false, 5*time.Second) }, photochanges.ErrSignedOut, 401,
+			`"code":"authentication_required"`},
+		"signed out after a while": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 20*time.Second) }, photochanges.ErrSignedOut, 200,
+			`{"done":0,"of":9000}` + "\n" + `{"error":{"code":"authentication_required",`},
+		"nobody asks for it": {"application/json", func(report func(photochanges.Progress)) { step(report, 1000, true, 40*time.Second) }, nil, 200, result},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			handler := New(Dependencies{
+				Config:   config.Config{Environment: "test", WebDirectory: t.TempDir()},
+				Identity: authenticatedStub(identity.SystemRoleUser), Photos: &stubPhotoLists{}, PhotoChanges: &stubPhotoChanges{err: test.err, steps: test.steps},
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return authTestNow },
+			})
+			response := httptest.NewRecorder()
+			request := authenticatedRequest(http.MethodPost, "/api/v1/photos/changes", `{"photos":["a","b"],"change":{"rating":3}}`, true)
+			request.Header.Set("Accept", test.accept)
+			handler.ServeHTTP(response, request)
+			body := response.Body.String()
+			if response.Code != test.status || (test.err == nil && body != test.want) || !strings.Contains(body, test.want) {
+				t.Errorf("%s: %d %s", name, response.Code, body)
+			}
+			if lines := strings.Count(body, "\n") > 1; response.Flushed != lines || lines != (response.Result().Header.Get("Content-Type") == progressType) {
+				t.Errorf("%s: flushed %t, %v", name, response.Flushed, response.Result().Header)
+			}
+		})
 	}
 }

@@ -2,13 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -33,18 +31,6 @@ type PhotoLists interface {
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
 	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
 }
-
-// PhotoChanges is everything that changes photos.
-type PhotoChanges interface {
-	Apply(ctx context.Context, actor photochanges.Actor, which photolist.Which, change photochanges.Change) (photochanges.Result, error)
-}
-
-const (
-	// 10,000 photos with their positions in an album have about 900 KB.
-	maximumChangeBody = 2 << 20
-	// A change of a whole library takes minutes.
-	maximumChangeTime = 20 * time.Minute
-)
 
 func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	lists := dependencies.Photos
@@ -97,21 +83,8 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {
 			return lists.Summary(request.Context(), session.User.ID, which)
 		}))
-	mux.HandleFunc("POST /api/v1/photos/changes", askAboutPhotos(dependencies,
-		func(request *http.Request, session identity.Session, body struct {
-			photolist.Which
-			Change json.RawMessage `json:"change"`
-		}) (any, error) {
-			change, err := photochanges.Parse(body.Change)
-			if err != nil {
-				return nil, err
-			}
-			// Half of a change is worse than one that nobody waits for any more.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
-			defer cancel()
-			return dependencies.PhotoChanges.Apply(ctx, sourceMutationActor(session, request), body.Which, change)
-		}))
 	registerPhotoArchiveRoutes(mux, dependencies)
+	mux.HandleFunc("POST /api/v1/photos/changes", changePhotos(dependencies))
 	mux.HandleFunc("GET /api/v1/places", showList(dependencies, []string{"text"},
 		func(request *http.Request, _ string, values url.Values) (any, error) {
 			places, err := lists.Places(request.Context(), values.Get("text"))
@@ -154,36 +127,6 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 			return
 		}
 		writeJSON(writer, http.StatusOK, answer)
-	}
-}
-
-// askAboutPhotos is for questions and changes whose photos do not fit into an
-// address.
-func askAboutPhotos[Body any](dependencies Dependencies, answer func(request *http.Request, session identity.Session, body Body) (any, error)) http.HandlerFunc {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		var body Body
-		if !decodeIdentityJSONWithLimit(writer, request, &body, maximumChangeBody) {
-			return
-		}
-		// Test recorders have no deadline to set.
-		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(maximumChangeTime + time.Minute))
-		result, err := answer(request, session, body)
-		if number, other := errors.AsType[photolist.OtherNumber](err); other {
-			writeJSON(writer, http.StatusConflict, map[string]any{"photos": int(number), "error": map[string]any{
-				"code": "other_number", "message": number.Error(), "request_id": requestID(request),
-			}})
-			return
-		}
-		if err != nil {
-			writeListError(writer, request, dependencies, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, result)
 	}
 }
 

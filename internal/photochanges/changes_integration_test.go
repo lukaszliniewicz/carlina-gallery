@@ -71,7 +71,7 @@ func (f *fixture) try(actor photochanges.Actor, change string, photos ...string)
 	if err != nil {
 		f.Fatalf("%s: %v", change, err)
 	}
-	return f.service.Apply(f.Context(), actor, photolist.Which{Photos: photos}, parsed)
+	return f.service.Apply(f.Context(), actor, photolist.Which{Photos: photos}, parsed, func(photochanges.Progress) {})
 }
 
 func (f *fixture) apply(actor photochanges.Actor, change string, photos ...string) photochanges.Result {
@@ -330,8 +330,10 @@ func TestASelectionHasToBeWhatThePersonSaw(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var last photochanges.Progress
 	expect := func(number int) (photochanges.Result, error) {
-		return f.service.Apply(t.Context(), f.owner, photolist.Which{Selection: json.RawMessage(`{"all":[]}`), Expected: &number}, parsed)
+		return f.service.Apply(t.Context(), f.owner, photolist.Which{Selection: json.RawMessage(`{"all":[]}`), Expected: &number}, parsed,
+			func(progress photochanges.Progress) { last = progress })
 	}
 	if _, err := expect(4); !errors.Is(err, photolist.OtherNumber(5)) {
 		t.Errorf("another number: %v", err)
@@ -339,8 +341,11 @@ func TestASelectionHasToBeWhatThePersonSaw(t *testing.T) {
 	if marked := f.query(`SELECT count(*)::text FROM carlina.asset_preference_states`); marked != "0" {
 		t.Errorf("%s photos have changed", marked)
 	}
-	if result, err := expect(5); err != nil || result.Changed != 5 {
-		t.Errorf("%+v, %v", result, err)
+	if last.Of != 0 {
+		t.Errorf("something has happened: %+v", last)
+	}
+	if result, err := expect(5); err != nil || result.Changed != 5 || last != (photochanges.Progress{Done: 5, Of: 5, Changed: true}) {
+		t.Errorf("%+v, %v, at last %+v", result, err, last)
 	}
 }
 
