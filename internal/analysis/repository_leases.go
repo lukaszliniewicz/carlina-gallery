@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -606,12 +607,19 @@ func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput)
 		return Submission{}, safeDB(e)
 	}
 	publication := run.Publication + 1
+	var ready []descriptions.Result
 	for _, item := range selected {
 		receipt := ItemReceipt{ItemID: item.i.ID, Published: []Component{}, Failed: []Component{}}
 		for _, component := range run.Components {
 			result := item.results[component]
 			if result.Status == "ok" {
 				receipt.Published = append(receipt.Published, component)
+				described, e := described(component, result)
+				if e != nil {
+					return Submission{}, e
+				}
+				described.PhotoID, described.Version, described.Model = item.i.AssetID, item.i.RevisionID, run.Model
+				ready = append(ready, described)
 			} else {
 				receipt.Failed = append(receipt.Failed, component)
 			}
@@ -627,6 +635,9 @@ func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput)
 	}
 	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_submissions(submission_id,run_id,batch_id,request_key,request_digest,receipt,publication_generation) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,$7)`, s.ID, run.ID, b.ID, input.RequestKey, digest, jsonBytes(s), publication)
 	if e != nil {
+		return Submission{}, safeDB(e)
+	}
+	if e = descriptions.Store(ctx, tx, ready); e != nil {
 		return Submission{}, safeDB(e)
 	}
 	for _, item := range selected {

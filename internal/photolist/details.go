@@ -147,9 +147,8 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, ''),
 			COALESCE(review.snapshot->>'caption_override', taken_with.description, taken_with.title, ''),
 			COALESCE((
-				SELECT seen.result->'data'->>'text' FROM carlina.analysis_asset_component_heads AS head
-				JOIN carlina.analysis_component_results AS seen ON seen.item_id = head.item_id AND seen.component = head.component
-				WHERE head.asset_id = photo.asset_id AND head.revision_id = photo.revision_id AND head.component = 'caption' AND seen.result->>'status' = 'ok'), ''),
+				SELECT text FROM carlina.photo_descriptions AS seen
+				WHERE seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND seen.detail = 'caption' AND seen.shown), ''),
 			COALESCE((SELECT favorite FROM carlina.library_asset_preference_states WHERE asset_id = photo.asset_id), FALSE),
 			COALESCE((
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id

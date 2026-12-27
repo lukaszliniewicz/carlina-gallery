@@ -298,8 +298,8 @@ func (batch *batch) readTags(ctx context.Context) (map[string]*photoTags, error)
 				JOIN carlina.user_tag_revision_members AS member ON member.user_tag_revision_id = state.active_user_tag_revision_id
 				WHERE state.asset_id = asset.asset_id),
 			ARRAY(SELECT tag_id::text FROM carlina.photo_tags WHERE asset_id = asset.asset_id),
-			ARRAY(SELECT unnest(seen.model_tag_node_ids)::text FROM carlina.asset_analysis_projections AS seen
-				WHERE seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id
+			ARRAY(SELECT unnest(seen.tag_ids)::text FROM carlina.photo_descriptions AS seen
+				WHERE seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id AND seen.detail = 'tags' AND seen.shown
 				UNION ALL SELECT keyword_id::text FROM carlina.revision_keywords WHERE revision_id = asset.current_revision_id),
 			ARRAY(SELECT jsonb_array_elements_text(NULLIF(entry.snapshot->'blocked_node_ids', 'null'::jsonb)) FROM carlina.analysis_review_states AS state
 				JOIN carlina.analysis_review_revisions AS entry ON entry.review_revision_id = state.head_id

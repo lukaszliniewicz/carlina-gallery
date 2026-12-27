@@ -172,8 +172,8 @@ func TestTagsOfOneNameAreOneTag(t *testing.T) {
 	f.apply(f.owner, `{"add_tags":["Sea"]}`, ids[0])
 	tag, keyword := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Sea'`), f.query(`SELECT keyword_id::text FROM carlina.file_keywords`)
 	testsupport.Exec(t, f.pool, `
-		INSERT INTO carlina.asset_analysis_projections (asset_id, revision_id, library_id, generation, component_generations, review_generation, components, model_tag_node_ids, provenance, search_text)
-		SELECT asset_id, current_revision_id, library_id, 1, '{}', 0, '{}', ARRAY[$2::uuid], '{}', '' FROM carlina.assets WHERE asset_id = $1::uuid`, ids[1], tag)
+		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, shown, model, tag_ids)
+		SELECT asset_id, current_revision_id, 'tags', TRUE, 'example', ARRAY[$2::uuid] FROM carlina.assets WHERE asset_id = $1::uuid`, ids[1], tag)
 	testsupport.Exec(t, f.pool, `
 		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now ON CONFLICT DO NOTHING`)
 

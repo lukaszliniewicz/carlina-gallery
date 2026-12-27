@@ -253,10 +253,10 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"rating":{"min":2}}`, "COALESCE(" + myStars + ", " + theirStars + ") >= 2"},
 		{`{"name":"IMG_2019"}`, name + ` LIKE 'img\_2019%'`},
 		{`{"name":"cr2 dsc"}`, name + " LIKE 'dsc%cr2'"},
-		{`{"words":"garden red"}`, `revision.revision_id IN (SELECT revision_id FROM carlina.asset_analysis_projections
-			WHERE search_text = 'A red garden' OR search_text LIKE '% red %' AND file.path LIKE '% Garden %/%')`},
-		{`{"words":"\"red garden\""}`, `revision.revision_id IN (SELECT revision_id FROM carlina.asset_analysis_projections WHERE search_text = 'A red garden')`},
-		{`{"words":"garden cr2"}`, `(file.path LIKE '% Garden %/%' OR revision.revision_id IN (SELECT revision_id FROM carlina.asset_analysis_projections WHERE search_text LIKE '%garden')) AND ` + name + ` LIKE '%cr2'`},
+		{`{"words":"garden red"}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions
+			WHERE text = 'A red garden' OR text LIKE '% red %' AND file.path LIKE '% Garden %/%')`},
+		{`{"words":"\"red garden\""}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text = 'A red garden')`},
+		{`{"words":"garden cr2"}`, `(file.path LIKE '% Garden %/%' OR revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text LIKE '%garden')) AND ` + name + ` LIKE '%cr2'`},
 		{`{"words":"archive"}`, "file.path LIKE '%/Archive/%'"},
 		{`{"words":"\"tag 7\""}`, fmt.Sprintf(tags, "label LIKE 'Tag 7%'")},
 		{`{"photos":["` + testlibrary.ID("photo", 1) + `","` + testlibrary.ID("photo", 2999) + `"]}`, `asset.asset_id = '` + testlibrary.ID("photo", 1) + `'`},

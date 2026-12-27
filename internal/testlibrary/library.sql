@@ -279,9 +279,8 @@ WHERE pg_temp.chance(n, 11) < 0.4;
 INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, node_id, 'person' FROM carlina.user_tag_revision_members;
 
 -- Every other photo has been described.
-INSERT INTO carlina.asset_analysis_projections (asset_id, revision_id, library_id, generation, component_generations, review_generation,
-    components, model_tag_node_ids, provenance, search_text)
-SELECT asset_id, revision_id, library_id, 1, '{}', 0, '{}', '{}', '{}',
+INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, shown, model, text)
+SELECT asset_id, revision_id, 'caption', TRUE, CASE WHEN n % 8 = 0 THEN 'example-large' ELSE 'example-small' END,
     'A ' || (ARRAY['red', 'green', 'white', 'small', 'old'])[1 + n % 5] || ' ' || (ARRAY['garden', 'house', 'boat', 'dog', 'table', 'bridge', 'church'])[1 + n % 7]
 FROM photo WHERE n % 2 = 0 ORDER BY asset_id;
 
