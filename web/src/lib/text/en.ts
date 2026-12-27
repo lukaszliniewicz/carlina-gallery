@@ -88,6 +88,16 @@ export const en = {
     description: 'Description by AI'
   },
 
+  /** What a model has found in a photo */
+  seen: {
+    landmarks: 'Landmarks',
+    remove: 'Remove',
+    removeName: (name: string) => `Remove ${name}`,
+    text: 'Text in the photo',
+    changeText: 'Change the text in the photo',
+    by: (model: string, day: string) => `${model}, ${day}`
+  },
+
   account: {
     menu: 'Your account',
     settings: 'Settings',

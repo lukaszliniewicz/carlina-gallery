@@ -8,6 +8,7 @@
   import { addressOf, type Condition } from '../search/labels';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
+  import Seen from './Seen.svelte';
 
   let { photo, changes, readonly, onask, onchange }: {
     photo: Photo;
@@ -155,9 +156,7 @@
       </div>
     {/if}
   </dl>
-  {#if details?.description}
-    <details><summary>{t.photo.description}</summary><p>{details.description.text}</p></details>
-  {/if}
+  {#if details?.description}<Seen {photo} description={details.description.text} {readonly} />{/if}
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
 </aside>
 
@@ -294,22 +293,6 @@
 
   .tags button:first-child {
     margin: -6px 0 0 -8px;
-  }
-
-  details {
-    margin-top: 20px;
-    border-top: 1px solid var(--line);
-  }
-
-  summary {
-    padding: 12px 0;
-    cursor: pointer;
-  }
-
-  details p {
-    padding-bottom: 16px;
-    color: var(--quiet);
-    font-size: 15px;
   }
 
   .form-message {
