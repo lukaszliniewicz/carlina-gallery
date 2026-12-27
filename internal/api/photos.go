@@ -29,6 +29,8 @@ type PhotoLists interface {
 	Moves(ctx context.Context, userID string) (photolist.Moves, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
+	Suggestions(ctx context.Context, userID, text, kind string, selection photolist.Selection) ([]photolist.Suggestion, error)
+	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
 	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
 }
 
@@ -76,6 +78,20 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/photos/trash/problems", showList(dependencies, nil,
 		func(request *http.Request, userID string, _ url.Values) (any, error) {
 			return lists.Moves(request.Context(), userID)
+		}))
+	mux.HandleFunc("GET /api/v1/photos/suggestions", showList(dependencies, []string{"text", "selection", "kind"},
+		func(request *http.Request, userID string, values url.Values) (any, error) {
+			selection, err := photolist.ParseSelection(values.Get("selection"))
+			if err != nil {
+				return nil, err
+			}
+			suggestions, err := lists.Suggestions(request.Context(), userID, values.Get("text"), values.Get("kind"), selection)
+			return map[string]any{"suggestions": suggestions}, err
+		}))
+	mux.HandleFunc("GET /api/v1/photos/labels", showList(dependencies, []string{"selection"},
+		func(request *http.Request, userID string, values url.Values) (any, error) {
+			labels, err := lists.Labels(request.Context(), userID, values.Get("selection"))
+			return map[string]any{"labels": labels}, err
 		}))
 	mux.HandleFunc("POST /api/v1/photos/summary", askAboutPhotos(dependencies,
 		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {

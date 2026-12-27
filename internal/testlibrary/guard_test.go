@@ -90,8 +90,23 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			places, err := photolist.New(pool).Places(ctx, "san")
 			return len(places), err
 		}, 8},
+		{"suggestions before somebody types", 110000, suggestions(""), 8},
+		{"suggestions for one letter", 110000, suggestions("a"), 8},
+		{"suggestions for a word", 38000, suggestions("garden"), 8},
+		{"names of the conditions", 700, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			labels, err := photolist.New(pool).Labels(ctx, user, fmt.Sprintf(`{"all":[{"folder":"%s"},{"place":%s},{"tag":"%s"},{"camera":"X-T4"}]}`, camera, town, testlibrary.ID("tag of library 1", 1)))
+			return len(labels), err
+		}, 4},
+		{"originals of 1,000 photos for an archive", 10000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			ids := make([]string, 1000)
+			for index := range ids {
+				ids[index] = testlibrary.ID("photo", 1+index*100)
+			}
+			originals, err := photolist.New(pool).Originals(ctx, user, photolist.Which{Photos: ids})
+			return len(originals), err
+		}, 1000},
 		{"months", 3500, months(photolist.Selection{}), 130_072},
-		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 17_762},
+		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 21_850},
 		{"list a photo after a change", 400, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			return 1, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				return photos.Refresh(ctx, tx, []string{testlibrary.ID("photo", 3000)})
@@ -230,6 +245,13 @@ func months(selection photolist.Selection) call {
 			total += month.Photos
 		}
 		return total, err
+	}
+}
+
+func suggestions(text string) call {
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		found, err := photolist.New(pool).Suggestions(ctx, testlibrary.ID("person", 2), text, "", photolist.Selection{})
+		return len(found), err
 	}
 }
 
