@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession, Membership } from '../auth';
   import { getTaxonomy, TaxonomyTagError, updateTaxonomy, type TaxonomyCommand, type TaxonomyNode, type TaxonomyStatus } from '../taxonomy-tags';
-  import { t } from '../text';
+  import { locale, t } from '../text';
 
   let { auth, membership }: { auth: AuthenticatedSession; membership: Membership } = $props();
 
@@ -18,7 +18,7 @@
   let problem = $state('');
 
   const id = $props.id();
-  const moment = (time: string) => new Date(time).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' });
+  const moment = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'long', timeStyle: 'short' });
   const children = $derived(Map.groupBy(
     (status?.nodes ?? []).toSorted((a, b) => a.label.localeCompare(b.label)),
     (tag) => tag.parent_id ?? ''

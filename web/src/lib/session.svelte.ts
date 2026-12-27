@@ -22,8 +22,7 @@ class Session {
 
   async open() {
     try {
-      const config = await getPublicConfig();
-      const found = await getSession();
+      const [config, found] = await Promise.all([getPublicConfig(), getSession()]);
       this.config = config;
       if (found.authenticated) this.signedIn(found);
       else this.phase = (await administratorNeeded()) ? 'setup' : 'signed out';
