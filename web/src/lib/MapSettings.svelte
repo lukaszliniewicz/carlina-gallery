@@ -5,7 +5,7 @@
 
   let { auth }: { auth: AuthenticatedSession } = $props();
 
-  let choice = $state<'free' | 'own' | 'none'>('none');
+  let choice = $state<'free' | 'own' | 'none'>();
   let address = $state('');
   let loaded = $state(false);
   let saving = $state(false);

@@ -15,6 +15,14 @@ function show(current: string, answer: unknown = { style_url: '' }) {
 }
 
 describe('map setting', () => {
+  it('shows no choice until the saved one has arrived', async () => {
+    show(OPEN_FREE_MAP_STYLE);
+    const chosen = () => screen.getAllByRole<HTMLInputElement>('radio').filter((radio) => radio.checked).map((radio) => radio.value);
+
+    expect(chosen()).toEqual([]);
+    await waitFor(() => expect(chosen()).toEqual(['free']));
+  });
+
   it('saves the free map with two clicks and links to it', async () => {
     const { server, user } = show('');
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('radio', { name: /No map/ }).checked).toBe(true));
