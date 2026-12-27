@@ -587,7 +587,7 @@ func (repository *Repository) publishCandidateBackfill(ctx context.Context, tx p
 	last := ""
 	for _, item := range items {
 		last = item.revision
-		binding, lockErr := lockDerivativeSourceBinding(ctx, tx, item.asset, payload.LibraryID)
+		binding, lockErr := access.LockDerivativeSourceBinding(ctx, tx, item.asset, payload.LibraryID)
 		if errors.Is(lockErr, ErrSourceAuthorityLost) {
 			stale++
 			continue
@@ -604,14 +604,14 @@ func (repository *Repository) publishCandidateBackfill(ctx context.Context, tx p
 		if err != nil {
 			return "", err
 		}
-		if err = lockCurrentAssetSourceAuthority(ctx, tx, item.asset, payload.LibraryID, binding); errors.Is(err, ErrSourceAuthorityLost) {
+		if err = access.LockCurrentAssetSourceAuthority(ctx, tx, item.asset, payload.LibraryID, binding); errors.Is(err, ErrSourceAuthorityLost) {
 			stale++
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		if err = requireCurrentAssetSourceAuthority(ctx, tx, item.asset, payload.LibraryID); errors.Is(err, ErrSourceAuthorityLost) {
+		if err = access.RequireCurrentAssetSourceAuthority(ctx, tx, item.asset, payload.LibraryID); errors.Is(err, ErrSourceAuthorityLost) {
 			stale++
 			continue
 		}

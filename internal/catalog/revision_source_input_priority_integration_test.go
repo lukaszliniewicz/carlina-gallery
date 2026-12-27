@@ -278,7 +278,7 @@ func newRevisionInputPriorityConsumer(t *testing.T, ctx context.Context, pool *p
 	fixture revisionSourceInputFixture, suffix string, generation int, priority int16,
 ) jobs.Lease {
 	t.Helper()
-	lease := newRevisionSourceInputDerivativeLease(t, ctx, pool, queue, fixture, suffix, generation)
+	lease := newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix, generation)
 	result, err := pool.Exec(ctx, `UPDATE carlina.jobs SET priority=$4
 		WHERE job_id=$1::uuid AND state='running' AND lease_owner=$2 AND lease_token=$3::uuid`,
 		lease.JobID, lease.WorkerID, lease.Token, priority)

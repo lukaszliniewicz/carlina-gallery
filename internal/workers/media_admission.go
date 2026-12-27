@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
@@ -24,14 +23,6 @@ func (worker *MediaWorker) reserveDecode(ctx context.Context, bytes int64) (rele
 		return nil, err
 	}
 	return func() { worker.decodeBudget.Release(bytes) }, nil
-}
-
-func (worker *MediaWorker) reserveDerivativeDecode(ctx context.Context, width, height int) (func(), error) {
-	estimate, err := media.EstimateDerivativeDecodeMemory(width, height)
-	if err != nil {
-		return nil, err
-	}
-	return worker.reserveDerivativeDecodeBytes(ctx, estimate)
 }
 
 func (worker *MediaWorker) reserveDerivativeDecodeBytes(ctx context.Context, bytes int64) (func(), error) {

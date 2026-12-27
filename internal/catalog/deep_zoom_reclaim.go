@@ -95,7 +95,7 @@ func (catalog *BrowserCatalog) ReclaimDeepZoomCache(ctx context.Context, userID,
 	// The mutable source binding is the first locked catalog witness after the
 	// deep-zoom identity. The authorization/source facts are rechecked below,
 	// after the eviction/pyramid/job rows are locked in publication order.
-	bindingKind, err := lockDerivativeSourceBinding(ctx, transaction, assetID, libraryID)
+	bindingKind, err := access.LockDerivativeSourceBinding(ctx, transaction, assetID, libraryID)
 	if err != nil {
 		return DeepZoomReclaimResult{}, err
 	}
@@ -207,10 +207,10 @@ func (catalog *BrowserCatalog) ReclaimDeepZoomCache(ctx context.Context, userID,
 	if lockedRevisionID != revisionID || lockedLibraryID != libraryID {
 		return DeepZoomReclaimResult{}, ErrDeepZoomReclaimBusy
 	}
-	if err := lockCurrentAssetSourceAuthority(ctx, transaction, assetID, libraryID, bindingKind); err != nil {
+	if err := access.LockCurrentAssetSourceAuthority(ctx, transaction, assetID, libraryID, bindingKind); err != nil {
 		return DeepZoomReclaimResult{}, err
 	}
-	if err := requireCurrentAssetSourceAuthority(ctx, transaction, assetID, libraryID); err != nil {
+	if err := access.RequireCurrentAssetSourceAuthority(ctx, transaction, assetID, libraryID); err != nil {
 		return DeepZoomReclaimResult{}, err
 	}
 	if err := resumeDeepZoomReclaims(ctx, transaction, resumable); err != nil {
@@ -720,9 +720,7 @@ func advanceDeepZoomReclaimBlob(ctx context.Context, transaction pgx.Tx, state d
 			  AND NOT EXISTS (SELECT 1 FROM carlina.deep_zoom_tiles WHERE blob_id = blob.blob_id)
 			  AND NOT EXISTS (SELECT 1 FROM carlina.source_materializations WHERE cache_blob_id = blob.blob_id)
 			  AND NOT EXISTS (SELECT 1 FROM carlina.asset_revisions WHERE blob_id = blob.blob_id)
-			  AND NOT EXISTS (SELECT 1 FROM carlina.derivatives WHERE blob_id = blob.blob_id)
 			  AND NOT EXISTS (SELECT 1 FROM carlina.deep_zoom_pyramids WHERE source_blob_id = blob.blob_id)
-			  AND NOT EXISTS (SELECT 1 FROM carlina.derivative_operations WHERE source_blob_id = blob.blob_id)
 		`, blobID, state.libraryID)
 		if err != nil {
 			return DeepZoomReclaimAction{}, fmt.Errorf("delete reclaimed deep zoom cache blob record: %w", err)
@@ -764,11 +762,7 @@ func deepZoomBlobHasReferences(ctx context.Context, transaction pgx.Tx, blobID s
 			UNION ALL
 			SELECT 1 FROM carlina.asset_revisions WHERE blob_id = $1::uuid
 			UNION ALL
-			SELECT 1 FROM carlina.derivatives WHERE blob_id = $1::uuid
-			UNION ALL
 			SELECT 1 FROM carlina.deep_zoom_pyramids WHERE source_blob_id = $1::uuid
-			UNION ALL
-			SELECT 1 FROM carlina.derivative_operations WHERE source_blob_id = $1::uuid
 		)
 	`, blobID, excludedPyramidID).Scan(&referenced)
 	if err != nil {

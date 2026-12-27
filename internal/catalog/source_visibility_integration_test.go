@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -265,78 +264,7 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 	assertCatalogSourceVisibility(t, ctx, browser, fixture, false)
 }
 
-func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	storeKey := "catalog.derivative-authority." + suffix
-	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	scope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, "lightbox", "jpeg")
-	ensure := func() error {
-		return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-			_, err := EnsureDerivativeDependencyTx(ctx, transaction, jobRepository, DerivativeDependencyRequest{
-				RevisionID: fixture.SourceRevisionID, AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
-				PolicyID: scope.PolicyID, PolicyBindingID: scope.BindingID, PolicyBindingGeneration: scope.Generation,
-				PolicyDefinitionDigest: scope.DefinitionDigest, RecipeKey: "lightbox", FormatKey: "jpeg",
-			})
-			return err
-		})
-	}
-
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants
-		SET state = 'revoked', revoked_at = clock_timestamp()
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-	before := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID)
-	if err := ensure(); !errors.Is(err, ErrSourceAuthorityLost) {
-		t.Fatalf("dependency after source revoke = %v, want ErrSourceAuthorityLost", err)
-	}
-	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != before {
-		t.Fatalf("source revoke left %d attempts, want %d", got, before)
-	}
-
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants
-		SET state = 'active', revoked_at = NULL
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-	if err := ensure(); err != nil {
-		t.Fatalf("dependency after reauthorisation: %v", err)
-	}
-	var firstJobID string
-	if err := pool.QueryRow(ctx, `
-		SELECT derivative.job_id::text
-		FROM carlina.derivatives AS derivative
-		WHERE derivative.revision_id = $1::uuid AND derivative.variant_id = $2::uuid
-		ORDER BY derivative.generation DESC LIMIT 1
-	`, fixture.SourceRevisionID, variantID).Scan(&firstJobID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := jobRepository.RequestCancellation(ctx, firstJobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensure(); err != nil {
-		t.Fatalf("dependency after a cancelled attempt: %v", err)
-	}
-	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != before+2 {
-		t.Fatalf("attempts after reauthorisation = %d, want %d", got, before+2)
-	}
-}
-
-func TestDerivativePublicationLocksSourceAuthorityWitnesses(t *testing.T) {
+func TestLockingTheSourceOfAPhotoHoldsUpItsWithdrawal(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -355,15 +283,15 @@ func TestDerivativePublicationLocksSourceAuthorityWitnesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = publication.Rollback(ctx) }()
-	bindingKind, err := lockDerivativeSourceBinding(ctx, publication, fixture.SourceAssetID, fixture.LibraryID)
+	bindingKind, err := access.LockDerivativeSourceBinding(ctx, publication, fixture.SourceAssetID, fixture.LibraryID)
 	if err != nil || bindingKind != "nextcloud_dav" {
-		t.Fatalf("lockDerivativeSourceBinding() = %q, %v", bindingKind, err)
+		t.Fatalf("access.LockDerivativeSourceBinding() = %q, %v", bindingKind, err)
 	}
-	if err := lockCurrentAssetSourceAuthority(ctx, publication, fixture.SourceAssetID, fixture.LibraryID, bindingKind); err != nil {
-		t.Fatalf("lockCurrentAssetSourceAuthority() error = %v", err)
+	if err := access.LockCurrentAssetSourceAuthority(ctx, publication, fixture.SourceAssetID, fixture.LibraryID, bindingKind); err != nil {
+		t.Fatalf("access.LockCurrentAssetSourceAuthority() error = %v", err)
 	}
-	if err := requireCurrentAssetSourceAuthority(ctx, publication, fixture.SourceAssetID, fixture.LibraryID); err != nil {
-		t.Fatalf("requireCurrentAssetSourceAuthority() error = %v", err)
+	if err := access.RequireCurrentAssetSourceAuthority(ctx, publication, fixture.SourceAssetID, fixture.LibraryID); err != nil {
+		t.Fatalf("access.RequireCurrentAssetSourceAuthority() error = %v", err)
 	}
 
 	revocation, err := pool.Begin(ctx)
@@ -412,50 +340,6 @@ func cleanupSourceVisibilityJob(t *testing.T, repository *jobs.Repository, jobID
 	})
 }
 
-func derivativeVariantForTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	policyID, recipeKey, formatKey string,
-) string {
-	t.Helper()
-	var variantID string
-	if err := pool.QueryRow(ctx, `
-		SELECT variant.variant_id::text
-		FROM carlina.derivative_variants AS variant
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		WHERE variant.policy_id = $1::uuid AND recipe.recipe_key = $2 AND format.format_key = $3
-	`, policyID, recipeKey, formatKey).Scan(&variantID); err != nil {
-		t.Fatal(err)
-	}
-	return variantID
-}
-
-func derivativeAttemptCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	revisionID, variantID string,
-) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.derivatives
-		WHERE revision_id = $1::uuid AND variant_id = $2::uuid
-	`, revisionID, variantID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
-func derivativeRevisionAttemptCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.derivatives WHERE revision_id = $1::uuid
-	`, revisionID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
 type catalogSourceVisibilityFixture struct {
 	UserID                  string
 	SourceOwnerID           string
@@ -465,8 +349,7 @@ type catalogSourceVisibilityFixture struct {
 	SourceAssetID           string
 	SourceRevisionID        string
 	SourceMaterializationID string
-	PolicyID                string
-	SourceDerivativeID      string
+	SourcePreviewID         string
 	SourceObjectID          string
 	SourceGrantID           string
 	ConnectorAccountID      string
@@ -505,10 +388,8 @@ func assertCatalogSourceVisibility(t *testing.T, ctx context.Context, browser *B
 	if _, err := browser.OpenOriginal(ctx, fixture.UserID, fixture.SourceAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenOriginal(source after authority change) error = %v, want ErrNotFound", err)
 	}
-	if authorization, err := browser.AuthorizeDerivative(ctx, fixture.UserID, fixture.SourceDerivativeID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("AuthorizeDerivative(source after authority change) error = %v, want ErrNotFound", err)
-	} else if _, err := browser.OpenDerivative(ctx, authorization); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenDerivative(source after authority change) error = %v, want ErrNotFound", err)
+	if _, err := browser.OpenPreview(ctx, fixture.UserID, fixture.SourcePreviewID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("OpenPreview(source after authority change) error = %v, want ErrNotFound", err)
 	}
 }
 
@@ -555,7 +436,6 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 	} else if len(sourceFilenames) > 1 {
 		t.Fatal("catalog source visibility fixture accepts at most one source filename")
 	}
-	v2PolicyID := ensureV3Policy(t, ctx, pool)
 	transaction, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -576,13 +456,10 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 	}
 	var insertErr error
 	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"catalog.visibility."+suffix, "Catalog visibility "+suffix, storeID, storeID, v2PolicyID); insertErr != nil {
+		"catalog.visibility."+suffix, "Catalog visibility "+suffix, storeID, storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	fixture.LibraryID = libraryID
-	if _, err := testsupport.ActivateTypedBindingFixtureTx(ctx, transaction, libraryID, v2PolicyID, suffix); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by)
 		VALUES ($1::uuid, $2::uuid, 'viewer', $2::uuid)`, libraryID, fixture.UserID); err != nil {
@@ -603,9 +480,10 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 	`, fixture.SourceAssetID).Scan(&fixture.SourceRevisionID); err != nil {
 		t.Fatal(err)
 	}
-	fixture.PolicyID = v2PolicyID
-	fixture.SourceDerivativeID = insertCatalogVisibilityDerivative(t, ctx, transaction, libraryID, storeID,
-		fixture.SourceAssetID, "source-derivative-"+suffix)
+	fixture.SourcePreviewID, insertErr = testsupport.InsertPreview(ctx, transaction, fixture.SourceRevisionID, "medium", "preview")
+	if insertErr != nil {
+		t.Fatal(insertErr)
+	}
 
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.users (username, display_name)
@@ -816,74 +694,4 @@ func insertCatalogVisibilityAsset(t *testing.T, ctx context.Context, transaction
 		t.Fatal(err)
 	}
 	return assetID
-}
-
-func insertCatalogVisibilityDerivative(t *testing.T, ctx context.Context, transaction pgx.Tx,
-	libraryID, storeID, assetID, identity string,
-) string {
-	t.Helper()
-	var revisionID, variantID, jobID, blobID, derivativeID, bindingID string
-	var bindingGeneration int64
-	if err := transaction.QueryRow(ctx, `
-		SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id = $1::uuid
-	`, assetID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		SELECT binding_id::text, generation
-		FROM carlina.library_derivative_policy_executable_current
-		WHERE library_id=$1::uuid`, libraryID).Scan(&bindingID, &bindingGeneration); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		SELECT variant.variant_id::text
-		FROM carlina.derivative_variants AS variant
-		JOIN carlina.derivative_recipes AS recipe ON recipe.recipe_id = variant.recipe_id
-		JOIN carlina.derivative_formats AS format ON format.format_id = variant.format_id
-		JOIN carlina.libraries AS library ON library.library_id = $1::uuid
-		WHERE variant.policy_id = library.derivative_policy_id
-		  AND recipe.recipe_key = 'catalogue' AND format.format_key = 'jpeg'
-	`, libraryID).Scan(&variantID); err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256([]byte(identity))
-	sha := hex.EncodeToString(digest[:])
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.blobs (
-			library_id, store_id, purpose, object_key, sha256, byte_length, media_type
-		) VALUES ($1::uuid, $2::uuid, 'derivative', $3, $4, 64, 'image/jpeg')
-		RETURNING blob_id::text
-	`, libraryID, storeID, "catalog/derivative/"+sha, sha).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.jobs (queue, kind, state, result, finished_at)
-		VALUES ('media', 'media.derivative', 'succeeded', '{}'::jsonb, clock_timestamp())
-		RETURNING job_id::text
-	`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.derivatives (
-			revision_id, asset_id, library_id, variant_id, source_focal_revision, job_id, blob_id,
-			output_width, output_height, encoder, encoder_version, color_profile_sha256, completed_at,
-			derivative_policy_binding_id, derivative_policy_binding_generation
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4::uuid, 1, $5::uuid, $6::uuid,
-			32, 24, 'test', '1', $7, clock_timestamp(), $8::uuid, $9
-		) RETURNING derivative_id::text
-	`, revisionID, assetID, libraryID, variantID, jobID, blobID, fmt.Sprintf("%064x", 1), bindingID, bindingGeneration).Scan(&derivativeID); err != nil {
-		t.Fatal(err)
-	}
-	return derivativeID
-}
-
-func inspectionTargetFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) InspectionTarget {
-	t.Helper()
-	var target InspectionTarget
-	if err := pool.QueryRow(ctx, `SELECT revision_id::text,asset_id::text,library_id::text,blob_id::text,sha256,byte_length,source_width,source_height,width,height,orientation FROM carlina.asset_revisions WHERE revision_id=$1::uuid`, revisionID).Scan(&target.RevisionID, &target.AssetID, &target.LibraryID, &target.BlobID, &target.SHA256, &target.Bytes, &target.SourceWidth, &target.SourceHeight, &target.Width, &target.Height, &target.Orientation); err != nil {
-		t.Fatal(err)
-	}
-	target.SourceFormat = imageformat.FormatJPEG
-	return target
 }

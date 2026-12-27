@@ -35,7 +35,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	backendKey := "catalog.source-input-materializer." + suffix
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, backendKey)
-	storeRoot := filepath.Join(t.TempDir(), "derivatives")
+	storeRoot := filepath.Join(t.TempDir(), "previews")
 	store, err := storage.NewLocalStore(backendKey, storeRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -58,11 +58,11 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		t.Fatal(err)
 	}
 
-	managedObjectKey, derivativeObjectKey := sourceInputMaterializerSentinelKeys(t, ctx, pool, fixture)
+	managedObjectKey, previewObjectKey := sourceInputMaterializerSentinelKeys(t, ctx, pool, fixture)
 	managedSentinel := []byte("managed original outside temporary source-input namespace")
-	derivativeSentinel := []byte("published derivative outside temporary source-input namespace")
+	previewSentinel := []byte("preview outside temporary source-input namespace")
 	writeSourceInputMaterializerSentinel(t, ctx, store, managedObjectKey, managedSentinel)
-	writeSourceInputMaterializerSentinel(t, ctx, store, derivativeObjectKey, derivativeSentinel)
+	writeSourceInputMaterializerSentinel(t, ctx, store, previewObjectKey, previewSentinel)
 
 	publication := &sourceCachePublicationTestDouble{}
 	request, materializationJob, materializationID := enqueueSourceInputMaterializerRequest(
@@ -219,7 +219,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		t.Fatalf("failed physical deletion released capacity: objects=%d bytes=%d reclaiming=%d", chargedObjects, chargedBytes, reclaiming)
 	}
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedObjectKey, managedSentinel)
-	assertSourceInputMaterializerSentinel(t, ctx, store, derivativeObjectKey, derivativeSentinel)
+	assertSourceInputMaterializerSentinel(t, ctx, store, previewObjectKey, previewSentinel)
 
 	if err := os.Remove(unknownPath); err != nil {
 		t.Fatal(err)
@@ -262,7 +262,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 			headInput, revisionState, blobPurpose, blobObjectKey, revisionDigest, revisionBytes)
 	}
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedObjectKey, managedSentinel)
-	assertSourceInputMaterializerSentinel(t, ctx, store, derivativeObjectKey, derivativeSentinel)
+	assertSourceInputMaterializerSentinel(t, ctx, store, previewObjectKey, previewSentinel)
 
 	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
@@ -337,7 +337,7 @@ func TestSourceInputMaterializerReacquireRejectsChangedBytesPostgreSQL(t *testin
 			suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 			backendKey := "catalog.source-input-reacquire." + suffix
 			fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, backendKey)
-			storeRoot := filepath.Join(t.TempDir(), "derivatives")
+			storeRoot := filepath.Join(t.TempDir(), "previews")
 			store, err := storage.NewLocalStore(backendKey, storeRoot)
 			if err != nil {
 				t.Fatal(err)
@@ -677,20 +677,18 @@ func sourceInputMaterializerSentinelKeys(t *testing.T, ctx context.Context, pool
 	fixture catalogSourceVisibilityFixture,
 ) (string, string) {
 	t.Helper()
-	var managedKey, derivativeKey string
+	var managedKey string
 	if err := pool.QueryRow(ctx, `
 		SELECT blob.object_key FROM carlina.asset_revisions AS revision
 		JOIN carlina.blobs AS blob ON blob.blob_id=revision.blob_id
 		WHERE revision.revision_id=$1::uuid`, fixture.ManagedRevisionID).Scan(&managedKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `
-		SELECT blob.object_key FROM carlina.derivatives AS derivative
-		JOIN carlina.blobs AS blob ON blob.blob_id=derivative.blob_id
-		WHERE derivative.derivative_id=$1::uuid`, fixture.SourceDerivativeID).Scan(&derivativeKey); err != nil {
+	previewKey, err := storage.PreviewObjectKey(fixture.SourcePreviewID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return managedKey, derivativeKey
+	return managedKey, previewKey
 }
 
 func writeSourceInputMaterializerSentinel(t *testing.T, ctx context.Context,

@@ -109,34 +109,6 @@ type Delivery struct {
 	Original  bool
 }
 
-// DerivativeAuthorization is the safe, normalized projection of one current
-// derivative delivery authorization. The public fields are sufficient for an
-// HTTP response; the private binding is the only authority that may open the
-// corresponding object store body.
-type DerivativeAuthorization struct {
-	MediaType string
-	SHA256    string
-	Bytes     int64
-	Offset    int64
-	Length    int64
-
-	private *derivativeAuthorization
-}
-
-type derivativeAuthorization struct {
-	owner      *BrowserCatalog
-	backendKey string
-	objectKey  string
-	store      storage.ObjectStore
-	openLength int64
-	filename   string
-	mediaType  string
-	sha256     string
-	bytes      int64
-	offset     int64
-	length     int64
-}
-
 // DownloadOptions describes the original that a download returns, bound to the
 // revision that the page shows.
 type DownloadOptions struct {
@@ -155,8 +127,6 @@ type GalleryService interface {
 	Folders(context.Context, string, FolderOptions) (FolderPage, error)
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
-	AuthorizeDerivative(context.Context, string, string, ByteRange) (DerivativeAuthorization, error)
-	OpenDerivative(context.Context, DerivativeAuthorization) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
 	OpenOriginalRevision(context.Context, string, string, string, ByteRange) (Delivery, error)
 	DownloadOptions(context.Context, string, string) (DownloadOptions, error)
@@ -198,118 +168,6 @@ func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*Brows
 		return nil, fmt.Errorf("prepare browser catalog jobs: %w", err)
 	}
 	return &BrowserCatalog{pool: pool, jobs: jobRepository, previews: previews.New(pool, jobRepository), stores: storeMap}, nil
-}
-
-func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, derivativeID string, requested ByteRange) (DerivativeAuthorization, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(derivativeID) {
-		return DerivativeAuthorization{}, ErrNotFound
-	}
-	var backendKey, objectKey, filename string
-	var authorization DerivativeAuthorization
-	err := catalog.pool.QueryRow(ctx, `
-		SELECT store.backend_key, blob.object_key, blob.sha256, blob.byte_length,
-			blob.media_type, revision.source_filename
-		FROM carlina.derivatives AS derivative
-		JOIN carlina.asset_revisions AS revision
-		  ON revision.revision_id = derivative.revision_id
-		 AND revision.asset_id = derivative.asset_id
-		 AND revision.library_id = derivative.library_id
-		JOIN carlina.assets AS asset
-		  ON asset.asset_id = revision.asset_id AND asset.current_revision_id = revision.revision_id
-		JOIN carlina.blobs AS current_revision_blob
-		  ON current_revision_blob.blob_id = revision.blob_id
-		 AND current_revision_blob.library_id = revision.library_id
-		JOIN carlina.libraries AS library ON library.library_id = derivative.library_id
-		JOIN carlina.library_derivative_policy_executable_current AS binding ON binding.library_id = library.library_id
-		 AND binding.binding_id = derivative.derivative_policy_binding_id
-		 AND binding.generation = derivative.derivative_policy_binding_generation
-		JOIN carlina.derivative_variants AS variant
-		  ON variant.variant_id = derivative.variant_id AND variant.policy_id = binding.policy_id
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		JOIN carlina.blobs AS blob
-		  ON blob.blob_id = derivative.blob_id AND blob.library_id = derivative.library_id
-		JOIN carlina.stores AS store ON store.store_id = blob.store_id
-		JOIN carlina.library_memberships AS membership
-		  ON membership.library_id = derivative.library_id
-		 AND membership.user_id = $2::uuid AND membership.state = 'active'
-		JOIN carlina.users AS gallery_user
-		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-		WHERE derivative.derivative_id = $1::uuid
-		  AND derivative.blob_id IS NOT NULL
-		  AND asset.state = 'active' AND revision.state = 'ready'
-		  AND asset.focal_revision = derivative.source_focal_revision
-		  AND blob.purpose = 'derivative' AND blob.state = 'available'
-		  AND store.state IN ('active', 'read_only')
-		  AND `+access.CurrentAssetSourceVisibilitySQL+`
-	`, derivativeID, userID).Scan(
-		&backendKey, &objectKey, &authorization.SHA256, &authorization.Bytes,
-		&authorization.MediaType, &filename,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return DerivativeAuthorization{}, ErrNotFound
-	}
-	if err != nil {
-		return DerivativeAuthorization{}, fmt.Errorf("authorize gallery object delivery: %w", err)
-	}
-	offset, openLength, err := normalizeByteRange(requested, authorization.Bytes)
-	if err != nil {
-		return DerivativeAuthorization{}, err
-	}
-	store, exists := catalog.stores[backendKey]
-	if !exists {
-		return DerivativeAuthorization{}, fmt.Errorf("gallery object store is unavailable")
-	}
-	length := openLength
-	if length < 0 {
-		length = authorization.Bytes
-	}
-	authorization.Offset = offset
-	authorization.Length = length
-	authorization.private = &derivativeAuthorization{
-		owner:      catalog,
-		backendKey: backendKey,
-		objectKey:  objectKey,
-		store:      store,
-		openLength: openLength,
-		filename:   filename,
-		mediaType:  authorization.MediaType,
-		sha256:     authorization.SHA256,
-		bytes:      authorization.Bytes,
-		offset:     authorization.Offset,
-		length:     authorization.Length,
-	}
-	return authorization, nil
-}
-
-func (catalog *BrowserCatalog) OpenDerivative(ctx context.Context, authorization DerivativeAuthorization) (Delivery, error) {
-	private := authorization.private
-	if private == nil || private.owner != catalog || private.store == nil ||
-		private.backendKey == "" || private.objectKey == "" ||
-		authorization.MediaType != private.mediaType || authorization.SHA256 != private.sha256 ||
-		authorization.Bytes != private.bytes || authorization.Offset != private.offset ||
-		authorization.Length != private.length || private.store.BackendKey() != private.backendKey {
-		return Delivery{}, ErrNotFound
-	}
-	store, exists := catalog.stores[private.backendKey]
-	if !exists || store.BackendKey() != private.backendKey {
-		return Delivery{}, ErrNotFound
-	}
-	object, err := private.store.Open(ctx, private.objectKey, authorization.Offset, private.openLength)
-	if err != nil {
-		return Delivery{}, err
-	}
-	return Delivery{
-		Reader:    object.Reader,
-		MediaType: authorization.MediaType,
-		Filename:  private.filename,
-		SHA256:    authorization.SHA256,
-		Bytes:     authorization.Bytes,
-		Offset:    authorization.Offset,
-		Length:    authorization.Length,
-	}, nil
 }
 
 func (catalog *BrowserCatalog) OpenOriginal(ctx context.Context, userID, assetID string, requested ByteRange) (Delivery, error) {

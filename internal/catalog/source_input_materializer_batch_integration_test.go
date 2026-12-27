@@ -48,10 +48,10 @@ func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedIn
 	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		t.Fatal(err)
 	}
-	managedKey, derivativeKey := sourceInputMaterializerSentinelKeys(t, ctx, pool, fixture)
-	managedBytes, derivativeBytes := []byte("retained managed original"), []byte("retained published derivative")
+	managedKey, previewKey := sourceInputMaterializerSentinelKeys(t, ctx, pool, fixture)
+	managedBytes, previewBytes := []byte("retained managed original"), []byte("retained preview")
 	writeSourceInputMaterializerSentinel(t, ctx, store, managedKey, managedBytes)
-	writeSourceInputMaterializerSentinel(t, ctx, store, derivativeKey, derivativeBytes)
+	writeSourceInputMaterializerSentinel(t, ctx, store, previewKey, previewBytes)
 	reservations := make([]SourceInputReservation, 0, 2)
 	for index := range 2 {
 		producer, err := enqueueSourceInputMaterializerJob(t, ctx, pool, queue,
@@ -121,7 +121,7 @@ func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedIn
 		t.Fatalf("fallback quota differs: objects=%d bytes=%d reclaiming=%d malformed_only=%t, want malformed input 1/%d/1", objects, used, reclaiming, onlyMalformedRemains, byteCount)
 	}
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedKey, managedBytes)
-	assertSourceInputMaterializerSentinel(t, ctx, store, derivativeKey, derivativeBytes)
+	assertSourceInputMaterializerSentinel(t, ctx, store, previewKey, previewBytes)
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +143,5 @@ func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedIn
 		}
 	}
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedKey, managedBytes)
-	assertSourceInputMaterializerSentinel(t, ctx, store, derivativeKey, derivativeBytes)
+	assertSourceInputMaterializerSentinel(t, ctx, store, previewKey, previewBytes)
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
@@ -91,7 +92,7 @@ func (repository *Repository) LoadDeepZoomPyramidTarget(ctx context.Context, lea
 	if err != nil {
 		return DeepZoomPyramidTarget{}, ErrNotFound
 	}
-	if err := requireCurrentAssetSourceAuthority(ctx, repository.pool, target.AssetID, target.LibraryID); err != nil {
+	if err := access.RequireCurrentAssetSourceAuthority(ctx, repository.pool, target.AssetID, target.LibraryID); err != nil {
 		return DeepZoomPyramidTarget{}, err
 	}
 	if err := validateDeepZoomStoredPlan(ctx, repository.pool, target.PyramidID, plan); err != nil {
@@ -252,7 +253,7 @@ func (repository *Repository) validateDeepZoomPyramidCurrentness(ctx context.Con
 	bindingKind := ""
 	if lock {
 		var err error
-		bindingKind, err = lockDerivativeSourceBinding(ctx, transaction, target.AssetID, target.LibraryID)
+		bindingKind, err = access.LockDerivativeSourceBinding(ctx, transaction, target.AssetID, target.LibraryID)
 		if err != nil {
 			return "", err
 		}
@@ -301,11 +302,11 @@ func (repository *Repository) validateDeepZoomPyramidCurrentness(ctx context.Con
 		return "", fmt.Errorf("validate deep zoom pyramid currentness: %w", err)
 	}
 	if lock {
-		if err := lockCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind); err != nil {
+		if err := access.LockCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind); err != nil {
 			return "", err
 		}
 	}
-	if err := requireCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID); err != nil {
+	if err := access.RequireCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID); err != nil {
 		return "", err
 	}
 	return destinationStoreID, nil
@@ -544,5 +545,5 @@ func (repository *Repository) CompleteDeepZoomPyramid(ctx context.Context, lease
 // Published tiles remain durable, so a recovered lease resumes only missing
 // coordinates and a terminal prepare creates an isolated next generation.
 func (repository *Repository) FailDeepZoomPyramid(ctx context.Context, lease jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
-	return repository.FailDerivative(ctx, lease, failure)
+	return repository.jobs.Fail(ctx, lease, failure)
 }

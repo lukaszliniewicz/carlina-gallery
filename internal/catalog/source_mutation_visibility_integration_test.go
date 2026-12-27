@@ -136,7 +136,7 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	// A second, not-yet-current revision represents an inspection target that
 	// was claimed before the lifecycle command. The command fences the current
 	// revision and hides the asset first; completion must then fail closed
-	// without publishing facts or scheduling derivatives for the stale target.
+	// without publishing facts for the stale target.
 	var inspectionJobID, staleRevisionID string
 	if err = pool.QueryRow(ctx, `
 		INSERT INTO carlina.jobs(queue,kind,payload,state,priority,idempotency_key,max_attempts)
@@ -236,13 +236,6 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	}
 	if revisionState != "pending_metadata" {
 		t.Fatalf("stale inspection revision state = %q, want pending_metadata", revisionState)
-	}
-	var derivativeCount int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid`, staleRevisionID).Scan(&derivativeCount); err != nil {
-		t.Fatal(err)
-	}
-	if derivativeCount != 0 {
-		t.Fatalf("stale inspection scheduled %d derivative rows, want none", derivativeCount)
 	}
 }
 

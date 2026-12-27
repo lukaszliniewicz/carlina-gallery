@@ -264,7 +264,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	transformer, err := media.NewVIPSDerivativeTransformer(media.DerivativeOptions{
-		VIPSCommand: tools.VIPS, VIPSHeaderCommand: tools.VIPSHeader, ICCProfile: tools.ICCProfile,
+		VIPSCommand: tools.VIPS, ICCProfile: tools.ICCProfile,
 		VIPSConcurrency:    imageToolThreads,
 		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
 	})
@@ -297,8 +297,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			MaximumConcurrentJobs: parallelImageJobs,
-			DerivativeTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
-			Previews: previews.New(pool, jobRepository), PreviewRenderer: transformer,
+			Previews:              previews.New(pool, jobRepository), PreviewRenderer: transformer,
+			DeepZoomTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
 			MaximumDecodeBytes:         imageMemoryBytes,
 			MaximumSourcePixels:        maximumImagePixels,
 			MaximumSourceDimension:     maximumImageSide,

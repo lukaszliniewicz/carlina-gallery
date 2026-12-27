@@ -66,8 +66,8 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		}
 
 		readyFixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"b", true)
-		first := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, readyFixture, suffix+"-derivative-a", 2)
-		second := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, readyFixture, suffix+"-derivative-b", 3)
+		first := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, readyFixture, suffix+"-pyramid-a", 2)
+		second := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, readyFixture, suffix+"-pyramid-b", 3)
 		leases := []jobs.Lease{first, second}
 		results := make([]RevisionSourceInput, len(leases))
 		errorsByIndex := make([]error, len(leases))
@@ -105,12 +105,12 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 
 	t.Run("unowned media lease and stale source are rejected", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"c", true)
-		unowned := newRevisionSourceInputJobLease(t, ctx, pool, jobRepository, fixture, "media.derivative", suffix+"-unowned")
+		unowned := newRevisionSourceInputJobLease(t, ctx, pool, jobRepository, fixture, "media.deep_zoom_pyramid", suffix+"-unowned")
 		if _, err := repository.AcquireRevisionSourceInput(ctx, unowned, fixture.RevisionID); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("unowned derivative lease acquired revision input: %v", err)
+			t.Fatalf("unowned pyramid lease acquired revision input: %v", err)
 		}
 
-		owned := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, fixture, suffix+"-stale-source", 2)
+		owned := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-stale-source", 2)
 		if _, err := pool.Exec(ctx, `
 			UPDATE carlina.source_objects SET etag='"changed"', updated_at=clock_timestamp()
 			WHERE source_object_id=$1::uuid
@@ -124,8 +124,8 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 
 	t.Run("concurrent missing-input consumers share one reacquisition and defer neutrally", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"d", false)
-		first := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, fixture, suffix+"-pending-a", 2)
-		second := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, fixture, suffix+"-pending-b", 3)
+		first := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-pending-a", 2)
+		second := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-pending-b", 3)
 		before := []jobs.Lease{first, second}
 		start := make(chan struct{})
 		results := make([]RevisionSourceInput, 2)
@@ -173,7 +173,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		}
 		makeRevisionSourceInputJobAvailable(t, ctx, pool, before[0].JobID)
 		repeatedLease := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository,
-			before[0].JobID, "media", "media.derivative", suffix+"-pending-repeat")
+			before[0].JobID, "media", "media.deep_zoom_pyramid", suffix+"-pending-repeat")
 		repeated, err := repository.AcquireRevisionSourceInput(ctx, repeatedLease, fixture.RevisionID)
 		if err != nil || repeated.DeferredJob == nil || repeated.Hold != nil {
 			t.Fatalf("AcquireRevisionSourceInput(repeated pending handoff) = %+v, %v", repeated, err)
@@ -215,7 +215,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 			makeRevisionSourceInputJobAvailable(t, ctx, pool, lease.JobID)
 		}
 		for _, lease := range before {
-			claimed := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, lease.JobID, "media", "media.derivative", suffix+"-cleanup-consumer")
+			claimed := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, lease.JobID, "media", "media.deep_zoom_pyramid", suffix+"-cleanup-consumer")
 			if _, err := jobRepository.Complete(ctx, claimed, jobs.Completion{}); err != nil {
 				t.Fatalf("complete deferred consumer fixture %s: %v", lease.JobID, err)
 			}
@@ -273,7 +273,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		if err := repository.CompleteSourceInputReclamation(ctx, claims[0]); err != nil {
 			t.Fatalf("complete old source input reclamation: %v", err)
 		}
-		consumer := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, fixture, suffix+"-replacement-pending", 2)
+		consumer := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-replacement-pending", 2)
 		pending, err := repository.AcquireRevisionSourceInput(ctx, consumer, fixture.RevisionID)
 		if err != nil || pending.DeferredJob == nil {
 			t.Fatalf("AcquireRevisionSourceInput(after reclaim) = %+v, %v", pending, err)
@@ -282,7 +282,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT acquisition_job_id::text FROM carlina.source_revision_inputs WHERE revision_id=$1::uuid`, fixture.RevisionID).Scan(&nextJobID); err != nil {
 			t.Fatal(err)
 		}
-		consumer = claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, pending.DeferredJob.ID, "media", "media.derivative", suffix+"-replacement-reader")
+		consumer = claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, pending.DeferredJob.ID, "media", "media.deep_zoom_pyramid", suffix+"-replacement-reader")
 		producer := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, nextJobID, "source", "source.input", suffix+"-replacement")
 		reservation, err := repository.ReserveSourceInput(ctx, producer, fixture.BackendKey, int64(len(data)))
 		if err != nil {
@@ -369,7 +369,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 
 	t.Run("budget wait does not hold head against reclamation nulling", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"g", true)
-		consumer := newRevisionSourceInputDerivativeLease(t, ctx, pool, jobRepository, fixture, suffix+"-lock-race", 2)
+		consumer := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-lock-race", 2)
 		if _, err := pool.Exec(ctx, `
 			UPDATE carlina.source_input_reservations
 			SET ready_at=clock_timestamp()-interval '1 hour'
@@ -606,10 +606,9 @@ func cleanupRevisionSourceInputFixture(
 		WHERE revision.revision_id=$3::uuid AND revision.library_id=$2::uuid
 		  AND revision.inspection_job_id IS NOT NULL
 		UNION
-		SELECT derivative.job_id::text
-		FROM carlina.derivatives AS derivative
-		WHERE derivative.revision_id=$3::uuid AND derivative.library_id=$2::uuid
-		  AND derivative.job_id IS NOT NULL
+		SELECT pyramid.job_id::text
+		FROM carlina.deep_zoom_pyramids AS pyramid
+		WHERE pyramid.revision_id=$3::uuid AND pyramid.library_id=$2::uuid
 	`, fixture.SourceMaterializationID, fixture.LibraryID, fixture.RevisionID)
 	if err != nil {
 		t.Errorf("enumerate exact source-input fixture job IDs: %v", err)
@@ -741,7 +740,7 @@ func newRevisionSourceInputInspectionLease(
 	return claimed
 }
 
-func newRevisionSourceInputDerivativeLease(
+func newRevisionSourceInputPyramidLease(
 	t *testing.T,
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -751,49 +750,25 @@ func newRevisionSourceInputDerivativeLease(
 	generation int,
 ) jobs.Lease {
 	t.Helper()
-	var derivativeID string
-	if err := pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&derivativeID); err != nil {
-		t.Fatal(err)
-	}
-	payload, err := json.Marshal(map[string]string{"derivative_id": derivativeID})
-	if err != nil {
-		t.Fatal(err)
-	}
 	queued, err := jobRepository.Enqueue(ctx, jobs.EnqueueRequest{
-		Queue: "media", Kind: "media.derivative", Payload: payload, Priority: 70,
-		IdempotencyKey: "revision-source-input-derivative:" + suffix, MaxAttempts: 5,
+		Queue: "media", Kind: "media.deep_zoom_pyramid", Payload: json.RawMessage(`{}`), Priority: 70,
+		IdempotencyKey: "revision-source-input-pyramid:" + suffix, MaxAttempts: 5,
 	})
 	if err != nil {
-		t.Fatalf("enqueue derivative consumer: %v", err)
+		t.Fatalf("enqueue pyramid consumer: %v", err)
 	}
 	fixture.trackJob(queued.Job.ID)
-	claimed := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, queued.Job.ID, "media", "media.derivative", "revision-input-derivative-"+suffix)
-	var bindingID, variantID string
-	var bindingGeneration int64
-	if err := pool.QueryRow(ctx, `
-		SELECT binding.binding_id::text, binding.generation, variant.variant_id::text
-		FROM carlina.library_derivative_policy_executable_current AS binding
-		JOIN carlina.derivative_variants AS variant ON variant.policy_id=binding.policy_id
-		JOIN carlina.derivative_recipes AS recipe ON recipe.recipe_id=variant.recipe_id
-		JOIN carlina.derivative_formats AS format ON format.format_id=variant.format_id
-		WHERE binding.library_id=$1::uuid AND recipe.recipe_key='catalogue' AND format.format_key='jpeg'
-		ORDER BY variant.variant_id LIMIT 1
-	`, fixture.LibraryID).Scan(&bindingID, &bindingGeneration, &variantID); err != nil {
-		t.Fatalf("read executable fixture derivative policy: %v", err)
-	}
+	claimed := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, queued.Job.ID, "media", "media.deep_zoom_pyramid", "revision-input-pyramid-"+suffix)
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.derivatives (
-			derivative_id, revision_id, asset_id, library_id, variant_id, generation,
-			source_focal_revision, job_id, derivative_policy_binding_id,
-			derivative_policy_binding_generation
+		INSERT INTO carlina.deep_zoom_pyramids (
+			revision_id, asset_id, library_id, source_blob_id, source_sha256, representation_contract, render_contract,
+			tile_size, tile_overlap, width, height, maximum_scale_factor, tile_count, memory_mib, generation, job_id
 		)
-		SELECT $1::uuid, revision.revision_id, revision.asset_id, revision.library_id,
-			$2::uuid, $3, asset.focal_revision, $4::uuid, $5::uuid, $6
-		FROM carlina.asset_revisions AS revision
-		JOIN carlina.assets AS asset ON asset.asset_id=revision.asset_id AND asset.library_id=revision.library_id
-		WHERE revision.revision_id=$7::uuid
-	`, derivativeID, variantID, generation, claimed.JobID, bindingID, bindingGeneration, fixture.RevisionID); err != nil {
-		t.Fatalf("insert current incomplete derivative target: %v", err)
+		SELECT revision_id, asset_id, library_id, blob_id, sha256, 'iiif3-jpeg-v1', 'libvips-v1',
+			512, 0, width, height, 1, 1, 512, $2, $3::uuid
+		FROM carlina.asset_revisions WHERE revision_id=$1::uuid
+	`, fixture.RevisionID, generation, claimed.JobID); err != nil {
+		t.Fatalf("insert pyramid of the current revision: %v", err)
 	}
 	return claimed
 }

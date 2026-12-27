@@ -39,33 +39,14 @@ func TestMediaWorkerRejectsAnInvalidMaximum(t *testing.T) {
 	}
 }
 
-func TestDecodeDerivativePayloadIsStrict(t *testing.T) {
-	t.Parallel()
-
-	payload, err := decodeDerivativePayload(json.RawMessage(`{"derivative_id":"00000000-0000-4000-8000-000000000001"}`))
-	if err != nil || payload.DerivativeID == "" {
-		t.Fatalf("decodeDerivativePayload() = %+v, %v", payload, err)
-	}
-	for _, document := range []string{
-		`{}`,
-		`{"derivative_id":"x","extra":true}`,
-		`{"derivative_id":"x"}{"derivative_id":"y"}`,
-		`[]`,
-	} {
-		if _, err := decodeDerivativePayload(json.RawMessage(document)); err == nil {
-			t.Errorf("decodeDerivativePayload(%s) error = nil", document)
-		}
-	}
-}
-
 func TestRunMediaJobsReservesInspectionLaneAheadOfQueuedBackgroundWork(t *testing.T) {
 	testContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var mutex sync.Mutex
 	background := []jobs.Job{
-		{ID: "background-a", Kind: "media.derivative"},
-		{ID: "background-b", Kind: "media.derivative"},
+		{ID: "background-a", Kind: "media.preview"},
+		{ID: "background-b", Kind: "media.preview"},
 	}
 	inspectionAvailable := false
 	inspectionPolled := make(chan struct{}, 1)
@@ -149,8 +130,8 @@ func TestRunMediaJobsDoesNotReservePhantomInspectionClaim(t *testing.T) {
 
 	var mutex sync.Mutex
 	background := []jobs.Job{
-		{ID: "background-a", Kind: "media.derivative"},
-		{ID: "background-b", Kind: "media.derivative"},
+		{ID: "background-a", Kind: "media.preview"},
+		{ID: "background-b", Kind: "media.preview"},
 	}
 	inspectionPolled := make(chan struct{}, 1)
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
@@ -243,8 +224,8 @@ func TestRunMediaJobsKeepsMaxJobBehaviorAtConcurrencyOne(t *testing.T) {
 	defer cancel()
 
 	queued := []jobs.Job{
-		{ID: "first", Kind: "media.derivative"},
-		{ID: "second", Kind: "media.derivative"},
+		{ID: "first", Kind: "media.preview"},
+		{ID: "second", Kind: "media.preview"},
 	}
 	inspectionClaims := 0
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
@@ -288,7 +269,7 @@ func TestRunMediaJobsCancelsInspectionPolling(t *testing.T) {
 			return jobs.Job{}, false, nil
 		}
 		claimedBackground = true
-		return jobs.Job{ID: "background", Kind: "media.derivative"}, true, nil
+		return jobs.Job{ID: "background", Kind: "media.preview"}, true, nil
 	}
 	started := make(chan struct{}, 1)
 	process := func(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
@@ -315,8 +296,8 @@ func TestRunMediaJobsPreservesProcessingFailureAfterClaimCancellation(t *testing
 	defer cancel()
 
 	queued := []jobs.Job{
-		{ID: "first", Kind: "media.derivative"},
-		{ID: "second", Kind: "media.derivative"},
+		{ID: "first", Kind: "media.preview"},
+		{ID: "second", Kind: "media.preview"},
 	}
 	claimCalls := 0
 	claimCancellationObserved := make(chan struct{}, 1)
@@ -386,7 +367,7 @@ func TestRunMediaJobsCleanCancellationAfterSuccessfulDrain(t *testing.T) {
 	claimCalls := 0
 	claim := func(context.Context, bool) (jobs.Job, bool, error) {
 		claimCalls++
-		return jobs.Job{ID: "active", Kind: "media.derivative"}, true, nil
+		return jobs.Job{ID: "active", Kind: "media.preview"}, true, nil
 	}
 	started := make(chan struct{}, 1)
 	process := func(ctx context.Context, _ jobs.Job, summary *MediaSummary) error {
@@ -423,7 +404,7 @@ func TestRunMediaJobsAccountsConcurrentResults(t *testing.T) {
 	var mutex sync.Mutex
 	queued := make([]jobs.Job, 0, 12)
 	for index := 0; index < 12; index++ {
-		queued = append(queued, jobs.Job{ID: string(rune('a' + index)), Kind: "media.derivative"})
+		queued = append(queued, jobs.Job{ID: string(rune('a' + index)), Kind: "media.preview"})
 	}
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
 		if inspectionOnly {

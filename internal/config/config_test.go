@@ -30,7 +30,7 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 	if cfg.ManagedOriginalDirectory != "" || cfg.ManagedOriginalStoreKey != "local-originals" {
 		t.Errorf("unexpected managed-original defaults: %+v", cfg)
 	}
-	if cfg.DerivativeStoreKey != "local-derivatives" || cfg.DerivativeMaxBytes != 512<<20 ||
+	if cfg.DerivativeStoreKey != "local-derivatives" ||
 		cfg.BrowserUploadSpoolDirectory != filepath.Clean("var/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 64<<20 || cfg.BrowserUploadTimeout != 30*time.Minute || cfg.BrowserUploadConcurrency != 2 {
 		t.Errorf("unexpected managed storage defaults: %+v", cfg)
@@ -70,7 +70,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_WEB_DIRECTORY":                  "public",
 		"CARLINA_DERIVATIVE_DIRECTORY":           "media/derivatives",
 		"CARLINA_DERIVATIVE_STORE_KEY":           "test-derivatives",
-		"CARLINA_DERIVATIVE_MAX_BYTES":           "52428800",
 		"CARLINA_MANAGED_ORIGINAL_DIRECTORY":     "media/originals",
 		"CARLINA_MANAGED_ORIGINAL_STORE_KEY":     "test-originals",
 		"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "media/upload-spool",
@@ -129,7 +128,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	}
 	if cfg.ManagedOriginalDirectory != filepath.Clean("media/originals") ||
 		cfg.ManagedOriginalStoreKey != "test-originals" || cfg.DerivativeStoreKey != "test-derivatives" ||
-		cfg.DerivativeMaxBytes != 52428800 ||
 		cfg.BrowserUploadSpoolDirectory != filepath.Clean("media/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 8388608 || cfg.BrowserUploadTimeout != 20*time.Minute ||
 		cfg.BrowserUploadConcurrency != 3 {
@@ -190,7 +188,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "original path", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_DIRECTORY": "."}, wantErr: "ORIGINAL_DIRECTORY"},
 		{name: "original key", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "Bad Key"}, wantErr: "ORIGINAL_STORE_KEY"},
 		{name: "derivative key", values: map[string]string{"CARLINA_DERIVATIVE_STORE_KEY": "Bad Key"}, wantErr: "DERIVATIVE_STORE_KEY"},
-		{name: "derivative byte limit", values: map[string]string{"CARLINA_DERIVATIVE_MAX_BYTES": "0"}, wantErr: "DERIVATIVE_MAX_BYTES"},
 		{name: "embedding image byte limit", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "1024"}, wantErr: "EMBEDDING_MAX_IMAGE_BYTES"},
 		{name: "embedding image byte integer", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "large"}, wantErr: "integer"},
 		{name: "embedding probe interval", values: map[string]string{"CARLINA_EMBEDDING_PROBE_INTERVAL": "30s"}, wantErr: "EMBEDDING_PROBE_INTERVAL"},

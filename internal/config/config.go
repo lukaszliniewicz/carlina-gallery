@@ -25,7 +25,6 @@ type Config struct {
 	WebDirectory                string
 	DerivativeDirectory         string
 	DerivativeStoreKey          string
-	DerivativeMaxBytes          int64
 	ManagedOriginalDirectory    string
 	ManagedOriginalStoreKey     string
 	BrowserUploadSpoolDirectory string
@@ -106,9 +105,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DatabaseMinConns, err = readInt32(lookup, "CARLINA_DATABASE_MIN_CONNECTIONS", 1); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeMaxBytes, err = readInt64(lookup, "CARLINA_DERIVATIVE_MAX_BYTES", 512<<20); err != nil {
 		return Config{}, err
 	}
 	if cfg.EmbeddingMaxImageBytes, err = readInt64(lookup, "CARLINA_EMBEDDING_MAX_IMAGE_BYTES", 64<<20); err != nil {
@@ -244,9 +240,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.ManagedOriginalStoreKey == cfg.DerivativeStoreKey {
 		return fmt.Errorf("managed-original and derivative store keys must be distinct")
-	}
-	if cfg.DerivativeMaxBytes < 1 || cfg.DerivativeMaxBytes > 2<<30 {
-		return fmt.Errorf("CARLINA_DERIVATIVE_MAX_BYTES must be between 1 and %d", int64(2<<30))
 	}
 	if cfg.EmbeddingMaxImageBytes < 64<<10 || cfg.EmbeddingMaxImageBytes > 64<<20 {
 		return fmt.Errorf("CARLINA_EMBEDDING_MAX_IMAGE_BYTES must be between %d and %d", int64(64<<10), int64(64<<20))

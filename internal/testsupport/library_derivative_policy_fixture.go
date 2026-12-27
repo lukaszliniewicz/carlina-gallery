@@ -79,60 +79,11 @@ func InsertLibraryWithMigrationBindingTx(ctx context.Context, tx pgx.Tx,
 	if err := setLibraryBindingFixtureTriggers(ctx, tx, true); err != nil {
 		return "", err
 	}
+	// The rest of the transaction may again insert rows in any order.
+	if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
+		return "", fmt.Errorf("defer constraints again: %w", err)
+	}
 	return libraryID, nil
-}
-
-// SetLibraryPolicyWithMigrationBinding changes a historical fixture's exact
-// pointer, binding, and state together. It is only for tests that deliberately
-// seed a library before creating a later policy root; no application path may
-// use it because schema 52 keeps generation-one history immutable.
-func SetLibraryPolicyWithMigrationBinding(ctx context.Context, pool *pgxpool.Pool, libraryID, policyID string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin library policy fixture update: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := SetLibraryPolicyWithMigrationBindingTx(ctx, tx, libraryID, policyID); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit library policy fixture update: %w", err)
-	}
-	return nil
-}
-
-// SetLibraryPolicyWithMigrationBindingTx is the transaction-preserving
-// variant of SetLibraryPolicyWithMigrationBinding.
-func SetLibraryPolicyWithMigrationBindingTx(ctx context.Context, tx pgx.Tx, libraryID, policyID string) error {
-	if err := setLibraryBindingFixtureTriggers(ctx, tx, false); err != nil {
-		return err
-	}
-	policyID, digest, err := fixturePolicy(ctx, tx, policyID)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE carlina.libraries
-		SET derivative_policy_id = $2::uuid
-		WHERE library_id = $1::uuid`, libraryID, policyID); err != nil {
-		return fmt.Errorf("update library fixture policy pointer: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE carlina.library_derivative_policy_bindings
-		SET policy_id = $2::uuid, policy_definition_digest = $3
-		WHERE library_id = $1::uuid AND generation = 1`, libraryID, policyID, digest); err != nil {
-		return fmt.Errorf("update library fixture binding: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE carlina.library_derivative_policy_states
-		SET policy_id = $2::uuid, policy_definition_digest = $3, updated_at = clock_timestamp()
-		WHERE library_id = $1::uuid AND generation = 1`, libraryID, policyID, digest); err != nil {
-		return fmt.Errorf("update library fixture state: %w", err)
-	}
-	if err := setLibraryBindingFixtureTriggers(ctx, tx, true); err != nil {
-		return err
-	}
-	return nil
 }
 
 func setLibraryBindingFixtureTriggers(ctx context.Context, tx pgx.Tx, enable bool) error {

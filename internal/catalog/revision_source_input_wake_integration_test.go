@@ -73,7 +73,7 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 
 	t.Run("only exact mapped input delays wake", func(t *testing.T) {
 		fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+"scope")
-		legacy := newRevisionSourceInputDerivativeLease(t, ctx, pool, queue, fixture, suffix+"legacy", 2)
+		legacy := newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix+"legacy", 2)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, legacy, fixture.RevisionID)
 		inspection := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+"scope", "inspection")
 		assertRevisionInputPriorityDeferred(t, ctx, repository, inspection, fixture.RevisionID)

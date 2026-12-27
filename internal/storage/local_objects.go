@@ -23,11 +23,10 @@ const (
 )
 
 var (
-	backendKeyPattern    = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
-	uuidPattern          = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	digestPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	fileExtensionPattern = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
-	stageTokenPattern    = regexp.MustCompile(`^stage-[a-zA-Z0-9]+$`)
+	backendKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
+	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	digestPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	stageTokenPattern = regexp.MustCompile(`^stage-[a-zA-Z0-9]+$`)
 )
 
 // LocalStore implements immutable managed blobs on one private filesystem.
@@ -129,25 +128,6 @@ func OriginalObjectKey(libraryID, digest string) (string, error) {
 // managed originals through their distinct namespace and catalog purpose.
 func CacheObjectKey(libraryID, digest string) (string, error) {
 	return contentAddressedObjectKey(libraryID, "cache", digest)
-}
-
-// DerivativeObjectKey returns a codec-separated, content-addressed object key.
-// It deliberately excludes revision and policy identities so byte-identical
-// outputs deduplicate without violating the catalog's per-library blob key.
-func DerivativeObjectKey(libraryID, formatKey, extension, digest string) (string, error) {
-	formatKey = strings.ToLower(strings.TrimSpace(formatKey))
-	extension = strings.ToLower(strings.TrimSpace(extension))
-	if !backendKeyPattern.MatchString(formatKey) {
-		return "", fmt.Errorf("derivative format key is invalid")
-	}
-	if !fileExtensionPattern.MatchString(extension) {
-		return "", fmt.Errorf("derivative extension is invalid")
-	}
-	key, err := contentAddressedObjectKey(libraryID, path.Join("derivatives", formatKey), digest)
-	if err != nil {
-		return "", err
-	}
-	return key + "." + extension, nil
 }
 
 func contentAddressedObjectKey(libraryID, namespace, digest string) (string, error) {

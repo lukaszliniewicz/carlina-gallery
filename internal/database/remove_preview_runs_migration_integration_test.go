@@ -25,7 +25,7 @@ func TestMigration106CancelsOnlyTheWorkOfPreviewRuns(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.jobs(queue,kind) VALUES
-			('media','media.derivative_backfill'),('media','media.derivative'),('source','media.derivative_backfill');
+			('media','media.derivative_backfill'),('media','media.inspect'),('source','media.derivative_backfill');
 		WITH job AS (
 			INSERT INTO carlina.jobs(queue,kind,state,attempt_count,lease_owner,lease_token,lease_expires_at,started_at)
 			VALUES('media','media.derivative_backfill','running',1,'worker',gen_random_uuid(),clock_timestamp()+interval '1 hour',clock_timestamp())
