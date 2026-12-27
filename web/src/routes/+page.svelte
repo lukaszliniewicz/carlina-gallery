@@ -1,26 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import type { Component } from 'svelte';
-  import { getReadiness } from '#lib/api.ts';
-  import {
-    APIError,
-    administratorNeeded,
-    canCreateInitialLibrary,
-    getPublicConfig,
-    getSession,
-    issueMapFilter,
-    logout,
-    type AuthenticatedSession
-  } from '#lib/auth.ts';
-  import LoginView from '#lib/LoginView.svelte';
-  import SetupView from '#lib/SetupView.svelte';
-  import AccountView from '#lib/AccountView.svelte';
-  import AdminView from '#lib/AdminView.svelte';
-  import AISettings from '#lib/AISettings.svelte';
-  import NextcloudSettings from '#lib/NextcloudSettings.svelte';
-  import ImportSettings from '#lib/ImportSettings.svelte';
-  import MapSettings from '#lib/MapSettings.svelte';
-  import PreviewSettings from '#lib/PreviewSettings.svelte';
+  import { issueMapFilter, type AuthenticatedSession } from '#lib/auth.ts';
+  import { session } from '#lib/session.svelte.ts';
   import GalleryView from '#lib/GalleryView.svelte';
   import UploadWorkspace from '#lib/UploadWorkspace.svelte';
   import FoldersView from '#lib/FoldersView.svelte';
@@ -33,8 +15,7 @@
   } from '#lib/photo-surface-preferences.ts';
   import type { TimelineFolderContext } from '#lib/timeline-query.ts';
   import ActionIcon from '#lib/ActionIcon.svelte';
-  import InitialOnboardingView from '#lib/InitialOnboardingView.svelte';
-  import OptionalAIOnboardingCard from '#lib/OptionalAIOnboardingCard.svelte';
+  import '../old.css';
   import {
     normalizeAlbumID,
     normalizePlaceResultID,
@@ -51,14 +32,10 @@
   import { createPlacesWorkspaceController, type PlacesWorkspaceCamera } from '#lib/places-workspace.ts';
   import { getTaxonomy, TaxonomyTagError } from '#lib/taxonomy-tags.ts';
   import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '#lib/structured-query.ts';
-  import { previewStore } from '#lib/previews.svelte.ts';
   import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '#lib/uploads.ts';
 
-  type Density = 'comfortable' | 'dense';
-  type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings' | 'preview-settings';
-  type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash';
 
   const navigation = [
     { id: 'timeline' as const, label: 'Timeline', icon: 'grid' as const },
@@ -69,72 +46,11 @@
     { id: 'trash' as const, label: 'Trash', icon: 'trash' as const }
   ] satisfies { id: NavigationID; label: string; icon: 'grid' | 'folder' | 'album' | 'map' | 'heart' | 'trash' }[];
 
-  const moments = [
-    {
-      id: 'alpine-water',
-      title: 'Quiet water below the ridge',
-      meta: 'Tatra Mountains · 08:42',
-      ratio: '4 / 5',
-      gradient:
-        'linear-gradient(165deg, #c8d5d0 0%, #7f9b96 31%, #3c5858 32%, #223c42 58%, #d6b284 59%, #76624c 100%)'
-    },
-    {
-      id: 'purple-dusk',
-      title: 'Late light over the meadow',
-      meta: 'Podlasie · 20:17',
-      ratio: '3 / 2',
-      gradient:
-        'linear-gradient(178deg, #c8b4d7 0%, #8d779e 39%, #5a4a6c 40%, #403b47 61%, #9a8658 62%, #5d663d 100%)'
-    },
-    {
-      id: 'warm-window',
-      title: 'Window study',
-      meta: 'Warsaw · 14:06',
-      ratio: '1 / 1',
-      gradient:
-        'linear-gradient(125deg, #443c38 0%, #6c5547 42%, #d8ab72 43%, #f0d39a 64%, #827362 65%, #393734 100%)'
-    },
-    {
-      id: 'winter-road',
-      title: 'First snow on the forest road',
-      meta: 'Kampinos · 09:11',
-      ratio: '5 / 4',
-      gradient:
-        'linear-gradient(155deg, #d9dedc 0%, #aab8b2 42%, #61756e 43%, #53625c 65%, #e4dfd2 66%, #8a7c69 100%)'
-    },
-    {
-      id: 'coastline',
-      title: 'North wind',
-      meta: 'Hel · 16:31',
-      ratio: '3 / 2',
-      gradient:
-        'linear-gradient(176deg, #d7d4c7 0%, #a8b9ba 46%, #537983 47%, #315867 69%, #dac5a1 70%, #9a7a57 100%)'
-    },
-    {
-      id: 'carlina-study',
-      title: 'Carlina study no. 4',
-      meta: 'Studio · 11:24',
-      ratio: '4 / 5',
-      gradient:
-        'radial-gradient(circle at 52% 46%, #e8d9b8 0%, #bea775 16%, #655643 17%, #392f29 27%, transparent 28%), linear-gradient(145deg, #a6a185, #4f5d45)'
-    },
-    {
-      id: 'rain-glass',
-      title: 'Rain through glass',
-      meta: 'Gdańsk · 18:02',
-      ratio: '1 / 1',
-      gradient:
-        'repeating-linear-gradient(104deg, rgba(235,240,236,.45) 0 2px, transparent 2px 23px), linear-gradient(140deg, #879b9d, #354c55 48%, #6d556d)'
-    }
-  ];
-
-  let density = $state<Density>('comfortable');
-  let serviceState = $state<ServiceState>('checking');
   let currentView = $state<ViewID>('timeline');
   let PlacesComponent = $state<Component | null>(null);
   let AlbumsComponent = $state<Component | null>(null);
-  let authState = $state<AuthState>('checking');
-  let auth = $state<AuthenticatedSession | null>(null);
+  /** This page is only there while somebody is signed in, but its last requests may end after that. */
+  const auth = $derived<AuthenticatedSession | null>(session.current ?? null);
   let accountMenuOpen = $state(false);
   let logoutPending = $state(false);
   let logoutError = $state('');
@@ -144,29 +60,26 @@
   let mapFilterRequest: Promise<string> | null = null;
   let mapFilterRequestKey = '';
   let mapFilterRequestController: AbortController | null = null;
-  let nextcloudEnabled = $state(false);
-  let sourceEnabled = $state(false);
-  let galleryEnabled = $state(false);
-  let browserUploadEnabled = $state(false);
-  let captureTimezoneEnabled = $state(false);
-  let captureDateCorrectionEnabled = $state(false);
-  let locationAuthorityEnabled = $state(false);
-  let captureDateCandidateBackfillEnabled = $state(false);
-  let taxonomyTagsEnabled = $state(false);
-  let albumsEnabled = $state(false);
-  let albumCoversEnabled = $state(false);
-  let albumCaptionsEnabled = $state(false);
-  let albumReorderEnabled = $state(false);
-  let smartAlbumsEnabled = $state(false);
-  let preferencesEnabled = $state(false);
-  let libraryPreferencesEnabled = $state(false);
-  let sourceMutationEnabled = $state(false);
-  let sourceMutationBatchesEnabled = $state(false);
-  let placesResultsEnabled = $state(false);
-  let searchResultsEnabled = $state(false);
-  let trashViewEnabled = $state(false);
-  let retentionPolicyEnabled = $state(false);
-  let managedPurgeEnabled = $state(false);
+  const config = session.config;
+  const galleryEnabled = config?.gallery_enabled === true;
+  const browserUploadEnabled = config?.browser_upload_enabled === true;
+  const captureDateCorrectionEnabled = config?.capture_date_correction_enabled === true;
+  const locationAuthorityEnabled = config?.location_authority_enabled === true;
+  const taxonomyTagsEnabled = config?.taxonomy_tags_enabled === true;
+  const albumsEnabled = config?.albums_enabled === true;
+  const albumCoversEnabled = config?.album_covers_enabled === true;
+  const albumCaptionsEnabled = config?.album_captions_enabled === true && albumCoversEnabled;
+  const albumReorderEnabled = config?.album_reorder_enabled === true;
+  const smartAlbumsEnabled = config?.smart_albums_enabled === true;
+  const preferencesEnabled = config?.preferences_enabled === true;
+  const libraryPreferencesEnabled = config?.library_preferences_enabled === true;
+  const sourceMutationEnabled = config?.source_mutation_enabled === true;
+  const sourceMutationBatchesEnabled = config?.source_mutation_batches_enabled === true;
+  const placesResultsEnabled = config?.places_results_enabled === true;
+  const searchResultsEnabled = config?.search_results_enabled === true;
+  const trashViewEnabled = config?.trash_view_enabled === true;
+  const retentionPolicyEnabled = config?.retention_policy_enabled === true;
+  const managedPurgeEnabled = config?.managed_purge_enabled === true;
   let uploadOpen = $state(false);
   let uploadOrigin = $state<HTMLElement | null>(null);
   let browserUploadQueue = $state<BrowserUploadQueue | null>(null);
@@ -188,10 +101,6 @@
   let searchInput = $state('');
   let searchPending = $state(false);
   let searchMessage = $state('');
-  /** The map setting links to Places with a full page load, because a new map server needs a new content policy. */
-  let opensPlaces = false;
-  // The browser may only load a map from the server that was chosen when the page was loaded.
-  let mapServerChanged = false;
   let catalogURLReady = false;
   const placesWorkspace = createPlacesWorkspaceController();
 
@@ -210,8 +119,6 @@
     photoSurfacePreferenceController.destroy();
   });
 
-  $effect(() => previewStore.signedIn(auth?.csrf_token ?? ''));
-
   $effect(() => {
     if (browserUploadEnabled || !browserUploadQueue) return;
     browserUploadQueue.dispose();
@@ -227,11 +134,6 @@
     retireMapFilterWork(nextScopeKey);
   });
 
-  onMount(() => {
-    void checkService();
-    void checkIdentity();
-  });
-
   const photoSurfacePreferenceController = new PhotoSurfacePreferenceController({
     onStateChange: applyPhotoSurfacePreferenceState,
     onConflict: () => {
@@ -241,7 +143,7 @@
   });
 
   $effect(() => {
-    if (authState === 'authenticated' && auth) {
+    if (auth) {
       photoSurfacePreferenceController.start({
         sessionID: auth.session.id,
         csrfToken: auth.csrf_token
@@ -270,9 +172,12 @@
       timelineFolderContext = null;
       if (!parsed.canonical) replaceCatalogURL(parsed.state.view, parsed.state.filter, selectedAlbumID, selectedPlaceResultID, selectedSearchResultID);
     };
-    opensPlaces = new URLSearchParams(window.location.search).get('view') === 'places';
+    const asked = new URLSearchParams(window.location.search).get('view');
     restore();
+    leaveOutUnavailable();
     catalogURLReady = true;
+    // These two are not part of the filters that `restore` reads.
+    if (asked === 'places' || asked === 'albums') void selectView(asked);
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   });
@@ -327,101 +232,26 @@
     return currentView === item;
   }
 
-  async function checkService() {
-    try {
-      const report = await getReadiness();
-      serviceState = report.status === 'ready' ? 'ready' : 'unavailable';
-    } catch {
-      serviceState = 'unavailable';
+  /** An address can ask for something that this gallery does not offer. */
+  function leaveOutUnavailable() {
+    const before = JSON.stringify([currentView, catalogFilter, selectedPlaceResultID, selectedSearchResultID]);
+    if (!placesResultsEnabled) selectedPlaceResultID = null;
+    if (!searchResultsEnabled) selectedSearchResultID = null;
+    if (!trashViewEnabled && currentView === 'trash') currentView = 'timeline';
+    if (!preferencesEnabled) {
+      const { favorite: _favorite, ratingMin: _ratingMin, ...rest } = catalogFilter;
+      catalogFilter = rest;
     }
-  }
-
-  async function checkIdentity() {
-    try {
-      const publicConfig = await getPublicConfig();
-      nextcloudEnabled = publicConfig.nextcloud_linking_enabled;
-      sourceEnabled = publicConfig.source_management_enabled;
-      galleryEnabled = publicConfig.gallery_enabled;
-      browserUploadEnabled = publicConfig.browser_upload_enabled;
-      captureTimezoneEnabled = publicConfig.capture_timezone_enabled;
-      captureDateCorrectionEnabled = publicConfig.capture_date_correction_enabled;
-      locationAuthorityEnabled = publicConfig.location_authority_enabled === true;
-      captureDateCandidateBackfillEnabled = publicConfig.capture_date_candidate_backfill_enabled;
-      taxonomyTagsEnabled = publicConfig.taxonomy_tags_enabled;
-      albumsEnabled = publicConfig.albums_enabled === true;
-      albumCoversEnabled = publicConfig.album_covers_enabled === true;
-      albumCaptionsEnabled = publicConfig.album_captions_enabled === true && albumCoversEnabled;
-      albumReorderEnabled = publicConfig.album_reorder_enabled === true;
-      smartAlbumsEnabled = publicConfig.smart_albums_enabled === true;
-      preferencesEnabled = publicConfig.preferences_enabled === true;
-      libraryPreferencesEnabled = publicConfig.library_preferences_enabled === true;
-      sourceMutationEnabled = publicConfig.source_mutation_enabled === true;
-      sourceMutationBatchesEnabled = publicConfig.source_mutation_batches_enabled === true;
-      placesResultsEnabled = publicConfig.places_results_enabled === true;
-      if (!placesResultsEnabled && selectedPlaceResultID) {
-        clearPlacesWorkspace();
-        selectedPlaceResultID = null;
-        replaceCatalogURL('timeline', catalogFilter, selectedAlbumID, null);
-      } else if (!placesResultsEnabled) {
-        clearPlacesWorkspace();
-      }
-      searchResultsEnabled = publicConfig.search_results_enabled === true;
-      if (!searchResultsEnabled && selectedSearchResultID) {
-        selectedSearchResultID = null;
-        replaceCatalogURL('timeline', catalogFilter, selectedAlbumID, selectedPlaceResultID, null);
-      }
-      trashViewEnabled = publicConfig.trash_view_enabled === true;
-      retentionPolicyEnabled = publicConfig.retention_policy_enabled === true;
-      managedPurgeEnabled = publicConfig.managed_purge_enabled === true;
-      if (!trashViewEnabled && currentView === 'trash') {
-        currentView = 'timeline';
-        replaceCatalogURL('timeline', catalogFilter, selectedAlbumID);
-      }
-      if (!preferencesEnabled && (catalogFilter.favorite || catalogFilter.ratingMin !== undefined)) {
-        const { favorite: _favorite, ratingMin: _ratingMin, ...safeFilter } = catalogFilter;
-        clearPlacesWorkspace();
-        catalogFilter = safeFilter;
-        replaceCatalogURL(currentView === 'folders' ? 'folders' : 'timeline', catalogFilter);
-      }
-      if (!libraryPreferencesEnabled && (catalogFilter.libraryFavorite || catalogFilter.libraryRatingMin !== undefined)) {
-        const { libraryFavorite: _libraryFavorite, libraryRatingMin: _libraryRatingMin, ...safeFilter } = catalogFilter;
-        clearPlacesWorkspace();
-        catalogFilter = safeFilter;
-        replaceCatalogURL(currentView === 'folders' ? 'folders' : 'timeline', catalogFilter);
-      }
-      if (!publicConfig.authentication_enabled) {
-        clearPlacesWorkspace();
-        retireMapFilterWork();
-        auth = null;
-        sidebarCollapsed = true;
-        authState = 'demo';
-        return;
-      }
-      const session = await getSession();
-      if (session.authenticated) {
-        authenticated(session);
-      } else {
-        const isNew = await administratorNeeded();
-        clearPlacesWorkspace();
-        retireMapFilterWork();
-        auth = null;
-        sidebarCollapsed = true;
-        authState = isNew ? 'setup' : 'anonymous';
-      }
-    } catch {
-      clearPlacesWorkspace();
-      retireMapFilterWork();
-      auth = null;
-      sidebarCollapsed = true;
-      authState = 'anonymous';
+    if (!libraryPreferencesEnabled) {
+      const { libraryFavorite: _libraryFavorite, libraryRatingMin: _libraryRatingMin, ...rest } = catalogFilter;
+      catalogFilter = rest;
+    }
+    if (before !== JSON.stringify([currentView, catalogFilter, selectedPlaceResultID, selectedSearchResultID])) {
+      replaceCatalogURL(currentView === 'folders' || currentView === 'trash' ? currentView : 'timeline', catalogFilter);
     }
   }
 
   async function selectView(view: NavigationID | ViewID) {
-    if (view === 'places' && mapServerChanged) {
-      window.location.assign('/?view=places');
-      return;
-    }
     if (view === 'albums' && !albumsEnabled) return;
     if (view === 'trash' && !trashViewEnabled) return;
     if (view === 'favourites') {
@@ -590,27 +420,6 @@
     return error;
   }
 
-  function authenticated(session: AuthenticatedSession) {
-    adoptAuthenticatedSession(session);
-    if (!opensPlaces) return;
-    opensPlaces = false;
-    void selectView('places');
-  }
-
-  function adoptAuthenticatedSession(session: AuthenticatedSession) {
-    if (auth) {
-      retireMapFilterWork();
-      if (
-        auth.user.id !== session.user.id ||
-        auth.session.id !== session.session.id ||
-        membershipAuthorityKey(auth) !== membershipAuthorityKey(session)
-      ) clearPlacesWorkspace();
-    }
-    if (!auth || auth.user.id !== session.user.id) sidebarCollapsed = true;
-    auth = session;
-    authState = 'authenticated';
-  }
-
   function membershipAuthorityKey(session: AuthenticatedSession): string {
     return session.memberships
       .map((membership) => `${membership.library_id.trim().toLowerCase()}:${membership.role}`)
@@ -692,7 +501,7 @@
 
   async function submitSearch(event: SubmitEvent) {
     event.preventDefault();
-    if (authState !== 'authenticated' || !auth || searchPending) return;
+    if (!auth || searchPending) return;
     const query = searchInput.trim();
     if (!query) {
       searchMessage = 'Enter a search to continue.';
@@ -845,61 +654,23 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings' | 'preview-settings') {
-    // Account administration is unrelated navigation, not an explicit return
-    // from the opaque Places result. Do not resurrect its prior workspace if
-    // the person later opens Places from the primary rail.
-    clearPlacesWorkspace();
-    accountMenuOpen = false;
-    currentView = view;
-  }
-
   async function signOut() {
-    if (!auth || logoutPending) return;
+    if (logoutPending) return;
     logoutPending = true;
     logoutError = '';
     try {
-      await logout(auth.csrf_token);
-      finishSignOut();
-    } catch (error) {
-      if (error instanceof APIError && error.status === 401) {
-        finishSignOut();
-      } else {
-        logoutError = 'Sign out could not be completed. Your session is still active.';
-      }
+      // The address must not take the next person to what this one was looking at.
+      await session.signOut();
+      window.history.replaceState({}, '', '/');
+    } catch {
+      logoutError = 'Sign out could not be completed. Your session is still active.';
     } finally {
       logoutPending = false;
     }
   }
 
   function finishSignOut() {
-    photoSurfacePreferenceController.stop();
-    auth = null;
-    sidebarCollapsed = true;
-    timelineFolderContext = null;
-    catalogFilter = {};
-    selectedAlbumID = null;
-    selectedPlaceResultID = null;
-    selectedSearchResultID = null;
-    clearPlacesWorkspace();
-    searchInput = '';
-    searchMessage = '';
-    retireMapFilterWork();
-    authState = 'anonymous';
-    currentView = 'timeline';
-    replaceCatalogURL('timeline', {}, null, null, null);
-    accountMenuOpen = false;
-    logoutError = '';
-    uploadOpen = false;
-    uploadOrigin = null;
-    browserUploadQueue?.dispose();
-    browserUploadQueue = null;
-    browserUploadItems = [];
-    galleryLayout = 'mosaic';
-    galleryThumbnailSize = 'comfortable';
-    galleryDetailsVisible = true;
-    photoSurfacePreferenceCanRetry = false;
-    photoSurfacePreferenceMessage = '';
+    session.expire();
   }
 
   function ensureBrowserUploadQueue() {
@@ -917,7 +688,7 @@
   }
 
   function requestUpload(request: UploadRequest) {
-    if (authState !== 'authenticated' || !auth || !browserUploadEnabled) return;
+    if (!auth || !browserUploadEnabled) return;
     ensureBrowserUploadQueue();
     uploadOrigin = request.opener;
     uploadOpen = true;
@@ -952,11 +723,6 @@
       .filter((membership) => membership.role === 'owner')
       .map((membership) => ({ library_id: membership.library_id, library_name: membership.library_name })) ?? []
   );
-  const taxonomyAdminLibraryIDs = $derived(
-    auth?.memberships
-      .filter((membership) => membership.role === 'owner' || membership.role === 'manager')
-      .map((membership) => membership.library_id) ?? []
-  );
   const tagEditableLibraryIDs = $derived(
     auth?.memberships
       .filter((membership) => membership.role === 'owner' || membership.role === 'manager' || membership.role === 'contributor')
@@ -973,29 +739,7 @@
   <title>Carlina Gallery</title>
 </svelte:head>
 
-{#if authState === 'checking'}
-  <main class="auth-page" aria-live="polite"><div class="auth-loading"><span class="login-mark">✣</span><strong>Opening Carlina…</strong></div></main>
-{:else if authState === 'setup'}
-  <SetupView onauthenticated={authenticated} onalreadyset={() => (authState = 'anonymous')} />
-{:else if authState === 'anonymous'}
-  <LoginView onauthenticated={authenticated} {nextcloudEnabled} />
-{:else if authState === 'authenticated' && auth && canCreateInitialLibrary(auth)}
-  <div class="onboarding-page">
-    <header class="onboarding-header">
-      <a class="onboarding-brand" href="/" aria-label="Carlina Gallery home">Carlina</a>
-      <div class="onboarding-session">
-        <span>Signed in as {auth.user.display_name}</span>
-        <button class="secondary-action" type="button" onclick={signOut} disabled={logoutPending}>
-          {logoutPending ? 'Signing out…' : 'Sign out'}
-        </button>
-      </div>
-      {#if logoutError}<p class="onboarding-logout-error" role="alert">{logoutError}</p>{/if}
-    </header>
-    <main class="onboarding-main">
-      <InitialOnboardingView {auth} oncompleted={authenticated} />
-    </main>
-  </div>
-{:else}
+<div class="old">
 <div class:rail-collapsed={sidebarCollapsed} class="app-shell">
   <aside class="side-rail" aria-label="Primary navigation">
     <a class="brand" href="/" aria-label="Carlina Gallery home">
@@ -1030,19 +774,8 @@
 
     <div class="library-card">
       <span class="eyebrow">Library</span>
-      <strong>{auth?.memberships[0]?.library_name ?? (authState === 'demo' ? 'Design preview' : 'No library assigned')}</strong>
-      <span class="library-meta">{auth?.memberships[0]?.role ?? (authState === 'demo' ? 'Fixture catalogue' : 'Ask an administrator for access')}</span>
-    </div>
-
-    <div class="rail-footer" role="status">
-      <span class:ready={serviceState === 'ready'} class="status-dot" aria-hidden="true"></span>
-      <span class:sr-only={sidebarCollapsed} class="rail-service-label">
-        {serviceState === 'checking'
-          ? 'Connecting…'
-          : serviceState === 'ready'
-            ? 'Service ready'
-            : 'Service unavailable'}
-      </span>
+      <strong>{auth?.memberships[0]?.library_name}</strong>
+      <span class="library-meta">{auth?.memberships[0]?.role}</span>
     </div>
   </aside>
 
@@ -1075,7 +808,7 @@
           type="search"
           bind:value={searchInput}
           autocomplete="off"
-          disabled={authState !== 'authenticated' || !auth || searchPending}
+          disabled={searchPending}
           aria-describedby="gallery-search-command-help"
           placeholder="Search ideas, or use after:, before:, tag:, OR…"
         />
@@ -1085,7 +818,7 @@
       {#if searchMessage}<p class="topbar-search-message" role="status" aria-live="polite">{searchMessage}</p>{/if}
 
       <div class="top-actions">
-        {#if authState === 'authenticated' && auth && browserUploadEnabled}
+        {#if browserUploadEnabled}
           <button class="upload-action" type="button" aria-label="Upload photos" title="Upload photos" onclick={(event) => requestUpload({ opener: event.currentTarget as HTMLElement })}>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 16V4"></path>
@@ -1095,28 +828,12 @@
             </svg>
           </button>
         {/if}
-        <button class="icon-button" type="button" aria-label="View background jobs">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 12a8 8 0 1 0 2.4-5.7"></path>
-            <path d="M4 5v5h5"></path>
-          </svg>
-        </button>
         <div class="account-control">
           <button class="avatar" type="button" aria-label="Open account menu" aria-expanded={accountMenuOpen} onclick={() => (accountMenuOpen = !accountMenuOpen)}>{initials()}</button>
           {#if accountMenuOpen && auth}
             <div class="account-menu">
               <div><strong>{auth.user.display_name}</strong><span>@{auth.user.username ?? 'external'}</span></div>
-              <button type="button" onclick={() => openPrivateView('account')}>Account and libraries</button>
-              {#if auth.user.system_role === 'admin'}
-                <button type="button" onclick={() => openPrivateView('admin')}>People and access</button>
-              {/if}
-              {#if auth.user.system_role === 'admin'}
-                <button type="button" onclick={() => openPrivateView('ai-settings')}>AI providers</button>
-                <button type="button" onclick={() => openPrivateView('nextcloud-settings')}>Nextcloud</button>
-                <button type="button" onclick={() => openPrivateView('intake-settings')}>Importing</button>
-                <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
-                <button type="button" onclick={() => openPrivateView('preview-settings')}>Previews</button>
-              {/if}
+              <a href="/settings" data-sveltekit-reload>Settings</a>
               <button type="button" onclick={signOut} disabled={logoutPending}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
               {#if logoutError}<p class="account-menu-error" role="alert">{logoutError}</p>{/if}
             </div>
@@ -1134,35 +851,7 @@
           {/if}
         </div>
       {/if}
-      {#if currentView === 'account' && auth}
-        <AccountView
-          {auth}
-          {nextcloudEnabled}
-          {sourceEnabled}
-          {captureTimezoneEnabled}
-          {captureDateCandidateBackfillEnabled}
-          semanticSearchEnabled={searchResultsEnabled}
-          onopenproviders={auth.user.system_role === 'admin' ? () => openPrivateView('ai-settings') : undefined}
-          {taxonomyTagsEnabled}
-          {taxonomyAdminLibraryIDs}
-        />
-        <OptionalAIOnboardingCard
-          {auth}
-          onopenruntime={() => openPrivateView('ai-settings')}
-        />
-      {:else if currentView === 'admin' && auth && auth.user.system_role === 'admin'}
-        <AdminView {auth} />
-      {:else if currentView === 'ai-settings' && auth?.user.system_role === 'admin'}
-        <AISettings {auth} onopenlibraries={() => openPrivateView('account')} />
-      {:else if currentView === 'nextcloud-settings' && auth?.user.system_role === 'admin'}
-        <NextcloudSettings {auth} />
-      {:else if currentView === 'intake-settings' && auth?.user.system_role === 'admin'}
-        <ImportSettings {auth} />
-      {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
-        <MapSettings {auth} onsaved={() => (mapServerChanged = true)} />
-      {:else if currentView === 'preview-settings' && auth?.user.system_role === 'admin'}
-        <PreviewSettings {auth} />
-      {:else if currentView === 'trash' && authState === 'authenticated' && auth && trashViewEnabled}
+      {#if currentView === 'trash' && auth && trashViewEnabled}
         <TrashView
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
           {ownerLibraries}
@@ -1173,7 +862,7 @@
           enabled={trashViewEnabled}
           oncataloginvalidate={() => (galleryRefreshGeneration += 1)}
         />
-      {:else if currentView === 'albums' && authState === 'authenticated' && auth && albumsEnabled}
+      {:else if currentView === 'albums' && auth && albumsEnabled}
         {#if AlbumsComponent}
           <AlbumsComponent memberships={auth.memberships} csrfToken={auth.csrf_token} enabled={albumsEnabled} browserUploadEnabled={browserUploadEnabled} onuploadrequest={requestUpload} {albumCoversEnabled} {albumCaptionsEnabled} {albumReorderEnabled} {smartAlbumsEnabled} {editableLibraryIDs} {captureDateCorrectionEnabled} {locationAuthorityEnabled} {tagEditableLibraryIDs} {preferencesEnabled} {libraryPreferencesEnabled} {sourceMutationEnabled} {albumWriteLibraryIDs} taxonomyTagsEnabled={taxonomyTagsEnabled} layout={galleryLayout} thumbnailSize={galleryThumbnailSize} showDetails={galleryDetailsVisible} onlayoutchange={setGalleryLayout} onthumbnailsizechange={setGalleryThumbnailSize} ondetailschange={setGalleryDetailsVisible} onbrowsetimeline={openAlbumInTimeline} onsessionexpired={finishSignOut} />
         {:else}
@@ -1189,7 +878,7 @@
             csrfToken={auth?.csrf_token ?? ''}
             restoreCamera={pendingPlacesRestore}
             onrestoreconsumed={() => (pendingPlacesRestore = null)}
-            onchoosemap={auth?.user.system_role === 'admin' ? () => openPrivateView('map-settings') : undefined}
+            onchoosemap={auth?.user.system_role === 'admin' ? () => window.location.assign('/settings/map') : undefined}
             editableLibraryIDs={editableLibraryIDs}
             captureDateCorrectionEnabled={captureDateCorrectionEnabled}
             {locationAuthorityEnabled}
@@ -1217,7 +906,7 @@
             <div><h1>Loading Places…</h1></div>
           </section>
         {/if}
-      {:else if currentView === 'folders' && authState === 'authenticated' && auth}
+      {:else if currentView === 'folders' && auth}
         <FoldersView
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
           enabled={galleryEnabled}
@@ -1249,7 +938,7 @@
           onremovealbum={clearSelectedAlbum}
           onfilterchange={(filter) => setCatalogFilter(filter)}
         />
-      {:else if authState === 'authenticated' && auth}
+      {:else if auth}
         <GalleryView
           onsessionexpired={finishSignOut}
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
@@ -1293,76 +982,10 @@
           onbacktotimeline={backToTimeline}
           onfilterchange={(filter) => setCatalogFilter(filter)}
         />
-      {:else}
-      <section class="page-heading" aria-labelledby="timeline-title">
-        <div>
-          <span class="eyebrow">Your photographs</span>
-          <h1 id="timeline-title">Timeline</h1>
-          <p>A quiet catalogue of moments, arranged by when they happened.</p>
-        </div>
-
-        <div class="view-controls" aria-label="Gallery density">
-          <button
-            class:active={density === 'comfortable'}
-            type="button"
-            aria-label="Comfortable gallery"
-            aria-pressed={density === 'comfortable'}
-            onclick={() => (density = 'comfortable')}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3" y="3" width="7" height="7"></rect>
-              <rect x="14" y="3" width="7" height="7"></rect>
-              <rect x="3" y="14" width="7" height="7"></rect>
-              <rect x="14" y="14" width="7" height="7"></rect>
-            </svg>
-          </button>
-          <button
-            class:active={density === 'dense'}
-            type="button"
-            aria-label="Dense gallery"
-            aria-pressed={density === 'dense'}
-            onclick={() => (density = 'dense')}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 4h18M3 9h18M3 14h18M3 19h18"></path>
-            </svg>
-          </button>
-        </div>
-      </section>
-
-      <section class="date-group" aria-labelledby="august-heading">
-        <div class="date-heading">
-          <div>
-            <h2 id="august-heading">August 2026</h2>
-            <span>7 photographs</span>
-          </div>
-          <button type="button">Select</button>
-        </div>
-
-        <div class:dense={density === 'dense'} class="photo-grid">
-          {#each moments as moment (moment.title)}
-            <article class="photo-card">
-              <button type="button" aria-label={`Open ${moment.title}`}>
-                <span
-                  class="photo-surface"
-                  style:background={moment.gradient}
-                  style:aspect-ratio={density === 'dense' ? '1 / 1' : moment.ratio}
-                >
-                  <span class="format-chip">JXL</span>
-                </span>
-                <span class="photo-caption">
-                  <strong>{moment.title}</strong>
-                  <span>{moment.meta}</span>
-                </span>
-              </button>
-            </article>
-          {/each}
-        </div>
-      </section>
       {/if}
     </div>
   </main>
-  {#if authState === 'authenticated' && auth && browserUploadEnabled}
+  {#if auth && browserUploadEnabled}
   <UploadWorkspace
     open={uploadOpen}
     queue={browserUploadQueue}
@@ -1371,7 +994,7 @@
   />
   {/if}
 </div>
-{/if}
+</div>
 
 <style>
   .upload-action {

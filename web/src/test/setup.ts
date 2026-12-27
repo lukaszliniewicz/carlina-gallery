@@ -1,6 +1,7 @@
 // Stand-ins for the browser features which jsdom lacks.
 import { cleanup } from '@testing-library/svelte';
 import { afterEach, beforeEach, vi } from 'vitest';
+import { session } from '../lib/session.svelte';
 import { assertNoUnexpectedRequests } from './fake-server';
 
 class SilentObserver {
@@ -50,6 +51,8 @@ document.addEventListener('click', (event) => {
 
 afterEach(() => {
   cleanup();
+  // There is one session for the whole page, and every test opens the page anew.
+  Object.assign(session, { phase: 'opening', config: undefined, current: undefined, expired: false });
   localStorage.clear();
   sessionStorage.clear();
   assertNoUnexpectedRequests();

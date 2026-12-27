@@ -75,7 +75,7 @@
 <li aria-labelledby={`${id}-name`}>
   <header>
     <div>
-      <h3 id={`${id}-name`}>{folder.name}</h3>
+      <h2 id={`${id}-name`}>{folder.name}</h2>
       <p>{folder.place}{severalLibraries ? `, for ${source.library_name}` : ''}</p>
     </div>
     <div class="actions">
@@ -95,7 +95,7 @@
     <strong>{photos(status.photos)}</strong>
     {#if status.waiting}<span>{status.waiting.toLocaleString('en-GB')} on the way</span>{/if}
     {#if status.failed && source.yours}
-      <button type="button" onclick={toggleFailed} aria-expanded={failed !== null} disabled={busy}>{status.failed.toLocaleString('en-GB')} could not be read</button>
+      <button class="text-action" type="button" onclick={toggleFailed} aria-expanded={failed !== null} disabled={busy}>{status.failed.toLocaleString('en-GB')} could not be read</button>
     {:else if status.failed}<span>{status.failed.toLocaleString('en-GB')} could not be read</span>{/if}
   </p>
   {#if !status.unavailable}<p>{activity}</p>{/if}
@@ -137,82 +137,60 @@
 <style>
   li[aria-labelledby] {
     display: grid;
-    gap: 8px;
-    padding: 20px 0;
+    padding: 24px 0;
+    gap: 10px;
     border-top: 1px solid var(--line);
   }
 
   header {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px 20px;
     align-items: start;
     justify-content: space-between;
+    gap: 10px 20px;
   }
 
-  h3 {
-    margin: 0;
-    font-size: 17px;
-    font-weight: 600;
+  h2 {
+    font-size: 20px;
     overflow-wrap: anywhere;
   }
 
-  p {
-    margin: 0;
-    color: var(--ink-soft);
-    font-size: 14px;
-    line-height: 1.5;
-  }
-
-  .actions {
-    display: flex;
-    gap: 8px;
+  header p,
+  .numbers + p,
+  small {
+    color: var(--quiet);
   }
 
   .numbers {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 16px;
-    color: var(--ink);
-  }
-
-  .numbers button {
-    padding: 0;
-    border: 0;
-    color: var(--purple-deep);
-    background: none;
-    font: inherit;
-    font-weight: 600;
-    text-decoration: underline;
-    cursor: pointer;
   }
 
   .notice,
   .failed {
+    display: grid;
     padding: 14px 16px;
-    border-radius: 8px;
-    background: var(--paper-deep);
-    font-size: 14px;
+    gap: 12px;
+    justify-items: start;
+    border-radius: 10px;
+    background: var(--panel);
   }
 
-  .notice p {
-    color: var(--ink);
+  .notice {
+    gap: 2px;
+  }
+
+  .failed .secondary-action {
+    background: var(--ground);
   }
 
   ul {
     display: grid;
-    gap: 8px;
     margin: 0;
     padding: 0;
-    font-size: 14px;
-    line-height: 1.5;
+    gap: 8px;
     list-style: none;
-  }
-
-  .failed {
-    display: grid;
-    gap: 12px;
-    justify-items: start;
   }
 
   .failed ul {
@@ -220,26 +198,25 @@
     overflow-y: auto;
   }
 
-  .failed strong {
-    font-weight: 600;
+  .failed strong,
+  small {
     overflow-wrap: anywhere;
   }
 
   small {
     display: block;
-    color: var(--ink-soft);
-    font-size: 13px;
-    overflow-wrap: anywhere;
+    font-size: 15px;
   }
 
   summary {
-    padding: 8px 0;
-    font-size: 14px;
+    display: flex;
+    align-items: center;
+    min-height: 44px;
     font-weight: 600;
     cursor: pointer;
   }
 
   details > ul {
-    padding: 4px 0 8px;
+    padding: 0 0 8px;
   }
 </style>

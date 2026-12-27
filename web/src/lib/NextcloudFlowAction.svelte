@@ -8,6 +8,7 @@
     type NextcloudFlowStart,
     type NextcloudPollResult
   } from './auth';
+  import { t } from './text';
 
   type CompletedResult = Exclude<NextcloudPollResult, { state: 'pending' }>;
 
@@ -28,6 +29,7 @@
   let running = $state(false);
   let cancelling = $state(false);
   let message = $state('');
+  let kind = $state<'error' | ''>('');
   let loginURL = $state('');
   let activeFlowID = '';
   let activeBrowserSecret = '';
@@ -48,7 +50,8 @@
     if (running || cancelling || disabled) return;
     const currentRun = ++runID;
     running = true;
-    message = 'Preparing a secure Nextcloud sign-in…';
+    kind = '';
+    message = t.nextcloudWindow.opening;
     loginURL = '';
     popup = openWaitingWindow();
     try {
@@ -67,9 +70,7 @@
       if (popup && !popup.closed) {
         popup.location.replace(flow.login_url);
       }
-      message = popup
-        ? 'Finish authorizing Carlina in the Nextcloud window. This page will continue automatically.'
-        : 'Open Nextcloud below, authorize Carlina, then return to this page.';
+      message = popup ? t.nextcloudWindow.goOn : t.nextcloudWindow.openYourself;
       const completed = await waitForCompletion(
         flow.flow_id,
         flow.browser_secret,
@@ -78,12 +79,13 @@
       );
       if (!completed || currentRun !== runID) return;
       takeActiveFlow();
-      message = intent === 'link' ? 'Nextcloud is connected.' : 'Nextcloud sign-in complete.';
+      message = '';
       closePopup();
       oncompleted(completed);
     } catch (error) {
       if (currentRun !== runID) return;
       if (popup && !popup.closed && !loginURL) popup.close();
+      kind = 'error';
       message = flowErrorMessage(error);
       const active = takeActiveFlow();
       if (active) {
@@ -115,20 +117,20 @@
           error instanceof APIError &&
           (error.code === 'nextcloud_remote_failed' || error.code === 'nextcloud_timeout')
         ) {
-          message = 'Nextcloud is temporarily slow or unavailable; Carlina is still waiting safely.';
+          message = t.nextcloudWindow.slow;
           continue;
         }
         throw error;
       }
     }
-    throw new APIError('The Nextcloud authorization window expired.', 410, 'nextcloud_flow_expired');
+    throw new APIError(t.nextcloudWindow.expired, 410, 'nextcloud_flow_expired');
   }
 
   async function cancel() {
     runID += 1;
     running = false;
     cancelling = true;
-    message = 'Cancelling Nextcloud authorization…';
+    message = '';
     loginURL = '';
     closePopup();
     try {
@@ -140,12 +142,8 @@
       if (active) {
         await cancelNextcloudFlow(active.flowID, active.browserSecret, cancellationCSRF());
       }
-      message = 'Nextcloud authorization was cancelled.';
-    } catch (error) {
-      message =
-        error instanceof APIError && (error.status === 409 || error.status === 410)
-          ? 'Nextcloud authorization was already closed.'
-          : 'Carlina stopped polling, but could not confirm cancellation; the flow will expire automatically.';
+    } catch {
+      // Nothing waits for it here any more, and the server forgets it by itself.
     } finally {
       cancelling = false;
     }
@@ -173,8 +171,8 @@
     if (!opened) return null;
     try {
       opened.opener = null;
-      opened.document.title = 'Opening Nextcloud…';
-      opened.document.body.textContent = 'Carlina is preparing a secure Nextcloud authorization request…';
+      opened.document.title = t.nextcloudWindow.opening;
+      opened.document.body.textContent = t.nextcloudWindow.opening;
     } catch {
       // Navigation may have started already; the server-pinned URL is assigned next.
     }
@@ -184,19 +182,19 @@
   function flowErrorMessage(error: unknown): string {
     if (error instanceof APIError) {
       if (error.code === 'nextcloud_identity_not_linked') {
-        return 'This Nextcloud account is not linked yet. Sign in with your Carlina password, then connect it from Your account.';
+        return t.nextcloudWindow.notConnected;
       }
       if (error.code === 'nextcloud_flow_expired') {
-        return 'The authorization window expired. Start again when you are ready.';
+        return t.nextcloudWindow.expired;
       }
       if (error.code === 'nextcloud_identity_conflict') {
-        return 'That Nextcloud identity is already connected to another Carlina account.';
+        return t.nextcloudWindow.taken;
       }
       if (error.code === 'nextcloud_rate_limited') {
-        return 'Too many authorization attempts are active. Wait a minute, then try again.';
+        return t.nextcloudWindow.tooMany;
       }
     }
-    return 'Nextcloud authorization could not be completed. No credential was left in this browser.';
+    return t.nextcloudWindow.problem;
   }
 
   function delay(milliseconds: number) {
@@ -204,15 +202,28 @@
   }
 </script>
 
-<div class="nextcloud-flow-action">
-  <button class="secondary-action" type="button" onclick={begin} disabled={running || cancelling || disabled}>
-    {cancelling ? 'Cancelling…' : running ? 'Waiting for Nextcloud…' : label}
-  </button>
-  {#if loginURL && running}
-    <a href={loginURL} target="_blank" rel="noreferrer">Open the Nextcloud authorization window</a>
+<div>
+  <div class="actions">
+    <button class="secondary-action" type="button" onclick={begin} disabled={running || cancelling || disabled}>
+      {running ? t.nextcloudWindow.waiting : label}
+    </button>
+    {#if running}<button class="quiet-action" type="button" onclick={() => void cancel()}>{t.common.cancel}</button>{/if}
+  </div>
+  {#if message}
+    <p class={['form-message', kind]} role={kind === 'error' ? 'alert' : 'status'}>
+      {message}
+      {#if loginURL && running}<a href={loginURL} target="_blank" rel="noreferrer">{t.nextcloudWindow.link}</a>{/if}
+    </p>
   {/if}
-  {#if running}
-    <button class="quiet-action" type="button" onclick={() => void cancel()}>Cancel</button>
-  {/if}
-  {#if message}<p class:success={message.endsWith('complete.') || message.endsWith('connected.')} aria-live="polite">{message}</p>{/if}
 </div>
+
+<style>
+  div {
+    display: grid;
+    gap: 12px;
+  }
+
+  .actions {
+    display: flex;
+  }
+</style>

@@ -1,0 +1,180 @@
+/**
+ * The words of the interface. Another language is one more file of the same shape, so a missing text does not compile.
+ * Texts with a number in them are functions, because every language counts differently.
+ */
+export const en = {
+  gallery: 'Carlina Gallery',
+
+  common: {
+    cancel: 'Cancel',
+    tryAgain: 'Try again',
+    saving: 'Saving…',
+    loading: 'Loading…',
+    loadProblem: 'This could not be loaded.',
+    saveProblem: 'This could not be saved. Try again.'
+  },
+
+  pages: {
+    main: 'Main',
+    photos: 'Photos',
+    favourites: 'Favourites',
+    albums: 'Albums',
+    folders: 'Folders',
+    places: 'Places',
+    trash: 'Trash'
+  },
+
+  account: {
+    menu: 'Your account',
+    settings: 'Settings',
+    appearance: 'Appearance',
+    system: 'System',
+    light: 'Light',
+    dark: 'Dark',
+    signOut: 'Sign out',
+    signOutProblem: 'You are still signed in, because the server did not answer. Try again.'
+  },
+
+  welcome: {
+    opening: 'Opening your gallery…',
+    unreachable: 'The gallery does not answer',
+    unreachableHelp: 'Check your connection. This page tries again by itself.',
+    signIn: 'Sign in',
+    signingIn: 'Signing in…',
+    expired: 'You have been signed out. Sign in to go on where you were.',
+    username: 'Username',
+    password: 'Password',
+    wrongPassword: 'The username or the password is wrong.',
+    signInProblem: 'Signing in did not work. Try again in a moment.',
+    withNextcloud: 'Sign in with Nextcloud',
+
+    setUp: 'Set up your gallery',
+    setUpHelp: 'Create your account first. It manages the photo folders, the settings and the accounts of other people.',
+    yourName: 'Your name',
+    usernameHelp: 'Letters without accents, digits, dots, hyphens and underscores',
+    newPassword: 'Password',
+    newPasswordHelp: 'At least 12 characters',
+    repeatPassword: 'Repeat the password',
+    differentPasswords: 'The two passwords are different.',
+    invalidAccount: 'Check the name, the username and the password.',
+    createProblem: 'The account could not be created. Try again.',
+    creating: 'Creating your account…',
+    create: 'Create account',
+
+    firstLibrary: 'Name your library',
+    firstLibraryHelp: 'It holds your photos. You can invite other people to it later.',
+    libraryName: 'Name of the library',
+    libraryNameSuggestion: 'Our photos',
+    createLibrary: 'Create library',
+    creatingLibrary: 'Creating your library…',
+    libraryProblem: 'The library could not be created. Try again.',
+    libraryTaken: 'There is a library already. Give yourself access to it in the settings under “People”.',
+    noLibrary: 'You have no library yet',
+    noLibraryHelp: 'Ask the person who runs this gallery for access.'
+  },
+
+  /** Nextcloud asks for permission in a window of its own. */
+  nextcloudWindow: {
+    opening: 'Opening Nextcloud…',
+    waiting: 'Waiting for Nextcloud…',
+    goOn: 'Go on in the window of Nextcloud. This page continues by itself.',
+    openYourself: 'Your browser has not opened the window.',
+    link: 'Open Nextcloud',
+    slow: 'Nextcloud does not answer at the moment. This page keeps waiting.',
+    notConnected: 'This Nextcloud account does not belong to anyone here yet. Sign in with your password, and connect it in the settings under “My account”.',
+    expired: 'That took too long. Start again.',
+    taken: 'This Nextcloud account is already connected to another person.',
+    tooMany: 'There were too many attempts. Wait a minute, then try again.',
+    problem: 'That did not work. Try again.'
+  },
+
+  settings: {
+    title: 'Settings',
+    back: 'All settings',
+    notAvailable: 'This page is not available for your account.',
+    account: 'My account',
+    folders: 'Folders with photos',
+    library: 'Library',
+    tags: 'Tags',
+    people: 'People',
+    ai: 'AI providers',
+    nextcloud: 'Nextcloud',
+    map: 'Map',
+    importing: 'Importing',
+    previews: 'Previews'
+  },
+
+  /** What a person may do in a library, from most to least. */
+  roles: {
+    owner: 'Owner: may do everything',
+    manager: 'May manage the library',
+    contributor: 'May add and change photos',
+    viewer: 'May look',
+    none: 'No access'
+  },
+  precision: { exact: 'Exact places', coarse: 'Rough places', hidden: 'No places' },
+
+  myAccount: {
+    username: 'Username',
+    administrator: 'Administrator of this gallery',
+    nextcloud: 'Nextcloud',
+    nextcloudHelp: 'With a connected account you can sign in through Nextcloud and add folders from it.',
+    connect: 'Connect Nextcloud',
+    connected: (name: string) => `${name} is connected.`,
+    connectProblem: 'Nextcloud did not say which account it is. Try again.',
+    disconnect: 'Disconnect',
+    disconnectQuestion: (name: string) => `Disconnect ${name}?`,
+    disconnectHelp: 'Its folders leave the gallery. The files in Nextcloud stay as they are.',
+    disconnected: 'The account is disconnected.',
+    disconnectedLater: 'The account is disconnected. Its password in Nextcloud is deleted as soon as Nextcloud answers.',
+    disconnectProblem: 'Nextcloud could not be disconnected. Try again.'
+  },
+
+  people: {
+    add: 'Add a person',
+    name: 'Name',
+    username: 'Username',
+    email: 'Email, if you like',
+    firstPassword: 'First password',
+    firstPasswordHelp: 'At least 12 characters. Tell the person in a safe way.',
+    administrator: 'Administrator',
+    administratorHelp: 'May change the settings of the gallery and the accounts of other people.',
+    access: (library: string) => `Access to ${library}`,
+    places: (library: string) => `Places in ${library}`,
+    you: 'this is you',
+    isAdministrator: 'administrator',
+    disabled: 'switched off',
+    disable: 'Switch off this account',
+    disableQuestion: (name: string) => `Switch off the account of ${name}?`,
+    disableHelp: 'They are signed out at once and cannot sign in again. Their photos stay in the library.',
+    disableProblem: 'The account could not be switched off. Try again.',
+    removeQuestion: (name: string, library: string) => `Take ${library} away from ${name}?`,
+    removeHelp: 'Folders with photos that they have added to this library leave the gallery. The files stay as they are.',
+    remove: 'Take access away',
+    lastOwner: 'A library needs at least one owner. Choose another owner first.',
+    accessProblem: 'The access could not be changed. Try again.',
+    usernameTaken: 'This username is taken.',
+    addProblem: 'The account could not be created. Try again.',
+    adding: 'Creating…',
+    added: (name: string) => `${name} can sign in now.`
+  },
+
+  tags: {
+    help: 'Choose a tag to change it, or to add one below it. Photos keep their tags when a tag gets another name or place.',
+    name: 'Name',
+    parent: 'Belongs to',
+    save: 'Save',
+    saved: 'Saved.',
+    retired: 'not offered any more',
+    retire: 'Stop offering it',
+    offerAgain: 'Offer it again',
+    add: 'Add',
+    addBelow: (name: string) => `New tag below ${name}`,
+    earlier: 'Earlier versions',
+    goBack: 'Go back to this',
+    changedElsewhere: 'Somebody else has just changed the tags. This is the present list.',
+    problem: 'The tags could not be changed. There may be one with this name already.'
+  }
+};
+
+export type Text = typeof en;

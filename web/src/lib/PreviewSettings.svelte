@@ -64,9 +64,7 @@
   }
 </script>
 
-<section class="settings-view" aria-labelledby="preview-settings-title">
-  <header class="settings-heading"><h1 id="preview-settings-title">Previews</h1></header>
-
+<div class="settings-view">
   <div class="settings-card settings-form">
     <fieldset disabled={!status || busy}>
       <legend>How should the gallery prepare your photos?</legend>
@@ -97,7 +95,7 @@
             <p>
               {photos(status.failed, 'could', 'could')} not be read.
               <button
-                type="button"
+                class="text-action" type="button"
                 onclick={() => change('previews/retry', 'POST', 'The photos could not be tried again. Wait a moment and repeat it.')}
               >Try again</button>
             </p>
@@ -117,35 +115,4 @@
     </fieldset>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </div>
-</section>
-
-<style>
-  p {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.5;
-  }
-
-  .progress {
-    display: grid;
-    gap: 4px;
-    padding: 14px 16px;
-    border-radius: 8px;
-    background: var(--paper-deep);
-  }
-
-  .progress button {
-    padding: 4px;
-    border: 0;
-    color: var(--purple-deep);
-    background: none;
-    font: inherit;
-    font-weight: 600;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
-  #make-again-help {
-    margin-top: -8px;
-  }
-</style>
+</div>

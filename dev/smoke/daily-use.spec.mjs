@@ -509,7 +509,8 @@ test('an administrator chooses a map and Places shows it', async ({ page }, test
   });
   const choose = async name => {
     await page.getByRole('button', { name: 'Open account menu', exact: true }).click();
-    await page.getByRole('button', { name: 'Map', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('link', { name: 'Map', exact: true }).click();
     await page.getByRole('radio', { name }).check();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
@@ -532,9 +533,33 @@ test('an administrator chooses a map and Places shows it', async ({ page }, test
 
   // This page was loaded without a map server, so the browser would refuse the new one.
   await choose(/OpenFreeMap/);
-  await page.getByRole('navigation').getByRole('button', { name: 'Places', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Places', exact: true }).click();
   await expect(page.locator('.maplibregl-canvas')).toBeVisible();
   await expect(page.locator('.map-state')).toBeHidden();
   expect(blocked).toEqual([]);
   await choose(/No map/);
+});
+
+test('every page of the settings opens, and the way back leads to the photos', async ({ page }, testInfo) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Open account menu' }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const list = page.getByRole('navigation', { name: 'Settings', exact: true });
+  await expect(list).toBeVisible();
+  const addresses = await list.getByRole('link').evaluateAll(links => links.map(link => new URL(link.href).pathname));
+  expect(addresses).toContain('/settings/account');
+  expect(addresses).toContain('/settings/people');
+  for (const address of addresses) {
+    await page.goto(address);
+    await expect(page.getByRole('main').getByText('Loading…')).toHaveCount(0);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), address).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`${address.split('/').at(-1)}.png`), fullPage: true });
+  }
+  await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Photos', exact: true }).click();
+  await expect(page.locator('.timeline-virtual-card').first()).toBeVisible();
+  expect(errors).toEqual([]);
 });

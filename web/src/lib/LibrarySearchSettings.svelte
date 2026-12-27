@@ -19,10 +19,9 @@
   type Status = { enabled: boolean; paused: boolean; models: Model[] };
   type Source = { source_binding_id: string; kind: string; root_label?: string; connector_display_name?: string; root_path?: string };
 
-  let { auth, membership, onopenproviders }: {
+  let { auth, membership }: {
     auth: AuthenticatedSession;
     membership: Membership;
-    onopenproviders?: () => void;
   } = $props();
 
   let status = $state<Status | null>(null);
@@ -129,8 +128,8 @@
 
   {#if status && !model}
     <p>There is no model for search yet.</p>
-    {#if onopenproviders}
-      <div class="actions"><button class="secondary-action" type="button" onclick={onopenproviders}>Connect one</button></div>
+    {#if auth.user.system_role === 'admin'}
+      <div class="actions"><a class="secondary-action" href="/settings/ai">Connect one</a></div>
     {/if}
   {:else}
     <fieldset disabled={!status || busy}>
@@ -151,7 +150,7 @@
           <div class="progress" role="status">
             <p>
               New photos are waiting, because the person who switched this on no longer manages the library.
-              <button type="button" onclick={() => change('', 'PUT', 'The search could not be switched on. Try again.', { enabled: true })}>Switch it on again</button>
+              <button class="text-action" type="button" onclick={() => change('', 'PUT', 'The search could not be switched on. Try again.', { enabled: true })}>Switch it on again</button>
             </p>
           </div>
         {:else}
@@ -162,7 +161,7 @@
             {#if model.failed}
               <p>
                 {photos(model.failed, 'has', 'have')} failed.
-                <button type="button" onclick={() => change('/retry', 'POST', 'The photos could not be tried again. Wait a moment and repeat it.')}>Try again</button>
+                <button class="text-action" type="button" onclick={() => change('/retry', 'POST', 'The photos could not be tried again. Wait a moment and repeat it.')}>Try again</button>
               </p>
             {/if}
           </div>
@@ -200,43 +199,3 @@
   {/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
 </article>
-
-<style>
-  h2 {
-    margin: 0 0 18px;
-  }
-
-  p {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.5;
-  }
-
-  .actions,
-  form {
-    margin-top: 18px;
-  }
-
-  fieldset .actions {
-    margin-top: 0;
-  }
-
-  .progress {
-    display: grid;
-    gap: 4px;
-    padding: 14px 16px;
-    border-radius: 8px;
-    background: var(--paper-deep);
-  }
-
-  .progress button {
-    padding: 4px;
-    border: 0;
-    color: var(--purple-deep);
-    background: none;
-    font: inherit;
-    font-weight: 600;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-</style>

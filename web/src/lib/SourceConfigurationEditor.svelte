@@ -24,10 +24,10 @@
   .source-configuration { grid-column: 1 / -1; min-width: 0; padding-top: 28px; border-top: 1px solid var(--line); }
   header { display: grid; gap: 16px; max-width: 76ch; padding-bottom: 24px; }
   h3 { margin: 0; color: var(--ink); font-family: var(--font-display, Georgia, serif); font-size: clamp(22px, 2vw, 28px); font-weight: 500; line-height: 1.4; }
-  p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.85; }
+  p { margin: 0; color: var(--quiet); font-size: 16px; line-height: 1.5; }
   .scope-switch { display: flex; flex-wrap: wrap; gap: 10px; padding-bottom: 24px; }
-  button { min-height: 44px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--ink-soft); font: inherit; font-size: 13px; cursor: pointer; }
-  button.chosen { border-color: var(--purple); color: var(--purple); background: var(--paper); }
-  button:focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }
+  button { min-height: 44px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--quiet); font: inherit; font-size: 15px; cursor: pointer; }
+  button.chosen { border-color: var(--thistle); color: var(--thistle); background: var(--panel); }
+  button:focus-visible { outline: 2px solid var(--thistle); outline-offset: 3px; }
   @media (max-width: 600px) { .scope-switch { gap: 8px; } button { flex: 1 1 130px; } }
 </style>

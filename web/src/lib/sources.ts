@@ -55,34 +55,15 @@ export type LocalSourceRoot = {
   label: string;
 };
 
-// This is the browser-safe projection of a directory below an operator-
-// configured local root. Paths are canonical root-relative values; the
-// server never returns the configured host path.
-export type ConfiguredLocalDirectory = {
-  name: string;
+/** Folders below one folder. A long list comes in parts, and `next_cursor` leads to the next one. */
+export type FolderList = {
   path: string;
-};
-
-export type ConfiguredLocalDirectoryListing = {
-  path: string;
-  directories: ConfiguredLocalDirectory[];
+  directories: { name: string; path: string }[];
   next_cursor?: string;
-  previous_cursor?: string;
 };
 
-// This deliberately contains only the browser-safe DAV directory contract.
-// Connector credentials, remote metadata, and server URLs remain server-side.
-export type NextcloudDirectory = {
-  name: string;
-  path: string;
-};
-
-export type NextcloudDirectoryListing = {
-  path: string;
-  directories: NextcloudDirectory[];
-  next_cursor?: string;
-  previous_cursor?: string;
-};
+/** Where folders are looked up: in a connected Nextcloud account, or in a folder that this server offers. */
+export type FolderOrigin = { account: string } | { server: string };
 
 export type CreateSourceInput =
   | {
@@ -302,114 +283,19 @@ export async function listConfiguredLocalRoots(
   return { roots: response.roots.map(({ id, label }) => ({ id, label })) };
 }
 
-export async function browseConfiguredLocalDirectories(
-  rootID: string,
-  path: string,
+export async function listFolders(
+  origin: FolderOrigin,
+  from: { path: string } | { cursor: string },
   csrfToken: string,
-  fetcher: Fetcher = fetch,
-  options: Pick<RequestInit, 'signal'> = {}
-): Promise<ConfiguredLocalDirectoryListing> {
-  const response = await requestJSON<ConfiguredLocalDirectoryListing>(
-    fetcher,
-    `/api/v1/sources/local-roots/${encodeURIComponent(rootID)}/directories`,
-    {
-      ...mutation('POST', csrfToken),
-      body: JSON.stringify({ path }),
-      signal: options.signal
-    }
-  );
-  return normalizeConfiguredLocalDirectoryListing(response);
-}
-
-export async function continueConfiguredLocalDirectories(
-  rootID: string,
-  cursor: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  options: Pick<RequestInit, 'signal'> = {}
-): Promise<ConfiguredLocalDirectoryListing> {
-  const response = await requestJSON<ConfiguredLocalDirectoryListing>(
-    fetcher,
-    `/api/v1/sources/local-roots/${encodeURIComponent(rootID)}/directories`,
-    {
-      ...mutation('POST', csrfToken),
-      body: JSON.stringify({ cursor }),
-      signal: options.signal
-    }
-  );
-  return normalizeConfiguredLocalDirectoryListing(response);
-}
-
-function normalizeConfiguredLocalDirectoryListing(
-  response: ConfiguredLocalDirectoryListing
-): ConfiguredLocalDirectoryListing {
-  // Do not retain future server fields or any host-path metadata in browser
-  // state. The picker needs only canonical relative paths and display names.
-  return {
-    path: response.path,
-    directories: response.directories.map(({ name, path: directoryPath }) => ({
-      name,
-      path: directoryPath
-    })),
-    ...(response.next_cursor ? { next_cursor: response.next_cursor } : {}),
-    ...(response.previous_cursor ? { previous_cursor: response.previous_cursor } : {})
-  };
-}
-
-export async function browseNextcloudDirectories(
-  connectorID: string,
-  path: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  options: Pick<RequestInit, 'signal'> = {}
-): Promise<NextcloudDirectoryListing> {
-  const response = await requestJSON<NextcloudDirectoryListing>(
-    fetcher,
-    `/api/v1/connectors/nextcloud/${encodeURIComponent(connectorID)}/directories`,
-    {
-      ...mutation('POST', csrfToken),
-      body: JSON.stringify({ path }),
-      signal: options.signal
-    }
-  );
-  // Do not retain future DAV response fields in the browser state. The picker
-  // needs only canonical paths and immediate child names for navigation.
-  return {
-    path: response.path,
-    directories: response.directories.map(({ name, path: directoryPath }) => ({
-      name,
-      path: directoryPath
-    })),
-    ...(response.next_cursor ? { next_cursor: response.next_cursor } : {}),
-    ...(response.previous_cursor ? { previous_cursor: response.previous_cursor } : {})
-  };
-}
-
-export async function continueNextcloudDirectories(
-  connectorID: string,
-  cursor: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  options: Pick<RequestInit, 'signal'> = {}
-): Promise<NextcloudDirectoryListing> {
-  const response = await requestJSON<NextcloudDirectoryListing>(
-    fetcher,
-    `/api/v1/connectors/nextcloud/${encodeURIComponent(connectorID)}/directories`,
-    {
-      ...mutation('POST', csrfToken),
-      body: JSON.stringify({ cursor }),
-      signal: options.signal
-    }
-  );
-  return {
-    path: response.path,
-    directories: response.directories.map(({ name, path: directoryPath }) => ({
-      name,
-      path: directoryPath
-    })),
-    ...(response.next_cursor ? { next_cursor: response.next_cursor } : {}),
-    ...(response.previous_cursor ? { previous_cursor: response.previous_cursor } : {})
-  };
+  fetcher: Fetcher = fetch
+): Promise<FolderList> {
+  const place = 'account' in origin
+    ? `connectors/nextcloud/${encodeURIComponent(origin.account)}`
+    : `sources/local-roots/${encodeURIComponent(origin.server)}`;
+  return requestJSON(fetcher, `/api/v1/${place}/directories`, {
+    ...mutation('POST', csrfToken),
+    body: JSON.stringify(from)
+  });
 }
 
 export async function scanSource(

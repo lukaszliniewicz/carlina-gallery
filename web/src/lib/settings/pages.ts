@@ -1,0 +1,27 @@
+import type { AuthenticatedSession, PublicConfig } from '../auth';
+import { t } from '../text';
+
+type SettingsPage = { name: string; title: string; /** Starts a new group in the list. */ first?: boolean };
+
+/** The settings that this person can open, in the order of the list. */
+export function settingsPages(auth: AuthenticatedSession, config: PublicConfig): SettingsPage[] {
+  const manages = auth.memberships.some(({ role }) => role === 'owner' || role === 'manager');
+  const administrator = auth.user.system_role === 'admin';
+  const page = (name: string, title: string, first = false) => ({ name, title, first });
+  return [
+    page('account', t.settings.account),
+    ...(config.source_management_enabled ? [page('folders', t.settings.folders, true)] : []),
+    ...(manages ? [page('library', t.settings.library, !config.source_management_enabled)] : []),
+    ...(manages && config.taxonomy_tags_enabled ? [page('tags', t.settings.tags)] : []),
+    ...(administrator
+      ? [
+          page('people', t.settings.people, true),
+          page('ai', t.settings.ai),
+          page('nextcloud', t.settings.nextcloud),
+          page('map', t.settings.map),
+          page('importing', t.settings.importing),
+          page('previews', t.settings.previews)
+        ]
+      : [])
+  ];
+}

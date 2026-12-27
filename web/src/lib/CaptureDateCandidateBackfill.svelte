@@ -241,7 +241,6 @@
 <article class="settings-card capture-date-candidate-backfill-card" aria-labelledby={`capture-date-candidate-backfill-${membership.library_id}`}>
   <header class="capture-date-candidate-backfill-heading">
     <div>
-      <span class="eyebrow">Capture evidence maintenance</span>
       <h2 id={`capture-date-candidate-backfill-${membership.library_id}`}>{membership.library_name}</h2>
     </div>
   </header>
@@ -270,7 +269,6 @@
     <section class="capture-date-candidate-backfill-progress" aria-label="Capture-date candidate repair progress" aria-live="polite">
       <div class="capture-date-candidate-backfill-progress-heading">
         <div>
-          <span class="eyebrow">{run.status === 'freezing' ? 'Freeze phase' : run.status === 'publishing' ? 'Publish phase' : 'Repair run'}</span>
           <strong>{runStatusLabel(run)}</strong>
         </div>
         <span class="capture-date-candidate-backfill-state">{run.status}</span>
@@ -338,7 +336,7 @@
   }
 
   .capture-date-candidate-backfill-current {
-    color: var(--ink-soft);
+    color: var(--quiet);
     font-size: 11px;
     line-height: 1.5;
   }
@@ -347,7 +345,7 @@
     padding: 14px;
     border: 1px solid var(--line);
     border-radius: 11px;
-    background: color-mix(in srgb, var(--paper) 48%, transparent);
+    background: color-mix(in srgb, var(--panel) 48%, transparent);
   }
 
   .capture-date-candidate-backfill-progress-heading {
@@ -369,8 +367,8 @@
   .capture-date-candidate-backfill-state {
     padding: 5px 8px;
     border-radius: 999px;
-    color: var(--purple-deep);
-    background: var(--purple-soft);
+    color: var(--thistle);
+    background: var(--thistle-soft);
     font-size: 8px;
     font-weight: 800;
     letter-spacing: 0.04em;
@@ -391,11 +389,11 @@
     padding: 8px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: color-mix(in srgb, var(--paper) 78%, transparent);
+    background: color-mix(in srgb, var(--panel) 78%, transparent);
   }
 
   .capture-date-candidate-backfill-counts dt {
-    color: var(--ink-faint);
+    color: var(--quiet);
     font-size: 8px;
     font-weight: 700;
     text-transform: uppercase;
@@ -410,7 +408,7 @@
 
   .capture-date-candidate-backfill-freeze-note {
     margin: 0;
-    color: var(--ink-soft);
+    color: var(--quiet);
     font-size: 11px;
     line-height: 1.5;
   }

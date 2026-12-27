@@ -271,7 +271,6 @@
 <article class="settings-card capture-timezone-card" aria-labelledby={`capture-timezone-${membership.library_id}`}>
   <header class="capture-timezone-heading">
     <div>
-      <span class="eyebrow">Capture time</span>
       <h2 id={`capture-timezone-${membership.library_id}`}>{membership.library_name}</h2>
     </div>
     {#if options}<small>Tzdata {options.tzdata_version}</small>{/if}
@@ -310,7 +309,6 @@
   {#if pending && progress}
     <section class="capture-timezone-progress" aria-label="Capture timezone processing" aria-live="polite">
       <div>
-        <span class="eyebrow">Pending policy</span>
         <strong>{pending.timezone ?? 'Leave camera time unresolved'}</strong>
       </div>
       <dl>
@@ -392,8 +390,8 @@
   }
 
   .capture-timezone-heading small {
-    color: var(--ink-faint);
-    font-size: 10px;
+    color: var(--quiet);
+    font-size: 15px;
     font-weight: 700;
   }
 
@@ -406,8 +404,8 @@
   .capture-timezone-progress p,
   .capture-timezone-warning p {
     margin: 0;
-    color: var(--ink-soft);
-    font-size: 11px;
+    color: var(--quiet);
+    font-size: 15px;
     line-height: 1.5;
   }
 
@@ -420,14 +418,14 @@
 
   .capture-timezone-warning strong {
     color: var(--ink);
-    font-size: 12px;
+    font-size: 15px;
   }
 
   .capture-timezone-progress {
     padding: 14px;
     border: 1px solid var(--line);
     border-radius: 11px;
-    background: color-mix(in srgb, var(--paper) 48%, transparent);
+    background: color-mix(in srgb, var(--panel) 48%, transparent);
   }
 
   .capture-timezone-progress > div {
@@ -436,7 +434,7 @@
   }
 
   .capture-timezone-progress > div > strong {
-    font-size: 12px;
+    font-size: 15px;
   }
 
   .capture-timezone-progress dl {
@@ -452,21 +450,21 @@
   }
 
   .capture-timezone-progress dt {
-    color: var(--ink-faint);
-    font-size: 9px;
+    color: var(--quiet);
+    font-size: 15px;
   }
 
   .capture-timezone-progress dd {
     margin: 0;
-    font-size: 11px;
+    font-size: 15px;
     font-weight: 750;
   }
 
   .capture-timezone-form label {
     display: grid;
     gap: 7px;
-    color: var(--ink-soft);
-    font-size: 11px;
+    color: var(--quiet);
+    font-size: 15px;
     font-weight: 700;
   }
 
@@ -474,15 +472,15 @@
     width: 100%;
     min-height: 42px;
     padding: 0 11px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--edge);
     border-radius: 9px;
     color: var(--ink);
-    background: color-mix(in srgb, var(--paper) 70%, transparent);
+    background: color-mix(in srgb, var(--panel) 70%, transparent);
     outline: 0;
   }
 
   .capture-timezone-form select:focus {
-    border-color: var(--purple);
+    border-color: var(--thistle);
     box-shadow: 0 0 0 3px rgba(112, 80, 125, 0.12);
   }
 
@@ -493,7 +491,7 @@
     padding: 0 14px;
     border-radius: 9px;
     cursor: pointer;
-    font-size: 11px;
+    font-size: 15px;
     font-weight: 750;
   }
 

@@ -361,7 +361,6 @@
 <section class="selection-editor" aria-labelledby={`selection-${editorID}`}>
   <div class="selection-summary">
     <div>
-      <span class="eyebrow">{title}</span>
       <strong id={`selection-${editorID}`}>
         {#if loading}
           Loading policy…
@@ -518,60 +517,60 @@
   .selection-summary, .rules-heading, .folder-helper, .selection-submit, .policy-history > ul > li, .activation-confirmation { display: flex; align-items: center; gap: 16px; }
   .selection-summary { justify-content: space-between; padding: 22px 0; }
   .selection-summary > div, .rules-heading > div, .policy-history > ul > li > div { display: grid; gap: 8px; min-width: 0; }
-  .selection-summary strong, .rules-heading strong, .policy-history strong { color: var(--ink); font-size: 14px; font-weight: 600; }
-  .selection-summary small, .rules-heading small, .selection-note, .preview-result p span, .policy-history span, .policy-history small { color: var(--ink-soft); font-size: 13px; line-height: 1.8; }
-  .selection-message { margin: 0 0 20px; padding: 14px 18px; border-radius: 6px; font-size: 13px; line-height: 1.8; }
-  .selection-message.success { color: var(--green); background: rgba(68, 107, 93, 0.08); }
-  .selection-message.error { color: var(--danger); background: rgba(174, 102, 94, 0.1); }
+  .selection-summary strong, .rules-heading strong, .policy-history strong { color: var(--ink); font-size: 16px; font-weight: 600; }
+  .selection-summary small, .rules-heading small, .selection-note, .preview-result p span, .policy-history span, .policy-history small { color: var(--quiet); font-size: 15px; line-height: 1.5; }
+  .selection-message { margin: 0 0 20px; padding: 14px 18px; border-radius: 6px; font-size: 15px; line-height: 1.5; }
+  .selection-message.success { color: var(--good); background: rgba(68, 107, 93, 0.08); }
+  .selection-message.error { color: var(--bad); background: rgba(174, 102, 94, 0.1); }
   .selection-panel, .selection-form, .selection-fields { display: grid; gap: 28px; min-width: 0; }
   .selection-panel { padding: 8px 0 28px; }
   .selection-fields { margin: 0; padding: 0; border: 0; }
   .selection-note { margin: 0; max-width: 80ch; }
   .selection-definition-fields { display: grid; grid-template-columns: minmax(160px, 1.5fr) minmax(130px, .7fr) minmax(130px, .7fr); gap: 20px; }
-  .selection-editor label { display: grid; gap: 10px; min-width: 0; color: var(--ink-soft); font-size: 13px; font-weight: 500; }
-  .selection-editor input, .selection-editor select, .selection-editor textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--ink); background: var(--paper-raised); font: inherit; }
+  .selection-editor label { display: grid; gap: 10px; min-width: 0; color: var(--quiet); font-size: 15px; font-weight: 500; }
+  .selection-editor input, .selection-editor select, .selection-editor textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; color: var(--ink); background: var(--ground); font: inherit; }
   .selection-editor textarea { min-height: 100px; resize: vertical; }
-  .selection-editor :is(input, select, textarea, summary, button):focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }
-  .selection-editor button { min-height: 44px; padding: 10px 14px; font-size: 13px; line-height: 1.5; }
+  .selection-editor :is(input, select, textarea, summary, button):focus-visible { outline: 2px solid var(--thistle); outline-offset: 3px; }
+  .selection-editor button { min-height: 44px; padding: 10px 14px; font-size: 15px; line-height: 1.5; }
   .rules-heading { justify-content: space-between; }
   .selection-rules { display: grid; gap: 18px; margin: 0; padding: 0; list-style: none; }
   .selection-rules li { display: grid; grid-template-columns: 20px minmax(90px, .5fr) minmax(130px, .7fr) minmax(150px, 1.4fr) auto; gap: 14px; align-items: end; padding: 20px 0; border-block: 1px solid var(--line); }
-  .rule-ordinal { display: grid; min-height: 44px; place-items: center; color: var(--ink-faint); font-size: 13px; }
+  .rule-ordinal { display: grid; min-height: 44px; place-items: center; color: var(--quiet); font-size: 15px; }
   .rule-actions { display: flex; align-items: center; gap: 8px; }
-  .rule-actions button { padding-inline: 9px; font-size: 12px; }
+  .rule-actions button { padding-inline: 9px; font-size: 15px; }
   .folder-helper { align-items: end; padding: 22px 0; border-block: 1px solid var(--line); }
   .folder-helper label { flex: 1; }
   .preview-panel, .preview-result { display: grid; gap: 20px; }
   .preview-panel { padding: 22px 0; border-block: 1px solid var(--line); }
   .preview-panel > button { justify-self: start; }
-  .preview-result p { display: grid; gap: 8px; margin: 0; font-size: 14px; }
+  .preview-result p { display: grid; gap: 8px; margin: 0; font-size: 16px; }
   .preview-counts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin: 0; }
   .preview-counts > div { padding: 14px 0; }
-  .preview-counts dt { color: var(--ink-soft); font-size: 12px; }
+  .preview-counts dt { color: var(--quiet); font-size: 15px; }
   .preview-counts dd { margin: 10px 0 0; color: var(--ink); font-size: 22px; font-weight: 500; }
   .preview-evaluations { display: grid; gap: 12px; max-height: 320px; margin: 0; padding: 0; overflow: auto; list-style: none; }
-  .preview-evaluations li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 14px; border-left: 2px solid var(--danger); color: var(--danger); font-size: 13px; }
-  .preview-evaluations li.included { border-color: var(--green); color: var(--green); }
-  .preview-evaluations span, .preview-evaluations small { overflow-wrap: anywhere; color: var(--ink-soft); }
-  .preview-evaluations small { grid-column: 1 / -1; font-size: 12px; }
-  .sample-paths summary, .preview-identity summary, .inventory-samples summary, .selection-json summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-size: 13px; line-height: 1.8; color: var(--ink-soft); }
-  .sample-paths summary span { margin-left: 8px; font-size: 12px; }
+  .preview-evaluations li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 14px; border-left: 2px solid var(--bad); color: var(--bad); font-size: 15px; }
+  .preview-evaluations li.included { border-color: var(--good); color: var(--good); }
+  .preview-evaluations span, .preview-evaluations small { overflow-wrap: anywhere; color: var(--quiet); }
+  .preview-evaluations small { grid-column: 1 / -1; font-size: 15px; }
+  .sample-paths summary, .preview-identity summary, .inventory-samples summary, .selection-json summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-size: 15px; line-height: 1.5; color: var(--quiet); }
+  .sample-paths summary span { margin-left: 8px; font-size: 15px; }
   .sample-paths label { margin-top: 14px; }
-  .preview-identity code { overflow-wrap: anywhere; font-size: 12px; }
+  .preview-identity code { overflow-wrap: anywhere; font-size: 15px; }
   .preview-limit { padding: 16px 0; border-block: 1px solid var(--line); }
   .selection-json { padding: 16px 0; border-block: 1px solid var(--line); }
   .selection-json .selection-note { margin: 16px 0; }
-  .selection-json textarea { font-family: monospace; font-size: 13px; line-height: 1.8; }
+  .selection-json textarea { font-family: monospace; font-size: 15px; line-height: 1.5; }
   .selection-json button { margin: 16px 10px 0 0; }
   .selection-submit { justify-content: flex-end; flex-wrap: wrap; }
   .policy-history, .policy-history > ul { display: grid; gap: 18px; }
   .policy-history > ul { margin: 0; padding: 0; list-style: none; }
   .policy-history > ul > li { justify-content: space-between; min-width: 0; padding: 20px 0; border-top: 1px solid var(--line); }
   .policy-history > ul > li > div:first-child { overflow-wrap: anywhere; }
-  .active-label { color: var(--green) !important; font-weight: 600; }
-  .activation-confirmation { justify-content: flex-end; flex-wrap: wrap; max-width: 52ch; font-size: 13px; line-height: 1.8; }
+  .active-label { color: var(--good) !important; font-weight: 600; }
+  .activation-confirmation { justify-content: flex-end; flex-wrap: wrap; max-width: 52ch; font-size: 15px; line-height: 1.5; }
   .policy-progress, .follow-confirmation { display: grid; gap: 16px; padding: 24px 0; border-block: 1px solid var(--line); }
-  .policy-progress p, .follow-confirmation p { max-width: 76ch; margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.8; }
+  .policy-progress p, .follow-confirmation p { max-width: 76ch; margin: 0; color: var(--quiet); font-size: 16px; line-height: 1.5; }
   .policy-progress button, .follow-confirmation button { justify-self: start; }
   @media (max-width: 800px) { .selection-definition-fields, .selection-rules li { grid-template-columns: 1fr; } .rule-ordinal { display: none; } .rule-actions { flex-wrap: wrap; } .folder-helper { align-items: stretch; flex-wrap: wrap; } .folder-helper label { flex-basis: 100%; } .preview-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .policy-history > ul > li, .selection-summary { align-items: flex-start; flex-direction: column; } .activation-confirmation { justify-content: flex-start; } }
 </style>

@@ -64,9 +64,7 @@
   }
 </script>
 
-<section class="settings-view" aria-labelledby="import-settings-title">
-  <header class="settings-heading"><h1 id="import-settings-title">Importing</h1></header>
-
+<div class="settings-view">
   <form class="settings-card settings-form" onsubmit={save} onchange={() => (saved = false)}>
     <fieldset disabled={!loaded || saving}>
       <legend>How should new photos come in?</legend>
@@ -103,4 +101,4 @@
     {#if saved}<p class="form-message success" role="status">Saved.</p>{/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </form>
-</section>
+</div>
