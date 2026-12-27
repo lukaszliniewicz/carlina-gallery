@@ -373,7 +373,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	identityRepository, err := identity.NewWithOptions(pool, passwordHasher, identity.SessionPolicy{
 		IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
-		MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
+		LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
 		LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
 	}, identity.RepositoryOptions{CredentialCipher: credentialCipher})
 	if err != nil {

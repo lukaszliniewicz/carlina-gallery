@@ -44,7 +44,7 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		t.Errorf("unexpected database defaults: %+v", cfg)
 	}
 	if cfg.AuthCookieSecure || cfg.AuthSessionIdle != 60*24*time.Hour || cfg.AuthSessionAbsolute != 365*24*time.Hour ||
-		cfg.AuthMapFilterTTL != 5*time.Minute || cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != time.Minute {
+		cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != time.Minute {
 		t.Errorf("unexpected authentication defaults: %+v", cfg)
 	}
 	if cfg.PublicURL != "" || cfg.NextcloudRequestTimeout != 15*time.Second ||
@@ -91,7 +91,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_AUTH_COOKIE_SECURE":             "true",
 		"CARLINA_AUTH_SESSION_IDLE_TIMEOUT":      "45m",
 		"CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT":  "12h",
-		"CARLINA_AUTH_MAP_FILTER_TTL":            "4m",
 		"CARLINA_AUTH_PASSWORD_CONCURRENCY":      "3",
 		"CARLINA_AUTH_LOGIN_FAILURE_LIMIT":       "7",
 		"CARLINA_AUTH_LOGIN_LOCK_DURATION":       "20m",
@@ -117,7 +116,7 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
 		cfg.NextcloudConcurrency != 6 || cfg.NextcloudCleanupInterval != 7*time.Minute ||
 		!cfg.AuthCookieSecure || cfg.AuthSessionIdle != 45*time.Minute || cfg.AuthSessionAbsolute != 12*time.Hour ||
-		cfg.AuthMapFilterTTL != 4*time.Minute || cfg.AuthPasswordConcurrency != 3 || cfg.AuthLoginFailureLimit != 7 || cfg.AuthLoginLockDuration != 20*time.Minute {
+		cfg.AuthPasswordConcurrency != 3 || cfg.AuthLoginFailureLimit != 7 || cfg.AuthLoginLockDuration != 20*time.Minute {
 		t.Fatalf("unexpected identity/external overrides: %+v", cfg)
 	}
 	if cfg.ManagedOriginalDirectory != filepath.Clean("media/originals") ||
@@ -206,7 +205,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "cookie boolean", values: map[string]string{"CARLINA_AUTH_COOKIE_SECURE": "sometimes"}, wantErr: "true or false"},
 		{name: "session idle", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "30s"}, wantErr: "IDLE_TIMEOUT"},
 		{name: "session absolute", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "2h", "CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT": "1h"}, wantErr: "ABSOLUTE_TIMEOUT"},
-		{name: "map filter TTL", values: map[string]string{"CARLINA_AUTH_MAP_FILTER_TTL": "2h"}, wantErr: "MAP_FILTER_TTL"},
 		{name: "login failures", values: map[string]string{"CARLINA_AUTH_LOGIN_FAILURE_LIMIT": "1"}, wantErr: "FAILURE_LIMIT"},
 		{name: "too many login failures", values: map[string]string{"CARLINA_AUTH_LOGIN_FAILURE_LIMIT": "51"}, wantErr: "FAILURE_LIMIT"},
 		{name: "password concurrency", values: map[string]string{"CARLINA_AUTH_PASSWORD_CONCURRENCY": "0"}, wantErr: "PASSWORD_CONCURRENCY"},

@@ -50,7 +50,6 @@ type Config struct {
 	AuthCookieSecure         bool
 	AuthSessionIdle          time.Duration
 	AuthSessionAbsolute      time.Duration
-	AuthMapFilterTTL         time.Duration
 	AuthPasswordConcurrency  int32
 	AuthLoginFailureLimit    int32
 	AuthLoginLockDuration    time.Duration
@@ -141,9 +140,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AuthSessionAbsolute, err = readDuration(lookup, "CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT", 365*24*time.Hour); err != nil {
-		return Config{}, err
-	}
-	if cfg.AuthMapFilterTTL, err = readDuration(lookup, "CARLINA_AUTH_MAP_FILTER_TTL", 5*time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.AuthLoginLockDuration, err = readDuration(lookup, "CARLINA_AUTH_LOGIN_LOCK_DURATION", time.Minute); err != nil {
@@ -278,9 +274,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.AuthSessionAbsolute < cfg.AuthSessionIdle || cfg.AuthSessionAbsolute > 365*24*time.Hour {
 		return fmt.Errorf("CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT must be at least the idle timeout and no more than 8760h")
-	}
-	if cfg.AuthMapFilterTTL < 30*time.Second || cfg.AuthMapFilterTTL > time.Hour {
-		return fmt.Errorf("CARLINA_AUTH_MAP_FILTER_TTL must be between 30s and 1h")
 	}
 	if cfg.AuthLoginFailureLimit < 2 || cfg.AuthLoginFailureLimit > 50 {
 		return fmt.Errorf("CARLINA_AUTH_LOGIN_FAILURE_LIMIT must be between 2 and 50")

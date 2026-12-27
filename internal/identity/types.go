@@ -170,7 +170,6 @@ type CreateLocalUserInput struct {
 type SessionPolicy struct {
 	IdleTimeout         time.Duration
 	AbsoluteTimeout     time.Duration
-	MapFilterTTL        time.Duration
 	PasswordConcurrency int
 	LoginFailureLimit   int
 	LoginLockDuration   time.Duration

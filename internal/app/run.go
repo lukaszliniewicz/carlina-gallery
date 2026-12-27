@@ -208,7 +208,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		identityRepository, identityErr := identity.NewWithOptions(pool, passwordHasher, identity.SessionPolicy{
 			IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
-			MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
+			LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
 			LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
 		}, identity.RepositoryOptions{
 			CredentialCipher:        credentialCipher,

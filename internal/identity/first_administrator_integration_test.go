@@ -31,7 +31,7 @@ func TestOnlyOneFirstAdministratorIsCreated(t *testing.T) {
 	}
 	counting := &countingPasswordHasher{delegate: hasher}
 	repository, err := New(pool, counting, SessionPolicy{
-		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
+		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
 	})
 	if err != nil {

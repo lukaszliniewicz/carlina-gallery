@@ -56,7 +56,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	repository, err := NewWithOptions(pool, hasher, SessionPolicy{
-		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
+		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
 	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, PreviewStoreKey: previewStoreKey})
 	if err != nil {
