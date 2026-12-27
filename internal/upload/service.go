@@ -119,7 +119,7 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 		destinations = append(destinations, Destination{
 			ID: managedDestinationID(libraryID), Kind: DestinationKindManagedOriginals,
 			Label: libraryName + " · Managed originals", LibraryID: libraryID,
-			CanSelectChild: false, CanCreateChild: false,
+			CanSelectChild: false, CanCreateChild: false, Library: libraryID,
 		})
 	}
 	if err := managedRows.Err(); err != nil {
@@ -136,10 +136,14 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 			return nil, mapSourceError(err)
 		}
 		for _, destination := range remote {
+			if destination.FolderID == "" {
+				continue // before the first scan, the gallery has no folder to show
+			}
 			destinations = append(destinations, Destination{
 				ID: destination.ID, Kind: DestinationKindNextcloudDAV,
 				Label: destination.LibraryName + " · Nextcloud", LibraryID: destination.LibraryID,
 				CanSelectChild: true, CanCreateChild: false,
+				Library: destination.LibraryID, Folder: destination.FolderID, Name: destination.FolderName,
 			})
 		}
 	}
@@ -150,6 +154,20 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 		return destinations[left].ID < destinations[right].ID
 	})
 	return destinations, nil
+}
+
+func (repository *Repository) Locate(ctx context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error) {
+	if folderID == "" {
+		return managedDestinationID(libraryID), "", nil
+	}
+	if repository.nextcloud == nil {
+		return "", "", ErrForbidden
+	}
+	target, err := repository.nextcloud.NextcloudUploadFolder(ctx, libraryID, folderID)
+	if err != nil {
+		return "", "", mapSourceError(err)
+	}
+	return target.DestinationID, target.RelativeChild, nil
 }
 
 // Create dispatches only by the opaque destination prefix. Each provider path

@@ -637,6 +637,12 @@ func (coordinator *Coordinator) ListNextcloudUploadDestinations(ctx context.Cont
 	return coordinator.repository.listNextcloudUploadDestinations(ctx, session)
 }
 
+// NextcloudUploadFolder turns a folder of the gallery into the destination of an
+// upload. It does not say whether the person may upload there. The upload does.
+func (coordinator *Coordinator) NextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
+	return coordinator.repository.nextcloudUploadFolder(ctx, libraryID, folderID)
+}
+
 // ResolveNextcloudUploadTarget validates one opaque destination and an
 // untrusted root-relative browser choice. It deliberately performs no DAV
 // mutation: the authenticated transport must still prove that ParentPath

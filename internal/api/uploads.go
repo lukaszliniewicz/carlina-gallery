@@ -66,6 +66,14 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		if !ok {
 			return
 		}
+		if metadata.libraryID != "" {
+			var err error
+			metadata.destinationID, metadata.relativeChild, err = dependencies.Uploads.Locate(request.Context(), metadata.libraryID, metadata.folderID)
+			if err != nil {
+				writeUploadError(writer, request, dependencies, "find the folder of an upload", err)
+				return
+			}
+		}
 		limits, err := dependencies.ImportSettings.Limits(request.Context())
 		if err != nil {
 			writeImportSettingsError(writer, request, dependencies, err)
@@ -157,6 +165,8 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 }
 
 type uploadMetadata struct {
+	libraryID, folderID string
+	// The old pages name the destination and the folder below it instead.
 	destinationID  string
 	relativeChild  string
 	filename       string
@@ -184,10 +194,11 @@ func parseUploadMetadata(writer http.ResponseWriter, request *http.Request) (upl
 		mediaType = "application/octet-stream"
 	}
 	metadata := uploadMetadata{
+		libraryID: query.Get("library"), folderID: query.Get("folder"),
 		destinationID: query.Get("destination_id"), relativeChild: query.Get("relative_child"),
 		filename: query.Get("filename"), mediaType: mediaType, idempotencyKey: keys[0],
 	}
-	if metadata.destinationID == "" || metadata.filename == "" || strings.TrimSpace(metadata.idempotencyKey) == "" {
+	if (metadata.destinationID == "") == (metadata.libraryID == "") || metadata.filename == "" || strings.TrimSpace(metadata.idempotencyKey) == "" {
 		writeUploadInputError(writer, request)
 		return uploadMetadata{}, false
 	}
@@ -197,7 +208,7 @@ func parseUploadMetadata(writer http.ResponseWriter, request *http.Request) (upl
 func uploadQueryIsExact(query url.Values) bool {
 	for key, values := range query {
 		switch key {
-		case "destination_id", "relative_child", "filename":
+		case "library", "folder", "destination_id", "relative_child", "filename":
 		default:
 			return false
 		}
@@ -205,7 +216,7 @@ func uploadQueryIsExact(query url.Values) bool {
 			return false
 		}
 	}
-	return len(query["destination_id"]) == 1 && len(query["filename"]) == 1
+	return len(query["filename"]) == 1
 }
 
 func requireUploadService(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) bool {
