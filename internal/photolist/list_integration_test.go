@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -302,6 +303,95 @@ func TestASelectionNamesWhatIsMissing(t *testing.T) {
 	}
 }
 
+func TestFoldersCountWhatAPersonSees(t *testing.T) {
+	library := testlibrary.New(t, 2000)
+	repository := photolist.New(library.Pool)
+	type known struct{ parent, name, source string }
+	folders := map[string]known{}
+	inFolder := map[string]string{}
+	var id, photo string
+	var folder known
+	rows, _ := library.Pool.Query(t.Context(), `
+		SELECT folder_id::text, COALESCE(parent_id::text, ''), regexp_replace(path, '.*/', ''), source_binding_id::text FROM carlina.source_folders`)
+	if _, err := pgx.ForEachRow(rows, []any{&id, &folder.parent, &folder.name, &folder.source}, func() error { folders[id] = folder; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = library.Pool.Query(t.Context(), `
+		SELECT asset_id::text, folder_id::text FROM carlina.source_assets JOIN carlina.source_objects USING (source_object_id)`)
+	if _, err := pgx.ForEachRow(rows, []any{&photo, &id}, func() error { inFolder[photo] = id; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, person := range []int{2, 4} {
+		userID := testlibrary.ID("person", person)
+		direct, below := map[string]int{}, map[string]int{}
+		for _, photo := range visible(t, library.Pool, userID, "file.source_object_id IS NOT NULL") {
+			direct[inFolder[photo]]++
+			for id := inFolder[photo]; id != ""; id = folders[id].parent {
+				below[id]++
+			}
+		}
+		if len(direct) == 0 || len(below) == len(folders) {
+			t.Fatalf("person %d sees photos in %d folders, and %d of all %d", person, len(direct), len(below), len(folders))
+		}
+		check := func(found []photolist.Subfolder, parent string) {
+			t.Helper()
+			names := []string{}
+			for _, folder := range found {
+				if folder.Photos == 0 || folder.Photos != below[folder.ID] || folder.Name != folders[folder.ID].name || folders[folder.ID].parent != parent {
+					t.Errorf("person %d, in %q: %+v, want %d photos and %+v", person, parent, folder, below[folder.ID], folders[folder.ID])
+				}
+				names = append(names, strings.ToLower(folder.Name))
+			}
+			want := 0
+			for id, count := range below {
+				if count > 0 && folders[id].parent == parent {
+					want++
+				}
+			}
+			if len(found) != want || parent != "" && !slices.IsSorted(names) {
+				t.Errorf("person %d, in %q: %d folders %v, want %d", person, parent, len(found), names, want)
+			}
+		}
+		sources, err := repository.Folders(t.Context(), userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tops := []photolist.Subfolder{}
+		for _, source := range sources {
+			tops = append(tops, source.Subfolder)
+		}
+		check(tops, "")
+		for id := range folders {
+			got, err := repository.Folder(t.Context(), userID, id)
+			if below[id] == 0 {
+				if !errors.Is(err, photolist.ErrNotFound) {
+					t.Errorf("person %d sees the folder %+v, %v", person, got, err)
+				}
+				continue
+			}
+			if err != nil || got.ID != id || got.Name != folders[id].name || got.Photos != direct[id] {
+				t.Errorf("person %d: %+v, %v, want %+v with %d photos", person, got, err, folders[id], direct[id])
+			}
+			check(got.Folders, id)
+			parent := folders[id].parent
+			for _, above := range slices.Backward(got.Path) {
+				if above.ID != parent || above.Name != folders[parent].name {
+					t.Errorf("person %d: %+v is above %s, want %s", person, above, id, parent)
+				}
+				parent = folders[parent].parent
+			}
+			if parent != "" {
+				t.Errorf("person %d: the path %+v of %s does not begin at the top", person, got.Path, id)
+			}
+		}
+	}
+	for _, id := range []string{"", "folder", testlibrary.ID("nothing", 1)} {
+		if _, err := repository.Folder(t.Context(), testlibrary.ID("person", 2), id); !errors.Is(err, photolist.ErrNotFound) {
+			t.Errorf("folder %q: %v", id, err)
+		}
+	}
+}
+
 // The list of photos is behind here: nobody has told it about the change.
 func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 	const trash = `SET LOCAL session_replication_role = replica;
@@ -329,7 +419,20 @@ func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 			ctx := t.Context()
 			photo := gallery.AddFolderPhoto(t, testsupport.Original{Name: "secret.jpg", SHA256: strings.Repeat("a", 64)})
 			viewer := gallery.AddMember(t, "viewer", "viewer")
+			testsupport.Exec(t, pool, `
+				WITH folder AS (
+					INSERT INTO carlina.source_folders (source_binding_id, external_id, path)
+					SELECT source_binding_id, 'folder', '/photos/ada/Secret' FROM carlina.source_bindings RETURNING folder_id
+				)
+				UPDATE carlina.source_objects SET folder_id = folder.folder_id FROM folder`)
 			repository := photolist.New(pool)
+			folders, err := repository.Folders(ctx, viewer)
+			if err != nil || len(folders) != 1 || folders[0].Name != "Secret" || folders[0].Photos != 1 {
+				t.Fatalf("folders %+v, %v", folders, err)
+			}
+			if folder, err := repository.Folder(ctx, viewer, folders[0].ID); err != nil || folder.Name != "Secret" || folder.Photos != 1 {
+				t.Fatalf("folder %+v, %v", folder, err)
+			}
 			read := func() (page photolist.Page, counted int) {
 				t.Helper()
 				page, err := repository.Page(ctx, viewer, photolist.Query{Limit: 10})
@@ -364,6 +467,12 @@ func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 			}
 			if test.counted != (counted == 1) {
 				t.Errorf("%d counted", counted)
+			}
+			if folders, err := repository.Folders(ctx, viewer); err != nil || len(folders) != 0 {
+				t.Errorf("folders %+v, %v", folders, err)
+			}
+			if folder, err := repository.Folder(ctx, viewer, folders[0].ID); !errors.Is(err, photolist.ErrNotFound) {
+				t.Errorf("folder %+v, %v", folder, err)
 			}
 			if _, err := photos.Repair(ctx, pool); err != nil {
 				t.Fatal(err)

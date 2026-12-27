@@ -1,19 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { APIError } from './auth';
-
-  import {
-    type TimelineItem
-  } from './gallery';
+  import { getTimeline, type TimelineItem } from './gallery';
   import { formatCaptureMetadata } from './capture-facts';
   import PhotoPicture from './PhotoPicture.svelte';
   import { cardSizes } from './previews.svelte';
-  import {
-    getFolders,
-    type FolderBreadcrumb,
-    type FolderEntry,
-    type FolderSource
-  } from './folders';
+  import { getFolder, getFolders, type FolderName, type SourceFolder, type Subfolder } from './folders';
   import ActionIcon from './ActionIcon.svelte';
   import PhotoOptionsMenu from './PhotoOptionsMenu.svelte';
   import CatalogFilterBar from './CatalogFilterBar.svelte';
@@ -90,15 +81,14 @@
   type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
   let loadState = $state<LoadState>('idle');
-  let sources = $state<FolderSource[]>([]);
-  let currentSource = $state<FolderSource | null>(null);
-  let currentPath = $state('/');
-  let currentFolderID = $state('');
-  let breadcrumbs = $state<FolderBreadcrumb[]>([]);
-  let entries = $state<FolderEntry[]>([]);
+  let sources = $state<SourceFolder[]>([]);
+  let currentSource = $state<SourceFolder | null>(null);
+  // From the folder of the source to the one that is open.
+  let trail = $state<FolderName[]>([]);
+  let folders = $state<Subfolder[]>([]);
+  let photos = $state<TimelineItem[]>([]);
   let nextCursor = $state('');
   let message = $state('');
-  let continuationChanged = $state(false);
   let requestController = $state<AbortController | null>(null);
   let requestGeneration = 0;
   let selectedAssetID = $state<string | null>(null);
@@ -114,17 +104,12 @@
   let observedExternalFilter = '';
   let observedExternalAlbum = '';
 
-  const folders = $derived(entries.filter(isFolderEntry));
-  const photos = $derived(entries.filter(isPhotoEntry));
-  const reviewItems = $derived(
-    photos.map((entry) =>
-      entry.item.filename === entry.name ? entry.item : { ...entry.item, filename: entry.name }
-    )
-  );
+  const empty = $derived(folders.length === 0 && photos.length === 0);
+  const folderPath = $derived(trail.map((folder) => folder.name).join('/'));
   const selected = $derived(
-    selectedAssetID ? reviewItems.find((item) => item.asset_id === selectedAssetID) ?? null : null
+    selectedAssetID ? photos.find((item) => item.asset_id === selectedAssetID) ?? null : null
   );
-  const selectedIndex = $derived(selected ? reviewItems.findIndex((item) => item.asset_id === selected.asset_id) : -1);
+  const selectedIndex = $derived(selected ? photos.findIndex((item) => item.asset_id === selected.asset_id) : -1);
   const filterActive = $derived(Boolean(albumID) || isCatalogFilterActive(filter));
 
   onMount(() => {
@@ -132,7 +117,7 @@
     filter = { ...initialFilter };
     observedExternalFilter = JSON.stringify(initialFilter);
     observedExternalAlbum = albumID;
-    if (enabled) void loadSources(true);
+    if (enabled) void loadSources();
   });
 
   $effect(() => {
@@ -151,78 +136,59 @@
     requestController?.abort();
   });
 
-  async function loadSources(reset: boolean) {
+  async function loadSources() {
     if (!enabled || loadState === 'loading') return;
-    const requestedCursor = reset ? '' : nextCursor;
-    if (!reset && !requestedCursor) return;
     const { controller, generation } = beginRequest();
-    if (reset) {
-      sources = [];
-      nextCursor = '';
-    }
+    sources = [];
     try {
-      const page = await getFolders(
-        { libraryIDs, albumID: albumID || undefined, ...filter, limit: 60, cursor: requestedCursor || undefined },
-        fetch,
-        controller.signal
-      );
+      const found = await getFolders(fetch, controller.signal);
       if (!isCurrentRequest(controller, generation)) return;
-      sources = reset ? page.sources : [...sources, ...page.sources];
-      nextCursor = page.next_cursor ?? '';
-      currentSource = null;
-      currentPath = '/';
-      breadcrumbs = [];
-      entries = [];
+      sources = found;
       loadState = 'ready';
-    } catch (error) {
+    } catch {
       if (!isCurrentRequest(controller, generation)) return;
       loadState = 'error';
-      continuationChanged = Boolean(requestedCursor && error instanceof APIError && error.code === 'invalid_gallery_query');
-      message = continuationChanged ? 'Results changed while you were browsing. Reload to continue with the same filters.' : 'Authorized sources could not be loaded. Your originals remain untouched.';
+      message = 'Authorized sources could not be loaded. Your originals remain untouched.';
     }
   }
 
   async function loadFolder(reset: boolean) {
-    if (!enabled || !currentSource || loadState === 'loading') return;
-    const requestedSource = currentSource;
-    const requestedPath = currentPath;
-    const requestedCursor = reset ? '' : nextCursor;
-    if (!reset && !requestedCursor) return;
+    const current = trail.at(-1);
+    if (!enabled || !current || loadState === 'loading') return;
+    const cursor = reset ? undefined : nextCursor;
+    if (!reset && !cursor) return;
     const { controller, generation } = beginRequest();
     if (reset) {
-      entries = [];
+      folders = [];
+      photos = [];
       nextCursor = '';
     }
     try {
-      const page = await getFolders(
-        {
+      const [folder, page] = await Promise.all([
+        reset ? getFolder(current.id, fetch, controller.signal) : null,
+        getTimeline({
           libraryIDs,
           albumID: albumID || undefined,
           ...filter,
-          sourceID: requestedSource.source_id,
-          path: requestedPath,
+          // A filter finds photos in the folders below as well.
+          folder: { id: current.id, subfolders: filterActive },
+          sort: 'filename_ascending',
           limit: 60,
-          cursor: requestedCursor || undefined
-        },
-        fetch,
-        controller.signal
-      );
+          cursor
+        }, fetch, controller.signal)
+      ]);
       if (!isCurrentRequest(controller, generation)) return;
-      if (page.source && page.source.source_id !== requestedSource.source_id) {
-        throw new Error('The folders response did not match the selected source.');
+      if (folder) {
+        trail = [...folder.path, { id: folder.id, name: folder.name }];
+        folders = folder.folders;
       }
-      currentSource = page.source ?? requestedSource;
-      currentPath = page.path;
-      currentFolderID = page.folder_id ?? '';
-      breadcrumbs = page.breadcrumbs;
-      entries = reset ? page.entries : [...entries, ...page.entries];
+      photos = [...photos, ...page.items];
       nextCursor = page.next_cursor ?? '';
       loadState = 'ready';
-    } catch (error) {
+    } catch {
       if (!isCurrentRequest(controller, generation)) return;
       loadState = 'error';
-      continuationChanged = Boolean(requestedCursor && error instanceof APIError && error.code === 'invalid_gallery_query');
-      message = continuationChanged ? 'Results changed while you were browsing. Reload to continue with the same filters.' : 'This folder could not be loaded. Your originals remain untouched.';
+      message = 'This folder could not be loaded. Your originals remain untouched.';
     }
   }
 
@@ -233,7 +199,6 @@
     const generation = ++requestGeneration;
     loadState = 'loading';
     message = '';
-    continuationChanged = false;
     return { controller, generation };
   }
 
@@ -244,15 +209,11 @@
   function resetListing() {
     requestGeneration += 1;
     requestController?.abort();
-    sources = [];
-    entries = [];
-    nextCursor = '';
     selectedAssetID = null;
     reviewOrigin = null;
     loadState = 'idle';
-    message = '';
     if (currentSource) void loadFolder(true);
-    else void loadSources(true);
+    else void loadSources();
   }
 
   function applyFilter(nextFilter: CatalogFilter) {
@@ -268,106 +229,51 @@
     applyFilter({});
   }
 
-  function openSource(source: FolderSource) {
-    requestGeneration += 1;
-    requestController?.abort();
+  function openSource(source: SourceFolder) {
     currentSource = source;
-    currentPath = '/';
-    breadcrumbs = [];
-    entries = [];
-    nextCursor = '';
-    loadState = 'idle';
-    void loadFolder(true);
+    open([source]);
   }
 
-  function openFolder(entry: Extract<FolderEntry, { kind: 'folder' }>) {
-    if (!currentSource) return;
-    requestGeneration += 1;
-    requestController?.abort();
-    currentPath = entry.path;
-    breadcrumbs = [];
-    entries = [];
-    nextCursor = '';
-    loadState = 'idle';
-    void loadFolder(true);
-  }
-
-  function openBreadcrumb(breadcrumb: FolderBreadcrumb) {
-    if (!currentSource || breadcrumb.path === currentPath) return;
-    requestGeneration += 1;
-    requestController?.abort();
-    currentPath = breadcrumb.path;
-    breadcrumbs = [];
-    entries = [];
-    nextCursor = '';
-    loadState = 'idle';
-    void loadFolder(true);
-  }
-
-  function returnToSourceRoot() {
-    if (!currentSource || currentPath === '/') return;
-    requestGeneration += 1;
-    requestController?.abort();
-    currentPath = '/';
-    breadcrumbs = [];
-    entries = [];
-    nextCursor = '';
-    loadState = 'idle';
-    void loadFolder(true);
+  function open(folders: FolderName[]) {
+    trail = folders;
+    resetListing();
   }
 
   function returnToSources() {
-    requestGeneration += 1;
-    requestController?.abort();
     currentSource = null;
-    currentPath = '/';
-    breadcrumbs = [];
-    entries = [];
-    nextCursor = '';
-    loadState = 'idle';
-    void loadSources(true);
+    trail = [];
+    resetListing();
   }
 
   function openFolderInTimeline() {
-    if (!currentSource) return;
+    const current = trail.at(-1);
+    if (!currentSource || !current) return;
     ontimelinefolder({
-      folderID: currentFolderID,
-      sourceKind: currentSource.kind,
-      path: currentPath,
-      label: currentSource.label
+      folderID: current.id,
+      sourceKind: currentSource.kind === 'nextcloud' ? 'nextcloud_dav' : 'local_readonly',
+      path: folderPath
     }, filter);
   }
 
   function retry() {
-    if (currentSource) {
-      void loadFolder(continuationChanged || entries.length === 0);
-    } else {
-      void loadSources(continuationChanged || sources.length === 0);
-    }
+    if (currentSource) void loadFolder(empty);
+    else void loadSources();
   }
 
-  function sourceKindLabel(source: FolderSource) {
-    return source.kind === 'nextcloud_dav' ? 'Connected folder' : 'Local read-only folder';
+  function sourceKindLabel(source: SourceFolder) {
+    return source.kind === 'nextcloud' ? 'Connected folder' : 'Local read-only folder';
+  }
+
+  function libraryName(source: SourceFolder) {
+    return taxonomyLibraries.find((library) => library.library_id === source.library)?.library_name ?? '';
   }
 
   function photoCountLabel(count: number) {
     return `${count} ready ${count === 1 ? 'photograph' : 'photographs'}`;
   }
 
-  function folderContext(path: string) {
-    return path === '/' ? 'Source root' : path;
-  }
-
-  function isFolderEntry(entry: FolderEntry): entry is Extract<FolderEntry, { kind: 'folder' }> {
-    return entry.kind === 'folder';
-  }
-
-  function isPhotoEntry(entry: FolderEntry): entry is Extract<FolderEntry, { kind: 'photo' }> {
-    return entry.kind === 'photo';
-  }
-
   function itemMeta(item: TimelineItem) {
-    return `${currentSource?.label ?? item.library_name} · ${folderContext(currentPath)} · ${formatCaptureMetadata(item)}`;
+    return `${folderPath} · ${formatCaptureMetadata(item)}`;
   }
 
   function selectReviewItem(item: TimelineItem) {
@@ -384,7 +290,7 @@
   }
 
   function selectReviewIndex(index: number) {
-    const item = reviewItems[index];
+    const item = photos[index];
     if (item) selectReviewItem(item);
   }
 
@@ -402,23 +308,11 @@
     reviewOrigin = null;
     await tick();
     origin?.focus();
-    if (correctionChanged || (preferenceChanged && (filter.favorite === true || filter.ratingMin !== undefined))) {
-      requestGeneration += 1;
-      requestController?.abort();
-      entries = [];
-      nextCursor = '';
-      loadState = 'idle';
-      void loadFolder(true);
-    } else if (libraryPreferenceChanged && (filter.libraryFavorite === true || filter.libraryRatingMin !== undefined)) {
-      requestGeneration += 1;
-      requestController?.abort();
-      entries = [];
-      nextCursor = '';
-      loadState = 'idle';
-      void loadFolder(true);
-    } else if (sourceMutationChanged) {
-      resetListing();
-    }
+    if (
+      correctionChanged || sourceMutationChanged ||
+      (preferenceChanged && (filter.favorite === true || filter.ratingMin !== undefined)) ||
+      (libraryPreferenceChanged && (filter.libraryFavorite === true || filter.libraryRatingMin !== undefined))
+    ) resetListing();
   }
 
   function handleCorrectionChange() {
@@ -474,12 +368,12 @@
   {:else if loadState === 'error' && sources.length === 0}
     <section class="gallery-state error" aria-live="assertive">
       <span>!</span><strong>Sources unavailable</strong><p>{message}</p>
-      <button class="secondary-action" type="button" onclick={retry}>{continuationChanged ? 'Reload photographs' : 'Try again'}</button>
+      <button class="secondary-action" type="button" onclick={retry}>Try again</button>
     </section>
   {:else if loadState === 'ready' && sources.length === 0}
     <section class="gallery-state" aria-live="polite">
-      <span>✣</span><strong>{filterActive ? 'No sources match these filters' : 'No authorized sources yet'}</strong>
-      <p>{filterActive ? 'Try changing the active filters.' : 'Photographs will appear here when a library source has been authorized and inspected.'}</p>
+      <span>✣</span><strong>No authorized sources yet</strong>
+      <p>Photographs will appear here when a library source has been authorized and inspected.</p>
     </section>
   {:else}
     <section class="folders-source-list" aria-labelledby="authorized-sources-title" aria-busy={loadState === 'loading'}>
@@ -488,34 +382,24 @@
         <span>{sources.length} {sources.length === 1 ? 'source' : 'sources'}</span>
       </div>
       <ul class="folders-source-grid" aria-label="Authorized sources">
-        {#each sources as source (source.source_id)}
+        {#each sources as source (source.id)}
           <li>
-            <button type="button" onclick={() => openSource(source)} aria-label={`Open ${source.label} in ${source.library_name}`}>
+            <button type="button" onclick={() => openSource(source)} aria-label={`Open ${source.name} in ${libraryName(source)}`}>
               <span class="folders-source-icon" aria-hidden="true">⌑</span>
-              <span class="folders-source-copy"><strong>{source.label}</strong><span>{source.library_name}</span></span>
-              <span class="folders-source-meta">{sourceKindLabel(source)} · {photoCountLabel(source.photo_count)}</span>
+              <span class="folders-source-copy"><strong>{source.name}</strong><span>{libraryName(source)}</span></span>
+              <span class="folders-source-meta">{sourceKindLabel(source)} · {photoCountLabel(source.photos)}</span>
             </button>
           </li>
         {/each}
       </ul>
-      {#if loadState === 'error'}
-        <p class="form-message error" role="alert">{message} <button class="quiet-action" type="button" onclick={retry}>{continuationChanged ? 'Reload photographs' : 'Try again'}</button></p>
-      {/if}
-      {#if nextCursor}
-        <div class="gallery-more">
-          <button class="secondary-action" type="button" disabled={loadState === 'loading'} onclick={() => void loadSources(false)}>
-            {loadState === 'loading' ? 'Loading…' : 'Load more sources'}
-          </button>
-        </div>
-      {/if}
     </section>
   {/if}
 {:else}
   <section class="page-heading folders-heading" aria-labelledby="folder-source-title">
     <div>
       <span class="eyebrow">{sourceKindLabel(currentSource)}</span>
-      <h1 id="folder-source-title">{currentSource.label}</h1>
-      <p>{currentSource.library_name} · {folderContext(currentPath)}</p>
+      <h1 id="folder-source-title">{currentSource.name}</h1>
+      <p>{libraryName(currentSource)} · {folderPath}</p>
     </div>
     <div class="folders-heading-actions">
       <button class="secondary-action compact-action" type="button" aria-label="Back to sources" title="Back to sources" onclick={returnToSources}><ActionIcon name="previous" /></button>
@@ -523,7 +407,7 @@
       {#if browserUploadEnabled}<button class="secondary-action compact-action" type="button" aria-label="Upload photographs" title="Upload photographs" onclick={(event) => onuploadrequest({ opener: event.currentTarget as HTMLElement })}><ActionIcon name="upload" /></button>{/if}
       <PhotoOptionsMenu id="folder-options" label="Folder options">
         <GalleryDisplayControls {layout} {showDetails} {thumbnailSize} {onlayoutchange} {ondetailschange} {onthumbnailsizechange} />
-        <button class="secondary-action" type="button" disabled={!currentFolderID} onclick={openFolderInTimeline}>Open this folder in Timeline</button>
+        <button class="secondary-action" type="button" onclick={openFolderInTimeline}>Open this folder in Timeline</button>
         <button class="secondary-action" type="button" onclick={resetListing}>Refresh folder</button>
       </PhotoOptionsMenu>
     </div>
@@ -531,19 +415,12 @@
 
   <nav class="folders-breadcrumbs" aria-label="Folder breadcrumbs">
     <ol>
-      <li>
-        {#if currentPath === '/'}
-          <span aria-current="page">Source root</span>
-        {:else}
-          <button type="button" onclick={returnToSourceRoot}>Source root</button>
-        {/if}
-      </li>
-      {#each breadcrumbs as breadcrumb (breadcrumb.path)}
+      {#each trail as folder, index (folder.id)}
         <li>
-          {#if breadcrumb.path === currentPath}
-            <span aria-current="page">{breadcrumb.name}</span>
+          {#if index === trail.length - 1}
+            <span aria-current="page">{folder.name}</span>
           {:else}
-            <button type="button" onclick={() => openBreadcrumb(breadcrumb)}>{breadcrumb.name}</button>
+            <button type="button" onclick={() => open(trail.slice(0, index + 1))}>{folder.name}</button>
           {/if}
         </li>
       {/each}
@@ -552,32 +429,32 @@
 
   {#if refineOpen}<div id="folder-refinement"><CatalogFilterBar filter={filter} showSort={false} disabled={!enabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} albumSelected={Boolean(albumID)} onremovealbum={onremovealbum} onapply={applyFilter} onreset={resetFilter} /></div>{/if}
 
-  {#if loadState === 'loading' && entries.length === 0}
+  {#if loadState === 'loading' && empty}
     <section class="gallery-state" aria-live="polite" aria-busy="true">
       <span>✣</span><strong>Loading folder…</strong><p>Gathering immediate folders and direct photographs.</p>
     </section>
-  {:else if loadState === 'error' && entries.length === 0}
+  {:else if loadState === 'error' && empty}
     <section class="gallery-state error" aria-live="assertive">
       <span>!</span><strong>Folder unavailable</strong><p>{message}</p>
-      <button class="secondary-action" type="button" onclick={retry}>{continuationChanged ? 'Reload photographs' : 'Try again'}</button>
+      <button class="secondary-action" type="button" onclick={retry}>Try again</button>
     </section>
-  {:else if loadState === 'ready' && entries.length === 0}
+  {:else if loadState === 'ready' && (empty || filterActive && photos.length === 0)}
     <section class="gallery-state" aria-live="polite">
       <span>✣</span><strong>{filterActive ? 'No matches in this folder' : 'This folder is empty'}</strong>
-      <p>{filterActive ? 'No folders or ready photographs match the active filters.' : 'No immediate folders or ready photographs are available here.'}</p>
+      <p>{filterActive ? 'No ready photographs match the active filters.' : 'No immediate folders or ready photographs are available here.'}</p>
     </section>
   {:else}
     <section class="folder-entry-section" aria-labelledby="folder-entries-title" aria-busy={loadState === 'loading'}>
-      <h2 id="folder-entries-title" class="sr-only">{folderContext(currentPath)}</h2>
+      <h2 id="folder-entries-title" class="sr-only">{folderPath}</h2>
 
       {#if folders.length}
         <section aria-labelledby="immediate-folders-title">
           <div class="folders-subheading"><h3 id="immediate-folders-title">Folders</h3><span>{folders.length} immediate</span></div>
           <ul class="folder-card-grid" aria-label="Immediate folders">
-            {#each folders as folder (folder.path)}
+            {#each folders as folder (folder.id)}
               <li>
-                <button type="button" onclick={() => openFolder(folder)} aria-label={`Open folder ${folder.name}`}>
-                  <span aria-hidden="true">⌑</span><strong>{folder.name}</strong><small>{photoCountLabel(folder.photo_count)}</small>
+                <button type="button" onclick={() => open([...trail, folder])} aria-label={`Open folder ${folder.name}`}>
+                  <span aria-hidden="true">⌑</span><strong>{folder.name}</strong><small>{photoCountLabel(folder.photos)}</small>
                 </button>
               </li>
             {/each}
@@ -587,21 +464,21 @@
 
       {#if photos.length}
         <section class="folder-photo-section" aria-labelledby="direct-photos-title">
-          <div class="folders-subheading" class:sr-only={!folders.length}><h3 id="direct-photos-title">Photographs</h3><span>{photos.length} direct</span></div>
+          <div class="folders-subheading" class:sr-only={!folders.length}><h3 id="direct-photos-title">Photographs</h3><span>{photos.length} {filterActive ? 'here and in the folders below' : 'direct'}</span></div>
           <div
             class:mosaic={layout === 'mosaic'}
             class:grid={layout === 'grid'}
             class="photo-grid live-gallery"
             data-thumbnail-size={thumbnailSize}
           >
-            {#each photos as photo (photo.path)}
+            {#each photos as photo (photo.asset_id)}
               <article class="photo-card live-card">
-                <button type="button" aria-label={`Open ${photo.name}`} onclick={(event) => openReview(photo.item, event.currentTarget)}>
-                  <span class="photo-surface live-surface" style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${photo.item.width} / ${photo.item.height}`}>
-                    <PhotoPicture photo={photo.item} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
+                <button type="button" aria-label={`Open ${photo.filename}`} onclick={(event) => openReview(photo, event.currentTarget)}>
+                  <span class="photo-surface live-surface" style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${photo.width} / ${photo.height}`}>
+                    <PhotoPicture photo={photo} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
                   </span>
                   {#if showDetails}
-                    <span class="photo-caption"><strong>{photo.name}</strong><span>{itemMeta(photo.item)}</span></span>
+                    <span class="photo-caption"><strong>{photo.filename}</strong><span>{itemMeta(photo)}</span></span>
                   {/if}
                 </button>
               </article>
@@ -615,7 +492,7 @@
           <button class="secondary-action" type="button" disabled={loadState === 'loading'} onclick={() => void loadFolder(false)}>
             {loadState === 'loading' ? 'Loading…' : 'Load more'}
           </button>
-          {#if message}<p class="form-message error" role="alert">{message} <button class="quiet-action" type="button" onclick={retry}>{continuationChanged ? 'Reload photographs' : 'Try again'}</button></p>{/if}
+          {#if message}<p class="form-message error" role="alert">{message} <button class="quiet-action" type="button" onclick={retry}>Try again</button></p>{/if}
         </div>
       {/if}
     </section>
@@ -624,7 +501,7 @@
 
 {#if selected && selectedIndex >= 0}
   <ReviewWorkspace
-    items={reviewItems}
+    items={photos}
     {selectedIndex}
     {itemMeta}
     {csrfToken}

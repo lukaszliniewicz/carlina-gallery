@@ -36,7 +36,6 @@ export type TimelineFolderContext = {
   folderID: string;
   sourceKind: 'nextcloud_dav' | 'local_readonly';
   path: string;
-  label: string;
 };
 
 export type PreparedTimelineQuery = {
@@ -170,8 +169,8 @@ export function defaultTimelineQuery(
   };
 }
 
-function folderConditions(context: TimelineFolderContext | null | undefined): Pick<TimelineQuery, 'sourceKind' | 'folderID'> {
-  return context ? { sourceKind: context.sourceKind, folderID: context.folderID } : {};
+function folderConditions(context: TimelineFolderContext | null | undefined): Pick<TimelineQuery, 'sourceKind' | 'folder'> {
+  return context ? { sourceKind: context.sourceKind, folder: { id: context.folderID, subfolders: true } } : {};
 }
 
 export function catalogFilterFromTimelineQuery(query: TimelineQuery): CatalogFilter {

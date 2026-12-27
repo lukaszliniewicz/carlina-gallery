@@ -117,7 +117,7 @@
 
       {#if context}
         <div class="timeline-context" aria-label="Folder context">
-          <span>{context.label} · {context.path === '/' ? 'Source root' : context.path}</span>
+          <span>{context.path}</span>
           <button type="button" class="quiet-action" onclick={onremovecontext} disabled={disabled} aria-label="Remove folder context">
             Remove
           </button>

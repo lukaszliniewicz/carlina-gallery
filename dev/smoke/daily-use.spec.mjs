@@ -231,23 +231,16 @@ test('Folders fixture controls and live album menus stay out of the photo area',
   page.on('console', message => { if (message.type() === 'error') errors.push({ message: message.text(), path: message.location().url ? new URL(message.location().url).pathname : '' }); });
   await signIn(page);
   const nav = page.getByRole('navigation');
-  // Managed uploads have no Folders source. Only this folder listing is a UI
-  // fixture; photo delivery and the Albums workflow continue using the real API.
+  // Uploaded photos are in no folder. Only the folder is made up here; its
+  // photos and the albums come from the real API.
   await expect(page.locator('.timeline-virtual-card').first()).toBeVisible();
   const galleryResponse = await page.request.get('/api/v1/photos?limit=1&selection={"name":"dev-pattern"}');
   expect(galleryResponse.ok()).toBe(true);
-  const listed = (await galleryResponse.json()).photos[0];
-  const photo = {
-    asset_id: listed.id, revision_id: listed.version, library_id: listed.library, library_name: 'My photos', filename: listed.name,
-    width: listed.width, height: listed.height, created_at: listed.added, date_basis: 'import', previews: listed.previews,
-  };
-  const fixtureSource = { source_id: '00000000-0000-4000-8000-000000000001', kind: 'local_readonly', label: 'Local source 1', library_id: photo.library_id, library_name: photo.library_name, photo_count: 1 };
-  await page.route('**/api/v1/gallery/folders?*', async route => {
-    const selectedSource = new URL(route.request().url()).searchParams.has('source_id');
-    await route.fulfill({ json: selectedSource
-      ? { sources: [], source: fixtureSource, path: '/', breadcrumbs: [], entries: [{ kind: 'photo', name: photo.filename, path: `/${photo.filename}`, item: photo }] }
-      : { sources: [fixtureSource], path: '/', breadcrumbs: [], entries: [] } });
-  });
+  const listed = await galleryResponse.json();
+  const folder = { id: '00000000-0000-4000-8000-000000000001', name: 'Test photos', library: listed.photos[0].library, photos: 1 };
+  await page.route('**/api/v1/folders', route => route.fulfill({ json: { folders: [{ ...folder, kind: 'server' }] } }));
+  await page.route(`**/api/v1/folders/${folder.id}`, route => route.fulfill({ json: { ...folder, path: [], folders: [] } }));
+  await page.route(url => url.pathname === '/api/v1/photos' && url.search.includes(folder.id), route => route.fulfill({ json: { ...listed, next: null } }));
   await nav.getByRole('button', { name: 'Folders', exact: true }).click();
   const refine = page.getByRole('button', { name: 'Refine folders', exact: true });
   await expect(refine).toHaveAttribute('aria-expanded', 'false');

@@ -36,6 +36,18 @@ func (lists *stubPhotoLists) Months(_ context.Context, userID string, _ photolis
 	return photolist.Months{Months: []photolist.Month{}}, lists.err
 }
 
+func (lists *stubPhotoLists) Folders(_ context.Context, userID string) ([]photolist.SourceFolder, error) {
+	lists.calls++
+	lists.userID = userID
+	return []photolist.SourceFolder{}, lists.err
+}
+
+func (lists *stubPhotoLists) Folder(_ context.Context, userID, id string) (photolist.Folder, error) {
+	lists.calls++
+	lists.userID = userID
+	return photolist.Folder{FolderName: photolist.FolderName{ID: id, Name: "Trips"}, Path: []photolist.FolderName{}, Folders: []photolist.Subfolder{}}, lists.err
+}
+
 func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn bool) *httptest.ResponseRecorder {
 	t.Helper()
 	handler := New(Dependencies{
@@ -54,15 +66,17 @@ func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn 
 
 func TestListsOfPhotosAreForThePersonWhoIsSignedIn(t *testing.T) {
 	t.Parallel()
-	for _, address := range []string{"/api/v1/photos", "/api/v1/photos/months"} {
+	for address, sorted := range map[string]bool{"/api/v1/photos": true, "/api/v1/photos/months": true, "/api/v1/folders": false, "/api/v1/folders/1": false} {
 		lists := &stubPhotoLists{}
 		if response := photoRequest(t, lists, address, false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
 			t.Errorf("%s without a session: %d, %d calls", address, response.Code, lists.calls)
 		}
-		response := photoRequest(t, lists, address+"?sort=added", true)
-		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
-			lists.userID != authenticatedStub(identity.SystemRoleUser).session.User.ID || lists.query.Sort != "added" {
+		if response := photoRequest(t, lists, address, true); response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
+			lists.userID != authenticatedStub(identity.SystemRoleUser).session.User.ID {
 			t.Errorf("%s: %d %s, asked for %+v", address, response.Code, response.Body, lists)
+		}
+		if response := photoRequest(t, lists, address+"?sort=added", true); (response.Code == http.StatusOK) != sorted || sorted && lists.query.Sort != "added" {
+			t.Errorf("%s by adding: %d %s, asked for %+v", address, response.Code, response.Body, lists)
 		}
 	}
 }
@@ -79,6 +93,21 @@ func TestTheAddressOfAListSaysWhichPhotos(t *testing.T) {
 	if want := (photolist.Query{Month: "2024-07", After: "a", Before: "b", Limit: 60}); lists.query.Month != want.Month ||
 		lists.query.After != want.After || lists.query.Before != want.Before || lists.query.Limit != want.Limit {
 		t.Errorf("query = %+v, want %+v", lists.query, want)
+	}
+}
+
+func TestAFolderIsItsNameItsPathAndWhatIsInIt(t *testing.T) {
+	t.Parallel()
+	if response := photoRequest(t, &stubPhotoLists{}, "/api/v1/folders", true); response.Body.String() != `{"folders":[]}`+"\n" {
+		t.Errorf("answer = %s", response.Body)
+	}
+	if response := photoRequest(t, &stubPhotoLists{}, "/api/v1/folders/1", true); response.Body.String() !=
+		`{"id":"1","name":"Trips","library":"","path":[],"folders":[],"photos":0}`+"\n" {
+		t.Errorf("answer = %s", response.Body)
+	}
+	if response := photoRequest(t, &stubPhotoLists{err: photolist.ErrNotFound}, "/api/v1/folders/1", true); response.Code != http.StatusNotFound ||
+		!strings.Contains(response.Body.String(), "gone, or you may not see it") {
+		t.Errorf("%d %s", response.Code, response.Body)
 	}
 }
 

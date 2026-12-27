@@ -4,7 +4,6 @@ package source
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -237,11 +236,21 @@ func TestPhotosAndFoldersWithOddNames(t *testing.T) {
 	photo.cloud.Move("/Existing/photo.jpg", folder+"/"+name)
 	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
-	place := strings.TrimPrefix(folder, "/Existing")
-	for path, want := range map[string]string{"/": inside, place: name} {
-		page, err := photo.browser.Folders(t.Context(), photo.viewerID, catalog.FolderOptions{SourceID: photo.bindingID, Path: path})
-		if err != nil || len(page.Entries) != 1 || page.Entries[0].Name != want {
-			t.Errorf("folder %q = %+v, %v, want %q", path, page.Entries, err, want)
-		}
+	folders := photolist.New(photo.pool)
+	sources, err := folders.Folders(t.Context(), photo.viewerID)
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("sources = %+v, %v", sources, err)
+	}
+	top, err := folders.Folder(t.Context(), photo.viewerID, sources[0].ID)
+	if err != nil || top.Name != "Existing" || len(top.Folders) != 1 || top.Folders[0].Name != inside {
+		t.Fatalf("chosen folder = %+v, %v, want %q in it", top, err, inside)
+	}
+	selection, err := photolist.ParseSelection(`{"folder":"` + top.Folders[0].ID + `"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := folders.Page(t.Context(), photo.viewerID, photolist.Query{Selection: selection, Limit: 10})
+	if err != nil || len(page.Photos) != 1 || page.Photos[0].Name != name {
+		t.Errorf("photos = %+v, %v, want %q", page.Photos, err, name)
 	}
 }

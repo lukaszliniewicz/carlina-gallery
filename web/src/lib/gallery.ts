@@ -34,8 +34,7 @@ export type TimelinePage = {
 export type TimelineQuery = {
   libraryIDs?: string[];
   albumID?: string;
-  /** This folder and everything below it. */
-  folderID?: string;
+  folder?: { id: string; subfolders: boolean };
   expression?: CatalogExpression;
   text?: string;
   q?: string;
@@ -123,7 +122,7 @@ function timelineConditions(query: TimelineQuery, filter: CatalogFilter): Condit
   return [
     ...(query.libraryIDs?.length ? [{ any: query.libraryIDs.map((library) => ({ library })) }] : []),
     ...(query.albumID ? [{ album: query.albumID }] : []),
-    ...(query.folderID ? [{ folder: query.folderID, subfolders: true }] : []),
+    ...(query.folder ? [{ folder: query.folder.id, subfolders: query.folder.subfolders }] : []),
     ...(query.sourceKind ? [{ source: listSources[query.sourceKind] }] : []),
     ...(query.location ? [{ located: query.location === 'present' }] : []),
     ...(filter.text ? [{ words: filter.text }] : []),
@@ -172,7 +171,7 @@ type ListedPhoto = {
 function isPhotoList(value: unknown): value is { photos: ListedPhoto[]; next: string | null } {
   return isRecord(value) && (value.next === null || typeof value.next === 'string') &&
     Array.isArray(value.photos) && value.photos.every((photo) =>
-      isRecord(photo) && isUUID(photo.id) && isUUID(photo.version) && isUUID(photo.library) && isSafeFilename(photo.name) &&
+      isRecord(photo) && isUUID(photo.id) && isUUID(photo.version) && isUUID(photo.library) && typeof photo.name === 'string' &&
       positiveNumberField(photo, 'width') && positiveNumberField(photo, 'height') &&
       (photo.taken === null || isCanonicalLocalCameraTimestamp(photo.taken)) &&
       (photo.offset === null || isCaptureOffsetMinutes(photo.offset)) &&
@@ -526,7 +525,7 @@ function apiError(status: number, payload: unknown): APIError {
   return new APIError('The request failed.', status, 'request_failed');
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -544,7 +543,7 @@ function positiveNumberField(value: Record<string, unknown>, field: string): boo
   return typeof value[field] === 'number' && Number.isFinite(value[field]) && value[field] > 0;
 }
 
-function isUUID(value: unknown): value is string {
+export function isUUID(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 

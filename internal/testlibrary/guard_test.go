@@ -38,6 +38,12 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var top, camera string
+	if err := library.Pool.QueryRow(t.Context(), `
+		SELECT max(folder_id::text) FILTER (WHERE path = '/photos/library-1'), max(folder_id::text) FILTER (WHERE path = '/photos/library-1/Phone/Camera')
+		FROM carlina.source_folders`).Scan(&top, &camera); err != nil {
+		t.Fatal(err)
+	}
 	for _, request := range []struct {
 		name  string
 		limit int
@@ -50,6 +56,16 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos without a date", 15000, list(photolist.Query{Limit: 200, Month: "none"}), 200},
 		{"photos, oldest first", 18000, list(photolist.Query{Limit: 200, Sort: "taken_oldest"}), 200},
 		{"photos by name", 18000, list(photolist.Query{Limit: 200, Sort: "name"}), 200},
+		{"photos of a folder with 50,000", 15000, list(photolist.Query{Limit: 200, Sort: "name", Selection: choose(t, `{"folder":"%s"}`, camera)}), 200},
+		{"photos of the big source by folder", 18000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"folder":"%s","subfolders":true}`, top)}), 200},
+		{"folder at the top", 5000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			folder, err := photolist.New(pool).Folder(ctx, user, top)
+			return len(folder.Folders), err
+		}, 33},
+		{"folders of all sources", 5000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			folders, err := photolist.New(pool).Folders(ctx, user)
+			return len(folders), err
+		}, 3},
 		{"photos of an album", 45000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
 		{"photos with a tag or one below it", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
