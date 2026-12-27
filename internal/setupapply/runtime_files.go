@@ -16,8 +16,6 @@ const (
 	runtimeCredentialUnitName   = runtimecontract.CredentialWorkerUnitName
 )
 
-var runtimeUnitNames = runtimecontract.UnitNames()
-
 // RuntimeStatus is the closed result of one deterministic runtime artifact.
 // It deliberately carries no path, content, or host error details.
 type RuntimeStatus string
@@ -71,10 +69,4 @@ func validateRuntimePlan(plan InitialPlan) error {
 // executable is not part of this installation stage.
 func ConvergeRuntimeFiles(ctx context.Context, plan InitialPlan) (RuntimeFilesResult, error) {
 	return convergeRuntimeFiles(ctx, plan)
-}
-
-// runtimeOrigins remains a private compatibility wrapper for focused legacy
-// setupapply tests. The pure contract package owns the actual origin policy.
-func runtimeOrigins(listenOrigin, publicOrigin string) (string, string, bool, error) {
-	return runtimecontract.RuntimeOrigins(listenOrigin, publicOrigin)
 }

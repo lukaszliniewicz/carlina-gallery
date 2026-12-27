@@ -39,26 +39,6 @@ type cleanRestorePreparationResult struct {
 	Files    RestoreStageStatus
 }
 
-func prepareCleanRestoreCoordinatorWithConfig(ctx context.Context, bundlePath, receiptPath, releaseDirectory string,
-	config cleanRestoreCoordinatorConfig,
-) (cleanRestorePreparationResult, error) {
-	if ctx == nil || ctx.Err() != nil || config.controller == nil || !validCleanRestoreAuthorityConfig(config.authority) {
-		return cleanRestorePreparationResult{}, ErrUnavailable
-	}
-	backup, cleanup, err := authenticateCleanRestoreBundleWithConfig(ctx, bundlePath, receiptPath, releaseDirectory, config.authority.admission)
-	if err != nil {
-		return cleanRestorePreparationResult{}, normalizeError(err)
-	}
-	defer cleanup()
-
-	lock, err := config.authority.admission.publisher.acquireLock(ctx)
-	if err != nil || lock == nil {
-		return cleanRestorePreparationResult{}, ErrLockUnavailable
-	}
-	defer lock.Close() //nolint:errcheck
-	return prepareCleanRestoreCoordinatorLocked(ctx, backup, config)
-}
-
 // prepareCleanRestoreCoordinatorLocked owns exactly one setup lock and never
 // calls a public wrapper. It establishes authority before publishing the
 // generation-zero state, records the restore candidate before staging mutable
