@@ -15,9 +15,9 @@
     type MapFeature,
     type MapViewport,
     type RawMapBounds
-  } from '$lib/maps';
-  import { createPlacesResult } from '$lib/places-results';
-  import PlacesFilmstrip from '$lib/PlacesFilmstrip.svelte';
+  } from './maps';
+  import { createPlacesResult } from './places-results';
+  import PlacesFilmstrip from './PlacesFilmstrip.svelte';
   import {
     boundPlacesFilmstripPointIDs,
     createPlacesFilmstripRequest,
@@ -25,14 +25,14 @@
     MAX_PLACES_FILMSTRIP_ITEMS,
     type PlacesFilmstripItem,
     type PlacesFilmstripRequest
-  } from '$lib/places-filmstrip';
+  } from './places-filmstrip';
   import {
     MapInitializationTimeoutError,
     MapStyleLoadError,
     runMapInitialization,
     waitForAnimationFrame,
     waitForMapLoad
-  } from '$lib/places';
+  } from './places';
   import ReviewWorkspace from './ReviewWorkspace.svelte';
   import { normalizePlacesWorkspaceCamera, type PlacesWorkspaceCamera } from './places-workspace';
   import type { UploadRequest } from './uploads';

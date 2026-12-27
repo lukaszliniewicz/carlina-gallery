@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import type { Component } from 'svelte';
-  import { getReadiness } from '$lib/api';
+  import { getReadiness } from '#lib/api.ts';
   import {
     APIError,
     administratorNeeded,
@@ -11,30 +11,30 @@
     issueMapFilter,
     logout,
     type AuthenticatedSession
-  } from '$lib/auth';
-  import LoginView from '$lib/LoginView.svelte';
-  import SetupView from '$lib/SetupView.svelte';
-  import AccountView from '$lib/AccountView.svelte';
-  import AdminView from '$lib/AdminView.svelte';
-  import AISettings from '$lib/AISettings.svelte';
-  import NextcloudSettings from '$lib/NextcloudSettings.svelte';
-  import ImportSettings from '$lib/ImportSettings.svelte';
-  import MapSettings from '$lib/MapSettings.svelte';
-  import PreviewSettings from '$lib/PreviewSettings.svelte';
-  import GalleryView from '$lib/GalleryView.svelte';
-  import UploadWorkspace from '$lib/UploadWorkspace.svelte';
-  import FoldersView from '$lib/FoldersView.svelte';
-  import TrashView from '$lib/TrashView.svelte';
+  } from '#lib/auth.ts';
+  import LoginView from '#lib/LoginView.svelte';
+  import SetupView from '#lib/SetupView.svelte';
+  import AccountView from '#lib/AccountView.svelte';
+  import AdminView from '#lib/AdminView.svelte';
+  import AISettings from '#lib/AISettings.svelte';
+  import NextcloudSettings from '#lib/NextcloudSettings.svelte';
+  import ImportSettings from '#lib/ImportSettings.svelte';
+  import MapSettings from '#lib/MapSettings.svelte';
+  import PreviewSettings from '#lib/PreviewSettings.svelte';
+  import GalleryView from '#lib/GalleryView.svelte';
+  import UploadWorkspace from '#lib/UploadWorkspace.svelte';
+  import FoldersView from '#lib/FoldersView.svelte';
+  import TrashView from '#lib/TrashView.svelte';
   import {
     PhotoSurfacePreferenceController,
     type GalleryLayout,
     type PhotoSurfacePreferenceSyncState,
     type ThumbnailSize
-  } from '$lib/photo-surface-preferences';
-  import type { TimelineFolderContext } from '$lib/timeline-query';
-  import ActionIcon from '$lib/ActionIcon.svelte';
-  import InitialOnboardingView from '$lib/InitialOnboardingView.svelte';
-  import OptionalAIOnboardingCard from '$lib/OptionalAIOnboardingCard.svelte';
+  } from '#lib/photo-surface-preferences.ts';
+  import type { TimelineFolderContext } from '#lib/timeline-query.ts';
+  import ActionIcon from '#lib/ActionIcon.svelte';
+  import InitialOnboardingView from '#lib/InitialOnboardingView.svelte';
+  import OptionalAIOnboardingCard from '#lib/OptionalAIOnboardingCard.svelte';
   import {
     normalizeAlbumID,
     normalizePlaceResultID,
@@ -46,13 +46,13 @@
     serializeCatalogURLState,
     type CatalogFilter,
     type CatalogURLView
-  } from '$lib/catalog-query';
-  import { createSearchResult } from '$lib/search-results';
-  import { createPlacesWorkspaceController, type PlacesWorkspaceCamera } from '$lib/places-workspace';
-  import { getTaxonomy, TaxonomyTagError } from '$lib/taxonomy-tags';
-  import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '$lib/structured-query';
-  import { previewStore } from '$lib/previews.svelte';
-  import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '$lib/uploads';
+  } from '#lib/catalog-query.ts';
+  import { createSearchResult } from '#lib/search-results.ts';
+  import { createPlacesWorkspaceController, type PlacesWorkspaceCamera } from '#lib/places-workspace.ts';
+  import { getTaxonomy, TaxonomyTagError } from '#lib/taxonomy-tags.ts';
+  import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '#lib/structured-query.ts';
+  import { previewStore } from '#lib/previews.svelte.ts';
+  import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '#lib/uploads.ts';
 
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
@@ -477,10 +477,10 @@
     currentView = view;
     if (view === 'timeline' || view === 'folders' || view === 'trash') pushCatalogURL(view, {}, null, null, null);
     if (view === 'places' && PlacesComponent === null) {
-      PlacesComponent = (await import('$lib/PlacesView.svelte')).default;
+      PlacesComponent = (await import('#lib/PlacesView.svelte')).default;
     }
     if (view === 'albums' && AlbumsComponent === null) {
-      AlbumsComponent = (await import('$lib/AlbumsView.svelte')).default;
+      AlbumsComponent = (await import('#lib/AlbumsView.svelte')).default;
     }
   }
 
