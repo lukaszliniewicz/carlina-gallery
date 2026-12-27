@@ -1,5 +1,7 @@
 import { expect, test as plain } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { networkInterfaces } from 'node:os';
 
 const passwordFile = new URL('../../var/dev/secrets/admin.password', import.meta.url);
 
@@ -413,6 +415,110 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
 
   await remove();
   await found([]);
+});
+
+/** A server that answers like a model behind the interface of OpenAI. It sees nothing, but it knows what it is asked. */
+async function model(use) {
+  let colours = 0;
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request) body += part;
+    const asked = Object.keys(JSON.parse(body).response_format.json_schema.schema.properties);
+    const known = { colour: ['red', 'blue'][colours % 2], caption: 'Bright stripes from the stand-in', tags: ['Stripes'] };
+    if (asked.includes('colour')) colours += 1;
+    const content = JSON.stringify(Object.fromEntries(asked.map((name) => [name, known[name] ?? ''])));
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }));
+  });
+  await new Promise((listening) => server.listen(0, '0.0.0.0', listening));
+  // The gallery is in a container, where this computer has another address.
+  const here = Object.values(networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal);
+  try {
+    await use(`http://${here.address}:${server.address().port}/v1`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+test('have photos described by a model of my own', async ({ page }, testInfo) => {
+  const provider = page.getByRole('article', { name: 'stand-in', exact: true });
+  const order = page.getByRole('listitem', { name: 'Two patterns', exact: true });
+  const tidy = async () => {
+    await page.goto('/settings/descriptions');
+    await expect(button(page, 'Describe all photos')).toBeVisible();
+    await expect(page.getByText('No photos are waiting to be described.').or(order.first())).toBeVisible();
+    while (await order.count()) {
+      const before = await order.count();
+      await order.first().getByRole('button', { name: 'Remove', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      const discard = dialog.getByRole('button', { name: 'Remove what is written too', exact: true });
+      await ((await discard.count()) ? discard : dialog.getByRole('button', { name: 'Keep what is written', exact: true })).click();
+      await expect(order).toHaveCount(before - 1);
+    }
+    await page.goto('/settings/ai');
+    await expect(provider.or(page.getByLabel('Address', { exact: true }))).toBeVisible();
+    if (await provider.count()) {
+      await provider.getByRole('button', { name: 'Remove', exact: true }).click();
+      await provider.getByRole('group').getByRole('button', { name: 'Remove', exact: true }).click();
+      await expect(provider).toHaveCount(0);
+    }
+  };
+
+  await tidy(); // An interrupted run may have left something.
+  await model(async (address) => {
+    await page.getByRole('radio', { name: 'A model that describes photos' }).check();
+    await page.getByLabel('Address', { exact: true }).fill(address);
+    await page.getByLabel('Name of the model', { exact: true }).fill('stand-in');
+    await button(page, 'Connect').click();
+    await expect(provider.getByText('stand-in, for descriptions')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('model.png'), fullPage: true });
+    await fits(page);
+
+    await page.goto('/settings/library');
+    const consent = page.getByRole('group', { name: 'Which photos may stand-in have?' });
+    const uploaded = consent.getByRole('checkbox', { name: 'Uploaded photos' });
+    await uploaded.check();
+    await page.screenshot({ path: testInfo.outputPath('consent.png'), fullPage: true });
+    await consent.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(uploaded).toBeEnabled(); // The whole form is disabled until the answer is there.
+    await expect(consent.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+
+    await page.goto(patterns);
+    await expect(tiles(page).first()).toBeVisible();
+    const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+    await choose(page, one, other);
+    if (await button(page, 'More').count()) await button(page, 'More').click();
+    await page.getByRole('button', { name: 'Let a model describe them' }).or(page.getByRole('menuitem', { name: 'Let a model describe them' })).click();
+    const dialog = page.getByRole('dialog', { name: 'Describe 2 photos' });
+    await dialog.getByLabel('Name', { exact: true }).fill('Two patterns');
+    const writer = dialog.getByLabel('Who writes it?', { exact: true });
+    await writer.selectOption(await writer.getByRole('option', { name: /^stand-in/ }).getAttribute('value'));
+    await page.screenshot({ path: testInfo.outputPath('order.png') });
+    await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+    await says(page, '“Two patterns” is in the queue.');
+
+    await page.goto('/settings/descriptions');
+    await expect(order.getByText('2 of 2 photos described')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('queue.png'), fullPage: true });
+    await fits(page);
+    await order.getByRole('link', { name: 'Results', exact: true }).click();
+    await expect(page.getByText('Bright stripes from the stand-in')).toHaveCount(2);
+    await picturesOf(page.getByRole('main').getByRole('listitem').locator('img'));
+    await page.screenshot({ path: testInfo.outputPath('results.png'), fullPage: true });
+
+    // What the model has written finds the photos.
+    await page.goto('/?words=stripes');
+    await expect(tiles(page)).toHaveCount(2);
+    await tile(page, one).click();
+    await button(page, 'Details').click();
+    const photo = page.getByRole('dialog', { name: 'Photo', exact: true });
+    await photo.getByText('Description by AI', { exact: true }).click();
+    await expect(photo.getByText('Bright stripes from the stand-in')).toBeVisible();
+  });
+  await tidy();
+  await page.goto('/?words=stripes');
+  await expect(page.getByText('No photo has all of this')).toBeVisible();
 });
 
 test('nobody sees a photo after signing out', async ({ page }) => {
