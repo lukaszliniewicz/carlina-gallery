@@ -151,6 +151,7 @@ func New(dependencies Dependencies) http.Handler {
 	if dependencies.Logger == nil {
 		dependencies.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
+	dependencies.Logger = slog.New(errorFilter{dependencies.Logger.Handler()})
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
 	}
@@ -379,25 +380,6 @@ func (recorder *responseRecorder) Write(body []byte) (int, error) {
 
 func (recorder *responseRecorder) Unwrap() http.ResponseWriter {
 	return recorder.ResponseWriter
-}
-
-func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		started := time.Now()
-		recorder := &responseRecorder{ResponseWriter: writer}
-		next.ServeHTTP(recorder, request)
-		status := recorder.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		logger.Info("http request",
-			"request_id", requestID(request),
-			"method", request.Method,
-			"path", request.URL.Path,
-			"status", status,
-			"duration_ms", time.Since(started).Milliseconds(),
-		)
-	})
 }
 
 func webHandler(dependencies Dependencies) http.Handler {
