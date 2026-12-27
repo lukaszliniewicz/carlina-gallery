@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import { period } from '../photos/dates';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
@@ -14,9 +15,10 @@
   let creating = $state(false);
 
   $effect(() => {
-    const under = new AbortController();
-    albums(under.signal).then((found) => (known = found), () => (problem = !under.signal.aborted));
-    return () => under.abort();
+    return keepTrying(albums, (found) => {
+      known = found;
+      problem = false;
+    }, () => (problem = true));
   });
 </script>
 
@@ -24,7 +26,7 @@
   <button class="quiet-action" type="button" title={t.albums.create} onclick={() => (creating = true)}><Icon name="plus" /><span class="words">{t.albums.create}</span></button>
 </Bar>
 <main>
-  {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
+  {#if problem}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
   {#if known && !known.length}
     <div class="none"><h2>{t.albums.none}</h2><p>{t.albums.noneHelp}</p></div>
   {/if}
@@ -35,7 +37,7 @@
           <Cover photos={album.cover} />
           <b>{album.name}</b>
           <span>
-            {t.photos.count(album.photos)}{#if album.from && album.until}, {period(album.from, album.until)}{/if}
+            {album.unavailable ? t.albums.unavailable : t.photos.count(album.photos)}{#if album.from && album.until}, {period(album.from, album.until)}{/if}
           </span>
           {#if album.private || album.smart}
             <span class="kind">

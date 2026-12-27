@@ -96,6 +96,11 @@ describe('list of photos', () => {
     expect(list.around(library['2026-08'][4].id, 2)!.after).toHaveLength(2);
     list.want(list.blocks);
     expect(server.requests.map(({ path, query }) => [path, query.get('sort'), query.get('month')])).toEqual([['/api/v1/photos', 'meaning', null]]);
+
+    server.on('GET /api/v1/photos', status(503, { error: { code: 'search_unavailable', message: 'the model does not answer' } }));
+    await list.refresh();
+    expect(list.problem).toBe('meaning');
+    expect(list.total).toBe(5);
   });
 
   it('says when the photos cannot be loaded, and tries again', async () => {
@@ -103,11 +108,11 @@ describe('list of photos', () => {
     server.on('GET /api/v1/photos', status(503));
     vi.useFakeTimers();
     list.want([list.blocks[2]]);
-    await vi.waitFor(() => expect(list.problem).toBe(true));
+    await vi.waitFor(() => expect(list.problem).toBe('load'));
     server.on('GET /api/v1/photos', { photos: library.none, next: null, previous: null });
     await vi.advanceTimersByTimeAsync(5000);
     expect(list.photosOf(list.blocks[2])).toHaveLength(12);
-    expect(list.problem).toBe(false);
+    expect(list.problem).toBe('');
     vi.useRealTimers();
   });
 });

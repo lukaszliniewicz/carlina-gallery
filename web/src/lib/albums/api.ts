@@ -11,6 +11,8 @@ export type Album = {
   /** Its photos follow from a selection, so nobody puts them there one by one. */
   smart: boolean;
   photos: number;
+  /** It is made from what photos show, and the model for that does not answer. */
+  unavailable?: boolean;
   /** The days of its first and last photo. */
   from?: string;
   until?: string;

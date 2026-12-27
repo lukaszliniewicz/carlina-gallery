@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import Back from '../frame/Back.svelte';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { t } from '../text';
@@ -14,14 +15,10 @@
   let { id }: { id: string } = $props();
 
   let album = $state.raw<Album>();
-  let gone = $state(false);
+  let failed = $state<'gone' | 'problem'>();
   let editing = $state(false);
 
-  $effect(() => {
-    const under = new AbortController();
-    albumOf(id, under.signal).then((found) => (album = found), () => (gone = !under.signal.aborted));
-    return () => under.abort();
-  });
+  $effect(() => keepTrying((signal) => albumOf(id, signal), (found) => (album = found), (why) => (failed = why)));
 
   const within = $derived(`?album=${id}${album?.order === 'hand' ? '&by-hand' : ''}`);
 
@@ -55,7 +52,8 @@
   {/if}
 {:else}
   <Bar title={t.pages.albums} before={back} />
-  {#if gone}<main><h2>{t.albums.gone}</h2><p>{t.albums.goneHelp}</p></main>{/if}
+  {#if failed === 'gone'}<main><h2>{t.albums.gone}</h2><p>{t.albums.goneHelp}</p></main>
+  {:else if failed}<main><p role="alert">{t.common.tryingAgain}</p></main>{/if}
 {/if}
 
 <style>

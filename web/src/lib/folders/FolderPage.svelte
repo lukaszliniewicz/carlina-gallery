@@ -2,6 +2,7 @@
 <script lang="ts">
   import Back from '../frame/Back.svelte';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { t } from '../text';
@@ -15,20 +16,21 @@
   let { id }: { id: string } = $props();
 
   let folder = $state.raw<Folder>();
-  let gone = $state(false);
+  let failed = $state<'gone' | 'problem'>();
   /** Somebody can upload to the folders of their own Nextcloud account. */
   let own = $state(false);
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
 
+  $effect(() => keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why)));
   $effect(() => {
+    if (!folder) return;
+    const source = folder.path[0]?.id ?? folder.id;
     const under = new AbortController();
-    folderOf(id, under.signal).then(async (found) => {
-      folder = found;
-      const source = found.path[0]?.id ?? found.id;
-      own = session.config?.browser_upload_enabled === true && (await destinations(under.signal)).destinations.some(({ folder }) => folder === source);
-      if (!found.path.length) several = (await sourceFolders(under.signal)).length > 1;
-    }).catch(() => (gone = !under.signal.aborted && !folder));
+    if (session.config?.browser_upload_enabled) {
+      destinations(under.signal).then((found) => (own = found.destinations.some(({ folder }) => folder === source)), () => {});
+    }
+    if (!folder.path.length) sourceFolders(under.signal).then((found) => (several = found.length > 1), () => {});
     return () => under.abort();
   });
 
@@ -39,7 +41,7 @@
 
 {#snippet back()}
   {#if above}<Back href="/folders/{above.id}" label={t.folders.backTo(above.name)} />
-  {:else if several || gone}<Back href="/folders" label={t.folders.back} />{/if}
+  {:else if several || failed}<Back href="/folders" label={t.folders.back} />{/if}
 {/snippet}
 {#snippet end()}
   {#if folder && own}<UploadButton destination={{ library: folder.library, folder: folder.id, name: folder.name }} />{/if}
@@ -68,7 +70,8 @@
   <Toast />
 {:else}
   <Bar title={t.pages.folders} before={back} />
-  {#if gone}<main class="gone"><h2>{t.folders.gone}</h2><p>{t.folders.goneHelp}</p></main>{/if}
+  {#if failed === 'gone'}<main class="gone"><h2>{t.folders.gone}</h2><p>{t.folders.goneHelp}</p></main>
+  {:else if failed}<main class="gone"><p role="alert">{t.common.tryingAgain}</p></main>{/if}
 {/if}
 
 <style>

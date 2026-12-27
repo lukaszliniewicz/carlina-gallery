@@ -1,4 +1,5 @@
 import { SvelteMap } from 'svelte/reactivity';
+import { APIError } from '../auth';
 import { monthOf, months, photosOfMonth, undated, whole, type Month, type Photo, type Question } from './api';
 import { applied, type Change } from './changes';
 import { proportion } from './wall';
@@ -8,6 +9,9 @@ export type Block = Omit<Month, 'month'> & { key: string; months: Month[] };
 
 const enoughPhotos = 40;
 const mostMonths = 12;
+
+/** Search by meaning needs a model, which can be away while everything else works. */
+const why = (error: unknown) => (error instanceof APIError && error.code === 'search_unavailable' ? 'meaning' : 'load');
 
 /** Begins with the oldest month, so that new photos leave the blocks of earlier years as they are. */
 export function blocksOf(months: Month[], oldestFirst = false): Block[] {
@@ -41,7 +45,7 @@ export class PhotoList {
   /** Nothing until the first answer. */
   months = $state.raw<Month[]>();
   /** The last question got no answer. */
-  problem = $state(false);
+  problem = $state<'' | 'load' | 'meaning'>('');
   readonly blocks = $derived.by(() => blocksOf(this.months ?? [], this.question.oldestFirst));
   readonly total = $derived((this.months ?? []).reduce((total, { photos }) => total + photos, 0));
 
@@ -74,7 +78,7 @@ export class PhotoList {
       const same = now.filter((month) => !again.includes(month.month) && known.includes(JSON.stringify(month)));
       const old = [...this.loaded.keys()].filter((month) => !same.some((other) => other.month === month));
       if (JSON.stringify(now) !== JSON.stringify(this.months)) this.months = now;
-      this.problem = false;
+      this.problem = '';
       const wanted = [...this.wanted.photo, ...this.wanted.page];
       await Promise.all(old.map((month) => {
         // What is on the screen stays there until the new photos have come.
@@ -86,8 +90,8 @@ export class PhotoList {
         this.outdated.delete(month);
         return undefined;
       }));
-    } catch {
-      this.problem = true;
+    } catch (error) {
+      this.problem = why(error);
     }
   }
 
@@ -97,7 +101,7 @@ export class PhotoList {
     this.loaded.set(whole, photos);
     const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
     this.months = photos.length ? [{ month: whole, photos: photos.length, days: 1, width }] : [];
-    this.problem = false;
+    this.problem = '';
   }
 
   /** Shows what has happened to photos, and returns the months they were in. */
@@ -206,10 +210,10 @@ export class PhotoList {
     try {
       this.loaded.set(month, await photosOfMonth(this.question, month, under.signal));
       this.outdated.delete(month);
-      this.problem = false;
-    } catch {
+      this.problem = '';
+    } catch (error) {
       if (under.signal.aborted) return;
-      this.problem = true;
+      this.problem = why(error);
       clearTimeout(this.again);
       this.again = setTimeout(() => this.loadWanted(), 5000);
     } finally {

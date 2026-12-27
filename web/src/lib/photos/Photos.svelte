@@ -113,7 +113,7 @@
     <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total ? () => (keeping = true) : undefined} />
   {/if}
   {@render above?.()}
-  {#if list.problem}<p class="form-message error problem" role="alert">{t.photos.problem}</p>{/if}
+  {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
   {#if empty}
     <div class="none">
       <h2>{conditions.length ? t.search.none : none}</h2>

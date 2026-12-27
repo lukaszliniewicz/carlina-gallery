@@ -93,6 +93,24 @@ describe('albums', () => {
     await vi.waitFor(() => expect(server.calls('DELETE /api/v1/albums/a')).toHaveLength(1));
   });
 
+  it('by meaning say when the model does not answer', async () => {
+    server.on('GET /api/v1/albums', { albums: [album({ smart: true, photos: 0, from: undefined, unavailable: true })] });
+    render(Albums);
+    expect((await screen.findByRole('link', { name: /Hel/ })).textContent).toContain('Its photos cannot be found right now');
+  });
+
+  it('are not called gone when they could not be loaded, and appear later by themselves', async () => {
+    server.on('GET /api/v1/albums/a', status(503));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(AlbumPage, { id: 'a' });
+    expect((await screen.findByRole('alert')).textContent).toContain('tries again by itself');
+    expect(screen.queryByText('This album is not here')).toBeNull();
+    server.on('GET /api/v1/albums/a', album());
+    await vi.advanceTimersByTimeAsync(5100);
+    await waitFor(() => expect(ids()).toHaveLength(6));
+    vi.useRealTimers();
+  });
+
   it('that are gone say so', async () => {
     server.on('GET /api/v1/albums/a', status(404));
     render(AlbumPage, { id: 'a' });

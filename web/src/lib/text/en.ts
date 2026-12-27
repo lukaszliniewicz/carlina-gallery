@@ -17,6 +17,7 @@ export const en = {
     saving: 'Saving…',
     loading: 'Loading…',
     loadProblem: 'This could not be loaded.',
+    tryingAgain: 'This could not be loaded. The gallery tries again by itself.',
     saveProblem: 'This could not be saved. Try again.'
   },
 
@@ -45,7 +46,8 @@ export const en = {
     noTrash: 'The trash is empty',
     noTrashHelp: 'Photos that somebody moves to the trash wait here, and can be restored.',
     trashHelp: 'You can restore these photos. Nextcloud empties its own trash after a while, usually after 30 days. The gallery cannot bring back what is gone there.',
-    problem: 'The photos could not be loaded. The gallery tries again by itself.'
+    problem: 'The photos could not be loaded. The gallery tries again by itself.',
+    noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.'
   },
 
   photo: {
@@ -487,6 +489,7 @@ export const en = {
     goneHelp: 'It may have been deleted, or it belongs to somebody else.',
     onlyYou: 'Only you',
     smart: 'Fills itself',
+    unavailable: 'Its photos cannot be found right now',
     name: 'Name',
     description: 'Description',
     fills: 'This album fills itself with all photos that have these labels, also with later ones.',

@@ -7,6 +7,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { innerWidth } from 'svelte/reactivity/window';
+  import { keepTrying } from '../keep-trying';
   import { act, only, originalOf } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
   import Asking, { type Question } from '../photos/Asking.svelte';
@@ -62,7 +63,7 @@
   const around = $derived(list.around(open, beside));
   /** A photo whose month is not loaded yet, or that is not in this list. */
   let alone = $state.raw<Photo>();
-  let gone = $state(false);
+  let failed = $state<'gone' | 'problem'>();
   const photo = $derived(around?.photo ?? (alone?.id === open ? alone : undefined));
   const previous = $derived(around?.before.at(-1));
   const next = $derived(around?.after[0]);
@@ -74,13 +75,8 @@
 
   $effect(() => {
     if ((!list.months && !list.problem) || photo) return;
-    const under = new AbortController();
-    gone = false;
-    detailsOf(open, under.signal).then(
-      ({ photo: found }) => (alone = found),
-      () => (gone = !under.signal.aborted)
-    );
-    return () => under.abort();
+    failed = undefined;
+    return keepTrying((signal) => detailsOf(open, signal), ({ photo: found }) => (alone = found), (why) => (failed = why));
   });
 
   $effect(() => {
@@ -225,8 +221,11 @@
       {/each}
     </div>
     {#if withDetails}<Facts {photo} {changes} readonly={trashed} onask={(question) => (asking = question)} onchange={run} />{/if}
-  {:else if gone}
-    <div class="gone"><h2>{t.photo.gone}</h2><p>{t.photo.goneHelp}</p><button class="secondary-action" type="button" onclick={close}>{t.photo.close}</button></div>
+  {:else if failed}
+    <div class="gone">
+      {#if failed === 'gone'}<h2>{t.photo.gone}</h2><p>{t.photo.goneHelp}</p>{:else}<p role="alert">{t.common.tryingAgain}</p>{/if}
+      <button class="secondary-action" type="button" onclick={close}>{t.photo.close}</button>
+    </div>
   {/if}
   {#if asking && photo && target}
     <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={(done) => { asking = undefined; if (done) void changed(); }} />
