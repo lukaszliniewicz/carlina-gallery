@@ -71,6 +71,30 @@ func TestTheOldModelAnswersUntilTheNewOneKnowsAllPhotos(t *testing.T) {
 	}
 }
 
+func TestAModelThatFailsDoesNotTakeOver(t *testing.T) {
+	f := newSearchFixture(t, false)
+	f.fill(t, f.space)
+	second := f.connect(t, "second", false)
+	f.choose(t, second)
+	photos := f.missing(t, second, 0, 1)
+	for range maximumAttempts {
+		for _, photo := range photos {
+			if err := f.repository.Fail(t.Context(), second, photo, "embedding.provider_unavailable", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if progress := f.models(t).Progress; progress != (Progress{Failed: 2}) {
+		t.Fatalf("progress = %+v", progress)
+	}
+	f.finish(t, false)
+	f.expectModels(t, f.space, second)
+	if err := f.repository.Store(t.Context(), second, photos[0], testVector(second)); err != nil {
+		t.Fatal(err)
+	}
+	f.finish(t, true)
+}
+
 func TestAChangeWaitsForEveryLibrary(t *testing.T) {
 	f := newSearchFixture(t, false)
 	f.fill(t, f.space)

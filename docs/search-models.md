@@ -65,8 +65,9 @@ The numbers of the old model are kept for a week. Until then, going back takes a
   model. It then gets all photos again.
 - **Removing a provider** deletes its key. What the model for search has computed stays,
   and counts again when you connect the same model later.
-- **A photo that the model cannot process** is tried a few times. The section of the
-  library then counts it as failed and offers to try it again.
+- **A photo that the model cannot process** is tried again later. After five attempts the
+  section of the library counts it as failed and offers to try it at once. If the model was
+  only switched off for a while, the photos follow by themselves within a few hours.
 
 The gallery cannot tell which model a server really runs, only whether it still gives
 the same answers as when it was connected.

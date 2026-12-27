@@ -104,9 +104,6 @@ func TestSearchFindsOnlyWhatMayBeSeen(t *testing.T) {
 			`UPDATE carlina.source_objects SET state = 'missing', missing_at = now()`,
 			`UPDATE carlina.source_objects SET state = 'active', missing_at = NULL`,
 		},
-		"file edited since the import": {
-			`UPDATE carlina.source_objects SET handled_version = ''`, `UPDATE carlina.source_objects SET handled_version = version`,
-		},
 		"folder withdrawn": {
 			`UPDATE carlina.source_grants SET state = 'revoked', revoked_at = now()`,
 			`UPDATE carlina.source_grants SET state = 'active', revoked_at = NULL`,
@@ -119,6 +116,9 @@ func TestSearchFindsOnlyWhatMayBeSeen(t *testing.T) {
 			expect(0, 1)
 		})
 	}
+	// An edited photo is shown, and found, as it was until the new version is read.
+	f.exec(t, `UPDATE carlina.source_objects SET handled_version = ''`)
+	expect(0, 1)
 	f.exec(t, `DELETE FROM carlina.source_objects WHERE source_object_id = $1::uuid`, f.nextcloud.SourceObjectID)
 	expect(0)
 
@@ -147,6 +147,11 @@ func TestAnExternalModelGetsNoQueryWithoutApproval(t *testing.T) {
 	f.allow(t, f.space)
 	if _, err := f.results(t, embedder).CreateResultScope(t.Context(), input); err != nil || embedder.calls != 1 {
 		t.Fatalf("search with approval: %v after %d calls", err, embedder.calls)
+	}
+	// The approval was for another address or key.
+	f.exec(t, `UPDATE carlina.search_approvals SET provider_config_digest = repeat('0', 64)`)
+	if _, err := f.results(t, embedder).CreateResultScope(t.Context(), input); !errors.Is(err, ErrResultScopeUnavailable) || embedder.calls != 1 {
+		t.Fatalf("search with an outdated approval: %v after %d calls", err, embedder.calls)
 	}
 }
 

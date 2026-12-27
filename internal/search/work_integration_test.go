@@ -354,12 +354,25 @@ func TestAFailedPhotoGetsAFewMoreChances(t *testing.T) {
 		later()
 		f.missing(t, f.space, 0, 1)
 	}
-	fail(true)
+	// It counts as failed now. As the model may only have been switched off, it is
+	// still tried from time to time.
+	for range 2 {
+		fail(true)
+		f.missing(t, f.space, 1)
+		if progress := f.models(t).Progress; progress != (Progress{Waiting: 1, Failed: 1}) {
+			t.Fatalf("after many attempts: %+v", progress)
+		}
+		var pause time.Duration
+		if err := f.pool.QueryRow(t.Context(), `SELECT max(retry_at) - now() FROM carlina.photo_vectors`).Scan(&pause); err != nil || pause > 4*time.Hour {
+			t.Fatalf("the next attempt is in %s, %v", pause, err)
+		}
+		later()
+		f.missing(t, f.space, 0, 1)
+	}
+	// This is about the photo itself, so only a person has it tried again.
+	fail(false)
 	later()
 	f.missing(t, f.space, 1)
-	if progress := f.models(t).Progress; progress != (Progress{Waiting: 1, Failed: 1}) {
-		t.Fatalf("after the last attempt: %+v", progress)
-	}
 	if err := f.repository.RetryFailed(t.Context(), Actor{UserID: f.UserID}, f.LibraryID); err != nil {
 		t.Fatal(err)
 	}

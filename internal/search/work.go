@@ -27,8 +27,10 @@ type Photo struct {
 // errExcluded means that the rules for search of a source leave the photo out.
 var errExcluded = fmt.Errorf("%w: its folder is left out of search", ErrNotPermitted)
 
-// maximumAttempts is how often a model may fail on a photo before it gives up.
-// The pauses in between are 1 minute, 6 minutes, 36 minutes and 3.6 hours.
+// maximumAttempts is how often a model may fail on a photo before the photo
+// counts as failed. The pauses in between are 1 minute, 6 minutes, 36 minutes and
+// 3.6 hours. After that it is still tried every 3.6 hours: the model may have been
+// switched off for a night.
 const maximumAttempts = 5
 
 // photosOfModel joins the active photos with what the model $1 knows of them.
@@ -56,7 +58,7 @@ const unknownPhoto = `vector.embedding IS NULL
 		ELSE attached.source_binding_id = ANY($3::uuid[]) END
 	AND (vector.excluded_by IS NULL OR vector.excluded_by IS DISTINCT FROM ` + exclusion + `)`
 
-const notGivenUp = `(vector.failure IS NULL OR vector.retry_at IS NOT NULL)`
+const notFailed = `(vector.failure IS NULL OR vector.attempts < 5)`
 
 // unknownPhotos is a sub-query for the photos that can be sent, called asset by
 // the query around it. That one adds visible.
@@ -294,7 +296,7 @@ func (repository *Repository) Store(ctx context.Context, space Space, photo Phot
 }
 
 // Fail notes that the model could not make a vector of the photo. With again, it
-// gets some more chances.
+// will get more chances.
 func (repository *Repository) Fail(ctx context.Context, space Space, photo Photo, code string, again bool) error {
 	attempts := maximumAttempts
 	if again {
@@ -302,12 +304,12 @@ func (repository *Repository) Fail(ctx context.Context, space Space, photo Photo
 	}
 	if _, err := repository.pool.Exec(ctx, `
 		INSERT INTO carlina.photo_vectors AS vector (revision_id, space_id, failure, attempts, retry_at)
-		SELECT revision_id, $2::uuid, $3::text, $4::smallint, CASE WHEN $4::smallint < $5::smallint THEN clock_timestamp() + interval '1 minute' END
+		SELECT revision_id, $2::uuid, $3::text, $4::smallint, CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' END
 		FROM carlina.asset_revisions WHERE revision_id = $1::uuid
 		ON CONFLICT (revision_id, space_id) DO UPDATE
 		SET failure = excluded.failure, excluded_by = NULL, attempts = least(vector.attempts + $4::smallint, $5::smallint),
-			retry_at = CASE WHEN vector.attempts + $4::smallint < $5::smallint THEN clock_timestamp() + interval '1 minute' * power(6, vector.attempts) END
-		WHERE vector.embedding IS NULL`, photo.RevisionID, space.ID, code, attempts, maximumAttempts); err != nil {
+			retry_at = CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' * power(6, least(vector.attempts, 3)) END
+		WHERE vector.embedding IS NULL`, photo.RevisionID, space.ID, code, attempts, maximumAttempts, again); err != nil {
 		return fmt.Errorf("note that a search model failed: %w", err)
 	}
 	return nil

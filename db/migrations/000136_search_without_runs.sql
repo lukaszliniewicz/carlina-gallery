@@ -10,8 +10,8 @@ CREATE TABLE carlina.photo_vectors (
     space_id uuid NOT NULL REFERENCES carlina.embedding_spaces (space_id) ON DELETE CASCADE,
     embedding halfvec,
     -- Without a vector, the row says why. Either the model failed: retry_at is
-    -- empty once it was tried often enough. Or the folder rules of the source
-    -- leave the photo out: this is the hash of the rules and its path.
+    -- empty if another try is no use. Or the folder rules of the source leave the
+    -- photo out: this is the hash of the rules and its path.
     failure text CHECK (failure ~ '^[a-z][a-z0-9._-]{0,99}$'),
     attempts smallint NOT NULL DEFAULT 0,
     retry_at timestamptz,

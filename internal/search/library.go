@@ -118,12 +118,12 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 func progress(ctx context.Context, database querier, spaceID, libraryID string, allowed permissions) (Progress, error) {
 	uploads, sources := allowed.lists()
 	const inLibrary = `library_id IN (SELECT library_id FROM carlina.library_search WHERE enabled AND ($4 = '' OR library_id = NULLIF($4, '')::uuid))`
-	const waiting = unknownPhoto + ` AND ` + notGivenUp + ` AND (picture.preview_id IS NOT NULL OR NOT ` + previews.FailedSQL + `)`
+	const waiting = unknownPhoto + ` AND ` + notFailed + ` AND (picture.preview_id IS NOT NULL OR NOT ` + previews.FailedSQL + `)`
 	var result Progress
 	err := database.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE vector.embedding IS NOT NULL),
 			count(*) FILTER (WHERE `+waiting+`),
-			count(*) FILTER (WHERE `+unknownPhoto+` AND NOT `+notGivenUp+`)`+photosOfModel+` AND asset.`+inLibrary,
+			count(*) FILTER (WHERE `+unknownPhoto+` AND NOT `+notFailed+`)`+photosOfModel+` AND asset.`+inLibrary,
 		spaceID, uploads, sources, libraryID).Scan(&result.Ready, &result.Waiting, &result.Failed)
 	if err == nil && result.Waiting > 0 && result.Waiting <= visibilityCheckLimit {
 		err = database.QueryRow(ctx, `
@@ -248,15 +248,14 @@ func (repository *Repository) Allow(ctx context.Context, actor Actor, libraryID,
 	})
 }
 
-// RetryFailed gives the photos of a library that the models gave up on another
-// chance.
+// RetryFailed lets the models try at once what they have failed on in a library.
 func (repository *Repository) RetryFailed(ctx context.Context, actor Actor, libraryID string) error {
 	return repository.changeLibrary(ctx, actor, libraryID, func(transaction pgx.Tx) error {
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.photo_vectors AS vector SET attempts = 0, retry_at = clock_timestamp()
 			FROM carlina.assets AS asset
 			WHERE asset.library_id = $1::uuid AND vector.revision_id = asset.current_revision_id
-			  AND vector.failure IS NOT NULL AND vector.retry_at IS NULL`, libraryID); err != nil {
+			  AND vector.failure IS NOT NULL`, libraryID); err != nil {
 			return fmt.Errorf("try failed photos of a library again: %w", err)
 		}
 		return nil

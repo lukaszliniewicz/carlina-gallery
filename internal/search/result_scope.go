@@ -120,7 +120,8 @@ func (r *ResultScopeRepository) create(ctx context.Context, actor ResultScopeAct
 }
 
 // searchedLibraries returns the libraries of the user that can be searched. An
-// external model gets the text of a search only if one of them has allowed it.
+// external model gets the text of a search only if one of them has allowed it, at
+// the address and with the key that it has now.
 func searchedLibraries(ctx context.Context, transaction pgx.Tx, space Space, userID string, options SearchOptions) ([]string, error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT setting.library_id::text
@@ -131,8 +132,8 @@ func searchedLibraries(ctx context.Context, transaction pgx.Tx, space Space, use
 		WHERE setting.enabled AND (cardinality($2::text[]) = 0 OR setting.library_id::text = ANY($2::text[]))
 		  AND (NOT $3 OR EXISTS (
 			SELECT FROM carlina.search_approvals AS approval
-			WHERE approval.library_id = setting.library_id AND approval.space_id = $4::uuid))`,
-		userID, options.LibraryIDs, space.External, space.ID)
+			WHERE approval.library_id = setting.library_id AND approval.space_id = $4::uuid AND approval.provider_config_digest = $5))`,
+		userID, options.LibraryIDs, space.External, space.ID, space.ProviderConfigDigest)
 	if err != nil {
 		return nil, fmt.Errorf("list libraries to search: %w", err)
 	}

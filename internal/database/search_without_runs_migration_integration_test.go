@@ -12,13 +12,13 @@ import (
 
 // Vectors take hours to compute, and cost money with some models. The update has
 // to keep them, and search goes on with the model that most libraries use.
-func TestMigration127KeepsTheVectors(t *testing.T) {
+func TestMigration136KeepsTheVectors(t *testing.T) {
 	pool, err := Open(t.Context(), testpg.Empty(t), PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if err := applyMigrationsThrough(t.Context(), pool, 126); err != nil {
+	if err := applyMigrationsThrough(t.Context(), pool, 135); err != nil {
 		t.Fatal(err)
 	}
 	gallery := testsupport.NewGallery(t, pool, "previews")
@@ -50,7 +50,7 @@ func TestMigration127KeepsTheVectors(t *testing.T) {
 		END $$`); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyMigrationsThrough(t.Context(), pool, 127); err != nil {
+	if err := applyMigrationsThrough(t.Context(), pool, 136); err != nil {
 		t.Fatal(err)
 	}
 	var model string

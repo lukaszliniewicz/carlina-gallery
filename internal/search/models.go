@@ -162,8 +162,9 @@ func (repository *Repository) Models(ctx context.Context) (SearchModels, error) 
 }
 
 // FinishChange lets the next model answer from now on, if every library has
-// allowed it and it knows every photo it may have. Photos that it failed on too
-// often do not hold it up.
+// allowed it and it knows every photo it may have. Photos that it failed on
+// several times do not hold it up, unless they are most of them: then something is
+// wrong with the model, and the present one keeps answering.
 func (repository *Repository) FinishChange(ctx context.Context) (finished bool, err error) {
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		if err := lockModelsTx(ctx, transaction); err != nil {
@@ -185,12 +186,15 @@ func (repository *Repository) FinishChange(ctx context.Context) (finished bool, 
 		}
 		uploads, sources := permissions.lists()
 		var unknown bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM (`+unknownPhotos+` AND `+notGivenUp+`) AS asset WHERE `+visible+`)`,
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM (`+unknownPhotos+` AND `+notFailed+`) AS asset WHERE `+visible+`)`,
 			next, uploads, sources).Scan(&unknown); err != nil {
 			return fmt.Errorf("look for photos that the next search model does not know: %w", err)
 		}
 		if unknown {
 			return nil
+		}
+		if known, err := progress(ctx, transaction, next, "", permissions); err != nil || known.Failed > known.Ready {
+			return err
 		}
 		finished = true
 		return saveModelsTx(ctx, transaction, next, "")
