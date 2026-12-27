@@ -42,6 +42,17 @@ type date struct {
 	from string
 }
 
+// correctedTo is the date that somebody has given a photo, or the one from the file.
+func correctedTo(at *time.Time, offset *int16, dayOnly bool) date {
+	switch {
+	case at == nil:
+		return date{}
+	case dayOnly:
+		return date{*at, offset, "corrected day"}
+	}
+	return date{*at, offset, "correction"}
+}
+
 func (date date) corrected() bool { return date.from == "correction" || date.from == "corrected day" }
 func (date date) dayOnly() bool   { return date.from == "corrected day" || date.from == "day in name" }
 
@@ -98,9 +109,14 @@ func (dating *taken) apply(ctx context.Context, batch *batch) error {
 	var offsets []*int16
 	var days []bool
 	for _, photo := range batch.photos {
-		at, offset, dayOnly, undo, changed := dating.next(now[photo.ID])
-		if !changed {
+		before := now[photo.ID]
+		at, offset, dayOnly, undo, changed := dating.next(before)
+		// Nobody can tell from a shift whether it has been taken back already.
+		if !changed && (dating.shift == 0 || !batch.undoing) {
 			batch.unchanged++
+			continue
+		}
+		if !batch.leave(photo.ID, map[string]any{"taken": before.undo()}, map[string]any{"taken": correctedTo(at, offset, dayOnly).undo()}) {
 			continue
 		}
 		ids, dates, offsets, days = append(ids, photo.ID), append(dates, at), append(offsets, offset), append(days, dayOnly)

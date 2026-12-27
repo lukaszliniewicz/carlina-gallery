@@ -92,6 +92,9 @@ func (batch *batch) changeMarks(ctx context.Context, tables markTables, set func
 			batch.unchanged++
 			continue
 		}
+		if _, left := set(after); !batch.leave(photo.ID, undo, left) {
+			continue
+		}
 		ids, favourites, stars = append(ids, photo.ID), append(favourites, after.favourite), append(stars, after.stars)
 		batch.done(photo.ID, undo)
 	}

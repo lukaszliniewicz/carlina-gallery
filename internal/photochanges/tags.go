@@ -24,6 +24,9 @@ type addTags struct {
 	// asBefore are IDs of tags that somebody has removed although an AI service or
 	// the file says them. They come back as what they were.
 	asBefore []string
+	// insteadOf are IDs of tags that exclude others. If it is not empty, only a photo
+	// that still has one of them gets the other one back.
+	insteadOf []string
 	// knownOnly refuses names that are no tag yet.
 	knownOnly bool
 	known     libraryTags
@@ -183,7 +186,7 @@ func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
 		return err
 	}
 	return batch.changeTags(ctx, tagging.known, func(photo photolist.Seen, now *photoTags) (undo []map[string]any) {
-		var added, back []string
+		var added, back, insteadOf []string
 		chosen, before := map[string]bool{}, maps.Clone(now.own)
 		for _, id := range tagging.asBefore {
 			if index := slices.Index(now.hidden, id); index >= 0 {
@@ -204,19 +207,22 @@ func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
 					}
 				}
 			}
+			if group != "" && len(tagging.insteadOf) > 0 && !slices.Contains(tagging.insteadOf, replaced) {
+				continue
+			}
 			now.own[id] = true
 			if replaced == "" {
 				added = append(added, id)
 				continue
 			}
 			delete(now.own, replaced)
-			back = append(back, replaced)
+			back, insteadOf = append(back, replaced), append(insteadOf, id)
 		}
 		if len(added) > 0 {
 			undo = append(undo, map[string]any{"remove_tags": sortedOnce(added)})
 		}
 		if len(back) > 0 {
-			undo = append(undo, map[string]any{"add_tags": sortedOnce(back)})
+			undo = append(undo, map[string]any{"add_tags": sortedOnce(back), "instead_of": sortedOnce(insteadOf)})
 		}
 		return undo
 	})
@@ -232,7 +238,8 @@ func (tagging *removeTags) apply(ctx context.Context, batch *batch) error {
 					delete(now.own, id)
 					own = append(own, id)
 				}
-				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) {
+				// If a program has given the tag, an AI service may have said the same since.
+				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) && !(wasOwn && batch.undoing) {
 					now.hidden = append(now.hidden, id)
 					said = append(said, id)
 				}
