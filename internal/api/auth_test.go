@@ -21,6 +21,8 @@ import (
 
 var authTestNow = time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)
 
+var authTestKey = identity.KeyPrefix + authTestSecret(7)
+
 func TestLocalLoginSetsProtectedCookies(t *testing.T) {
 	t.Parallel()
 	csrf := authTestSecret(1)
@@ -230,6 +232,7 @@ func authenticatedRequest(method, path, body string, withCSRF bool) *http.Reques
 }
 
 type stubIdentityService struct {
+	stubPrograms
 	identity.Accounts
 	issued         identity.IssuedSession
 	session        identity.Session
@@ -268,6 +271,20 @@ func (service *stubIdentityService) ResolveSession(context.Context, string) (ide
 		return identity.Session{}, service.resolveErr
 	}
 	return service.session, nil
+}
+
+// ResolveKey is for the only key that there is.
+func (service *stubIdentityService) ResolveKey(_ context.Context, key, client string) (identity.Session, error) {
+	service.client = client
+	if service.resolveErr != nil {
+		return identity.Session{}, service.resolveErr
+	}
+	if key != authTestKey {
+		return identity.Session{}, identity.ErrUnauthenticated
+	}
+	session := service.session
+	session.Program = &identity.Program{ID: session.ID, Name: "Tagger", Scopes: service.scopes}
+	return session, nil
 }
 
 func (service *stubIdentityService) RefreshCSRF(context.Context, identity.Session) (string, error) {

@@ -101,6 +101,7 @@ func New(dependencies Dependencies) http.Handler {
 	})
 	registerIdentityRoutes(mux, dependencies)
 	registerAccountRoutes(mux, dependencies)
+	registerProgramRoutes(mux, dependencies)
 	registerSetupRoutes(mux, dependencies)
 	registerMembershipAdministrationRoutes(mux, dependencies)
 	registerOnboardingRoutes(mux, dependencies)

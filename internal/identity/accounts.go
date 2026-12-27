@@ -14,10 +14,11 @@ import (
 
 // Accounts changes passwords and says where somebody is signed in.
 type Accounts interface {
-	// ChangePassword needs the present password, and signs out all other devices.
+	// ChangePassword needs the present password, signs out all other devices, and
+	// ends the keys of programs.
 	ChangePassword(ctx context.Context, session Session, present, next []byte, requestID string) error
 	// SetPassword is for an administrator when somebody has forgotten theirs. It
-	// signs that person out everywhere.
+	// signs that person out everywhere, and ends the keys of their programs.
 	SetPassword(ctx context.Context, session Session, userID string, next []byte, requestID string) error
 	EnableUser(ctx context.Context, session Session, userID, requestID string) error
 	Devices(ctx context.Context, session Session) ([]Device, error)
@@ -267,7 +268,7 @@ func (repository *Repository) replacePassword(ctx context.Context, transaction p
 	if result.RowsAffected() == 0 {
 		return ErrConflict
 	}
-	if _, err := endSessions(ctx, transaction, userID, "", by.ID, "password_changed"); err != nil {
+	if _, err := endSessions(ctx, transaction, userID, "", "", by.ID, "password_changed"); err != nil {
 		return err
 	}
 	return insertAudit(ctx, transaction, by.User.ID, by.ID, "identity.password_changed", "user", userID,
@@ -304,7 +305,7 @@ func (repository *Repository) Devices(ctx context.Context, session Session) ([]D
 		SELECT s.session_id::text, COALESCE(s.client_label, ''), s.created_at, s.last_seen_at, s.session_id = $2::uuid
 		FROM carlina.sessions AS s
 		JOIN carlina.users AS u ON u.user_id = s.user_id AND u.auth_revision = s.auth_revision
-		WHERE s.user_id = $1::uuid AND s.revoked_at IS NULL AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
+		WHERE s.user_id = $1::uuid AND s.kind = 'browser' AND s.revoked_at IS NULL AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
 		ORDER BY s.session_id = $2::uuid DESC, s.last_seen_at DESC, s.session_id`, session.User.ID, session.ID, repository.now().UTC())
 	devices, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Device])
 	if err != nil {
@@ -329,7 +330,7 @@ func (repository *Repository) SignOut(ctx context.Context, session Session, devi
 		if err := repository.holdSession(ctx, transaction, session); err != nil {
 			return err
 		}
-		ended, err := endSessions(ctx, transaction, session.User.ID, deviceID, kept, "signed_out_elsewhere")
+		ended, err := endSessions(ctx, transaction, session.User.ID, "browser", deviceID, kept, "signed_out_elsewhere")
 		if err != nil || ended == 0 {
 			return err // a device that is signed out already is what the person wants
 		}
@@ -338,13 +339,14 @@ func (repository *Repository) SignOut(ctx context.Context, session Session, devi
 	})
 }
 
-// endSessions ends one session of a person, or all but one, or all.
-func endSessions(ctx context.Context, transaction pgx.Tx, userID, only, except, reason string) (int64, error) {
+// endSessions ends one session of a person, or all but one, or all, of one kind or
+// of both.
+func endSessions(ctx context.Context, transaction pgx.Tx, userID, kind, only, except, reason string) (int64, error) {
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.sessions
-		SET revoked_at = clock_timestamp(), revocation_reason = $4
-		WHERE user_id = $1::uuid AND revoked_at IS NULL
-		  AND ($2 = '' OR session_id::text = $2) AND session_id::text <> $3`, userID, only, except, reason)
+		SET revoked_at = clock_timestamp(), revocation_reason = $5
+		WHERE user_id = $1::uuid AND revoked_at IS NULL AND ($2 = '' OR kind = $2)
+		  AND ($3 = '' OR session_id::text = $3) AND session_id::text <> $4`, userID, kind, only, except, reason)
 	if err != nil {
 		return 0, fmt.Errorf("end sessions: %w", err)
 	}
