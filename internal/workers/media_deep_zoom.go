@@ -220,7 +220,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			}, summary)
 		}
 		committed, commitErr := destinationStore.Commit(jobContext, staged, targetTile.ObjectKey)
-		worker.abortDerivativeStage(destinationStore, staged)
+		abortStage(destinationStore, staged)
 		if commitErr != nil {
 			if jobContext.Err() != nil {
 				return worker.recordDeepZoomPyramidInterruption(lease, summary)
@@ -498,4 +498,11 @@ func (worker *MediaWorker) recordDeepZoomPyramidFailure(ctx context.Context, lea
 		return fmt.Errorf("record media deep-zoom pyramid failure: %w", err)
 	}
 	return countMediaFailure(job, summary)
+}
+
+// abortStage removes a staged file, also when the job was stopped.
+func abortStage(store storage.ObjectStore, staged storage.StagedObject) {
+	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = store.Abort(cleanupContext, staged)
 }

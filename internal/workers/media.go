@@ -44,22 +44,10 @@ type captureDateCandidateBackfillProcessor interface {
 	FailCaptureDateCandidateBackfill(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
 }
 
-type backgroundPregenerationProcessor interface {
-	ReapExpiredBackgroundPregeneration(context.Context, int) (int, error)
-	ProcessBackgroundPregeneration(context.Context, jobs.Job) (jobs.State, error)
-}
-
 // DerivativeTransformer is the narrow native-code boundary used by the media
 // worker after catalog authorization and immutable source resolution.
 type DerivativeTransformer interface {
 	Transform(context.Context, media.DerivativeRequest) (media.DerivativeOutput, error)
-}
-
-// DerivativeBatchTransformer opens one verified display-oriented source for
-// several ordered outputs. The legacy one-target interface remains separate
-// so v1 and exact dependency behavior cannot be reinterpreted accidentally.
-type DerivativeBatchTransformer interface {
-	BeginBatch(context.Context, media.DerivativeSource, []media.DerivativeBatchTarget) (media.DerivativeBatch, error)
 }
 
 // DeepZoomTransformer is a sibling native boundary for a complete bounded
@@ -76,7 +64,6 @@ type MediaOptions struct {
 	JobTimeout                 time.Duration
 	MaximumConcurrentJobs      int
 	DerivativeTransformer      DerivativeTransformer
-	DerivativeBatchTransformer DerivativeBatchTransformer
 	DeepZoomTransformer        DeepZoomTransformer
 	Previews                   *previews.Repository
 	PreviewRenderer            PreviewRenderer
@@ -105,13 +92,11 @@ type MediaWorker struct {
 	stores                       map[string]storage.ObjectStore
 	inspector                    mediaInspector
 	transformer                  DerivativeTransformer
-	batchTransformer             DerivativeBatchTransformer
 	deepZoomTransformer          DeepZoomTransformer
 	decodeBudget                 *semaphore.Weighted
 	inspectionBudget             *semaphore.Weighted
 	captureTimezone              capturetime.MediaReprocessor
 	captureDateCandidateBackfill captureDateCandidateBackfillProcessor
-	backgroundPregeneration      backgroundPregenerationProcessor
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -167,11 +152,6 @@ func NewMedia(
 		options.MaximumDecodeBytes < inspectionDecodeReservationBytes+(512<<20) {
 		return nil, fmt.Errorf("concurrent media decode budget must leave inspection headroom plus one derivative reservation")
 	}
-	if options.DerivativeBatchTransformer == nil {
-		if transformer, ok := options.DerivativeTransformer.(DerivativeBatchTransformer); ok {
-			options.DerivativeBatchTransformer = transformer
-		}
-	}
 	if options.DeepZoomTransformer == nil {
 		if transformer, ok := options.DerivativeTransformer.(DeepZoomTransformer); ok {
 			options.DeepZoomTransformer = transformer
@@ -199,11 +179,10 @@ func NewMedia(
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
 		inspector: inspector, transformer: options.DerivativeTransformer,
-		batchTransformer: options.DerivativeBatchTransformer, deepZoomTransformer: options.DeepZoomTransformer,
-		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
+		deepZoomTransformer: options.DeepZoomTransformer,
+		decodeBudget:        decodeBudget, inspectionBudget: inspectionBudget, options: options,
 		captureTimezone:              options.CaptureTimezoneReprocessor,
 		captureDateCandidateBackfill: catalogRepository,
-		backgroundPregeneration:      catalogRepository,
 	}
 	return worker, nil
 }
@@ -231,9 +210,6 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 		return MediaSummary{}, fmt.Errorf("media maximum jobs must be between 1 and 10000")
 	}
 	recoveryLimit := min(maximumJobs, 1000)
-	if _, err := worker.backgroundPregeneration.ReapExpiredBackgroundPregeneration(ctx, recoveryLimit); err != nil {
-		return MediaSummary{}, fmt.Errorf("reap expired background pregeneration: %w", err)
-	}
 	if _, err := worker.catalog.ReapExpiredInspections(ctx, recoveryLimit); err != nil {
 		return MediaSummary{}, fmt.Errorf("reap expired media inspections: %w", err)
 	}
@@ -249,6 +225,15 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 				job, found, err := worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 				if err != nil {
 					return jobs.Job{}, false, fmt.Errorf("claim interactive media job: %w", err)
+				}
+				if found {
+					return job, true, nil
+				}
+				// Previews of a photo take about a second, so a new photo does not
+				// wait long for the lane.
+				job, found, err = worker.jobs.ClaimKind(claimContext, "media", previews.JobKind, worker.options.WorkerID)
+				if err != nil {
+					return jobs.Job{}, false, fmt.Errorf("claim preview job in the lane for inspections: %w", err)
 				}
 				return job, found, nil
 			}
@@ -280,9 +265,9 @@ type mediaJobProcessor func(context.Context, jobs.Job, *MediaSummary) error
 // runMediaJobs reserves one slot for inspection jobs whenever concurrency is
 // at least two. Background work may occupy only the other slots, so a large
 // derivative waiting on decode admission cannot make a newly queued
-// inspection wait for another derivative to finish. While background work is
-// active, the unused inspection lane polls at a bounded cadence instead of
-// claiming lower-priority work.
+// inspection wait for another derivative to finish. The claimer may lend the
+// slot to short work. While background work is active and there is neither, the
+// unused inspection lane polls at a bounded cadence.
 func runMediaJobs(
 	ctx context.Context,
 	maximumJobs int,
@@ -368,8 +353,8 @@ func runMediaJobs(
 			generalQueueEmpty = true
 		}
 
-		// An active background job keeps one capacity slot exclusively for an
-		// inspection. Poll rather than filling it with another automatic job.
+		// An active background job keeps one capacity slot for an inspection or
+		// what the claimer lends it to. Poll rather than filling it with any job.
 		shouldPollInspection := maximumConcurrentJobs >= 2 && activeGeneral > 0 &&
 			activeInspection == 0 && active < maximumConcurrentJobs
 		if shouldPollInspection {
@@ -452,8 +437,6 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processInspection(jobContext, job, summary)
 	case "media.derivative":
 		return worker.processDerivative(jobContext, job, summary)
-	case "media.derivative_operation":
-		return worker.processDerivativeOperation(jobContext, job, summary)
 	case previews.JobKind:
 		return worker.processPreview(jobContext, job, summary)
 	case mediaDeepZoomPyramidJobKind:
@@ -464,42 +447,11 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processCaptureTimezoneReprocess(jobContext, job, summary)
 	case catalog.CandidateBackfillJobKind:
 		return worker.processCaptureDateCandidateBackfill(jobContext, job, summary)
-	case catalog.BackgroundPregenerationJobKind:
-		return worker.processBackgroundPregeneration(jobContext, job, summary)
 	default:
 		return worker.recordGenericFailure(jobContext, job.CurrentLease(), jobs.Failure{
 			Code: "media.unsupported_job", Message: "unsupported media job kind", Retryable: false,
 		}, summary)
 	}
-}
-
-func (worker *MediaWorker) processBackgroundPregeneration(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.backgroundPregeneration == nil {
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.background_pregeneration_unavailable", Message: "background pregeneration processor is unavailable", Retryable: true}, summary)
-	}
-	state, err := worker.backgroundPregeneration.ProcessBackgroundPregeneration(ctx, job)
-	if err != nil {
-		lease := job.CurrentLease()
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			return worker.recordGenericFailure(cleanupContext, lease, jobs.Failure{
-				Code: "media.worker_stopped", Message: "media worker stopped before background pregeneration completion", Retryable: true,
-			}, summary)
-		}
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.background_pregeneration_failed", Message: "background pregeneration failed", Retryable: true}, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("background pregeneration returned job state %q", state)
-	}
-	return nil
 }
 
 func (worker *MediaWorker) processCaptureDateCandidateBackfill(ctx context.Context, job jobs.Job, summary *MediaSummary) error {

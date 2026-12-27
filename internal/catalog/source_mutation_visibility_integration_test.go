@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -72,19 +72,8 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	if _, err = browser.DeepZoomInfo(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pending DeepZoomInfo = %v, want ErrNotFound", err)
 	}
-	var derivativeJobsBefore int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.jobs WHERE queue='media' AND kind='media.derivative'`).Scan(&derivativeJobsBefore); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = browser.RequestDerivatives(ctx, fixture.UserID, fixture.ManagedAssetID, DerivativeRequest{Recipe: "catalogue", Formats: []string{"jpeg"}}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("pending RequestDerivatives = %v, want ErrNotFound", err)
-	}
-	var derivativeJobsAfter int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.jobs WHERE queue='media' AND kind='media.derivative'`).Scan(&derivativeJobsAfter); err != nil {
-		t.Fatal(err)
-	}
-	if derivativeJobsAfter != derivativeJobsBefore {
-		t.Fatalf("pending RequestDerivatives changed derivative job count %d -> %d", derivativeJobsBefore, derivativeJobsAfter)
+	if photos, err := browser.RequestPreviews(ctx, fixture.UserID, []string{fixture.ManagedAssetID}, false, previews.PriorityOpen); err != nil || len(photos) != 0 {
+		t.Fatalf("pending RequestPreviews = %+v, %v, want nothing", photos, err)
 	}
 
 	trashJobID, err := sourceMutationJobID(ctx, pool, trashStatus.ActiveMutation.MutationID)
@@ -124,92 +113,6 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertManagedTimelinePresence(t, ctx, browser, fixture, true)
-
-	// A browser derivative request that is already past its lock-free discovery
-	// must wait for the lifecycle fence, then observe the pending state; it may
-	// not schedule work after the source mutation has won the race. Holding the
-	// asset row queues the trash command first and the request behind it.
-	var derivativeCountBefore int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID).Scan(&derivativeCountBefore); err != nil {
-		t.Fatal(err)
-	}
-	assetLock, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer assetLock.Rollback(context.Background()) //nolint:errcheck
-	if _, err = assetLock.Exec(ctx, `SELECT asset_id FROM carlina.assets WHERE asset_id=$1::uuid FOR UPDATE`, fixture.ManagedAssetID); err != nil {
-		t.Fatal(err)
-	}
-	var raceStatus sourcemutation.Status
-	trashDone := make(chan error, 1)
-	go func() {
-		var trashErr error
-		raceStatus, trashErr = mutationRepository.Apply(ctx, mutationActor, sourcemutation.Input{
-			AssetID: fixture.ManagedAssetID, ExpectedRevisionID: fixture.ManagedRevisionID,
-			ExpectedGeneration: 4, Operation: sourcemutation.Trash,
-			IdempotencyKey: "catalog-race-trash-" + suffix,
-		})
-		trashDone <- trashErr
-	}()
-	waitForLockWaiters(t, ctx, pool, 1)
-	requestDone := make(chan error, 1)
-	go func() {
-		_, requestErr := browser.RequestDerivatives(ctx, fixture.UserID, fixture.ManagedAssetID, DerivativeRequest{
-			Recipe: "catalogue", Formats: []string{"jpeg"},
-		})
-		requestDone <- requestErr
-	}()
-	waitForLockWaiters(t, ctx, pool, 2)
-	if err = assetLock.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err = <-trashDone; err != nil {
-		t.Fatalf("second trash for derivative preclaim race = %v", err)
-	}
-	if requestErr := <-requestDone; !errors.Is(requestErr, ErrNotFound) {
-		t.Fatalf("derivative request after pending lock release = %v, want ErrNotFound", requestErr)
-	}
-	var derivativeCountAfter int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID).Scan(&derivativeCountAfter); err != nil {
-		t.Fatal(err)
-	}
-	if derivativeCountAfter != derivativeCountBefore {
-		t.Fatalf("pending derivative preclaim scheduled %d rows, want unchanged %d", derivativeCountAfter, derivativeCountBefore)
-	}
-	raceJobID, err := sourceMutationJobID(ctx, pool, raceStatus.ActiveMutation.MutationID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, err = claimCatalogJobByID(ctx, pool, jobRepository, raceJobID,
-		"source", "source.mutation", "catalog-source-mutation-race-cleanup", time.Minute)
-	if err != nil {
-		t.Fatalf("claim derivative preclaim cleanup mutation = %+v, err=%v", claimed, err)
-	}
-	if err = mutationRepository.ProcessSourceMutation(ctx, claimed); err != nil {
-		t.Fatalf("complete derivative preclaim cleanup mutation = %v", err)
-	}
-}
-
-// waitForLockWaiters waits until this database has the wanted number of
-// sessions queued on a lock.
-func waitForLockWaiters(t *testing.T, ctx context.Context, pool *pgxpool.Pool, want int) {
-	t.Helper()
-	for {
-		var waiting int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting >= want {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("lock waiters = %d, want %d", waiting, want)
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
 }
 
 func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T) {

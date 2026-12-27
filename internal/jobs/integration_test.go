@@ -48,7 +48,7 @@ func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 		claimQueue := queue("claim-kind")
 		for _, request := range []EnqueueRequest{
 			{
-				Queue: claimQueue, Kind: "media.derivative_operation", Priority: 1,
+				Queue: claimQueue, Kind: "media.derivative", Priority: 1,
 				IdempotencyKey: key("claim-kind-background"),
 			},
 			{
@@ -74,7 +74,7 @@ func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 		}
 
 		background, found, err := repository.ClaimExcludingKind(ctx, claimQueue, "media.inspect", "worker-general")
-		if err != nil || !found || background.Kind != "media.derivative_operation" || background.Priority != 1 {
+		if err != nil || !found || background.Kind != "media.derivative" || background.Priority != 1 {
 			t.Fatalf("ClaimExcludingKind(background) = %+v, %t, %v", background, found, err)
 		}
 		if _, err := repository.Complete(ctx, background.CurrentLease(), Completion{}); err != nil {

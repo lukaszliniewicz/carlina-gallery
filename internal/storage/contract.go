@@ -69,22 +69,12 @@ type ObjectStore interface {
 	Probe(context.Context) error
 }
 
-// PairCommitter is an optional capability for publishing two staged objects.
-// Success means both destinations are durable and both staging names have been
-// durably consumed. An error returns zero results and may leave unreferenced
-// immutable destination links; callers must Abort both stages, even when a name
-// is already absent, so a failed staging-directory barrier can be retried.
-// Byte-identical duplicate keys are valid; duplicate staged handles are not.
-type PairCommitter interface {
-	CommitPair(context.Context, [2]StagedObject, [2]string) ([2]ObjectInfo, error)
-}
-
-// ReclamationGuard is an optional capability excluding Commit and CommitPair
-// across every current-version writer using the same store. The exclusion lasts
-// until the callback returns or panics, independently of cancellation or database
-// leases. The callback may Stat, Open and Delete; it must not call Commit,
-// CommitPair or WithReclamationGuard, which are not reentrant. Stores without
-// this capability must be treated as ErrReclamationUnsupported by reclaimers.
+// ReclamationGuard is an optional capability excluding Commit across every
+// current-version writer using the same store. The exclusion lasts until the
+// callback returns or panics, independently of cancellation or database leases.
+// The callback may Stat, Open and Delete; it must not call Commit or
+// WithReclamationGuard, which are not reentrant. Stores without this capability
+// must be treated as ErrReclamationUnsupported by reclaimers.
 type ReclamationGuard interface {
 	WithReclamationGuard(context.Context, func() error) error
 }

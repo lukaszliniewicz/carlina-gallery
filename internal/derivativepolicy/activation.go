@@ -6,15 +6,51 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // ActivationInput is the one explicit, future-only selection command. It
 // deliberately contains neither media identities nor any retrospective work.
+var (
+	ErrAccessDenied   = errors.New("derivative policy access is not permitted")
+	ErrInvalidInput   = errors.New("derivative policy input is invalid")
+	ErrUnavailable    = errors.New("derivative policy is unavailable")
+	ErrConflict       = errors.New("derivative policy activation conflicts")
+	ErrReplayConflict = errors.New("derivative policy activation idempotency replay conflicts")
+	statusUUID        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	statusDigest      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Actor is a resolved session. It is checked again in the transaction.
+type Actor struct {
+	UserID    string
+	SessionID string
+	CSRFHash  string
+	RequestID string
+}
+
+// Status names the policy generation of a library.
+type Status struct {
+	Generation int64
+}
+
+// Repository gives a library a new generation of its policy. Only tests do that
+// now: those of search and AI, which must notice the change.
+type Repository struct{ pool *pgxpool.Pool }
+
+func NewRepository(pool *pgxpool.Pool) (*Repository, error) {
+	if pool == nil {
+		return nil, errors.New("derivative policy repository requires a database")
+	}
+	return &Repository{pool: pool}, nil
+}
+
 type ActivationInput struct {
 	LibraryID          string
 	ExpectedGeneration int64
@@ -63,7 +99,7 @@ func (repository *Repository) Activate(ctx context.Context, actor Actor, input A
 		if err := tx.Commit(ctx); err != nil {
 			return Status{}, mapActivationDBError(err)
 		}
-		return repository.Status(ctx, actor, library)
+		return Status{Generation: input.ExpectedGeneration + 1}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, fmt.Errorf("lock derivative policy replay: %w", err)
@@ -114,7 +150,7 @@ func (repository *Repository) Activate(ctx context.Context, actor Actor, input A
 	if err = tx.Commit(ctx); err != nil {
 		return Status{}, mapActivationDBError(err)
 	}
-	return repository.Status(ctx, actor, library)
+	return Status{Generation: currentGeneration + 1}, nil
 }
 
 func requireActivationActor(ctx context.Context, tx pgx.Tx, actor Actor, libraryID string) error {
@@ -168,4 +204,20 @@ func mapActivationDBError(err error) error {
 		return ErrConflict
 	}
 	return fmt.Errorf("persist derivative policy activation: %w", err)
+}
+
+func normalizeStatusActor(actor Actor) Actor {
+	actor.UserID = strings.ToLower(strings.TrimSpace(actor.UserID))
+	actor.SessionID = strings.ToLower(strings.TrimSpace(actor.SessionID))
+	actor.CSRFHash = strings.ToLower(strings.TrimSpace(actor.CSRFHash))
+	actor.RequestID = strings.TrimSpace(actor.RequestID)
+	return actor
+}
+
+func validStatusActor(actor Actor) bool {
+	return validStatusUUID(actor.UserID) && validStatusUUID(actor.SessionID) && statusDigest.MatchString(actor.CSRFHash)
+}
+
+func validStatusUUID(value string) bool {
+	return value == strings.ToLower(value) && statusUUID.MatchString(value)
 }

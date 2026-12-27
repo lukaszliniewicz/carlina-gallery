@@ -7,9 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +42,7 @@ type previewFixture struct {
 	store    *storage.LocalStore
 	root     string
 	worker   *MediaWorker
+	photos   int
 	// before runs in place of rendering and may refuse it.
 	before func(context.Context) error
 }
@@ -91,12 +95,14 @@ func (f *previewFixture) RenderPreviews(
 // photo adds a photo with a file and asks for its previews.
 func (f *previewFixture) photo(t *testing.T) testsupport.Photo {
 	t.Helper()
-	content := []byte("an original")
+	f.photos++
+	name := fmt.Sprintf("photo-%d.jpg", f.photos)
+	content := []byte("the original of " + name)
 	digest := sha256.Sum256(content)
 	photo := f.AddPhoto(t, testsupport.Original{
-		ObjectKey: "originals/photo.jpg", SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(content)), Width: 3, Height: 2,
+		ObjectKey: "originals/" + name, SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(content)), Width: 3, Height: 2,
 	})
-	path := filepath.Join(f.root, "originals", "photo.jpg")
+	path := filepath.Join(f.root, "originals", name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +172,32 @@ func (f *previewFixture) files(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	return files
+}
+
+func TestPreviewsUseTheLaneForInspectionsWhileItIsFree(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.worker.options.MaximumConcurrentJobs = 2
+	// Every renderer waits for the other one, so this ends only if both run at
+	// the same time.
+	var both sync.WaitGroup
+	both.Add(2)
+	f.before = func(ctx context.Context) error {
+		both.Done()
+		together := make(chan struct{})
+		go func() { both.Wait(); close(together) }()
+		select {
+		case <-together:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New("the second lane stayed empty")
+		}
+	}
+	f.photo(t)
+	f.photo(t)
+	summary, err := f.worker.RunOnce(t.Context(), 2)
+	if want := (MediaSummary{Claimed: 2, Succeeded: 2}); err != nil || summary != want {
+		t.Fatalf("worker = %+v, %v, want %+v", summary, err, want)
+	}
 }
 
 func TestPreviewWorkerPublishesFiles(t *testing.T) {

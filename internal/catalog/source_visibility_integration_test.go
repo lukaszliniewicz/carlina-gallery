@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -280,81 +279,42 @@ func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	storeKey := "catalog.derivative-authority." + suffix
-	store, err := storage.NewLocalStore(storeKey, filepath.Join(t.TempDir(), "objects"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, fixture.ManagedRevisionID, fixture.SourceRevisionID)
-	repository, err := New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dependencyScope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
-	if err != nil {
-		t.Fatal(err)
-	}
+	scope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
 	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := DerivativeRequest{Recipe: "lightbox", Formats: []string{"jpeg"}}
-	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, request.Recipe, request.Formats[0])
+	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, "lightbox", "jpeg")
+	ensure := func() error {
+		return pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+			_, err := EnsureDerivativeDependencyTx(ctx, transaction, jobRepository, DerivativeDependencyRequest{
+				RevisionID: fixture.SourceRevisionID, AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
+				PolicyID: scope.PolicyID, PolicyBindingID: scope.BindingID, PolicyBindingGeneration: scope.Generation,
+				PolicyDefinitionDigest: scope.DefinitionDigest, RecipeKey: "lightbox", FormatKey: "jpeg",
+			})
+			return err
+		})
+	}
 
 	mustCatalogVisibilityExec(t, ctx, pool, `
 		UPDATE carlina.source_grants
 		SET state = 'revoked', revoked_at = clock_timestamp()
 		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
 	before := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID)
-	beforeAll := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID)
-	if _, err := browser.RequestDerivatives(ctx, fixture.UserID, fixture.SourceAssetID, request); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("RequestDerivatives() after source revoke error = %v, want ErrNotFound", err)
+	if err := ensure(); !errors.Is(err, ErrSourceAuthorityLost) {
+		t.Fatalf("dependency after source revoke = %v, want ErrSourceAuthorityLost", err)
 	}
 	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != before {
-		t.Fatalf("RequestDerivatives() after source revoke made %d attempts, want %d", got, before)
-	}
-
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scheduled, ensureErr := EnsureDerivativeDependencyTx(ctx, transaction, jobRepository, DerivativeDependencyRequest{
-		RevisionID: fixture.SourceRevisionID, AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
-		PolicyID: dependencyScope.PolicyID, PolicyBindingID: dependencyScope.BindingID,
-		PolicyBindingGeneration: dependencyScope.Generation, PolicyDefinitionDigest: dependencyScope.DefinitionDigest,
-		RecipeKey: request.Recipe, FormatKey: request.Formats[0],
-	})
-	if rollbackErr := transaction.Rollback(ctx); rollbackErr != nil {
-		t.Fatal(rollbackErr)
-	}
-	if scheduled || !errors.Is(ensureErr, ErrSourceAuthorityLost) {
-		t.Fatalf("EnsureDerivativeDependencyTx() after source revoke = scheduled=%t, error=%v", scheduled, ensureErr)
-	}
-
-	transaction, err = pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.enqueueAutomaticDerivatives(ctx, transaction,
-		inspectionTargetFixture(t, ctx, pool, fixture.SourceRevisionID)); err != nil {
-		_ = transaction.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID); got != beforeAll {
-		t.Fatalf("automatic scheduling after source revoke made %d source attempts, want %d", got, beforeAll)
+		t.Fatalf("source revoke left %d attempts, want %d", got, before)
 	}
 
 	mustCatalogVisibilityExec(t, ctx, pool, `
 		UPDATE carlina.source_grants
 		SET state = 'active', revoked_at = NULL
 		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-	first, err := browser.RequestDerivatives(ctx, fixture.UserID, fixture.SourceAssetID, request)
-	if err != nil || !first.Created || len(first.Items) != 1 || first.Items[0].State != "queued" {
-		t.Fatalf("RequestDerivatives() after reauthorization = %+v, %v", first, err)
+	if err := ensure(); err != nil {
+		t.Fatalf("dependency after reauthorisation: %v", err)
 	}
 	var firstJobID string
 	if err := pool.QueryRow(ctx, `
@@ -368,12 +328,11 @@ func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
 	if _, err := jobRepository.RequestCancellation(ctx, firstJobID); err != nil {
 		t.Fatal(err)
 	}
-	second, err := browser.RequestDerivatives(ctx, fixture.UserID, fixture.SourceAssetID, request)
-	if err != nil || !second.Created || len(second.Items) != 1 || second.Items[0].State != "queued" {
-		t.Fatalf("RequestDerivatives() after cancelled lazy attempt = %+v, %v", second, err)
+	if err := ensure(); err != nil {
+		t.Fatalf("dependency after a cancelled attempt: %v", err)
 	}
 	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != before+2 {
-		t.Fatalf("lazy reauthorization attempts = %d, want %d", got, before+2)
+		t.Fatalf("attempts after reauthorisation = %d, want %d", got, before+2)
 	}
 }
 
@@ -437,135 +396,7 @@ func TestDerivativePublicationLocksSourceAuthorityWitnesses(t *testing.T) {
 	}
 }
 
-func TestExplicitDerivativePlanRecoversCancelledSourceAttempt(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 8, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	storeKey := "catalog.automatic-recovery." + suffix
-	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, fixture.ManagedRevisionID, fixture.SourceRevisionID)
-	repository, err := New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, "micro", "jpeg")
-	target := inspectionTargetFixture(t, ctx, pool, fixture.SourceRevisionID)
-	if err := scheduleExplicitTypedDerivativePlan(ctx, repository, pool, target); err != nil {
-		t.Fatal(err)
-	}
-	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != 1 {
-		t.Fatalf("initial explicit-plan attempt count = %d, want 1", got)
-	}
-	var cancelledJobID string
-	if err := pool.QueryRow(ctx, `
-		SELECT COALESCE(derivative.job_id, operation.job_id)::text
-		FROM carlina.derivatives AS derivative
-		LEFT JOIN carlina.derivative_operations AS operation ON operation.operation_id=derivative.operation_id
-		WHERE derivative.revision_id = $1::uuid AND derivative.variant_id = $2::uuid
-		ORDER BY derivative.generation DESC LIMIT 1
-	`, fixture.SourceRevisionID, variantID).Scan(&cancelledJobID); err != nil {
-		t.Fatal(err)
-	}
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants
-		SET state = 'revoked', revoked_at = clock_timestamp()
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-	if cancelled, err := jobRepository.RequestCancellation(ctx, cancelledJobID); err != nil || cancelled.State != jobs.StateCancelled {
-		t.Fatalf("RequestCancellation(source-revoked automatic job) = %+v, %v", cancelled, err)
-	}
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants
-		SET state = 'active', revoked_at = NULL
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-
-	errorsByReconciler := make(chan error, 2)
-	var reconcilerGroup sync.WaitGroup
-	for range 2 {
-		reconcilerGroup.Add(1)
-		go func() {
-			defer reconcilerGroup.Done()
-			errorsByReconciler <- scheduleExplicitTypedDerivativePlan(ctx, repository, pool, target)
-		}()
-	}
-	reconcilerGroup.Wait()
-	close(errorsByReconciler)
-	for reconcileErr := range errorsByReconciler {
-		if reconcileErr != nil {
-			t.Fatal(reconcileErr)
-		}
-	}
-	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != 2 {
-		t.Fatalf("concurrent automatic reconciliation attempts = %d, want 2", got)
-	}
-	var generation int
-	var state string
-	if err := pool.QueryRow(ctx, `
-		SELECT derivative.generation, COALESCE(job.state, operation_job.state)
-		FROM carlina.derivatives AS derivative
-		LEFT JOIN carlina.jobs AS job ON job.job_id = derivative.job_id
-		LEFT JOIN carlina.derivative_operations AS operation ON operation.operation_id=derivative.operation_id
-		LEFT JOIN carlina.jobs AS operation_job ON operation_job.job_id=operation.job_id
-		WHERE derivative.revision_id = $1::uuid AND derivative.variant_id = $2::uuid
-		ORDER BY derivative.generation DESC LIMIT 1
-	`, fixture.SourceRevisionID, variantID).Scan(&generation, &state); err != nil {
-		t.Fatal(err)
-	}
-	if generation <= 1 || state != string(jobs.StateQueued) {
-		t.Fatalf("reconciled automatic attempt generation=%d state=%s, want a queued successor generation", generation, state)
-	}
-}
-
-func scheduleExplicitTypedDerivativePlan(ctx context.Context, repository *Repository, pool *pgxpool.Pool, target InspectionTarget) error {
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	if _, err := scheduleTypedDerivativePlanForTestTx(ctx, repository, transaction, target); err != nil {
-		return err
-	}
-	return transaction.Commit(ctx)
-}
-
 const sourceVisibilityCleanupTimeout = 5 * time.Second
-
-// cleanupQueuedSourceVisibilityDerivativeJobs leaves shared integration
-// databases free of fixture-owned work even if an assertion aborts a test.
-// It intentionally ignores the affected-row count: successful tests consume
-// every queued attempt themselves.
-func cleanupQueuedSourceVisibilityDerivativeJobs(t *testing.T, pool *pgxpool.Pool, revisionIDs ...string) {
-	t.Helper()
-	ownedRevisionIDs := append([]string(nil), revisionIDs...)
-	t.Cleanup(func() {
-		cleanupContext, cancel := context.WithTimeout(context.Background(), sourceVisibilityCleanupTimeout)
-		defer cancel()
-		if _, err := pool.Exec(cleanupContext, `
-			UPDATE carlina.jobs AS job
-			SET state = 'cancelled', cancel_requested_at = clock_timestamp(),
-				finished_at = clock_timestamp(), updated_at = clock_timestamp()
-			FROM carlina.derivatives AS derivative
-			WHERE derivative.job_id = job.job_id
-			  AND derivative.revision_id = ANY($1::uuid[])
-			  AND job.queue = 'media' AND job.kind = 'media.derivative'
-			  AND job.state = 'queued'
-		`, ownedRevisionIDs); err != nil {
-			t.Errorf("cleanup queued source-visibility derivative jobs: %v", err)
-		}
-	})
-}
 
 // cleanupSourceVisibilityJob is limited to a single fixture backfill job.
 // RequestCancellation is terminal-idempotent, so this remains safe after the
@@ -724,7 +555,7 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 	} else if len(sourceFilenames) > 1 {
 		t.Fatal("catalog source visibility fixture accepts at most one source filename")
 	}
-	v2PolicyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
+	v2PolicyID := ensureV3Policy(t, ctx, pool)
 	transaction, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -16,12 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
@@ -43,11 +44,14 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 
-	for _, kind := range []string{"inspection", "operation"} {
+	for _, kind := range []string{"inspection", "preview"} {
 		t.Run(kind+" is eligible immediately with all other job fields preserved", func(t *testing.T) {
 			fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+kind)
 			consumer := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+kind, kind)
-			assertRevisionInputPriorityDeferred(t, ctx, repository, consumer, fixture.RevisionID)
+			// A preview waits a minute instead of two seconds.
+			if input, err := repository.AcquireRevisionSourceInput(ctx, consumer, fixture.RevisionID); err != nil || input.DeferredJob == nil {
+				t.Fatalf("AcquireRevisionSourceInput() = %+v, %v; want a deferred job", input, err)
+			}
 			producer, request, reservation := prepareRevisionInputWakePublication(t, ctx, pool, repository, queue, fixture, suffix+kind)
 			before := snapshotRevisionInputWakeJob(t, ctx, pool, queue, consumer.JobID)
 			if err := repository.PublishReacquiredSourceInput(ctx, producer, request, reservation); err != nil {
@@ -137,7 +141,7 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "wrong_kind":
-				if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET kind='media.derivative_operation' WHERE job_id=$1::uuid`, consumer.JobID); err != nil {
+				if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET kind='media.other' WHERE job_id=$1::uuid`, consumer.JobID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -248,29 +252,24 @@ func newRevisionInputWakeConsumer(t *testing.T, ctx context.Context, pool *pgxpo
 	if kind == "inspection" {
 		return newRevisionSourceInputInspectionLease(t, ctx, pool, queue, fixture, suffix)
 	}
-	policyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
-	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, fixture.LibraryID, policyID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions
+		SET state='ready', inspection_version='fixture-v1', inspected_at=clock_timestamp(),
+			source_width=32, source_height=24, width=32, height=24, orientation=1
+		WHERE revision_id=$1::uuid`, fixture.RevisionID); err != nil {
 		t.Fatal(err)
 	}
-	target := readyInspectionTarget(t, ctx, pool, schema54Asset{AssetID: fixture.AssetID, RevisionID: fixture.RevisionID, BlobID: fixture.SourceBlobID, SHA256: fixture.SHA256})
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	operation, err := scheduleTypedDerivativePlanForTestTx(ctx, repository, transaction, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		_, err := previews.Request(ctx, transaction, []string{fixture.AssetID}, false, previews.PriorityNew)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var jobID string
-	if err := pool.QueryRow(ctx, `SELECT job_id::text FROM carlina.derivative_operations WHERE operation_id=$1::uuid`, operation.OperationID).Scan(&jobID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT job_id::text FROM carlina.jobs WHERE idempotency_key='preview:' || $1`, fixture.AssetID).Scan(&jobID); err != nil {
 		t.Fatal(err)
 	}
 	fixture.trackJob(jobID)
-	return claimRevisionSourceInputJobByID(t, ctx, pool, queue, jobID, "media", "media.derivative_operation", suffix+"operation")
+	return claimRevisionSourceInputJobByID(t, ctx, pool, queue, jobID, "media", previews.JobKind, suffix+"preview")
 }
 
 func prepareRevisionInputWakePublication(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository, queue *jobs.Repository, fixture revisionSourceInputFixture, suffix string) (jobs.Lease, SourceInputRequest, SourceInputReservation) {

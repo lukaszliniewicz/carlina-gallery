@@ -12,172 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
-func TestDerivativeAvailableRecoveryConcurrentGroupPostgreSQL(t *testing.T) {
-	f := newDerivativeAvailableRecoveryFixture(t, false)
-	initial, err := f.scheduleGroup()
-	if err != nil || !initial.Created {
-		t.Fatalf("initial group: %+v, %v", initial, err)
-	}
-	claim, target := f.claimGroup(t, initial.OperationID)
-	for _, item := range target.Items {
-		artifact := f.commitArtifact(t, derivativeOperationItemTarget(target, item))
-		if err := f.repository.PublishDerivativeOperationTarget(f.ctx, claim.CurrentLease(), target, item, artifact); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.repository.CompleteDerivativeOperation(f.ctx, claim.CurrentLease(), target); err != nil {
-		t.Fatal(err)
-	}
-	before := f.operationSnapshot(t, initial.OperationID)
-	if ready, err := f.scheduleGroup(); err != nil || ready.Created || ready.OperationID != initial.OperationID {
-		t.Fatalf("all-ready scheduling: %+v, %v", ready, err)
-	}
-	first := target.Items[0]
-	oldBlobID, oldVerified := f.orphanOutput(t, first.DerivativeID)
-	if err := f.store.Delete(f.ctx, f.commitArtifact(t, derivativeOperationItemTarget(target, first)).ObjectKey); err != nil {
-		t.Fatal(err)
-	}
-	f.assertGroupHint(t, false)
-	results := f.concurrentGroups(t)
-	created := 0
-	for _, result := range results {
-		if result.Created {
-			created++
-		}
-		if result.OperationID == initial.OperationID || result.OperationID != results[0].OperationID {
-			t.Fatalf("reconcilers did not converge on one successor: %+v", results)
-		}
-	}
-	if created != 1 {
-		t.Fatalf("created groups=%d, want 1", created)
-	}
-	recoveredID := results[0].OperationID
-	f.assertOperationCounts(t, 2, len(f.plan)+1)
-	var digest string
-	var count, generation int
-	if err := f.pool.QueryRow(f.ctx, `SELECT plan_digest,target_count,generation FROM carlina.derivative_operations WHERE operation_id=$1::uuid`, recoveredID).Scan(&digest, &count, &generation); err != nil {
-		t.Fatal(err)
-	}
-	wantDigest, err := canonicalDerivativeOperationDigest(f.plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if digest != wantDigest || count != 1 || generation <= first.Generation {
-		t.Fatalf("recovery digest=%s count=%d generation=%d; want full digest, one missing target, fresh generation", digest, count, generation)
-	}
-	recoveryClaim, recovery := f.claimGroup(t, recoveredID)
-	if len(recovery.Items) != 1 || recovery.Items[0].VariantID != first.VariantID || recovery.Items[0].DerivativeID == first.DerivativeID {
-		t.Fatalf("recovery members: %+v", recovery.Items)
-	}
-	item := recovery.Items[0]
-	artifact := f.commitArtifact(t, derivativeOperationItemTarget(recovery, item))
-	if err := f.repository.PublishDerivativeOperationTarget(f.ctx, recoveryClaim.CurrentLease(), recovery, item, artifact); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.repository.CompleteDerivativeOperation(f.ctx, recoveryClaim.CurrentLease(), recovery); err != nil {
-		t.Fatal(err)
-	}
-	f.assertRestoredBlob(t, item.DerivativeID, oldBlobID, oldVerified)
-	if after := f.operationSnapshot(t, initial.OperationID); after != before {
-		t.Fatal("recovery changed the previous operation, job or derivative artifacts")
-	}
-	if ready, err := f.scheduleGroup(); err != nil || ready.Created || ready.OperationID != recoveredID {
-		t.Fatalf("recovered all-ready scheduling: %+v, %v", ready, err)
-	}
-	f.assertGroupHint(t, false) // The hint cannot prove older reused siblings.
-	f.assertOperationCounts(t, 2, len(f.plan)+1)
-
-	// A successful one-member replacement must not hide a later loss in an
-	// older sibling that replacement reused under the same full-plan digest.
-	recoveryBefore := f.operationSnapshot(t, recoveredID)
-	second := target.Items[1]
-	secondBlobID, secondVerified := f.orphanOutput(t, second.DerivativeID)
-	secondResults := f.concurrentGroups(t)
-	created = 0
-	for _, result := range secondResults {
-		if result.Created {
-			created++
-		}
-		if result.OperationID == recoveredID || result.OperationID != secondResults[0].OperationID {
-			t.Fatalf("second-loss reconcilers did not converge: %+v", secondResults)
-		}
-	}
-	if created != 1 {
-		t.Fatalf("second-loss created=%d, want 1", created)
-	}
-	secondID := secondResults[0].OperationID
-	secondClaim, secondTarget := f.claimGroup(t, secondID)
-	if len(secondTarget.Items) != 1 || secondTarget.Items[0].VariantID != second.VariantID || secondTarget.Items[0].Generation <= item.Generation {
-		t.Fatalf("second-loss members: %+v", secondTarget.Items)
-	}
-	secondItem := secondTarget.Items[0]
-	if err := f.repository.PublishDerivativeOperationTarget(f.ctx, secondClaim.CurrentLease(), secondTarget, secondItem,
-		f.commitArtifact(t, derivativeOperationItemTarget(secondTarget, secondItem))); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.repository.CompleteDerivativeOperation(f.ctx, secondClaim.CurrentLease(), secondTarget); err != nil {
-		t.Fatal(err)
-	}
-	f.assertRestoredBlob(t, secondItem.DerivativeID, secondBlobID, secondVerified)
-	if f.operationSnapshot(t, initial.OperationID) != before || f.operationSnapshot(t, recoveredID) != recoveryBefore {
-		t.Fatal("second recovery changed a previous operation or artifact")
-	}
-	if ready, err := f.scheduleGroup(); err != nil || ready.Created || ready.OperationID != secondID {
-		t.Fatalf("second recovered all-ready scheduling: %+v, %v", ready, err)
-	}
-	f.assertOperationCounts(t, 3, len(f.plan)+2)
-}
-
-func TestDerivativeAvailableRecoveryPartialReadyGroupPostgreSQL(t *testing.T) {
-	f := newDerivativeAvailableRecoveryFixture(t, false)
-	first, err := f.scheduleDirect(f.plan[0])
-	if err != nil || !first.Created {
-		t.Fatalf("first direct attempt: %+v, %v", first, err)
-	}
-	claim, target := f.claimDirect(t, first)
-	if _, err := f.repository.CompleteDerivative(f.ctx, claim.CurrentLease(), target, f.commitArtifact(t, target)); err != nil {
-		t.Fatal(err)
-	}
-	before := f.derivativeSnapshot(t, first.DerivativeID)
-	group, err := f.scheduleGroup()
-	if err != nil || !group.Created {
-		t.Fatalf("partial-ready scheduling: %+v, %v", group, err)
-	}
-	var count, duplicate int
-	var digest string
-	if err := f.pool.QueryRow(f.ctx, `
-		SELECT operation.target_count,operation.plan_digest,
-		 (SELECT count(*) FROM carlina.derivatives WHERE operation_id=operation.operation_id AND variant_id=$2::uuid)
-		FROM carlina.derivative_operations operation WHERE operation_id=$1::uuid`, group.OperationID, f.plan[0].ID).Scan(&count, &digest, &duplicate); err != nil {
-		t.Fatal(err)
-	}
-	wantDigest, err := canonicalDerivativeOperationDigest(f.plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count != len(f.plan)-1 || digest != wantDigest || duplicate != 0 {
-		t.Fatalf("partial-ready targets=%d duplicate=%d digest=%s", count, duplicate, digest)
-	}
-	if replay, err := f.scheduleGroup(); err != nil || replay.Created || replay.OperationID != group.OperationID {
-		t.Fatalf("live partial group reuse: %+v, %v", replay, err)
-	}
-	if after := f.derivativeSnapshot(t, first.DerivativeID); after != before {
-		t.Fatal("partial group scheduling changed the already-ready direct artifact")
-	}
-}
-
 func TestDerivativeAvailableRecoveryDirectPostgreSQL(t *testing.T) {
 	f := newDerivativeAvailableRecoveryFixture(t, false)
-	variant := f.plan[0]
+	variant := f.variant
 	first, err := f.scheduleDirect(variant)
 	if err != nil || !first.Created {
 		t.Fatalf("initial direct scheduling: %+v, %v", first, err)
@@ -195,7 +41,7 @@ func TestDerivativeAvailableRecoveryDirectPostgreSQL(t *testing.T) {
 	if err := f.store.Delete(f.ctx, artifact.ObjectKey); err != nil {
 		t.Fatal(err)
 	}
-	results := make(chan derivativeAttemptResult, 2)
+	results := make(chan derivativeAttempt, 2)
 	errorsByReconciler := make(chan error, 2)
 	var group sync.WaitGroup
 	for range 2 {
@@ -215,7 +61,7 @@ func TestDerivativeAvailableRecoveryDirectPostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var recovery derivativeAttemptResult
+	var recovery derivativeAttempt
 	created := 0
 	for result := range results {
 		if result.Created {
@@ -245,51 +91,48 @@ func TestDerivativeAvailableRecoveryDirectPostgreSQL(t *testing.T) {
 	}
 }
 
-func TestDerivativeAvailableRecoveryDirectFromTerminalGroupPostgreSQL(t *testing.T) {
-	for _, terminal := range []string{"cancelled", "dead"} {
-		t.Run(terminal, func(t *testing.T) {
-			f := newDerivativeAvailableRecoveryFixture(t, false)
-			initial, err := f.scheduleGroup()
-			if err != nil {
-				t.Fatal(err)
-			}
-			claim, target := f.claimGroup(t, initial.OperationID)
-			first := target.Items[0]
-			if err := f.repository.PublishDerivativeOperationTarget(f.ctx, claim.CurrentLease(), target, first,
-				f.commitArtifact(t, derivativeOperationItemTarget(target, first))); err != nil {
-				t.Fatal(err)
-			}
-			if terminal == "cancelled" {
-				if _, err := f.jobs.RequestCancellation(f.ctx, claim.ID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := f.jobs.AcknowledgeCancellation(f.ctx, claim.CurrentLease()); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err := f.jobs.Fail(f.ctx, claim.CurrentLease(), jobs.Failure{
-				Code: "fixture_terminal", Message: "synthetic terminal failure", Retryable: false,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			before := f.operationSnapshot(t, initial.OperationID)
-			f.orphanOutput(t, first.DerivativeID)
-			var variant derivativeVariant
-			for _, candidate := range f.plan {
-				if candidate.ID == first.VariantID {
-					variant = candidate
-				}
-			}
-			recovery, err := f.scheduleDirect(variant)
-			if err != nil || !recovery.Created || !recovery.Direct || recovery.DerivativeID == first.DerivativeID {
-				t.Fatalf("terminal group direct recovery: %+v, %v", recovery, err)
-			}
-			if replay, err := f.scheduleDirect(variant); err != nil || replay.Created || replay.DerivativeID != recovery.DerivativeID {
-				t.Fatalf("terminal group successor reuse: %+v, %v", replay, err)
-			}
-			if after := f.operationSnapshot(t, initial.OperationID); after != before {
-				t.Fatal("direct scheduling changed a previous terminal group or artifact")
-			}
-		})
+// Older versions made several derivatives in one operation. What such an
+// operation did not finish has to be made again.
+func TestDerivativeOfACancelledOperationIsMadeAgain(t *testing.T) {
+	f := newDerivativeAvailableRecoveryFixture(t, false)
+	first, err := f.scheduleDirect(f.variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		var operationID string
+		if err := tx.QueryRow(f.ctx, `
+			INSERT INTO carlina.derivative_operations (
+				revision_id, asset_id, library_id, policy_id, policy_version, policy_definition_digest, plan_digest,
+				render_contract, source_focal_revision, source_blob_id, source_sha256, generation, memory_mib, target_count,
+				job_id, derivative_policy_binding_id, derivative_policy_binding_generation
+			)
+			SELECT revision.revision_id, revision.asset_id, revision.library_id, $2::uuid, 3, $3, repeat('c', 64),
+				'libvips-v1', asset.focal_revision, revision.blob_id, revision.sha256, 1, 512, 1, $4::uuid, $5::uuid, $6
+			FROM carlina.asset_revisions AS revision JOIN carlina.assets AS asset USING (asset_id, library_id)
+			WHERE revision.revision_id = $1::uuid
+			RETURNING operation_id::text`,
+			f.target.RevisionID, f.scope.PolicyID, f.scope.DefinitionDigest, first.JobID, f.scope.BindingID, f.scope.Generation).Scan(&operationID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(f.ctx, `
+			UPDATE carlina.derivatives SET job_id = NULL, operation_id = $2::uuid, ordinal = 0, service_level = 'immediate_catalogue'
+			WHERE derivative_id = $1::uuid`, first.DerivativeID, operationID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(f.ctx, `
+			UPDATE carlina.jobs SET kind = 'media.derivative_operation', state = 'cancelled', cancel_requested_at = now(), finished_at = now()
+			WHERE job_id = $1::uuid`, first.JobID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.scheduleDirect(f.variant)
+	if err != nil || !second.Created || second.DerivativeID == first.DerivativeID {
+		t.Fatalf("after a cancelled operation: %+v, %v", second, err)
+	}
+	if third, err := f.scheduleDirect(f.variant); err != nil || third.Created || third.DerivativeID != second.DerivativeID {
+		t.Fatalf("while the new job waits: %+v, %v", third, err)
 	}
 }
 
@@ -297,7 +140,7 @@ func TestDerivativeAvailableRecoveryRejectsConflictingBlobPostgreSQL(t *testing.
 	for _, scenario := range []string{"deleting", "object_key", "byte_length", "media_type"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newDerivativeAvailableRecoveryFixture(t, false)
-			attempt, err := f.scheduleDirect(f.plan[0])
+			attempt, err := f.scheduleDirect(f.variant)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -340,27 +183,21 @@ func TestDerivativeAvailableRecoveryPublicationFencesPostgreSQL(t *testing.T) {
 	for _, scenario := range []string{"focal", "binding", "source", "lease"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newDerivativeAvailableRecoveryFixture(t, scenario == "source")
-			initial, err := f.scheduleGroup()
+			initial, err := f.scheduleDirect(f.variant)
 			if err != nil {
 				t.Fatal(err)
 			}
-			claim, target := f.claimGroup(t, initial.OperationID)
-			for _, item := range target.Items {
-				if err := f.repository.PublishDerivativeOperationTarget(f.ctx, claim.CurrentLease(), target, item, f.commitArtifact(t, derivativeOperationItemTarget(target, item))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := f.repository.CompleteDerivativeOperation(f.ctx, claim.CurrentLease(), target); err != nil {
+			claim, target := f.claimDirect(t, initial)
+			if _, err := f.repository.CompleteDerivative(f.ctx, claim.CurrentLease(), target, f.commitArtifact(t, target)); err != nil {
 				t.Fatal(err)
 			}
-			blobID, verified := f.orphanOutput(t, target.Items[0].DerivativeID)
-			recovery, err := f.scheduleGroup()
+			blobID, verified := f.orphanOutput(t, target.DerivativeID)
+			recovery, err := f.scheduleDirect(f.variant)
 			if err != nil || !recovery.Created {
 				t.Fatalf("recovery scheduling: %+v, %v", recovery, err)
 			}
-			recoveryClaim, recovered := f.claimGroup(t, recovery.OperationID)
-			item := recovered.Items[0]
-			artifact := f.commitArtifact(t, derivativeOperationItemTarget(recovered, item))
+			recoveryClaim, recovered := f.claimDirect(t, recovery)
+			artifact := f.commitArtifact(t, recovered)
 			wantErr := ErrDerivativeTargetStale
 			switch scenario {
 			case "focal":
@@ -377,10 +214,10 @@ func TestDerivativeAvailableRecoveryPublicationFencesPostgreSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.repository.PublishDerivativeOperationTarget(f.ctx, recoveryClaim.CurrentLease(), recovered, item, artifact); !errors.Is(err, wantErr) {
+			if _, err := f.repository.CompleteDerivative(f.ctx, recoveryClaim.CurrentLease(), recovered, artifact); !errors.Is(err, wantErr) {
 				t.Fatalf("stale recovery publication error=%v, want %v", err, wantErr)
 			}
-			assertDerivativeOperationMemberUnpublished(t, f.ctx, f.pool, item.DerivativeID)
+			assertDerivativeUnpublished(t, f.ctx, f.pool, recovered.DerivativeID, recoveryClaim.ID)
 			var state string
 			var after time.Time
 			if err := f.pool.QueryRow(f.ctx, `SELECT state,verified_at FROM carlina.blobs WHERE blob_id=$1::uuid`, blobID).Scan(&state, &after); err != nil {
@@ -402,7 +239,7 @@ type derivativeAvailableRecoveryFixture struct {
 	fixture    catalogSourceVisibilityFixture
 	target     InspectionTarget
 	scope      derivativePolicyScope
-	plan       []derivativeVariant
+	variant    derivativeVariant
 }
 
 func newDerivativeAvailableRecoveryFixture(t *testing.T, source bool) *derivativeAvailableRecoveryFixture {
@@ -435,89 +272,41 @@ func newDerivativeAvailableRecoveryFixture(t *testing.T, source bool) *derivativ
 		revisionID = fixture.SourceRevisionID
 	}
 	target := inspectionTargetFixture(t, ctx, pool, revisionID)
-	tx, err := pool.Begin(ctx)
+	scope, err := loadExecutableDerivativePolicyScope(ctx, pool, fixture.LibraryID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	scope, policy, typed, err := loadAutomaticDerivativePolicy(ctx, tx, fixture.LibraryID)
-	if err != nil || !typed {
-		t.Fatalf("current typed policy: typed=%t err=%v", typed, err)
+	return &derivativeAvailableRecoveryFixture{
+		ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, fixture: fixture,
+		target: target, scope: scope, variant: loadVariant(t, ctx, pool, scope.PolicyID, "dense", "jpeg"),
 	}
-	sourceFacts, err := automaticDerivativeSourceFacts(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	automatic, err := derivativepolicy.Automatic(sourceFacts, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	variants, err := loadAutomaticV2Variants(ctx, tx, scope.PolicyID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := automaticV2ScheduledVariants(automatic, variants)
-	if err != nil || len(plan) < 2 {
-		t.Fatalf("automatic fixture plan: targets=%d err=%v", len(plan), err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, revisionID)
-	return &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository,
-		jobs: jobRepository, store: store, fixture: fixture, target: target, scope: scope, plan: plan}
 }
 
-func (f *derivativeAvailableRecoveryFixture) scheduleGroup() (derivativeOperationScheduleResult, error) {
-	tx, err := f.pool.Begin(f.ctx)
-	if err != nil {
-		return derivativeOperationScheduleResult{}, err
-	}
-	defer func() { _ = tx.Rollback(f.ctx) }()
-	result, err := f.repository.scheduleAutomaticDerivativeOperation(f.ctx, tx, f.target, f.scope, f.plan)
-	if err != nil {
-		return derivativeOperationScheduleResult{}, err
-	}
-	return result, tx.Commit(f.ctx)
+type derivativeAttempt struct {
+	DerivativeID, JobID string
+	Created             bool
 }
 
-func (f *derivativeAvailableRecoveryFixture) scheduleDirect(variant derivativeVariant) (derivativeAttemptResult, error) {
-	tx, err := f.pool.Begin(f.ctx)
-	if err != nil {
-		return derivativeAttemptResult{}, err
-	}
-	defer func() { _ = tx.Rollback(f.ctx) }()
-	var revision derivativeRevision
-	if err := tx.QueryRow(f.ctx, `SELECT revision.revision_id::text,revision.asset_id::text,revision.library_id::text,asset.focal_revision
-		FROM carlina.asset_revisions revision JOIN carlina.assets asset USING(asset_id,library_id)
-		WHERE revision_id=$1::uuid`, f.target.RevisionID).Scan(&revision.RevisionID, &revision.AssetID, &revision.LibraryID, &revision.FocalRevision); err != nil {
-		return derivativeAttemptResult{}, err
-	}
-	result, err := scheduleDerivativeAttemptResultWithPurpose(f.ctx, tx, f.jobs, revision, variant, f.scope, 0, "ordinary")
-	if err != nil {
-		return derivativeAttemptResult{}, err
-	}
-	return result, tx.Commit(f.ctx)
+func (f *derivativeAvailableRecoveryFixture) scheduleDirect(variant derivativeVariant) (derivativeAttempt, error) {
+	var attempt derivativeAttempt
+	err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		revision := derivativeRevision{RevisionID: f.target.RevisionID, AssetID: f.target.AssetID, LibraryID: f.target.LibraryID}
+		err := tx.QueryRow(f.ctx, `SELECT focal_revision FROM carlina.assets WHERE asset_id = $1::uuid`, revision.AssetID).Scan(&revision.FocalRevision)
+		if err != nil {
+			return err
+		}
+		if attempt.Created, err = scheduleDerivativeAttempt(f.ctx, tx, f.jobs, revision, variant, f.scope); err != nil {
+			return err
+		}
+		return tx.QueryRow(f.ctx, `
+			SELECT derivative_id::text, job_id::text FROM carlina.derivatives
+			WHERE revision_id = $1::uuid AND variant_id = $2::uuid
+			ORDER BY generation DESC LIMIT 1`, revision.RevisionID, variant.ID).Scan(&attempt.DerivativeID, &attempt.JobID)
+	})
+	return attempt, err
 }
 
-func (f *derivativeAvailableRecoveryFixture) claimGroup(t *testing.T, operationID string) (jobs.Job, DerivativeOperationTarget) {
-	t.Helper()
-	var jobID string
-	if err := f.pool.QueryRow(f.ctx, `SELECT job_id::text FROM carlina.derivative_operations WHERE operation_id=$1::uuid`, operationID).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	claim, err := claimCatalogJobByID(f.ctx, f.pool, f.jobs, jobID, "media", "media.derivative_operation", "available-recovery", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := f.repository.LoadDerivativeOperationTarget(f.ctx, claim.CurrentLease(), operationID)
-	if err != nil || len(target.Items) == 0 {
-		t.Fatalf("load recovery operation: targets=%d err=%v", len(target.Items), err)
-	}
-	return claim, target
-}
-
-func (f *derivativeAvailableRecoveryFixture) claimDirect(t *testing.T, attempt derivativeAttemptResult) (jobs.Job, DerivativeTarget) {
+func (f *derivativeAvailableRecoveryFixture) claimDirect(t *testing.T, attempt derivativeAttempt) (jobs.Job, DerivativeTarget) {
 	t.Helper()
 	claim, err := claimCatalogJobByID(f.ctx, f.pool, f.jobs, attempt.JobID, "media", "media.derivative", "available-recovery-direct", time.Minute)
 	if err != nil {
@@ -578,19 +367,6 @@ func (f *derivativeAvailableRecoveryFixture) assertRestoredBlob(t *testing.T, de
 	}
 }
 
-func (f *derivativeAvailableRecoveryFixture) operationSnapshot(t *testing.T, operationID string) string {
-	t.Helper()
-	var snapshot string
-	if err := f.pool.QueryRow(f.ctx, `SELECT jsonb_build_object('operation',to_jsonb(operation),'job',to_jsonb(job),'members',
-		(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.derivative_id) FROM carlina.derivatives member WHERE member.operation_id=operation.operation_id),'blob_identities',
-		(SELECT jsonb_agg(to_jsonb(blob)-'state'-'verified_at' ORDER BY member.derivative_id) FROM carlina.derivatives member
-		 JOIN carlina.blobs blob ON blob.blob_id=member.blob_id WHERE member.operation_id=operation.operation_id))::text
-		FROM carlina.derivative_operations operation JOIN carlina.jobs job ON job.job_id=operation.job_id WHERE operation.operation_id=$1::uuid`, operationID).Scan(&snapshot); err != nil {
-		t.Fatal(err)
-	}
-	return snapshot
-}
-
 func (f *derivativeAvailableRecoveryFixture) derivativeSnapshot(t *testing.T, derivativeID string) string {
 	t.Helper()
 	var snapshot string
@@ -600,67 +376,6 @@ func (f *derivativeAvailableRecoveryFixture) derivativeSnapshot(t *testing.T, de
 		t.Fatal(err)
 	}
 	return snapshot
-}
-
-func (f *derivativeAvailableRecoveryFixture) assertOperationCounts(t *testing.T, wantOperations, wantMembers int) {
-	t.Helper()
-	var operations, members int
-	if err := f.pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM carlina.derivative_operations WHERE revision_id=$1::uuid),
-		(SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid)`, f.target.RevisionID).Scan(&operations, &members); err != nil {
-		t.Fatal(err)
-	}
-	if operations != wantOperations || members != wantMembers {
-		t.Fatalf("operations=%d members=%d, want %d/%d", operations, members, wantOperations, wantMembers)
-	}
-}
-
-func (f *derivativeAvailableRecoveryFixture) assertGroupHint(t *testing.T, want bool) {
-	t.Helper()
-	tx, err := f.pool.Begin(f.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(f.ctx) }()
-	var focal int64
-	if err := tx.QueryRow(f.ctx, `SELECT focal_revision FROM carlina.assets WHERE asset_id=$1::uuid`, f.target.AssetID).Scan(&focal); err != nil {
-		t.Fatal(err)
-	}
-	got, err := automaticDerivativeOperationAlreadyScheduled(f.ctx, tx, f.target, focal, f.scope, f.plan)
-	if err != nil || got != want {
-		t.Fatalf("already-scheduled hint=%t err=%v, want %t", got, err, want)
-	}
-}
-
-func (f *derivativeAvailableRecoveryFixture) concurrentGroups(t *testing.T) []derivativeOperationScheduleResult {
-	t.Helper()
-	results := make(chan derivativeOperationScheduleResult, 2)
-	errorsByReconciler := make(chan error, 2)
-	var group sync.WaitGroup
-	for range 2 {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			result, err := f.scheduleGroup()
-			results <- result
-			errorsByReconciler <- err
-		}()
-	}
-	group.Wait()
-	close(results)
-	close(errorsByReconciler)
-	for err := range errorsByReconciler {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	var collected []derivativeOperationScheduleResult
-	for result := range results {
-		collected = append(collected, result)
-	}
-	if len(collected) != 2 {
-		t.Fatalf("reconciler result count=%d, want 2", len(collected))
-	}
-	return collected
 }
 
 func reactivatePolicyFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, suffix string) {

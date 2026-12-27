@@ -132,7 +132,7 @@ func kindLabel(kind string) string {
 	switch kind {
 	case "media.inspect":
 		return "inspect"
-	case "media.preview", "media.derivative", "media.derivative_operation", "media.deep_zoom_pyramid", "media.deep_zoom_reclaim":
+	case "media.preview", "media.derivative", "media.deep_zoom_pyramid", "media.deep_zoom_reclaim":
 		return "derivative"
 	case "source.materialize":
 		return "materialize"
@@ -142,8 +142,6 @@ func kindLabel(kind string) string {
 		return "prepare"
 	case "source.reconcile":
 		return "reconcile"
-	case "media.derivative_background_pregeneration":
-		return "background"
 	default:
 		return "other"
 	}

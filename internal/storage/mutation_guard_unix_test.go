@@ -14,7 +14,7 @@ import (
 func TestReclamationGuardRejectsSpecialAndSymlinkPaths(t *testing.T) {
 	for _, kind := range []string{"symlink", "directory", "fifo"} {
 		t.Run(kind, func(t *testing.T) {
-			store := newPairTestStore(t)
+			store := newGuardTestStore(t)
 			name := filepath.Join(store.root, mutationGuardName)
 			target := filepath.Join(t.TempDir(), "outside")
 			if err := os.WriteFile(target, []byte("untouched"), 0o640); err != nil {
@@ -45,10 +45,6 @@ func TestReclamationGuardRejectsSpecialAndSymlinkPaths(t *testing.T) {
 			if _, err := store.Commit(context.Background(), stage, "unsafe/single"); err == nil {
 				t.Fatal("Commit bypassed unsafe guard")
 			}
-			stages, keys := stagePairTestInputs(t, store)
-			if _, err := store.CommitPair(context.Background(), stages, keys); err == nil {
-				t.Fatal("CommitPair bypassed unsafe guard")
-			}
 			if data, err := os.ReadFile(target); err != nil || string(data) != "untouched" {
 				t.Fatal("guard followed or changed symlink target")
 			}
@@ -60,7 +56,7 @@ func TestReclamationGuardRejectsSpecialAndSymlinkPaths(t *testing.T) {
 }
 
 func TestReclamationGuardPrivateMode(t *testing.T) {
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	name := filepath.Join(store.root, mutationGuardName)
 	if err := os.WriteFile(name, nil, 0o644); err != nil {
 		t.Fatal(err)
