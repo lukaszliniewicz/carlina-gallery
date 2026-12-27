@@ -25,21 +25,11 @@ const (
 	timelineDateBasisCapture = "capture"
 	timelineDateBasisImport  = "import"
 
-	timelineDirectionNewest = "newest"
-	timelineDirectionOldest = "oldest"
-
 	timelineSortCaptureNewest     = "capture_newest"
 	timelineSortCaptureOldest     = "capture_oldest"
 	timelineSortImportNewest      = "import_newest"
 	timelineSortImportOldest      = "import_oldest"
 	timelineSortFilenameAscending = "filename_ascending"
-
-	timelineSourceManaged       = "managed"
-	timelineSourceNextcloudDAV  = "nextcloud_dav"
-	timelineSourceLocalReadOnly = "local_readonly"
-
-	timelineLocationPresent = "present"
-	timelineLocationAbsent  = "absent"
 
 	timelineItemDateCapture               = "capture"
 	timelineItemDateImportFallback        = "import_fallback"
@@ -112,41 +102,13 @@ func NewTimelineInternalScope(domain string, parts ...string) (TimelineInternalS
 }
 
 type timelineCursor struct {
-	Version int    `json:"v"`
-	Digest  string `json:"d"`
-	Sort    string `json:"s"`
-	// DateBasis and Direction are Go-only compatibility helpers for internal
-	// callers constructing a cursor. They are never serialized.
-	DateBasis   string `json:"-"`
-	Direction   string `json:"-"`
+	Version     int    `json:"v"`
+	Digest      string `json:"d"`
+	Sort        string `json:"s"`
 	CaptureRank int    `json:"k"`
 	Timestamp   string `json:"t"`
 	FilenameKey string `json:"n"`
 	AssetID     string `json:"a"`
-}
-
-func (catalog *BrowserCatalog) Timeline(ctx context.Context, userID string, options TimelineOptions) (TimelinePage, error) {
-	userID, err := normalizeTimelineUserID(userID)
-	if err != nil {
-		return TimelinePage{}, err
-	}
-	normalized, err := NormalizeTimelineOptions(options)
-	if err != nil {
-		return TimelinePage{}, err
-	}
-	transaction, err := catalog.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return TimelinePage{}, fmt.Errorf("begin timeline query: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	page, err := catalog.timelineInTransaction(ctx, transaction, userID, normalized, TimelineInternalScope{})
-	if err != nil {
-		return TimelinePage{}, err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return TimelinePage{}, fmt.Errorf("commit timeline query: %w", err)
-	}
-	return page, nil
 }
 
 // TimelineInTransaction executes the exact Timeline authorization, cursor,
@@ -173,16 +135,6 @@ func (catalog *BrowserCatalog) TimelineInTransactionWithLocationResult(ctx conte
 	if err != nil {
 		return TimelinePage{}, err
 	}
-	return catalog.queryTimeline(ctx, transaction, userID, normalized, internalScope, locationResult)
-}
-
-func (catalog *BrowserCatalog) timelineInTransaction(ctx context.Context, transaction pgx.Tx, userID string, options TimelineOptions, internalScope TimelineInternalScope) (TimelinePage, error) {
-	return catalog.queryTimeline(ctx, transaction, userID, options, internalScope, TimelineLocationResultScope{})
-}
-
-func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pgx.Tx, userID string, options TimelineOptions, internalScope TimelineInternalScope, locationResult TimelineLocationResultScope) (TimelinePage, error) {
-	normalized := options
-	var err error
 	if err := authorizeFolderLibraries(ctx, transaction, userID, normalized.LibraryIDs); err != nil {
 		return TimelinePage{}, err
 	}
@@ -194,7 +146,7 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 	if err != nil {
 		return TimelinePage{}, invalidTimelineQuery("catalog expression digest")
 	}
-	cursor, err := decodeTimelineCursor(normalized.Cursor, digest, normalized.DateBasis, normalized.Direction, normalized.Sort)
+	cursor, err := decodeTimelineCursor(normalized.Cursor, digest, normalized.Sort)
 	if err != nil {
 		return TimelinePage{}, err
 	}
@@ -220,12 +172,10 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 		cursorAsset = cursor.AssetID
 	}
 	patterns := catalogFilenameLikePatterns(normalized.Filter)
-	requiresEffectiveDateScan := normalized.After != nil || normalized.Before != nil ||
-		normalized.Filter.CaptureAfter != nil || normalized.Filter.CaptureBefore != nil ||
+	requiresEffectiveDateScan := normalized.Filter.CaptureAfter != nil || normalized.Filter.CaptureBefore != nil ||
 		(normalized.Expression != nil && normalized.Expression.FeatureMask()&CatalogExpressionHasCaptureBounds != 0)
 	arguments := append([]any{
-		userID, normalized.LibraryIDs, normalized.DateBasis, nullableTimelineTime(normalized.After), nullableTimelineTime(normalized.Before),
-		normalized.SourceKind, normalized.SourceID, normalized.Folder, normalized.Location,
+		userID, normalized.LibraryIDs, timelineDateBasis(normalized.Sort),
 		patterns[0], patterns[1], patterns[2], patterns[3], nullableTimelineTime(normalized.Filter.CaptureAfter), nullableTimelineTime(normalized.Filter.CaptureBefore),
 		cursorActive, cursorRank, cursorAt, cursorName, cursorAsset, normalized.Limit + 1,
 	}, catalogPredicateArguments(normalized.Filter)...)
@@ -312,57 +262,13 @@ func NormalizeTimelineOptions(options TimelineOptions) (TimelineOptions, error) 
 	}
 	options.LibraryIDs = libraryIDs
 
-	rawDateBasis := strings.ToLower(strings.TrimSpace(options.DateBasis))
-	if rawDateBasis != "" && rawDateBasis != timelineDateBasisCapture && rawDateBasis != timelineDateBasisImport {
-		return TimelineOptions{}, invalidTimelineQuery("date basis")
-	}
-	rawDirection := strings.ToLower(strings.TrimSpace(options.Direction))
-	if rawDirection != "" && rawDirection != timelineDirectionNewest && rawDirection != timelineDirectionOldest {
-		return TimelineOptions{}, invalidTimelineQuery("direction")
-	}
 	options.Sort = strings.ToLower(strings.TrimSpace(options.Sort))
-	if options.Sort != "" {
-		dateBasis, direction, ok := timelineSortParts(options.Sort)
-		if !ok {
-			return TimelineOptions{}, invalidTimelineQuery("sort")
-		}
-		if options.Sort == timelineSortFilenameAscending {
-			// The public API rejects an explicitly mixed legacy pair before this
-			// normalization boundary. Accept only this exact internal pair so an
-			// already-normalized filename query remains idempotent when the API and
-			// catalog each enforce the same contract.
-			if (rawDateBasis != "" && rawDateBasis != timelineDateBasisCapture) ||
-				(rawDirection != "" && rawDirection != timelineDirectionNewest) {
-				return TimelineOptions{}, invalidTimelineQuery("filename sort legacy scope")
-			}
-			// The existing item response vocabulary remains capture/import_fallback.
-			options.DateBasis, options.Direction = timelineDateBasisCapture, timelineDirectionNewest
-		} else {
-			if (rawDateBasis != "" && rawDateBasis != dateBasis) || (rawDirection != "" && rawDirection != direction) {
-				return TimelineOptions{}, invalidTimelineQuery("sort legacy scope")
-			}
-			options.DateBasis, options.Direction = dateBasis, direction
-		}
-	} else {
-		options.DateBasis, options.Direction = rawDateBasis, rawDirection
-		if options.DateBasis == "" {
-			options.DateBasis = timelineDateBasisCapture
-		}
-		if options.Direction == "" {
-			options.Direction = timelineDirectionNewest
-		}
-		options.Sort = timelineSortFor(options.DateBasis, options.Direction)
-	}
-	if options.After != nil {
-		after := options.After.UTC()
-		options.After = &after
-	}
-	if options.Before != nil {
-		before := options.Before.UTC()
-		options.Before = &before
-	}
-	if options.After != nil && options.Before != nil && !options.After.Before(*options.Before) {
-		return TimelineOptions{}, invalidTimelineQuery("date range")
+	switch options.Sort {
+	case "":
+		options.Sort = timelineSortCaptureNewest
+	case timelineSortCaptureNewest, timelineSortCaptureOldest, timelineSortImportNewest, timelineSortImportOldest, timelineSortFilenameAscending:
+	default:
+		return TimelineOptions{}, invalidTimelineQuery("sort")
 	}
 	filter, err := NormalizeCatalogFilter(options.Filter)
 	if err != nil {
@@ -380,68 +286,15 @@ func NormalizeTimelineOptions(options TimelineOptions) (TimelineOptions, error) 
 		options.Expression = &expression
 	}
 
-	options.SourceKind = strings.ToLower(strings.TrimSpace(options.SourceKind))
-	if options.SourceKind != "" && options.SourceKind != timelineSourceManaged &&
-		options.SourceKind != timelineSourceNextcloudDAV && options.SourceKind != timelineSourceLocalReadOnly {
-		return TimelineOptions{}, invalidTimelineQuery("source kind")
-	}
-	options.SourceID = strings.ToLower(strings.TrimSpace(options.SourceID))
-	if options.SourceID != "" && !uuidPattern.MatchString(options.SourceID) {
-		return TimelineOptions{}, invalidTimelineQuery("source identity")
-	}
-	if options.SourceKind == timelineSourceManaged && options.SourceID != "" {
-		return TimelineOptions{}, invalidTimelineQuery("managed source identity")
-	}
-	folderSupplied := options.Folder != "" && !options.folderDefaulted
-	folder, err := normalizeFolderPath(options.Folder)
-	if err != nil {
-		return TimelineOptions{}, invalidTimelineQuery("folder")
-	}
-	if folderSupplied && options.SourceID == "" {
-		return TimelineOptions{}, invalidTimelineQuery("folder source")
-	}
-	if options.SourceKind == timelineSourceManaged && folderSupplied {
-		return TimelineOptions{}, invalidTimelineQuery("managed folder")
-	}
-	options.Folder = folder
-	options.folderDefaulted = !folderSupplied
-
-	options.Location = strings.ToLower(strings.TrimSpace(options.Location))
-	if options.Location != "" && options.Location != timelineLocationPresent && options.Location != timelineLocationAbsent {
-		return TimelineOptions{}, invalidTimelineQuery("location")
-	}
 	options.Cursor = strings.TrimSpace(options.Cursor)
 	return options, nil
 }
 
-func timelineSortFor(dateBasis, direction string) string {
-	if dateBasis == timelineDateBasisImport {
-		if direction == timelineDirectionOldest {
-			return timelineSortImportOldest
-		}
-		return timelineSortImportNewest
+func timelineDateBasis(sort string) string {
+	if sort == timelineSortImportNewest || sort == timelineSortImportOldest {
+		return timelineDateBasisImport
 	}
-	if direction == timelineDirectionOldest {
-		return timelineSortCaptureOldest
-	}
-	return timelineSortCaptureNewest
-}
-
-func timelineSortParts(sort string) (string, string, bool) {
-	switch sort {
-	case timelineSortCaptureNewest:
-		return timelineDateBasisCapture, timelineDirectionNewest, true
-	case timelineSortCaptureOldest:
-		return timelineDateBasisCapture, timelineDirectionOldest, true
-	case timelineSortImportNewest:
-		return timelineDateBasisImport, timelineDirectionNewest, true
-	case timelineSortImportOldest:
-		return timelineDateBasisImport, timelineDirectionOldest, true
-	case timelineSortFilenameAscending:
-		return timelineDateBasisCapture, timelineDirectionNewest, true
-	default:
-		return "", "", false
-	}
+	return timelineDateBasisCapture
 }
 
 func invalidTimelineQuery(reason string) error {
@@ -450,20 +303,12 @@ func invalidTimelineQuery(reason string) error {
 
 func timelineQueryDigestChecked(options TimelineOptions, scopes ...string) (string, error) {
 	policyScope := strings.Join(scopes, "\x00")
-	after, before := "", ""
-	if options.After != nil {
-		after = options.After.UTC().Format(time.RFC3339Nano)
-	}
-	if options.Before != nil {
-		before = options.Before.UTC().Format(time.RFC3339Nano)
-	}
 	expressionDigest, err := catalogExpressionDigestPart(options.Expression)
 	if err != nil {
 		return "", err
 	}
 	document := strings.Join([]string{
-		"timeline-v13", effectiveCaptureDateSelectorVersion, strings.Join(options.LibraryIDs, ","), options.DateBasis, options.Direction, options.Sort,
-		after, before, options.SourceKind, options.SourceID, options.Folder, options.Location,
+		"timeline-v13", effectiveCaptureDateSelectorVersion, strings.Join(options.LibraryIDs, ","), options.Sort,
 		strings.Join(catalogFilterDigestParts(options.Filter), "\x00"), expressionDigest, policyScope,
 	}, "\x00")
 	digest := sha256.Sum256([]byte(document))
@@ -705,9 +550,6 @@ func catalogTagCursorAuthorityScopeDigest(ctx context.Context, transaction pgx.T
 
 func encodeTimelineCursor(cursor timelineCursor) string {
 	cursor.Version = timelineCursorVersion
-	if cursor.Sort == "" {
-		cursor.Sort = timelineSortFor(cursor.DateBasis, cursor.Direction)
-	}
 	document, err := json.Marshal(cursor)
 	if err != nil {
 		return ""
@@ -715,11 +557,7 @@ func encodeTimelineCursor(cursor timelineCursor) string {
 	return base64.RawURLEncoding.EncodeToString(document)
 }
 
-func decodeTimelineCursor(value, expectedDigest, expectedDateBasis, expectedDirection string, expectedSorts ...string) (*timelineCursor, error) {
-	expectedSort := timelineSortFor(expectedDateBasis, expectedDirection)
-	if len(expectedSorts) == 1 {
-		expectedSort = expectedSorts[0]
-	}
+func decodeTimelineCursor(value, expectedDigest, expectedSort string) (*timelineCursor, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
@@ -749,8 +587,8 @@ func decodeTimelineCursor(value, expectedDigest, expectedDateBasis, expectedDire
 			return nil, invalidTimelineQuery("cursor filename")
 		}
 	} else {
-		if cursor.FilenameKey != "" || (expectedDateBasis == timelineDateBasisCapture && (cursor.CaptureRank < 0 || cursor.CaptureRank > 1)) ||
-			(expectedDateBasis == timelineDateBasisImport && cursor.CaptureRank != 0) {
+		if cursor.FilenameKey != "" || (timelineDateBasis(expectedSort) == timelineDateBasisCapture && (cursor.CaptureRank < 0 || cursor.CaptureRank > 1)) ||
+			(timelineDateBasis(expectedSort) == timelineDateBasisImport && cursor.CaptureRank != 0) {
 			return nil, invalidTimelineQuery("cursor rank")
 		}
 		instant, err := time.Parse(time.RFC3339Nano, cursor.Timestamp)
@@ -769,14 +607,6 @@ func nullableTimelineTime(value *time.Time) any {
 }
 
 func timelineQuerySQLWithFilterAndExpressionAndLocationResult(sort string, forceFullScan bool, filter CatalogFilter, expression *CatalogExpression, locationResult TimelineLocationResultScope) string {
-	// Keep the old helper input useful for existing plan probes while the
-	// public path supplies a normalized closed sort token.
-	if sort == timelineDirectionNewest {
-		sort = timelineSortCaptureNewest
-	}
-	if sort == timelineDirectionOldest {
-		sort = timelineSortCaptureOldest
-	}
 	if sort == timelineSortFilenameAscending && !forceFullScan {
 		return timelineFilenameQuerySQLWithFilterAndExpressionAndLocationResult(filter, expression, locationResult)
 	}
@@ -785,27 +615,27 @@ func timelineQuerySQLWithFilterAndExpressionAndLocationResult(sort string, force
 		comparison, order = ">", "ASC"
 	}
 	cursorPredicate := `
-WHERE ($19::text IS NULL OR $19::text IS NOT NULL)
-AND (NOT $16::boolean
-	OR capture_rank > $17::integer
-	OR (capture_rank = $17::integer AND (
-		sort_at ` + comparison + ` $18::timestamptz
-		OR (sort_at = $18::timestamptz AND asset_id::uuid ` + comparison + ` NULLIF($20::text, '')::uuid)
+WHERE ($13::text IS NULL OR $13::text IS NOT NULL)
+AND (NOT $10::boolean
+	OR capture_rank > $11::integer
+	OR (capture_rank = $11::integer AND (
+		sort_at ` + comparison + ` $12::timestamptz
+		OR (sort_at = $12::timestamptz AND asset_id::uuid ` + comparison + ` NULLIF($14::text, '')::uuid)
 	)))
 ORDER BY capture_rank ASC, sort_at ` + order + `, asset_id::uuid ` + order
 	if sort == timelineSortFilenameAscending {
 		cursorPredicate = `
-WHERE ($17::integer IS NULL OR $17::integer IS NOT NULL)
-AND ($18::timestamptz IS NULL OR $18::timestamptz IS NOT NULL)
-AND (NOT $16::boolean
-OR (filename_sort_key, asset_id::uuid) > ($19::text, NULLIF($20::text, '')::uuid)
+WHERE ($11::integer IS NULL OR $11::integer IS NOT NULL)
+AND ($12::timestamptz IS NULL OR $12::timestamptz IS NOT NULL)
+AND (NOT $10::boolean
+OR (filename_sort_key, asset_id::uuid) > ($13::text, NULLIF($14::text, '')::uuid)
 )
 ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	}
-	expressionFirst := 22 + len(catalogPredicateArguments(filter))
+	expressionFirst := 16 + len(catalogPredicateArguments(filter))
 	expressionCompiled := catalogExpressionCompiledSQL(expression, expressionFirst,
 		"revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
-	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 22, 23), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
+	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 16, 17), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
 , timeline_items AS (
 	SELECT
 		asset.asset_id::text, revision.revision_id::text,
@@ -842,70 +672,20 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	WHERE asset.state = 'active' AND revision.state = 'ready'
 	  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 	  AND (cardinality($2::text[]) = 0 OR asset.library_id = ANY($2::text[]::uuid[]))
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($10::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($11::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($12::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($13::text, NFC)) ESCAPE '\'
-	  AND ($14::timestamptz IS NULL OR capture_effective.captured_at >= $14::timestamptz)
-	  AND ($15::timestamptz IS NULL OR capture_effective.captured_at < $15::timestamptz)
-	  AND ($4::timestamptz IS NULL OR
-		($3::text = 'capture' AND capture_effective.captured_at >= $4::timestamptz) OR
-		($3::text = 'import' AND asset.created_at >= $4::timestamptz))
-	  AND ($5::timestamptz IS NULL OR
-		($3::text = 'capture' AND capture_effective.captured_at < $5::timestamptz) OR
-		($3::text = 'import' AND asset.created_at < $5::timestamptz))
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($4::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($5::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($6::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($7::text, NFC)) ESCAPE '\'
+	  AND ($8::timestamptz IS NULL OR capture_effective.captured_at >= $8::timestamptz)
+	  AND ($9::timestamptz IS NULL OR capture_effective.captured_at < $9::timestamptz)
 	` + expressionCompiled.Predicate + `
-	` + timelineSourceLocationScopeSQL + `
 )
 SELECT asset_id, revision_id, library_id, name, source_filename, width, height,
 	created_at, captured_local, capture_provenance, precision, offset_minutes, sort_at, date_basis, capture_rank, filename_sort_key
 FROM timeline_items
 ` + cursorPredicate + `
-LIMIT $21`
+LIMIT $15`
 }
-
-const timelineSourceLocationScopeSQL = `
-	  AND (
-		($6::text = '' AND $7::text = '')
-		OR ($6::text = 'managed'
-			AND NOT EXISTS (
-				SELECT 1 FROM carlina.source_assets AS managed_source_asset
-				WHERE managed_source_asset.asset_id = asset.asset_id
-				  AND managed_source_asset.library_id = asset.library_id
-			)
-			AND current_revision_blob.purpose = 'original'
-		)
-		OR EXISTS (
-			SELECT 1 FROM visible_source_assets AS visible_source_asset
-			WHERE visible_source_asset.asset_id = asset.asset_id::text
-			  AND visible_source_asset.revision_id = revision.revision_id::text
-			  AND ($6::text = '' OR visible_source_asset.kind = $6::text)
-			  AND ($7::text = '' OR visible_source_asset.source_id = $7::text)
-			  AND (
-				$8::text = '/'
-				OR left(visible_source_asset.normalized_path, length($8::text) + 1) = $8::text || '/'
-			  )
-		)
-	  )
-	  AND (
-		$9::text = ''
-		OR ($9::text = 'present' AND EXISTS (
-			SELECT 1 FROM carlina.asset_locations AS releasable_location
-			WHERE releasable_location.asset_id = asset.asset_id
-			  AND releasable_location.revision_id = asset.current_revision_id
-			  AND releasable_location.library_id = asset.library_id
-			  AND membership.location_precision IN ('exact', 'coarse')
-			  AND releasable_location.release_policy IN ('exact', 'coarse')
-		))
-		OR ($9::text = 'absent' AND NOT EXISTS (
-			SELECT 1 FROM carlina.asset_locations AS releasable_location
-			WHERE releasable_location.asset_id = asset.asset_id
-			  AND releasable_location.revision_id = asset.current_revision_id
-			  AND releasable_location.library_id = asset.library_id
-			  AND membership.location_precision IN ('exact', 'coarse')
-			  AND releasable_location.release_policy IN ('exact', 'coarse')
-		))
-	  )`
 
 // timelineLocationResultMatchCTE applies the private normalized viewport to
 // the same effective display point used by Places. In particular, a coarse
@@ -983,10 +763,10 @@ func timelineLocationResultMatchJoin(scope TimelineLocationResultScope, asset, r
 // catalog capture ranges are active; callers use the full selector-first query
 // for those cases.
 func timelineFilenameQuerySQLWithFilterAndExpressionAndLocationResult(filter CatalogFilter, expression *CatalogExpression, locationResult TimelineLocationResultScope) string {
-	expressionFirst := 22 + len(catalogPredicateArguments(filter))
+	expressionFirst := 16 + len(catalogPredicateArguments(filter))
 	expressionCompiled := catalogExpressionCompiledSQL(expression, expressionFirst,
 		"revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
-	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 22, 23), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
+	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 16, 17), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
 , filename_candidates AS MATERIALIZED (
 	SELECT asset.asset_id, asset.library_id, revision.revision_id,
 		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key
@@ -1008,24 +788,21 @@ func timelineFilenameQuerySQLWithFilterAndExpressionAndLocationResult(filter Cat
 	WHERE asset.state = 'active' AND revision.state = 'ready'
 	  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 	  AND (cardinality($2::text[]) = 0 OR asset.library_id = ANY($2::text[]::uuid[]))
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($10::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($11::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($12::text, NFC)) ESCAPE '\'
-	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($13::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($4::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($5::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($6::text, NFC)) ESCAPE '\'
+	  AND lower(normalize(revision.source_filename, NFC)) LIKE lower(normalize($7::text, NFC)) ESCAPE '\'
 	  AND ($3::text IS NULL OR $3::text IS NOT NULL)
-	  AND ($4::timestamptz IS NULL OR $4::timestamptz IS NOT NULL)
-	  AND ($5::timestamptz IS NULL OR $5::timestamptz IS NOT NULL)
-	  AND ($14::timestamptz IS NULL OR $14::timestamptz IS NOT NULL)
-	  AND ($15::timestamptz IS NULL OR $15::timestamptz IS NOT NULL)
-	  AND ($17::integer IS NULL OR $17::integer IS NOT NULL)
-	  AND ($18::timestamptz IS NULL OR $18::timestamptz IS NOT NULL)
+	  AND ($8::timestamptz IS NULL OR $8::timestamptz IS NOT NULL)
+	  AND ($9::timestamptz IS NULL OR $9::timestamptz IS NOT NULL)
+	  AND ($11::integer IS NULL OR $11::integer IS NOT NULL)
+	  AND ($12::timestamptz IS NULL OR $12::timestamptz IS NOT NULL)
 	` + expressionCompiled.Predicate + `
-	` + timelineSourceLocationScopeSQL + `
-	  AND (NOT $16::boolean OR
+	  AND (NOT $10::boolean OR
 		(lower(normalize(revision.source_filename, NFC)), asset.asset_id) >
-		($19::text, NULLIF($20::text, '')::uuid))
+		($13::text, NULLIF($14::text, '')::uuid))
 	ORDER BY lower(normalize(revision.source_filename, NFC)) ASC, asset.asset_id ASC
-	LIMIT $21
+	LIMIT $15
 ),
 timeline_items AS (
 	SELECT

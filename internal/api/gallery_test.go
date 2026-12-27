@@ -19,7 +19,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 func TestParseSingleByteRange(t *testing.T) {
@@ -49,88 +48,6 @@ func TestParseSingleByteRange(t *testing.T) {
 	}
 }
 
-func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{page: catalog.TimelinePage{
-		Items: []catalog.TimelineItem{{
-			AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
-			LibraryName: "Photos", Filename: "carlina.jpg", Width: 1200, Height: 800,
-			CapturedLocal: "2026-08-04T12:34:56.125", CaptureProvenance: "camera",
-			CreatedAt: authTestNow, Previews: previews.Set{Small: &previews.Preview{ID: authTestUUID(11), Width: 540, Height: 360}},
-		}},
-	}}
-	handler := galleryTestHandler(t, identityService, gallery)
-
-	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/v1/gallery/timeline", nil))
-	if unauthorized.Code != http.StatusUnauthorized || gallery.timelineCalls != 0 {
-		t.Fatalf("unauthorized status=%d calls=%d", unauthorized.Code, gallery.timelineCalls)
-	}
-
-	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?library_id="+authTestUUID(10)+"&limit=25&cursor=cursor"+
-			"&date_basis=import&direction=oldest&after=2026-08-01T10%3A00%3A00Z&before=2026-08-02T10%3A00%3A00Z"+
-			"&source_kind=nextcloud_dav&source_id="+authTestUUID(12)+"&folder=%2FTrips%2F2026%2F&location=present", "", false)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || gallery.timelineCalls != 1 || gallery.timelineUserID != identityService.session.User.ID ||
-		gallery.timelineOptions.Limit != 25 || gallery.timelineOptions.Cursor != "cursor" ||
-		len(gallery.timelineOptions.LibraryIDs) != 1 || gallery.timelineOptions.DateBasis != "import" ||
-		gallery.timelineOptions.Direction != "oldest" || gallery.timelineOptions.SourceKind != "nextcloud_dav" ||
-		gallery.timelineOptions.SourceID != authTestUUID(12) || gallery.timelineOptions.Folder != "/Trips/2026" ||
-		gallery.timelineOptions.Location != "present" || gallery.timelineOptions.After == nil || gallery.timelineOptions.Before == nil ||
-		!strings.Contains(response.Body.String(), "carlina.jpg") ||
-		!strings.Contains(response.Body.String(), `"previews":{"small":{"id":"`+authTestUUID(11)+`","width":540,"height":360}}`) ||
-		!strings.Contains(response.Body.String(), `"captured_local":"2026-08-04T12:34:56.125","capture_provenance":"camera"`) {
-		t.Fatalf("timeline status=%d calls=%d user=%s options=%+v body=%s",
-			response.Code, gallery.timelineCalls, gallery.timelineUserID, gallery.timelineOptions, response.Body.String())
-	}
-}
-
-func TestGalleryTimelineAcceptsExactBrowserRootQuery(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	firstLibraryID := authTestUUID(10)
-	secondLibraryID := authTestUUID(11)
-	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?library_id="+firstLibraryID+"&library_id="+secondLibraryID+"&limit=60", "", false)
-	response := httptest.NewRecorder()
-
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusOK || gallery.timelineCalls != 1 ||
-		gallery.timelineUserID != identityService.session.User.ID ||
-		len(gallery.timelineOptions.LibraryIDs) != 2 ||
-		gallery.timelineOptions.LibraryIDs[0] != firstLibraryID || gallery.timelineOptions.LibraryIDs[1] != secondLibraryID ||
-		gallery.timelineOptions.Limit != 60 || gallery.timelineOptions.Cursor != "" ||
-		gallery.timelineOptions.DateBasis != "capture" || gallery.timelineOptions.Direction != "newest" ||
-		gallery.timelineOptions.SourceKind != "" || gallery.timelineOptions.SourceID != "" ||
-		gallery.timelineOptions.Folder != "/" || gallery.timelineOptions.Location != "" ||
-		gallery.timelineOptions.After != nil || gallery.timelineOptions.Before != nil {
-		t.Fatalf("root timeline status=%d calls=%d user=%s options=%+v body=%s",
-			response.Code, gallery.timelineCalls, gallery.timelineUserID, gallery.timelineOptions, response.Body.String())
-	}
-}
-
-func TestGalleryCatalogFilterQueryForwardsOnlyCanonicalPublicFields(t *testing.T) {
-	t.Parallel()
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	request := authenticatedRequest(http.MethodGet, "/api/v1/gallery/timeline?q=Carlin%C3%A1%20100%25_done&capture_after=2026-08-01T00%3A00%3A00Z&capture_before=2026-08-02T00%3A00%3A00Z&sort=filename_ascending", "", false)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || gallery.timelineOptions.Sort != "filename_ascending" ||
-		strings.Join(gallery.timelineOptions.Filter.FilenameTerms, ",") != "Carliná,100%_done" ||
-		gallery.timelineOptions.Filter.CaptureAfter == nil || gallery.timelineOptions.Filter.CaptureBefore == nil {
-		t.Fatalf("catalog filter timeline status=%d options=%+v body=%s", response.Code, gallery.timelineOptions, response.Body.String())
-	}
-}
-
 func TestGalleryExpressionQueryForwardsCanonicalASTAndRejectsScalarMixes(t *testing.T) {
 	t.Parallel()
 	expression := catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{
@@ -141,50 +58,26 @@ func TestGalleryExpressionQueryForwardsCanonicalASTAndRejectsScalarMixes(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{
-		"/api/v1/gallery/timeline?expr=" + url.QueryEscape(encoded),
-		"/api/v1/gallery/folders?expr=" + url.QueryEscape(encoded),
-	} {
-		gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}, foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Entries: []catalog.FolderEntry{}, Breadcrumbs: []catalog.FolderBreadcrumb{}}}
-		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusOK {
-			t.Fatalf("expression path=%s status=%d body=%s", path, response.Code, response.Body.String())
-		}
-		if strings.Contains(path, "/timeline") {
-			if gallery.timelineOptions.Expression == nil || gallery.timelineOptions.Expression.Digest() == "" {
-				t.Fatalf("timeline did not receive expression: %+v", gallery.timelineOptions)
-			}
-		} else if gallery.folderOptions.Expression == nil || gallery.folderOptions.Expression.Digest() == "" {
-			t.Fatalf("folders did not receive expression: %+v", gallery.folderOptions)
-		}
+	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Entries: []catalog.FolderEntry{}, Breadcrumbs: []catalog.FolderBreadcrumb{}}}
+	response := httptest.NewRecorder()
+	galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response,
+		authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders?expr="+url.QueryEscape(encoded), "", false))
+	if response.Code != http.StatusOK || gallery.folderOptions.Expression == nil || gallery.folderOptions.Expression.Digest() == "" {
+		t.Fatalf("folders status=%d options=%+v body=%s", response.Code, gallery.folderOptions, response.Body.String())
 	}
 	for _, scalar := range []string{"q=beach", "capture_after=2026-08-23T00%3A00%3A00Z", "tag=" + authTestUUID(72), "tag_branch=" + authTestUUID(73), "album=" + authTestUUID(74), "favorite=1", "rating_min=3", "library_favorite=1", "library_rating_min=4"} {
-		for _, endpoint := range []string{"timeline", "folders"} {
-			gallery := &stubGalleryService{}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/gallery/"+endpoint+"?expr="+url.QueryEscape(encoded)+"&"+scalar, "", false))
-			if response.Code != http.StatusBadRequest || gallery.timelineCalls != 0 || gallery.foldersCalls != 0 {
-				t.Errorf("expression/scalar mix endpoint=%s %q status=%d timeline=%d folders=%d", endpoint, scalar, response.Code, gallery.timelineCalls, gallery.foldersCalls)
-			}
+		gallery := &stubGalleryService{}
+		response := httptest.NewRecorder()
+		galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response,
+			authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders?expr="+url.QueryEscape(encoded)+"&"+scalar, "", false))
+		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 {
+			t.Errorf("expression with %q status=%d calls=%d", scalar, response.Code, gallery.foldersCalls)
 		}
 	}
 }
 
-func TestGalleryPreferenceFilterQueryForwardsStrictPredicatesToTimelineAndFolders(t *testing.T) {
+func TestGalleryPreferenceFilterQueryForwardsStrictPredicatesToFolders(t *testing.T) {
 	t.Parallel()
-	timelineGallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	timelineHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), timelineGallery)
-	timelineResponse := httptest.NewRecorder()
-	timelineHandler.ServeHTTP(timelineResponse, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?favorite=1&rating_min=4&library_favorite=1&library_rating_min=3", "", false))
-	if timelineResponse.Code != http.StatusOK || !timelineGallery.timelineOptions.Filter.Favorite || timelineGallery.timelineOptions.Filter.RatingMin != 4 ||
-		!timelineGallery.timelineOptions.Filter.LibraryFavorite || timelineGallery.timelineOptions.Filter.LibraryRatingMin != 3 {
-		t.Fatalf("timeline status=%d filter=%+v body=%s", timelineResponse.Code, timelineGallery.timelineOptions.Filter, timelineResponse.Body.String())
-	}
-
 	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
 	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
 	folderResponse := httptest.NewRecorder()
@@ -204,37 +97,23 @@ func TestGalleryPreferenceFilterQueryRejectsRepeatsAndUnknownValues(t *testing.T
 		"library_favorite=1&library_favorite=1", "library_rating_min=0", "library_rating_min=6",
 		"library_rating_min=4&library_rating_min=5", "library_rating_min=%204", "library_rating_min=+4", "preference=1",
 	} {
-		for _, path := range []string{"/api/v1/gallery/timeline?" + query, "/api/v1/gallery/folders?" + query} {
-			gallery := &stubGalleryService{}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-			if response.Code != http.StatusBadRequest || gallery.timelineCalls != 0 || gallery.foldersCalls != 0 || !strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), query) {
-				t.Errorf("invalid preference query %q path=%q status=%d timeline=%d folders=%d body=%s", query, path, response.Code, gallery.timelineCalls, gallery.foldersCalls, response.Body.String())
-			}
+		path := "/api/v1/gallery/folders?" + query
+		gallery := &stubGalleryService{}
+		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
+		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 || !strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), query) {
+			t.Errorf("invalid preference query %q path=%q status=%d calls=%d body=%s", query, path, response.Code, gallery.foldersCalls, response.Body.String())
 		}
 	}
 }
 
-func TestGalleryTagFilterQueryForwardsCanonicalPredicatesToTimelineAndFolders(t *testing.T) {
+func TestGalleryTagFilterQueryForwardsCanonicalPredicatesToFolders(t *testing.T) {
 	t.Parallel()
 
 	exactFirst := authTestUUID(21)
 	exactSecond := authTestUUID(22)
 	branch := authTestUUID(23)
-	timelineGallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	timelineHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), timelineGallery)
-	timelineRequest := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?tag="+strings.ToUpper(exactSecond)+","+exactFirst+","+exactFirst+
-			"&tag_branch="+branch+","+branch, "", false)
-	timelineResponse := httptest.NewRecorder()
-	timelineHandler.ServeHTTP(timelineResponse, timelineRequest)
-	if timelineResponse.Code != http.StatusOK ||
-		!equalGalleryTagIDs(timelineGallery.timelineOptions.Filter.ExactTagNodeIDs, []string{exactFirst, exactSecond}) ||
-		!equalGalleryTagIDs(timelineGallery.timelineOptions.Filter.TagBranchNodeIDs, []string{branch}) {
-		t.Fatalf("timeline status=%d options=%+v body=%s", timelineResponse.Code, timelineGallery.timelineOptions, timelineResponse.Body.String())
-	}
-
 	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{
 		Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{},
 	}}
@@ -250,44 +129,13 @@ func TestGalleryTagFilterQueryForwardsCanonicalPredicatesToTimelineAndFolders(t 
 	}
 }
 
-func TestGalleryTagFilterQueryDeduplicatesRedundantExactAndBranchIDs(t *testing.T) {
-	t.Parallel()
-
-	redundant := authTestUUID(24)
-	gallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?tag="+redundant+"&tag_branch="+redundant, "", false)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || gallery.timelineCalls != 1 {
-		t.Fatalf("status=%d calls=%d body=%s", response.Code, gallery.timelineCalls, response.Body.String())
-	}
-	if !equalGalleryTagIDs(gallery.timelineOptions.Filter.ExactTagNodeIDs, []string{redundant}) ||
-		len(gallery.timelineOptions.Filter.TagBranchNodeIDs) != 0 {
-		t.Fatalf("redundant exact/branch IDs were not canonicalized: %+v", gallery.timelineOptions.Filter)
-	}
-}
-
-func TestGalleryAlbumFilterQueryCanonicalizesAndComposesForTimelineAndFolders(t *testing.T) {
+func TestGalleryAlbumFilterQueryCanonicalizesAndComposesForFolders(t *testing.T) {
 	t.Parallel()
 
 	albumID := authTestUUID(30)
 	tagID := authTestUUID(31)
 	query := "album=" + strings.ToUpper(albumID) + "&tag=" + tagID +
 		"&q=Carlin%C3%A1+%22family+photos%22&capture_after=2026-08-01T00%3A00%3A00Z&capture_before=2026-08-02T00%3A00%3A00Z"
-
-	timelineGallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	timelineHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), timelineGallery)
-	timelineResponse := httptest.NewRecorder()
-	timelineHandler.ServeHTTP(timelineResponse, authenticatedRequest(http.MethodGet, "/api/v1/gallery/timeline?"+query, "", false))
-	if timelineResponse.Code != http.StatusOK || timelineGallery.timelineCalls != 1 ||
-		timelineGallery.timelineOptions.Filter.AlbumID != albumID ||
-		!equalGalleryTagIDs(timelineGallery.timelineOptions.Filter.ExactTagNodeIDs, []string{tagID}) ||
-		strings.Join(timelineGallery.timelineOptions.Filter.FilenameTerms, ",") != "Carliná,family photos" ||
-		timelineGallery.timelineOptions.Filter.CaptureAfter == nil || timelineGallery.timelineOptions.Filter.CaptureBefore == nil {
-		t.Fatalf("timeline status=%d calls=%d options=%+v body=%s", timelineResponse.Code, timelineGallery.timelineCalls, timelineGallery.timelineOptions, timelineResponse.Body.String())
-	}
 
 	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
 	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
@@ -306,17 +154,6 @@ func TestGalleryUnknownAlbumFilterRemainsAnOrdinaryEmptyBackendPredicate(t *test
 	t.Parallel()
 
 	unknownAlbumID := authTestUUID(32)
-	timelineGallery := &stubGalleryService{page: catalog.TimelinePage{Items: []catalog.TimelineItem{}}}
-	timelineHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), timelineGallery)
-	timelineResponse := httptest.NewRecorder()
-	timelineHandler.ServeHTTP(timelineResponse, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/timeline?album="+unknownAlbumID, "", false))
-	if timelineResponse.Code != http.StatusOK || timelineGallery.timelineCalls != 1 ||
-		timelineGallery.timelineOptions.Filter.AlbumID != unknownAlbumID ||
-		!strings.Contains(timelineResponse.Body.String(), `"items":[]`) {
-		t.Fatalf("unknown timeline album status=%d calls=%d options=%+v body=%s", timelineResponse.Code, timelineGallery.timelineCalls, timelineGallery.timelineOptions, timelineResponse.Body.String())
-	}
-
 	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
 	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
 	folderResponse := httptest.NewRecorder()
@@ -337,16 +174,15 @@ func TestGalleryAlbumFilterQueryRejectsMalformedRepeatedEmptyAndUnknownInputs(t 
 		"album=", "album=%20", "album=%20" + validID, "album=" + validID + "%20", "album=not-a-uuid", "album=" + validID + "&album=" + authTestUUID(34),
 		"album=" + validID + "," + validID, "album_extra=" + validID,
 	} {
-		for _, path := range []string{"/api/v1/gallery/timeline?" + query, "/api/v1/gallery/folders?" + query} {
-			gallery := &stubGalleryService{}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-			if response.Code != http.StatusBadRequest || gallery.timelineCalls != 0 || gallery.foldersCalls != 0 ||
-				!strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), validID) ||
-				strings.Contains(response.Body.String(), "not-a-uuid") {
-				t.Errorf("invalid album query %q path=%q status=%d timeline=%d folders=%d body=%s", query, path, response.Code, gallery.timelineCalls, gallery.foldersCalls, response.Body.String())
-			}
+		path := "/api/v1/gallery/folders?" + query
+		gallery := &stubGalleryService{}
+		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
+		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 ||
+			!strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), validID) ||
+			strings.Contains(response.Body.String(), "not-a-uuid") {
+			t.Errorf("invalid album query %q path=%q status=%d calls=%d body=%s", query, path, response.Code, gallery.foldersCalls, response.Body.String())
 		}
 	}
 }
@@ -371,15 +207,14 @@ func TestGalleryTagFilterQueryRejectsMalformedRepeatedAndOversizedInputs(t *test
 		"tag_extra=" + ids[0],
 	}
 	for _, query := range tests {
-		for _, path := range []string{"/api/v1/gallery/timeline?" + query, "/api/v1/gallery/folders?" + query} {
-			gallery := &stubGalleryService{}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_gallery_query") ||
-				strings.Contains(response.Body.String(), query) || strings.Contains(response.Body.String(), ids[0]) {
-				t.Errorf("invalid query %q path=%q status=%d body=%s", query, path, response.Code, response.Body.String())
-			}
+		path := "/api/v1/gallery/folders?" + query
+		gallery := &stubGalleryService{}
+		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_gallery_query") ||
+			strings.Contains(response.Body.String(), query) || strings.Contains(response.Body.String(), ids[0]) {
+			t.Errorf("invalid query %q path=%q status=%d body=%s", query, path, response.Code, response.Body.String())
 		}
 	}
 }
@@ -394,76 +229,6 @@ func equalGalleryTagIDs(left, right []string) bool {
 		}
 	}
 	return true
-}
-
-func TestGalleryTimelineRejectsStrictQueriesWithoutLeakingDetails(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{}
-	handler := galleryTestHandler(t, identityService, gallery)
-	for _, path := range []string{
-		"/api/v1/gallery/timeline?unknown=value",
-		"/api/v1/gallery/timeline?direction=newest&direction=oldest",
-		"/api/v1/gallery/timeline?date_basis=metadata",
-		"/api/v1/gallery/timeline?after=not-a-date",
-		"/api/v1/gallery/timeline?after=2026-08-02T10%3A00%3A00Z&before=2026-08-02T10%3A00%3A00Z",
-		"/api/v1/gallery/timeline?source_id=not-a-uuid",
-		"/api/v1/gallery/timeline?folder=%2FTrips",
-		"/api/v1/gallery/timeline?source_kind=managed&source_id=" + authTestUUID(12),
-		"/api/v1/gallery/timeline?location=hidden",
-		"/api/v1/gallery/timeline?limit=201",
-		"/api/v1/gallery/timeline?library_id=not-a-uuid",
-		"/api/v1/gallery/timeline?q=ab",
-		"/api/v1/gallery/timeline?q=alpha&q=bravo",
-		"/api/v1/gallery/timeline?sort=filename_ascending&direction=newest",
-		"/api/v1/gallery/timeline?capture_after=2026-08-02T10%3A00%3A00Z&capture_before=2026-08-02T10%3A00%3A00Z",
-	} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_gallery_query") ||
-			strings.Contains(response.Body.String(), "not-a-uuid") || strings.Contains(response.Body.String(), "metadata") {
-			t.Errorf("invalid timeline query %q status=%d body=%s", path, response.Code, response.Body.String())
-		}
-	}
-	if gallery.timelineCalls != 0 {
-		t.Fatalf("invalid timeline queries called Timeline %d times", gallery.timelineCalls)
-	}
-}
-
-func TestTimelineQueryRejectionReasonIsClosedAndValueFree(t *testing.T) {
-	t.Parallel()
-
-	tests := map[string]string{
-		"unknown timeline query parameter":           "unknown_parameter",
-		"timeline query parameter is repeated":       "repeated_parameter",
-		"timeline library identity is invalid":       "library_selection",
-		"timeline query is invalid: cursor scope":    "cursor",
-		"timeline query is invalid: folder source":   "source_scope",
-		"timeline query is invalid: location":        "location",
-		"timeline filename query is invalid":         "catalog_filter",
-		"timeline album filter is invalid":           "catalog_filter",
-		"timeline sort is invalid":                   "sort",
-		"unexpected /private/Photographs disclosure": "invalid",
-	}
-	for message, expected := range tests {
-		if actual := timelineQueryRejectionReason(errors.New(message)); actual != expected {
-			t.Errorf("timelineQueryRejectionReason(%q) = %q, want %q", message, actual, expected)
-		}
-	}
-}
-
-func TestGalleryTimelineRedactsCatalogQueryErrors(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{timelineErr: catalog.ErrInvalidTimelineQuery}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/gallery/timeline?cursor=opaque", "", false))
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "the timeline query is invalid") ||
-		strings.Contains(response.Body.String(), "cursor") {
-		t.Fatalf("timeline catalog invalid response status=%d body=%s", response.Code, response.Body.String())
-	}
 }
 
 func TestGalleryFoldersRequiresSessionForwardsScopeAndRejectsMalformedQueries(t *testing.T) {
@@ -999,16 +764,11 @@ type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
 
-	page                   catalog.TimelinePage
-	timelineErr            error
 	foldersPage            catalog.FolderPage
 	foldersErr             error
 	body                   []byte
 	filename               string
 	mediaType              string
-	timelineCalls          int
-	timelineUserID         string
-	timelineOptions        catalog.TimelineOptions
 	foldersCalls           int
 	foldersUserID          string
 	folderOptions          catalog.FolderOptions
@@ -1031,13 +791,6 @@ type stubGalleryService struct {
 	deepZoomAssetID        string
 	deepZoomTileRequest    catalog.DeepZoomIIIFRequest
 	deepZoomTileErr        error
-}
-
-func (service *stubGalleryService) Timeline(_ context.Context, userID string, options catalog.TimelineOptions) (catalog.TimelinePage, error) {
-	service.timelineCalls++
-	service.timelineUserID = userID
-	service.timelineOptions = options
-	return service.page, service.timelineErr
 }
 
 func (service *stubGalleryService) Folders(_ context.Context, userID string, options catalog.FolderOptions) (catalog.FolderPage, error) {
@@ -1138,10 +891,6 @@ func TestGalleryTextScalarQueryParsing(t *testing.T) {
 	t.Parallel()
 	query := url.Values{"text": {`"été   en ville" 100%_done 日本語`}, "q": {"filename"}}
 	request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
-	timeline, err := parseTimelineOptions(request)
-	if err != nil || strings.Join(timeline.Filter.TextTerms, "|") != "été en ville|100%_done|日本語" || strings.Join(timeline.Filter.FilenameTerms, "|") != "filename" {
-		t.Fatalf("timeline text = %+v, %v", timeline.Filter, err)
-	}
 	folder, err := parseFolderOptions(request)
 	if err != nil || strings.Join(folder.Filter.TextTerms, "|") != "été en ville|100%_done|日本語" || strings.Join(folder.Filter.FilenameTerms, "|") != "filename" {
 		t.Fatalf("folder text = %+v, %v", folder.Filter, err)
@@ -1155,9 +904,6 @@ func TestGalleryTextScalarQueryParsing(t *testing.T) {
 		{"text": {"one two tre four five"}}, {"text": {"needle"}, "expr": {expression}},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "/?"+values.Encode(), nil)
-		if _, err := parseTimelineOptions(request); err == nil {
-			t.Errorf("timeline accepted malformed text %v", values)
-		}
 		if _, err := parseFolderOptions(request); err == nil {
 			t.Errorf("folders accepted malformed text %v", values)
 		}
@@ -1169,10 +915,6 @@ func TestGalleryAnalysisTagQueryParsing(t *testing.T) {
 	id := authTestUUID(20)
 	query := url.Values{"analysis_tag": {id + "," + strings.ToUpper(id)}, "analysis_tag_branch": {id}, "tag": {id}, "text": {"100%_done"}}
 	request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
-	timeline, err := parseTimelineOptions(request)
-	if err != nil || len(timeline.Filter.AnalysisTagNodeIDs) != 1 || len(timeline.Filter.AnalysisTagBranchNodeIDs) != 0 || len(timeline.Filter.ExactTagNodeIDs) != 1 || !timeline.Filter.HasTextPredicates() {
-		t.Fatalf("timeline AI=%+v %v", timeline.Filter, err)
-	}
 	folder, err := parseFolderOptions(request)
 	if err != nil || len(folder.Filter.AnalysisTagNodeIDs) != 1 || len(folder.Filter.ExactTagNodeIDs) != 1 {
 		t.Fatalf("folder AI=%+v %v", folder.Filter, err)
@@ -1183,9 +925,6 @@ func TestGalleryAnalysisTagQueryParsing(t *testing.T) {
 	}
 	for _, values := range []url.Values{{"analysis_tag": {""}}, {"analysis_tag": {"invalid"}}, {"analysis_tag": {id, id}}, {"analysis_tag_branch": {id + ","}}, {"analysis_tag": {id}, "expr": {expr}}} {
 		r := httptest.NewRequest(http.MethodGet, "/?"+values.Encode(), nil)
-		if _, err := parseTimelineOptions(r); err == nil {
-			t.Errorf("timeline admitted %v", values)
-		}
 		if _, err := parseFolderOptions(r); err == nil {
 			t.Errorf("folder admitted %v", values)
 		}
@@ -1194,7 +933,7 @@ func TestGalleryAnalysisTagQueryParsing(t *testing.T) {
 	for i := range ids {
 		ids[i] = authTestUUID(30 + i)
 	}
-	if _, err := parseTimelineOptions(httptest.NewRequest(http.MethodGet, "/?"+(url.Values{"analysis_tag": {strings.Join(ids, ",")}, "tag": {id}}).Encode(), nil)); err == nil {
+	if _, err := parseFolderOptions(httptest.NewRequest(http.MethodGet, "/?"+(url.Values{"analysis_tag": {strings.Join(ids, ",")}, "tag": {id}}).Encode(), nil)); err == nil {
 		t.Fatal("combined cap not enforced")
 	}
 }

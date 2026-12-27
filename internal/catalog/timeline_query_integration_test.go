@@ -23,6 +23,15 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
+// Timeline is one page as smart albums and Places read it.
+func (catalog *BrowserCatalog) Timeline(ctx context.Context, userID string, options TimelineOptions) (page TimelinePage, err error) {
+	err = pgx.BeginTxFunc(ctx, catalog.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		page, err = catalog.TimelineInTransaction(ctx, transaction, userID, options, TimelineInternalScope{})
+		return err
+	})
+	return page, err
+}
+
 func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -207,8 +216,8 @@ func assertCatalogExpressionSetBasedExplain(t *testing.T, ctx context.Context, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	compiled := catalogExpressionCompiledSQL(normalized.Expression, 22, "revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
-	arguments := []any{fixture.UserID, []string{fixture.LibraryID}, timelineDateBasisCapture, nil, nil, "", "", "/", "", "%", "%", "%", "%", nil, nil, false, 0, nil, "", "", 2}
+	compiled := catalogExpressionCompiledSQL(normalized.Expression, 16, "revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
+	arguments := []any{fixture.UserID, []string{fixture.LibraryID}, timelineDateBasisCapture, "%", "%", "%", "%", nil, nil, false, 0, nil, "", "", 2}
 	arguments = append(arguments, compiled.Arguments...)
 	assertCatalogExpressionExplainDocument(t, ctx, pool, timelineQuerySQLWithFilterAndExpressionAndLocationResult(timelineSortCaptureNewest, false, CatalogFilter{}, normalized.Expression, TimelineLocationResultScope{}), arguments...)
 
@@ -357,7 +366,7 @@ func TestBrowserCatalogTimelineQueryFiltersOrderingAndPagination(t *testing.T) {
 		t.Fatalf("capture date labels = %#v", labels)
 	}
 
-	importPage, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{DateBasis: timelineDateBasisImport, Limit: 10})
+	importPage, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Sort: timelineSortImportNewest, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,11 +379,6 @@ func TestBrowserCatalogTimelineQueryFiltersOrderingAndPagination(t *testing.T) {
 
 	after := time.Date(2026, 8, 2, 9, 0, 0, 0, time.UTC)
 	before := time.Date(2026, 8, 3, 9, 0, 0, 0, time.UTC)
-	bounded, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{After: &after, Before: &before, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertTimelineOrder(t, bounded, []string{fixture.SourceAssetID})
 	filtered, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{
 		Filter: CatalogFilter{FilenameTerms: []string{"source"}, CaptureAfter: &after, CaptureBefore: &before}, Limit: 10,
 	})
@@ -435,98 +439,6 @@ func TestBrowserCatalogTimelineQueryFiltersOrderingAndPagination(t *testing.T) {
 	}
 
 	assertTimelinePagesNoGapsOrDuplicates(t, ctx, browser, fixture.UserID, 4)
-
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_selection_decisions
-		SET normalized_path = '/Trips/100%_done/source.jpg'
-		WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
-	sourceScope := TimelineOptions{SourceKind: timelineSourceNextcloudDAV, SourceID: fixture.SourceGrantID, Folder: "/Trips/100%_done", Limit: 10}
-	folderPage, err := browser.Timeline(ctx, fixture.UserID, sourceScope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertTimelineOrder(t, folderPage, []string{fixture.SourceAssetID})
-	// Explicit library and source selection is the real browser query shape.
-	for _, sort := range []string{timelineSortCaptureNewest, timelineSortFilenameAscending} {
-		selected := sourceScope
-		selected.LibraryIDs = []string{strings.ToUpper(fixture.LibraryID)}
-		selected.Sort = sort
-		selectedPage, selectedErr := browser.Timeline(ctx, fixture.UserID, selected)
-		if selectedErr != nil {
-			t.Fatalf("selected library/source %s: %v", sort, selectedErr)
-		}
-		assertTimelineOrder(t, selectedPage, []string{fixture.SourceAssetID})
-	}
-	parentFolder := sourceScope
-	parentFolder.Folder = "/Trips"
-	parentPage, err := browser.Timeline(ctx, fixture.UserID, parentFolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertTimelineOrder(t, parentPage, []string{fixture.SourceAssetID})
-	for _, folder := range []string{"/Trips-old", "/Trips/100X_done"} {
-		options := sourceScope
-		options.Folder = folder
-		filtered, queryErr := browser.Timeline(ctx, fixture.UserID, options)
-		if queryErr != nil || len(filtered.Items) != 0 {
-			t.Fatalf("source folder %q = %+v, %v; want empty", folder, filtered, queryErr)
-		}
-	}
-	mismatched, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{
-		SourceKind: timelineSourceLocalReadOnly, SourceID: fixture.SourceGrantID, Limit: 10,
-	})
-	if err != nil || len(mismatched.Items) != 0 {
-		t.Fatalf("mismatched source kind = %+v, %v; want empty", mismatched, err)
-	}
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp()
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-	revoked, err := browser.Timeline(ctx, fixture.UserID, sourceScope)
-	if err != nil || len(revoked.Items) != 0 {
-		t.Fatalf("revoked source scope = %+v, %v; want empty", revoked, err)
-	}
-	for _, sort := range []string{timelineSortCaptureNewest, timelineSortFilenameAscending} {
-		selected := sourceScope
-		selected.LibraryIDs = []string{fixture.LibraryID}
-		selected.Sort = sort
-		selectedPage, selectedErr := browser.Timeline(ctx, fixture.UserID, selected)
-		if selectedErr != nil || len(selectedPage.Items) != 0 {
-			t.Fatalf("revoked selected library/source %s = %+v, %v; want empty", sort, selectedPage, selectedErr)
-		}
-	}
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.source_grants SET state = 'active', revoked_at = NULL
-		WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
-
-	sourceRevisionID := timelineRevisionID(t, ctx, pool, fixture.SourceAssetID)
-	managedRevisionID := timelineRevisionID(t, ctx, pool, fixture.ManagedAssetID)
-	insertTimelineLocation(t, ctx, pool, fixture.LibraryID, fixture.SourceAssetID, sourceRevisionID, "exact")
-	insertTimelineLocation(t, ctx, pool, fixture.LibraryID, fixture.ManagedAssetID, managedRevisionID, "hidden")
-	present, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Location: timelineLocationPresent, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertTimelineOrder(t, present, []string{fixture.SourceAssetID})
-	absent, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Location: timelineLocationAbsent, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if timelineContains(absent, fixture.SourceAssetID) || !timelineContains(absent, fixture.ManagedAssetID) ||
-		!timelineContains(absent, knownLatest) || !timelineContains(absent, knownEarliest) {
-		t.Fatalf("location absent items = %+v", absent.Items)
-	}
-	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.library_memberships
-		SET location_precision = 'hidden', membership_revision = membership_revision + 1
-		WHERE library_id = $1::uuid AND user_id = $2::uuid`, fixture.LibraryID, fixture.UserID)
-	hiddenPresent, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Location: timelineLocationPresent, Limit: 10})
-	if err != nil || len(hiddenPresent.Items) != 0 {
-		t.Fatalf("hidden-precision present = %+v, %v; want empty", hiddenPresent, err)
-	}
-	hiddenAbsent, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Location: timelineLocationAbsent, Limit: 10})
-	if err != nil || len(hiddenAbsent.Items) != 4 {
-		t.Fatalf("hidden-precision absent = %+v, %v; want all items", hiddenAbsent, err)
-	}
 }
 
 func TestBrowserCatalogFilenamePhraseParsesAndFiltersTimelineAndFolders(t *testing.T) {
@@ -579,28 +491,6 @@ func setTimelineFixtureDates(t *testing.T, ctx context.Context, pool *pgxpool.Po
 
 func timePointer(value time.Time) *time.Time { return &value }
 
-func timelineRevisionID(t *testing.T, ctx context.Context, pool *pgxpool.Pool, assetID string) string {
-	t.Helper()
-	var revisionID string
-	if err := pool.QueryRow(ctx, `SELECT current_revision_id::text FROM carlina.assets WHERE asset_id = $1::uuid`, assetID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return revisionID
-}
-
-func insertTimelineLocation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, assetID, revisionID, releasePolicy string) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.asset_locations (
-			revision_id, asset_id, library_id, source, source_revision, point, release_policy
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, 'exif', 'test-v1',
-			ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326), $4
-		)`, revisionID, assetID, libraryID, releasePolicy); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func assertTimelinePagesNoGapsOrDuplicates(t *testing.T, ctx context.Context, browser *BrowserCatalog, userID string, want int) {
 	t.Helper()
 	seen := make(map[string]struct{}, want)
@@ -651,13 +541,4 @@ func timelineDateLabels(page TimelinePage) map[string]string {
 		labels[item.AssetID] = item.DateBasis
 	}
 	return labels
-}
-
-func timelineContains(page TimelinePage, assetID string) bool {
-	for _, item := range page.Items {
-		if item.AssetID == assetID {
-			return true
-		}
-	}
-	return false
 }

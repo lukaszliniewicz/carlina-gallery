@@ -24,7 +24,7 @@ func TestARequestTheBrowserGaveUpIsNoServerError(t *testing.T) {
 		err         error
 		want, never string
 	}{
-		"given up": {true, fmt.Errorf("iterate gallery timeline: %w", context.Canceled), "status=499", "level=ERROR"},
+		"given up": {true, fmt.Errorf("list photos: %w", context.Canceled), "status=499", "level=ERROR"},
 		"broken":   {false, errors.New("connection refused"), "level=ERROR", "status=499"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestARequestTheBrowserGaveUpIsNoServerError(t *testing.T) {
 			handler := New(Dependencies{
 				Config:   config.Config{Environment: "test", WebDirectory: t.TempDir()},
 				Identity: authenticatedStub(identity.SystemRoleUser),
-				Gallery:  &stubGalleryService{timelineErr: test.err},
+				Photos:   &stubPhotoLists{err: test.err},
 				Logger:   slog.New(slog.NewTextHandler(&log, nil)),
 				Now:      func() time.Time { return authTestNow },
 			})
@@ -42,7 +42,7 @@ func TestARequestTheBrowserGaveUpIsNoServerError(t *testing.T) {
 			if test.gaveUp {
 				cancel()
 			}
-			request := authenticatedRequest(http.MethodGet, "/api/v1/gallery/timeline", "", false)
+			request := authenticatedRequest(http.MethodGet, "/api/v1/photos", "", false)
 			handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 			if text := log.String(); !strings.Contains(text, test.want) || strings.Contains(text, test.never) {
 				t.Errorf("log = %s, want %q and never %q", text, test.want, test.never)

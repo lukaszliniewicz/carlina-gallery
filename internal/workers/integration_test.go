@@ -21,6 +21,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
@@ -193,10 +194,8 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	`, bootstrap.Library.ID, viewerID); err != nil {
 		t.Fatalf("revoke gallery integration membership: %v", err)
 	}
-	if _, err := browserCatalog.Timeline(ctx, viewerID, catalog.TimelineOptions{
-		LibraryIDs: []string{bootstrap.Library.ID}, Limit: 10,
-	}); !errors.Is(err, catalog.ErrAccessDenied) {
-		t.Fatalf("Timeline(after revoke) error = %v", err)
+	if page, err := photolist.New(pool).Page(ctx, viewerID, photolist.Query{Limit: 10}); err != nil || len(page.Photos) != 0 {
+		t.Fatalf("list of photos after the access has ended = %+v, %v", page, err)
 	}
 	if _, err := browserCatalog.OpenOriginal(ctx, viewerID, ingest.AssetID, catalog.ByteRange{}); !errors.Is(err, catalog.ErrNotFound) {
 		t.Fatalf("OpenOriginal(after revoke) error = %v", err)

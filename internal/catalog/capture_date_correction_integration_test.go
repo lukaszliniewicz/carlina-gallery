@@ -80,7 +80,7 @@ func TestCaptureDateCorrectionSelectorProjectionAndCursorFencesPostgreSQL(t *tes
 			item.CaptureOffsetMinutes != nil && *item.CaptureOffsetMinutes == -240
 	}
 	after, before2014 := correctedLocal.Add(-time.Second), correctedLocal.Add(time.Second)
-	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 10, After: &after, Before: &before2014})
+	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 10, Filter: CatalogFilter{CaptureAfter: &after, CaptureBefore: &before2014}})
 	if err != nil || len(page.Items) != 1 || !corrected(timelineItem(page, fixture.SourceAssetID)) {
 		t.Fatalf("timeline around the corrected clock = %+v, %v", page.Items, err)
 	}

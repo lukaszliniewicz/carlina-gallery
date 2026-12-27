@@ -12,6 +12,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -69,15 +70,13 @@ func TestSmartAlbumItemsParityAndCursorDomains(t *testing.T) {
 	if err != nil || len(firstPage.Items) != 1 || firstPage.NextCursor == "" {
 		t.Fatalf("smart first page = %+v, %v; want one item and cursor", firstPage, err)
 	}
-	ordinary, err := browser.Timeline(ctx, fixture.Owner.UserID, catalog.TimelineOptions{LibraryIDs: []string{fixture.Library}, Sort: string(SortCaptureOldest), Filter: catalog.CatalogFilter{AlbumID: staticAlbum.Album.ID}, Limit: 10})
-	if err != nil || len(ordinary.Items) != 2 {
-		t.Fatalf("ordinary static parity = %+v, %v", ordinary, err)
+	album, err := photolist.ParseSelection(`{"album":"` + staticAlbum.Album.ID + `"}`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ordinary.Items[0].AssetID != firstPage.Items[0].AssetID {
-		t.Fatalf("smart first item=%s ordinary first=%s", firstPage.Items[0].AssetID, ordinary.Items[0].AssetID)
-	}
-	if _, err := browser.Timeline(ctx, fixture.Owner.UserID, catalog.TimelineOptions{LibraryIDs: []string{fixture.Library}, Sort: string(SortCaptureOldest), Filter: catalog.CatalogFilter{AlbumID: staticAlbum.Album.ID}, Cursor: firstPage.NextCursor, Limit: 1}); !errors.Is(err, catalog.ErrInvalidTimelineQuery) {
-		t.Fatalf("smart cursor accepted by ordinary Timeline: %v", err)
+	ordinary, err := photolist.New(fixture.Pool).Page(ctx, fixture.Owner.UserID, photolist.Query{Selection: album, Sort: "taken_oldest", Limit: 10})
+	if err != nil || len(ordinary.Photos) != 2 || ordinary.Photos[0].ID != firstPage.Items[0].AssetID {
+		t.Fatalf("list of the album = %+v, %v; want %s first", ordinary, err, firstPage.Items[0].AssetID)
 	}
 
 	// A mutation of the matching static album generation must invalidate the

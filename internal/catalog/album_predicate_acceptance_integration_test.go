@@ -66,8 +66,7 @@ func TestBrowserCatalogAlbumPredicateDynamicArguments(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			capture, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{
-				DateBasis: timelineDateBasisCapture, Direction: timelineDirectionOldest,
-				Filter: test.filter, Limit: 10,
+				Sort: timelineSortCaptureOldest, Filter: test.filter, Limit: 10,
 			})
 			if err != nil || len(capture.Items) != 2 || capture.Items[0].AssetID != fixture.ManagedAssetID || capture.Items[1].AssetID != fixture.SourceAssetID {
 				t.Fatalf("capture Timeline = %+v, %v; want managed then source", capture, err)

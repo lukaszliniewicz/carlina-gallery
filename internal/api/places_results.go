@@ -192,13 +192,20 @@ func decodePlacesResultCreateInput(writer http.ResponseWriter, request *http.Req
 	return places.Bounds{West: values[0], South: values[1], East: values[2], North: values[3]}, true
 }
 
-func parsePlacesResultTimelineOptions(request *http.Request) (catalog.TimelineOptions, error) {
-	for key := range request.URL.Query() {
-		if key != "limit" && key != "cursor" {
-			return catalog.TimelineOptions{}, errors.New("places result does not accept scope overrides")
+func parsePlacesResultTimelineOptions(request *http.Request) (options catalog.TimelineOptions, err error) {
+	values := request.URL.Query()
+	for key, given := range values {
+		if key != "limit" && key != "cursor" || len(given) != 1 {
+			return options, errors.New("places result does not accept scope overrides")
 		}
 	}
-	return parseTimelineOptions(request)
+	if values.Has("limit") {
+		if options.Limit, err = strconv.Atoi(values.Get("limit")); err != nil || options.Limit < 1 {
+			return options, errors.New("the limit is not valid")
+		}
+	}
+	options.Cursor = values.Get("cursor")
+	return catalog.NormalizeTimelineOptions(options)
 }
 
 func writePlacesResultInputError(writer http.ResponseWriter, request *http.Request) {

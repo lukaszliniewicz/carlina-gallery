@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -110,12 +111,12 @@ func importWithoutFile(t *testing.T, pool *pgxpool.Pool, storeID, path string) (
 // assertVisible asks every place that decides whether somebody may see a photo.
 func (photo *folderPhoto) assertVisible(t *testing.T, viewer, permitted bool) {
 	t.Helper()
-	page, err := photo.browser.Timeline(t.Context(), photo.viewerID, catalog.TimelineOptions{Limit: 10})
+	page, err := photolist.New(photo.pool).Page(t.Context(), photo.viewerID, photolist.Query{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if (len(page.Items) == 1) != viewer {
-		t.Errorf("the timeline shows %d photos, want visible=%t", len(page.Items), viewer)
+	if (len(page.Photos) == 1) != viewer {
+		t.Errorf("the list shows %d photos, want visible=%t", len(page.Photos), viewer)
 	}
 	var inDatabase bool
 	if err := photo.pool.QueryRow(t.Context(), `SELECT carlina.asset_source_permitted($1::uuid)`, photo.assetID).Scan(&inDatabase); err != nil {

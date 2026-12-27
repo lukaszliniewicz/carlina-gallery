@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -55,10 +54,6 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
-	if err != nil {
-		t.Fatal(err)
-	}
 	photo := f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"Places", "Berlin"}, {"Holiday"}}, Rating: new(4)})
 	f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"places", "berlin"}}, Rating: new(-1)})
 
@@ -82,24 +77,24 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	if found, _ := keywords("BERL"); !slices.Equal(found, []string{"[Places Berlin]"}) {
 		t.Errorf("search for a keyword = %q", found)
 	}
-	count := func(name string, filter catalog.CatalogFilter, want int) {
+	count := func(name, selection string, want int) {
 		t.Helper()
-		page, err := browser.Timeline(ctx, f.UserID, catalog.TimelineOptions{Limit: 10, Filter: filter})
-		if err != nil || len(page.Items) != want {
-			t.Errorf("%s finds %d photos, %v, want %d", name, len(page.Items), err, want)
+		chosen, err := photolist.ParseSelection(selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := photolist.New(f.pool).Page(ctx, f.UserID, photolist.Query{Selection: chosen, Limit: 10})
+		if err != nil || len(page.Photos) != want {
+			t.Errorf("%s finds %d photos, %v, want %d", name, len(page.Photos), err, want)
 		}
 	}
-	count("the keyword", catalog.CatalogFilter{ExactTagNodeIDs: []string{ids["Berlin"]}}, 2)
-	count("a general keyword on its own", catalog.CatalogFilter{ExactTagNodeIDs: []string{ids["Places"]}}, 0)
-	count("a general keyword", catalog.CatalogFilter{TagBranchNodeIDs: []string{ids["Places"]}}, 2)
-	count("both keywords", catalog.CatalogFilter{ExactTagNodeIDs: []string{ids["Holiday"]}, TagBranchNodeIDs: []string{ids["Places"]}}, 1)
-	count("a word", catalog.CatalogFilter{TextTerms: []string{"places"}}, 2)
-	expression := catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{
-		{TagBranchIDs: []string{ids["Places"]}, TagIDs: []string{ids["Holiday"]}}, {FilenameTerms: []string{"no such name"}}}}}
-	page, err := browser.Timeline(ctx, f.UserID, catalog.TimelineOptions{Limit: 10, Expression: &expression})
-	if err != nil || len(page.Items) != 1 {
-		t.Errorf("the expression finds %d photos, %v", len(page.Items), err)
-	}
+	berlin, holiday := `{"tag":"`+ids["Berlin"]+`"}`, `{"tag":"`+ids["Holiday"]+`"}`
+	placesBelow := `{"tag":"` + ids["Places"] + `","below":true}`
+	count("the keyword", berlin, 2)
+	count("a general keyword on its own", `{"tag":"`+ids["Places"]+`"}`, 0)
+	count("a general keyword", placesBelow, 2)
+	count("both keywords", `{"all":[`+holiday+`,`+placesBelow+`]}`, 1)
+	count("a word", `{"words":"places"}`, 2)
 
 	fileTags := func() (labels []string, blocked int) {
 		t.Helper()
@@ -124,12 +119,12 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	count("the removed keyword", catalog.CatalogFilter{ExactTagNodeIDs: []string{ids["Berlin"]}}, 1)
+	count("the removed keyword", berlin, 1)
 	photo = f.readAgain(t, photo, photodetails.Details{Keywords: [][]string{{"Places", "Berlin"}, {"Places", "Potsdam"}}, Rating: new(5)})
 	if labels, blocked := fileTags(); !slices.Equal(labels, []string{"[Places Potsdam]"}) || blocked != 1 {
 		t.Errorf("tags after the file changed = %q and %d removed", labels, blocked)
 	}
-	count("a keyword that is gone", catalog.CatalogFilter{ExactTagNodeIDs: []string{ids["Holiday"]}}, 0)
+	count("a keyword that is gone", holiday, 0)
 	if status, err := tagged.UserTagStatus(ctx, tags.Actor(person), photo.AssetID); err != nil || status.Generation != 0 || len(status.Tags) != 0 {
 		t.Errorf("tags of people = %+v, %v", status, err)
 	}
@@ -161,18 +156,19 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 		}
 	}
 	fromFile(5)
-	count("five stars in the file", catalog.CatalogFilter{LibraryRatingMin: 5}, 1)
-	count("a favourite with stars", catalog.CatalogFilter{LibraryRatingMin: 5, LibraryFavorite: true}, 0)
+	fiveStars := `{"rating":{"min":5,"of":"library"}}`
+	count("five stars in the file", fiveStars, 1)
+	count("a favourite with stars", `{"all":[`+fiveStars+`,{"favourite":"library"}]}`, 0)
 	rate(librarypreferences.Set, true, nil)
 	fromFile(5)
-	count("a favourite with stars", catalog.CatalogFilter{LibraryRatingMin: 5, LibraryFavorite: true}, 1)
+	count("a favourite with stars", `{"all":[`+fiveStars+`,{"favourite":"library"}]}`, 1)
 	rate(librarypreferences.Set, true, new(2))
 	fromFile(0)
-	count("five stars after a person gave two", catalog.CatalogFilter{LibraryRatingMin: 3}, 0)
-	count("two stars from a person", catalog.CatalogFilter{LibraryRatingMin: 2}, 1)
+	count("five stars after a person gave two", `{"rating":{"min":3,"of":"library"}}`, 0)
+	count("two stars from a person", `{"rating":{"min":2,"of":"library"}}`, 1)
 	photo = f.readAgain(t, photo, photodetails.Details{Rating: new(5)})
 	fromFile(0)
 	rate(librarypreferences.Clear, false, nil)
 	fromFile(0)
-	count("stars after a person took them away", catalog.CatalogFilter{LibraryRatingMin: 1}, 0)
+	count("stars after a person took them away", `{"rating":{"min":1,"of":"library"}}`, 0)
 }
