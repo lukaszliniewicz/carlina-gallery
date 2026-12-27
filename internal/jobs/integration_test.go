@@ -16,7 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
-func TestDurableQueueAndOutboxAgainstPostgreSQL(t *testing.T) {
+func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testdb.URL(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -844,14 +844,6 @@ func TestDurableQueueAndOutboxAgainstPostgreSQL(t *testing.T) {
 		}
 		completed, err := restarted.CompleteTx(ctx, transaction, recovered.CurrentLease(), Completion{
 			Result: json.RawMessage(`{"applied":true}`),
-			Events: []NewEvent{{
-				Topic:          "job.succeeded",
-				AggregateType:  "job",
-				AggregateID:    recovered.ID,
-				Payload:        json.RawMessage(`{"effect":"fixture"}`),
-				IdempotencyKey: key("restart-succeeded"),
-				MaxAttempts:    3,
-			}},
 		})
 		if err != nil || completed.State != StateSucceeded {
 			t.Fatalf("CompleteTx() = %+v, %v", completed, err)
@@ -940,74 +932,6 @@ func TestDurableQueueAndOutboxAgainstPostgreSQL(t *testing.T) {
 		}
 	})
 
-	t.Run("outbox retry publication idempotency and dead letters", func(t *testing.T) {
-		// The restart test committed exactly one pending completion event.
-		event := claimEventEventually(t, ctx, repository, "publisher-a")
-		if event.IdempotencyKey != key("restart-succeeded") {
-			t.Fatalf("claimed completion event key = %q", event.IdempotencyKey)
-		}
-		retried, err := repository.FailEvent(ctx, event.CurrentLease(), Failure{
-			Code: "subscriber_unavailable", Message: "fixture subscriber is unavailable", Retryable: true,
-		})
-		if err != nil || retried.State != OutboxPending {
-			t.Fatalf("retryable FailEvent() = %+v, %v", retried, err)
-		}
-		event = claimEventEventually(t, ctx, repository, "publisher-b")
-		heartbeat, err := repository.HeartbeatEvent(ctx, event.CurrentLease())
-		if err != nil || heartbeat.State != OutboxLeased {
-			t.Fatalf("HeartbeatEvent() = %+v, %v", heartbeat, err)
-		}
-		published, err := repository.PublishEvent(ctx, heartbeat.CurrentLease())
-		if err != nil || published.State != OutboxPublished || published.PublishedAt == nil {
-			t.Fatalf("PublishEvent() = %+v, %v", published, err)
-		}
-		if _, err := repository.PublishEvent(ctx, heartbeat.CurrentLease()); !errors.Is(err, ErrLeaseLost) {
-			t.Fatalf("stale PublishEvent() error = %v", err)
-		}
-
-		input := NewEvent{
-			Topic: "catalog.changed", AggregateType: "library", AggregateID: "fixture-library",
-			Payload: json.RawMessage(`{"revision":1}`), IdempotencyKey: key("outbox-idempotent"),
-		}
-		first, created, err := repository.AppendEvent(ctx, input)
-		if err != nil || !created {
-			t.Fatalf("first AppendEvent() = %+v, %t, %v", first, created, err)
-		}
-		replay, created, err := repository.AppendEvent(ctx, input)
-		if err != nil || created || replay.ID != first.ID {
-			t.Fatalf("idempotent AppendEvent() = %+v, %t, %v", replay, created, err)
-		}
-		input.Payload = json.RawMessage(`{"revision":2}`)
-		if _, _, err := repository.AppendEvent(ctx, input); !errors.Is(err, ErrIdempotencyConflict) {
-			t.Fatalf("conflicting AppendEvent() error = %v", err)
-		}
-		idempotentEvent := claimEventEventually(t, ctx, repository, "publisher-c")
-		if idempotentEvent.ID != first.ID {
-			t.Fatalf("claimed event ID = %d, want %d", idempotentEvent.ID, first.ID)
-		}
-		if _, err := repository.PublishEvent(ctx, idempotentEvent.CurrentLease()); err != nil {
-			t.Fatalf("publish idempotent event: %v", err)
-		}
-
-		deadInput, _, err := repository.AppendEvent(ctx, NewEvent{
-			Topic: "test.dead", AggregateType: "job", AggregateID: "fixture-dead",
-			Payload: json.RawMessage(`{}`), IdempotencyKey: key("outbox-dead"), MaxAttempts: 1,
-		})
-		if err != nil {
-			t.Fatalf("append dead-letter fixture: %v", err)
-		}
-		deadClaim := claimEventEventually(t, ctx, repository, "publisher-dead")
-		if deadClaim.ID != deadInput.ID {
-			t.Fatalf("dead event claim ID = %d, want %d", deadClaim.ID, deadInput.ID)
-		}
-		dead, err := repository.FailEvent(ctx, deadClaim.CurrentLease(), Failure{
-			Code: "invalid_event", Message: "fixture event is permanently invalid", Retryable: false,
-		})
-		if err != nil || dead.State != OutboxDead || dead.DeadAt == nil {
-			t.Fatalf("permanent FailEvent() = %+v, %v", dead, err)
-		}
-	})
-
 	report := Inspect(ctx, pool)
 	if !report.Healthy() || report.InconsistentJobAttempts != 0 {
 		t.Fatalf("Inspect() = %+v", report)
@@ -1030,24 +954,6 @@ func claimJobEventually(t *testing.T, ctx context.Context, repository *Repositor
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("Claim(%s) did not return work before deadline", queue)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-func claimEventEventually(t *testing.T, ctx context.Context, repository *Repository, worker string) Event {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		event, ok, err := repository.ClaimEvent(ctx, worker)
-		if err != nil {
-			t.Fatalf("ClaimEvent() error = %v", err)
-		}
-		if ok {
-			return event
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("ClaimEvent() did not return work before deadline")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

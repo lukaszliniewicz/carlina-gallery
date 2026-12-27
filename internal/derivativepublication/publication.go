@@ -19,9 +19,9 @@ type TxExec interface {
 }
 
 // Notify records an empty transactional PostgreSQL notification. A caller
-// must invoke this only after its durable derivative attachment and outbox
-// event were accepted; an error is returned so the enclosing transaction can
-// roll back rather than publishing a wakeup for non-durable state.
+// must invoke this only after its durable derivative attachment was accepted;
+// an error is returned so the enclosing transaction can roll back rather than
+// publishing a wakeup for non-durable state.
 func Notify(ctx context.Context, tx TxExec) error {
 	if tx == nil {
 		return fmt.Errorf("publish derivative wakeup: transaction is required")

@@ -556,7 +556,7 @@ func TestAttachSourceCacheLocksBindingBeforeRevocationGraph(t *testing.T) {
 
 	after := sourceCachePublicationEffects(t, ctx, pool, fixture, materializationID)
 	if after.MaterializationState != "requested" || !after.CacheBlobNull || !after.RevisionNull ||
-		!after.InspectionJobNull || after.SourceCachedEvents != 0 {
+		!after.InspectionJobNull {
 		t.Fatalf("revoked source cache attachment published state = %+v", after)
 	}
 }
@@ -658,7 +658,6 @@ type sourceCacheEffects struct {
 	CacheBlobCount       int
 	AssetRevisionCount   int
 	SourceAssetCount     int
-	SourceCachedEvents   int
 	MaterializationState string
 	CacheBlobNull        bool
 	RevisionNull         bool
@@ -677,8 +676,6 @@ func sourceCachePublicationEffects(t *testing.T, ctx context.Context, pool *pgxp
 			 WHERE library_id = $1::uuid AND purpose = 'cache'),
 			(SELECT count(*) FROM carlina.asset_revisions WHERE asset_id = $2::uuid),
 			(SELECT count(*) FROM carlina.source_assets WHERE asset_id = $2::uuid),
-			(SELECT count(*) FROM carlina.outbox
-			 WHERE idempotency_key = 'source.materialize:' || $3),
 			sm.state, sm.cache_blob_id IS NULL, sm.revision_id IS NULL,
 			sm.inspection_job_id IS NULL, job.state
 		FROM carlina.source_materializations AS sm
@@ -686,7 +683,7 @@ func sourceCachePublicationEffects(t *testing.T, ctx context.Context, pool *pgxp
 		WHERE sm.materialization_id = $3::uuid
 	`, fixture.LibraryID, fixture.SourceAssetID, materializationID).Scan(
 		&effects.CacheBlobCount, &effects.AssetRevisionCount, &effects.SourceAssetCount,
-		&effects.SourceCachedEvents, &effects.MaterializationState, &effects.CacheBlobNull,
+		&effects.MaterializationState, &effects.CacheBlobNull,
 		&effects.RevisionNull, &effects.InspectionJobNull, &effects.SourceJobState,
 	); err != nil {
 		t.Fatal(err)

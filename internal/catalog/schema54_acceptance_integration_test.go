@@ -142,26 +142,23 @@ func TestSchema54ReactivationSerializesOldTargetPublicationPostgreSQL(t *testing
 	}
 
 	var jobState string
-	var publishedMembers, readyEvents, executableCount int
+	var publishedMembers, executableCount int
 	if err := pool.QueryRow(ctx, `
 		SELECT job.state,
 			count(member.derivative_id) FILTER (WHERE member.blob_id IS NOT NULL),
-			count(DISTINCT event.event_id),
 			(SELECT count(*) FROM carlina.library_derivative_policy_executable_current
 			 WHERE library_id=$2::uuid)
 		FROM carlina.jobs AS job
 		JOIN carlina.derivative_operations AS operation ON operation.job_id=job.job_id
 		JOIN carlina.derivatives AS member ON member.operation_id=operation.operation_id
-		LEFT JOIN carlina.outbox AS event
-		  ON event.aggregate_id=member.derivative_id::text AND event.topic='derivative.ready'
 		WHERE job.job_id=$1::uuid
 		GROUP BY job.state`, oldJob.ID, fixture.LibraryID).
-		Scan(&jobState, &publishedMembers, &readyEvents, &executableCount); err != nil {
+		Scan(&jobState, &publishedMembers, &executableCount); err != nil {
 		t.Fatal(err)
 	}
-	if jobState == string(jobs.StateSucceeded) || publishedMembers != 0 || readyEvents != 0 || executableCount != 1 {
-		t.Fatalf("old race final state = job %s, published=%d, events=%d, executable=%d; want non-success/0/0/1",
-			jobState, publishedMembers, readyEvents, executableCount)
+	if jobState == string(jobs.StateSucceeded) || publishedMembers != 0 || executableCount != 1 {
+		t.Fatalf("old race final state = job %s, published=%d, executable=%d; want non-success/0/1",
+			jobState, publishedMembers, executableCount)
 	}
 	/*
 		The old target is deliberately published only after the reactivation

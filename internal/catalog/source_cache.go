@@ -317,20 +317,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	if err != nil {
 		return SourceCacheResult{}, fmt.Errorf("encode source materialization result: %w", err)
 	}
-	eventDocument, err := json.Marshal(map[string]string{
-		"asset_id": result.AssetID, "library_id": result.LibraryID,
-		"revision_id": result.RevisionID, "source_object_id": result.SourceObjectID,
-	})
-	if err != nil {
-		return SourceCacheResult{}, fmt.Errorf("encode source materialization event: %w", err)
-	}
-	if _, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{
-		Result: resultDocument,
-		Events: []jobs.NewEvent{{
-			Topic: "source.cached", AggregateType: "asset", AggregateID: result.AssetID,
-			Payload: eventDocument, IdempotencyKey: "source.materialize:" + cached.MaterializationID,
-		}},
-	}); err != nil {
+	if _, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument}); err != nil {
 		return SourceCacheResult{}, err
 	}
 	if _, err := transaction.Exec(ctx, `

@@ -839,7 +839,8 @@ func claimRevisionSourceInputJobByID(
 	jobID, queue, kind, worker string,
 ) jobs.Lease {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	// Some of these jobs are due two seconds after they were put back.
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, jobID, queue, kind, worker, time.Minute)
 		if err == nil {

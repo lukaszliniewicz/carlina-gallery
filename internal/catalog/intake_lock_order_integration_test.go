@@ -83,7 +83,7 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 	}
 	effects := sourceCachePublicationEffects(t, ctx, pool, fixture, lockFixture.materializationID)
 	if effects.MaterializationState != "cached" || effects.CacheBlobNull || effects.RevisionNull ||
-		effects.InspectionJobNull || effects.SourceCachedEvents != 1 || effects.SourceJobState != string(jobs.StateSucceeded) {
+		effects.InspectionJobNull || effects.SourceJobState != string(jobs.StateSucceeded) {
 		t.Fatalf("source cache effects after compatible SHARE locks = %+v", effects)
 	}
 }

@@ -556,22 +556,6 @@ func derivativeOperationItemTarget(target DerivativeOperationTarget, item Deriva
 	}
 }
 
-func operationDerivativeReadyEvent(target DerivativeOperationTarget, item DerivativeOperationItem) (json.RawMessage, jobs.NewEvent, error) {
-	eventDocument, err := json.Marshal(map[string]string{
-		"asset_id": target.AssetID, "library_id": target.LibraryID,
-		"revision_id": target.RevisionID, "derivative_id": item.DerivativeID,
-		"variant_id": item.VariantID,
-	})
-	if err != nil {
-		return nil, jobs.NewEvent{}, fmt.Errorf("encode automatic derivative operation event: %w", err)
-	}
-	return eventDocument, jobs.NewEvent{
-		Topic: "derivative.ready", AggregateType: "derivative", AggregateID: item.DerivativeID,
-		Payload:        eventDocument,
-		IdempotencyKey: "media.derivative_operation:" + target.OperationID + ":" + fmt.Sprint(item.Ordinal),
-	}, nil
-}
-
 func validateDerivativeOperationCurrentness(ctx context.Context, transaction pgx.Tx, lease jobs.Lease, target DerivativeOperationTarget, lock bool) (string, error) {
 	bindingKind := ""
 	if lock {
@@ -889,13 +873,6 @@ func (repository *Repository) PublishDerivativeOperationTarget(
 	}
 	// See CompleteDerivative: schema-54 outputs must not wake legacy
 	// embedding runs that only pin policy_id.
-	_, event, err := operationDerivativeReadyEvent(target, item)
-	if err != nil {
-		return err
-	}
-	if _, _, err := repository.jobs.AppendEventTx(ctx, transaction, event); err != nil {
-		return fmt.Errorf("append automatic derivative operation event: %w", err)
-	}
 	if published {
 		if err := derivativepublication.Notify(ctx, transaction); err != nil {
 			return err

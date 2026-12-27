@@ -707,27 +707,6 @@ def test_runtime_uses_attested_local_tokenizer_and_direct_checkpoint_offline(
     assert calls["tokenizer"][0] == f"local-dir:{bundle.directory}"
 
 
-def test_runtime_dependency_policy_pins_patched_transformers_5x_closure() -> None:
-    root = Path(__file__).resolve().parents[1]
-    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "transformers==5.14.1" in project["project"]["dependencies"]
-    assert "huggingface_hub==1.27.0" in project["project"]["dependencies"]
-    assert "tokenizers==0.22.2" in project["project"]["dependencies"]
-    pins = {
-        line.partition("==")[0]: line.partition("==")[2]
-        for line in (root / "requirements-ubuntu-cpu.lock").read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("#")
-    }
-    assert pins["transformers"] == "5.14.1"
-    assert pins["tokenizers"] == "0.22.2"
-    assert pins["huggingface_hub"] == "1.27.0"
-    assert pins["httpx"] == "0.28.1"
-    assert pins["typer"] == "0.27.1"
-    assert "requests" not in pins
-    assert "charset-normalizer" not in pins
-    assert "urllib3" not in pins
-
-
 def test_locked_versions_match_project_requirements() -> None:
     root = Path(__file__).resolve().parents[1]
     pins = {

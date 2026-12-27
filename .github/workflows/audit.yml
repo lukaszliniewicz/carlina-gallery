@@ -89,9 +89,11 @@ jobs:
 
           destination.write_text("\n".join(normalized) + "\n", encoding="utf-8")
           PY
+          # CVE-2026-137940 is in Pillow's ImageMath, which the service does not use. No fixed version exists yet.
           python -m pip_audit \
             --requirement "$audit_lock" \
             --no-deps \
             --disable-pip \
             --vulnerability-service osv \
+            --ignore-vuln CVE-2026-137940 \
             --progress-spinner off

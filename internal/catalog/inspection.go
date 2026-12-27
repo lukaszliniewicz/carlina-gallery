@@ -138,14 +138,6 @@ func (repository *Repository) CompleteInspection(
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("encode media inspection result: %w", err)
 	}
-	eventDocument, err := json.Marshal(map[string]string{
-		"asset_id":    target.AssetID,
-		"library_id":  target.LibraryID,
-		"revision_id": target.RevisionID,
-	})
-	if err != nil {
-		return jobs.Job{}, fmt.Errorf("encode media inspection event: %w", err)
-	}
 
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -281,16 +273,7 @@ func (repository *Repository) CompleteInspection(
 	if err := repository.WakeBackgroundPregeneration(ctx, transaction, target.LibraryID); err != nil {
 		return jobs.Job{}, fmt.Errorf("wake background derivative pregeneration: %w", err)
 	}
-	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{
-		Result: resultDocument,
-		Events: []jobs.NewEvent{{
-			Topic:          "asset.ready",
-			AggregateType:  "asset",
-			AggregateID:    target.AssetID,
-			Payload:        eventDocument,
-			IdempotencyKey: "media.inspect:" + lease.JobID,
-		}},
-	})
+	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})
 	if err != nil {
 		return jobs.Job{}, err
 	}
