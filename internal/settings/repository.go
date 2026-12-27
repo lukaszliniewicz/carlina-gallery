@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
@@ -31,8 +32,8 @@ var (
 // atomic activation. Provider adapters, manifest import, API, and UI behavior
 // remain in their dedicated layers.
 type Repository struct {
-	pool    *pgxpool.Pool
-	keyring *identity.CredentialKeyring
+	pool   *pgxpool.Pool
+	cipher *identity.CredentialCipher
 }
 
 // activationTransaction intentionally exposes only the lifecycle-free
@@ -55,14 +56,14 @@ func (transaction *activationTransaction) QueryRow(ctx context.Context, query st
 	return transaction.transaction.QueryRow(ctx, query, arguments...)
 }
 
-func NewRepository(pool *pgxpool.Pool, keyring *identity.CredentialKeyring) (*Repository, error) {
+func NewRepository(pool *pgxpool.Pool, cipher *identity.CredentialCipher) (*Repository, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("settings database pool is required")
 	}
-	if keyring == nil || keyring.ActiveKeyID() == "" {
-		return nil, fmt.Errorf("settings credential keyring is required")
+	if cipher == nil {
+		return nil, fmt.Errorf("settings credential cipher is required")
 	}
-	return &Repository{pool: pool, keyring: keyring}, nil
+	return &Repository{pool: pool, cipher: cipher}, nil
 }
 
 // RequireAdministrator performs a read-only authorization check for an
@@ -663,16 +664,15 @@ func (repository *Repository) ensureSecretMaterialLocked(ctx context.Context, tr
 		WHERE secret_slot_id = $1::uuid`, slot.ID).Scan(&nextVersion); err != nil {
 		return SecretSlot{}, nil, fmt.Errorf("allocate secret material version: %w", err)
 	}
-	envelope, err := repository.keyring.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
+	nonce, ciphertext, err := repository.cipher.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
 	if err != nil {
 		return SecretSlot{}, nil, fmt.Errorf("seal runtime secret material: %w", err)
 	}
-	defer envelope.Wipe()
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.runtime_secret_materials (
-			secret_slot_id, material_version, purpose, key_id, nonce, ciphertext, envelope_version, created_by
-		) VALUES ($1::uuid, $2, $3, $4, $5, $6, 1, $7::uuid)`,
-		slot.ID, nextVersion, slot.Purpose, envelope.KeyID, envelope.Nonce, envelope.Ciphertext, actorUserID); err != nil {
+			secret_slot_id, material_version, purpose, nonce, ciphertext, created_by
+		) VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid)`,
+		slot.ID, nextVersion, slot.Purpose, nonce, ciphertext, actorUserID); err != nil {
 		return SecretSlot{}, nil, mapSettingsDatabaseError("store ensured secret material", err)
 	}
 	updated, err := advanceSecretSlotMaterial(ctx, transaction, slot, nextVersion)
@@ -722,16 +722,15 @@ func (repository *Repository) AddSecretMaterial(ctx context.Context, actorUserID
 		WHERE secret_slot_id = $1::uuid`, slot.ID).Scan(&nextVersion); err != nil {
 		return SecretSlot{}, fmt.Errorf("allocate secret material version: %w", err)
 	}
-	envelope, err := repository.keyring.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
+	nonce, ciphertext, err := repository.cipher.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
 	if err != nil {
 		return SecretSlot{}, fmt.Errorf("seal runtime secret material: %w", err)
 	}
-	defer envelope.Wipe()
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.runtime_secret_materials (
-			secret_slot_id, material_version, purpose, key_id, nonce, ciphertext, envelope_version, created_by
-		) VALUES ($1::uuid, $2, $3, $4, $5, $6, 1, $7::uuid)`,
-		slot.ID, nextVersion, slot.Purpose, envelope.KeyID, envelope.Nonce, envelope.Ciphertext, actorUserID); err != nil {
+			secret_slot_id, material_version, purpose, nonce, ciphertext, created_by
+		) VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid)`,
+		slot.ID, nextVersion, slot.Purpose, nonce, ciphertext, actorUserID); err != nil {
 		return SecretSlot{}, mapSettingsDatabaseError("store secret material", err)
 	}
 	row := transaction.QueryRow(ctx, `
@@ -776,13 +775,12 @@ func (repository *Repository) WithSecretMaterial(ctx context.Context, reference 
 	if !validSecretMaterialReference(reference) || use == nil {
 		return fmt.Errorf("%w: invalid secret material read", ErrInvalidInput)
 	}
-	var keyID string
 	var nonce, ciphertext []byte
 	err := repository.pool.QueryRow(ctx, `
-		SELECT key_id, nonce, ciphertext
+		SELECT nonce, ciphertext
 		FROM carlina.runtime_secret_materials
-		WHERE secret_slot_id = $1::uuid AND material_version = $2`,
-		reference.SecretSlotID, reference.MaterialVersion).Scan(&keyID, &nonce, &ciphertext)
+		WHERE secret_slot_id = $1::uuid AND material_version = $2 AND ciphertext IS NOT NULL`,
+		reference.SecretSlotID, reference.MaterialVersion).Scan(&nonce, &ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -791,7 +789,7 @@ func (repository *Repository) WithSecretMaterial(ctx context.Context, reference 
 	}
 	defer wipeBytes(nonce)
 	defer wipeBytes(ciphertext)
-	plaintext, err := repository.keyring.Open(secretMaterialPurpose(reference.SecretSlotID, reference.MaterialVersion), keyID, nonce, ciphertext)
+	plaintext, err := repository.cipher.Open(secretMaterialPurpose(reference.SecretSlotID, reference.MaterialVersion), nonce, ciphertext)
 	if err != nil {
 		return fmt.Errorf("open runtime secret material: %w", err)
 	}
@@ -802,13 +800,12 @@ func (repository *Repository) WithSecretMaterial(ctx context.Context, reference 
 func (repository *Repository) openSecretMaterialLocked(ctx context.Context, transaction database.Transaction,
 	secretSlotID string, materialVersion int64,
 ) ([]byte, error) {
-	var keyID string
 	var nonce, ciphertext []byte
 	err := transaction.QueryRow(ctx, `
-		SELECT key_id, nonce, ciphertext
+		SELECT nonce, ciphertext
 		FROM carlina.runtime_secret_materials
-		WHERE secret_slot_id = $1::uuid AND material_version = $2
-		FOR SHARE`, secretSlotID, materialVersion).Scan(&keyID, &nonce, &ciphertext)
+		WHERE secret_slot_id = $1::uuid AND material_version = $2 AND ciphertext IS NOT NULL
+		FOR SHARE`, secretSlotID, materialVersion).Scan(&nonce, &ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrConflict
 	}
@@ -817,7 +814,7 @@ func (repository *Repository) openSecretMaterialLocked(ctx context.Context, tran
 	}
 	defer wipeBytes(nonce)
 	defer wipeBytes(ciphertext)
-	plaintext, err := repository.keyring.Open(secretMaterialPurpose(secretSlotID, materialVersion), keyID, nonce, ciphertext)
+	plaintext, err := repository.cipher.Open(secretMaterialPurpose(secretSlotID, materialVersion), nonce, ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("open current runtime secret material: %w", err)
 	}
@@ -916,7 +913,7 @@ func (repository *Repository) createRevisionLocked(ctx context.Context, transact
 		if err := transaction.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM carlina.runtime_secret_materials
-				WHERE secret_slot_id = $1::uuid AND material_version = $2
+				WHERE secret_slot_id = $1::uuid AND material_version = $2 AND ciphertext IS NOT NULL
 			)`, reference.SecretSlotID, reference.MaterialVersion).Scan(&found); err != nil {
 			return RuntimeRevision{}, fmt.Errorf("check revision secret material: %w", err)
 		}
@@ -1715,13 +1712,14 @@ func (repository *Repository) BrowserRuntimeCredentialStates(ctx context.Context
 	}
 	rows, err := repository.pool.Query(ctx, `
 		SELECT requested.secret_slot_id::text,
-			CASE WHEN reference.secret_slot_id IS NULL THEN 'unset' ELSE 'set' END,
+			CASE WHEN material.secret_slot_id IS NULL THEN 'unset' ELSE 'set' END,
 			material.public_fingerprint::text, material.created_at
 		FROM unnest($2::uuid[]) AS requested(secret_slot_id)
 		LEFT JOIN carlina.runtime_revision_secret_materials AS reference
 		  ON reference.revision_id = $1::uuid AND reference.secret_slot_id = requested.secret_slot_id
 		LEFT JOIN carlina.runtime_secret_materials AS material
 		  ON material.secret_slot_id = reference.secret_slot_id AND material.material_version = reference.material_version
+		 AND material.ciphertext IS NOT NULL
 		ORDER BY requested.secret_slot_id`, revisionID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read browser runtime credential states: %w", err)
@@ -2059,7 +2057,7 @@ func lockRuntimeRevisionMaterialReferences(ctx context.Context, transaction data
 ) ([]SecretMaterialReference, error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT reference.secret_slot_id::text, reference.material_version,
-			slot.purpose, slot.kind, slot.state, material.purpose
+			slot.purpose, slot.kind, slot.state, material.purpose, material.ciphertext IS NOT NULL
 		FROM carlina.runtime_revision_secret_materials AS reference
 		JOIN carlina.runtime_secret_slots AS slot ON slot.secret_slot_id = reference.secret_slot_id
 		JOIN carlina.runtime_secret_materials AS material
@@ -2076,12 +2074,13 @@ func lockRuntimeRevisionMaterialReferences(ctx context.Context, transaction data
 	for rows.Next() {
 		var reference SecretMaterialReference
 		var slotPurpose, kind, state, materialPurpose string
+		var hasValue bool
 		if err := rows.Scan(&reference.SecretSlotID, &reference.MaterialVersion,
-			&slotPurpose, &kind, &state, &materialPurpose); err != nil {
+			&slotPurpose, &kind, &state, &materialPurpose, &hasValue); err != nil {
 			return nil, fmt.Errorf("scan runtime revision secret metadata: %w", err)
 		}
 		if !validSecretMaterialReference(reference) || !settingsIdentifierPattern.MatchString(slotPurpose) ||
-			!settingsIdentifierPattern.MatchString(kind) || materialPurpose != slotPurpose || state == "retired" {
+			!settingsIdentifierPattern.MatchString(kind) || materialPurpose != slotPurpose || state == "retired" || !hasValue {
 			return nil, ErrConflict
 		}
 		references = append(references, reference)
@@ -2307,7 +2306,7 @@ func (repository *Repository) loadRuntimeRevision(ctx context.Context, transacti
 	rows, err := transaction.Query(ctx, `
 		SELECT reference.secret_slot_id::text, reference.material_version,
 			slot.purpose, slot.kind, slot.state, material.purpose,
-			material.key_id, material.nonce, material.ciphertext
+			material.nonce, material.ciphertext
 		FROM carlina.runtime_revision_secret_materials AS reference
 		JOIN carlina.runtime_secret_slots AS slot ON slot.secret_slot_id = reference.secret_slot_id
 		JOIN carlina.runtime_secret_materials AS material
@@ -2323,11 +2322,11 @@ func (repository *Repository) loadRuntimeRevision(ctx context.Context, transacti
 	references := make([]SecretMaterialReference, 0)
 	for rows.Next() {
 		var material RuntimeSecretMaterial
-		var state, materialPurpose, keyID string
+		var state, materialPurpose string
 		var nonce, ciphertext []byte
 		if err := rows.Scan(&material.secretSlotID, &material.materialVersion,
 			&material.purpose, &material.kind, &state, &materialPurpose,
-			&keyID, &nonce, &ciphertext); err != nil {
+			&nonce, &ciphertext); err != nil {
 			wipeBytes(nonce)
 			wipeBytes(ciphertext)
 			wipeRuntimeSecretMaterials(materials)
@@ -2335,14 +2334,14 @@ func (repository *Repository) loadRuntimeRevision(ctx context.Context, transacti
 		}
 		if !validSettingsUUID(material.secretSlotID) || material.materialVersion < 1 ||
 			!settingsIdentifierPattern.MatchString(material.purpose) || !settingsIdentifierPattern.MatchString(material.kind) ||
-			materialPurpose != material.purpose || state == "retired" {
+			materialPurpose != material.purpose || state == "retired" || ciphertext == nil {
 			wipeBytes(nonce)
 			wipeBytes(ciphertext)
 			wipeRuntimeSecretMaterials(materials)
 			return RuntimeRevision{}, nil, ErrConflict
 		}
-		plaintext, openErr := repository.keyring.Open(
-			secretMaterialPurpose(material.secretSlotID, material.materialVersion), keyID, nonce, ciphertext,
+		plaintext, openErr := repository.cipher.Open(
+			secretMaterialPurpose(material.secretSlotID, material.materialVersion), nonce, ciphertext,
 		)
 		wipeBytes(nonce)
 		wipeBytes(ciphertext)
@@ -2647,15 +2646,20 @@ func latestRuntimeRevisionLocked(ctx context.Context, transaction database.Trans
 	return revision, nil
 }
 
+// revisionSecretReferencesLocked leaves out secrets that were forgotten
+// together with a lost encryption key: a new revision has to set them again.
 func revisionSecretReferencesLocked(ctx context.Context, transaction database.Transaction,
 	revisionID string,
 ) ([]SecretMaterialReference, error) {
 	rows, err := transaction.Query(ctx, `
-		SELECT secret_slot_id::text, material_version
-		FROM carlina.runtime_revision_secret_materials
-		WHERE revision_id = $1::uuid
-		ORDER BY secret_slot_id, material_version
-		FOR SHARE`, revisionID)
+		SELECT reference.secret_slot_id::text, reference.material_version
+		FROM carlina.runtime_revision_secret_materials AS reference
+		JOIN carlina.runtime_secret_materials AS material
+		  ON material.secret_slot_id = reference.secret_slot_id
+		 AND material.material_version = reference.material_version
+		WHERE reference.revision_id = $1::uuid AND material.ciphertext IS NOT NULL
+		ORDER BY reference.secret_slot_id, reference.material_version
+		FOR SHARE OF reference, material`, revisionID)
 	if err != nil {
 		return nil, fmt.Errorf("lock browser base secret references: %w", err)
 	}
@@ -2777,16 +2781,15 @@ func (repository *Repository) appendBrowserSecretMaterialLocked(ctx context.Cont
 		WHERE secret_slot_id = $1::uuid`, slot.ID).Scan(&nextVersion); err != nil {
 		return SecretMaterialReference{}, fmt.Errorf("allocate browser secret material version: %w", err)
 	}
-	envelope, err := repository.keyring.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
+	nonce, ciphertext, err := repository.cipher.Seal(secretMaterialPurpose(slot.ID, nextVersion), plaintext)
 	if err != nil {
 		return SecretMaterialReference{}, fmt.Errorf("seal browser runtime secret material: %w", err)
 	}
-	defer envelope.Wipe()
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.runtime_secret_materials (
-			secret_slot_id, material_version, purpose, key_id, nonce, ciphertext, envelope_version, created_by
-		) VALUES ($1::uuid, $2, $3, $4, $5, $6, 1, $7::uuid)`,
-		slot.ID, nextVersion, slot.Purpose, envelope.KeyID, envelope.Nonce, envelope.Ciphertext, actorUserID); err != nil {
+			secret_slot_id, material_version, purpose, nonce, ciphertext, created_by
+		) VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid)`,
+		slot.ID, nextVersion, slot.Purpose, nonce, ciphertext, actorUserID); err != nil {
 		return SecretMaterialReference{}, mapSettingsDatabaseError("store browser secret material", err)
 	}
 	if _, err := advanceSecretSlotMaterial(ctx, transaction, slot, nextVersion); err != nil {
@@ -2877,35 +2880,26 @@ func normalizeValidationDetails(details ValidationDetails) (ValidationDetails, e
 	return details, nil
 }
 
-// lockRuntimeSecretMaterialWriteAuthority takes the global credential-authority
-// fence before any authorization, session, slot, or material row used by a
-// runtime-secret writer. It returns the activation generation needed by the
-// browser staging path without exposing the persisted credential key ID. The
-// callers of the append helpers own this lock; taking it inside those helpers
-// would invert the required installation-before-slot order.
+// lockRuntimeSecretMaterialWriteAuthority locks the installation before any
+// authorization, session, slot, or material row used by a runtime-secret
+// writer, and returns the activation generation needed by the browser staging
+// path. The callers of the append helpers own this lock; taking it inside those
+// helpers would invert the required installation-before-slot order.
 func (repository *Repository) lockRuntimeSecretMaterialWriteAuthority(ctx context.Context,
 	transaction database.Transaction,
 ) (int64, error) {
-	if repository == nil || repository.keyring == nil || repository.keyring.ActiveKeyID() == "" || transaction == nil {
+	if repository == nil || transaction == nil {
 		return 0, ErrConflict
 	}
-	var activationGeneration, credentialKeyGeneration int64
-	var activeKeyID string
+	var activationGeneration int64
 	if err := transaction.QueryRow(ctx, `
-		SELECT runtime_configuration_activation_generation, credential_key_generation,
-			COALESCE(credential_active_key_id, '')
+		SELECT runtime_configuration_activation_generation
 		FROM carlina.installation
 		WHERE singleton
-		FOR SHARE`).Scan(&activationGeneration, &credentialKeyGeneration, &activeKeyID); err != nil {
+		FOR SHARE`).Scan(&activationGeneration); err != nil {
 		if database.IsTransactionConflict(err) {
 			return 0, fmt.Errorf("%w: %w", ErrConflict, err)
 		}
-		// Deliberately collapse missing, unavailable, and malformed authority
-		// state into one stable result. Neither database nor configured key IDs
-		// may reach an API or audit caller.
-		return 0, ErrConflict
-	}
-	if credentialKeyGeneration < 1 || activeKeyID != repository.keyring.ActiveKeyID() {
 		return 0, ErrConflict
 	}
 	return activationGeneration, nil
@@ -2982,8 +2976,11 @@ func mapSettingsDatabaseError(operation string, err error) error {
 	return fmt.Errorf("%s: %w", operation, err)
 }
 
+// secretMaterialPurpose is empty for a slot or version that is not valid. The
+// cipher refuses an empty purpose.
 func secretMaterialPurpose(secretSlotID string, materialVersion int64) string {
-	return fmt.Sprintf("runtime-secret:%s:material:%d", secretSlotID, materialVersion)
+	purpose, _ := credentialpurpose.RuntimeMaterial(secretSlotID, materialVersion)
+	return purpose
 }
 
 func validSettingsUUID(value string) bool {

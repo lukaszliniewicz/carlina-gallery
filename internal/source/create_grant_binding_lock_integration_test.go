@@ -468,44 +468,12 @@ func newCreateGrantBindingLockFixture(t *testing.T, ctx context.Context,
 }
 
 func insertCreateGrantBindingLockCredential(ctx context.Context, pool *pgxpool.Pool, connectorID string) error {
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	var activeKeyID string
-	var generation int64
-	if err := transaction.QueryRow(ctx, `
-		SELECT COALESCE(credential_active_key_id, ''), credential_key_generation
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE
-	`).Scan(&activeKeyID, &generation); err != nil {
-		return err
-	}
-	if generation == 0 {
-		activeKeyID = "source-integration"
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = 1
-			WHERE singleton
-		`, activeKeyID); err != nil {
-			return err
-		}
-	} else if activeKeyID == "" {
-		return errors.New("active credential key authority is incomplete")
-	}
-	if _, err := transaction.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO carlina.connector_credentials
-			(connector_account_id, secret_kind, key_id, nonce, ciphertext)
-		VALUES ($1::uuid, 'app_password', $2, $3, $4)
-	`, connectorID, activeKeyID, []byte("012345678901"), []byte("01234567890123456")); err != nil {
-		return err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return err
-	}
-	return nil
+			(connector_account_id, secret_kind, nonce, ciphertext)
+		VALUES ($1::uuid, 'app_password', $2, $3)
+	`, connectorID, []byte("012345678901"), []byte("01234567890123456"))
+	return err
 }
 
 func (fixture createGrantBindingLockFixture) cleanup(t *testing.T) {

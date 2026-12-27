@@ -21,6 +21,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 )
 
 const (
@@ -58,18 +59,14 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if err := prepareDataDirectories(cfg); err != nil {
 		return err
 	}
-	created, err := createCredentialKey(cfg.CredentialKeyFile)
-	if err != nil {
-		return err
-	}
-	if created {
-		logger.Info("created the key that protects saved passwords", "file", cfg.CredentialKeyFile)
-	}
 	if err := waitForDatabase(ctx, cfg, logger); err != nil {
 		return err
 	}
 	if err := runMigrate([]string{"--timeout", "30m"}, stdout, stderr); err != nil {
 		return fmt.Errorf("update the database: %w", err)
+	}
+	if err := prepareCredentialKey(ctx, cfg, logger); err != nil {
+		return err
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -91,7 +88,6 @@ func workerProcesses(metrics string) ([]workerProcess, error) {
 		{name: "source", args: []string{"worker", "source", "--watch", "--max-jobs", "4"}},
 		{name: "media", args: []string{"worker", "media", "--watch", "--max-jobs", "2"}},
 		{name: "embedding", args: []string{"worker", "embedding", "--watch"}},
-		{name: "credential", args: []string{"worker", "credential", "--watch"}},
 	}
 	if metrics == "" {
 		return workers, nil
@@ -135,6 +131,32 @@ func prepareDataDirectories(cfg config.Config) error {
 		}
 	}
 	return nil
+}
+
+// prepareCredentialKey creates the key at the first start. Later it only makes
+// sure that the key file is there and belongs to this gallery.
+func prepareCredentialKey(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	pool, err := database.Open(ctx, cfg.DatabaseURL,
+		database.PoolSettings{MaxConnections: 1, ConnectTimeout: cfg.DatabaseConnect})
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	known, err := encryptionkey.Known(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if !known {
+		created, err := createCredentialKey(cfg.CredentialKeyFile)
+		if err != nil {
+			return err
+		}
+		if created {
+			logger.Info("created the key that protects saved passwords", "file", cfg.CredentialKeyFile)
+		}
+	}
+	_, err = encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
+	return err
 }
 
 // createCredentialKey writes a new random key unless there is one already.

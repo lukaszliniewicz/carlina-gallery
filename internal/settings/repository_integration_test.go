@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
-
-const settingsIntegrationTestActiveKeyID = "settings-test-active-2026"
 
 func TestInitialBrowserRuntimeStageAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testdb.URL(t)
@@ -36,19 +36,14 @@ func TestInitialBrowserRuntimeStageAgainstPostgreSQL(t *testing.T) {
 	t.Cleanup(pool.Close)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "initial.browser.admin."+suffix, "admin")
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 	var authRevision int64
 	if err := pool.QueryRow(ctx, `SELECT auth_revision FROM carlina.users WHERE user_id = $1::uuid`, adminID).Scan(&authRevision); err != nil {
 		t.Fatal(err)
@@ -231,12 +226,11 @@ func TestInitialBrowserRuntimeStageAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ciphertext []byte
-	var keyID string
-	if err := pool.QueryRow(ctx, `SELECT ciphertext, key_id FROM carlina.runtime_secret_materials WHERE secret_slot_id=$1::uuid`, slotID).Scan(&ciphertext, &keyID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT ciphertext FROM carlina.runtime_secret_materials WHERE secret_slot_id=$1::uuid`, slotID).Scan(&ciphertext); err != nil {
 		t.Fatal(err)
 	}
 	defer clear(ciphertext)
-	if slotCount != 1 || referenceCount != 1 || keyID != keyring.ActiveKeyID() || bytes.Contains(ciphertext, []byte("initial-browser-runtime-concurrent-credential")) {
+	if slotCount != 1 || referenceCount != 1 || bytes.Contains(ciphertext, []byte("initial-browser-runtime-concurrent-credential")) {
 		t.Fatal("initial persistence/encryption invariant failed")
 	}
 	secondCredential := []byte("initial-browser-runtime-second-credential")
@@ -270,19 +264,14 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "settings.admin."+suffix, "admin")
 	ordinaryID := insertSettingsTestUser(t, ctx, pool, "settings.user."+suffix, "user")
-	activeCipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(activeCipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 	if err := repository.RequireAdministrator(ctx, adminID); err != nil {
 		t.Fatalf("RequireAdministrator(admin) error = %v", err)
 	}
@@ -452,7 +441,7 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"integration secret value", keyring.ActiveKeyID(), "ciphertext", "nonce", "summary"} {
+	for _, forbidden := range []string{"integration secret value", "ciphertext", "nonce", "summary"} {
 		if strings.Contains(string(safeJSON), forbidden) {
 			t.Fatalf("safe projection disclosed %q", forbidden)
 		}
@@ -464,24 +453,21 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 		WHERE request_id = $1`, "settings-integration-"+suffix).Scan(&auditDetails); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(auditDetails, "integration secret value") || strings.Contains(auditDetails, keyring.ActiveKeyID()) ||
+	if strings.Contains(auditDetails, "integration secret value") ||
 		strings.Contains(auditDetails, "ciphertext") || strings.Contains(auditDetails, "nonce") {
-		t.Fatal("settings audit disclosed secret or envelope key metadata")
+		t.Fatal("settings audit disclosed secret or envelope metadata")
 	}
-	var storedKeyID string
 	var storedNonceBytes int
 	var storedCiphertextBytes int
-	var storedEnvelopeVersion int64
 	if err := pool.QueryRow(ctx, `
-		SELECT key_id, octet_length(nonce), octet_length(ciphertext), envelope_version
+		SELECT octet_length(nonce), octet_length(ciphertext)
 		FROM carlina.runtime_secret_materials
 		WHERE secret_slot_id = $1::uuid AND material_version = 1`, slot.ID).Scan(
-		&storedKeyID, &storedNonceBytes, &storedCiphertextBytes, &storedEnvelopeVersion,
+		&storedNonceBytes, &storedCiphertextBytes,
 	); err != nil {
 		t.Fatal(err)
 	}
-	if storedKeyID != keyring.ActiveKeyID() || storedNonceBytes < 12 || storedCiphertextBytes < 17 ||
-		storedEnvelopeVersion != 1 {
+	if storedNonceBytes < 12 || storedCiphertextBytes < 17 {
 		t.Fatal("runtime secret material was not stored as an AES-GCM envelope")
 	}
 	safeSlot, err := repository.GetSecretSlot(ctx, slot.ID)
@@ -492,7 +478,7 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{keyring.ActiveKeyID(), "integration secret value", "ciphertext", "nonce"} {
+	for _, forbidden := range []string{"integration secret value", "ciphertext", "nonce"} {
 		if strings.Contains(string(safeSlotJSON), forbidden) {
 			t.Fatalf("safe slot query disclosed %q", forbidden)
 		}
@@ -524,7 +510,7 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 	assertSettingsPostgresCode(t, err, "55000")
 	_, err = pool.Exec(ctx, `
 		UPDATE carlina.runtime_secret_materials
-		SET key_id = 'other-key' WHERE secret_slot_id = $1::uuid AND material_version = 1`, slot.ID)
+		SET ciphertext = repeat('x', 32)::bytea WHERE secret_slot_id = $1::uuid AND material_version = 1`, slot.ID)
 	assertSettingsPostgresCode(t, err, "55000")
 	assertDeferredSecretSetDigestFailures(t, ctx, pool, adminID, slot.ID, suffix)
 
@@ -592,19 +578,14 @@ func TestRuntimeSettingsRuntimePrimitivesAgainstPostgreSQL(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "runtime.admin."+suffix, "admin")
 	ordinaryID := insertSettingsTestUser(t, ctx, pool, "runtime.user."+suffix, "user")
-	activeCipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(activeCipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 	input := CreateSecretSlotInput{Key: "runtime-material-" + suffix, Purpose: "embedding.api_key", Kind: "api_key"}
 	if _, _, err := repository.EnsureSecretMaterial(ctx, ordinaryID, input, []byte("ordinary-secret"), "runtime-"+suffix); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("ordinary EnsureSecretMaterial() error = %v, want ErrForbidden", err)
@@ -1035,117 +1016,10 @@ func TestRuntimeSettingsRuntimePrimitivesAgainstPostgreSQL(t *testing.T) {
 		WHERE request_id = $1`, "runtime-"+suffix).Scan(&auditDetails); err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"runtime material one", "runtime material two", keyring.ActiveKeyID(), "ciphertext", "nonce"} {
+	for _, forbidden := range []string{"runtime material one", "runtime material two", "ciphertext", "nonce"} {
 		if strings.Contains(auditDetails, forbidden) {
 			t.Fatalf("runtime primitive audit disclosed %q", forbidden)
 		}
-	}
-}
-
-func TestRuntimeSecretMaterialWriterAuthorityFenceAgainstPostgreSQL(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 4, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	adminID := insertSettingsTestUser(t, ctx, pool, "authority.admin."+suffix, "admin")
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
-	input := CreateSecretSlotInput{Key: "authority-slot-" + suffix, Purpose: "embedding.api_key", Kind: "api_key"}
-	initialPlaintext := []byte("authority-initial-material")
-	slot, reference, err := repository.EnsureSecretMaterial(ctx, adminID, input, initialPlaintext, "authority-initial-"+suffix)
-	wipeBytes(initialPlaintext)
-	if err != nil || reference == nil || reference.MaterialVersion != 1 {
-		t.Fatalf("initial EnsureSecretMaterial() = %+v, %+v, %v", slot, reference, err)
-	}
-
-	authorityGeneration, authorityKeyID := settingsTestCredentialAuthority(t, ctx, pool)
-	if authorityKeyID == nil {
-		t.Fatal("test authority is unexpectedly unset")
-	}
-	var materialCount, envelopeVersion int64
-	var materialKeyID string
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*), min(envelope_version), min(key_id)
-		FROM carlina.runtime_secret_materials
-		WHERE secret_slot_id = $1::uuid`, slot.ID).Scan(&materialCount, &envelopeVersion, &materialKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if materialCount != 1 || envelopeVersion != 1 || materialKeyID != keyring.ActiveKeyID() {
-		t.Fatalf("initial material state = count=%d version=%d key=%q", materialCount, envelopeVersion, materialKeyID)
-	}
-	mismatchCipher, err := identity.NewCredentialCipher("authority-mismatch-"+suffix, []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchKeyring, err := identity.NewCredentialKeyring(mismatchCipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchRepository, err := NewRepository(pool, mismatchKeyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchPlaintext := []byte("authority-mismatch-material")
-	_, _, err = mismatchRepository.EnsureSecretMaterial(ctx, adminID, input, mismatchPlaintext, "authority-mismatch-"+suffix)
-	wipeBytes(mismatchPlaintext)
-	if !errors.Is(err, ErrConflict) || err.Error() != ErrConflict.Error() || strings.Contains(err.Error(), *authorityKeyID) {
-		t.Fatalf("mismatched EnsureSecretMaterial() error = %v, want stable redacted ErrConflict", err)
-	}
-	afterGeneration, afterKeyID := settingsTestCredentialAuthority(t, ctx, pool)
-	if afterGeneration != authorityGeneration || afterKeyID == nil || *afterKeyID != *authorityKeyID {
-		t.Fatalf("authority changed after rejected writer: before=(%d,%q) after=(%d,%v)",
-			authorityGeneration, *authorityKeyID, afterGeneration, afterKeyID)
-	}
-	var afterCount, afterVersion int64
-	var afterMaterialKeyID string
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*), min(envelope_version), min(key_id)
-		FROM carlina.runtime_secret_materials
-		WHERE secret_slot_id = $1::uuid`, slot.ID).Scan(&afterCount, &afterVersion, &afterMaterialKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if afterCount != materialCount || afterVersion != envelopeVersion || afterMaterialKeyID != materialKeyID {
-		t.Fatalf("rejected writer changed materials: before=(%d,%d,%q) after=(%d,%d,%q)",
-			materialCount, envelopeVersion, materialKeyID, afterCount, afterVersion, afterMaterialKeyID)
-	}
-
-	addPlaintext := []byte("authority-current-material")
-	updated, err := repository.AddSecretMaterial(ctx, adminID, AddSecretMaterialInput{
-		SecretSlotID: slot.ID, ExpectedSlotRevision: slot.Revision,
-	}, addPlaintext, "authority-add-"+suffix)
-	wipeBytes(addPlaintext)
-	if err != nil || updated.ActiveMaterialVersion == nil || *updated.ActiveMaterialVersion != 2 {
-		t.Fatalf("current-authority AddSecretMaterial() = %+v, %v", updated, err)
-	}
-	var insertedVersion int64
-	var insertedKeyID string
-	if err := pool.QueryRow(ctx, `
-		SELECT envelope_version, key_id
-		FROM carlina.runtime_secret_materials
-		WHERE secret_slot_id = $1::uuid AND material_version = 2`, slot.ID).Scan(&insertedVersion, &insertedKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if insertedVersion != 1 || insertedKeyID != keyring.ActiveKeyID() {
-		t.Fatalf("current-authority material = version=%d key=%q", insertedVersion, insertedKeyID)
 	}
 }
 
@@ -1163,19 +1037,14 @@ func TestRuntimeSecretMaterialWriterTakesInstallationLockBeforeAuthorizationAndS
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "authority-order.admin."+suffix, "admin")
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 
 	installationTransaction, err := pool.Begin(ctx)
 	if err != nil {
@@ -1213,7 +1082,7 @@ func TestRuntimeSecretMaterialWriterTakesInstallationLockBeforeAuthorizationAndS
 				WHERE datname = current_database()
 				  AND pid <> pg_backend_pid()
 				  AND wait_event_type = 'Lock'
-				  AND query LIKE '%credential_key_generation%'
+				  AND query LIKE '%runtime_configuration_activation_generation%'
 				  AND query LIKE '%FOR SHARE%'
 			)`).Scan(&waitingForAuthority); err != nil {
 			t.Fatal(err)
@@ -1251,19 +1120,14 @@ func TestRuntimeImportStagingIsAtomicAgainstPostgreSQL(t *testing.T) {
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "stage.admin."+suffix, "admin")
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 
 	firstKey := "stage-a-" + suffix
 	conflictKey := "stage-z-" + suffix
@@ -1414,7 +1278,7 @@ func TestRuntimeImportStagingIsAtomicAgainstPostgreSQL(t *testing.T) {
 	assertStageMaterialCountForKey(t, ctx, pool, concurrentKey, 1)
 }
 
-func TestBrowserRuntimeStageUsesCurrentAuthorityAndClearsOnlySlotPointerAgainstPostgreSQL(t *testing.T) {
+func TestBrowserRuntimeStageSetsClearsAndReplacesALostSecretAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -1428,19 +1292,14 @@ func TestBrowserRuntimeStageUsesCurrentAuthorityAndClearsOnlySlotPointerAgainstP
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertSettingsTestUser(t, ctx, pool, "browser-stage.admin."+suffix, "admin")
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	repository, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewRepository(pool, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, keyring.ActiveKeyID())
 	slot, err := repository.CreateOrReuseSecretSlot(ctx, adminID, CreateSecretSlotInput{
 		Key: "browser-stage-slot-" + suffix, Purpose: "embedding.api_key", Kind: "api_key",
 	}, "browser-stage-slot-"+suffix)
@@ -1499,22 +1358,17 @@ func TestBrowserRuntimeStageUsesCurrentAuthorityAndClearsOnlySlotPointerAgainstP
 	if err != nil || staged.CredentialStates[slot.ID].State != "set" {
 		t.Fatalf("current-authority StageBrowserRuntime(set) = %+v, %v", staged, err)
 	}
-	var beforeEnvelopeVersion int64
-	var beforeKeyID string
 	var beforeNonce, beforeCiphertext []byte
 	if err := pool.QueryRow(ctx, `
-		SELECT envelope_version, key_id, nonce, ciphertext
+		SELECT nonce, ciphertext
 		FROM carlina.runtime_secret_materials
 		WHERE secret_slot_id = $1::uuid AND material_version = 1`, slot.ID).Scan(
-		&beforeEnvelopeVersion, &beforeKeyID, &beforeNonce, &beforeCiphertext,
+		&beforeNonce, &beforeCiphertext,
 	); err != nil {
 		t.Fatal(err)
 	}
 	defer wipeBytes(beforeNonce)
 	defer wipeBytes(beforeCiphertext)
-	if beforeEnvelopeVersion != 1 || beforeKeyID != keyring.ActiveKeyID() {
-		t.Fatalf("browser material = version=%d key=%q", beforeEnvelopeVersion, beforeKeyID)
-	}
 
 	cleared, err := repository.StageBrowserRuntime(ctx, adminID, sessionID, StageBrowserRuntimeInput{
 		ExpectedActivationGeneration: expectedGeneration,
@@ -1539,24 +1393,46 @@ func TestBrowserRuntimeStageUsesCurrentAuthorityAndClearsOnlySlotPointerAgainstP
 	if activeVersion != nil || state != "unset" {
 		t.Fatalf("cleared browser slot = active=%v state=%q", activeVersion, state)
 	}
-	var afterEnvelopeVersion int64
-	var afterKeyID string
 	var afterNonce, afterCiphertext []byte
 	if err := pool.QueryRow(ctx, `
-		SELECT envelope_version, key_id, nonce, ciphertext
+		SELECT nonce, ciphertext
 		FROM carlina.runtime_secret_materials
 		WHERE secret_slot_id = $1::uuid AND material_version = 1`, slot.ID).Scan(
-		&afterEnvelopeVersion, &afterKeyID, &afterNonce, &afterCiphertext,
+		&afterNonce, &afterCiphertext,
 	); err != nil {
 		t.Fatal(err)
 	}
 	defer wipeBytes(afterNonce)
 	defer wipeBytes(afterCiphertext)
-	if afterEnvelopeVersion != beforeEnvelopeVersion || afterKeyID != beforeKeyID ||
-		!bytes.Equal(afterNonce, beforeNonce) || !bytes.Equal(afterCiphertext, beforeCiphertext) {
-		t.Fatalf("clear rewrote historical material: before=(%d,%q) after=(%d,%q)",
-			beforeEnvelopeVersion, beforeKeyID, afterEnvelopeVersion, afterKeyID)
+	if !bytes.Equal(afterNonce, beforeNonce) || !bytes.Equal(afterCiphertext, beforeCiphertext) {
+		t.Fatal("clear rewrote historical material")
 	}
+
+	// When the encryption key was lost, the administrator enters the API key
+	// again on top of the configuration that used the old one.
+	enterKey := func(base string, revision int) StagedBrowserRuntime {
+		t.Helper()
+		result, err := repository.StageBrowserRuntime(ctx, adminID, sessionID, StageBrowserRuntimeInput{
+			ExpectedActivationGeneration: expectedGeneration, ExpectedBaseRevisionID: base,
+			SchemaVersion: 1, Document: makeDocument(revision),
+			Secrets: []BrowserSecretStageInput{{
+				SecretSlotID: slot.ID, Action: BrowserCredentialSet, Plaintext: []byte("browser-stage-entered-again"),
+			}},
+		}, "browser-stage-again-"+suffix)
+		if err != nil || result.CredentialStates[slot.ID].State != "set" {
+			t.Fatalf("StageBrowserRuntime(set again) = %+v, %v", result, err)
+		}
+		return result
+	}
+	inUse := enterKey(cleared.Revision.ID, 4)
+	if _, err := encryptionkey.Forget(ctx, pool, func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	states, err := repository.BrowserRuntimeCredentialStates(ctx, adminID, sessionID, inUse.Revision.ID, []string{slot.ID})
+	if err != nil || states[slot.ID].State != "unset" {
+		t.Fatalf("credential states after the key was lost = %+v, %v", states, err)
+	}
+	enterKey(inUse.Revision.ID, 5)
 }
 
 func stageImportInputForTest(domain string, slots []RuntimeImportSecretSlotInput) StageRuntimeImportInput {
@@ -1673,59 +1549,6 @@ func insertSettingsTestUser(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		t.Fatal(err)
 	}
 	return userID
-}
-
-// setSettingsTestCredentialAuthority is test-only migration-15 bootstrap. It
-// initializes a fresh singleton once and otherwise requires the shared test
-// authority to match the configured test key. It never simulates a rotation:
-// those are covered by the authority/identity suites and have retirement rules.
-func setSettingsTestCredentialAuthority(t *testing.T, ctx context.Context, pool *pgxpool.Pool, activeKeyID string) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rollback(transaction)
-	var currentGeneration int64
-	var currentKeyID *string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&currentGeneration, &currentKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if currentGeneration < 0 || (currentGeneration == 0 && currentKeyID != nil) ||
-		(currentGeneration > 0 && currentKeyID == nil) {
-		t.Fatalf("invalid test credential authority state: generation=%d key-present=%t", currentGeneration, currentKeyID != nil)
-	}
-	if currentGeneration == 0 {
-		result, updateErr := transaction.Exec(ctx, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = 1
-			WHERE singleton`, activeKeyID)
-		if updateErr != nil || result.RowsAffected() != 1 {
-			t.Fatalf("initialize test credential authority: result=%v error=%v", result, updateErr)
-		}
-	} else if *currentKeyID != activeKeyID {
-		t.Fatalf("settings test authority key does not match the configured test key")
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func settingsTestCredentialAuthority(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (int64, *string) {
-	t.Helper()
-	var generation int64
-	var activeKeyID *string
-	if err := pool.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton`).Scan(&generation, &activeKeyID); err != nil {
-		t.Fatal(err)
-	}
-	return generation, activeKeyID
 }
 
 func insertActivationSessionForTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool,

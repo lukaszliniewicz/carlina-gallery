@@ -38,7 +38,7 @@ var runtimeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a
 
 // Document is the sole persisted semantic shape for a provider runtime. It
 // intentionally has no source generation, manifest/file reference, secret
-// value, encrypted envelope fact, key ID, or credential-derived digest.
+// value, encrypted envelope fact, or credential-derived digest.
 type Document struct {
 	Domain        string     `json:"domain"`
 	SchemaVersion int        `json:"schema_version"`

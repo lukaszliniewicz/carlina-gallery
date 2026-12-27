@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -78,11 +77,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher("source-integration", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,17 +85,10 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialKeyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := credentialKeyService.Synchronize(ctx); err != nil {
-		t.Fatal(err)
-	}
 	identities, err := identity.NewWithOptions(pool, hasher, identity.SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, identity.RepositoryOptions{CredentialKeyring: keyring})
+	}, identity.RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1003,18 +991,16 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacementPassword := []byte("source integration replacement app password")
-	replacementEnvelope, err := keyring.Seal(replacementPurpose, replacementPassword)
+	replacementNonce, replacementCiphertext, err := cipher.Seal(replacementPurpose, replacementPassword)
 	clearBytes(replacementPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer replacementEnvelope.Wipe()
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.connector_credentials
-			(connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version, state)
-		VALUES ($1::uuid, 'app_password', $2, $3, $4, 1, 'active')`,
-		created.Grant.ConnectorAccountID, replacementEnvelope.KeyID, replacementEnvelope.Nonce,
-		replacementEnvelope.Ciphertext); err != nil {
+			(connector_account_id, secret_kind, nonce, ciphertext, state)
+		VALUES ($1::uuid, 'app_password', $2, $3, 'active')`,
+		created.Grant.ConnectorAccountID, replacementNonce, replacementCiphertext); err != nil {
 		t.Fatal(err)
 	}
 	var supersededState string

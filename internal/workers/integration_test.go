@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -595,8 +594,6 @@ func activateCurrentWorkerPolicy(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 }
 
-const workerIntegrationCredentialKeyID = "worker-test-key"
-
 func attachWorkerSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	libraryID, assetID, suffix string,
 ) workerSourceAuthority {
@@ -606,7 +603,6 @@ func attachWorkerSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	ensureWorkerCredentialAuthority(t, ctx, transaction)
 	result := workerSourceAuthority{}
 	var sourceOwnerID, connectorAccountID, scanID, sourceObjectID string
 	var revisionID, blobID, inspectionJobID, materializationJobID string
@@ -635,9 +631,9 @@ func attachWorkerSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version
-		) VALUES ($1::uuid, 'app_password', $2, repeat('n', 12)::bytea, repeat('c', 17)::bytea, 1)
-	`, connectorAccountID, workerIntegrationCredentialKeyID); err != nil {
+			connector_account_id, secret_kind, nonce, ciphertext
+		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
+	`, connectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -720,46 +716,6 @@ func attachWorkerSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	cleanupWorkerSourceCredentials(t, pool, connectorAccountID)
 	return result
-}
-
-func ensureWorkerCredentialAuthority(t *testing.T, ctx context.Context, transaction pgx.Tx) {
-	t.Helper()
-	var generation int64
-	var activeKeyID *string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&generation, &activeKeyID); err != nil {
-		t.Fatal(err)
-	}
-	switch {
-	case generation == 0 && activeKeyID == nil:
-		result, err := transaction.Exec(ctx, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = 1
-			WHERE singleton`, workerIntegrationCredentialKeyID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.RowsAffected() != 1 {
-			t.Fatalf("initialize worker test credential authority affected %d rows, want 1", result.RowsAffected())
-		}
-	case generation == 1 && activeKeyID != nil && *activeKeyID == workerIntegrationCredentialKeyID:
-	default:
-		t.Fatalf("unexpected worker test credential authority state: generation=%d key-present=%t", generation, activeKeyID != nil)
-	}
-	var initializedGeneration int64
-	var initializedKeyID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton`).Scan(&initializedGeneration, &initializedKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if initializedGeneration != 1 || initializedKeyID != workerIntegrationCredentialKeyID {
-		t.Fatalf("worker test credential authority was not initialized at generation one with the configured key")
-	}
 }
 
 func cleanupWorkerSourceCredentials(t *testing.T, pool *pgxpool.Pool, connectorAccountID string) {

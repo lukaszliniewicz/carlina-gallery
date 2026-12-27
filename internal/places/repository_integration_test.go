@@ -478,8 +478,6 @@ type mapSourceAuthority struct {
 	CredentialID       string
 }
 
-const mapIntegrationCredentialKeyID = "places-test-key"
-
 func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	libraryID, assetID, suffix string,
 ) mapSourceAuthority {
@@ -489,7 +487,6 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	ensureMapCredentialAuthority(t, ctx, transaction)
 	result := mapSourceAuthority{}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.users (username, display_name)
@@ -517,10 +514,10 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version
-		) VALUES ($1::uuid, 'app_password', $2, repeat('n', 12)::bytea, repeat('c', 17)::bytea, 1)
+			connector_account_id, secret_kind, nonce, ciphertext
+		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
 		RETURNING credential_id::text
-	`, result.ConnectorAccountID, mapIntegrationCredentialKeyID).Scan(&result.CredentialID); err != nil {
+	`, result.ConnectorAccountID).Scan(&result.CredentialID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -600,46 +597,6 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 	return result
 }
 
-func ensureMapCredentialAuthority(t *testing.T, ctx context.Context, transaction pgx.Tx) {
-	t.Helper()
-	var generation int64
-	var activeKeyID *string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&generation, &activeKeyID); err != nil {
-		t.Fatal(err)
-	}
-	switch {
-	case generation == 0 && activeKeyID == nil:
-		result, err := transaction.Exec(ctx, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = 1
-			WHERE singleton`, mapIntegrationCredentialKeyID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.RowsAffected() != 1 {
-			t.Fatalf("initialize places test credential authority affected %d rows, want 1", result.RowsAffected())
-		}
-	case generation == 1 && activeKeyID != nil && *activeKeyID == mapIntegrationCredentialKeyID:
-	default:
-		t.Fatalf("unexpected places test credential authority state: generation=%d key-present=%t", generation, activeKeyID != nil)
-	}
-	var initializedGeneration int64
-	var initializedKeyID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton`).Scan(&initializedGeneration, &initializedKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if initializedGeneration != 1 || initializedKeyID != mapIntegrationCredentialKeyID {
-		t.Fatalf("places test credential authority was not initialized at generation one with the configured key")
-	}
-}
-
 func replaceMapSourceCredential(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	credentialID, connectorAccountID string,
 ) string {
@@ -649,38 +606,35 @@ func replaceMapSourceCredential(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	ensureMapCredentialAuthority(t, ctx, transaction)
-	var previousState, previousKeyID string
-	var previousEnvelopeVersion int64
+	var previousState string
 	if err := transaction.QueryRow(ctx, `
-		SELECT state, key_id, envelope_version
+		SELECT state
 		FROM carlina.connector_credentials
 		WHERE credential_id = $1::uuid
-		FOR UPDATE`, credentialID).Scan(&previousState, &previousKeyID, &previousEnvelopeVersion); err != nil {
+		FOR UPDATE`, credentialID).Scan(&previousState); err != nil {
 		t.Fatal(err)
 	}
-	if previousState != "superseded" || previousKeyID != mapIntegrationCredentialKeyID || previousEnvelopeVersion != 1 {
-		t.Fatalf("superseded places credential did not retain its original authority envelope")
+	if previousState != "superseded" {
+		t.Fatalf("places credential state = %q, want superseded", previousState)
 	}
 	var replacementID string
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version
-		) VALUES ($1::uuid, 'app_password', $2, repeat('n', 12)::bytea, repeat('c', 17)::bytea, 1)
+			connector_account_id, secret_kind, nonce, ciphertext
+		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
 		RETURNING credential_id::text
-	`, connectorAccountID, mapIntegrationCredentialKeyID).Scan(&replacementID); err != nil {
+	`, connectorAccountID).Scan(&replacementID); err != nil {
 		t.Fatal(err)
 	}
-	var replacementState, replacementKeyID string
-	var replacementEnvelopeVersion int64
+	var replacementState string
 	if err := transaction.QueryRow(ctx, `
-		SELECT state, key_id, envelope_version
+		SELECT state
 		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState, &replacementKeyID, &replacementEnvelopeVersion); err != nil {
+		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState); err != nil {
 		t.Fatal(err)
 	}
-	if replacementState != "active" || replacementKeyID != mapIntegrationCredentialKeyID || replacementEnvelopeVersion != 1 {
-		t.Fatalf("replacement places credential did not begin as an active generation-one envelope")
+	if replacementState != "active" {
+		t.Fatalf("replacement places credential state = %q, want active", replacementState)
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)

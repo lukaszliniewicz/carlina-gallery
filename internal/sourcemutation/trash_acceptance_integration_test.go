@@ -187,7 +187,7 @@ func TestTrashAcceptanceAuthorityMatrixPostgreSQL(t *testing.T) {
 			return err
 		}},
 		{name: "credential revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) error {
-			_, err := pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=envelope_version+1 WHERE credential_id=$1::uuid`, f.CredentialID)
+			_, err := pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, f.CredentialID)
 			return err
 		}},
 		{name: "current policy excludes", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) error {

@@ -20,7 +20,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -55,11 +54,7 @@ func TestRuntimeSettingsHTTPAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher("api-runtime-integration-key", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,29 +62,14 @@ func TestRuntimeSettingsHTTPAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialKeyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := credentialKeyService.Synchronize(ctx); err != nil {
-		t.Fatal(err)
-	}
-	credentialKeyStatus, err := credentialKeyService.Status(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !credentialKeyStatus.Initialized || !credentialKeyStatus.ConfiguredAuthorityMatches ||
-		!credentialKeyStatus.AttestationReady || credentialKeyStatus.Generation != 1 {
-		t.Fatalf("credential key authority status = %+v", credentialKeyStatus)
-	}
 	identityRepository, err := identity.NewWithOptions(pool, passwordHasher, identity.SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, identity.RepositoryOptions{CredentialKeyring: keyring})
+	}, identity.RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal(err)
 	}
-	settingsRepository, err := settings.NewRepository(pool, keyring)
+	settingsRepository, err := settings.NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}

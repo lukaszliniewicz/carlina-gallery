@@ -2567,8 +2567,6 @@ type searchSourceAuthority struct {
 	SourceOwnerID      string
 }
 
-const searchIntegrationCredentialKeyID = "search-test-key"
-
 func assertExactSourceAuthority(t *testing.T, ctx context.Context, repository *Repository,
 	fixture embeddingFixture, adminID string, userScope, adminScope ActiveScope, query []float32, sourceVisible bool,
 ) {
@@ -2615,7 +2613,6 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	ensureSearchCredentialAuthority(t, ctx, transaction)
 	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, "https://cloud.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -2631,10 +2628,10 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version
-		) VALUES ($1::uuid, 'app_password', $2, repeat('n', 12)::bytea, repeat('c', 17)::bytea, 1)
+			connector_account_id, secret_kind, nonce, ciphertext
+		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
 		RETURNING credential_id::text
-	`, result.ConnectorAccountID, searchIntegrationCredentialKeyID).Scan(&result.CredentialID); err != nil {
+	`, result.ConnectorAccountID).Scan(&result.CredentialID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -2715,46 +2712,6 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	return result
 }
 
-func ensureSearchCredentialAuthority(t *testing.T, ctx context.Context, transaction pgx.Tx) {
-	t.Helper()
-	var generation int64
-	var activeKeyID *string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&generation, &activeKeyID); err != nil {
-		t.Fatal(err)
-	}
-	switch {
-	case generation == 0 && activeKeyID == nil:
-		result, err := transaction.Exec(ctx, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = 1
-			WHERE singleton`, searchIntegrationCredentialKeyID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.RowsAffected() != 1 {
-			t.Fatalf("initialize search test credential authority affected %d rows, want 1", result.RowsAffected())
-		}
-	case generation == 1 && activeKeyID != nil && *activeKeyID == searchIntegrationCredentialKeyID:
-	default:
-		t.Fatalf("unexpected search test credential authority state: generation=%d key-present=%t", generation, activeKeyID != nil)
-	}
-	var initializedGeneration int64
-	var initializedKeyID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT credential_key_generation, credential_active_key_id
-		FROM carlina.installation
-		WHERE singleton`).Scan(&initializedGeneration, &initializedKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if initializedGeneration != 1 || initializedKeyID != searchIntegrationCredentialKeyID {
-		t.Fatalf("search test credential authority was not initialized at generation one with the configured key")
-	}
-}
-
 func replaceSearchSourceCredential(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	credentialID, connectorAccountID string,
 ) string {
@@ -2764,38 +2721,35 @@ func replaceSearchSourceCredential(t *testing.T, ctx context.Context, pool *pgxp
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	ensureSearchCredentialAuthority(t, ctx, transaction)
-	var previousState, previousKeyID string
-	var previousEnvelopeVersion int64
+	var previousState string
 	if err := transaction.QueryRow(ctx, `
-		SELECT state, key_id, envelope_version
+		SELECT state
 		FROM carlina.connector_credentials
 		WHERE credential_id = $1::uuid
-		FOR UPDATE`, credentialID).Scan(&previousState, &previousKeyID, &previousEnvelopeVersion); err != nil {
+		FOR UPDATE`, credentialID).Scan(&previousState); err != nil {
 		t.Fatal(err)
 	}
-	if previousState != "superseded" || previousKeyID != searchIntegrationCredentialKeyID || previousEnvelopeVersion != 1 {
-		t.Fatalf("superseded search credential did not retain its original authority envelope")
+	if previousState != "superseded" {
+		t.Fatalf("search credential state = %q, want superseded", previousState)
 	}
 	var replacementID string
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version
-		) VALUES ($1::uuid, 'app_password', $2, repeat('n', 12)::bytea, repeat('c', 17)::bytea, 1)
+			connector_account_id, secret_kind, nonce, ciphertext
+		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
 		RETURNING credential_id::text
-	`, connectorAccountID, searchIntegrationCredentialKeyID).Scan(&replacementID); err != nil {
+	`, connectorAccountID).Scan(&replacementID); err != nil {
 		t.Fatal(err)
 	}
-	var replacementState, replacementKeyID string
-	var replacementEnvelopeVersion int64
+	var replacementState string
 	if err := transaction.QueryRow(ctx, `
-		SELECT state, key_id, envelope_version
+		SELECT state
 		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState, &replacementKeyID, &replacementEnvelopeVersion); err != nil {
+		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState); err != nil {
 		t.Fatal(err)
 	}
-	if replacementState != "active" || replacementKeyID != searchIntegrationCredentialKeyID || replacementEnvelopeVersion != 1 {
-		t.Fatalf("replacement search credential did not begin as an active generation-one envelope")
+	if replacementState != "active" {
+		t.Fatalf("replacement search credential state = %q, want active", replacementState)
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)

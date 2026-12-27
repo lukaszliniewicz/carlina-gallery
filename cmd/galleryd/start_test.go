@@ -29,7 +29,7 @@ func TestStartCreatesOneCredentialKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identity.LoadCredentialCipher(path, "primary"); err != nil {
+	if _, err := identity.LoadCredentialCipher(path); err != nil {
 		t.Fatalf("the gallery cannot use its own key: %v", err)
 	}
 	created, err = createCredentialKey(path)

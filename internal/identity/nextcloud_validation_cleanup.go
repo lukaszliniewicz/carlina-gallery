@@ -60,8 +60,6 @@ type validationCleanupRow struct {
 	scope        string
 	attemptID    string
 	state        string
-	envelope     int64
-	keyID        pgtype.Text
 	nonce        []byte
 	ciphertext   []byte
 	claimID      pgtype.Text
@@ -73,7 +71,7 @@ type validationCleanupRow struct {
 
 const validationCleanupRowSelect = `SELECT cleanup_id::text, origin_revision_id::text, server_url, login_name,
 	secret_hash, reason, cleanup_scope, COALESCE(origin_validation_attempt_id::text,''), state,
-	envelope_version, key_id, nonce, ciphertext, cleanup_claim_id::text, cleanup_claimed_at,
+	nonce, ciphertext, cleanup_claim_id::text, cleanup_claimed_at,
 	cleanup_claim_expires_at, COALESCE(cleanup_claim_expires_at > clock_timestamp(),false),
 	next_attempt_at <= clock_timestamp()
 	FROM carlina.nextcloud_credential_cleanups
@@ -84,13 +82,13 @@ func scanValidationCleanupRow(row *validationCleanupRow) []any {
 	return []any{
 		&row.cleanupID, &row.originID, &row.serverURL, &row.loginName,
 		&row.secretHash, &row.reason, &row.scope, &row.attemptID, &row.state,
-		&row.envelope, &row.keyID, &row.nonce, &row.ciphertext, &row.claimID,
+		&row.nonce, &row.ciphertext, &row.claimID,
 		&row.claimedAt, &row.claimExpires, &row.claimLive, &row.due,
 	}
 }
 
 func (repository *Repository) ResolveNextcloudOriginValidationCleanup(ctx context.Context, attemptID, cleanupID, claimID string) (ValidationCleanupClaim, error) {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil ||
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil ||
 		!uuidPattern.MatchString(attemptID) || !uuidPattern.MatchString(cleanupID) || !uuidPattern.MatchString(claimID) {
 		return ValidationCleanupClaim{}, ErrInvalidInput
 	}
@@ -99,9 +97,6 @@ func (repository *Repository) ResolveNextcloudOriginValidationCleanup(ctx contex
 		return ValidationCleanupClaim{}, ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ValidationCleanupClaim{}, ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, attemptID)
 	if err != nil {
 		return ValidationCleanupClaim{}, ErrConflict
@@ -128,7 +123,7 @@ func (repository *Repository) ResolveNextcloudOriginValidationCleanup(ctx contex
 }
 
 func (repository *Repository) AcquireNextcloudOriginValidationCleanup(ctx context.Context, attemptID, cleanupID string) (ValidationCleanupClaim, error) {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil ||
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil ||
 		!uuidPattern.MatchString(attemptID) || !uuidPattern.MatchString(cleanupID) {
 		return ValidationCleanupClaim{}, ErrInvalidInput
 	}
@@ -137,9 +132,6 @@ func (repository *Repository) AcquireNextcloudOriginValidationCleanup(ctx contex
 		return ValidationCleanupClaim{}, ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ValidationCleanupClaim{}, ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, attemptID)
 	if err != nil {
 		return ValidationCleanupClaim{}, ErrConflict
@@ -193,9 +185,6 @@ func (repository *Repository) RevalidateNextcloudOriginValidationCleanup(ctx con
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, authority.AttemptID)
 	if err != nil {
 		return ErrConflict
@@ -223,9 +212,6 @@ func (repository *Repository) CompleteNextcloudOriginValidationCleanup(ctx conte
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, authority.AttemptID)
 	if err != nil {
 		return ErrConflict
@@ -248,12 +234,12 @@ func (repository *Repository) CompleteNextcloudOriginValidationCleanup(ctx conte
 		return ErrConflict
 	}
 	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_credential_cleanups
-		SET state='deleted', key_id=NULL, nonce=NULL, ciphertext=NULL, envelope_version=envelope_version+1,
+		SET state='deleted', nonce=NULL, ciphertext=NULL,
 		    cleanup_claim_id=NULL, cleanup_claimed_at=NULL, cleanup_claim_expires_at=NULL,
 		    completed_at=clock_timestamp(), last_attempt_at=clock_timestamp(), last_error_code=NULL
 		WHERE cleanup_id=$1::uuid AND origin_validation_attempt_id=$2::uuid AND cleanup_scope='origin_validation'
-		  AND state='pending' AND envelope_version=$3 AND cleanup_claim_id=$4::uuid`,
-		authority.CleanupID, authority.AttemptID, row.envelope, claimID)
+		  AND state='pending' AND cleanup_claim_id=$3::uuid`,
+		authority.CleanupID, authority.AttemptID, claimID)
 	wipeValidationCleanupRow(&row)
 	if err != nil || result.RowsAffected() != 1 {
 		return ErrConflict
@@ -273,9 +259,6 @@ func (repository *Repository) RecordNextcloudOriginValidationCleanupFailure(ctx 
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, authority.AttemptID)
 	if err != nil {
 		return ErrConflict
@@ -317,9 +300,6 @@ func (repository *Repository) NextcloudOriginValidationCleanupDeleted(ctx contex
 		return false, ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return false, ErrConflict
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, authority.AttemptID)
 	if err != nil {
 		return false, ErrConflict
@@ -351,7 +331,7 @@ func (repository *Repository) openValidationCleanupClaim(row validationCleanupRo
 	if !validValidationCleanupPendingRow(row, attempt) {
 		return ValidationCleanupClaim{}, ErrConflict
 	}
-	password, err := repository.credentialKeys.Open(nextcloudCleanupPurpose(row.cleanupID), row.keyID.String, row.nonce, row.ciphertext)
+	password, err := repository.credentialCipher.Open(nextcloudCleanupPurpose(row.cleanupID), row.nonce, row.ciphertext)
 	if err != nil || subtle.ConstantTimeCompare([]byte(hashSecretBytes(password)), []byte(row.secretHash)) != 1 {
 		wipeSecretBytes(password)
 		return ValidationCleanupClaim{}, ErrConflict
@@ -380,11 +360,11 @@ func validValidationCleanupClaimShape(row validationCleanupRow) bool {
 }
 
 func validValidationCleanupEnvelope(row validationCleanupRow) bool {
-	return row.keyID.Valid && row.keyID.String != "" && len(row.nonce) >= 12 && len(row.nonce) <= 32 && len(row.ciphertext) >= 17 && len(row.ciphertext) <= 16384 && row.envelope > 0
+	return len(row.nonce) >= 12 && len(row.nonce) <= 32 && len(row.ciphertext) >= 17 && len(row.ciphertext) <= 16384
 }
 
 func validValidationCleanupTerminalRow(row validationCleanupRow) bool {
-	return !row.keyID.Valid && row.nonce == nil && row.ciphertext == nil && !row.claimID.Valid && !row.claimedAt.Valid && !row.claimExpires.Valid
+	return row.nonce == nil && row.ciphertext == nil && !row.claimID.Valid && !row.claimedAt.Valid && !row.claimExpires.Valid
 }
 
 func validationCleanupAuthorityMatches(authority ValidationCleanupAuthority, row validationCleanupRow, attempt OriginValidationAttempt) bool {

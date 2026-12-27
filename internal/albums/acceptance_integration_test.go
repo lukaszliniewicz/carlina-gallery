@@ -409,17 +409,6 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	var activeKey *string
-	if err = tx.QueryRow(ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton FOR UPDATE`).Scan(&activeKey); err != nil {
-		t.Fatal(err)
-	}
-	if activeKey == nil {
-		key := "albums-source-test-key"
-		if _, err = tx.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, key); err != nil {
-			t.Fatal(err)
-		}
-		activeKey = &key
-	}
 	var ownerID, connectorID, inspectionJobID, materializationJobID, blobID, revisionID, scanID string
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.users(display_name) VALUES($1) RETURNING user_id::text`, "Albums source owner "+suffix).Scan(&ownerID); err != nil {
 		t.Fatal(err)
@@ -434,7 +423,7 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://cloud.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, ownerID, originRevisionID, "albums-source-"+suffix).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version) VALUES($1::uuid,'app_password',$2,repeat('n',12)::bytea,repeat('c',17)::bytea,1)`, connectorID, *activeKey); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connectorID); err != nil {
 		t.Fatal(err)
 	}
 	var authority albumSourceAuthority

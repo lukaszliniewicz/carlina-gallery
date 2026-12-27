@@ -5,10 +5,11 @@ import (
 	"regexp"
 )
 
-var (
-	uuidPattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	keyIDPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
-)
+// KeyCheck is the purpose of the value that shows whether the key file belongs
+// to this gallery.
+const KeyCheck = "installation:key-check"
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // RuntimeMaterial returns the purpose for one immutable runtime secret
 // material version.
@@ -58,37 +59,6 @@ func NextcloudCleanup(cleanupID string) (string, error) {
 		return "", err
 	}
 	return "nextcloud:cleanup:" + cleanupID + ":app_password", nil
-}
-
-// GenerationAttestation returns the purpose for the sealed attestation of one
-// credential-key generation.
-func GenerationAttestation(installationID string, generation int64, activeKeyID string) (string, error) {
-	if err := validateCredentialKeyIdentity(installationID, generation, activeKeyID); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("credential-key:attestation:%s:generation:%d:active:%s", installationID, generation, activeKeyID), nil
-}
-
-// RestoreProof returns the purpose for the external active-only restore proof
-// of one credential-key generation.
-func RestoreProof(installationID string, generation int64, activeKeyID string) (string, error) {
-	if err := validateCredentialKeyIdentity(installationID, generation, activeKeyID); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("credential-key:restore-proof:%s:generation:%d:active:%s", installationID, generation, activeKeyID), nil
-}
-
-func validateCredentialKeyIdentity(installationID string, generation int64, activeKeyID string) error {
-	if err := validateUUID("installation ID", installationID); err != nil {
-		return err
-	}
-	if err := validatePositive("credential key generation", generation); err != nil {
-		return err
-	}
-	if !keyIDPattern.MatchString(activeKeyID) {
-		return fmt.Errorf("active credential key ID must match %s", keyIDPattern.String())
-	}
-	return nil
 }
 
 func validateUUID(name, value string) error {

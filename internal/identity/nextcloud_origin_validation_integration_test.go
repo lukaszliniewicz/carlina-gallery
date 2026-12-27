@@ -56,22 +56,15 @@ func TestNextcloudOriginValidationAttemptLifecyclePostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cipher, err := NewCredentialCipher("origin-validation-test", []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, cipher.KeyID()); err != nil {
 		t.Fatal(err)
 	}
 	hasher, err := NewArgon2idHasher(Argon2Parameters{Memory: 19 * 1024, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32})
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := NewWithOptions(pool, hasher, SessionPolicy{IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute, PasswordConcurrency: 1, LoginFailureLimit: 3, LoginLockDuration: time.Minute}, RepositoryOptions{CredentialKeyring: keyring})
+	repository, err := NewWithOptions(pool, hasher, SessionPolicy{IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute, PasswordConcurrency: 1, LoginFailureLimit: 3, LoginLockDuration: time.Minute}, RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +109,7 @@ func TestNextcloudOriginValidationAttemptLifecyclePostgreSQL(t *testing.T) {
 	}
 	var cancelledState string
 	var cancelledEnvelopeCleared bool
-	if err = pool.QueryRow(ctx, `SELECT state,key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid`, reservation.Attempt.ID).Scan(&cancelledState, &cancelledEnvelopeCleared); err != nil || cancelledState != "cancelled" || !cancelledEnvelopeCleared {
+	if err = pool.QueryRow(ctx, `SELECT state,nonce IS NULL AND ciphertext IS NULL FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid`, reservation.Attempt.ID).Scan(&cancelledState, &cancelledEnvelopeCleared); err != nil || cancelledState != "cancelled" || !cancelledEnvelopeCleared {
 		t.Fatalf("cancelled attempt = %q cleared=%t err=%v", cancelledState, cancelledEnvelopeCleared, err)
 	}
 
@@ -216,7 +209,7 @@ func TestNextcloudOriginValidationAttemptLifecyclePostgreSQL(t *testing.T) {
 		t.Fatalf("historical request replay = %+v found=%t err=%v", found, ok, err)
 	}
 	var publicationLinked, retainedSecrets int
-	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid AND publication_command_id IS NOT NULL AND key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL),(SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE origin_validation_attempt_id IN ($1::uuid,$2::uuid) AND state='pending')`, second.Attempt.ID, reservation.Attempt.ID).Scan(&publicationLinked, &retainedSecrets); err != nil || publicationLinked != 1 || retainedSecrets != 0 {
+	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid AND publication_command_id IS NOT NULL AND nonce IS NULL AND ciphertext IS NULL),(SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE origin_validation_attempt_id IN ($1::uuid,$2::uuid) AND state='pending')`, second.Attempt.ID, reservation.Attempt.ID).Scan(&publicationLinked, &retainedSecrets); err != nil || publicationLinked != 1 || retainedSecrets != 0 {
 		t.Fatalf("publication/cleanup closure = %d/%d err=%v", publicationLinked, retainedSecrets, err)
 	}
 }

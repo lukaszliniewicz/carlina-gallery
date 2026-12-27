@@ -9,11 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
@@ -25,7 +22,6 @@ func TestPreparationSkipsPhotosThatCannotBeImportedPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	initializeSourceFailedReplayCredentialAuthority(t, ctx, pool)
 	repository, err := NewRepository(pool)
 	if err != nil {
 		t.Fatal(err)
@@ -229,29 +225,6 @@ func createCurrentTerminalDecodeReplayFixture(t *testing.T, ctx context.Context,
 	return fixture
 }
 
-func initializeSourceFailedReplayCredentialAuthority(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	t.Helper()
-	cipher, err := identity.NewCredentialCipher("source-failed-replay", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobRepository, err := jobs.New(pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keyService.Synchronize(ctx); err != nil {
-		t.Fatalf("initialize disposable target credential authority: %v", err)
-	}
-}
-
 func seedMaterializationReplayAccess(t *testing.T, ctx context.Context, transaction pgx.Tx,
 	fixture materializationReplayFixture,
 ) {
@@ -262,21 +235,11 @@ func seedMaterializationReplayAccess(t *testing.T, ctx context.Context, transact
 	`, fixture.libraryID, fixture.userID); err != nil {
 		t.Fatal(err)
 	}
-	var activeKeyID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT COALESCE(credential_active_key_id, '')
-		FROM carlina.installation WHERE singleton
-	`).Scan(&activeKeyID); err != nil {
-		t.Fatal(err)
-	}
-	if activeKeyID == "" {
-		t.Fatal("credential key authority is incomplete in the empty replay target")
-	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.connector_credentials
-			(connector_account_id, secret_kind, key_id, nonce, ciphertext)
-		VALUES ($1::uuid, 'app_password', $2, $3, $4)
-	`, fixture.connectorID, activeKeyID, []byte("012345678901"), []byte("01234567890123456")); err != nil {
+			(connector_account_id, secret_kind, nonce, ciphertext)
+		VALUES ($1::uuid, 'app_password', $2, $3)
+	`, fixture.connectorID, []byte("012345678901"), []byte("01234567890123456")); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,7 +1,6 @@
 // Package settings owns database-authoritative runtime configuration revisions
-// and secret metadata. It deliberately exposes only safe projections: no
-// envelope fields, credential key IDs, ciphertext, or plaintext are returned
-// from normal reads.
+// and secret metadata. It deliberately exposes only safe projections: normal
+// reads return neither ciphertext nor plaintext.
 package settings
 
 import (

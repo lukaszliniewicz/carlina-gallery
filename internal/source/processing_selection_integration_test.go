@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -219,21 +218,6 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("bounded preview total=%d evaluated=%d truncated=%v samples=%d err=%v", bounded.InventoryTotal, bounded.Evaluation.Evaluated, bounded.Evaluation.Truncated, len(bounded.InventorySamples), err)
 	}
 	// DAV activation must retain both connector ownership and an active app password.
-	cipher, err := identity.NewCredentialCipher("processing-test", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyService, err := credentialkeys.NewService(pool, repository.jobs, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keyService.Synchronize(ctx); err != nil {
-		t.Fatal(err)
-	}
 	davTx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -249,8 +233,8 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		_ = davTx.Rollback(ctx)
 		t.Fatal(err)
 	}
-	if err := davTx.QueryRow(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext)
-		VALUES($1::uuid,'app_password','processing-test',decode(repeat('a',24),'hex'),decode(repeat('b',36),'hex')) RETURNING credential_id::text`, connectorID).Scan(&credentialID); err != nil {
+	if err := davTx.QueryRow(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext)
+		VALUES($1::uuid,'app_password',decode(repeat('a',24),'hex'),decode(repeat('b',36),'hex')) RETURNING credential_id::text`, connectorID).Scan(&credentialID); err != nil {
 		_ = davTx.Rollback(ctx)
 		t.Fatal(err)
 	}
@@ -269,11 +253,9 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 	if _, err := coordinator.ActivateProcessingSelection(ctx, session, davBindingID, ProcessingVisualAnalysis, ActivateProcessingSelectionInput{PolicyID: davPolicy.Policy.ID}, "processing-dav-activate"); err != nil {
 		t.Fatal(err)
 	}
-	// Match terminal credential retirement: erase the envelope and advance its
-	// version along with revocation, retaining no partial encrypted material.
+	// A revoked credential keeps no encrypted value.
 	if _, err := pool.Exec(ctx, `UPDATE carlina.connector_credentials
-		SET state='revoked',key_id=NULL,nonce=NULL,ciphertext=NULL,
-			envelope_version=envelope_version+1,revoked_at=clock_timestamp()
+		SET state='revoked',nonce=NULL,ciphertext=NULL,revoked_at=clock_timestamp()
 		WHERE credential_id=$1::uuid`, credentialID); err != nil {
 		t.Fatal(err)
 	}

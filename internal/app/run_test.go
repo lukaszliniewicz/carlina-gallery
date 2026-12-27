@@ -237,49 +237,6 @@ func TestUnusableSearchSettingsDoNotStopTheGallery(t *testing.T) {
 	}
 }
 
-func TestLoadRuntimeCredentialMaterialNamesTheMissingFile(t *testing.T) {
-	t.Parallel()
-
-	missing := filepath.Join(t.TempDir(), "credential.key")
-	_, err := loadRuntimeCredentialMaterial(config.Config{CredentialKeyFile: missing, CredentialKeyID: "primary"})
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("error = %v, want the missing file", err)
-	}
-}
-
-func TestLoadRuntimeCredentialMaterialLoadsConfiguredPreviousKey(t *testing.T) {
-	t.Parallel()
-
-	directory := t.TempDir()
-	activePath := filepath.Join(directory, "active.key")
-	previousPath := filepath.Join(directory, "previous.key")
-	manifestPath := filepath.Join(directory, "previous-keys.json")
-	if err := os.WriteFile(activePath, []byte(strings.Repeat("a", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(previousPath, []byte(strings.Repeat("b", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest := fmt.Sprintf(`{"version":1,"keys":[{"key_id":"previous-2025","file":%q}]}`, previousPath)
-	if err := os.WriteFile(manifestPath, []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	keyring, err := loadRuntimeCredentialMaterial(config.Config{
-		CredentialKeyFile: activePath, CredentialKeyID: "active-2026",
-		CredentialPreviousKeysFile: manifestPath,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keyring.ActiveKeyID() != "active-2026" || !keyring.ContainsKey("previous-2025") {
-		t.Fatalf("configured keyring did not retain the previous key")
-	}
-	if got := keyring.PreviousKeyIDs(); len(got) != 1 || got[0] != "previous-2025" {
-		t.Fatalf("PreviousKeyIDs() = %q, want [previous-2025]", got)
-	}
-}
-
 func TestSemanticRuntimeResolverAcquiresCurrentSnapshotPerCall(t *testing.T) {
 	t.Parallel()
 	firstRegistry := new(providers.Registry)
@@ -302,7 +259,7 @@ func TestSemanticRuntimeResolverAcquiresCurrentSnapshotPerCall(t *testing.T) {
 	}
 }
 
-func TestRunSourceWiresCredentialAndRuntimeSettingsAuthority(t *testing.T) {
+func TestRunSourceWiresEncryptionKeyAndRuntimeSettings(t *testing.T) {
 	t.Parallel()
 
 	_, filename, _, ok := runtime.Caller(0)
@@ -313,16 +270,11 @@ func TestRunSourceWiresCredentialAndRuntimeSettingsAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read run.go: %v", err)
 	}
-	for _, forbidden := range []string{"identity.LoadCredentialCipher(", "identity.NewCredentialKeyring("} {
-		if strings.Contains(string(source), forbidden) {
-			t.Errorf("run.go retains active-only credential construction %q", forbidden)
-		}
-	}
-	if count := strings.Count(string(source), "identity.LoadCredentialKeyring("); count != 1 {
-		t.Errorf("credential keyring load count = %d, want exactly one", count)
+	if strings.Contains(string(source), "identity.LoadCredentialCipher(") {
+		t.Error("run.go loads the encryption key without checking it")
 	}
 	for _, required := range []string{
-		"cfg.CredentialPreviousKeysFile",
+		"cfg.CredentialKeyFile",
 		"RuntimeSettings: runtimeSettingsService",
 	} {
 		if !strings.Contains(string(source), required) {
@@ -331,7 +283,7 @@ func TestRunSourceWiresCredentialAndRuntimeSettingsAuthority(t *testing.T) {
 	}
 }
 
-func TestRunConstructsCredentialAuthorityBeforeRuntimeConsumers(t *testing.T) {
+func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 	t.Parallel()
 
 	_, filename, _, ok := runtime.Caller(0)
@@ -344,10 +296,8 @@ func TestRunConstructsCredentialAuthorityBeforeRuntimeConsumers(t *testing.T) {
 	}
 	contents := string(source)
 	for _, call := range []string{
-		"identity.LoadCredentialKeyring(",
+		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
-		"credentialkeys.NewService(",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 	} {
 		if count := strings.Count(contents, call); count != 1 {
 			t.Fatalf("%s count = %d, want exactly one", call, count)
@@ -363,11 +313,8 @@ func TestRunConstructsCredentialAuthorityBeforeRuntimeConsumers(t *testing.T) {
 		t.Fatalf("nextcloud.NewValidationCleanupGate count = %d, want exactly one", count)
 	}
 	assertSourceOrder(t, contents,
-		"loadRuntimeCredentialMaterial(cfg)",
+		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
-		"credentialkeys.NewService(",
-		"context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 		"settings.NewRepository(",
 		"identity.NewWithOptions(",
 		"nextcloud.NewCandidateGate(pool, cfg.NextcloudRequestTimeout)",

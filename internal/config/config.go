@@ -76,31 +76,26 @@ type Config struct {
 	NextcloudSchedulerInterval time.Duration
 	NextcloudScheduleBatch     int32
 	CredentialKeyFile          string
-	CredentialKeyID            string
-	CredentialPreviousKeysFile string
 	// ManagedCPUKeyFile is an operator-owned reference, never a browser input.
 	// An empty value leaves independently managed providers available as before.
-	ManagedCPUKeyFile string
-	// CredentialAuthorityTimeout bounds the startup-only installation-lock
-	// synchronization. It deliberately does not govern rotation or rewrap work.
-	CredentialAuthorityTimeout time.Duration
-	AuthCookieSecure           bool
-	AuthSessionIdle            time.Duration
-	AuthSessionAbsolute        time.Duration
-	AuthMapFilterTTL           time.Duration
-	AuthPasswordConcurrency    int32
-	AuthLoginFailureLimit      int32
-	AuthLoginLockDuration      time.Duration
-	DatabaseConnect            time.Duration
-	DatabaseHealth             time.Duration
-	LogFormat                  string
-	ObservabilityAddress       string
-	ObservabilityProfiling     bool
-	ReadHeaderTimeout          time.Duration
-	ReadTimeout                time.Duration
-	WriteTimeout               time.Duration
-	IdleTimeout                time.Duration
-	ShutdownTimeout            time.Duration
+	ManagedCPUKeyFile       string
+	AuthCookieSecure        bool
+	AuthSessionIdle         time.Duration
+	AuthSessionAbsolute     time.Duration
+	AuthMapFilterTTL        time.Duration
+	AuthPasswordConcurrency int32
+	AuthLoginFailureLimit   int32
+	AuthLoginLockDuration   time.Duration
+	DatabaseConnect         time.Duration
+	DatabaseHealth          time.Duration
+	LogFormat               string
+	ObservabilityAddress    string
+	ObservabilityProfiling  bool
+	ReadHeaderTimeout       time.Duration
+	ReadTimeout             time.Duration
+	WriteTimeout            time.Duration
+	IdleTimeout             time.Duration
+	ShutdownTimeout         time.Duration
 }
 
 // LookupEnv matches os.LookupEnv and makes configuration loading deterministic
@@ -129,8 +124,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		LocalSourceRootsFile:        cleanOptionalPath(readString(lookup, "CARLINA_LOCAL_SOURCE_ROOTS_FILE", "")),
 		PhotoDirectory:              cleanOptionalPath(readString(lookup, "CARLINA_PHOTO_DIRECTORY", "")),
 		CredentialKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_KEY_FILE", "")),
-		CredentialKeyID:             readString(lookup, "CARLINA_CREDENTIAL_KEY_ID", "primary"),
-		CredentialPreviousKeysFile:  cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE", "")),
 		ManagedCPUKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_MANAGED_CPU_KEY_FILE", "")),
 		LogFormat:                   readString(lookup, "CARLINA_LOG_FORMAT", "text"),
 		ObservabilityAddress:        readString(lookup, "CARLINA_OBSERVABILITY_ADDRESS", ""),
@@ -258,9 +251,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DatabaseHealth, err = readDuration(lookup, "CARLINA_DATABASE_HEALTH_TIMEOUT", 2*time.Second); err != nil {
-		return Config{}, err
-	}
-	if cfg.CredentialAuthorityTimeout, err = readDuration(lookup, "CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT", 15*time.Second); err != nil {
 		return Config{}, err
 	}
 	if cfg.ReadHeaderTimeout, err = readDuration(lookup, "CARLINA_HTTP_READ_HEADER_TIMEOUT", 5*time.Second); err != nil {
@@ -403,22 +393,12 @@ func (cfg Config) Validate() error {
 	if cfg.NextcloudURL != "" && cfg.CredentialKeyFile == "" {
 		return fmt.Errorf("CARLINA_CREDENTIAL_KEY_FILE is required when CARLINA_NEXTCLOUD_URL is configured")
 	}
-	if cfg.CredentialKeyFile != "" && !storeKeyPattern.MatchString(cfg.CredentialKeyID) {
-		return fmt.Errorf("CARLINA_CREDENTIAL_KEY_ID must match %s", storeKeyPattern.String())
-	}
-	if cfg.CredentialPreviousKeysFile == "." {
-		return fmt.Errorf("CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE must name a file when configured")
-	}
-	if cfg.CredentialPreviousKeysFile != "" && cfg.CredentialKeyFile == "" {
-		return fmt.Errorf("CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE requires CARLINA_CREDENTIAL_KEY_FILE")
-	}
 	if cfg.Environment == "production" {
 		for _, reference := range []struct {
 			name  string
 			value string
 		}{
 			{name: "CARLINA_CREDENTIAL_KEY_FILE", value: cfg.CredentialKeyFile},
-			{name: "CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE", value: cfg.CredentialPreviousKeysFile},
 			{name: "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY", value: cfg.BrowserUploadSpoolDirectory},
 		} {
 			if reference.value != "" && !filepath.IsAbs(reference.value) {
@@ -498,9 +478,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.BrowserUploadTimeout < time.Minute || cfg.BrowserUploadTimeout > 2*time.Hour {
 		return fmt.Errorf("CARLINA_BROWSER_UPLOAD_TIMEOUT must be between 1m and 2h")
-	}
-	if cfg.CredentialAuthorityTimeout < time.Second || cfg.CredentialAuthorityTimeout > 2*time.Minute {
-		return fmt.Errorf("CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT must be between 1s and 2m")
 	}
 	if cfg.ManagedCPUKeyFile != "" && (!filepath.IsAbs(cfg.ManagedCPUKeyFile) || cfg.ManagedCPUKeyFile == string(filepath.Separator)) {
 		return fmt.Errorf("CARLINA_MANAGED_CPU_KEY_FILE must reference an absolute file path")

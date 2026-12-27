@@ -27,19 +27,14 @@ func TestBrowserVertexAppendAtomicAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	cipher, err := identity.NewCredentialCipher(settingsIntegrationTestActiveKeyID, []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ring, err := identity.NewCredentialKeyring(cipher)
+	repo, err := NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := NewRepository(pool, ring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSettingsTestCredentialAuthority(t, ctx, pool, ring.ActiveKeyID())
 	admin := insertSettingsTestUser(t, ctx, pool, fmt.Sprintf("vertex.append.%d", time.Now().UnixNano()), "admin")
 	var auth int64
 	if err = pool.QueryRow(ctx, `SELECT auth_revision FROM carlina.users WHERE user_id=$1::uuid`, admin).Scan(&auth); err != nil {

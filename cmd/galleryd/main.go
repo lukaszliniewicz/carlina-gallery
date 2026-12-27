@@ -66,8 +66,8 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 	if len(args) > 0 && args[0] == "settings" {
 		return runSettings(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "credentials" {
-		return runCredentials(args[1:], stdout, stderr)
+	if len(args) > 0 && args[0] == "forget-secrets" {
+		return runForgetSecrets(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "mcp" {
 		return runMCP(args[1:], build, stdout, stderr)
@@ -90,19 +90,15 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd worker media [--max-jobs N] [--worker-id ID] [--watch] [--poll-interval DURATION] [--vips-command PATH] [--vipsheader-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker source [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--watch] [--poll-interval DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker embedding [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--expansion-size N] [--purge-size N] [--watch] [--poll-interval DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd worker credential [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--batch-size N] [--watch] [--poll-interval DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd admin bootstrap --username USER --display-name NAME --password-file PATH [--email EMAIL] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings import-provider-manifest --actor-user-id UUID --file PATH [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings validate --actor-user-id UUID --revision-id UUID [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings activate --actor-user-id UUID --revision-id UUID --validation-id N --expected-generation N [--reason TEXT] [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings status [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd credentials status [--timeout DURATION] [--json]")
+		fmt.Fprintln(stderr, "       galleryd forget-secrets [--yes]")
 		fmt.Fprintln(stderr, "       galleryd mcp serve --connection-file ABSOLUTE_FILE")
 		fmt.Fprintln(stderr, "       galleryd mcp issue --actor-user-id UUID --library-id UUID --destination LABEL --approve-external-processing --endpoint ORIGIN --connection-file ABSOLUTE_FILE [--allow-managed] [--source-binding-id UUID] [--recipe catalogue|screen] [--expires-in DURATION]")
 		fmt.Fprintln(stderr, "       galleryd mcp revoke --actor-user-id UUID --access-id UUID")
-		fmt.Fprintln(stderr, "       galleryd credentials rotate --actor-user-id UUID --expected-generation N --expected-source-key-id KEY --request-id ID [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd credentials verify-restore --proof-file PATH [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd credentials retire --actor-user-id UUID --expected-generation N --proof-file PATH --request-id ID [--timeout DURATION] [--json]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

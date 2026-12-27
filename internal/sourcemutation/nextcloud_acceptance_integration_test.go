@@ -155,7 +155,7 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_bindings SET authority_revision=authority_revision+1 WHERE source_binding_id=$1::uuid`, f.BindingID)
 		}, want: ErrNotFound},
 		{name: "credential revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
-			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=envelope_version+1 WHERE credential_id=$1::uuid`, f.CredentialID)
+			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, f.CredentialID)
 		}, want: ErrNotFound},
 		{name: "materialization failed", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_materializations SET state='failed',cache_blob_id=NULL,revision_id=NULL,inspection_job_id=NULL,failure_code='acceptance.failed',completed_at=clock_timestamp() WHERE source_object_id=$1::uuid`, f.ObjectID)
@@ -476,7 +476,7 @@ func TestNextcloudMutationAuthorityDriftBeforeMarkerPostgreSQL(t *testing.T) {
 			return err
 		}},
 		{name: "credential", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) error {
-			_, err := pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=envelope_version+1 WHERE credential_id=$1::uuid`, f.CredentialID)
+			_, err := pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, f.CredentialID)
 			return err
 		}},
 	}
@@ -1158,19 +1158,8 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name,display_name,capabilities,state) VALUES($1::uuid,'nextcloud','https://nextcloud.example.test',$2::uuid,'remote-'||$3,'login-'||$3,'Fixture Nextcloud',$4::jsonb,'active') RETURNING connector_account_id::text`, base.UserID, originRevisionID, suffix, capabilities).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
-	var activeKey *string
-	if err = tx.QueryRow(ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton FOR UPDATE`).Scan(&activeKey); err != nil {
-		t.Fatal(err)
-	}
-	if activeKey == nil {
-		key := "nextcloud-source-test-key"
-		if _, err = tx.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, key); err != nil {
-			t.Fatal(err)
-		}
-		activeKey = &key
-	}
 	var credentialID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version,state) VALUES($1::uuid,'app_password',$2,decode(repeat('a',24),'hex'),decode(repeat('b',34),'hex'),1,'active') RETURNING credential_id::text`, connectorID, *activeKey).Scan(&credentialID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext,state) VALUES($1::uuid,'app_password',decode(repeat('a',24),'hex'),decode(repeat('b',34),'hex'),'active') RETURNING credential_id::text`, connectorID).Scan(&credentialID); err != nil {
 		t.Fatal(err)
 	}
 	var grantID string

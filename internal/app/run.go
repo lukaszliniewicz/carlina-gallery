@@ -19,12 +19,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/deliverytelemetry"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativecache"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativewarming"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
@@ -186,13 +186,13 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if runtimeErr != nil {
 			return fmt.Errorf("resolve Nextcloud runtime authority: %w", runtimeErr)
 		}
-		credentialKeyring, credentialErr := loadRuntimeCredentialMaterial(cfg)
+		credentialCipher, credentialErr := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
 		if credentialErr != nil {
-			return fmt.Errorf("prepare runtime credential material: %w", credentialErr)
+			return credentialErr
 		}
 		jobRepository, jobsErr := jobs.New(pool, jobs.Options{})
 		if jobsErr != nil {
-			return fmt.Errorf("prepare credential key authority: %w", jobsErr)
+			return fmt.Errorf("prepare job repository: %w", jobsErr)
 		}
 		sourceMutationRepository, sourceMutationErr := sourcemutation.NewRepository(pool, jobRepository)
 		if sourceMutationErr != nil {
@@ -239,20 +239,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare photo surface preferences repository: %w", photoSurfacePreferencesErr)
 		}
 		photoSurfacePreferencesService = photoSurfacePreferencesRepository
-		credentialKeyAuthority, authorityErr := credentialkeys.NewService(pool, jobRepository, credentialKeyring)
-		if authorityErr != nil {
-			return fmt.Errorf("prepare credential key authority: %w", authorityErr)
-		}
-		// This is the ordinary startup barrier. A future protected rotation flow
-		// must use its dedicated authority mutation sequence instead of attempting
-		// to synchronize a newly configured active key through normal startup.
-		synchronizeContext, synchronizeCancel := context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)
-		authorityErr = credentialKeyAuthority.Synchronize(synchronizeContext)
-		synchronizeCancel()
-		if authorityErr != nil {
-			return fmt.Errorf("synchronize credential key authority: %w", authorityErr)
-		}
-		settingsRepository, settingsErr := settings.NewRepository(pool, credentialKeyring)
+		settingsRepository, settingsErr := settings.NewRepository(pool, credentialCipher)
 		if settingsErr != nil {
 			return fmt.Errorf("prepare runtime settings repository: %w", settingsErr)
 		}
@@ -329,7 +316,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
 			LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
 		}, identity.RepositoryOptions{
-			CredentialKeyring:       credentialKeyring,
+			CredentialCipher:        credentialCipher,
 			ManagedOriginalStoreKey: cfg.ManagedOriginalStoreKey,
 			DerivativeStoreKey:      cfg.DerivativeStoreKey,
 		})
@@ -1032,18 +1019,6 @@ func (resolver semanticRuntimeResolver) ResolveTextRuntime(ctx context.Context) 
 		return search.TextRuntime{}, search.ErrEmbeddingUnavailable
 	}
 	return search.TextRuntime{ActivationGeneration: snapshot.ActivationGeneration, Embedder: snapshot.Registry}, nil
-}
-
-// loadRuntimeCredentialMaterial loads the active and retained previous
-// deployment keys exactly once for this process assembly. The same keyring
-// serves connector encryption and runtime settings.
-func loadRuntimeCredentialMaterial(cfg config.Config) (*identity.CredentialKeyring, error) {
-	keyring, err := identity.LoadCredentialKeyring(
-		cfg.CredentialKeyFile, cfg.CredentialKeyID, cfg.CredentialPreviousKeysFile)
-	if err != nil {
-		return nil, fmt.Errorf("load credential keys: %w", err)
-	}
-	return keyring, nil
 }
 
 // startupRuntimeActive reports whether search by meaning can work now. Settings
