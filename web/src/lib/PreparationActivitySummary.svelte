@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Membership } from './auth';
   import type { BackgroundPregenerationStatus } from './background-pregeneration';
-  import type { LibraryDerivativePreparationStatus } from './library-derivative-preparation';
   import {
     buildPreparationActivityRows,
     type PreparationStatusState,
@@ -15,18 +14,14 @@
     sources,
     sourcePreparationStates,
     sourcePreparationStageStates,
-    historicalStates,
     backgroundStates,
-    historicalEnabled,
     sourcesEnabled
   }: {
     memberships: Membership[];
     sources: SourceBinding[];
     sourcePreparationStates: Record<string, SourcePreparationActivityState>;
     sourcePreparationStageStates: Record<string, SourcePreparationStageState>;
-    historicalStates: Record<string, PreparationStatusState<LibraryDerivativePreparationStatus>>;
     backgroundStates: Record<string, PreparationStatusState<BackgroundPregenerationStatus>>;
-    historicalEnabled: boolean;
     sourcesEnabled: boolean;
   } = $props();
 
@@ -35,9 +30,7 @@
     sources,
     sourcePreparationStates,
     sourcePreparationStageStates,
-    historicalStates,
     backgroundStates,
-    historicalEnabled,
     sourcesEnabled
   }));
 
@@ -52,7 +45,7 @@
 
 <article class="settings-card preparation-activity-card" aria-labelledby="preparation-activity-title">
   <h2 id="preparation-activity-title">Preparation activity</h2>
-  <p class="settings-note">Source intake, captured photo readiness, scheduling and recent-photo settings are reported separately. Scheduled work becomes ready only after its previews are published.</p>
+  <p class="settings-note">Source intake and recent-photo settings are reported separately.</p>
   {#if rows.length === 0}
     <p class="settings-note">No preparation activity is available for the libraries you manage.</p>
   {:else}

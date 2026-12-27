@@ -12,15 +12,12 @@ func TestPrepareRecommendedCreatesQuickInitialAndCompatibleFinalTargets(t *testi
 	policy := Recommended()
 	originalPolicy := policy
 	originalPolicy.OnDemandFallbacks = append([]OutputFormat(nil), policy.OnDemandFallbacks...)
-	plan, err := Prepare(testSource(imageformat.FormatJPEG, 4000, 3000), policy, PreparationFollowPolicy)
+	plan, err := Prepare(testSource(imageformat.FormatJPEG, 4000, 3000), policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(policy, originalPolicy) {
 		t.Fatalf("preparation mutated policy: got %+v, want %+v", policy, originalPolicy)
-	}
-	if plan.Version != PreparationPlanVersion || plan.Strategy != PreparationQuickPreviews {
-		t.Fatalf("plan identity = version %d strategy %q", plan.Version, plan.Strategy)
 	}
 	assertPreparationTargets(t, plan.Initial, []OutputFormat{FormatJPEG})
 	assertPreparationTargets(t, plan.Final, []OutputFormat{FormatAVIF, FormatJPEG})
@@ -43,20 +40,17 @@ func TestPrepareRecommendedCreatesQuickInitialAndCompatibleFinalTargets(t *testi
 			t.Errorf("common JPEG target %s has different initial and final render keys", decision.RecipeKey)
 		}
 	}
-	if again, err := Prepare(testSource(imageformat.FormatJPEG, 4000, 3000), policy, PreparationFollowPolicy); err != nil || !reflect.DeepEqual(plan, again) {
+	if again, err := Prepare(testSource(imageformat.FormatJPEG, 4000, 3000), policy); err != nil || !reflect.DeepEqual(plan, again) {
 		t.Fatalf("repeated plan = %+v, %v; first plan = %+v", again, err, plan)
 	}
 }
 
-func TestPreparePolicyAndExplicitQuickStrategiesForAdvancedJXL(t *testing.T) {
+func TestPrepareAdvancedJXLStartsWithTheChosenFormat(t *testing.T) {
 	policy := preparationTestPolicy(FormatJXL, JPEGOnDemand)
 
-	chosen, err := Prepare(testSource(imageformat.FormatJPEG, 3200, 2400), policy, PreparationFollowPolicy)
+	chosen, err := Prepare(testSource(imageformat.FormatJPEG, 3200, 2400), policy)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if chosen.Strategy != PreparationChosenFormat {
-		t.Fatalf("policy strategy resolved to %q, want chosen format", chosen.Strategy)
 	}
 	assertPreparationTargets(t, chosen.Initial, []OutputFormat{FormatJXL})
 	assertPreparationTargets(t, chosen.Final, []OutputFormat{FormatJXL})
@@ -65,26 +59,12 @@ func TestPreparePolicyAndExplicitQuickStrategiesForAdvancedJXL(t *testing.T) {
 			t.Errorf("initial chosen-format target is not retained: %+v", decision)
 		}
 	}
-
-	quick, err := Prepare(testSource(imageformat.FormatJPEG, 3200, 2400), policy, PreparationQuickPreviews)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if quick.Strategy != PreparationQuickPreviews {
-		t.Fatalf("explicit strategy resolved to %q, want quick previews", quick.Strategy)
-	}
-	assertPreparationTargets(t, quick.Initial, []OutputFormat{FormatJPEG})
-	assertPreparationTargets(t, quick.Final, []OutputFormat{FormatJXL})
-	for _, decision := range quick.Initial {
-		if decision.Retention != RetentionReclaimable {
-			t.Errorf("on-demand initial JPEG target should be reclaimable: %+v", decision)
-		}
-	}
 }
 
 func TestPrepareExplicitCatalogueJPEGCompatibilityRetainsQuickTargets(t *testing.T) {
 	policy := preparationTestPolicy(FormatJXL, JPEGCatalogue)
-	plan, err := Prepare(testSource(imageformat.FormatJPEG, 3200, 2400), policy, PreparationQuickPreviews)
+	policy.CatalogueFormat = FormatJPEG
+	plan, err := Prepare(testSource(imageformat.FormatJPEG, 3200, 2400), policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,12 +79,9 @@ func TestPrepareExplicitCatalogueJPEGCompatibilityRetainsQuickTargets(t *testing
 
 func TestPreparePreferredJPEGReusesRenderKeysAndDeduplicatesCompatibility(t *testing.T) {
 	policy := preparationTestPolicy(FormatJPEG, JPEGCatalogue)
-	plan, err := Prepare(testSource(imageformat.FormatJPEG, 2500, 1800), policy, PreparationFollowPolicy)
+	plan, err := Prepare(testSource(imageformat.FormatJPEG, 2500, 1800), policy)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if plan.Strategy != PreparationChosenFormat {
-		t.Fatalf("strategy = %q, want chosen format", plan.Strategy)
 	}
 	assertPreparationTargets(t, plan.Initial, []OutputFormat{FormatJPEG})
 	assertPreparationTargets(t, plan.Final, []OutputFormat{FormatJPEG})
@@ -116,7 +93,7 @@ func TestPreparePreferredJPEGReusesRenderKeysAndDeduplicatesCompatibility(t *tes
 }
 
 func TestPreparationFormatOrderStartsWithPreferredThenQuickFormat(t *testing.T) {
-	catalogue, browsing, err := PreparationFormatOrder(Recommended(), PreparationFollowPolicy)
+	catalogue, browsing, err := PreparationFormatOrder(Recommended())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +105,7 @@ func TestPreparationFormatOrderStartsWithPreferredThenQuickFormat(t *testing.T) 
 	}
 
 	policy := preparationTestPolicy(FormatJXL, JPEGOnDemand)
-	catalogue, browsing, err = PreparationFormatOrder(policy, PreparationFollowPolicy)
+	catalogue, browsing, err = PreparationFormatOrder(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +128,7 @@ func TestPrepareGeometryAndRenderKeysUseExistingExactPlanner(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := testSource(imageformat.FormatJPEG, test.width, test.height)
-			plan, err := Prepare(source, policy, PreparationFollowPolicy)
+			plan, err := Prepare(source, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,23 +153,17 @@ func TestPrepareGeometryAndRenderKeysUseExistingExactPlanner(t *testing.T) {
 	}
 }
 
-func TestPreparationRejectsInvalidStrategyPolicyAndSource(t *testing.T) {
+func TestPreparationRejectsInvalidPolicyAndSource(t *testing.T) {
 	source := testSource(imageformat.FormatJPEG, 1000, 800)
-	if _, err := Prepare(source, Recommended(), PreparationStrategy("unknown")); !errors.Is(err, ErrInvalidPlan) {
-		t.Errorf("unknown preparation strategy error = %v", err)
-	}
-	if _, _, err := PreparationFormatOrder(Recommended(), PreparationStrategy("unknown")); !errors.Is(err, ErrInvalidPlan) {
-		t.Errorf("unknown format-order strategy error = %v", err)
-	}
 	invalidPolicy := Recommended()
 	invalidPolicy.Version = V2Version
-	if _, err := Prepare(source, invalidPolicy, PreparationFollowPolicy); !errors.Is(err, ErrInvalidPlan) {
+	if _, err := Prepare(source, invalidPolicy); !errors.Is(err, ErrInvalidPlan) {
 		t.Errorf("non-v3 preparation policy error = %v", err)
 	}
-	if _, _, err := PreparationFormatOrder(invalidPolicy, PreparationFollowPolicy); !errors.Is(err, ErrInvalidPlan) {
+	if _, _, err := PreparationFormatOrder(invalidPolicy); !errors.Is(err, ErrInvalidPlan) {
 		t.Errorf("non-v3 format-order policy error = %v", err)
 	}
-	if _, err := Prepare(SourceFacts{}, Recommended(), PreparationFollowPolicy); !errors.Is(err, ErrInvalidPlan) {
+	if _, err := Prepare(SourceFacts{}, Recommended()); !errors.Is(err, ErrInvalidPlan) {
 		t.Errorf("invalid source error = %v", err)
 	}
 }
@@ -200,7 +171,7 @@ func TestPreparationRejectsInvalidStrategyPolicyAndSource(t *testing.T) {
 func TestPreparationFormatOrderRejectsNoncanonicalFallbackNegotiation(t *testing.T) {
 	policy := preparationTestPolicy(FormatJXL, JPEGOnDemand)
 	policy.OnDemandFallbacks = []OutputFormat{FormatJPEG, FormatAVIF}
-	if _, _, err := PreparationFormatOrder(policy, PreparationFollowPolicy); !errors.Is(err, ErrInvalidPlan) {
+	if _, _, err := PreparationFormatOrder(policy); !errors.Is(err, ErrInvalidPlan) {
 		t.Fatalf("noncanonical fallback error = %v", err)
 	}
 }
@@ -241,41 +212,5 @@ func preparationTestPolicy(preferred OutputFormat, compatibility JPEGCompatibili
 	return Policy{
 		Version: Version, PreferredBrowsingFormat: preferred, CatalogueFormat: preferred,
 		JPEGCompatibility: compatibility, OnDemandFallbacks: fallbacks, Quality: QualityBalanced,
-	}
-}
-
-func TestPrepareSinglePreviewKeepsV1AndExactFinalPolicy(t *testing.T) {
-	for _, preferred := range []OutputFormat{FormatAVIF, FormatJXL, FormatJPEG} {
-		for _, compatibility := range []JPEGCompatibility{JPEGOnDemand, JPEGCatalogue} {
-			policy := preparationTestPolicy(preferred, compatibility)
-			for _, strategy := range []PreparationStrategy{PreparationQuickPreviews, PreparationChosenFormat} {
-				source := testSource(imageformat.FormatJPEG, 4000, 3000)
-				legacy, err := Prepare(source, policy, strategy)
-				if err != nil {
-					t.Fatal(err)
-				}
-				plan, err := PrepareSinglePreview(source, policy, strategy)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if PreparationPlanVersion != 1 || legacy.Version != 1 || len(legacy.Initial) != 3 {
-					t.Fatal("version-one plan changed")
-				}
-				if plan.Version != 2 || len(plan.Initial) != 1 || plan.Initial[0].RecipeKey != "catalogue" || plan.Initial[0].Format != preparationInitialFormat(policy, strategy) {
-					t.Fatalf("single initial=%+v", plan)
-				}
-				if !reflect.DeepEqual(plan.Final, legacy.Final) || !reflect.DeepEqual(plan.Initial[0], legacy.Initial[0]) {
-					t.Fatal("single preview changed exact geometry, encoding or final policy targets")
-				}
-				formats := []OutputFormat{preferred}
-				if compatibility == JPEGCatalogue {
-					formats = appendUniqueFormats(formats, FormatJPEG)
-				}
-				assertPreparationTargets(t, plan.Final, formats)
-			}
-		}
-	}
-	if _, err := PrepareSinglePreview(testSource(imageformat.FormatJPEG, 4000, 3000), Recommended(), PreparationFollowPolicy); !errors.Is(err, ErrInvalidPlan) {
-		t.Fatalf("implicit single preview strategy=%v", err)
 	}
 }

@@ -19,7 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
-// All inputs/vectors and clock/epoch advances in this protocol are synthetic.
+// All inputs, vectors and clock advances in this protocol are synthetic.
 // No object reads, provider/model calls, or remote Nextcloud access occur here.
 func TestCPUMaintenancePostgreSQL(t *testing.T) {
 	dsn := testdb.URL(t)
@@ -182,7 +182,9 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		forceStart(t, fixture.LibraryID)
 		reconcile(t)
 		m := status(t, fixture)
-		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.library_derivative_preparation_execution_visibility_epochs SET generation=generation+1 WHERE library_id=$1::uuid`, fixture.LibraryID)
+		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
+		// The run has listed its photos, so this one needs the next run.
+		cloneReuseAsset(t, ctx, pool, fixture.AssetIDs[0])
 		forceCheck(t, fixture.LibraryID)
 		reconcile(t)
 		if countRuns(t, fixture.LibraryID) != 2 {
@@ -192,7 +194,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		finishCPUMaintenanceRun(t, ctx, restarted, queue, fixture, m.CurrentRunID)
+		completeCPUMaintenanceJobs(t, ctx, restarted, fixture, assetJobs)
 		forceCheck(t, fixture.LibraryID)
 		if _, err := restarted.ReconcileCPUMaintenance(ctx, 100); err != nil {
 			t.Fatal(err)
@@ -204,6 +206,119 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		reconcile(t)
 		if countRuns(t, fixture.LibraryID) != 3 {
 			t.Fatal("pending change lost across restart")
+		}
+		pause(t, fixture)
+	})
+	t.Run("changed photos start one run", func(t *testing.T) {
+		fixture, _, baseline := fixtureFor(t)
+		enable(t, fixture, baseline)
+		check := func() CPUMaintenance {
+			t.Helper()
+			forceCheck(t, fixture.LibraryID)
+			reconcile(t)
+			return status(t, fixture)
+		}
+		runNow := func() []jobs.Job {
+			t.Helper()
+			forceStart(t, fixture.LibraryID)
+			reconcile(t)
+			return expandCPUMaintenanceRun(t, ctx, repo, queue, status(t, fixture).CurrentRunID)
+		}
+		idle := func(why string) {
+			t.Helper()
+			before := countRuns(t, fixture.LibraryID)
+			// Without the waiting times a run would start at once.
+			mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_cpu_maintenance SET last_start_at=clock_timestamp()-interval '6 minutes' WHERE library_id=$1::uuid`, fixture.LibraryID)
+			for range 2 {
+				if got := check(); got.State != "watching" || got.NextUpdateAt != nil {
+					t.Fatalf("%s: %+v", why, got)
+				}
+			}
+			if countRuns(t, fixture.LibraryID) != before {
+				t.Fatalf("%s: started another run", why)
+			}
+		}
+		found := func() map[string]bool {
+			t.Helper()
+			scope, err := repo.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vector := make([]float32, 768)
+			vector[0] = 1
+			results, err := repo.SearchExact(ctx, fixture.UserID, scope, vector, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assets := make(map[string]bool, len(results))
+			for _, result := range results {
+				assets[result.AssetID] = true
+			}
+			return assets
+		}
+		completeCPUMaintenanceJobs(t, ctx, repo, fixture, runNow())
+		idle("nothing changed")
+
+		added, _ := cloneReuseAsset(t, ctx, pool, fixture.AssetIDs[0])
+		first := check()
+		if first.State != "batching" || first.NextUpdateAt == nil {
+			t.Fatalf("a new photo with a finished preview was not noticed: %+v", first)
+		}
+		if again := check(); !again.NextUpdateAt.Equal(*first.NextUpdateAt) {
+			t.Fatalf("the same photo moved the start from %s to %s", first.NextUpdateAt, again.NextUpdateAt)
+		}
+		broken, _ := cloneReuseAsset(t, ctx, pool, fixture.AssetIDs[0])
+		if more := check(); !more.NextUpdateAt.After(*first.NextUpdateAt) {
+			t.Fatalf("another photo did not move the start from %s", first.NextUpdateAt)
+		}
+		// One of the two cannot be indexed. That must not start run after run.
+		for _, job := range runNow() {
+			var payload AssetPayload
+			if err := json.Unmarshal(job.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.AssetID != broken {
+				completeCPUMaintenanceJobs(t, ctx, repo, fixture, []jobs.Job{job})
+				continue
+			}
+			if _, err := repo.BeginAsset(ctx, job.CurrentLease(), payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.FailAsset(ctx, job.CurrentLease(), payload, jobs.Failure{Code: "embedding.synthetic_failure", Message: "Synthetic fixture failure"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		idle("a photo that cannot be indexed")
+		if assets := found(); !assets[added] || assets[broken] || len(assets) != 3 {
+			t.Fatalf("search finds %v, want the new photo %s and not %s", assets, added, broken)
+		}
+
+		// A deleted photo leaves the index without anybody asking.
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		for _, statement := range []string{
+			`SET LOCAL session_replication_role=replica`,
+			`UPDATE carlina.assets SET state='purged',trashed_at=clock_timestamp(),purged_at=clock_timestamp() WHERE asset_id='` + added + `'`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := check(); got.State != "batching" {
+			t.Fatalf("a deleted photo was not noticed: %+v", got)
+		}
+		completeCPUMaintenanceJobs(t, ctx, repo, fixture, runNow())
+		idle("a deleted photo that is out of the index")
+		finishReusePurge(t, ctx, repo, queue) // the oldest of the three runs
+		var vectors int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.asset_embeddings embedding JOIN carlina.library_embedding_bindings USING(run_id) WHERE asset_id=$1::uuid`, added).Scan(&vectors); err != nil || vectors != 0 {
+			t.Fatalf("vectors of the deleted photo in the active index=%d error=%v", vectors, err)
 		}
 		pause(t, fixture)
 	})
@@ -747,20 +862,13 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			t.Fatalf("not idle: %+v", got)
 		}
 		before := countRuns(t, work.fixture.LibraryID)
-		var beforeEpoch, afterEpoch int64
 		var beforeDigest, afterDigest string
-		if err := pool.QueryRow(ctx, `SELECT epoch.generation,intent.processing_scope_digest FROM carlina.library_derivative_preparation_execution_visibility_epochs epoch JOIN carlina.embedding_cpu_maintenance intent USING(library_id) WHERE library_id=$1::uuid`, work.fixture.LibraryID).Scan(&beforeEpoch, &beforeDigest); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT processing_scope_digest FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid`, work.fixture.LibraryID).Scan(&beforeDigest); err != nil {
 			t.Fatal(err)
 		}
 		reset, err := coordinator.ActivateProcessingSelection(ctx, session, work.authority.SourceGrantID, source.ProcessingEmbedding, source.ActivateProcessingSelectionInput{FollowGeneral: true, ExpectedGeneration: 1}, "cpu-digest-reset")
 		if err != nil || !reset.Activated {
 			t.Fatalf("real processing reset=%+v %v", reset, err)
-		}
-		if err := pool.QueryRow(ctx, `SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, work.fixture.LibraryID).Scan(&afterEpoch); err != nil {
-			t.Fatal(err)
-		}
-		if afterEpoch != beforeEpoch {
-			t.Fatalf("purpose-only activation changed epoch: %d -> %d", beforeEpoch, afterEpoch)
 		}
 		forceCheck(t, work.fixture.LibraryID)
 		reconcile(t)
@@ -988,7 +1096,12 @@ func expandCPUMaintenanceRun(t *testing.T, ctx context.Context, repo *Repository
 }
 func finishCPUMaintenanceRun(t *testing.T, ctx context.Context, repo *Repository, queue *jobs.Repository, fixture embeddingFixture, runID string) {
 	t.Helper()
-	for _, job := range expandCPUMaintenanceRun(t, ctx, repo, queue, runID) {
+	completeCPUMaintenanceJobs(t, ctx, repo, fixture, expandCPUMaintenanceRun(t, ctx, repo, queue, runID))
+}
+
+func completeCPUMaintenanceJobs(t *testing.T, ctx context.Context, repo *Repository, fixture embeddingFixture, assetJobs []jobs.Job) {
+	t.Helper()
+	for _, job := range assetJobs {
 		var payload AssetPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
 			t.Fatal(err)

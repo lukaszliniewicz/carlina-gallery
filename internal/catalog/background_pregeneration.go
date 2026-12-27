@@ -259,12 +259,6 @@ func (repository *Repository) ProcessBackgroundPregeneration(ctx context.Context
 	if err != nil {
 		return "", err
 	}
-	// Serialize automatic admission with Start/cancel and the initial barrier.
-	// This precedes profile/binding/assets/library locks. The recent scheduler
-	// uses read-only source authority checks and acquires no source-binding lock.
-	if _, err = lockDerivativePreparationState(ctx, tx, libraryID); err != nil {
-		return "", err
-	}
 	var currentBindingID string
 	err = tx.QueryRow(ctx, `
 		SELECT profile.mode, profile.recent_days, profile.recent_limit,
@@ -300,34 +294,6 @@ func (repository *Repository) ProcessBackgroundPregeneration(ctx context.Context
 	}
 	if currentBindingID != coordinatorBindingID || scope.PolicyVersion != derivativepolicy.Version || scope.BindingID != coordinatorBindingID || scope.Generation != bindingGeneration || scope.DefinitionDigest != digest {
 		return repository.completeStaleBackgroundPregeneration(ctx, tx, job, payload.CoordinatorID)
-	}
-	var initialOwned bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(
-  SELECT 1 FROM carlina.library_derivative_preparation_states h
-  JOIN carlina.library_derivative_preparation_runs r ON r.run_id=h.latest_run_id
-  JOIN carlina.library_derivative_preparation_refinement_plans p ON p.run_id=r.run_id
-  WHERE h.library_id=$1::uuid AND p.plan_version=2 AND p.initial_pass_completed_at IS NULL
-   AND p.phase IN ('capturing','preparing') AND r.state IN ('queued','freezing','scheduling','completed')
- )`, libraryID).Scan(&initialOwned); err != nil {
-		return "", err
-	}
-	if initialOwned {
-		// Preserve the complete frontier and all issued work. Existing durable
-		// delayed continuation/reconciliation resumes this producer after release.
-		if err = repository.enqueueBackgroundContinuation(ctx, tx, libraryID, profileID, generation, wakeGeneration, scope, digest, cursorAt, cursorID, scannedCount, time.Now().UTC().Add(backgroundPregenerationCapacityRetryDelay)); err != nil {
-			return "", err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE carlina.library_background_pregeneration_jobs SET state='complete',updated_at=clock_timestamp() WHERE coordinator_id=$1::uuid`, payload.CoordinatorID); err != nil {
-			return "", err
-		}
-		completed, completeErr := repository.jobs.CompleteTx(ctx, tx, job.CurrentLease(), jobs.Completion{})
-		if completeErr != nil {
-			return "", completeErr
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return "", err
-		}
-		return completed.State, nil
 	}
 	var recipes, formats []string
 	if err = tx.QueryRow(ctx, `SELECT recipes,formats FROM carlina.library_background_pregeneration_profiles WHERE profile_id=$1::uuid`, profileID).Scan(&recipes, &formats); err != nil {
@@ -692,7 +658,7 @@ func (repository *Repository) backgroundRefinementVariants(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	preparation, err := derivativepolicy.Prepare(source, *plan.policy, derivativepolicy.PreparationFollowPolicy)
+	preparation, err := derivativepolicy.Prepare(source, *plan.policy)
 	if err != nil {
 		return nil, fmt.Errorf("plan background policy refinement: %w", err)
 	}
@@ -700,7 +666,7 @@ func (repository *Repository) backgroundRefinementVariants(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	ready, err := derivativePreparationOutputsReady(ctx, tx, target.RevisionID, focalRevision, scope, initial)
+	ready, err := derivativeOutputsReady(ctx, tx, target.RevisionID, focalRevision, scope, initial)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +688,7 @@ func (repository *Repository) backgroundRefinementVariants(ctx context.Context, 
 	}
 	missing := make([]derivativeVariant, 0, len(selected))
 	for _, variant := range selected {
-		ready, err := derivativePreparationOutputsReady(ctx, tx, target.RevisionID, focalRevision, scope, []derivativeVariant{variant})
+		ready, err := derivativeOutputsReady(ctx, tx, target.RevisionID, focalRevision, scope, []derivativeVariant{variant})
 		if err != nil {
 			return nil, err
 		}
@@ -732,6 +698,24 @@ func (repository *Repository) backgroundRefinementVariants(ctx context.Context, 
 		}
 	}
 	return missing, nil
+}
+
+func derivativeOutputsReady(ctx context.Context, tx pgx.Tx, revisionID string, focalRevision int64, scope derivativePolicyScope, variants []derivativeVariant) (bool, error) {
+	ids := make([]string, 0, len(variants))
+	for _, variant := range variants {
+		ids = append(ids, variant.ID)
+	}
+	var count int
+	err := tx.QueryRow(ctx, `SELECT count(DISTINCT derivative.variant_id)
+		FROM carlina.derivatives derivative
+		JOIN carlina.blobs blob ON blob.blob_id=derivative.blob_id AND blob.library_id=derivative.library_id
+		WHERE derivative.revision_id=$1::uuid AND derivative.variant_id=ANY($2::uuid[])
+		  AND derivative.derivative_policy_binding_id=$3::uuid AND derivative.derivative_policy_binding_generation=$4
+		  AND derivative.source_focal_revision=$5 AND blob.state='available'`, revisionID, ids, scope.BindingID, scope.Generation, focalRevision).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count == len(ids), nil
 }
 
 func backgroundPreparationVariants(decisions []derivativepolicy.Decision, variants map[string]derivativeVariant) ([]derivativeVariant, error) {

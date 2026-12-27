@@ -13,11 +13,15 @@ import (
 )
 
 func TestDownloadManifestProjectsOnlyCurrentDeliverableExecutableV3FullFrameChoices(t *testing.T) {
-	ctx, pool := openSchema56AcceptanceDatabase(t)
-	suffix := "download-manifest-" + testsupport.Schema54Suffix("v3")
-	fixture, _ := newSchema56PolicyFixture(t, ctx, pool, suffix)
+	ctx, _, pool := openSchema59Catalog(t)
+	fixture, _ := setupSchema59V3Fixture(t, ctx, pool, "download-manifest")
+	suffix := testsupport.Schema54Suffix("download-manifest")
 	asset := insertSchema54ReadyAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID, suffix+"-asset")
-	derivativeStore, err := storage.NewLocalStore("schema54.derivative."+suffix, filepath.Join(t.TempDir(), "derivatives"))
+	var backendKey string
+	if err := pool.QueryRow(ctx, `SELECT backend_key FROM carlina.stores WHERE store_id=$1::uuid`, fixture.DerivativeStoreID).Scan(&backendKey); err != nil {
+		t.Fatal(err)
+	}
+	derivativeStore, err := storage.NewLocalStore(backendKey, filepath.Join(t.TempDir(), "derivatives"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +78,7 @@ func TestDownloadManifestProjectsOnlyCurrentDeliverableExecutableV3FullFrameChoi
 	`, asset.RevisionID).Scan(&waitingJobID); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema57MarkJobWaiting(ctx, pool, waitingJobID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET state='waiting' WHERE job_id=$1::uuid AND state='queued'`, waitingJobID); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err = browser.DownloadOptions(ctx, fixture.Actor.UserID, asset.AssetID)

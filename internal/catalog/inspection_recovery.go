@@ -37,17 +37,8 @@ func (repository *Repository) ReapExpiredInspections(ctx context.Context, limit 
 		_, err = func() (jobs.Job, error) {
 			defer rollback(tx)
 
-			libraries, err := lockInspectionPublicationLibrariesTx(ctx, tx, candidate.ID)
-			if err != nil {
-				return jobs.Job{}, err
-			}
 			if _, err := repository.jobs.LockExpiredDomainJobTx(ctx, tx, candidate.ID, "media", "media.inspect", candidate.IdempotencyKey); err != nil {
 				return jobs.Job{}, err
-			}
-			for _, libraryID := range libraries {
-				if err := lockProjectionPublicationEpochTx(ctx, tx, libraryID); err != nil {
-					return jobs.Job{}, err
-				}
 			}
 			recovered, recoverErr := repository.jobs.RecoverExpiredDomainJobTx(
 				ctx, tx, candidate.ID, "media", "media.inspect", candidate.IdempotencyKey, failure,

@@ -21,13 +21,25 @@ const cpuSpaceIdentitySQL = `provider.kind='openclip' AND provider.provider_key=
  AND space.dimension=768 AND space.native_dimension=768 AND space.adapter_contract='carlina-openclip-v1'
  AND space.input_recipe_key='catalogue' AND space.input_format_key='jpeg'`
 
+// A check of an idle library compares all its photos with the last run, so it
+// is rarer than the checks that wait for a batch or a build to finish. Many
+// photos that search may not read make it slow. It then waits longer, so that
+// checks take at most about a fiftieth of the time.
+const (
+	busyCheckInterval = 5 * time.Second
+	idleCheckInterval = time.Minute
+	checkPause        = 50
+
+	changedPhotosLimit = 1000
+)
+
 type cpuMaintenanceIntent struct {
 	CPUMaintenance
 	ActorID                               string
 	AllowManaged                          bool
 	SourceIDs                             []string
 	ProcessingScopeDigest                 string
-	ObservedEpoch, ConsumedEpoch          int64
+	ChangedPhotos                         int64
 	PendingSince, QuietSince, LastStartAt *time.Time
 	NextCheckAt                           time.Time
 }
@@ -50,7 +62,7 @@ func readCPUMaintenanceTx(ctx context.Context, tx pgx.Tx, libraryID string, lock
 	if lock {
 		suffix = " FOR UPDATE"
 	}
-	err := tx.QueryRow(ctx, `SELECT library_id::text,generation,enabled,state,COALESCE(reason,''),COALESCE(space_id::text,''),COALESCE(current_run_id::text,''),actor_id::text,allow_managed,source_binding_ids::text[],observed_epoch,consumed_epoch,pending_since,quiet_since,last_start_at,next_check_at,COALESCE(processing_scope_digest,'') FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid`+suffix, libraryID).Scan(&m.LibraryID, &m.Generation, &m.Enabled, &m.State, &m.Reason, &m.SpaceID, &m.CurrentRunID, &m.ActorID, &m.AllowManaged, &m.SourceIDs, &m.ObservedEpoch, &m.ConsumedEpoch, &m.PendingSince, &m.QuietSince, &m.LastStartAt, &m.NextCheckAt, &m.ProcessingScopeDigest)
+	err := tx.QueryRow(ctx, `SELECT library_id::text,generation,enabled,state,COALESCE(reason,''),COALESCE(space_id::text,''),COALESCE(current_run_id::text,''),actor_id::text,allow_managed,source_binding_ids::text[],changed_photos,pending_since,quiet_since,last_start_at,next_check_at,COALESCE(processing_scope_digest,'') FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid`+suffix, libraryID).Scan(&m.LibraryID, &m.Generation, &m.Enabled, &m.State, &m.Reason, &m.SpaceID, &m.CurrentRunID, &m.ActorID, &m.AllowManaged, &m.SourceIDs, &m.ChangedPhotos, &m.PendingSince, &m.QuietSince, &m.LastStartAt, &m.NextCheckAt, &m.ProcessingScopeDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cpuMaintenanceIntent{CPUMaintenance: CPUMaintenance{LibraryID: libraryID, State: "off"}}, nil
 	}
@@ -192,9 +204,9 @@ func (repository *Repository) SetCPUMaintenance(ctx context.Context, request Set
 				return CPUMaintenance{}, err
 			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO carlina.embedding_cpu_maintenance(library_id,generation,enabled,actor_id,space_id,allow_managed,source_binding_ids,state,observed_epoch,consumed_epoch,pending_since,quiet_since,next_check_at,processing_scope_digest)
- VALUES($1::uuid,$2,true,$3::uuid,$4::uuid,$5,$6::uuid[],'batching',COALESCE((SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid),0),0,clock_timestamp(),clock_timestamp(),clock_timestamp(),$7::character(64))
- ON CONFLICT(library_id) DO UPDATE SET generation=$2,enabled=true,actor_id=$3::uuid,space_id=$4::uuid,allow_managed=$5,source_binding_ids=$6::uuid[],state='batching',reason=NULL,current_run_id=NULL,observed_epoch=EXCLUDED.observed_epoch,consumed_epoch=0,pending_since=EXCLUDED.pending_since,quiet_since=EXCLUDED.quiet_since,next_check_at=EXCLUDED.next_check_at,processing_scope_digest=EXCLUDED.processing_scope_digest,updated_at=clock_timestamp()`, request.LibraryID, m.Generation+1, request.ActorID, spaceID, allowManaged, ids, processingDigest)
+		_, err = tx.Exec(ctx, `INSERT INTO carlina.embedding_cpu_maintenance(library_id,generation,enabled,actor_id,space_id,allow_managed,source_binding_ids,state,pending_since,quiet_since,next_check_at,processing_scope_digest)
+ VALUES($1::uuid,$2,true,$3::uuid,$4::uuid,$5,$6::uuid[],'batching',clock_timestamp(),clock_timestamp(),clock_timestamp(),$7::character(64))
+ ON CONFLICT(library_id) DO UPDATE SET generation=$2,enabled=true,actor_id=$3::uuid,space_id=$4::uuid,allow_managed=$5,source_binding_ids=$6::uuid[],state='batching',reason=NULL,current_run_id=NULL,changed_photos=0,pending_since=EXCLUDED.pending_since,quiet_since=EXCLUDED.quiet_since,next_check_at=EXCLUDED.next_check_at,processing_scope_digest=EXCLUDED.processing_scope_digest,updated_at=clock_timestamp()`, request.LibraryID, m.Generation+1, request.ActorID, spaceID, allowManaged, ids, processingDigest)
 		if err != nil {
 			return CPUMaintenance{}, err
 		}
@@ -267,6 +279,43 @@ func lockCPUMaintenanceRunTx(ctx context.Context, tx pgx.Tx, runID string) (bool
 	return current, err
 }
 
+// noticeChange asks for another run. Further changes move only the quiet time,
+// so a long import is indexed while it is still going on.
+func (m *cpuMaintenanceIntent) noticeChange(now time.Time) {
+	if m.PendingSince == nil {
+		m.PendingSince = &now
+	}
+	m.QuietSince = &now
+}
+
+// countChangedPhotosTx counts the photos that a new run would add to run runID
+// or leave out. A photo that the run tried and could not index is not a change,
+// so it cannot start a run again and again, unless its picture or its source
+// is another one since. After a change of the preview policy every photo counts.
+//
+// The first part compares two tables. Whether a photo may be read takes about
+// ten, so LIMIT 1 makes PostgreSQL ask that for one found photo at a time; it
+// would otherwise work it out for the whole library. Above changedPhotosLimit
+// the exact number does not matter.
+func countChangedPhotosTx(ctx context.Context, tx pgx.Tx, libraryID, runID string, scope embeddingPolicyScope) (int64, error) {
+	var count int64
+	err := tx.QueryRow(ctx, `WITH unknown AS MATERIALIZED (
+ SELECT photo.asset_id FROM carlina.assets photo WHERE photo.library_id=$2::uuid AND photo.state='active'
+ AND NOT EXISTS(SELECT 1 FROM carlina.embedding_run_items item JOIN carlina.embedding_runs run ON run.run_id=item.run_id
+  WHERE item.run_id=$1::uuid AND item.asset_id=photo.asset_id AND item.revision_id=photo.current_revision_id
+  AND item.source_attachment_generation=photo.source_attachment_generation
+  AND run.derivative_policy_binding_id=$3::uuid AND run.derivative_policy_binding_generation=$4))
+ SELECT (SELECT count(*) FROM (SELECT FROM unknown CROSS JOIN LATERAL (
+  SELECT `+embeddingRunTargetsSQL+` AND asset.asset_id=unknown.asset_id LIMIT 1) target LIMIT $5) targets)
+ + (SELECT count(*) FROM carlina.assets photo JOIN carlina.embedding_run_items item ON item.asset_id=photo.asset_id
+  WHERE photo.library_id=$2::uuid AND photo.state<>'active' AND item.run_id=$1::uuid)`,
+		runID, libraryID, scope.BindingID, scope.Generation, changedPhotosLimit).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count photos changed since the last search index: %w", err)
+	}
+	return count, nil
+}
+
 func maintenanceReadyAt(pending, quiet time.Time, lastStart *time.Time) time.Time {
 	due := quiet.Add(30 * time.Second)
 	if maximum := pending.Add(5 * time.Minute); maximum.Before(due) {
@@ -332,7 +381,7 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 	}
 	// Lock the executable binding before intent, but unavailable/stale policies
 	// must still allow safe bookkeeping and cancellation.
-	_, scopeErr := lockNewEmbeddingScopeTx(ctx, tx, libraryID)
+	scope, scopeErr := lockNewEmbeddingScopeTx(ctx, tx, libraryID)
 	if scopeErr != nil && !errors.Is(scopeErr, ErrConflict) && !errors.Is(scopeErr, ErrRunFenced) {
 		return false, scopeErr
 	}
@@ -359,7 +408,7 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 		}
 		return finish()
 	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET next_check_at=$2,updated_at=$3 WHERE library_id=$1::uuid`, libraryID, now.Add(5*time.Second), now); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET next_check_at=$2,updated_at=$3 WHERE library_id=$1::uuid`, libraryID, now.Add(busyCheckInterval), now); err != nil {
 		return false, err
 	}
 	if err := authorizeLibraryManagement(ctx, tx, m.ActorID, libraryID); errors.Is(err, ErrForbidden) {
@@ -375,17 +424,6 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 	if err != nil {
 		return false, err
 	}
-	var epoch int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid),0)`, libraryID).Scan(&epoch); err != nil {
-		return false, err
-	}
-	if epoch != m.ObservedEpoch {
-		if m.PendingSince == nil {
-			m.PendingSince = &now
-		}
-		m.QuietSince = &now
-		m.ObservedEpoch = epoch
-	}
 	request := CreateRunRequest{LibraryID: libraryID, SpaceID: m.SpaceID, CreatedBy: m.ActorID, AllowManaged: m.AllowManaged, SourceBindingIDs: m.SourceIDs, ActivateWhenReady: true, RequestID: "cpu-maintenance"}
 	sourceScopes, err := captureEmbeddingSourcesTx(ctx, tx, request, false)
 	if errors.Is(err, ErrForbidden) || errors.Is(err, ErrConflict) {
@@ -398,14 +436,10 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 		return false, err
 	}
 	if processingDigest != m.ProcessingScopeDigest {
-		if m.PendingSince == nil {
-			m.PendingSince = &now
+		m.noticeChange(now)
+		if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET pending_since=$2,quiet_since=$3,processing_scope_digest=$4::character(64) WHERE library_id=$1::uuid`, libraryID, m.PendingSince, m.QuietSince, processingDigest); err != nil {
+			return false, err
 		}
-		m.QuietSince = &now
-		m.ProcessingScopeDigest = processingDigest
-	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET observed_epoch=$2,pending_since=$3,quiet_since=$4,processing_scope_digest=$5::character(64) WHERE library_id=$1::uuid`, libraryID, m.ObservedEpoch, m.PendingSince, m.QuietSince, m.ProcessingScopeDigest); err != nil {
-		return false, err
 	}
 	var canonical bool
 	var providerState, spaceState string
@@ -442,14 +476,34 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM carlina.embedding_runs WHERE library_id=$1::uuid AND state='building')`, libraryID).Scan(&building); err != nil {
 		return false, err
 	}
-	state := "watching"
-	if m.PendingSince != nil {
-		state = "batching"
+	// A run lists its photos when it starts. What changed after that is counted
+	// once it has finished.
+	var checkTook time.Duration
+	if !building && m.CurrentRunID != "" {
+		started := time.Now()
+		changed, err := countChangedPhotosTx(ctx, tx, libraryID, m.CurrentRunID, scope)
+		if err != nil {
+			return false, err
+		}
+		if changed != m.ChangedPhotos {
+			if changed > 0 {
+				m.noticeChange(now)
+			}
+			m.ChangedPhotos = changed
+		}
+		checkTook = time.Since(started)
 	}
+	state := "watching"
+	nextCheck := now.Add(max(idleCheckInterval, checkPause*checkTook))
 	if building {
 		state = "building"
+	} else if m.PendingSince != nil {
+		state = "batching"
 	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET state=$2,reason=NULL WHERE library_id=$1::uuid`, libraryID, state); err != nil {
+	if state != "watching" {
+		nextCheck = now.Add(max(busyCheckInterval, checkPause*checkTook))
+	}
+	if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET state=$2,reason=NULL,changed_photos=$3,pending_since=$4,quiet_since=$5,next_check_at=$6 WHERE library_id=$1::uuid`, libraryID, state, m.ChangedPhotos, m.PendingSince, m.QuietSince, nextCheck); err != nil {
 		return false, err
 	}
 	// Finish owned retirement backlog before admitting another automatic build.
@@ -470,7 +524,7 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET current_run_id=$2::uuid,consumed_epoch=$3,pending_since=NULL,quiet_since=NULL,last_start_at=$4,state='building',reason=NULL WHERE library_id=$1::uuid`, libraryID, runID, m.ObservedEpoch, now); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET current_run_id=$2::uuid,changed_photos=0,pending_since=NULL,quiet_since=NULL,last_start_at=$3,state='building',reason=NULL WHERE library_id=$1::uuid`, libraryID, runID, now); err != nil {
 			return false, err
 		}
 	}

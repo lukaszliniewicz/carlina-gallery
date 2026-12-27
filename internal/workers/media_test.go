@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
 
@@ -42,14 +41,14 @@ func TestMediaWorkerReapsBackgroundPregenerationWithBoundedLimit(t *testing.T) {
 		{name: "above cap", maximumJobs: 1200, wantLimit: 1000},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			processor := &stubDerivativePreparationProcessor{backgroundReapErr: errors.New("stop after recovery call")}
-			worker := &MediaWorker{derivativePreparation: processor}
+			processor := &stubBackgroundPregenerationProcessor{backgroundReapErr: errors.New("stop after recovery call")}
+			worker := &MediaWorker{backgroundPregeneration: processor}
 			_, err := worker.RunOnce(context.Background(), test.maximumJobs)
 			if err == nil || err.Error() != "reap expired background pregeneration: stop after recovery call" {
 				t.Fatalf("RunOnce() error = %v", err)
 			}
-			if len(processor.reapCalls) != 2 || processor.reapCalls[0] != test.wantLimit || processor.reapCalls[1] != test.wantLimit {
-				t.Fatalf("reaper limits = %v, want [%d %d]", processor.reapCalls, test.wantLimit, test.wantLimit)
+			if len(processor.reapCalls) != 1 || processor.reapCalls[0] != test.wantLimit {
+				t.Fatalf("reaper limits = %v, want [%d]", processor.reapCalls, test.wantLimit)
 			}
 		})
 	}
@@ -58,46 +57,25 @@ func TestMediaWorkerReapsBackgroundPregenerationWithBoundedLimit(t *testing.T) {
 func TestMediaWorkerRejectsInvalidMaximumBeforeRecovery(t *testing.T) {
 	t.Parallel()
 	for _, maximumJobs := range []int{0, 10001} {
-		processor := &stubDerivativePreparationProcessor{}
-		worker := &MediaWorker{derivativePreparation: processor}
+		processor := &stubBackgroundPregenerationProcessor{}
+		worker := &MediaWorker{backgroundPregeneration: processor}
 		if _, err := worker.RunOnce(context.Background(), maximumJobs); err == nil || len(processor.reapCalls) != 0 {
 			t.Fatalf("invalid maximum %d: error=%v recovery calls=%v", maximumJobs, err, processor.reapCalls)
 		}
 	}
 }
 
-type stubDerivativePreparationProcessor struct {
+type stubBackgroundPregenerationProcessor struct {
 	reapCalls         []int
 	backgroundReapErr error
 }
 
-func (*stubDerivativePreparationProcessor) ProcessDerivativePreparation(context.Context, jobs.Job) (jobs.State, error) {
-	return "", nil
-}
-
-func (*stubDerivativePreparationProcessor) FailDerivativePreparation(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error) {
-	return jobs.Job{}, nil
-}
-
-func (*stubDerivativePreparationProcessor) ProcessDerivativePreparationExecutionProjection(context.Context, jobs.Job) (jobs.State, error) {
-	return "", nil
-}
-
-func (*stubDerivativePreparationProcessor) FailDerivativePreparationExecutionProjection(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error) {
-	return jobs.Job{}, nil
-}
-
-func (processor *stubDerivativePreparationProcessor) ReapExpiredDerivativePreparationExecutionProjections(_ context.Context, limit int) (int, error) {
-	processor.reapCalls = append(processor.reapCalls, limit)
-	return 0, nil
-}
-
-func (processor *stubDerivativePreparationProcessor) ReapExpiredBackgroundPregeneration(_ context.Context, limit int) (int, error) {
+func (processor *stubBackgroundPregenerationProcessor) ReapExpiredBackgroundPregeneration(_ context.Context, limit int) (int, error) {
 	processor.reapCalls = append(processor.reapCalls, limit)
 	return 0, processor.backgroundReapErr
 }
 
-func (*stubDerivativePreparationProcessor) ProcessBackgroundPregeneration(context.Context, jobs.Job) (jobs.State, error) {
+func (*stubBackgroundPregenerationProcessor) ProcessBackgroundPregeneration(context.Context, jobs.Job) (jobs.State, error) {
 	return "", nil
 }
 
@@ -135,31 +113,6 @@ func TestDecodeDerivativeOperationPayloadIsStrict(t *testing.T) {
 	} {
 		if _, err := decodeDerivativeOperationPayload(json.RawMessage(document)); err == nil {
 			t.Errorf("decodeDerivativeOperationPayload(%s) error = nil", document)
-		}
-	}
-}
-
-func TestDecodeDerivativeBackfillPayloadIsStrict(t *testing.T) {
-	t.Parallel()
-
-	document := json.RawMessage(`{
-		"library_id":"00000000-0000-4000-8000-000000000001",
-		"policy_id":"00000000-0000-4000-8000-000000000002",
-		"after_revision_id":""
-	}`)
-	payload, err := decodeDerivativeBackfillPayload(document)
-	if err != nil || payload.LibraryID == "" || payload.PolicyID == "" {
-		t.Fatalf("decodeDerivativeBackfillPayload() = %+v, %v", payload, err)
-	}
-	for _, invalid := range []string{
-		`{}`,
-		`{"library_id":"x","policy_id":"","after_revision_id":""}`,
-		`{"library_id":"x","policy_id":"y","extra":true}`,
-		`{"library_id":"x","policy_id":"y"}{}`,
-		`[]`,
-	} {
-		if _, err := decodeDerivativeBackfillPayload(json.RawMessage(invalid)); err == nil {
-			t.Errorf("decodeDerivativeBackfillPayload(%s) error = nil", invalid)
 		}
 	}
 }
@@ -600,23 +553,4 @@ func waitForMediaResult[T any](t *testing.T, context context.Context, result <-c
 func waitForMediaError(t *testing.T, result <-chan error) error {
 	t.Helper()
 	return <-result
-}
-
-func (*stubDerivativePreparationProcessor) ProcessDerivativePreparationRefinement(context.Context, jobs.Job) (jobs.State, error) {
-	return jobs.StateSucceeded, nil
-}
-func (*stubDerivativePreparationProcessor) FailDerivativePreparationRefinement(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error) {
-	return jobs.Job{State: jobs.StateDead}, nil
-}
-
-func TestMediaWorkerRoutesFinitePreparationAndClosedSummary(t *testing.T) {
-	t.Parallel()
-	worker := &MediaWorker{derivativePreparation: &stubDerivativePreparationProcessor{}}
-	var summary MediaSummary
-	if err := worker.processDerivativePreparationRefinement(context.Background(), jobs.Job{Kind: catalog.DerivativePreparationRefinementJobKind}, &summary); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Succeeded != 1 || summary.Retried != 0 || summary.Dead != 0 || summary.Cancelled != 0 {
-		t.Fatalf("summary=%+v", summary)
-	}
 }

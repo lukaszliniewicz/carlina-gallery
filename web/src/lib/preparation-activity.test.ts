@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import type { Membership } from './auth';
 import type { BackgroundPregenerationStatus } from './background-pregeneration';
-import type { LibraryDerivativePreparationStatus } from './library-derivative-preparation';
 import { buildPreparationActivityRows } from './preparation-activity';
 import type { SourceBinding, SourcePreparation, SourcePreparationStages } from './sources';
 
@@ -74,31 +73,6 @@ const sourcePreparationStages: SourcePreparationStages = {
   failed: 1
 };
 
-const historical: LibraryDerivativePreparationStatus = {
-  generation: 3,
-  run: {
-    state: 'completed',
-    progress: {
-      examined: 1000,
-      frozen: 900,
-      processed: 900,
-      scheduled: 850,
-      already_ready: 20,
-      stale: 10,
-      ineligible: 20
-    },
-    execution: {
-      state: 'clean',
-      queued: 6,
-      running: 2,
-      partial: 1,
-      completed: 841,
-      failed: 0,
-      superseded: 0
-    }
-  }
-};
-
 const background: BackgroundPregenerationStatus = {
   generation: 2,
   mode: 'selected',
@@ -117,49 +91,22 @@ function rows(overrides: Partial<Parameters<typeof buildPreparationActivityRows>
     sources: [source],
     sourcePreparationStates: { [source.id]: { state: 'ready', preparation: sourcePreparation } },
     sourcePreparationStageStates: { [source.id]: { state: 'clean', stages: sourcePreparationStages } },
-    historicalStates: { [membership.library_id]: { state: 'ready', status: historical } },
     backgroundStates: { [membership.library_id]: { state: 'ready', status: background } },
-    historicalEnabled: true,
     sourcesEnabled: true,
     ...overrides
   });
 }
 
 describe('preparation activity projection', () => {
-  it('keeps source accounting, historical scheduling/rendering, and background configuration distinct', () => {
+  it('keeps source accounting and background configuration distinct', () => {
     const result = rows();
-    expect(result).toHaveLength(3);
+    expect(result).toHaveLength(2);
     expect(result[0]?.detail).toContain('Discovery observed 1000 records.');
     expect(result[0]?.detail).toContain('accounted for all selected photos');
     expect(result[0]?.detail).toContain('previews may still be processing');
-    expect(result[1]?.detail).toContain('scheduling and classification finished');
-    expect(result[1]?.detail).toContain('6 queued, 2 running, and 1 partial');
-    expect(result[1]?.detail).toContain('do not mean photos are ready');
-    expect(result[2]?.detail).toContain('configured for selected');
-    expect(result[2]?.detail).toContain('not a claim that work is active or complete');
+    expect(result[1]?.detail).toContain('configured for selected');
+    expect(result[1]?.detail).toContain('not a claim that work is active or complete');
     expect(result.map((row) => row.detail).join(' ')).not.toMatch(/%|\bETA\b|caught up/i);
-  });
-
-  it('withholds execution counts while the historical projection is refreshing', () => {
-    const refreshing: LibraryDerivativePreparationStatus = {
-      ...historical,
-      run: {
-        ...historical.run!,
-        execution: {
-          state: 'refreshing',
-          queued: 0,
-          running: 0,
-          partial: 0,
-          completed: 0,
-          failed: 0,
-          superseded: 0
-        }
-      }
-    };
-    const detail = rows({ historicalStates: { [membership.library_id]: { state: 'ready', status: refreshing } } })[1]?.detail;
-    expect(detail).toContain('counts are being revalidated');
-    expect(detail).toContain('no progress or readiness claim');
-    expect(detail).not.toContain('0 queued');
   });
 
   it('describes clean source-stage evidence as overlapping facts, not readiness progress', () => {
@@ -209,7 +156,7 @@ describe('preparation activity projection', () => {
       recipes: mode !== 'selected' ? [] : background.recipes,
       formats: mode !== 'selected' ? [] : background.formats
     };
-    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status } } })[2]?.detail;
+    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status } } })[1]?.detail;
     expect(detail).toContain(wording);
     expect(detail).not.toMatch(/currently preparing|completed all|caught up/i);
   });
@@ -220,7 +167,7 @@ describe('preparation activity projection', () => {
       recipes: ['micro', 'dense', 'catalogue'],
       lightbox_recent_limit: 100
     };
-    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status: withoutLightbox } } })[2]?.detail;
+    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status: withoutLightbox } } })[1]?.detail;
     expect(detail).not.toContain('lightbox previews');
   });
 
@@ -248,38 +195,14 @@ describe('preparation activity projection', () => {
     expect(unavailable).toContain('is unavailable');
     expect(none).toContain('has not been started');
 
-    const historicalUnavailable = rows({
-      historicalStates: { [membership.library_id]: { state: 'unavailable' } }
-    })[1]?.detail;
     const backgroundUnavailable = rows({
       backgroundStates: { [membership.library_id]: { state: 'unavailable' } }
-    })[2]?.detail;
-    expect(historicalUnavailable).toContain('status is unavailable');
+    })[1]?.detail;
     expect(backgroundUnavailable).toContain('configuration is unavailable');
   });
 
   it('omits inaccessible domains supplied as empty, capability-gated inputs', () => {
-    expect(rows({ memberships: [], sources: [], historicalEnabled: false, sourcesEnabled: false })).toEqual([]);
-    expect(rows({ memberships: [], historicalEnabled: false })).toHaveLength(1);
-  });
-
-  it('reports captured photo readiness instead of inferring it from completed scheduling', () => {
-    const readiness = {
-      state: 'clean' as const, phase: 'completed_with_issues' as const,
-      cohort_closed: true, total: 900, initial_ready: 899, final_ready: 898,
-      pending: 0, failed: 1, stale: 1
-    };
-    const detail = rows({ historicalStates: {
-      [membership.library_id]: { state: 'ready', status: { ...historical, run: { ...historical.run!, readiness } } }
-    } })[1]?.detail;
-    expect(detail).toContain('898 have selected formats ready');
-    expect(detail).toContain('1 need retry');
-    expect(detail).toContain('1 changed or are no longer eligible');
-    expect(detail).not.toContain('all selected previews are ready');
-    const refreshing = rows({ historicalStates: {
-      [membership.library_id]: { state: 'ready', status: { ...historical, run: { ...historical.run!, readiness: { ...readiness, state: 'refreshing', initial_ready: 0, final_ready: 0, failed: 0, stale: 0 } } } }
-    } })[1]?.detail;
-    expect(refreshing).toContain('Checking current preview readiness');
-    expect(refreshing).not.toContain('selected formats ready');
+    expect(rows({ memberships: [], sources: [], sourcesEnabled: false })).toEqual([]);
+    expect(rows({ memberships: [] })).toHaveLength(1);
   });
 });

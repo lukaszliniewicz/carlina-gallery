@@ -119,10 +119,7 @@ func deleteResultScopeFixtureLibrary(t *testing.T, ctx context.Context, pool *pg
 		{query: `DELETE FROM carlina.library_background_pregeneration_profiles WHERE library_id=$1::uuid`, withLibrary: true},
 		{query: `ALTER TABLE carlina.library_background_pregeneration_current ENABLE TRIGGER library_background_pregeneration_current_rewrite_guard`},
 		{query: `ALTER TABLE carlina.library_background_pregeneration_profiles ENABLE TRIGGER library_background_pregeneration_profiles_immutable`},
-		// Delete membership first because its schema-57 observer advances the
-		// visibility epoch while the library still exists.
 		{query: `DELETE FROM carlina.library_memberships WHERE library_id=$1::uuid`, withLibrary: true},
-		{query: `DELETE FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, withLibrary: true},
 		{query: `DELETE FROM carlina.libraries WHERE library_id=$1::uuid`, withLibrary: true},
 	}
 	for _, statement := range statements {

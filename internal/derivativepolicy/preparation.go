@@ -1,28 +1,10 @@
 package derivativepolicy
 
-// PreparationPlanVersion versions the opt-in import-preparation target plan.
-// It is intentionally separate from the persisted and rendered image policy.
-const PreparationPlanVersion = 1
-
-// PreparationStrategy selects the initial format used by an opt-in preparation plan.
-type PreparationStrategy string
-
-const (
-	// PreparationFollowPolicy resolves quick versus chosen format from the current policy.
-	PreparationFollowPolicy PreparationStrategy = "policy"
-	// PreparationQuickPreviews starts with JPEG before preparing the chosen format.
-	PreparationQuickPreviews PreparationStrategy = "quick_previews_first"
-	// PreparationChosenFormat uses the policy's preferred format from the start.
-	PreparationChosenFormat PreparationStrategy = "chosen_format"
-)
-
-// PreparationPlan contains the initial import targets and the final targets
-// that remain useful after background preparation completes.
+// PreparationPlan contains the initial targets of a photo and the final
+// targets that remain useful once the initial ones exist.
 type PreparationPlan struct {
-	Version  int
-	Strategy PreparationStrategy
-	Initial  []Decision
-	Final    []Decision
+	Initial []Decision
+	Final   []Decision
 }
 
 var preparationRecipeOrder = []string{"catalogue", "dense", "micro"}
@@ -32,26 +14,19 @@ type preparationTarget struct {
 	format OutputFormat
 }
 
-// Prepare creates an opt-in preparation plan without changing the policy or
-// the ordinary automatic derivative plan.
-func Prepare(source SourceFacts, policy Policy, strategy PreparationStrategy) (PreparationPlan, error) {
+// Prepare plans the initial and the final small previews of one photo.
+func Prepare(source SourceFacts, policy Policy) (PreparationPlan, error) {
 	if err := ValidatePolicy(policy); err != nil {
 		return PreparationPlan{}, err
 	}
 	if err := validateSource(source); err != nil {
 		return PreparationPlan{}, err
 	}
-	resolved, err := resolvePreparationStrategy(policy, strategy)
-	if err != nil {
-		return PreparationPlan{}, err
-	}
-
-	initialFormat := preparationInitialFormat(policy, resolved)
 	finalFormats := []OutputFormat{policy.PreferredBrowsingFormat}
 	if policy.JPEGCompatibility == JPEGCatalogue {
 		finalFormats = appendUniqueFormats(finalFormats, FormatJPEG)
 	}
-	initialTargets := preparationTargets(initialFormat)
+	initialTargets := preparationTargets(policy.CatalogueFormat)
 	finalTargets := preparationTargets(finalFormats...)
 	finalSet := make(map[string]struct{}, len(finalTargets))
 	for _, target := range finalTargets {
@@ -75,44 +50,13 @@ func Prepare(source SourceFacts, policy Policy, strategy PreparationStrategy) (P
 		return PreparationPlan{}, err
 	}
 
-	return PreparationPlan{
-		Version: PreparationPlanVersion, Strategy: resolved, Initial: initial, Final: final,
-	}, nil
+	return PreparationPlan{Initial: initial, Final: final}, nil
 }
 
-// SinglePreviewPreparationPlanVersion identifies the finite single-preview presets.
-// It does not change the ordinary policy or the version-one preparation plan.
-const SinglePreviewPreparationPlanVersion = 2
-
-// PrepareSinglePreview retains the policy's exact final small targets and starts
-// with only its catalogue recipe in the explicitly selected initial format.
-func PrepareSinglePreview(source SourceFacts, policy Policy, strategy PreparationStrategy) (PreparationPlan, error) {
-	if strategy != PreparationQuickPreviews && strategy != PreparationChosenFormat {
-		return PreparationPlan{}, invalid("single preview preparation requires an explicit strategy")
-	}
-	plan, err := Prepare(source, policy, strategy)
-	if err != nil {
-		return PreparationPlan{}, err
-	}
-	plan.Version = SinglePreviewPreparationPlanVersion
-	for _, decision := range plan.Initial {
-		if decision.RecipeKey == "catalogue" {
-			plan.Initial = []Decision{decision}
-			return plan, nil
-		}
-	}
-	return PreparationPlan{}, invalid("preparation plan omitted catalogue")
-}
-
-// PreparationFormatOrder returns the opt-in preparation formats before the
-// existing policy negotiation fallbacks. Browsing order remains the policy's
-// preferred format followed by its canonical fallbacks.
-func PreparationFormatOrder(policy Policy, strategy PreparationStrategy) (catalogue []OutputFormat, browsing []OutputFormat, err error) {
+// PreparationFormatOrder returns the preparation formats before the policy's
+// negotiation fallbacks. The browsing order remains that of the policy.
+func PreparationFormatOrder(policy Policy) (catalogue []OutputFormat, browsing []OutputFormat, err error) {
 	if err = ValidatePolicy(policy); err != nil {
-		return nil, nil, err
-	}
-	resolved, err := resolvePreparationStrategy(policy, strategy)
-	if err != nil {
 		return nil, nil, err
 	}
 	negotiation, err := DeriveBrowserDerivativeNegotiation(policy)
@@ -120,32 +64,8 @@ func PreparationFormatOrder(policy Policy, strategy PreparationStrategy) (catalo
 		return nil, nil, err
 	}
 
-	catalogue = []OutputFormat{policy.PreferredBrowsingFormat, preparationInitialFormat(policy, resolved)}
-	catalogue = append(catalogue, negotiation.CatalogueFormats...)
-	catalogue = uniqueFormats(catalogue)
-	browsing = append([]OutputFormat(nil), negotiation.BrowsingFormats...)
-	return catalogue, browsing, nil
-}
-
-func resolvePreparationStrategy(policy Policy, strategy PreparationStrategy) (PreparationStrategy, error) {
-	switch strategy {
-	case PreparationFollowPolicy:
-		if policy.CatalogueFormat != policy.PreferredBrowsingFormat {
-			return PreparationQuickPreviews, nil
-		}
-		return PreparationChosenFormat, nil
-	case PreparationQuickPreviews, PreparationChosenFormat:
-		return strategy, nil
-	default:
-		return "", invalid("preparation strategy is unsupported")
-	}
-}
-
-func preparationInitialFormat(policy Policy, strategy PreparationStrategy) OutputFormat {
-	if strategy == PreparationQuickPreviews {
-		return FormatJPEG
-	}
-	return policy.PreferredBrowsingFormat
+	catalogue = append([]OutputFormat{policy.PreferredBrowsingFormat}, negotiation.CatalogueFormats...)
+	return uniqueFormats(catalogue), negotiation.BrowsingFormats, nil
 }
 
 func preparationTargets(formats ...OutputFormat) []preparationTarget {

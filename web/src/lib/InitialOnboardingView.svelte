@@ -292,7 +292,7 @@
     <section class="policy-preview" aria-live="polite" aria-label="Image preparation preview">
       <h2>What will happen</h2>
       <p><strong>Automatic recent previews</strong> {automaticWork()}</p>
-      <p class="preparation-coverage">New libraries follow and refine this image policy for the last 30 days, up to 1,000 photos and the newest 100 larger previews. Change the coverage or choose custom outputs in library preparation settings. Older photos can be prepared with historical preparation or when viewed; this automatic refinement covers the recent window.</p>
+      <p class="preparation-coverage">New libraries follow and refine this image policy for the last 30 days, up to 1,000 photos and the newest 100 larger previews. Change the coverage or choose custom outputs in library preparation settings. Older photos are prepared when viewed.</p>
       <p><strong>On demand</strong> {onDemandWork()}</p>
       <details class="preparation-explanation">
         <summary>Sizes, compatibility and estimates</summary>

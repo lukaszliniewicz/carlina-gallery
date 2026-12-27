@@ -265,23 +265,7 @@ describe('identity API client', () => {
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(fetcher)).resolves.toMatchObject({ taxonomy_tags_enabled: false, albums_enabled: false, album_covers_enabled: false, search_results_enabled: false, derivative_preparation_enabled: false });
-  });
-
-  it('reads the historical derivative-preparation capability and defaults it off when absent or malformed', async () => {
-    const base = {
-      product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
-      nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false,
-      capture_date_candidate_backfill_enabled: false
-    };
-    const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, derivative_preparation_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(enabled)).resolves.toMatchObject({ derivative_preparation_enabled: true });
-    const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(absent)).resolves.toMatchObject({ derivative_preparation_enabled: false });
-    const malformed: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, derivative_preparation_enabled: 'yes' }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(malformed)).rejects.toMatchObject({ code: 'invalid_public_config' });
+    await expect(getPublicConfig(fetcher)).resolves.toMatchObject({ taxonomy_tags_enabled: false, albums_enabled: false, album_covers_enabled: false, search_results_enabled: false });
   });
 
   it('treats malformed optional album capability as invalid without exposing server-only config', async () => {

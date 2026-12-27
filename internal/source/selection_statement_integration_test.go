@@ -16,7 +16,7 @@ import (
 )
 
 func assertSelectionDecisionStatementFence(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	coordinator *Coordinator, session identity.Session, bindingID, preparationID, libraryID string, initialGeneration int64,
+	coordinator *Coordinator, session identity.Session, bindingID, preparationID string, initialGeneration int64,
 ) {
 	t.Helper()
 	policy, err := coordinator.CreateSelectionPolicy(ctx, session, bindingID,
@@ -36,19 +36,6 @@ func assertSelectionDecisionStatementFence(t *testing.T, ctx context.Context, po
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
-	var epochBefore int64
-	if err := tx.QueryRow(ctx, `SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, libraryID).Scan(&epochBefore); err != nil {
-		t.Fatal(err)
-	}
-	// Source-stage generations still advance, while schema 97 excludes this
-	// uncaptured fixture from derivative-cohort invalidation.
-	var captured bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(
-		SELECT 1 FROM carlina.library_derivative_preparation_states latest
-		JOIN carlina.library_derivative_preparation_work_items work ON work.run_id=latest.latest_run_id
-		WHERE latest.library_id=$1::uuid)`, libraryID).Scan(&captured); err != nil || captured {
-		t.Fatalf("source-only fixture has captured derivative work=%t: %v", captured, err)
-	}
 	for index, action := range []string{"exclude", "include"} {
 		result, err := tx.Exec(ctx, `UPDATE carlina.source_selection_decisions decision SET action=$2
    FROM carlina.source_bindings binding WHERE decision.source_binding_id=$1::uuid
@@ -90,12 +77,9 @@ func assertSelectionDecisionStatementFence(t *testing.T, ctx context.Context, po
 	if _, err := tx.Exec(ctx, `UPDATE carlina.source_selection_decisions SET action=action,evaluated_at=clock_timestamp() WHERE source_binding_id=$1::uuid`, bindingID); err != nil {
 		t.Fatal(err)
 	}
-	var generation, epochAfter int64
+	var generation int64
 	if err := tx.QueryRow(ctx, `SELECT dirty_generation FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, preparationID).Scan(&generation); err != nil || generation != initialGeneration+6 {
 		t.Fatalf("no-op selection generation=%d want=%d error=%v", generation, initialGeneration+6, err)
-	}
-	if err := tx.QueryRow(ctx, `SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, libraryID).Scan(&epochAfter); err != nil || epochAfter != epochBefore {
-		t.Fatalf("uncaptured selection derivative epoch=%d want=%d error=%v", epochAfter, epochBefore, err)
 	}
 }
 
@@ -149,7 +133,6 @@ func assertSelectionActivationLatePageRollback(t *testing.T, ctx context.Context
 		`SELECT row_to_json(row)::text FROM carlina.source_scans row WHERE source_binding_id=$1::uuid ORDER BY scan_id`,
 		`SELECT row_to_json(row)::text FROM carlina.source_preparations row WHERE source_binding_id=$1::uuid ORDER BY preparation_id`,
 		`SELECT row_to_json(row)::text FROM carlina.source_preparation_stage_projections row WHERE preparation_id IN (SELECT preparation_id FROM carlina.source_preparations WHERE source_binding_id=$1::uuid) ORDER BY preparation_id`,
-		`SELECT row_to_json(row)::text FROM carlina.library_derivative_preparation_execution_visibility_epochs row WHERE library_id=(SELECT library_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid)`,
 		`SELECT row_to_json(row)::text FROM carlina.jobs row WHERE $1::uuid IS NOT NULL ORDER BY job_id`,
 		`SELECT row_to_json(row)::text FROM carlina.audit_events row WHERE $1::uuid IS NOT NULL ORDER BY event_id`,
 	}
