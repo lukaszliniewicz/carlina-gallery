@@ -96,7 +96,11 @@ func (f *previewFixture) RenderPreviews(
 		return err
 	}
 	for _, size := range sizes {
-		if err := use(media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: bytes.NewReader([]byte(size))}); err != nil {
+		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: bytes.NewReader([]byte(size))}
+		if size == media.PreviewSmall {
+			file.Fingerprint = new(uint64(1 << 63))
+		}
+		if err := use(file); err != nil {
 			return err
 		}
 	}
@@ -271,6 +275,11 @@ func TestNewPhotoGetsItsPreviewsWhileItIsRead(t *testing.T) {
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 	if set := f.set(t, photo); set.Small == nil || set.Medium == nil || set.Large != nil || f.opened != 1 {
 		t.Fatalf("previews = %+v after opening the original %d times", set, f.opened)
+	}
+	var fingerprint int64
+	if err := f.pool.QueryRow(t.Context(), `SELECT fingerprint FROM carlina.previews WHERE revision_id = $1::uuid AND size = 'small'`,
+		photo.RevisionID).Scan(&fingerprint); err != nil || uint64(fingerprint) != 1<<63 {
+		t.Errorf("fingerprint = %x, %v", uint64(fingerprint), err)
 	}
 	f.run(t, MediaSummary{})
 	f.passTime(t, "30 days")

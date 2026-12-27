@@ -65,6 +65,8 @@ type Picture struct {
 	Height int
 	Bytes  int64
 	SHA256 string
+	// Fingerprint says what the small preview shows, see media.Fingerprint.
+	Fingerprint *uint64
 }
 
 // remove deletes rows of carlina.previews. Their files stay for another week,
