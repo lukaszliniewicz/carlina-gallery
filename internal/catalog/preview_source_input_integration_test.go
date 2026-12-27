@@ -78,3 +78,35 @@ func TestPreviewJobSleepsUntilItsOriginalArrives(t *testing.T) {
 	}
 	fixture.trackHold(*input.Hold)
 }
+
+func TestFailedFetchOfAnOriginalIsTriedAgainLater(t *testing.T) {
+	ctx := t.Context()
+	repository, queue, pool, fixture, claim := previewInputFixture(t)
+	input, err := repository.AcquireRevisionSourceInput(ctx, claim(fixture.AssetID), fixture.RevisionID)
+	if err != nil || input.DeferredJob == nil {
+		t.Fatalf("AcquireRevisionSourceInput = %+v, %v", input, err)
+	}
+	fetch := readRevisionInputPriorityHead(t, ctx, pool, fixture).jobID
+	fixture.trackJob(fetch)
+	producer := claimRevisionSourceInputJobByID(t, ctx, pool, queue, fetch, "source", "source.input", "previews")
+	if job, err := queue.Fail(ctx, producer, jobs.Failure{Code: "source.remote_unavailable"}); err != nil || job.State != jobs.StateDead {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+
+	lease := claim(fixture.AssetID)
+	if _, err := repository.AcquireRevisionSourceInput(ctx, lease, fixture.RevisionID); !errors.Is(err, ErrSourceInputUnavailable) {
+		t.Fatalf("AcquireRevisionSourceInput right after the failure = %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET finished_at = finished_at - interval '6 minutes' WHERE job_id = $1`, fetch); err != nil {
+		t.Fatal(err)
+	}
+	input, err = repository.AcquireRevisionSourceInput(ctx, lease, fixture.RevisionID)
+	if err != nil || input.DeferredJob == nil {
+		t.Fatalf("AcquireRevisionSourceInput some minutes later = %+v, %v", input, err)
+	}
+	next := readRevisionInputPriorityHead(t, ctx, pool, fixture).jobID
+	fixture.trackJob(next)
+	if job, err := queue.Get(ctx, next); err != nil || next == fetch || job.State != jobs.StateQueued {
+		t.Fatalf("new fetch = %+v, %v", job, err)
+	}
+}

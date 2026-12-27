@@ -201,7 +201,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 			}
 		}
 	}
-	acquisitionState, err := revisionSourceAcquisitionJobState(ctx, transaction, head.AcquisitionJobID)
+	acquisitionState, longOver, err := revisionSourceAcquisitionJobState(ctx, transaction, head.AcquisitionJobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevisionSourceInput{}, ErrSourceInputUnavailable
 	}
@@ -250,6 +250,13 @@ func (repository *Repository) AcquireRevisionSourceInput(
 			if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
 				return RevisionSourceInput{}, fmt.Errorf("recheck reclaimed revision input: %w", readErr)
 			}
+		}
+		return enqueueRevisionSourceInput(ctx, transaction, repository.jobs, consumer, target, head, inheritedPriority, retryDelay)
+	case "dead", "cancelled":
+		// The source did not answer. Without a new job every consumer would
+		// wait for ever, even when the source is back.
+		if !longOver {
+			return RevisionSourceInput{}, ErrSourceInputUnavailable
 		}
 		return enqueueRevisionSourceInput(ctx, transaction, repository.jobs, consumer, target, head, inheritedPriority, retryDelay)
 	default:
@@ -736,20 +743,20 @@ func nullableTimesEqual(left, right sql.NullTime) bool {
 	return !left.Valid || left.Time.Equal(right.Time)
 }
 
-func revisionSourceAcquisitionJobState(ctx context.Context, transaction pgx.Tx, jobID string) (string, error) {
+// revisionSourceAcquisitionJobState also says whether the job ended more than
+// five minutes ago, which is the pause before a failed one is repeated.
+func revisionSourceAcquisitionJobState(ctx context.Context, transaction pgx.Tx, jobID string) (string, bool, error) {
 	var state, queue, kind string
+	var longOver bool
 	err := transaction.QueryRow(ctx, `
-		SELECT state, queue, kind
+		SELECT state, queue, kind, COALESCE(finished_at < clock_timestamp() - interval '5 minutes', false)
 		FROM carlina.jobs
 		WHERE job_id = $1::uuid
-	`, jobID).Scan(&state, &queue, &kind)
-	if err == nil && queue == "source" && (kind == "source.materialize" || kind == "source.input") {
-		return state, nil
+	`, jobID).Scan(&state, &queue, &kind, &longOver)
+	if err == nil && (queue != "source" || (kind != "source.materialize" && kind != "source.input")) {
+		err = ErrSourceInputUnavailable
 	}
-	if err == nil {
-		return "", ErrSourceInputUnavailable
-	}
-	return "", err
+	return state, longOver, err
 }
 
 func deferRevisionSourceConsumer(
