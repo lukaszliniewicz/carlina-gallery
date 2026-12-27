@@ -82,12 +82,6 @@ func catalogTagMatchJoin(filter CatalogFilter, assetReference, revisionReference
 	}
 	return compiled.TagJoin
 }
-func catalogTagPredicateArguments(filter CatalogFilter) []any {
-	if !filter.HasTagPredicates() {
-		return nil
-	}
-	return []any{filter.ExactTagNodeIDs, filter.TagBranchNodeIDs}
-}
 func catalogPredicateArguments(filter CatalogFilter) []any {
 	return catalogpredicate.DynamicArguments(filter)
 }

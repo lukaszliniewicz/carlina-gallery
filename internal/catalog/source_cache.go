@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -15,96 +14,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceversion"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
-
-// SourceCacher stages an authorization-revalidated external original in the
-// derivative store, verifies its signature and exact byte count, and attaches
-// the immutable cache to the catalog through a fenced source job.
-type SourceCacher struct {
-	repository   *Repository
-	store        storage.ObjectStore
-	maximumBytes int64
-}
-
-func NewSourceCacher(repository *Repository, store storage.ObjectStore, maximumBytes int64) (*SourceCacher, error) {
-	if repository == nil || store == nil {
-		return nil, fmt.Errorf("source cacher requires catalog and storage dependencies")
-	}
-	if maximumBytes == 0 {
-		maximumBytes = DefaultMaximumOriginalBytes
-	}
-	if maximumBytes < 1 {
-		return nil, fmt.Errorf("source cache byte limit must be positive")
-	}
-	return &SourceCacher{repository: repository, store: store, maximumBytes: maximumBytes}, nil
-}
-
-func (cacher *SourceCacher) Cache(ctx context.Context, lease jobs.Lease, request SourceCacheRequest,
-	source io.ReadCloser) (SourceCacheResult, error) {
-	if source == nil {
-		return SourceCacheResult{}, fmt.Errorf("source cache stream is nil")
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = source.Close()
-		}
-	}()
-	request, err := normalizeSourceCacheRequest(request)
-	if err != nil {
-		return SourceCacheResult{}, err
-	}
-	if request.BackendKey != cacher.store.BackendKey() {
-		return SourceCacheResult{}, ErrStoreMismatch
-	}
-	if request.Bytes > cacher.maximumBytes {
-		return SourceCacheResult{}, storage.ErrObjectTooLarge
-	}
-	staged, stageErr := cacher.store.Stage(ctx, source, request.Bytes)
-	closeErr := source.Close()
-	closed = true
-	if stageErr != nil {
-		// The request was already admitted against the configured maximum. An
-		// overrun here means the upstream body contradicted its pinned length,
-		// not that the operator's cache policy rejected the discovered object.
-		if errors.Is(stageErr, storage.ErrObjectTooLarge) {
-			return SourceCacheResult{}, ErrSourceVersionChanged
-		}
-		return SourceCacheResult{}, fmt.Errorf("stage source cache: %w", stageErr)
-	}
-	if closeErr != nil {
-		return SourceCacheResult{}, fmt.Errorf("close source cache stream: %w", closeErr)
-	}
-	defer func() {
-		cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = cacher.store.Abort(cleanupContext, staged)
-	}()
-	if staged.Bytes != request.Bytes {
-		return SourceCacheResult{}, ErrSourceVersionChanged
-	}
-	header, err := cacher.store.ReadStagedPrefix(ctx, staged, stagedHeaderBytes)
-	if err != nil {
-		return SourceCacheResult{}, fmt.Errorf("read source cache header: %w", err)
-	}
-	descriptor, ok := imageformat.FromMediaType(request.MediaType)
-	if !ok {
-		return SourceCacheResult{}, fmt.Errorf("normalized source cache media type is unsupported")
-	}
-	if err := validateMediaHeader(descriptor.Format, header); err != nil {
-		return SourceCacheResult{}, fmt.Errorf("%w: %v", ErrInvalidMedia, err)
-	}
-	objectKey, err := storage.CacheObjectKey(request.LibraryID, staged.SHA256)
-	if err != nil {
-		return SourceCacheResult{}, err
-	}
-	object, err := cacher.store.Commit(ctx, staged, objectKey)
-	if err != nil {
-		return SourceCacheResult{}, fmt.Errorf("commit source cache: %w", err)
-	}
-	return cacher.repository.AttachSourceCache(ctx, lease, CachedSource{
-		SourceCacheRequest: request, ObjectKey: object.Key, SHA256: staged.SHA256,
-	})
-}
 
 // CachedSource is accepted only after immutable storage commit. An uncertain
 // database result leaves an unreferenced cache for later reconciliation.

@@ -84,17 +84,6 @@ type BrowserDerivativeNegotiation struct {
 	BrowsingFormats  []OutputFormat
 }
 
-// LegacyBrowserDerivativeNegotiation preserves the released v1 browser
-// contract. V1 policy rows do not have a v2 sidecar and must never be
-// reinterpreted through the v2 policy parser.
-func LegacyBrowserDerivativeNegotiation() BrowserDerivativeNegotiation {
-	return BrowserDerivativeNegotiation{
-		PolicyVersion:    1,
-		CatalogueFormats: []OutputFormat{FormatJXL, FormatAVIF, FormatJPEG},
-		BrowsingFormats:  []OutputFormat{FormatJXL, FormatAVIF, FormatJPEG},
-	}
-}
-
 // DeriveBrowserDerivativeNegotiation derives the two browser recipe classes
 // from a complete supported policy. Stored fallback order is part of the policy
 // contract, so malformed or non-canonical input is rejected instead of being

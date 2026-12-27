@@ -40,7 +40,7 @@ func openAlbumsAcceptance(t *testing.T) (context.Context, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err = database.ApplyMigrations(ctx, pool); err != nil {
+	if _, err = database.ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, pool

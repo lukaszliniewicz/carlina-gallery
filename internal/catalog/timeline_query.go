@@ -484,14 +484,6 @@ func invalidTimelineQuery(reason string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidTimelineQuery, reason)
 }
 
-func timelineQueryDigest(options TimelineOptions, scopes ...string) string {
-	digest, err := timelineQueryDigestChecked(options, scopes...)
-	if err != nil {
-		return ""
-	}
-	return digest
-}
-
 func timelineQueryDigestChecked(options TimelineOptions, scopes ...string) (string, error) {
 	policyScope := strings.Join(scopes, "\x00")
 	after, before := "", ""
@@ -512,14 +504,6 @@ func timelineQueryDigestChecked(options TimelineOptions, scopes ...string) (stri
 	}, "\x00")
 	digest := sha256.Sum256([]byte(document))
 	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
-}
-
-func timelineQueryDigestWithInternalScope(options TimelineOptions, dateScope string, internalScope TimelineInternalScope) string {
-	digest, err := timelineQueryDigestWithInternalScopeChecked(options, dateScope, internalScope)
-	if err != nil {
-		return ""
-	}
-	return digest
 }
 
 func timelineQueryDigestWithInternalScopeChecked(options TimelineOptions, dateScope string, internalScope TimelineInternalScope) (string, error) {
@@ -827,18 +811,6 @@ func nullableTimelineTime(value *time.Time) any {
 		return nil
 	}
 	return value.UTC()
-}
-
-func timelineQuerySQL(sort string, forceFullScans ...bool) string {
-	return timelineQuerySQLWithFilter(sort, len(forceFullScans) > 0 && forceFullScans[0], CatalogFilter{})
-}
-
-func timelineQuerySQLWithFilter(sort string, forceFullScan bool, filter CatalogFilter) string {
-	return timelineQuerySQLWithFilterAndLocationResult(sort, forceFullScan, filter, TimelineLocationResultScope{})
-}
-
-func timelineQuerySQLWithFilterAndLocationResult(sort string, forceFullScan bool, filter CatalogFilter, locationResult TimelineLocationResultScope) string {
-	return timelineQuerySQLWithFilterAndExpressionAndLocationResult(sort, forceFullScan, filter, nil, locationResult)
 }
 
 func timelineQuerySQLWithFilterAndExpressionAndLocationResult(sort string, forceFullScan bool, filter CatalogFilter, expression *CatalogExpression, locationResult TimelineLocationResultScope) string {

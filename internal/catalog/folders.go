@@ -1077,22 +1077,6 @@ func folderEntryRank(kind string) int {
 	return 1
 }
 
-func folderQueryDigest(libraryIDs []string, sourceID, path, mode string, scopes ...string) string {
-	return folderQueryDigestWithFilter(libraryIDs, sourceID, path, mode, CatalogFilter{}, scopes...)
-}
-
-func folderQueryDigestWithFilter(libraryIDs []string, sourceID, path, mode string, filter CatalogFilter, scopes ...string) string {
-	return folderQueryDigestWithFilterAndExpression(libraryIDs, sourceID, path, mode, filter, nil, scopes...)
-}
-
-func folderQueryDigestWithFilterAndExpression(libraryIDs []string, sourceID, path, mode string, filter CatalogFilter, expression *CatalogExpression, scopes ...string) string {
-	digest, err := folderQueryDigestWithFilterAndExpressionChecked(libraryIDs, sourceID, path, mode, filter, expression, scopes...)
-	if err != nil {
-		return ""
-	}
-	return digest
-}
-
 func folderQueryDigestWithFilterAndExpressionChecked(libraryIDs []string, sourceID, path, mode string, filter CatalogFilter, expression *CatalogExpression, scopes ...string) (string, error) {
 	policyScope := ""
 	if len(scopes) == 1 {

@@ -501,3 +501,31 @@ func TestTimelineSQLKeepsDateSourceAndLocationPoliciesInTheQuery(t *testing.T) {
 		t.Fatal("asset-scoped correction is not the first independent effective-date authority")
 	}
 }
+
+func timelineQueryDigest(options TimelineOptions, scopes ...string) string {
+	digest, err := timelineQueryDigestChecked(options, scopes...)
+	if err != nil {
+		return ""
+	}
+	return digest
+}
+
+func timelineQueryDigestWithInternalScope(options TimelineOptions, dateScope string, internalScope TimelineInternalScope) string {
+	digest, err := timelineQueryDigestWithInternalScopeChecked(options, dateScope, internalScope)
+	if err != nil {
+		return ""
+	}
+	return digest
+}
+
+func timelineQuerySQL(sort string, forceFullScans ...bool) string {
+	return timelineQuerySQLWithFilter(sort, len(forceFullScans) > 0 && forceFullScans[0], CatalogFilter{})
+}
+
+func timelineQuerySQLWithFilter(sort string, forceFullScan bool, filter CatalogFilter) string {
+	return timelineQuerySQLWithFilterAndLocationResult(sort, forceFullScan, filter, TimelineLocationResultScope{})
+}
+
+func timelineQuerySQLWithFilterAndLocationResult(sort string, forceFullScan bool, filter CatalogFilter, locationResult TimelineLocationResultScope) string {
+	return timelineQuerySQLWithFilterAndExpressionAndLocationResult(sort, forceFullScan, filter, nil, locationResult)
+}

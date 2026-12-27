@@ -215,39 +215,6 @@ func parseDeepZoomIntegers(value string, count int) ([]int, bool) {
 	return values, true
 }
 
-// TileForIIIFRequest turns a strict descriptor request into the durable tile
-// coordinate. It is used by tests and ensures callers cannot accidentally
-// treat an arbitrary IIIF resize or crop as a precomputed tile.
-func (plan DeepZoomPlan) TileForIIIFRequest(request DeepZoomIIIFRequest) (DeepZoomTile, error) {
-	if request.Max {
-		if !request.Full || request.RegionX != 0 || request.RegionY != 0 || request.RegionWidth != 0 || request.RegionHeight != 0 ||
-			request.OutputWidth != 0 || request.OutputHeight != 0 {
-			return DeepZoomTile{}, ErrNotFound
-		}
-		for _, tile := range plan.Tiles {
-			if plan.isFullRegion(tile) && tile.OutputWidth == plan.Width && tile.OutputHeight == plan.Height {
-				return tile, nil
-			}
-		}
-		return DeepZoomTile{}, ErrNotFound
-	}
-	if request.OutputWidth < 1 || request.OutputHeight < 1 ||
-		(request.Full && (request.RegionX != 0 || request.RegionY != 0 || request.RegionWidth != 0 || request.RegionHeight != 0)) {
-		return DeepZoomTile{}, ErrNotFound
-	}
-	for _, tile := range plan.Tiles {
-		regionMatches := request.Full && plan.isFullRegion(tile)
-		if !request.Full {
-			regionMatches = tile.RegionX == request.RegionX && tile.RegionY == request.RegionY &&
-				tile.RegionWidth == request.RegionWidth && tile.RegionHeight == request.RegionHeight
-		}
-		if regionMatches && tile.OutputWidth == request.OutputWidth && tile.OutputHeight == request.OutputHeight {
-			return tile, nil
-		}
-	}
-	return DeepZoomTile{}, ErrNotFound
-}
-
 func (tile DeepZoomTile) CanonicalRegion() string {
 	return fmt.Sprintf("%d,%d,%d,%d", tile.RegionX, tile.RegionY, tile.RegionWidth, tile.RegionHeight)
 }

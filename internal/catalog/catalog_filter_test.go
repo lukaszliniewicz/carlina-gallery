@@ -160,7 +160,7 @@ func TestCatalogFilterV2CanonicalizesConjunctiveTagPredicates(t *testing.T) {
 	if got, want := strings.Join(filter.TagBranchNodeIDs, ","), nodeC; got != want {
 		t.Fatalf("branch IDs = %q, want %q", got, want)
 	}
-	if !catalogFilterHasTagPredicates(filter) || len(catalogTagPredicateArguments(filter)) != 2 {
+	if !catalogFilterHasTagPredicates(filter) || len(catalogPredicateArguments(filter)) != 2 {
 		t.Fatalf("tag predicate plumbing = %+v", filter)
 	}
 	if catalogFilterDigestParts(filter)[0] != "catalog-filter-v6" {

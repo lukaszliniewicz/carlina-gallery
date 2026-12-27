@@ -93,7 +93,7 @@ func TestSchema66ImportsLegacyNextcloudAuthorityAgainstPostgreSQL(t *testing.T) 
 	// Keep schema-65 -> 66 import and immutability assertions on the exact
 	// migration target. Repository acceptance below exercises the current
 	// contract and therefore runs after all remaining migrations.
-	if _, err := ApplyMigrations(ctx, pool); err != nil {
+	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
 		t.Fatalf("advance schema-66 import fixture to current schema: %v", err)
 	}
 	fence, err := nextcloudorigin.ResolvePinned(ctx, pool, legacyRevisionID)
@@ -208,7 +208,7 @@ func TestSchema66FenceRevalidationLocksCurrentAuthorityHeadAgainstPostgreSQL(t *
 	if err := applyMigrationsThrough(ctx, pool, 66); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyMigrations(ctx, pool); err != nil {
+	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
 		t.Fatalf("advance legacy fence fixture to current schema: %v", err)
 	}
 	admin, err := insertSchema68Actor(ctx, pool, "schema66-fence-admin", "admin", "c")

@@ -77,9 +77,6 @@ func TestDestinationAndCatalogIDsAreStableAndOpaque(t *testing.T) {
 	if got := managedDestinationID(id); got != "managed_originals:"+id {
 		t.Fatalf("managedDestinationID() = %q", got)
 	}
-	if got := nextcloudDestinationID(id); got != "nextcloud_dav:"+id {
-		t.Fatalf("nextcloudDestinationID() = %q", got)
-	}
 	if got := catalogIdempotencyKey(id); got != "upload:"+id {
 		t.Fatalf("catalogIdempotencyKey() = %q", got)
 	}

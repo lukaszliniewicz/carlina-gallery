@@ -207,20 +207,13 @@ func readAppliedMigrations(ctx context.Context, queryer migrationQueryer) ([]App
 	return applied, nil
 }
 
-// ApplyMigrations takes the process-wide database migration lock, validates
-// extension capabilities and checksums, then applies each pending migration in
-// its own transaction. It remains suitable for test/internal migration
-// mechanics; production callers which need schema-16 Nextcloud authority must
-// use ApplyMigrationsWithPhases.
-func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) (MigrationRun, error) {
-	return applyMigrations(ctx, pool, nil)
-}
-
-// ApplyMigrationsWithPhases is ApplyMigrations with ordered callbacks. After
-// the migration of a phase's version it runs the phase in one transaction on the
-// same connection, and only then goes on. The process-wide advisory lock is held
-// throughout, so schema 66 never sees an empty schema-16 authority. Phases also
-// run when nothing is pending and have to accept a repetition.
+// ApplyMigrationsWithPhases takes the process-wide database migration lock,
+// validates extension capabilities and checksums, then applies each pending
+// migration in its own transaction. After the migration of a phase's version it
+// runs the phase in one transaction on the same connection, and only then goes
+// on. The lock is held throughout, so schema 66 never sees an empty schema-16
+// authority. Phases also run when nothing is pending and have to accept a
+// repetition.
 func ApplyMigrationsWithPhases(ctx context.Context, pool *pgxpool.Pool, phases []MigrationPhase) (MigrationRun, error) {
 	available, err := LoadMigrations()
 	if err != nil || !validMigrationPhases(phases, available) {

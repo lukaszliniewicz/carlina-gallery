@@ -198,9 +198,9 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMedia(derivatives) error = %v", err)
 	}
-	browserCatalog, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localStore, derivativeStore})
+	browserCatalog, err := catalog.NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{localStore, derivativeStore}, catalog.BrowserCatalogOptions{})
 	if err != nil {
-		t.Fatalf("catalog.NewBrowserCatalog() error = %v", err)
+		t.Fatalf("catalog.NewBrowserCatalogWithOptions() error = %v", err)
 	}
 	// These explicit requests exercise ordinary derivative execution under the
 	// current policy; the historical fixture binding above remains non-executable.
@@ -454,7 +454,7 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	}
 	authority := attachWorkerSourceAuthority(t, ctx, pool, bootstrap.Library.ID, ingest.AssetID, suffix)
 	activateCurrentWorkerPolicy(t, ctx, pool, bootstrap.Library.ID, suffix)
-	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{originalStore, derivativeStore})
+	browser, err := catalog.NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{originalStore, derivativeStore}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

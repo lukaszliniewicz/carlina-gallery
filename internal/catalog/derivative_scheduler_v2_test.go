@@ -14,12 +14,8 @@ const automaticV2FixtureRevisionID = "12345678-1234-4000-8000-000000000001"
 func TestAutomaticV2RecommendedSchedulesOnlyRequiredFirstPaintAndBrowsing(t *testing.T) {
 	t.Parallel()
 
-	policy, err := parseAutomaticV2Policy(
-		"recommended", "avif", "jpeg", "catalogue", true, false, "jpeg", "balanced",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := automaticV2TestPolicy(derivativepolicy.FormatAVIF, derivativepolicy.FormatJPEG,
+		derivativepolicy.JPEGCatalogue, derivativepolicy.QualityBalanced)
 	plan, err := derivativepolicy.Automatic(automaticV2TestSource(imageformat.FormatJPEG, 6000, 4000, 6000, 4000, 1), policy)
 	if err != nil {
 		t.Fatal(err)
@@ -43,12 +39,8 @@ func TestAutomaticV2RecommendedSchedulesOnlyRequiredFirstPaintAndBrowsing(t *tes
 func TestAutomaticV2AdvancedJXLDoesNotScheduleAVIF(t *testing.T) {
 	t.Parallel()
 
-	policy, err := parseAutomaticV2Policy(
-		"advanced", "jxl", "jxl", "on_demand", true, false, "jpeg", "maximum",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := automaticV2TestPolicy(derivativepolicy.FormatJXL, derivativepolicy.FormatJXL,
+		derivativepolicy.JPEGOnDemand, derivativepolicy.QualityMaximum)
 	plan, err := derivativepolicy.Automatic(automaticV2TestSource(imageformat.FormatTIFF, 6000, 4000, 6000, 4000, 1), policy)
 	if err != nil {
 		t.Fatal(err)
@@ -68,19 +60,8 @@ func TestAutomaticV2AdvancedJXLDoesNotScheduleAVIF(t *testing.T) {
 	}
 }
 
-func TestAutomaticV2RejectsMalformedPolicyAndVariantShape(t *testing.T) {
+func TestAutomaticV2RejectsMalformedVariantShape(t *testing.T) {
 	t.Parallel()
-
-	if _, err := parseAutomaticV2Policy(
-		"recommended", "jxl", "jpeg", "catalogue", true, false, "jpeg", "balanced",
-	); !errors.Is(err, ErrConfigurationConflict) {
-		t.Fatalf("malformed recommended policy error = %v, want configuration conflict", err)
-	}
-	if _, err := parseAutomaticV2Policy(
-		"advanced", "jxl", "jxl", "on_demand", true, false, "jpeg,avif", "balanced",
-	); !errors.Is(err, ErrConfigurationConflict) {
-		t.Fatalf("non-canonical fallback policy error = %v, want configuration conflict", err)
-	}
 
 	policy := derivativepolicy.Recommended()
 	plan, err := derivativepolicy.Automatic(automaticV2TestSource(imageformat.FormatJPEG, 6000, 4000, 6000, 4000, 1), policy)
@@ -107,48 +88,11 @@ func TestAutomaticV2RejectsMalformedPolicyAndVariantShape(t *testing.T) {
 	}
 }
 
-func TestAutomaticV2SidecarVersionGate(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name           string
-		policyVersion  int
-		sidecarPresent bool
-		wantConflict   bool
-	}{
-		{name: "v1 without sidecar remains legacy", policyVersion: 1, sidecarPresent: false},
-		{name: "v2 without sidecar is rejected", policyVersion: 2, sidecarPresent: false, wantConflict: true},
-		{name: "future version without sidecar is rejected", policyVersion: 3, sidecarPresent: false, wantConflict: true},
-		{name: "v1 root cannot be paired with v2 sidecar", policyVersion: 1, sidecarPresent: true, wantConflict: true},
-		{name: "v2 root with sidecar is accepted", policyVersion: 2, sidecarPresent: true},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := validateAutomaticV2SidecarVersion(test.policyVersion, test.sidecarPresent)
-			if test.wantConflict {
-				if !errors.Is(err, ErrConfigurationConflict) {
-					t.Fatalf("validateAutomaticV2SidecarVersion(%d, %t) error = %v, want configuration conflict", test.policyVersion, test.sidecarPresent, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("validateAutomaticV2SidecarVersion(%d, %t) error = %v, want nil", test.policyVersion, test.sidecarPresent, err)
-			}
-		})
-	}
-}
-
 func TestAutomaticV2SkipsEquivalentSmallSourceRenders(t *testing.T) {
 	t.Parallel()
 
-	policy, err := parseAutomaticV2Policy(
-		"advanced", "jxl", "jxl", "on_demand", true, false, "jpeg", "balanced",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := automaticV2TestPolicy(derivativepolicy.FormatJXL, derivativepolicy.FormatJXL,
+		derivativepolicy.JPEGOnDemand, derivativepolicy.QualityBalanced)
 	plan, err := derivativepolicy.Automatic(automaticV2TestSource(imageformat.FormatJPEG, 96, 96, 96, 96, 1), policy)
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +153,16 @@ func TestAutomaticV2SourceFactsPreserveInspectionDimensionsAndRawClass(t *testin
 	}
 	if facts.Class != derivativepolicy.ClassUnknown {
 		t.Fatalf("generic TIFF class = %q, want %q", facts.Class, derivativepolicy.ClassUnknown)
+	}
+}
+
+func automaticV2TestPolicy(preferred, catalogue derivativepolicy.OutputFormat,
+	jpeg derivativepolicy.JPEGCompatibility, quality derivativepolicy.QualityTier,
+) derivativepolicy.Policy {
+	return derivativepolicy.Policy{
+		Version: derivativepolicy.V2Version, PreferredBrowsingFormat: preferred, CatalogueFormat: catalogue,
+		JPEGCompatibility: jpeg, PrewarmBrowsing: true,
+		OnDemandFallbacks: []derivativepolicy.OutputFormat{derivativepolicy.FormatJPEG}, Quality: quality,
 	}
 }
 

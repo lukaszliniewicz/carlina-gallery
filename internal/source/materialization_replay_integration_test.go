@@ -137,7 +137,7 @@ func TestPlanRestoredMaterializationReplaysHistoricalCachedRevisionAgainstPostgr
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewCoordinator(repository, nil, nil, 1)
+	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{RemoteConcurrency: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

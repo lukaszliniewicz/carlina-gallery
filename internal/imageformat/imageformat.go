@@ -172,14 +172,6 @@ func IsCanonicalMediaType(value string) bool {
 	return mediaType == descriptor.MIME
 }
 
-// IsSupportedMediaType reports whether value is one of the accepted canonical
-// or provider MIME values. It is intended for boundary validation; persisted
-// source records should use IsCanonicalMediaType instead.
-func IsSupportedMediaType(value string) bool {
-	_, ok := FromMediaType(value)
-	return ok
-}
-
 // Resolve reconciles a filename and a supplied MIME value into one canonical
 // descriptor. Empty or generic MIME values may use a known suffix; a supplied
 // supported MIME and suffix must agree. Explicitly typed extensionless files

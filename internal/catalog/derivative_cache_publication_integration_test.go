@@ -53,7 +53,7 @@ func TestDerivativePublicationWakeupCoversBothPublicationPathsPostgreSQL(t *test
 	}
 	listener := openDerivativePublicationListener(t, ctx, databaseURL)
 
-	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

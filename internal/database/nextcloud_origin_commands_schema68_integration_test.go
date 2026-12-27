@@ -65,7 +65,7 @@ func TestSchema68PausesAndResumesExactBootstrapOriginAgainstPostgreSQL(t *testin
 	// The schema-68 migration assertion above remains version-specific. The
 	// repository lifecycle calls below qualify current-version behavior and
 	// therefore need the complete current database contract.
-	if _, err = ApplyMigrations(ctx, p); err != nil {
+	if _, err = ApplyMigrationsWithPhases(ctx, p, nil); err != nil {
 		t.Fatalf("advance bootstrap repository fixture to current schema: %v", err)
 	}
 

@@ -132,15 +132,10 @@ func OpenServerFolders(photoDirectory, manifestPath string, options LocalRootOpt
 	return LoadLocalRootsWithOptions(manifestPath, options, managedPaths...)
 }
 
-// LoadLocalRoots parses an operator manifest once, canonicalizes and opens
-// roots, and rejects overlap with every Carlina-managed directory supplied by
-// the caller. The error text deliberately does not include host paths.
-func LoadLocalRoots(manifestPath string, managedPaths ...string) (*LocalRoots, error) {
-	return LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: defaultOriginalMaxBytes}, managedPaths...)
-}
-
-// LoadLocalRootsWithOptions is LoadLocalRoots with an explicit finite bound
-// for discovery hashing. galleryd and the source worker pass the common
+// LoadLocalRootsWithOptions parses an operator manifest once, canonicalizes and
+// opens roots, and rejects overlap with every Carlina-managed directory supplied
+// by the caller. The error text deliberately does not include host paths. The
+// options bound discovery hashing. galleryd and the source worker pass the common
 // SourceOriginalMaxBytes value so discovery and delivery reject the same
 // oversize files.
 func LoadLocalRootsWithOptions(manifestPath string, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {

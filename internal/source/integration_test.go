@@ -577,11 +577,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacher, err := catalog.NewSourceCacher(catalogRepository, cacheStore, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheResult, err := cacher.Cache(ctx, claimed.CurrentLease(), catalog.SourceCacheRequest{
+	cacheResult, err := cacheSourceForTest(ctx, catalogRepository, cacheStore, claimed.CurrentLease(), catalog.SourceCacheRequest{
 		MaterializationID: materializationOriginal.MaterializationID,
 		SourceObjectID:    materializationOriginal.SourceObjectID,
 		AssetID:           materializationOriginal.AssetID,
@@ -2045,11 +2041,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
-	localCacher, err := catalog.NewSourceCacher(localCatalog, localCacheStore, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheA, err := localCacher.Cache(ctx, claimed.CurrentLease(), catalog.SourceCacheRequest{
+	cacheA, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimed.CurrentLease(), catalog.SourceCacheRequest{
 		MaterializationID: materialized.MaterializationID, SourceObjectID: materialized.SourceObjectID,
 		AssetID: materialized.AssetID, LibraryID: materialized.LibraryID, BackendKey: materialized.BackendKey,
 		ETag: materialized.ETag, Bytes: materialized.Bytes, MediaType: materialized.MediaType, Filename: materialized.Name,
@@ -2064,7 +2056,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("local revision source modified snapshot = %v, want %v, error=%v", cachedLocalModifiedAt, expectedLocalModifiedAt, err)
 	}
 	markSourceIntegrationRevisionReady(t, ctx, pool, cacheA.RevisionID)
-	localBrowser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localCacheStore})
+	localBrowser, err := catalog.NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{localCacheStore}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2172,7 +2164,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacheB, err := localCacher.Cache(ctx, claimedB.CurrentLease(), catalog.SourceCacheRequest{
+	cacheB, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimedB.CurrentLease(), catalog.SourceCacheRequest{
 		MaterializationID: materializedB.MaterializationID, SourceObjectID: materializedB.SourceObjectID,
 		AssetID: materializedB.AssetID, LibraryID: materializedB.LibraryID, BackendKey: materializedB.BackendKey,
 		ETag: materializedB.ETag, Bytes: materializedB.Bytes, MediaType: materializedB.MediaType, Filename: materializedB.Name,
@@ -3354,4 +3346,27 @@ func objectIDByExternal(t *testing.T, objects []Object, externalID string) strin
 	}
 	t.Fatalf("external object %s not found in %+v", externalID, objects)
 	return ""
+}
+
+// cacheSourceForTest commits a source stream to the store and attaches it.
+func cacheSourceForTest(ctx context.Context, repository *catalog.Repository, store storage.ObjectStore,
+	lease jobs.Lease, request catalog.SourceCacheRequest, source io.ReadCloser,
+) (catalog.SourceCacheResult, error) {
+	defer source.Close() //nolint:errcheck
+	staged, err := store.Stage(ctx, source, request.Bytes)
+	if err != nil {
+		return catalog.SourceCacheResult{}, err
+	}
+	defer store.Abort(context.WithoutCancel(ctx), staged) //nolint:errcheck
+	key, err := storage.CacheObjectKey(request.LibraryID, staged.SHA256)
+	if err != nil {
+		return catalog.SourceCacheResult{}, err
+	}
+	object, err := store.Commit(ctx, staged, key)
+	if err != nil {
+		return catalog.SourceCacheResult{}, err
+	}
+	return repository.AttachSourceCache(ctx, lease, catalog.CachedSource{
+		SourceCacheRequest: request, ObjectKey: object.Key, SHA256: staged.SHA256,
+	})
 }

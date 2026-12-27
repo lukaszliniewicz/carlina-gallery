@@ -21,12 +21,6 @@ func catalogExpressionInjectCTEs(base, ctes string) string {
 	return catalogpredicate.InjectCTEs(base, ctes)
 }
 
-// catalogExpressionPredicateSQL is retained for focused compiler tests.
-func catalogExpressionPredicateSQL(expression *CatalogExpression, firstArgument int, filename, capture, asset, revision, library string) (string, []any) {
-	compiled := catalogExpressionCompiledSQL(expression, firstArgument, filename, capture, asset, revision, library)
-	return compiled.CTEs + compiled.Predicate, compiled.Arguments
-}
-
 func catalogExpressionHasTags(expression *CatalogExpression) bool {
 	return expression != nil && expression.FeatureMask()&CatalogExpressionHasTags != 0
 }

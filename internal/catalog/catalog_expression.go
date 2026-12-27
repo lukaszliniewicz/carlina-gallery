@@ -8,7 +8,6 @@ import "github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 type CatalogExpression = catalogpredicate.Expression
 type CatalogExpressionRoot = catalogpredicate.ExpressionRoot
 type CatalogExpressionClause = catalogpredicate.ExpressionClause
-type CatalogExpressionFeatureMask = catalogpredicate.ExpressionFeatureMask
 
 const (
 	CatalogExpressionVersion          = catalogpredicate.ExpressionVersion
@@ -25,21 +24,6 @@ var ErrInvalidCatalogExpression = catalogpredicate.ErrInvalidExpression
 
 func NormalizeCatalogExpression(expression CatalogExpression) (CatalogExpression, error) {
 	return catalogpredicate.NormalizeExpression(expression)
-}
-func LowerCatalogExpressionClause(clause CatalogExpressionClause) (CatalogFilter, error) {
-	return catalogpredicate.LowerExpressionClause(clause)
-}
-func LowerCatalogExpression(expression CatalogExpression) ([]CatalogFilter, error) {
-	return catalogpredicate.LowerExpression(expression)
-}
-func CatalogExpressionFeatures(expression CatalogExpression) CatalogExpressionFeatureMask {
-	return catalogpredicate.ExpressionFeatures(expression)
-}
-func CanonicalCatalogExpressionJSON(expression CatalogExpression) ([]byte, error) {
-	return catalogpredicate.CanonicalExpressionJSON(expression)
-}
-func EncodeCatalogExpression(expression CatalogExpression) (string, error) {
-	return catalogpredicate.EncodeExpression(expression)
 }
 func DecodeCatalogExpression(encoded string) (CatalogExpression, error) {
 	return catalogpredicate.DecodeExpression(encoded)

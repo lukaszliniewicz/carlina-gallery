@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport/sessionpolicy"
 )
 
 type validationCleanupObservation struct {
@@ -69,7 +70,7 @@ func TestStagedOriginCredentialCleanupRetryPostgreSQL(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, cipher.KeyID()); err != nil {
 		t.Fatal("activate synthetic cleanup key")
 	}
-	identityRepository, err := identity.NewWithOptions(pool, cleanupTestPasswordHasher{}, identity.DefaultSessionPolicy(),
+	identityRepository, err := identity.NewWithOptions(pool, cleanupTestPasswordHasher{}, sessionpolicy.Default(),
 		identity.RepositoryOptions{CredentialKeyring: keyring})
 	if err != nil {
 		t.Fatal("prepare identity repository")

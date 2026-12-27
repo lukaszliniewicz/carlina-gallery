@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
@@ -288,7 +289,7 @@ func TestGalleryExpressionQueryForwardsCanonicalASTAndRejectsScalarMixes(t *test
 		{FilenameTerms: []string{"family photos"}},
 		{TagIDs: []string{authTestUUID(71)}},
 	}}}
-	encoded, err := catalog.EncodeCatalogExpression(expression)
+	encoded, err := catalogpredicate.EncodeExpression(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1512,7 +1513,7 @@ func TestGalleryTextScalarQueryParsing(t *testing.T) {
 	if err != nil || strings.Join(folder.Filter.TextTerms, "|") != "été en ville|100%_done|日本語" || strings.Join(folder.Filter.FilenameTerms, "|") != "filename" {
 		t.Fatalf("folder text = %+v, %v", folder.Filter, err)
 	}
-	expression, err := catalog.EncodeCatalogExpression(catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
+	expression, err := catalogpredicate.EncodeExpression(catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1543,7 +1544,7 @@ func TestGalleryAnalysisTagQueryParsing(t *testing.T) {
 	if err != nil || len(folder.Filter.AnalysisTagNodeIDs) != 1 || len(folder.Filter.ExactTagNodeIDs) != 1 {
 		t.Fatalf("folder AI=%+v %v", folder.Filter, err)
 	}
-	expr, err := catalog.EncodeCatalogExpression(catalog.CatalogExpression{Version: 1, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
+	expr, err := catalogpredicate.EncodeExpression(catalog.CatalogExpression{Version: 1, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

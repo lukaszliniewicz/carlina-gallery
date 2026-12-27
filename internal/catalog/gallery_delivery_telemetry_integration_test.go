@@ -33,7 +33,7 @@ func TestOpenDerivativeDeliveryTelemetryPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestOpenDerivativeDeliveryTelemetryPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	missingStoreBrowser, err := NewBrowserCatalog(pool, []storage.ObjectStore{otherStore})
+	missingStoreBrowser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{otherStore}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

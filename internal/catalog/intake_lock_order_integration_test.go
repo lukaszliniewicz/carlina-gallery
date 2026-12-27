@@ -98,7 +98,7 @@ func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
 	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, fixture.SourceRevisionID)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

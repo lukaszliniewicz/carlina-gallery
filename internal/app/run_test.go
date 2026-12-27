@@ -302,20 +302,6 @@ func TestSemanticRuntimeResolverAcquiresCurrentSnapshotPerCall(t *testing.T) {
 	}
 }
 
-func TestProbeSupervisorTreatsInactiveRuntimeAsIdle(t *testing.T) {
-	t.Parallel()
-	repository := &fakeEmbeddingProbeRepository{}
-	resolver := fakeStartupRuntimeResolver{err: settings.ErrInactive}
-	if err := probeEmbeddingProviders(context.Background(), repository, resolver,
-		slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("probeEmbeddingProviders(inactive) error = %v", err)
-	}
-	if repository.listCalls != 0 || repository.recordCalls != 0 {
-		t.Fatalf("inactive probe touched repository: list %d record %d",
-			repository.listCalls, repository.recordCalls)
-	}
-}
-
 func TestRunSourceWiresCredentialAndRuntimeSettingsAuthority(t *testing.T) {
 	t.Parallel()
 

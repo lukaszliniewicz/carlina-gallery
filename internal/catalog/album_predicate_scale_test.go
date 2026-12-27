@@ -88,7 +88,7 @@ func TestCatalogAlbumPredicateQueryPlan140k(t *testing.T) {
 		t.Fatalf("album+exact-tag persisted intersection=%d, want exact cohort=%d", intersection, tagCohorts.exact)
 	}
 
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ func newProcessingScopeSource(t *testing.T, f *analysisFixture) (*source.Coordin
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := source.NewCoordinator(repository, nil, nil, 1)
+	coordinator, err := source.NewCoordinatorWithOptions(repository, nil, nil, source.CoordinatorOptions{RemoteConcurrency: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

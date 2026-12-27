@@ -230,10 +230,6 @@ type Coordinator struct {
 	localBrowseDirectoryCache   *localBrowseDirectoryCache
 }
 
-func NewCoordinator(repository *Repository, credentials credentialLoader, gate *nextcloud.OriginGate, remoteConcurrency int) (*Coordinator, error) {
-	return NewCoordinatorWithOptions(repository, credentials, gate, CoordinatorOptions{RemoteConcurrency: remoteConcurrency})
-}
-
 func NewCoordinatorWithOptions(repository *Repository, credentials credentialLoader, gate *nextcloud.OriginGate,
 	options CoordinatorOptions) (*Coordinator, error) {
 	var binder nextcloudBinder

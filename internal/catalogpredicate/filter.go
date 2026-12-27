@@ -4,9 +4,6 @@
 package catalogpredicate
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -321,12 +318,6 @@ func normalizeTagPredicates(exactIDs, branchIDs []string) ([]string, []string, e
 	return exact, branch, nil
 }
 
-// NormalizeTagPredicates is exposed for legacy query builders which bind tag
-// arrays separately from the neutral scalar document.
-func NormalizeTagPredicates(exactIDs, branchIDs []string) ([]string, []string, error) {
-	return normalizeTagPredicates(exactIDs, branchIDs)
-}
-
 func dedupeTagIDs(values []string) []string {
 	if len(values) < 2 {
 		return values
@@ -419,35 +410,4 @@ func DigestParts(filter Filter) []string {
 		parts = append([]string{AnalysisTagFilterVersion, strings.Join(filter.AnalysisTagNodeIDs, "\x1f"), strings.Join(filter.AnalysisTagBranchNodeIDs, "\x1f")}, parts...)
 	}
 	return parts
-}
-
-// CanonicalFilterJSON makes the normalized scalar portable for future strict
-// cross-runtime vectors. Legacy cursor digests deliberately continue to use
-// DigestParts.
-func CanonicalFilterJSON(filter Filter) ([]byte, error) {
-	normalized, err := NormalizeFilter(filter)
-	if err != nil {
-		return nil, err
-	}
-	version := FilterVersion
-	if normalized.HasTextPredicates() {
-		version = TextFilterVersion
-	}
-	if normalized.HasAnalysisTagPredicates() {
-		version = AnalysisTagFilterVersion
-	}
-	return json.Marshal(filterWire{Version: version, Filter: normalized})
-}
-func FilterDigest(filter Filter) (string, error) {
-	canonical, err := CanonicalFilterJSON(filter)
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(canonical)
-	return hex.EncodeToString(digest[:]), nil
-}
-
-type filterWire struct {
-	Version string `json:"version"`
-	Filter
 }

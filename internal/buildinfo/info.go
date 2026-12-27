@@ -87,15 +87,6 @@ func Current(version, commit, buildTime, sourceModified string) Info {
 	return info
 }
 
-// NewWithProvenance constructs an Info value with explicit provenance for
-// tests and embedding-independent tooling. Normal executable construction
-// should use Current so direct Go builds can recover VCS metadata.
-func NewWithProvenance(version, commit, buildTime, revision string, state SourceState) Info {
-	info := New(version, commit, buildTime)
-	info.provenance = normalizeProvenance(revision, state)
-	return info
-}
-
 // SourceProvenance returns a value copy of the running binary's safe source
 // identity. It intentionally contains no host path, build command, or time.
 func (info Info) SourceProvenance() SourceProvenance {
@@ -139,17 +130,6 @@ func buildInfoEvidence(settings []debug.BuildSetting) sourceEvidence {
 		}
 	}
 	return sourceEvidence{revision: normalizeRevision(revision), state: parseSourceState(modified)}
-}
-
-func normalizeProvenance(revision string, state SourceState) SourceProvenance {
-	revision = normalizeRevision(revision)
-	if state != SourceStateClean && state != SourceStateModified {
-		return SourceProvenance{State: SourceStateUnknown}
-	}
-	if state == SourceStateClean && revision == "" {
-		return SourceProvenance{State: SourceStateUnknown}
-	}
-	return SourceProvenance{Revision: revision, State: state}
 }
 
 func normalizeRevision(value string) string {

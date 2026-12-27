@@ -96,10 +96,3 @@ func TestCurrentRejectsModifiedOrConflictingProvenance(t *testing.T) {
 		})
 	}
 }
-
-func TestNewWithProvenanceRejectsIncompleteRevision(t *testing.T) {
-	info := NewWithProvenance("v1", "short", "unknown", "deadbeef", SourceStateClean)
-	if provenance := info.SourceProvenance(); provenance.State != SourceStateUnknown || provenance.Revision != "" || provenance.Trusted() {
-		t.Fatalf("NewWithProvenance() provenance = %+v, want unknown provenance", provenance)
-	}
-}

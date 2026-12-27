@@ -449,7 +449,3 @@ func normalizeResultBounds(bounds Bounds) (Bounds, error) {
 	}
 	return normalized.Bounds, nil
 }
-func resultSelectorDigest(bounds Bounds, coarse int) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("places-result-v1\x00%.12g\x00%.12g\x00%.12g\x00%.12g\x00%d", bounds.West, bounds.South, bounds.East, bounds.North, coarse)))
-	return hex.EncodeToString(sum[:])
-}
