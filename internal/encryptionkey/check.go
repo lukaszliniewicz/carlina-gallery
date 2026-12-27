@@ -94,8 +94,7 @@ func writeCheck(ctx context.Context, pool *pgxpool.Pool, cipher *identity.Creden
 		SELECT EXISTS (SELECT 1 FROM carlina.runtime_secret_materials WHERE ciphertext IS NOT NULL)
 			OR EXISTS (SELECT 1 FROM carlina.connector_credentials WHERE ciphertext IS NOT NULL)
 			OR EXISTS (SELECT 1 FROM carlina.nextcloud_login_flows WHERE poll_token_ciphertext IS NOT NULL)
-			OR EXISTS (SELECT 1 FROM carlina.nextcloud_credential_cleanups WHERE ciphertext IS NOT NULL)
-			OR EXISTS (SELECT 1 FROM carlina.nextcloud_origin_validation_attempts WHERE ciphertext IS NOT NULL)`).
+			OR EXISTS (SELECT 1 FROM carlina.nextcloud_credential_cleanups WHERE ciphertext IS NOT NULL)`).
 		Scan(&encrypted); err != nil {
 		return nil, fmt.Errorf("look for encrypted values: %w", err)
 	}

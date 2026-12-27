@@ -91,13 +91,11 @@ type RetiredConnectorCredential struct {
 }
 
 type PendingNextcloudCredentialCleanup struct {
-	CleanupID                 string `json:"-"`
-	ServerURL                 string `json:"-"`
-	LoginName                 string `json:"-"`
-	AppPassword               []byte `json:"-"`
-	CleanupScope              string `json:"-"`
-	OriginValidationAttemptID string `json:"-"`
-	OriginRevisionID          string `json:"-"`
+	CleanupID        string `json:"-"`
+	ServerURL        string `json:"-"`
+	LoginName        string `json:"-"`
+	AppPassword      []byte `json:"-"`
+	OriginRevisionID string `json:"-"`
 }
 
 func (repository *Repository) CreateNextcloudFlow(ctx context.Context, session *Session, fence nextcloudorigin.Fence, expectedServerURL,
@@ -1124,12 +1122,9 @@ func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context
 		return nil, ErrInvalidInput
 	}
 	rows, err := repository.pool.Query(ctx, `
-		SELECT cleanup_id::text, origin_revision_id::text, server_url, login_name, cleanup_scope,
-		       COALESCE(origin_validation_attempt_id::text,''), secret_hash, nonce, ciphertext
+		SELECT cleanup_id::text, origin_revision_id::text, server_url, login_name, secret_hash, nonce, ciphertext
 		FROM carlina.nextcloud_credential_cleanups
 		WHERE state = 'pending' AND next_attempt_at <= clock_timestamp()
-		  AND (cleanup_scope='connector' OR (cleanup_scope='origin_validation'
-		       AND (cleanup_claim_id IS NULL OR cleanup_claim_expires_at <= clock_timestamp())))
 		ORDER BY next_attempt_at, cleanup_id
 		LIMIT $1`, limit)
 	if err != nil {
@@ -1142,17 +1137,9 @@ func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context
 		var expectedHash string
 		var nonce, ciphertext []byte
 		if err := rows.Scan(&cleanup.CleanupID, &cleanup.OriginRevisionID, &cleanup.ServerURL, &cleanup.LoginName,
-			&cleanup.CleanupScope, &cleanup.OriginValidationAttemptID, &expectedHash, &nonce, &ciphertext); err != nil {
+			&expectedHash, &nonce, &ciphertext); err != nil {
 			clearPendingCleanups(cleanups)
 			return nil, fmt.Errorf("scan pending Nextcloud credential cleanup: %w", err)
-		}
-		if (cleanup.CleanupScope == NextcloudCleanupScopeConnector && cleanup.OriginValidationAttemptID != "") ||
-			(cleanup.CleanupScope == NextcloudCleanupScopeOriginValidation && !uuidPattern.MatchString(cleanup.OriginValidationAttemptID)) ||
-			(cleanup.CleanupScope != NextcloudCleanupScopeConnector && cleanup.CleanupScope != NextcloudCleanupScopeOriginValidation) {
-			wipeSecretBytes(nonce)
-			wipeSecretBytes(ciphertext)
-			clearPendingCleanups(cleanups)
-			return nil, ErrConflict
 		}
 		cleanup.AppPassword, err = repository.credentialCipher.Open(nextcloudCleanupPurpose(cleanup.CleanupID), nonce, ciphertext)
 		wipeSecretBytes(nonce)
@@ -1187,7 +1174,7 @@ func (repository *Repository) MarkNextcloudCredentialCleanupComplete(ctx context
 	err = transaction.QueryRow(ctx, `
 		SELECT state
 		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid AND origin_revision_id=$2::uuid AND cleanup_scope='connector'
+		WHERE cleanup_id = $1::uuid AND origin_revision_id=$2::uuid
 		FOR UPDATE`, cleanupID, fence.OriginRevisionID).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
@@ -1205,7 +1192,7 @@ func (repository *Repository) MarkNextcloudCredentialCleanupComplete(ctx context
 		UPDATE carlina.nextcloud_credential_cleanups
 		SET state = 'deleted', nonce = NULL, ciphertext = NULL, completed_at = clock_timestamp(),
 			last_attempt_at = clock_timestamp(), last_error_code = NULL
-		WHERE cleanup_id = $1::uuid AND cleanup_scope='connector' AND state = 'pending'`, cleanupID)
+		WHERE cleanup_id = $1::uuid AND state = 'pending'`, cleanupID)
 	if err != nil {
 		return fmt.Errorf("complete Nextcloud credential cleanup: %w", err)
 	}
@@ -1242,7 +1229,7 @@ func (repository *Repository) RecordNextcloudCredentialCleanupFailure(ctx contex
 				WHEN attempt_count = 3 THEN interval '15 minutes'
 				ELSE interval '1 hour'
 			END
-		WHERE cleanup_id = $1::uuid AND origin_revision_id = $3::uuid AND cleanup_scope='connector' AND state = 'pending'`,
+		WHERE cleanup_id = $1::uuid AND origin_revision_id = $3::uuid AND state = 'pending'`,
 		cleanupID, errorCode, fence.OriginRevisionID)
 	if err != nil {
 		return fmt.Errorf("record Nextcloud credential cleanup failure: %w", err)

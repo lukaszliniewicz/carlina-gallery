@@ -344,7 +344,6 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pendingOriginValidation(t, ctx, pool, g.repository, fixture.Actor)
 
 	before := tableContents(t, ctx, pool)
 	forgotten, err := Forget(ctx, pool, nothingRuns)
@@ -363,7 +362,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	}
 	slices.Sort(changed)
 	if want := []string{"audit_events", "connector_accounts", "connector_credentials", "installation",
-		"nextcloud_credential_cleanups", "nextcloud_login_flows", "nextcloud_origin_validation_attempts",
+		"nextcloud_credential_cleanups", "nextcloud_login_flows",
 		"runtime_secret_materials", "runtime_secret_slots"}; !slices.Equal(changed, want) {
 		t.Fatalf("changed tables = %v, want %v", changed, want)
 	}
@@ -377,8 +376,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		SELECT (SELECT count(*) FROM carlina.runtime_secret_materials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.connector_credentials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.nextcloud_login_flows WHERE COALESCE(nonce, poll_token_ciphertext) IS NOT NULL)
-			+ (SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
-			+ (SELECT count(*) FROM carlina.nextcloud_origin_validation_attempts WHERE COALESCE(nonce, ciphertext) IS NOT NULL)`).
+			+ (SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE COALESCE(nonce, ciphertext) IS NOT NULL)`).
 		Scan(&encrypted); err != nil || encrypted != 0 {
 		t.Fatalf("%d encrypted values are left, %v", encrypted, err)
 	}
@@ -432,45 +430,6 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	}, func(plaintext []byte) error { value = string(plaintext); return nil }); err != nil || value != "forget-test-new-api-key" {
 		t.Fatalf("read the new API key: %v", err)
 	}
-}
-
-// pendingOriginValidation leaves an administrator half way through checking a
-// Nextcloud address, with a stored poll token.
-func pendingOriginValidation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *identity.Repository,
-	fixture testsupport.Schema54Actor,
-) {
-	t.Helper()
-	const address = "https://validation.example.test"
-	actor := nextcloudorigin.Actor{UserID: fixture.UserID, SessionID: fixture.SessionID, RequestID: "forget-test"}
-	origins := nextcloudorigin.NewRepository(pool)
-	status, err := origins.AdministratorStatus(ctx, actor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	staged, err := origins.Stage(ctx, actor, status.Authority,
-		nextcloudorigin.StageInput{CanonicalOrigin: address, NetworkPolicy: nextcloudorigin.NetworkPublic})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, origin := range staged.Origins {
-		if origin.CanonicalOrigin != address {
-			continue
-		}
-		candidate, err := nextcloudorigin.ResolveCandidate(ctx, pool, origin.OriginRevisionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reservation, err := repository.ReserveNextcloudOriginValidationAttempt(ctx, actor, candidate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := repository.AttachNextcloudOriginValidationAttempt(ctx, actor, candidate, reservation.Attempt.ID,
-			identity.OriginValidationPollEnvelope{PollURL: address + "/login/v2/poll", PollToken: []byte(strings.Repeat("p", 32))}); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	t.Fatal("the staged address is missing")
 }
 
 func TestCheckValueHasItsOwnPurpose(t *testing.T) {

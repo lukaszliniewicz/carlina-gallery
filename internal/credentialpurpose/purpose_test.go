@@ -10,7 +10,6 @@ const validUUID = "018f0c6e-6e55-7c68-91cc-9f50c5f09ba8"
 var (
 	_ func(string, int64) (string, error) = RuntimeMaterial
 	_ func(string) (string, error)        = NextcloudFlow
-	_ func(string) (string, error)        = NextcloudOriginValidationFlow
 	_ func(string) (string, error)        = NextcloudConnector
 	_ func(string) (string, error)        = NextcloudCleanup
 )
@@ -32,11 +31,6 @@ func TestConstructorsReturnExactPurposes(t *testing.T) {
 			name: "Nextcloud flow",
 			got:  func() (string, error) { return NextcloudFlow(validUUID) },
 			want: "nextcloud:flow:018f0c6e-6e55-7c68-91cc-9f50c5f09ba8:poll_token",
-		},
-		{
-			name: "Nextcloud origin validation flow",
-			got:  func() (string, error) { return NextcloudOriginValidationFlow(validUUID) },
-			want: "nextcloud:origin-validation:018f0c6e-6e55-7c68-91cc-9f50c5f09ba8:flow",
 		},
 		{
 			name: "Nextcloud connector",
@@ -80,9 +74,6 @@ func TestConstructorsRejectInvalidIdentifiersAndBounds(t *testing.T) {
 		}
 		if _, err := NextcloudFlow(identifier); err == nil {
 			t.Errorf("NextcloudFlow(%q) error = nil", identifier)
-		}
-		if _, err := NextcloudOriginValidationFlow(identifier); err == nil {
-			t.Errorf("NextcloudOriginValidationFlow(%q) error = nil", identifier)
 		}
 		if _, err := NextcloudConnector(identifier); err == nil {
 			t.Errorf("NextcloudConnector(%q) error = nil", identifier)

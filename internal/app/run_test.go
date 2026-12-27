@@ -192,16 +192,6 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 		"var managedPurgeService managedpurge.Service",
 		"managedpurge.New(pool, jobRepository)",
 		"ManagedPurge:            managedPurgeService",
-		"var nextcloudOriginService api.NextcloudOriginAdminService",
-		"nextcloudorigin.NewRepository(pool)",
-		"NextcloudOrigins:          nextcloudOriginService",
-		"var nextcloudOriginRepository *nextcloudorigin.Repository",
-		"nextcloud.NewCandidateGate(pool, cfg.NextcloudRequestTimeout)",
-		"nextcloud.NewValidationCleanupGate(identityRepository, cfg.NextcloudRequestTimeout)",
-		"nextcloud.NewOriginValidationCoordinator(",
-		"NextcloudOriginValidation: nextcloudOriginValidationService",
-		"NextcloudOriginActivation: nextcloudOriginActivationService",
-		"RunExpiration(expirationContext, cfg.NextcloudCleanupInterval)",
 		"runManagedPurgeCleanupLoop(purgeCleanupContext, managedPurgeService",
 	} {
 		if !strings.Contains(contents, required) {
@@ -309,19 +299,13 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 	if count := strings.Count(contents, "nextcloud.NewOriginGate("); count != 1 {
 		t.Fatalf("nextcloud.NewOriginGate count = %d, want exactly one", count)
 	}
-	if count := strings.Count(contents, "nextcloud.NewValidationCleanupGate("); count != 1 {
-		t.Fatalf("nextcloud.NewValidationCleanupGate count = %d, want exactly one", count)
-	}
 	assertSourceOrder(t, contents,
 		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
 		"settings.NewRepository(",
 		"identity.NewWithOptions(",
-		"nextcloud.NewCandidateGate(pool, cfg.NextcloudRequestTimeout)",
-		"nextcloud.NewValidationCleanupGate(identityRepository, cfg.NextcloudRequestTimeout)",
-		"nextcloud.NewOriginValidationCoordinator(",
 		"nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, defaultOriginRevisionID)",
-		"nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate, validationCleanupGate",
+		"nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate",
 		"source.NewRepository(",
 		"source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)",
 	)

@@ -30,7 +30,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
@@ -47,57 +46,54 @@ import (
 
 // Dependencies contains the process services used by the HTTP handler.
 type Dependencies struct {
-	Analysis                  analysis.Service
-	DirectAnalysis            analysis.DirectService
-	Config                    config.Config
-	Build                     buildinfo.Info
-	Readiness                 readiness.Provider
-	MapSettings               MapSettings
-	Places                    places.ViewportService
-	PlacesFilmstrip           places.FilmstripService
-	PlacesFilmstripPool       PlacesFilmstripTransactionPool
-	PlacesFilmstripCatalog    PlacesFilmstripTimelineCatalog
-	PlacesResults             places.ResultScopeService
-	PlacesResultScopes        PlacesResultScopeResolver
-	PlacesResultPool          PlacesResultTransactionPool
-	PlacesResultCatalog       PlacesResultTimelineCatalog
-	MapAccess                 places.AccessResolver
-	Identity                  identity.Service
-	FirstAdministrator        FirstAdministratorService
-	Admin                     identity.AdministrationService
-	Onboarding                identity.OnboardingService
-	Nextcloud                 nextcloud.Service
-	NextcloudOrigins          NextcloudOriginAdminService
-	NextcloudOriginValidation NextcloudOriginValidationService
-	NextcloudOriginActivation NextcloudOriginActivationService
-	Sources                   source.Service
-	Gallery                   catalog.GalleryService
-	SemanticSearch            search.QueryService
-	SearchResults             search.ResultScopeService
-	SearchResultScopes        SearchResultScopeResolver
-	SearchResultPool          SearchResultTransactionPool
-	SearchResultCatalog       SearchResultTimelineCatalog
-	EmbeddingAdmin            search.AdministrationService
-	RuntimeSettings           RuntimeSettingsService
-	Uploads                   upload.Service
-	CaptureTimezone           capturetime.Service
-	CaptureDate               capturedate.Service
-	LocationAuthority         locationauthority.Service
-	CandidateBackfill         catalog.CandidateBackfillService
-	BackgroundPregeneration   catalog.BackgroundPregenerationService
-	ReviewPregeneration       catalog.ReviewPregenerationService
-	Tags                      tags.Service
-	Albums                    albums.Service
-	SmartAlbums               smartalbums.Service
-	Preferences               preferences.Service
-	LibraryPreferences        librarypreferences.Service
-	PhotoSurfacePreferences   photosurfacepreferences.Service
-	Retention                 retention.Service
-	DerivativePolicy          derivativepolicy.Service
-	ManagedPurge              managedpurge.Service
-	SourceMutation            sourcemutation.Service
-	Logger                    *slog.Logger
-	Now                       func() time.Time
+	Analysis                analysis.Service
+	DirectAnalysis          analysis.DirectService
+	Config                  config.Config
+	Build                   buildinfo.Info
+	Readiness               readiness.Provider
+	MapSettings             MapSettings
+	Places                  places.ViewportService
+	PlacesFilmstrip         places.FilmstripService
+	PlacesFilmstripPool     PlacesFilmstripTransactionPool
+	PlacesFilmstripCatalog  PlacesFilmstripTimelineCatalog
+	PlacesResults           places.ResultScopeService
+	PlacesResultScopes      PlacesResultScopeResolver
+	PlacesResultPool        PlacesResultTransactionPool
+	PlacesResultCatalog     PlacesResultTimelineCatalog
+	MapAccess               places.AccessResolver
+	Identity                identity.Service
+	FirstAdministrator      FirstAdministratorService
+	Admin                   identity.AdministrationService
+	Onboarding              identity.OnboardingService
+	Nextcloud               nextcloud.Service
+	Sources                 source.Service
+	Gallery                 catalog.GalleryService
+	SemanticSearch          search.QueryService
+	SearchResults           search.ResultScopeService
+	SearchResultScopes      SearchResultScopeResolver
+	SearchResultPool        SearchResultTransactionPool
+	SearchResultCatalog     SearchResultTimelineCatalog
+	EmbeddingAdmin          search.AdministrationService
+	RuntimeSettings         RuntimeSettingsService
+	Uploads                 upload.Service
+	CaptureTimezone         capturetime.Service
+	CaptureDate             capturedate.Service
+	LocationAuthority       locationauthority.Service
+	CandidateBackfill       catalog.CandidateBackfillService
+	BackgroundPregeneration catalog.BackgroundPregenerationService
+	ReviewPregeneration     catalog.ReviewPregenerationService
+	Tags                    tags.Service
+	Albums                  albums.Service
+	SmartAlbums             smartalbums.Service
+	Preferences             preferences.Service
+	LibraryPreferences      librarypreferences.Service
+	PhotoSurfacePreferences photosurfacepreferences.Service
+	Retention               retention.Service
+	DerivativePolicy        derivativepolicy.Service
+	ManagedPurge            managedpurge.Service
+	SourceMutation          sourcemutation.Service
+	Logger                  *slog.Logger
+	Now                     func() time.Time
 
 	missingPreviews *sync.Map // previews without a file that the log already names
 }
@@ -187,7 +183,6 @@ func New(dependencies Dependencies) http.Handler {
 			"environment":                             dependencies.Config.Environment,
 			"authentication_enabled":                  dependencies.Identity != nil,
 			"nextcloud_linking_enabled":               dependencies.Identity != nil && dependencies.Nextcloud != nil,
-			"nextcloud_origin_settings_enabled":       dependencies.Identity != nil && dependencies.NextcloudOrigins != nil && dependencies.NextcloudOriginValidation != nil && dependencies.NextcloudOriginActivation != nil,
 			"source_management_enabled":               dependencies.Identity != nil && dependencies.Sources != nil,
 			"gallery_enabled":                         dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":                  dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
@@ -218,7 +213,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerMembershipAdministrationRoutes(mux, dependencies)
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
-	registerNextcloudOriginRoutes(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)
@@ -269,34 +263,6 @@ type RuntimeSettingsService interface {
 	StageBrowser(context.Context, string, string, runtimeconfig.BrowserStageInput, string) (runtimeconfig.BrowserRevision, error)
 	ValidateBrowser(context.Context, string, string, string, string) (runtimeconfig.BrowserValidationResult, error)
 	ActivateBrowser(context.Context, string, string, int64, string, int64, string, string) (runtimeconfig.BrowserActivationResult, error)
-}
-
-// NextcloudOriginAdminService is the narrow browser-facing administrator
-// contract for schema 68's dormant origin authority. It deliberately exposes
-// only the redacted status and audited local lifecycle commands; remote
-// validation and runtime activation remain outside this API slice.
-type NextcloudOriginAdminService interface {
-	AdministratorStatus(context.Context, nextcloudorigin.Actor) (nextcloudorigin.AdministratorStatus, error)
-	Stage(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, nextcloudorigin.StageInput) (nextcloudorigin.AdministratorStatus, error)
-	Pause(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, nextcloudorigin.LifecycleInput) (nextcloudorigin.AdministratorStatus, error)
-	Resume(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, nextcloudorigin.LifecycleInput) (nextcloudorigin.AdministratorStatus, error)
-	Retire(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, nextcloudorigin.LifecycleInput) (nextcloudorigin.AdministratorStatus, error)
-}
-
-// NextcloudOriginValidationService is the narrow browser-facing contract for
-// the temporary staged-origin Login Flow validation. It deliberately exposes
-// no candidate transport, credentials, proof, or validation fact.
-type NextcloudOriginValidationService interface {
-	Start(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, string) (nextcloud.OriginValidationStart, error)
-	Poll(context.Context, nextcloudorigin.Actor, string, string, string) (nextcloud.OriginValidationPollResult, error)
-	Cancel(context.Context, nextcloudorigin.Actor, string, string, string) error
-}
-
-// NextcloudOriginActivationService is the private administrator activation
-// contract. The repository derives the successful validation fact itself;
-// callers never submit a private validation identifier or proof.
-type NextcloudOriginActivationService interface {
-	Activate(context.Context, nextcloudorigin.Actor, nextcloudorigin.ExpectedAuthority, nextcloudorigin.ActivationInput) (nextcloudorigin.AdministratorStatus, error)
 }
 
 type contextKey string

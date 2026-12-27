@@ -34,11 +34,6 @@ type Store interface {
 	LoadPendingNextcloudCredentialCleanups(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error)
 	MarkNextcloudCredentialCleanupComplete(context.Context, nextcloudorigin.Fence, string) error
 	RecordNextcloudCredentialCleanupFailure(context.Context, nextcloudorigin.Fence, string, string) error
-	AcquireNextcloudOriginValidationCleanup(context.Context, string, string) (identity.ValidationCleanupClaim, error)
-	RevalidateNextcloudOriginValidationCleanup(context.Context, identity.ValidationCleanupAuthority, string) error
-	CompleteNextcloudOriginValidationCleanup(context.Context, identity.ValidationCleanupAuthority, string) error
-	RecordNextcloudOriginValidationCleanupFailure(context.Context, identity.ValidationCleanupAuthority, string, string) error
-	NextcloudOriginValidationCleanupDeleted(context.Context, identity.ValidationCleanupAuthority) (bool, error)
 }
 
 type protocolClient interface {
@@ -105,23 +100,22 @@ type DisconnectResult struct {
 // receives an unguessable Carlina flow secret and never sees the poll token or
 // resulting Nextcloud app password.
 type Coordinator struct {
-	store       Store
-	origins     originBinder
-	cleanupGate validationCleanupBinder
-	logger      *slog.Logger
-	slots       chan struct{}
+	store   Store
+	origins originBinder
+	logger  *slog.Logger
+	slots   chan struct{}
 }
 
-func NewCoordinator(store Store, gate *OriginGate, cleanupGate validationCleanupBinder, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
+func NewCoordinator(store Store, gate *OriginGate, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
 	if gate == nil {
 		return nil, fmt.Errorf("Nextcloud coordinator requires an origin gate")
 	}
-	return newCoordinator(store, originGateBinder{gate: gate}, cleanupGate, logger, remoteConcurrency)
+	return newCoordinator(store, originGateBinder{gate: gate}, logger, remoteConcurrency)
 }
 
-func newCoordinator(store Store, origins originBinder, cleanupGate validationCleanupBinder, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
-	if store == nil || origins == nil || cleanupGate == nil {
-		return nil, fmt.Errorf("Nextcloud coordinator requires store, origin authority, and validation cleanup authority")
+func newCoordinator(store Store, origins originBinder, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
+	if store == nil || origins == nil {
+		return nil, fmt.Errorf("Nextcloud coordinator requires store and origin authority")
 	}
 	if remoteConcurrency == 0 {
 		remoteConcurrency = defaultRemoteConcurrency
@@ -132,7 +126,7 @@ func newCoordinator(store Store, origins originBinder, cleanupGate validationCle
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Coordinator{store: store, origins: origins, cleanupGate: cleanupGate, logger: logger, slots: make(chan struct{}, remoteConcurrency)}, nil
+	return &Coordinator{store: store, origins: origins, logger: logger, slots: make(chan struct{}, remoteConcurrency)}, nil
 }
 
 func (coordinator *Coordinator) StartFlow(ctx context.Context, session *identity.Session,
@@ -362,26 +356,6 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 	defer clearPending(cleanups)
 	failures := 0
 	for _, cleanup := range cleanups {
-		switch cleanup.CleanupScope {
-		case identity.NextcloudCleanupScopeOriginValidation:
-			clearBytes(cleanup.AppPassword)
-			if cleanup.OriginValidationAttemptID == "" {
-				failures++
-				continue
-			}
-			if err := coordinator.cleanupValidationCredential(ctx, cleanup); err != nil {
-				failures++
-			}
-			continue
-		case identity.NextcloudCleanupScopeConnector:
-			if cleanup.OriginValidationAttemptID != "" {
-				failures++
-				continue
-			}
-		default:
-			failures++
-			continue
-		}
 		binding, bindErr := coordinator.origins.BindPinned(ctx, cleanup.OriginRevisionID)
 		if bindErr != nil {
 			failures++
@@ -413,77 +387,6 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 		}
 	}
 	return len(cleanups), failures, nil
-}
-
-func (coordinator *Coordinator) cleanupValidationCredential(ctx context.Context, cleanup identity.PendingNextcloudCredentialCleanup) error {
-	if err := coordinator.acquire(ctx); err != nil {
-		return err
-	}
-	claim, err := coordinator.store.AcquireNextcloudOriginValidationCleanup(ctx, cleanup.OriginValidationAttemptID, cleanup.CleanupID)
-	if err != nil {
-		coordinator.release()
-		if errors.Is(err, identity.ErrConflict) {
-			return nil
-		}
-		return err
-	}
-	defer clearBytes(claim.AppPassword)
-	if claim.Authority.CleanupID != cleanup.CleanupID || claim.Authority.AttemptID != cleanup.OriginValidationAttemptID {
-		coordinator.release()
-		return identity.ErrConflict
-	}
-	binding, bindErr := coordinator.cleanupGate.Bind(ctx, claim)
-	clearBytes(claim.AppPassword)
-	if bindErr != nil || binding == nil {
-		if binding != nil {
-			_ = binding.Close()
-		}
-		coordinator.release()
-		if coordinator.reconcileValidationCleanupDeleted(ctx, claim.Authority) {
-			return nil
-		}
-		coordinator.recordValidationCleanupFailure(ctx, claim, "remote_delete_failed")
-		return identity.ErrConflict
-	}
-	deleteErr := binding.Delete(ctx)
-	_ = binding.Close()
-	coordinator.release()
-	if deleteErr != nil {
-		if coordinator.reconcileValidationCleanupDeleted(ctx, claim.Authority) {
-			return nil
-		}
-		coordinator.recordValidationCleanupFailure(ctx, claim, "remote_delete_failed")
-		return identity.ErrConflict
-	}
-	if coordinator.completeValidationCleanup(ctx, claim) {
-		return nil
-	}
-	return identity.ErrConflict
-}
-
-func (coordinator *Coordinator) reconcileValidationCleanupDeleted(ctx context.Context, authority identity.ValidationCleanupAuthority) bool {
-	readContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), originValidationLocalWriteTimeout)
-	defer cancel()
-	deleted, err := coordinator.store.NextcloudOriginValidationCleanupDeleted(readContext, authority)
-	return err == nil && deleted
-}
-
-func (coordinator *Coordinator) recordValidationCleanupFailure(ctx context.Context, claim identity.ValidationCleanupClaim, code string) {
-	writeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), originValidationLocalWriteTimeout)
-	defer cancel()
-	_ = coordinator.store.RecordNextcloudOriginValidationCleanupFailure(writeContext, claim.Authority, claim.ClaimID, code)
-}
-
-func (coordinator *Coordinator) completeValidationCleanup(ctx context.Context, claim identity.ValidationCleanupClaim) bool {
-	for range originValidationCleanupAttempts {
-		writeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), originValidationLocalWriteTimeout)
-		err := coordinator.store.CompleteNextcloudOriginValidationCleanup(writeContext, claim.Authority, claim.ClaimID)
-		cancel()
-		if err == nil || coordinator.reconcileValidationCleanupDeleted(ctx, claim.Authority) {
-			return true
-		}
-	}
-	return coordinator.reconcileValidationCleanupDeleted(ctx, claim.Authority)
 }
 
 func (coordinator *Coordinator) failFlow(ctx context.Context, fence nextcloudorigin.Fence, poll identity.NextcloudPoll, code, requestID string) {
