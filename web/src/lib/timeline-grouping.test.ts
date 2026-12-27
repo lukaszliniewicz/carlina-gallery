@@ -15,9 +15,7 @@ function item(filename: string, capturedAt: string): TimelineItem {
     captured_at: capturedAt,
     created_at: '2026-08-01T00:00:00Z',
     date_basis: 'capture',
-    focal_x: 0.5,
-    focal_y: 0.5,
-    derivatives: []
+    previews: {}
   };
 }
 

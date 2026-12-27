@@ -1,29 +1,6 @@
 import { APIError } from './auth';
+import type { Previews } from './previews.svelte';
 import { encodeCatalogExpression, isCatalogSort, normalizeAlbumID, normalizeCatalogFilter, type CatalogExpression, type CatalogSort } from './catalog-query';
-
-export type DerivativeFormat = 'jxl' | 'avif' | 'jpeg';
-
-// The wire projection still carries the historical v2 zoom derivative. It is
-// deliberately separate from the ordinary request recipe type below: v3
-// clients use Original Pixels/IIIF for detail and must never request zoom.
-export type GalleryRecipe = 'micro' | 'dense' | 'catalogue' | 'tile' | 'screen' | 'lightbox' | 'zoom';
-export type OrdinaryGalleryRecipe = Exclude<GalleryRecipe, 'zoom'>;
-
-export type GalleryDerivative = {
-  id: string;
-  recipe: GalleryRecipe;
-  format: DerivativeFormat;
-  media_type: 'image/jxl' | 'image/avif' | 'image/jpeg';
-  width: number;
-  height: number;
-  bytes: number;
-};
-
-export type DerivativeNegotiation = {
-  policy_version: 1 | 2 | 3;
-  catalogue_formats: DerivativeFormat[];
-  browsing_formats: DerivativeFormat[];
-};
 
 export type CaptureProvenance =
   | 'exif_offset'
@@ -54,10 +31,7 @@ export type TimelineItem = {
   capture_offset_minutes?: number;
   created_at: string;
   date_basis: 'capture' | 'import_fallback' | 'import';
-  focal_x: number;
-  focal_y: number;
-  derivatives: GalleryDerivative[];
-  derivative_negotiation?: DerivativeNegotiation;
+  previews: Previews;
 };
 
 export type TimelinePage = {
@@ -98,36 +72,7 @@ export type TimelineQuery = {
   cursor?: string;
 };
 
-export type DerivativeRequestItem = {
-  format: GalleryDerivative['format'];
-  media_type: GalleryDerivative['media_type'];
-  state: 'queued' | 'processing' | 'ready' | 'failed';
-  derivative?: GalleryDerivative;
-};
-
-export type DerivativeRequestResult = {
-  asset_id: string;
-  revision_id: string;
-  recipe: OrdinaryGalleryRecipe;
-  created: boolean;
-  items: DerivativeRequestItem[];
-};
-
-// `visible` is the server default and deliberately omitted by ordinary
-// requests. `pregenerate` is a lower-priority hint for work which is not yet
-// being shown to the person in the review workspace.
-export type DerivativeRequestIntent = 'visible' | 'pregenerate';
-
-export type DerivativeRequestOptions = {
-  intent?: DerivativeRequestIntent;
-  signal?: AbortSignal;
-};
-
-// This is deliberately a separate, metadata-only authorization check. The
-// browser must never learn original-file details until a person explicitly
-// asks for the download action.
-// A download manifest keeps the byte-identical Original separate while
-// exposing only exact, current-policy full-frame derivative choices.
+/** What somebody sees before downloading an original. */
 export type DownloadManifest = {
   asset_id: string;
   revision_id: string;
@@ -137,23 +82,6 @@ export type DownloadManifest = {
   width: number;
   height: number;
   range_supported: true;
-  derivative_downloads_state: 'available' | 'unavailable';
-  derivatives: DerivativeDownloadChoice[];
-};
-
-export type DerivativeDownloadPurpose = 'library_preview' | 'review_size' | 'screen_size';
-export type DerivativeDownloadState = 'ready' | 'queueable' | 'queued' | 'processing' | 'failed';
-
-export type DerivativeDownloadChoice = {
-  purpose: DerivativeDownloadPurpose;
-  recipe: 'catalogue' | 'lightbox' | 'screen';
-  format: GalleryDerivative['format'];
-  media_type: string;
-  state: DerivativeDownloadState;
-  width?: number;
-  height?: number;
-  bytes?: number;
-  url?: string;
 };
 
 export type DeepZoomState = 'queued' | 'processing' | 'ready' | 'cancelled' | 'failed';
@@ -185,7 +113,7 @@ export type DeepZoomInfo = {
 };
 
 // Cache reclamation is intentionally limited to generated deep-zoom tiles. It
-// never addresses an original asset or an ordinary gallery derivative.
+// never addresses an original asset or an ordinary preview.
 export type DeepZoomCacheReclaimResult = {
   state: 'queued' | 'deleting' | 'unchanged';
 };
@@ -258,7 +186,6 @@ export async function getTimeline(
     const response = await fetcher(`/api/v1/gallery/timeline${suffix}`, {
       headers: {
         Accept: 'application/json',
-        'X-Carlina-Derivative-Negotiation': '3',
         'X-Carlina-Capture-Facts': '3'
       },
       credentials: 'same-origin',
@@ -271,47 +198,6 @@ export async function getTimeline(
   } finally {
     globalThis.clearTimeout(timeout);
     signal?.removeEventListener('abort', abortFromCaller);
-  }
-}
-
-export async function requestDerivatives(
-  assetID: string,
-  recipe: OrdinaryGalleryRecipe,
-  formats: GalleryDerivative['format'][],
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  options: DerivativeRequestOptions = {}
-): Promise<DerivativeRequestResult> {
-  const controller = new AbortController();
-  const abortFromCaller = () => controller.abort();
-  options.signal?.addEventListener('abort', abortFromCaller, { once: true });
-  if (options.signal?.aborted) controller.abort();
-  const timeout = globalThis.setTimeout(() => controller.abort(), 15_000);
-  try {
-    const response = await fetcher(
-      `/api/v1/gallery/assets/${encodeURIComponent(assetID)}/derivatives`,
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'X-Carlina-Derivative-Negotiation': '3',
-          'X-CSRF-Token': csrfToken
-        },
-        credentials: 'same-origin',
-        body: JSON.stringify({ recipe, formats, ...(options.intent ? { intent: options.intent } : {}) }),
-        signal: controller.signal
-      }
-    );
-    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
-    const payload: unknown = await response.json();
-    if (!isDerivativeRequestResult(payload)) {
-      throw new Error('The gallery returned an invalid derivative request.');
-    }
-    return payload;
-  } finally {
-    globalThis.clearTimeout(timeout);
-    options.signal?.removeEventListener('abort', abortFromCaller);
   }
 }
 
@@ -416,10 +302,6 @@ export async function reclaimDeepZoomCache(
   }
 }
 
-export function derivativeURL(derivativeID: string): string {
-  return `/api/v1/gallery/derivatives/${encodeURIComponent(derivativeID)}`;
-}
-
 export function originalURL(assetID: string, revisionID?: string): string {
   const base = `/api/v1/gallery/assets/${encodeURIComponent(assetID)}/original`;
   return revisionID ? `${base}?revision_id=${encodeURIComponent(revisionID)}` : base;
@@ -447,9 +329,7 @@ export function isDownloadManifest(value: unknown): value is DownloadManifest {
       'bytes',
       'width',
       'height',
-      'range_supported',
-      'derivative_downloads_state',
-      'derivatives'
+      'range_supported'
     ]) &&
     isUUID(value.asset_id) &&
     isUUID(value.revision_id) &&
@@ -458,44 +338,8 @@ export function isDownloadManifest(value: unknown): value is DownloadManifest {
     positiveNumberField(value, 'bytes') &&
     positiveNumberField(value, 'width') &&
     positiveNumberField(value, 'height') &&
-    value.range_supported === true &&
-    (value.derivative_downloads_state === 'available' || value.derivative_downloads_state === 'unavailable') &&
-    Array.isArray(value.derivatives) &&
-    value.derivatives.every(isDerivativeDownloadChoice) &&
-    new Set(value.derivatives.map((choice) => `${choice.recipe}:${choice.format}`)).size === value.derivatives.length &&
-    (value.derivative_downloads_state === 'available' ? value.derivatives.length > 0 : value.derivatives.length === 0)
+    value.range_supported === true
   );
-}
-
-function isDerivativeDownloadChoice(value: unknown): value is DerivativeDownloadChoice {
-  if (!isRecord(value) || !isDownloadPurposeRecipePair(value.purpose, value.recipe) ||
-    !['jxl', 'avif', 'jpeg'].includes(String(value.format)) || !isMediaType(value.media_type) || !isDerivativeDownloadState(value.state)) {
-    return false;
-  }
-  const mediaTypeByFormat: Record<GalleryDerivative['format'], GalleryDerivative['media_type']> = {
-    jxl: 'image/jxl', avif: 'image/avif', jpeg: 'image/jpeg'
-  };
-  if (value.media_type !== mediaTypeByFormat[value.format as GalleryDerivative['format']]) return false;
-  if (value.state === 'ready') {
-    return hasExactKeys(value, ['purpose', 'recipe', 'format', 'media_type', 'state', 'width', 'height', 'bytes', 'url']) &&
-      positiveNumberField(value, 'width') && positiveNumberField(value, 'height') && positiveNumberField(value, 'bytes') &&
-      isDerivativeDownloadURL(value.url);
-  }
-  return hasExactKeys(value, ['purpose', 'recipe', 'format', 'media_type', 'state']);
-}
-
-function isDownloadPurposeRecipePair(purpose: unknown, recipe: unknown): purpose is DerivativeDownloadPurpose {
-  return (purpose === 'library_preview' && recipe === 'catalogue') ||
-    (purpose === 'review_size' && recipe === 'lightbox') ||
-    (purpose === 'screen_size' && recipe === 'screen');
-}
-
-function isDerivativeDownloadState(value: unknown): value is DerivativeDownloadState {
-  return value === 'ready' || value === 'queueable' || value === 'queued' || value === 'processing' || value === 'failed';
-}
-
-function isDerivativeDownloadURL(value: unknown): value is string {
-  return typeof value === 'string' && /^\/api\/v1\/gallery\/derivatives\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
 export function isDeepZoomInfo(value: unknown, expectedAssetID: string): value is DeepZoomInfo {
@@ -567,18 +411,14 @@ export function isTimelineItem(value: unknown): value is TimelineItem {
         'height',
         'created_at',
         'date_basis',
-        'focal_x',
-        'focal_y',
-        'derivatives'
+        'previews'
       ],
-      ['captured_at', 'captured_local', 'capture_provenance', 'capture_timezone', 'capture_precision', 'capture_offset_minutes', 'derivative_negotiation']
+      ['captured_at', 'captured_local', 'capture_provenance', 'capture_timezone', 'capture_precision', 'capture_offset_minutes']
     ) ||
-    !Array.isArray(value.derivatives)
+    !isRecord(value.previews)
   ) {
     return false;
   }
-  const negotiation = value.derivative_negotiation;
-  const historicalV2 = isRecord(negotiation) && negotiation.policy_version === 2;
   return (
     isUUID(value.asset_id) &&
     isUUID(value.revision_id) &&
@@ -590,15 +430,11 @@ export function isTimelineItem(value: unknown): value is TimelineItem {
     isRFC3339Instant(value.created_at) &&
     (value.date_basis === 'capture' || value.date_basis === 'import_fallback' || value.date_basis === 'import') &&
     (value.date_basis !== 'capture' || isRFC3339Instant(value.captured_at)) &&
-    finiteUnitField(value, 'focal_x') &&
-    finiteUnitField(value, 'focal_y') &&
     (value.captured_at === undefined || isRFC3339Instant(value.captured_at)) &&
     (value.capture_timezone === undefined || isSafeCaptureTimezone(value.capture_timezone)) &&
     (value.capture_precision === undefined || value.capture_precision === 'day' || value.capture_precision === 'second') &&
     (value.capture_offset_minutes === undefined || isCaptureOffsetMinutes(value.capture_offset_minutes)) &&
-    hasValidCaptureFacts(value) &&
-    value.derivatives.every((derivative) => isGalleryDerivative(derivative, historicalV2)) &&
-    (value.derivative_negotiation === undefined || isDerivativeNegotiation(value.derivative_negotiation))
+    hasValidCaptureFacts(value)
   );
 }
 
@@ -667,63 +503,6 @@ function isCanonicalLocalCameraTimestamp(value: unknown): value is string {
   return day >= 1 && day <= daysInMonth;
 }
 
-function isDerivativeNegotiation(value: unknown): value is DerivativeNegotiation {
-  return (
-    hasExactKeys(value, ['policy_version', 'catalogue_formats', 'browsing_formats']) &&
-    (value.policy_version === 1 || value.policy_version === 2 || value.policy_version === 3) &&
-    isFormatOrder(value.catalogue_formats) &&
-    isFormatOrder(value.browsing_formats)
-  );
-}
-
-function isFormatOrder(value: unknown): value is DerivativeFormat[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every((format) => format === 'jxl' || format === 'avif' || format === 'jpeg') &&
-    new Set(value).size === value.length
-  );
-}
-
-function isGalleryDerivative(value: unknown, allowHistoricalZoom = false): value is GalleryDerivative {
-  if (!hasExactKeys(value, ['id', 'recipe', 'format', 'media_type', 'width', 'height', 'bytes'])) return false;
-  const mediaTypeByFormat: Record<GalleryDerivative['format'], GalleryDerivative['media_type']> = {
-    jxl: 'image/jxl',
-    avif: 'image/avif',
-    jpeg: 'image/jpeg'
-  };
-  return (
-    stringField(value, 'id') &&
-    ['micro', 'dense', 'catalogue', 'tile', 'screen', 'lightbox', 'zoom'].includes(String(value.recipe)) &&
-    (value.recipe !== 'zoom' || allowHistoricalZoom) &&
-    ['jxl', 'avif', 'jpeg'].includes(String(value.format)) &&
-    value.media_type === mediaTypeByFormat[value.format as GalleryDerivative['format']] &&
-    positiveNumberField(value, 'width') &&
-    positiveNumberField(value, 'height') &&
-    positiveNumberField(value, 'bytes')
-  );
-}
-
-function isDerivativeRequestResult(value: unknown): value is DerivativeRequestResult {
-  if (!isRecord(value) || !Array.isArray(value.items)) return false;
-  return (
-    stringField(value, 'asset_id') &&
-    stringField(value, 'revision_id') &&
-    typeof value.created === 'boolean' &&
-    ['micro', 'dense', 'catalogue', 'tile', 'screen', 'lightbox'].includes(String(value.recipe)) &&
-    value.items.every((item) => {
-      if (!isRecord(item)) return false;
-      return (
-        ['jxl', 'avif', 'jpeg'].includes(String(item.format)) &&
-        ['image/jxl', 'image/avif', 'image/jpeg'].includes(String(item.media_type)) &&
-        ['queued', 'processing', 'ready', 'failed'].includes(String(item.state)) &&
-        (item.derivative === undefined || isGalleryDerivative(item.derivative)) &&
-        (item.state === 'ready') === (item.derivative !== undefined)
-      );
-    })
-  );
-}
-
 function apiError(status: number, payload: unknown): APIError {
   if (isRecord(payload) && isRecord(payload.error)) {
     const code = typeof payload.error.code === 'string' ? payload.error.code : 'request_failed';
@@ -749,10 +528,6 @@ function stringField(value: Record<string, unknown>, field: string): boolean {
 
 function positiveNumberField(value: Record<string, unknown>, field: string): boolean {
   return typeof value[field] === 'number' && Number.isFinite(value[field]) && value[field] > 0;
-}
-
-function finiteUnitField(value: Record<string, unknown>, field: string): boolean {
-  return typeof value[field] === 'number' && Number.isFinite(value[field]) && value[field] >= 0 && value[field] <= 1;
 }
 
 function isUUID(value: unknown): value is string {

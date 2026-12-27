@@ -50,6 +50,7 @@
   import { createPlacesWorkspaceController, type PlacesWorkspaceCamera } from '$lib/places-workspace';
   import { getTaxonomy, TaxonomyTagError } from '$lib/taxonomy-tags';
   import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '$lib/structured-query';
+  import { previewStore } from '$lib/previews.svelte';
   import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '$lib/uploads';
 
   type Density = 'comfortable' | 'dense';
@@ -177,7 +178,6 @@
   let galleryDetailsVisible = $state(true);
   let photoSurfacePreferenceCanRetry = $state(false);
   let photoSurfacePreferenceMessage = $state('');
-  let timelineBytePrefetchEnabled = $state(true);
   let timelineFolderContext = $state<TimelineFolderContext | null>(null);
   let catalogFilter = $state<CatalogFilter>({});
   let selectedAlbumID = $state<string | null>(null);
@@ -208,6 +208,8 @@
     browserUploadQueue?.dispose();
     photoSurfacePreferenceController.destroy();
   });
+
+  $effect(() => previewStore.signedIn(auth?.csrf_token ?? ''));
 
   $effect(() => {
     if (browserUploadEnabled || !browserUploadQueue) return;
@@ -1270,11 +1272,9 @@
           layout={galleryLayout}
           thumbnailSize={galleryThumbnailSize}
           showDetails={galleryDetailsVisible}
-          {timelineBytePrefetchEnabled}
           onlayoutchange={setGalleryLayout}
           onthumbnailsizechange={setGalleryThumbnailSize}
           ondetailschange={setGalleryDetailsVisible}
-          ontimelinebyteprefetchchange={(enabled) => (timelineBytePrefetchEnabled = enabled)}
           initialContext={timelineFolderContext}
           placeResultID={selectedPlaceResultID ?? undefined}
           searchResultID={selectedSearchResultID ?? undefined}

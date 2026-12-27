@@ -27,19 +27,7 @@ const photoEntry = {
     captured_at: '2026-08-04T11:00:00Z',
     created_at: '2026-08-04T12:00:00Z',
     date_basis: 'capture',
-    focal_x: 0.5,
-    focal_y: 0.5,
-    derivatives: [
-      {
-        id: 'derivative-id',
-        recipe: 'catalogue',
-        format: 'jpeg',
-        media_type: 'image/jpeg',
-        width: 768,
-        height: 512,
-        bytes: 12345
-      }
-    ]
+    previews: { small: { id: 'preview-id', width: 540, height: 360 } }
   }
 };
 
@@ -193,7 +181,6 @@ describe('folders API client', () => {
         credentials: 'same-origin',
         headers: {
           Accept: 'application/json',
-          'X-Carlina-Derivative-Negotiation': '3',
           'X-Carlina-Capture-Facts': '3'
         }
       })
@@ -242,33 +229,6 @@ describe('folders API client', () => {
     await expect(getFolders({}, async () => response(unresolved))).resolves.toEqual(unresolved);
   });
 
-  it('decodes a ready historical v2 zoom derivative in a folder photograph', async () => {
-    const historical = {
-      ...page,
-      entries: [{
-        ...photoEntry,
-        item: {
-          ...photoEntry.item,
-          derivative_negotiation: {
-            policy_version: 2,
-            catalogue_formats: ['jpeg'],
-            browsing_formats: ['avif', 'jpeg']
-          },
-          derivatives: [{
-            id: 'historical-zoom-avif',
-            recipe: 'zoom',
-            format: 'avif',
-            media_type: 'image/avif',
-            width: 4096,
-            height: 2731,
-            bytes: 999
-          }]
-        }
-      }]
-    };
-    await expect(getFolders({}, async () => response(historical))).resolves.toEqual(historical);
-  });
-
   it.each([
     [
       'raw source account data',
@@ -282,7 +242,7 @@ describe('folders API client', () => {
     ['a noncanonical breadcrumb path', { ...page, breadcrumbs: [{ name: 'Summer', path: '/Summer/' }] }],
     ['a photo with an unexpected raw object key', { ...page, entries: [{ ...photoEntry, item: { ...photoEntry.item, object_key: 'private/raw' } }] }],
     ['a source label that is not a generic projection', { ...page, source: { ...source, label: 'Family archive' } }],
-    ['an invalid derivative media type', { ...page, entries: [{ ...photoEntry, item: { ...photoEntry.item, derivatives: [{ ...photoEntry.item.derivatives[0]!, media_type: 'image/avif' }] } }] }],
+    ['a photo without previews', { ...page, entries: [{ ...photoEntry, item: { ...photoEntry.item, previews: undefined } }] }],
     ['a virtual source root with a selected source', { ...sourceRoot, source }],
     ['a virtual source root with entries', { ...sourceRoot, entries: [photoEntry] }],
     ['a source folder page that repeats sources', { ...page, sources: [source] }],

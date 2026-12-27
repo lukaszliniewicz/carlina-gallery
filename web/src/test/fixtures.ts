@@ -59,9 +59,7 @@ export function photo(n: number, filename = `photo-${n}.jpg`): TimelineItem {
     height: 800,
     created_at: now,
     date_basis: 'import',
-    focal_x: 0.5,
-    focal_y: 0.5,
-    derivatives: []
+    previews: {}
   };
 }
 
@@ -106,15 +104,8 @@ export function appRoutes(
 /** What the viewer asks for about one photo, whichever screen opened it. */
 export function viewerRoutes(item: TimelineItem) {
   return {
-    'DELETE /api/v1/review/pregeneration': status(204),
     // No automatic description of the photo yet.
     [`GET /api/v1/gallery/assets/${item.asset_id}/analysis`]: status(404),
-    [`POST /api/v1/gallery/assets/${item.asset_id}/derivatives`]: {
-      asset_id: item.asset_id,
-      revision_id: item.revision_id,
-      recipe: 'lightbox',
-      created: false,
-      items: []
-    }
+    'POST /api/v1/previews/requests': { photos: [] }
   };
 }

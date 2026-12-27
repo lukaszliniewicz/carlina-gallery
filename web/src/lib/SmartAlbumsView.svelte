@@ -4,22 +4,13 @@
   import { APIError, type Membership } from './auth';
   import CatalogFilterBar from './CatalogFilterBar.svelte';
   import { CATALOG_SORTS, DEFAULT_CATALOG_SORT, normalizeFilenameQuery, type CatalogFilter, type CatalogSort } from './catalog-query';
-  import {
-    formatLabel,
-    formatsForRecipe,
-    initialRequestFormats,
-    nextFallbackFormat,
-    selectResponsiveCardRenditions
-  } from './derivative-renditions';
   import type { GalleryLayout, ThumbnailSize } from './GalleryDisplayControls.svelte';
   import {
-    requestDerivatives,
-    type GalleryDerivative,
-    type OrdinaryGalleryRecipe,
     type TimelineItem
   } from './gallery';
   import ReviewWorkspace from './ReviewWorkspace.svelte';
-  import DerivativeRendition from './DerivativeRendition.svelte';
+  import PhotoPicture from './PhotoPicture.svelte';
+  import { cardSizes } from './previews.svelte';
   import {
     createSmartAlbum,
     getSmartAlbumItems,
@@ -59,7 +50,6 @@
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
-    reviewPregenerationEnabled = true,
     smartAlbumWriteLibraryIDs = [],
     layout = 'mosaic',
     thumbnailSize = 'comfortable',
@@ -85,7 +75,6 @@
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
-    reviewPregenerationEnabled?: boolean;
     smartAlbumWriteLibraryIDs?: string[];
     layout?: GalleryLayout;
     thumbnailSize?: ThumbnailSize;
@@ -128,10 +117,6 @@
   let requestGeneration = 0;
   let selectedAssetID = $state<string | null>(null);
   let reviewOrigin = $state<HTMLButtonElement | null>(null);
-  let previewState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let previewMessage = $state('');
-  let previewController: AbortController | null = null;
-  let previewGeneration = 0;
   let reviewDynamicMembershipContext = $state('');
   let reviewRefreshRequested = 0;
   let reviewRefreshCompleted = 0;
@@ -448,115 +433,7 @@
 
   function selectReviewItem(item: TimelineItem) {
     if (!selectedSmartAlbumID || !smartItems.some((candidate) => candidate.asset_id === item.asset_id)) return;
-    previewController?.abort();
-    const controller = new AbortController();
-    previewController = controller;
-    const generation = ++previewGeneration;
     selectedAssetID = item.asset_id;
-    previewState = 'loading';
-    previewMessage = 'Preparing a display-sized preview…';
-    const recipe: OrdinaryGalleryRecipe = 'lightbox';
-    void preparePreview(item, generation, controller, recipe, initialRequestFormats(item, recipe));
-  }
-
-  async function preparePreview(
-    item: TimelineItem,
-    generation: number,
-    controller: AbortController,
-    recipe: OrdinaryGalleryRecipe,
-    formats: GalleryDerivative['format'][]
-  ) {
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, recipe, formats, csrfToken, fetch, { signal: controller.signal });
-        if (!isCurrentPreview(item, generation, controller)) return;
-        const ready = result.items.flatMap((candidate) => candidate.derivative ?? []);
-        if (ready.length) {
-          mergeReadyDerivatives(item.asset_id, ready);
-          previewState = 'ready';
-          previewMessage = '';
-        }
-        const pending = result.items.some((candidate) => candidate.state === 'queued' || candidate.state === 'processing');
-        if (!pending) {
-          if (!ready.length) {
-            previewState = 'error';
-            previewMessage = 'The larger preview could not be generated; the available smart-album rendition remains usable.';
-          }
-          return;
-        }
-        await waitForPreviewRetry(controller.signal);
-      }
-      if (isCurrentPreview(item, generation, controller) && previewState === 'loading') {
-        previewMessage = 'The larger preview is still processing; the available smart-album rendition remains usable.';
-      }
-    } catch (error) {
-      if (controller.signal.aborted || !isCurrentPreview(item, generation, controller)) return;
-      if (expireSession(error)) return;
-      previewState = 'error';
-      previewMessage = 'The larger preview could not be requested; the available smart-album rendition remains usable.';
-    } finally {
-      if (previewController === controller) previewController = null;
-    }
-  }
-
-  function waitForPreviewRetry(signal: AbortSignal) {
-    return new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      const timer = globalThis.setTimeout(() => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      }, 750);
-      const onAbort = () => {
-        globalThis.clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-
-  function isCurrentPreview(item: TimelineItem, generation: number, controller: AbortController) {
-    return mounted && !controller.signal.aborted && generation === previewGeneration &&
-      selectedAssetID === item.asset_id && selectedSmartAlbumID !== null;
-  }
-
-  function mergeReadyDerivatives(assetID: string, ready: GalleryDerivative[]) {
-    smartItems = smartItems.map((item) => {
-      if (item.asset_id !== assetID) return item;
-      const replacements = new Map(ready.map((derivative) => [`${derivative.recipe}:${derivative.format}`, derivative]));
-      const retained = item.derivatives.filter((derivative) => !replacements.has(`${derivative.recipe}:${derivative.format}`));
-      return { ...item, derivatives: [...retained, ...ready] };
-    });
-  }
-
-  function handlePreviewImageError(derivative: GalleryDerivative) {
-    const item = selectedItems.find((candidate) => candidate.asset_id === selectedAssetID);
-    if (!item || derivative.recipe === 'zoom') return;
-    const formats = formatsForRecipe(item, derivative.recipe);
-    const nextFormat = nextFallbackFormat(formats, derivative.format);
-    if (!nextFormat) {
-      previewState = 'error';
-      previewMessage = 'A compatible display-sized preview is unavailable.';
-      return;
-    }
-    const alreadyReady = item.derivatives.some(
-      (candidate) => candidate.recipe === derivative.recipe && candidate.format === nextFormat
-    );
-    if (alreadyReady) {
-      previewState = 'ready';
-      previewMessage = '';
-      return;
-    }
-    previewController?.abort();
-    const controller = new AbortController();
-    previewController = controller;
-    const generation = ++previewGeneration;
-    previewState = 'loading';
-    previewMessage = 'Trying the next compatible display-sized preview…';
-    void preparePreview(item, generation, controller, derivative.recipe, [nextFormat]);
   }
 
   function selectReviewIndex(index: number) {
@@ -595,12 +472,7 @@
   }
 
   function cancelReview() {
-    previewGeneration += 1;
-    previewController?.abort();
-    previewController = null;
     selectedAssetID = null;
-    previewState = 'idle';
-    previewMessage = '';
     reviewOrigin = null;
   }
 
@@ -860,24 +732,10 @@
           {#if itemState === 'loading' && !smartItems.length}<p class="smart-status" role="status">Recalculating results…</p>{:else if itemState === 'error' && !smartItems.length}<p class="smart-status error" role="alert">{message} <button class="quiet-action" type="button" onclick={() => void reloadSelected()}>Reload</button></p>{:else if itemState === 'ready' && !smartItems.length}<p class="smart-status">No currently visible photographs match this definition.</p>{:else}
             <div class:mosaic={layout === 'mosaic'} class:grid={layout === 'grid'} class="photo-grid live-gallery smart-photo-grid" data-thumbnail-size={thumbnailSize}>
               {#each smartItems as item (item.asset_id)}
-                {@const cardRenditions = selectResponsiveCardRenditions(item, layout, thumbnailSize)}
                 <article class="photo-card live-card">
                   <button type="button" aria-label={`Open ${item.filename}`} onclick={(event) => openReview(item, event.currentTarget)}>
                     <span class="photo-surface live-surface" style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${item.width} / ${item.height}`}>
-                      {#if cardRenditions.derivatives.length}
-                        <DerivativeRendition
-                          derivatives={cardRenditions.derivatives}
-                          formats={cardRenditions.formats}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                          objectFit={layout === 'grid' ? 'cover' : 'contain'}
-                          objectPosition={`${item.focal_x * 100}% ${item.focal_y * 100}%`}
-                          responsive={cardRenditions.responsive}
-                        />
-                        <span class="format-chip">{formatLabel(cardRenditions.derivatives, cardRenditions.formats)}</span>
-                      {:else}<span class="preview-pending">Preview queued</span>{/if}
+                      <PhotoPicture photo={item} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
                     </span>
                     {#if showDetails}<span class="photo-caption"><strong>{item.filename}</strong><span>{item.library_name}</span></span>{/if}
                   </button>
@@ -896,8 +754,6 @@
   <ReviewWorkspace
     items={selectedItems}
     {selectedIndex}
-    {previewState}
-    {previewMessage}
     {itemMeta}
     {csrfToken}
     {editableLibraryIDs}
@@ -912,12 +768,10 @@
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}
-    reviewPregenerationEnabled={reviewPregenerationEnabled}
     {browserUploadEnabled}
     {onuploadrequest}
     dynamicMembershipContext={reviewDynamicMembershipContext}
     ondynamicmembershipchange={handleDynamicMembershipChange}
-    onimageerror={handlePreviewImageError}
     onselect={selectReviewIndex}
     onclose={closeReview}
   />

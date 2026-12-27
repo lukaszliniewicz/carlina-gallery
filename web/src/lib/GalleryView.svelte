@@ -5,24 +5,12 @@
   import SourceIntakeActivity from './SourceIntakeActivity.svelte';
   import {
     getTimeline,
-    requestDerivatives,
-    type DerivativeFormat,
-    type GalleryDerivative,
-    type OrdinaryGalleryRecipe,
     type TimelineItem,
     type TimelineQuery
   } from './gallery';
   import { formatCaptureMetadata } from './capture-facts';
-  import DerivativeRendition from './DerivativeRendition.svelte';
-  import { VisiblePreviewController, type VisiblePreview } from './visible-previews';
-  import {
-    formatLabel,
-    formatsForRecipe,
-    initialRequestFormats,
-    cardObjectPosition,
-    nextFallbackFormat,
-    selectResponsiveCardRenditions
-  } from './derivative-renditions';
+  import PhotoPicture from './PhotoPicture.svelte';
+  import { cardSizes } from './previews.svelte';
   import GalleryDisplayControls, { type GalleryLayout, type ThumbnailSize } from './GalleryDisplayControls.svelte';
   import ReviewWorkspace from './ReviewWorkspace.svelte';
   import BulkAnalysisReview from './BulkAnalysisReview.svelte';
@@ -66,10 +54,6 @@
   } from './source-intake-activity';
   import { getSearchResultTimeline, groupSearchResultItems } from './search-results';
   import { groupTimelineItems } from './timeline-grouping';
-  import {
-    TimelineBytePrefetchController,
-    timelineBytePrefetchScopeSignature
-  } from './timeline-byte-prefetch';
   import {
     buildTimelineVirtualLayout,
     calculateTimelineVirtualWindow,
@@ -125,8 +109,6 @@
     onbacktoplaces = () => {},
     onclearsearchresult = () => {},
     onbacktotimeline = () => {},
-    timelineBytePrefetchEnabled = true,
-    ontimelinebyteprefetchchange = () => {},
     onsourcemutationchange = () => {},
     browserUploadEnabled = false,
     onuploadrequest = () => {},
@@ -170,8 +152,6 @@
     onbacktoplaces?: () => void;
     onclearsearchresult?: () => void;
     onbacktotimeline?: () => void;
-    timelineBytePrefetchEnabled?: boolean;
-    ontimelinebyteprefetchchange?: (enabled: boolean) => void;
     onsourcemutationchange?: () => void;
     browserUploadEnabled?: boolean;
     onuploadrequest?: (request: UploadRequest) => void;
@@ -190,14 +170,8 @@
   let folderContext = $state<TimelineFolderContext | null>(null);
   let requestController = $state<AbortController | null>(null);
   let requestGeneration = 0;
-  let timelinePrefetchEpoch = $state(0);
-  let timelineBytePrefetchObjectURLs = $state<ReadonlyMap<string, string>>(new Map());
-  let timelineBytePrefetchSupported = $state<boolean | null>(null);
   let selectedAssetID = $state<string | null>(null);
   let reviewOrigin = $state<TimelineCardIdentity | null>(null);
-  let previewState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let previewMessage = $state('');
-  let previewSequence = 0;
   let observedRefreshGeneration = -1;
   let shownUploadCount = $state(0);
   let reviewCorrectionChanged = false;
@@ -238,22 +212,6 @@
   let sourceIntakeActivityAttempt = 0;
   let sourceIntakeActivityGeneration = 0;
   let observedSourceIntakeLibraryScope = '';
-  const timelineBytePrefetchController = new TimelineBytePrefetchController({
-    onchange: (objectURLs) => {
-      timelineBytePrefetchObjectURLs = objectURLs;
-    },
-    onpause: () => ontimelinebyteprefetchchange(false)
-  });
-  const visiblePreviews = new VisiblePreviewController(() => csrfToken, (expected, ready) => {
-    items = items.map((item) => item.asset_id === expected.asset_id &&
-      item.revision_id === expected.revision_id && item.library_id === expected.library_id
-      ? { ...item, derivatives: [...item.derivatives, ...ready.filter((derivative) => !item.derivatives.some((existing) => existing.id === derivative.id))] }
-      : item);
-  });
-  function registerVisiblePreview(node: HTMLElement, value: VisiblePreview) {
-    return visiblePreviews.register(node, value);
-  }
-  $effect(() => visiblePreviews.setPaused(!enabled || selectedAssetID !== null));
   const groups = $derived(searchResultID
     ? groupSearchResultItems(items)
     : groupTimelineItems(items, placeResultID ? placeResultSort : query.sort));
@@ -327,7 +285,6 @@
   onMount(() => {
     mounted = true;
     shownUploadCount = uploadedPhotoCount;
-    timelineBytePrefetchSupported = timelineBytePrefetchController.start();
     folderContext = initialContext;
     query = defaultTimelineQuery(libraryIDs, initialContext, initialFilter, albumID || undefined);
     observedExternalFilter = JSON.stringify(initialFilter);
@@ -378,34 +335,14 @@
     });
   });
 
-  $effect(() => {
-    timelineBytePrefetchController.setDisplay(layout, thumbnailSize);
-    timelineBytePrefetchController.setScope(timelineBytePrefetchScopeSignature({
-      query,
-      libraryIDs,
-      folderContext,
-      albumID: albumID || undefined,
-      placeResultID: placeResultID || undefined,
-      searchResultID: searchResultID || undefined,
-      layout,
-      thumbnailSize,
-      epoch: timelinePrefetchEpoch
-    }));
-    timelineBytePrefetchController.setEnabled(enabled && timelineBytePrefetchEnabled);
-    timelineBytePrefetchController.setReviewOpen(selected !== null);
-  });
-
   onDestroy(() => {
     requestGeneration += 1;
     requestController?.abort();
     sourceIntakeActivityGeneration += 1;
     sourceIntakeActivityController?.abort();
     if (sourceIntakeActivityTimer) clearTimeout(sourceIntakeActivityTimer);
-    previewSequence += 1;
     batchGeneration += 1;
     batchController?.abort();
-    timelineBytePrefetchController.close();
-    visiblePreviews.close();
   });
 
   $effect(() => {
@@ -601,7 +538,6 @@
 
   async function loadTimeline(reset: boolean) {
     if (!enabled || (!reset && (!nextCursor || loadState === 'loading'))) return;
-    if (reset) timelinePrefetchEpoch += 1;
     const requestedCursor = reset ? '' : nextCursor;
     const { controller, generation } = beginTimelineRequest();
     if (reset) {
@@ -695,10 +631,6 @@
 
   function isSearchResultUnavailable() {
     return timelineError?.code === 'search_result_unavailable' || timelineError?.code === 'invalid_search_result';
-  }
-
-  function registerTimelineCard(node: HTMLElement, item: TimelineItem) {
-    return timelineBytePrefetchController.register(node, item);
   }
 
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
@@ -821,15 +753,12 @@
     shownUploadCount = untrack(() => uploadedPhotoCount);
     requestGeneration += 1;
     requestController?.abort();
-    previewSequence += 1;
     selectedAssetID = null;
     reviewOrigin = null;
     timelinePinnedIdentity = null;
     timelineFocusedIdentity = null;
     timelinePublishedLayout = null;
     pendingTimelineAnchor = null;
-    previewState = 'idle';
-    previewMessage = '';
     selectedBatchItems = [];
     batchStartIdempotencyKey = '';
     placeResultUnavailable = false;
@@ -1105,10 +1034,6 @@
 
   function selectReviewItem(item: TimelineItem) {
     selectedAssetID = item.asset_id;
-    previewState = 'loading';
-    previewMessage = 'Preparing a display-sized preview…';
-    const sequence = ++previewSequence;
-    void prepareLightbox(item, sequence);
   }
 
   function openReview(item: TimelineItem) {
@@ -1135,10 +1060,7 @@
     reviewPreferenceChanged = false;
     reviewLibraryPreferenceChanged = false;
     reviewSourceMutationChanged = false;
-    previewSequence += 1;
     selectedAssetID = null;
-    previewState = 'idle';
-    previewMessage = '';
     const origin = reviewOrigin;
     reviewOrigin = null;
     const refreshRequired = correctionChanged ||
@@ -1177,82 +1099,6 @@
     if (selectedAssetID === null) resetTimelineForQuery();
     else reviewSourceMutationChanged = true;
     onsourcemutationchange();
-  }
-
-  async function prepareLightbox(item: TimelineItem, sequence: number) {
-    const recipe: OrdinaryGalleryRecipe = 'lightbox';
-    return preparePreview(item, sequence, recipe, initialRequestFormats(item, recipe));
-  }
-
-  async function preparePreview(
-    item: TimelineItem,
-    sequence: number,
-    recipe: OrdinaryGalleryRecipe,
-    formats: DerivativeFormat[]
-  ) {
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, recipe, formats, csrfToken);
-        if (sequence !== previewSequence || selected?.asset_id !== item.asset_id) return;
-        const ready = result.items.flatMap((candidate) => candidate.derivative ?? []);
-        if (ready.length) {
-          mergeReadyDerivatives(item.asset_id, ready);
-          previewState = 'ready';
-          previewMessage = '';
-        }
-        const pending = result.items.some((candidate) => candidate.state === 'queued' || candidate.state === 'processing');
-        if (!pending) {
-          if (!ready.length) {
-            previewState = 'error';
-            previewMessage = 'The larger preview could not be generated; the catalogue rendition remains available.';
-          }
-          return;
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-      }
-      if (sequence === previewSequence && previewState === 'loading') {
-        previewMessage = 'The larger preview is still processing; the catalogue rendition remains available.';
-      }
-    } catch {
-      if (sequence !== previewSequence) return;
-      previewState = 'error';
-      previewMessage = 'The larger preview could not be requested; the catalogue rendition remains available.';
-    }
-  }
-
-  function mergeReadyDerivatives(assetID: string, ready: GalleryDerivative[]) {
-    items = items.map((item) => {
-      if (item.asset_id !== assetID) return item;
-      const replacements = new Map(ready.map((derivative) => [`${derivative.recipe}:${derivative.format}`, derivative]));
-      const retained = item.derivatives.filter(
-        (derivative) => !replacements.has(`${derivative.recipe}:${derivative.format}`)
-      );
-      return { ...item, derivatives: [...retained, ...ready] };
-    });
-  }
-
-  function handlePreviewImageError(derivative: GalleryDerivative) {
-    const item = selected;
-    if (!item || derivative.recipe === 'zoom') return;
-    const formats = formatsForRecipe(item, derivative.recipe);
-    const nextFormat = nextFallbackFormat(formats, derivative.format);
-    if (!nextFormat) {
-      previewState = 'error';
-      previewMessage = 'A compatible display-sized preview is unavailable.';
-      return;
-    }
-    const alreadyReady = item.derivatives.some(
-      (candidate) => candidate.recipe === derivative.recipe && candidate.format === nextFormat
-    );
-    if (alreadyReady) {
-      previewState = 'ready';
-      previewMessage = '';
-      return;
-    }
-    previewState = 'loading';
-    previewMessage = 'Trying the next compatible display-sized preview…';
-    const sequence = ++previewSequence;
-    void preparePreview(item, sequence, derivative.recipe, [nextFormat]);
   }
 
 </script>
@@ -1302,18 +1148,6 @@
     <div id="gallery-display-options" class="gallery-options-popover" popover="auto" role="region" aria-label="Gallery display options">
       <strong>Display options</strong>
       <button class="secondary-action" type="button" disabled={!enabled || loadState === 'loading' || batchFlowState === 'starting'} onclick={() => resetTimelineForQuery(true)}>Refresh photographs</button>
-    <button
-      class="secondary-action"
-      type="button"
-      disabled={!enabled || timelineBytePrefetchSupported === false}
-      onclick={() => ontimelinebyteprefetchchange(!timelineBytePrefetchEnabled)}
-      aria-pressed={timelineBytePrefetchSupported !== false && timelineBytePrefetchEnabled}
-      title={timelineBytePrefetchSupported === false
-        ? 'Load ahead is unavailable in this browser'
-        : 'Load one browser viewport ahead'}
-    >
-      Load ahead · {timelineBytePrefetchSupported === false ? 'Unavailable' : timelineBytePrefetchEnabled ? 'On' : 'Off'}
-    </button>
     <GalleryDisplayControls
       {layout}
       {showDetails}
@@ -1516,11 +1350,8 @@
         </div>
         {#each group.cards as card (timelineIdentityKey(card.identity))}
           {@const item = card.item}
-          {@const cardRenditions = selectResponsiveCardRenditions(item, layout, thumbnailSize)}
           <article
             class="photo-card live-card timeline-virtual-card"
-            use:registerTimelineCard={item}
-            use:registerVisiblePreview={{ item, recipe: layout === 'grid' ? 'dense' : 'catalogue', ready: cardRenditions.derivatives.length > 0 }}
             style:left={`${card.x}px`}
             style:top={`${card.y - group.y}px`}
             style:width={`${card.width}px`}
@@ -1550,23 +1381,7 @@
                 class="photo-surface live-surface"
                 style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${item.width} / ${item.height}`}
               >
-                {#if cardRenditions.derivatives.length}
-                  <DerivativeRendition
-                    derivatives={cardRenditions.derivatives}
-                    formats={cardRenditions.formats}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    draggable={false}
-                    objectFit={layout === 'grid' ? 'cover' : 'contain'}
-                    objectPosition={cardObjectPosition(item, layout, cardRenditions.recipe)}
-                    responsive={cardRenditions.responsive}
-                    objectURLOverrides={timelineBytePrefetchObjectURLs}
-                  />
-                  <span class="format-chip">{formatLabel(cardRenditions.derivatives, cardRenditions.formats)}</span>
-                {:else}
-                  <span class="preview-pending">Preview queued</span>
-                {/if}
+                <PhotoPicture photo={item} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
               </span>
               {#if showDetails}
                 <span class="photo-caption"><strong>{item.filename}</strong><span>{itemMeta(item)}</span></span>
@@ -1602,8 +1417,6 @@
   <ReviewWorkspace
     {items}
     {selectedIndex}
-    {previewState}
-    {previewMessage}
     {itemMeta}
     {csrfToken}
     {editableLibraryIDs}
@@ -1620,7 +1433,6 @@
     {sourceMutationEnabled}
     {browserUploadEnabled}
     {onuploadrequest}
-    onimageerror={handlePreviewImageError}
     oncorrectionchange={handleCorrectionChange}
     onpreferencechange={handlePreferenceChange}
     onlibrarypreferencechange={handleLibraryPreferenceChange}

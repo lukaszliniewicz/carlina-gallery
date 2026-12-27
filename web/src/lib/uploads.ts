@@ -565,7 +565,7 @@ function clampUnit(value: number) {
   return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
 }
 
-function formatBytes(value: number) {
+export function formatBytes(value: number) {
   if (value < 1024 * 1024) return `${Math.max(1, Math.floor(value / 1024))} KB`;
   return `${(value / (1024 * 1024)).toFixed(value >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
 }

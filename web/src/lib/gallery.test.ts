@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  derivativeURL,
   deepZoomCacheURL,
   deepZoomInfoURL,
   deepZoomServiceURL,
@@ -15,7 +14,6 @@ import {
   originalURL,
   prepareDeepZoom,
   reclaimDeepZoomCache,
-  requestDerivatives,
   type Fetcher
 } from './gallery';
 import { encodeCatalogExpression } from './catalog-query';
@@ -33,19 +31,7 @@ const timeline = {
       captured_at: '2026-08-04T11:00:00Z',
       created_at: '2026-08-04T12:00:00Z',
       date_basis: 'capture',
-      focal_x: 0.5,
-      focal_y: 0.5,
-      derivatives: [
-        {
-          id: 'derivative-id',
-          recipe: 'catalogue',
-          format: 'jxl',
-          media_type: 'image/jxl',
-          width: 768,
-          height: 512,
-          bytes: 12345
-        }
-      ]
+      previews: { small: { id: 'preview-id', width: 540, height: 360 } }
     }
   ],
   next_cursor: 'next-page'
@@ -111,7 +97,6 @@ describe('gallery API client', () => {
         credentials: 'same-origin',
         headers: {
           Accept: 'application/json',
-          'X-Carlina-Derivative-Negotiation': '3',
           'X-Carlina-Capture-Facts': '3'
         }
       })
@@ -280,53 +265,6 @@ describe('gallery API client', () => {
     await expect(getTimeline({}, fetcher)).rejects.toThrow('invalid timeline');
   });
 
-  it('strictly accepts the current v3 derivative negotiation and keeps it optional for legacy items', async () => {
-    const advertised = {
-      ...timeline,
-      items: [
-        {
-          ...timeline.items[0],
-          derivative_negotiation: {
-            policy_version: 3,
-            catalogue_formats: ['jpeg', 'avif'],
-            browsing_formats: ['avif', 'jpeg']
-          }
-        }
-      ]
-    };
-    await expect(getTimeline({}, async () => new Response(JSON.stringify(advertised), { status: 200 }))).resolves.toEqual(advertised);
-  });
-
-  it('decodes a ready historical v2 zoom derivative without exposing it to the v3 contract', async () => {
-    const historical = {
-      ...timeline,
-      items: [{
-        ...timeline.items[0],
-        derivative_negotiation: {
-          policy_version: 2,
-          catalogue_formats: ['jpeg'],
-          browsing_formats: ['avif', 'jpeg']
-        },
-        derivatives: [{
-          id: 'historical-zoom-avif',
-          recipe: 'zoom',
-          format: 'avif',
-          media_type: 'image/avif',
-          width: 4096,
-          height: 2731,
-          bytes: 999
-        }]
-      }]
-    };
-    await expect(getTimeline({}, async () => new Response(JSON.stringify(historical), { status: 200 }))).resolves.toEqual(historical);
-
-    const v3 = {
-      ...historical,
-      items: [{ ...historical.items[0], derivative_negotiation: { ...historical.items[0].derivative_negotiation, policy_version: 3 } }]
-    };
-    await expect(getTimeline({}, async () => new Response(JSON.stringify(v3), { status: 200 }))).rejects.toThrow('invalid timeline');
-  });
-
   it('accepts both the legacy item shape and the closed capture-fact projection shapes', () => {
     const legacy = timeline.items[0];
     const exifOffset = {
@@ -384,35 +322,7 @@ describe('gallery API client', () => {
     expect(isTimelineItem(candidate)).toBe(false);
   });
 
-  it.each([
-    {
-      policy_version: 4,
-      catalogue_formats: ['jpeg'],
-      browsing_formats: ['avif']
-    },
-    {
-      policy_version: 3,
-      catalogue_formats: ['jpeg', 'jpeg'],
-      browsing_formats: ['avif']
-    },
-    {
-      policy_version: 3,
-      catalogue_formats: [],
-      browsing_formats: ['avif']
-    },
-    {
-      policy_version: 3,
-      catalogue_formats: ['jpeg'],
-      browsing_formats: ['avif'],
-      extra: true
-    }
-  ])('rejects malformed derivative negotiation %#', async (derivative_negotiation) => {
-    const malformed = { ...timeline, items: [{ ...timeline.items[0], derivative_negotiation }] };
-    await expect(getTimeline({}, async () => new Response(JSON.stringify(malformed), { status: 200 }))).rejects.toThrow('invalid timeline');
-  });
-
   it('keeps opaque object identities in same-origin paths', () => {
-    expect(derivativeURL('id/with slash')).toBe('/api/v1/gallery/derivatives/id%2Fwith%20slash');
     expect(originalURL('asset/with slash')).toBe('/api/v1/gallery/assets/asset%2Fwith%20slash/original');
     expect(originalURL('asset/with slash', 'revision/with slash')).toBe(
       '/api/v1/gallery/assets/asset%2Fwith%20slash/original?revision_id=revision%2Fwith%20slash'
@@ -420,62 +330,6 @@ describe('gallery API client', () => {
     expect(deepZoomServiceURL('asset/with slash')).toBe('/api/v1/gallery/assets/asset%2Fwith%20slash/deep-zoom');
     expect(deepZoomInfoURL('asset/with slash')).toBe('/api/v1/gallery/assets/asset%2Fwith%20slash/deep-zoom/info.json');
     expect(deepZoomCacheURL('asset/with slash')).toBe('/api/v1/gallery/assets/asset%2Fwith%20slash/deep-zoom/cache');
-  });
-
-  it('requests only named policy variants with the in-memory CSRF token', async () => {
-    const result = {
-      asset_id: 'asset-id',
-      revision_id: 'revision-id',
-      recipe: 'lightbox',
-      created: true,
-      items: [{ format: 'jxl', media_type: 'image/jxl', state: 'queued' }]
-    };
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(result), {
-        status: 202,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-
-    await expect(requestDerivatives('asset/one', 'lightbox', ['jxl'], 'csrf-token', fetcher)).resolves.toEqual(result);
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe('/api/v1/gallery/assets/asset%2Fone/derivatives');
-    expect(init).toEqual(
-      expect.objectContaining({
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: expect.objectContaining({
-          'X-Carlina-Derivative-Negotiation': '3',
-          'X-CSRF-Token': 'csrf-token'
-        }),
-        body: JSON.stringify({ recipe: 'lightbox', formats: ['jxl'] })
-      })
-    );
-  });
-
-  it('marks only advisory adjacent work as a pregenerate request', async () => {
-    const result = {
-      asset_id: 'asset-id',
-      revision_id: 'revision-id',
-      recipe: 'lightbox',
-      created: false,
-      items: [{ format: 'avif', media_type: 'image/avif', state: 'ready', derivative: { id: 'd', recipe: 'lightbox', format: 'avif', media_type: 'image/avif', width: 1200, height: 800, bytes: 1 } }]
-    };
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(result), { status: 200 }));
-
-    await requestDerivatives('asset/one', 'lightbox', ['avif'], 'csrf-token', fetcher, { intent: 'pregenerate' });
-
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe('/api/v1/gallery/assets/asset%2Fone/derivatives');
-    expect(init).toEqual(
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          'X-Carlina-Derivative-Negotiation': '3',
-          'X-CSRF-Token': 'csrf-token'
-        }),
-        body: JSON.stringify({ recipe: 'lightbox', formats: ['avif'], intent: 'pregenerate' })
-      })
-    );
   });
 
   it('loads a strict revision-bound download manifest only from the scoped endpoint', async () => {
@@ -488,15 +342,7 @@ describe('gallery API client', () => {
       bytes: 3_145_728,
       width: 5200,
       height: 3700,
-      range_supported: true,
-      derivative_downloads_state: 'available',
-      derivatives: [{
-        purpose: 'review_size', recipe: 'lightbox', format: 'avif', media_type: 'image/avif', state: 'ready',
-        width: 1440, height: 960, bytes: 1234,
-        url: '/api/v1/gallery/derivatives/00000000-0000-4000-8000-000000000003'
-      }, {
-        purpose: 'screen_size', recipe: 'screen', format: 'jpeg', media_type: 'image/jpeg', state: 'queueable'
-      }]
+      range_supported: true
     };
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(options), { status: 200 }));
 
@@ -557,26 +403,11 @@ describe('gallery API client', () => {
     expect(isDownloadManifest(options)).toBe(false);
   });
 
-  it('rejects duplicate, cross-purpose, stale-ready, and unavailable manifest choices', () => {
-    const base = {
-      asset_id: '00000000-0000-4000-8000-000000000001', revision_id: '00000000-0000-4000-8000-000000000002',
-      filename: 'safe.nef', media_type: 'image/x-nikon-nef', bytes: 1, width: 1, height: 1, range_supported: true,
-      derivative_downloads_state: 'available',
-      derivatives: [{ purpose: 'review_size', recipe: 'lightbox', format: 'jpeg', media_type: 'image/jpeg', state: 'queueable' }]
-    };
-    expect(isDownloadManifest(base)).toBe(true);
-    expect(isDownloadManifest({ ...base, derivatives: [...base.derivatives, ...base.derivatives] })).toBe(false);
-    expect(isDownloadManifest({ ...base, derivatives: [{ ...base.derivatives[0], purpose: 'screen_size' }] })).toBe(false);
-    expect(isDownloadManifest({ ...base, derivatives: [{ ...base.derivatives[0], state: 'ready' }] })).toBe(false);
-    expect(isDownloadManifest({ ...base, derivatives: [] })).toBe(false);
-    expect(isDownloadManifest({ ...base, derivative_downloads_state: 'unavailable', derivatives: base.derivatives })).toBe(false);
-  });
-
   it('rejects a manifest that does not bind to the visible current revision', async () => {
     const assetID = '00000000-0000-4000-8000-000000000001';
     const payload = {
       asset_id: assetID, revision_id: '00000000-0000-4000-8000-000000000002', filename: 'safe.jpg', media_type: 'image/jpeg',
-      bytes: 1, width: 1, height: 1, range_supported: true, derivative_downloads_state: 'unavailable', derivatives: []
+      bytes: 1, width: 1, height: 1, range_supported: true
     };
     await expect(getDownloadManifest(assetID, async () => new Response(JSON.stringify(payload)), undefined,
       '00000000-0000-4000-8000-000000000003')).rejects.toThrow('invalid download manifest');

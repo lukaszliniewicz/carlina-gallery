@@ -13,9 +13,7 @@ const item = {
   height: 800,
   created_at: '2026-08-04T12:00:00Z',
   date_basis: 'import_fallback' as const,
-  focal_x: 0.5,
-  focal_y: 0.5,
-  derivatives: []
+  previews: {}
 } satisfies Omit<TimelineItem, 'captured_at' | 'captured_local' | 'capture_provenance'>;
 
 describe('capture fact presentation', () => {

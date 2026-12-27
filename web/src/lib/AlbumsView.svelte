@@ -17,20 +17,10 @@
     updateAlbum
   } from './albums';
   import {
-    requestDerivatives,
-    type GalleryDerivative,
-    type OrdinaryGalleryRecipe,
     type TimelineItem
   } from './gallery';
-  import {
-    formatLabel,
-    formatsForRecipe,
-    initialRequestFormats,
-    nextFallbackFormat,
-    selectRecipeRenditions,
-    selectResponsiveCardRenditions
-  } from './derivative-renditions';
-  import DerivativeRendition from './DerivativeRendition.svelte';
+  import PhotoPicture from './PhotoPicture.svelte';
+  import { cardSizes } from './previews.svelte';
   import ActionIcon from './ActionIcon.svelte';
   import PhotoOptionsMenu from './PhotoOptionsMenu.svelte';
   import GalleryDisplayControls, { type GalleryLayout, type ThumbnailSize } from './GalleryDisplayControls.svelte';
@@ -53,7 +43,6 @@
     libraryPreferencesEnabled = false,
     preferencesEnabled = false,
     sourceMutationEnabled = false,
-    reviewPregenerationEnabled = true,
     taxonomyTagsEnabled = false,
     albumWriteLibraryIDs = [],
     layout = 'mosaic',
@@ -81,7 +70,6 @@
     libraryPreferencesEnabled?: boolean;
     preferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
-    reviewPregenerationEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     albumWriteLibraryIDs?: string[];
     layout?: GalleryLayout;
@@ -125,9 +113,6 @@
   let observedLibraryIDs = '';
   let selectedAssetID = $state<string | null>(null);
   let reviewOrigin = $state<HTMLButtonElement | null>(null);
-  let previewState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let previewMessage = $state('');
-  let previewGeneration = 0;
   let reviewSourceMutationChanged = false;
   let sourceMutationRefreshRunning = false;
   let sourceMutationRefreshQueued = false;
@@ -151,7 +136,6 @@
       mounted = false;
       requestGeneration += 1;
       requestController?.abort();
-      previewGeneration += 1;
     };
   });
 
@@ -279,9 +263,6 @@
     itemCursor = '';
     selectedAssetID = null;
     reviewOrigin = null;
-    previewState = 'idle';
-    previewMessage = '';
-    previewGeneration += 1;
   }
 
   async function create(event: SubmitEvent) {
@@ -407,81 +388,6 @@
 
   function selectReviewItem(item: TimelineItem) {
     selectedAssetID = item.asset_id;
-    previewState = 'loading';
-    previewMessage = 'Preparing a display-sized preview…';
-    const generation = ++previewGeneration;
-    const recipe: OrdinaryGalleryRecipe = 'lightbox';
-    void preparePreview(item, generation, recipe, initialRequestFormats(item, recipe));
-  }
-
-  async function preparePreview(
-    item: TimelineItem,
-    generation: number,
-    recipe: OrdinaryGalleryRecipe,
-    formats: GalleryDerivative['format'][]
-  ) {
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, recipe, formats, csrfToken, fetch);
-        if (generation !== previewGeneration || selectedAssetID !== item.asset_id) return;
-        const ready = result.items.flatMap((candidate) => candidate.derivative ?? []);
-        if (ready.length) {
-          mergeReadyDerivatives(item.asset_id, ready);
-          previewState = 'ready';
-          previewMessage = '';
-        }
-        const pending = result.items.some((candidate) => candidate.state === 'queued' || candidate.state === 'processing');
-        if (!pending) {
-          if (!ready.length) {
-            previewState = 'error';
-            previewMessage = 'The larger preview could not be generated; the available album rendition remains usable.';
-          }
-          return;
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-      }
-      if (generation === previewGeneration && previewState === 'loading') {
-        previewMessage = 'The larger preview is still processing; the available album rendition remains usable.';
-      }
-    } catch (error) {
-      if (expireSession(error)) return;
-      if (generation !== previewGeneration || selectedAssetID !== item.asset_id) return;
-      previewState = 'error';
-      previewMessage = 'The larger preview could not be requested; the available album rendition remains usable.';
-    }
-  }
-
-  function mergeReadyDerivatives(assetID: string, ready: GalleryDerivative[]) {
-    albumItems = albumItems.map((entry) => {
-      if (entry.item.asset_id !== assetID) return entry;
-      const replacements = new Map(ready.map((derivative) => [`${derivative.recipe}:${derivative.format}`, derivative]));
-      const retained = entry.item.derivatives.filter((derivative) => !replacements.has(`${derivative.recipe}:${derivative.format}`));
-      return { ...entry, item: { ...entry.item, derivatives: [...retained, ...ready] } };
-    });
-  }
-
-  function handlePreviewImageError(derivative: GalleryDerivative) {
-    const item = selectedItems.find((candidate) => candidate.asset_id === selectedAssetID);
-    if (!item || derivative.recipe === 'zoom') return;
-    const formats = formatsForRecipe(item, derivative.recipe);
-    const nextFormat = nextFallbackFormat(formats, derivative.format);
-    if (!nextFormat) {
-      previewState = 'error';
-      previewMessage = 'A compatible display-sized preview is unavailable.';
-      return;
-    }
-    const alreadyReady = item.derivatives.some(
-      (candidate) => candidate.recipe === derivative.recipe && candidate.format === nextFormat
-    );
-    if (alreadyReady) {
-      previewState = 'ready';
-      previewMessage = '';
-      return;
-    }
-    previewState = 'loading';
-    previewMessage = 'Trying the next compatible display-sized preview…';
-    const generation = ++previewGeneration;
-    void preparePreview(item, generation, derivative.recipe, [nextFormat]);
   }
 
   function selectReviewIndex(index: number) {
@@ -493,9 +399,6 @@
     const sourceMutationChanged = reviewSourceMutationChanged;
     reviewSourceMutationChanged = false;
     selectedAssetID = null;
-    previewGeneration += 1;
-    previewState = 'idle';
-    previewMessage = '';
     reviewOrigin?.focus();
     reviewOrigin = null;
     if (sourceMutationChanged) refreshAlbumAfterSourceMutation();
@@ -548,9 +451,6 @@
       await loadItems(true, controller, generation);
       if (selectedAssetID && !albumItems.some((entry) => entry.item.asset_id === selectedAssetID)) {
         selectedAssetID = null;
-        previewGeneration += 1;
-        previewState = 'idle';
-        previewMessage = '';
       }
     } catch (error) {
       if (expireSession(error)) return;
@@ -624,13 +524,10 @@
         </div></header>
         {#if commandMessage}<p class:form-message={true} class:error={commandMessage.includes('could not') || commandMessage.includes('changed')} role="status">{commandMessage}</p>{/if}
         {#if albumCoversEnabled && selectedAlbum.cover}
-          {@const coverRenditions = selectRecipeRenditions(selectedAlbum.cover, ['catalogue', 'dense', 'micro'])}
           <section class="album-cover-card" aria-labelledby="album-cover-title">
-            <div class="album-cover-heading"><div><span class="eyebrow">Current cover</span><h3 id="album-cover-title">{selectedAlbum.cover.filename}</h3></div><span>Authorized preview</span></div>
+            <h3 id="album-cover-title">Cover: {selectedAlbum.cover.filename}</h3>
             <div class="album-cover-preview" style:aspect-ratio={`${selectedAlbum.cover.width} / ${selectedAlbum.cover.height}`}>
-              {#if coverRenditions.derivatives.length}
-                <DerivativeRendition derivatives={coverRenditions.derivatives} formats={coverRenditions.formats} alt={`Album cover: ${selectedAlbum.cover.filename}`} loading="lazy" decoding="async" objectPosition={`${selectedAlbum.cover.focal_x * 100}% ${selectedAlbum.cover.focal_y * 100}%`} />
-              {:else}<span class="preview-pending">Cover preview queued</span>{/if}
+              <PhotoPicture photo={selectedAlbum.cover} alt={`Album cover: ${selectedAlbum.cover.filename}`} sizes="auto, 320px" />
             </div>
           </section>
         {/if}
@@ -640,24 +537,10 @@
         {:else}
           <div class:mosaic={layout === 'mosaic'} class:grid={layout === 'grid'} class="photo-grid live-gallery album-photo-grid" data-thumbnail-size={thumbnailSize}>
             {#each albumItems as entry, index (entry.item.asset_id)}
-              {@const cardRenditions = selectResponsiveCardRenditions(entry.item, layout, thumbnailSize)}
               <article class="photo-card live-card">
                 <button type="button" aria-label={`Open ${entry.item.filename}`} onclick={(event) => selectReview(entry.item, event.currentTarget)}>
                   <span class="photo-surface live-surface" style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${entry.item.width} / ${entry.item.height}`}>
-                    {#if cardRenditions.derivatives.length}
-                      <DerivativeRendition
-                        derivatives={cardRenditions.derivatives}
-                        formats={cardRenditions.formats}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        objectFit={layout === 'grid' ? 'cover' : 'contain'}
-                        objectPosition={`${entry.item.focal_x * 100}% ${entry.item.focal_y * 100}%`}
-                        responsive={cardRenditions.responsive}
-                      />
-                      <span class="format-chip">{formatLabel(cardRenditions.derivatives, cardRenditions.formats)}</span>
-                    {:else}<span class="preview-pending">Preview queued</span>{/if}
+                    <PhotoPicture photo={entry.item} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
                   </span>
                   {#if showDetails}
                     <span class="photo-caption"><strong>{entry.item.filename}</strong><span>#{entry.ordinal} · {entry.item.library_name}</span>{#if albumCaptionsEnabled && entry.caption}<span class="album-member-caption">{entry.caption}</span>{/if}</span>
@@ -701,7 +584,6 @@
       {preferencesEnabled}
       {libraryPreferencesEnabled}
       {sourceMutationEnabled}
-      {reviewPregenerationEnabled}
       smartAlbumWriteLibraryIDs={albumWriteLibraryIDs}
       {browserUploadEnabled}
       {onuploadrequest}
@@ -714,8 +596,6 @@
   <ReviewWorkspace
     items={selectedItems}
     {selectedIndex}
-    {previewState}
-    {previewMessage}
     {itemMeta}
     {csrfToken}
     {editableLibraryIDs}
@@ -730,10 +610,8 @@
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}
-    {reviewPregenerationEnabled}
     {browserUploadEnabled}
     {onuploadrequest}
-    onimageerror={handlePreviewImageError}
     onselect={selectReviewIndex}
     onalbummembershipchange={() => void refreshAlbumAfterMembershipChange()}
     onsourcemutationchange={handleSourceMutationChange}
@@ -773,12 +651,8 @@
   .album-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; }
   .album-actions > button { min-height: 30px; padding: 0 9px; font-size: 10px; }
   .album-cover-card { display: grid; gap: 8px; max-width: 390px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--purple-soft); }
-  .album-cover-heading { display: flex; align-items: end; justify-content: space-between; gap: 10px; }
-  .album-cover-heading h3 { margin: 3px 0 0; overflow: hidden; color: var(--ink); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-  .album-cover-heading > span { color: var(--ink-muted); font-size: 9px; }
+  .album-cover-card h3 { margin: 0; overflow: hidden; color: var(--ink); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .album-cover-preview { display: grid; place-items: center; overflow: hidden; min-height: 90px; max-height: 220px; border-radius: 6px; background: color-mix(in srgb, var(--paper) 75%, var(--ink)); }
-  .album-cover-preview :global(picture), .album-cover-preview :global(img) { display: block; width: 100%; height: 100%; }
-  .album-cover-preview :global(img) { object-fit: cover; }
   .album-photo-grid { margin-top: 2px; }
   .album-reorder-controls { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 5px; }
   .album-reorder-controls button { min-height: 27px; padding: 0 6px; font-size: 9px; }

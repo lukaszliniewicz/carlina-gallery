@@ -4,16 +4,12 @@
   import PhotoAnalysisDetails from './PhotoAnalysisDetails.svelte';
 
   import {
-    derivativeURL,
     getDownloadManifest,
     getDeepZoomInfo,
     originalURL,
     prepareDeepZoom,
     reclaimDeepZoomCache,
-    requestDerivatives,
     type DeepZoomInfo,
-    type DerivativeDownloadChoice,
-    type GalleryDerivative,
     type DownloadManifest,
     type TimelineItem
   } from './gallery';
@@ -25,21 +21,14 @@
     type NativeFullscreenTarget
   } from './native-fullscreen';
   import DeepZoomViewer from './DeepZoomViewer.svelte';
-  import DerivativeRendition from './DerivativeRendition.svelte';
+  import PhotoPicture from './PhotoPicture.svelte';
   import ReviewFilmstrip from './ReviewFilmstrip.svelte';
+  import { pictureChoices, previewStore, previewURL } from './previews.svelte';
   import { PreviewInteractions } from './preview-interactions';
   import {
     REVIEW_FILMSTRIP_SIDE_MEDIA_QUERY,
     type ReviewFilmstripPosition
   } from './review-filmstrip';
-  import { ReviewBytePrefetchController } from './review-byte-prefetch';
-  import { addFailedRenditionURL, formatsForRecipe, selectRecipeRenditions } from './derivative-renditions';
-  import {
-    emptyReviewFullscreenFailureState,
-    recordReviewFullscreenFailure,
-    selectReviewFullscreenFallback,
-    type ReviewFullscreenFailureState
-  } from './review-fullscreen-failures';
   import {
     isReviewShortcutEditableTarget,
     moveReviewIndex,
@@ -53,13 +42,6 @@
     transitionReviewTouch,
     type ReviewTouchState
   } from './review-touch-navigation';
-  import {
-    clearReviewPregeneration,
-    reviewPregenerationItems,
-    selectAdjacentReviewPregenerates,
-    updateReviewPregeneration,
-    type ReviewPregenerateTarget
-  } from './review-pregenerate';
   import {
     captureDateCorrectionErrorMessage,
     formatUTCOffset,
@@ -128,17 +110,14 @@
     type SourceMutationStatus
   } from './source-mutation';
   import { pollSourceMutationStatuses } from './source-mutation-polling';
-  import type { UploadRequest } from './uploads';
+  import { formatBytes, type UploadRequest } from './uploads';
 
-  const derivativeDownloadPurposes = ['library_preview', 'review_size', 'screen_size'] as const;
   const reviewAlbumPageLimit = 200;
   const reviewAlbumMaximum = 1000;
 
   let {
     items,
     selectedIndex,
-    previewState,
-    previewMessage,
     itemMeta,
     csrfToken = '',
     editableLibraryIDs = [],
@@ -153,9 +132,7 @@
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
-    reviewPregenerationEnabled = true,
     contextDescription = '',
-    onimageerror,
     onselect,
     onclose,
     oncorrectionchange = () => {},
@@ -170,8 +147,6 @@
   }: {
     items: TimelineItem[];
     selectedIndex: number;
-    previewState: 'idle' | 'loading' | 'ready' | 'error';
-    previewMessage: string;
     itemMeta: (item: TimelineItem) => string;
     csrfToken?: string;
     editableLibraryIDs?: string[];
@@ -186,10 +161,8 @@
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
-    reviewPregenerationEnabled?: boolean;
     /** Optional caller-owned scope description; it does not change Review authority. */
     contextDescription?: string;
-    onimageerror: (derivative: GalleryDerivative) => void;
     onselect: (index: number) => void;
     onclose: () => void;
     oncorrectionchange?: () => void;
@@ -205,20 +178,8 @@
 
   let dialog = $state<HTMLDialogElement>();
   let closeButton = $state<HTMLButtonElement>();
-  let failedAssetID = $state<string | null>(null);
-  let failedURLs = $state<Set<string>>(new Set());
-  let failedFormats = $state<Set<GalleryDerivative['format']>>(new Set());
-  let originalRequestController = $state<AbortController | null>(null);
-  let originalRequestGeneration = $state(0);
-  let originalSelectionKey = $state<string | null>(null);
-  let originalState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let originalOptions = $state<DownloadManifest | null>(null);
-  let downloadPrepareController = $state<AbortController | null>(null);
-  let downloadPrepareGeneration = $state(0);
-  let downloadPurpose = $state<DerivativeDownloadChoice['purpose'] | null>(null);
-  let downloadFormat = $state<DerivativeDownloadChoice['format'] | null>(null);
-  let downloadMessage = $state('');
-  let downloadPreparing = $state(false);
+  let downloadOpen = $state(false);
+  let original = $state<DownloadManifest | null>(null);
   let deepZoomController = $state<AbortController | null>(null);
   let deepZoomGeneration = $state(0);
   let deepZoomSelectionKey = $state<string | null>(null);
@@ -241,14 +202,10 @@
   let ordinaryFullscreenAvailable = $state(false);
   let ordinaryFullscreenRequestPending = $state(false);
   let ordinaryFullscreenActive = $state(false);
-  let ordinaryFullscreenState = $state<'idle' | 'preparing' | 'ready' | 'error' | 'unavailable'>('idle');
   let ordinaryFullscreenMessage = $state('');
-  let ordinaryFullscreenDerivative = $state<GalleryDerivative | null>(null);
-  let ordinaryFullscreenController = $state<AbortController | null>(null);
   let ordinaryFullscreenGeneration = $state(0);
   let ordinaryFullscreenSelectionKey = $state<string | null>(null);
   let ordinaryFullscreenPendingSelectionKey = $state<string | null>(null);
-  let ordinaryFullscreenFailures = $state<ReviewFullscreenFailureState>(emptyReviewFullscreenFailureState());
   let correctionController: AbortController | null = null;
   let correctionGeneration = 0;
   let correctionState = $state<'idle' | 'loading' | 'ready' | 'saving' | 'error' | 'conflict'>('idle');
@@ -307,19 +264,6 @@
   let sourceMutationMessage = $state('');
   let sourceMutationConfirmation = $state<SourceMutationLifecycleState | null>(null);
   let mounted = false;
-  let pregenerateController = $state<AbortController | null>(null);
-  let pregenerateRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  let pregenerateDesiredTargets: ReviewPregenerateTarget[] = [];
-  let pregenerateDesiredSignature = '';
-  let pregenerateAppliedSignature = '';
-  let pregenerateRequestRunning = false;
-  let pregenerateGeneration = 0;
-  let pregenerateEnabled = $state(false);
-  let pregenerateMessage = $state('');
-  let bytePrefetchController = $state<ReviewBytePrefetchController | null>(null);
-  let bytePrefetchEnabled = $state(true);
-  let bytePrefetchObjectURLs = $state<ReadonlyMap<string, string>>(new Map());
-  let bytePrefetchMessage = $state('');
   let filmstripPosition = $state<ReviewFilmstripPosition>('bottom');
   let sideFilmstripAvailable = $state(false);
   let reviewTouchState = $state<ReviewTouchState>(idleReviewTouchState());
@@ -348,9 +292,7 @@
     // selection so hiding the panel cannot cancel a committed edit's refresh.
     if (detailsOpen) detailsRequestedKey = detailSelectionKey;
   });
-  const selectedRenditions = $derived(
-    selected ? selectRecipeRenditions(selected, ['lightbox', 'screen', 'catalogue', 'dense', 'micro']) : null
-  );
+  const selectedPreviews = $derived(selected ? previewStore.of(selected) : {});
   const total = $derived(items.length);
   const correctionEditable = $derived(
     captureDateCorrectionEnabled && !!selected && editableLibraryIDs.includes(selected.library_id)
@@ -387,14 +329,6 @@
       return !node || node.deprecated === true || !taxonomyLeaves.some((leaf) => leaf.id === tag.node_id);
     })
   );
-
-  $effect(() => {
-    const assetID = selected?.asset_id ?? null;
-    if (assetID === failedAssetID) return;
-    failedAssetID = assetID;
-    failedURLs = new Set();
-    failedFormats = new Set();
-  });
 
   $effect(() => {
     const item = detailItem;
@@ -555,21 +489,7 @@
   });
 
   $effect(() => {
-    const selectionKey = selected ? `${selected.asset_id}\u0000${selected.revision_id}` : null;
-    if (selectionKey === originalSelectionKey) return;
-    originalSelectionKey = selectionKey;
-    originalRequestGeneration += 1;
-    originalRequestController?.abort();
-    originalRequestController = null;
-    downloadPrepareGeneration += 1;
-    downloadPrepareController?.abort();
-    downloadPrepareController = null;
-    originalState = 'idle';
-    originalOptions = null;
-    downloadPurpose = null;
-    downloadFormat = null;
-    downloadMessage = '';
-    downloadPreparing = false;
+    if (downloadOpen && selected) void loadOriginalSize(selected);
   });
 
   $effect(() => {
@@ -597,43 +517,29 @@
   });
 
   $effect(() => {
-    const item = selected;
-    if (!ordinaryFullscreenActive || !item || !ordinaryFullscreenFailures.failedFormats.size) return;
-    const fallback = selectRecipeRenditions(item, ['screen']);
-    const excludedFormats = new Set([...failedFormats, ...ordinaryFullscreenFailures.failedFormats]);
-    const derivative = selectReviewFullscreenFallback(fallback.derivatives, excludedFormats);
-    if (!derivative) return;
-    ordinaryFullscreenDerivative = derivative;
-    ordinaryFullscreenState = 'ready';
-    ordinaryFullscreenMessage = 'Larger preview ready.';
-  });
-
-  $effect(() => {
-    const controller = bytePrefetchController;
-    if (!controller) return;
-    controller.update(items, selectedIndex);
-  });
-
-  $effect(() => {
     const selectionKey = selected ? `${selected.asset_id}\u0000${selected.revision_id}` : null;
     if (selectionKey === reviewTouchSelectionKey) return;
     reviewTouchSelectionKey = selectionKey;
     reviewTouchState = idleReviewTouchState();
   });
 
+  // The photos next to this one are made and loaded ahead, so that moving on shows them at once.
+  const neighbours = $derived([selectedIndex + 1, selectedIndex - 1, selectedIndex + 2].flatMap((index) => items[index] ?? []));
+
   $effect(() => {
-    // This is a desired-state projection, not a one-shot hint. Navigation,
-    // page replacement, format negotiation, and revision changes all replace
-    // the exact three-item set. The API receives no media bytes.
-    const targets = selected && pregenerateEnabled && csrfToken
-      ? selectAdjacentReviewPregenerates(items, selectedIndex)
-      : [];
-    const signature = targets.map((target) => target.key).join('\u0001');
-    pregenerateDesiredTargets = targets;
-    if (signature === pregenerateDesiredSignature && pregenerateRequestRunning) return;
-    if (pregenerateRequestRunning && signature !== pregenerateDesiredSignature) pregenerateController?.abort();
-    pregenerateDesiredSignature = signature;
-    void reconcileReviewPregeneration();
+    const ends = neighbours.map((photo) => previewStore.want(photo, 'next'));
+    return () => ends.forEach((end) => end());
+  });
+
+  $effect(() => {
+    if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    for (const photo of neighbours) {
+      const { large } = previewStore.of(photo);
+      if (!large) continue;
+      const image = new Image();
+      image.fetchPriority = 'low';
+      image.src = previewURL(large);
+    }
   });
 
   onMount(() => {
@@ -642,8 +548,7 @@
     if (fullscreenStage) {
       ordinaryFullscreenAvailable = isNativeFullscreenAvailable(fullscreenStage, document);
       if (!ordinaryFullscreenAvailable) {
-        ordinaryFullscreenState = 'unavailable';
-        ordinaryFullscreenMessage = 'Full screen is unavailable in this browser; continuing with the Review-size preview.';
+        ordinaryFullscreenMessage = 'This browser cannot show the photo in full screen.';
       }
     }
     const onFullscreenChange = () => {
@@ -660,8 +565,7 @@
       if (!ordinaryFullscreenRequestPending) return;
       ordinaryFullscreenRequestPending = false;
       ordinaryFullscreenAvailable = false;
-      ordinaryFullscreenState = 'unavailable';
-      ordinaryFullscreenMessage = 'Full screen is unavailable in this browser; continuing with the Review-size preview.';
+      ordinaryFullscreenMessage = 'This browser cannot show the photo in full screen.';
       focusOrdinaryFullscreenToolbar();
     };
     const onDocumentKeydown = (event: KeyboardEvent) => {
@@ -689,21 +593,8 @@
     };
     sideMediaQuery.addEventListener('change', onSideMediaQueryChange);
     onSideMediaQueryChange();
-    const byteController = new ReviewBytePrefetchController({
-      onchange: (objectURLs) => {
-        bytePrefetchObjectURLs = objectURLs;
-      },
-      onpause: () => {
-        bytePrefetchEnabled = false;
-        bytePrefetchMessage = 'Nearby preview loading is paused for this Review session.';
-      }
-    });
-    byteController.startNetworkMonitoring();
-    bytePrefetchController = byteController;
-    pregenerateEnabled = reviewPregenerationEnabled;
     if (dialog && !dialog.open) dialog.showModal();
     closeButton?.focus();
-    void reconcileReviewPregeneration();
 
     return () => {
       mounted = false;
@@ -715,10 +606,6 @@
       document.removeEventListener('keydown', onDocumentKeydown, true);
       resetOrdinaryFullscreen();
       void exitNativeFullscreen(fullscreenStage ?? null, document).catch(() => undefined);
-      originalRequestGeneration += 1;
-      originalRequestController?.abort();
-      downloadPrepareGeneration += 1;
-      downloadPrepareController?.abort();
       resetDeepZoom();
       resetDeepZoomCache();
       correctionController?.abort();
@@ -729,11 +616,7 @@
       preferenceController?.abort();
       libraryPreferenceController?.abort();
       sourceMutationController?.abort();
-      byteController.close();
       sideMediaQuery.removeEventListener('change', onSideMediaQueryChange);
-      bytePrefetchController = null;
-      bytePrefetchObjectURLs = new Map();
-      void clearPregeneration();
       if (dialog?.open) dialog.close();
     };
   });
@@ -1700,13 +1583,11 @@
     if (!item || !stage || ordinaryFullscreenActive || ordinaryFullscreenRequestPending) return;
     resetReviewDisplayMode();
     if (deepZoomState !== 'idle') {
-      ordinaryFullscreenState = 'unavailable';
-      ordinaryFullscreenMessage = 'Full screen preview is unavailable while Original pixels are active.';
+      ordinaryFullscreenMessage = 'Leave the original pixels first, then open full screen.';
       return;
     }
     if (!ordinaryFullscreenAvailable) {
-      ordinaryFullscreenState = 'unavailable';
-      ordinaryFullscreenMessage = 'Full screen is unavailable in this browser; continuing with the Review-size preview.';
+      ordinaryFullscreenMessage = 'This browser cannot show the photo in full screen.';
       focusOrdinaryFullscreenToolbar();
       return;
     }
@@ -1718,8 +1599,7 @@
       if (generation !== ordinaryFullscreenGeneration || !ordinaryFullscreenRequestPending) return;
       ordinaryFullscreenRequestPending = false;
       ordinaryFullscreenAvailable = false;
-      ordinaryFullscreenState = 'unavailable';
-      ordinaryFullscreenMessage = 'Full screen is unavailable in this browser; continuing with the Review-size preview.';
+      ordinaryFullscreenMessage = 'This browser cannot show the photo in full screen.';
       focusOrdinaryFullscreenToolbar();
     });
   }
@@ -1754,106 +1634,9 @@
     ordinaryFullscreenRequestPending = false;
     ordinaryFullscreenPendingSelectionKey = null;
     ordinaryFullscreenActive = true;
-    ordinaryFullscreenState = 'preparing';
-    ordinaryFullscreenMessage = 'Preparing larger preview…';
-    ordinaryFullscreenDerivative = null;
-    ordinaryFullscreenFailures = emptyReviewFullscreenFailureState();
     void tick().then(() => {
       if (ordinaryFullscreenActive) ordinaryFullscreenExitTrigger?.focus({ preventScroll: true });
     });
-    startOrdinaryFullscreenPreview(item);
-  }
-
-  function startOrdinaryFullscreenPreview(item: TimelineItem) {
-    ordinaryFullscreenController?.abort();
-    const controller = new AbortController();
-    ordinaryFullscreenController = controller;
-    const generation = ++ordinaryFullscreenGeneration;
-    ordinaryFullscreenState = 'preparing';
-    ordinaryFullscreenMessage = 'Preparing larger preview…';
-    ordinaryFullscreenDerivative = null;
-    ordinaryFullscreenFailures = emptyReviewFullscreenFailureState();
-    void loadOrdinaryFullscreenPreview(item, generation, controller);
-  }
-
-  async function loadOrdinaryFullscreenPreview(
-    item: TimelineItem,
-    generation: number,
-    controller: AbortController
-  ) {
-    const format = formatsForRecipe(item, 'screen')[0];
-    if (!format) {
-      if (isCurrentOrdinaryFullscreenRequest(item, generation, controller)) {
-        ordinaryFullscreenState = 'error';
-        ordinaryFullscreenMessage = 'A larger preview is unavailable; continuing with the Review-size preview.';
-      }
-      return;
-    }
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, 'screen', [format], csrfToken, fetch, { signal: controller.signal });
-        if (!isCurrentOrdinaryFullscreenRequest(item, generation, controller)) return;
-        if (
-          result.asset_id !== item.asset_id ||
-          result.revision_id !== item.revision_id ||
-          result.recipe !== 'screen' ||
-          result.items.length !== 1 ||
-          result.items[0]?.format !== format
-        ) {
-          ordinaryFullscreenState = 'error';
-          ordinaryFullscreenMessage = 'The larger preview is stale; continuing with the Review-size preview.';
-          return;
-        }
-        const returned = result.items[0];
-        if (returned.state === 'ready' && returned.derivative && returned.derivative.recipe === 'screen' && returned.derivative.format === format) {
-          ordinaryFullscreenDerivative = returned.derivative;
-          ordinaryFullscreenState = 'ready';
-          ordinaryFullscreenMessage = 'Larger preview ready.';
-          return;
-        }
-        if (returned.state === 'queued' || returned.state === 'processing') {
-          ordinaryFullscreenState = 'preparing';
-          ordinaryFullscreenMessage = 'Preparing larger preview…';
-          await waitForOrdinaryFullscreenPoll(controller.signal);
-          continue;
-        }
-        ordinaryFullscreenState = 'error';
-        ordinaryFullscreenMessage = 'The larger preview could not be prepared; continuing with the Review-size preview.';
-        return;
-      }
-      if (isCurrentOrdinaryFullscreenRequest(item, generation, controller)) {
-        ordinaryFullscreenState = 'error';
-        ordinaryFullscreenMessage = 'The larger preview is still processing; continuing with the Review-size preview.';
-      }
-    } catch {
-      if (!isCurrentOrdinaryFullscreenRequest(item, generation, controller)) return;
-      ordinaryFullscreenState = 'error';
-      ordinaryFullscreenMessage = 'The larger preview could not be requested; continuing with the Review-size preview.';
-    } finally {
-      if (ordinaryFullscreenController === controller) ordinaryFullscreenController = null;
-    }
-  }
-
-  function retryOrdinaryFullscreenPreview() {
-    if (!ordinaryFullscreenActive || !selected) return;
-    startOrdinaryFullscreenPreview(selected);
-  }
-
-  function isCurrentOrdinaryFullscreenRequest(
-    item: TimelineItem,
-    generation: number,
-    controller: AbortController
-  ): boolean {
-    return (
-      mounted &&
-      ordinaryFullscreenActive &&
-      !controller.signal.aborted &&
-      generation === ordinaryFullscreenGeneration &&
-      ordinaryFullscreenStage !== undefined &&
-      document.fullscreenElement === ordinaryFullscreenStage &&
-      selected?.asset_id === item.asset_id &&
-      selected.revision_id === item.revision_id
-    );
   }
 
   function finishOrdinaryFullscreenExit() {
@@ -1868,36 +1651,14 @@
 
   function resetOrdinaryFullscreen() {
     ordinaryFullscreenGeneration += 1;
-    ordinaryFullscreenController?.abort();
-    ordinaryFullscreenController = null;
     ordinaryFullscreenRequestPending = false;
     ordinaryFullscreenActive = false;
     ordinaryFullscreenPendingSelectionKey = null;
-    ordinaryFullscreenState = 'idle';
     ordinaryFullscreenMessage = '';
-    ordinaryFullscreenDerivative = null;
-    ordinaryFullscreenFailures = emptyReviewFullscreenFailureState();
   }
 
   function focusOrdinaryFullscreenToolbar() {
     void tick().then(() => ordinaryFullscreenToolbarTrigger?.focus({ preventScroll: true }));
-  }
-
-  function waitForOrdinaryFullscreenPoll(signal: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      const timer = window.setTimeout(finish, 750);
-      const abort = () => finish();
-      signal.addEventListener('abort', abort, { once: true });
-      function finish() {
-        window.clearTimeout(timer);
-        signal.removeEventListener('abort', abort);
-        resolve();
-      }
-    });
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -1970,43 +1731,7 @@
     resetReviewDisplayMode();
     void exitOrdinaryFullscreen();
     resetOrdinaryFullscreen();
-    pregenerateEnabled = false;
-    // Unmount owns server cleanup; sending it here as well races generations.
-    bytePrefetchController?.close();
-    bytePrefetchController = null;
-    bytePrefetchObjectURLs = new Map();
     onclose();
-  }
-
-  function toggleBytePrefetch() {
-    bytePrefetchEnabled = !bytePrefetchEnabled;
-    bytePrefetchMessage = '';
-    bytePrefetchController?.setEnabled(bytePrefetchEnabled);
-  }
-
-  function handleImageError(error: { derivative: GalleryDerivative; url: string }) {
-    // Each selected item can expose at most one URL for each negotiated format.
-    // Remembering them makes a broken derivative advance once, never spin forever.
-    const fullscreenScreenFailure = error.derivative.recipe === 'screen' && ordinaryFullscreenActive;
-    if (fullscreenScreenFailure) {
-      const nextFullscreenFailure = recordReviewFullscreenFailure(
-        ordinaryFullscreenFailures,
-        error.derivative.format,
-        error.url
-      );
-      if (!nextFullscreenFailure) return;
-      ordinaryFullscreenFailures = nextFullscreenFailure;
-      ordinaryFullscreenDerivative = null;
-      ordinaryFullscreenState = 'error';
-      ordinaryFullscreenMessage = 'The larger preview could not be displayed; continuing with the Review-size preview.';
-      onimageerror(error.derivative);
-      return;
-    }
-    const nextFailedURLs = addFailedRenditionURL(failedURLs, error.url);
-    if (!nextFailedURLs) return;
-    failedURLs = nextFailedURLs;
-    failedFormats = new Set([...failedFormats, error.derivative.format]);
-    onimageerror(error.derivative);
   }
 
   async function loadLocationStatus(
@@ -2657,143 +2382,20 @@
     return operation === 'clear' ? 'Removed correction' : operation === 'restore' ? 'Restored correction' : 'Set correction';
   }
 
-  async function showOriginalFile(force = false) {
-    const item = selected;
-    if (!item || originalState === 'loading') return;
-    const selectionKey = `${item.asset_id}\u0000${item.revision_id}`;
-    if (!force && originalState === 'ready' && originalOptions && originalSelectionKey === selectionKey) return;
-
-    originalRequestController?.abort();
-    const controller = new AbortController();
-    originalRequestController = controller;
-    const generation = ++originalRequestGeneration;
-    originalState = 'loading';
-    originalOptions = null;
+  async function loadOriginalSize(item: TimelineItem) {
+    if (original?.revision_id === item.revision_id) return;
     try {
-      const options = await getDownloadManifest(item.asset_id, fetch, controller.signal, item.revision_id);
-      if (
-        !mounted ||
-        controller.signal.aborted ||
-        generation !== originalRequestGeneration ||
-        selected?.asset_id !== item.asset_id ||
-        selected.revision_id !== item.revision_id
-      ) {
-        return;
-      }
-      if (options.revision_id !== item.revision_id) {
-        // The catalogue changed since this review item was loaded. Do not pair
-        // current-original metadata with an older visible revision.
-        originalState = 'error';
-        return;
-      }
-      originalOptions = options;
-      const selectedPurposeChoices = options.derivatives.filter((choice) => choice.purpose === downloadPurpose);
-      if (!selectedPurposeChoices.length) {
-        downloadPurpose = null;
-        downloadFormat = null;
-      } else if (!downloadFormat || !selectedPurposeChoices.some((choice) => choice.format === downloadFormat)) {
-        downloadFormat = selectedPurposeChoices[0]?.format ?? null;
-      }
-      downloadMessage = force ? 'Download status refreshed.' : '';
-      originalState = 'ready';
+      const found = await getDownloadManifest(item.asset_id, fetch, undefined, item.revision_id);
+      if (selected?.revision_id === item.revision_id) original = found;
     } catch {
-      if (!mounted || controller.signal.aborted || generation !== originalRequestGeneration) return;
-      originalState = 'error';
-    } finally {
-      if (originalRequestController === controller) originalRequestController = null;
+      // The size is only information. The download works without it.
     }
   }
 
-  function selectDownloadPurpose(purpose: DerivativeDownloadChoice['purpose']) {
-    downloadPurpose = purpose;
-    const choices = originalOptions?.derivatives.filter((choice) => choice.purpose === purpose) ?? [];
-    downloadFormat = choices[0]?.format ?? null;
-    downloadMessage = '';
-  }
-
-  function selectedDownloadChoice(): DerivativeDownloadChoice | null {
-    if (!originalOptions || !downloadPurpose || !downloadFormat) return null;
-    return originalOptions.derivatives.find((choice) => choice.purpose === downloadPurpose && choice.format === downloadFormat) ?? null;
-  }
-
-  function downloadPurposeLabel(purpose: DerivativeDownloadChoice['purpose']) {
-    return purpose === 'library_preview' ? 'Library preview' : purpose === 'review_size' ? 'Review size' : 'Screen size';
-  }
-
-  function generatedDownloadFilename(item: TimelineItem, choice: DerivativeDownloadChoice) {
-    const dot = item.filename.lastIndexOf('.');
-    const stem = dot > 0 ? item.filename.slice(0, dot) : item.filename;
-    const extension = choice.format === 'jpeg' ? 'jpg' : choice.format;
-    return `${stem}-${choice.recipe}.${extension}`;
-  }
-
-  async function prepareSelectedDownload() {
-    const item = selected;
-    const choice = selectedDownloadChoice();
-    if (!item || !choice || (choice.state !== 'queueable' && choice.state !== 'failed') || !csrfToken || downloadPreparing) return;
-    downloadPrepareController?.abort();
-    const controller = new AbortController();
-    downloadPrepareController = controller;
-    const generation = ++downloadPrepareGeneration;
-    downloadPreparing = true;
-    downloadMessage = '';
-    try {
-      const result = await requestDerivatives(item.asset_id, choice.recipe, [choice.format], csrfToken, fetch, { signal: controller.signal });
-      if (
-        !mounted || controller.signal.aborted || generation !== downloadPrepareGeneration ||
-        selected?.asset_id !== item.asset_id || selected.revision_id !== item.revision_id ||
-        result.asset_id !== item.asset_id || result.revision_id !== item.revision_id || result.recipe !== choice.recipe ||
-        result.items.length !== 1 || result.items[0]?.format !== choice.format ||
-        result.items[0].media_type !== choice.media_type
-      ) return;
-
-      const returned = result.items[0];
-      let updatedChoice: DerivativeDownloadChoice;
-      if (returned.state === 'ready') {
-        const derivative = returned.derivative;
-        if (
-          !derivative || derivative.recipe !== choice.recipe || derivative.format !== choice.format ||
-          derivative.media_type !== choice.media_type ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(derivative.id)
-        ) return;
-        updatedChoice = {
-          ...choice,
-          state: 'ready',
-          width: derivative.width,
-          height: derivative.height,
-          bytes: derivative.bytes,
-          url: derivativeURL(derivative.id)
-        };
-      } else {
-        updatedChoice = {
-          purpose: choice.purpose,
-          recipe: choice.recipe,
-          format: choice.format,
-          media_type: choice.media_type,
-          state: returned.state
-        };
-      }
-      if (!originalOptions || originalOptions.asset_id !== item.asset_id || originalOptions.revision_id !== item.revision_id) return;
-      originalOptions = {
-        ...originalOptions,
-        derivatives: originalOptions.derivatives.map((candidate) =>
-          candidate.recipe === choice.recipe && candidate.format === choice.format ? updatedChoice : candidate
-        )
-      };
-
-      const state = returned.state;
-      downloadMessage = state === 'ready'
-        ? 'Prepared and ready to download.'
-        : state === 'queued' || state === 'processing'
-          ? 'Preparation is in progress. Check status when you are ready.'
-          : 'Preparation could not be completed. Check status before retrying.';
-    } catch {
-      if (!mounted || controller.signal.aborted || generation !== downloadPrepareGeneration) return;
-      downloadMessage = 'Preparation could not be requested. Check status and try again.';
-    } finally {
-      if (downloadPrepareController === controller) downloadPrepareController = null;
-      if (generation === downloadPrepareGeneration) downloadPreparing = false;
-    }
+  function previewFilename(item: TimelineItem, width: number) {
+    const name = photoName(item);
+    const dot = name.lastIndexOf('.');
+    return `${dot > 0 ? name.slice(0, dot) : name}-${width}.jpg`;
   }
 
   async function showOriginalPixels(event?: Event, point?: { x: number; y: number }, imageZoom?: number) {
@@ -3016,110 +2618,6 @@
       }
     });
   }
-
-  function nextPregenerationGeneration() {
-    pregenerateGeneration = Math.max(Date.now(), pregenerateGeneration + 1);
-    return pregenerateGeneration;
-  }
-
-  function stopPregenerationRetry() {
-    if (pregenerateRetryTimer !== undefined) clearTimeout(pregenerateRetryTimer);
-    pregenerateRetryTimer = undefined;
-  }
-
-  function queuePregenerationRetry() {
-    stopPregenerationRetry();
-    if (!pregenerateEnabled || !csrfToken || !pregenerateDesiredSignature || !mounted) return;
-    pregenerateRetryTimer = setTimeout(() => {
-      pregenerateRetryTimer = undefined;
-      void reconcileReviewPregeneration();
-    }, 1_000);
-  }
-
-  async function reconcileReviewPregeneration() {
-    if (!mounted || !csrfToken || pregenerateRequestRunning) return;
-    if (pregenerateAppliedSignature === pregenerateDesiredSignature) return;
-    pregenerateRequestRunning = true;
-    pregenerateController?.abort();
-    const controller = new AbortController();
-    pregenerateController = controller;
-    const desiredSignature = pregenerateDesiredSignature;
-    const generation = nextPregenerationGeneration();
-    pregenerateMessage = '';
-    try {
-      await updateReviewPregeneration(
-        generation,
-        reviewPregenerationItems(pregenerateDesiredTargets),
-        csrfToken,
-        { fetcher: fetch, signal: controller.signal }
-      );
-      if (controller.signal.aborted || !mounted) return;
-      // If navigation happened while the request was in flight, the newer
-      // desired state is sent by the next pass rather than being suppressed.
-      if (desiredSignature === pregenerateDesiredSignature) pregenerateAppliedSignature = desiredSignature;
-      if (desiredSignature !== pregenerateDesiredSignature) void reconcileReviewPregeneration();
-    } catch (error) {
-      if (controller.signal.aborted || !mounted) return;
-      const status = error instanceof Error && 'status' in error
-        ? (error as { status?: number }).status
-        : undefined;
-      if (status === 401 || status === 403 || status === 404) {
-        pregenerateEnabled = false;
-        pregenerateDesiredTargets = [];
-        pregenerateDesiredSignature = '';
-        pregenerateAppliedSignature = '';
-        pregenerateMessage = status === 401
-          ? 'Your session expired. Nearby preview preparation is paused.'
-          : 'This Review scope is no longer available. Nearby preview preparation is paused.';
-        void clearReviewPregeneration(nextPregenerationGeneration(), csrfToken).catch(() => {});
-      } else {
-        pregenerateMessage = 'Nearby preview preparation will retry shortly.';
-        queuePregenerationRetry();
-      }
-    } finally {
-      if (pregenerateController === controller) pregenerateController = null;
-      const needsFollowup = desiredSignature !== pregenerateDesiredSignature;
-      pregenerateRequestRunning = false;
-      if (needsFollowup) void Promise.resolve().then(() => reconcileReviewPregeneration());
-    }
-  }
-
-  async function clearPregeneration() {
-    stopPregenerationRetry();
-    pregenerateController?.abort();
-    pregenerateController = null;
-    pregenerateAppliedSignature = '';
-    pregenerateDesiredTargets = [];
-    pregenerateDesiredSignature = '';
-    if (!csrfToken) return;
-    try {
-      await clearReviewPregeneration(nextPregenerationGeneration(), csrfToken, { fetcher: fetch });
-    } catch {
-      // Server TTL remains the crash fallback; closing Review must not block.
-    }
-  }
-
-  function togglePregeneration() {
-    pregenerateEnabled = !pregenerateEnabled;
-    if (!pregenerateEnabled) {
-      void clearPregeneration();
-      return;
-    }
-    pregenerateAppliedSignature = '';
-    void reconcileReviewPregeneration();
-  }
-
-  function formatBytes(value: number) {
-    if (value < 1024) return `${value} B`;
-    const units = ['KiB', 'MiB', 'GiB', 'TiB'];
-    let amount = value / 1024;
-    let unit = 0;
-    while (amount >= 1024 && unit < units.length - 1) {
-      amount /= 1024;
-      unit += 1;
-    }
-    return `${amount >= 10 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unit]}`;
-  }
 </script>
 
 {#if selected}
@@ -3200,13 +2698,6 @@
               <span aria-hidden="true">＋</span><span>Upload</span>
             </button>
           {/if}
-          <button
-            class="review-pregeneration-toggle"
-            type="button"
-            aria-pressed={pregenerateEnabled}
-            aria-describedby="review-pregeneration-help"
-            onclick={togglePregeneration}
-          >Prepare nearby previews · {pregenerateEnabled ? 'On' : 'Off'}</button>
           <div class="filmstrip-position-options" role="group" aria-label="Filmstrip position">
             <span>Filmstrip</span>
             <button type="button" aria-pressed={filmstripPosition === 'bottom'} onclick={() => setFilmstripPosition('bottom')}>Bottom</button>
@@ -3214,13 +2705,6 @@
               title={sideFilmstripAvailable ? 'Place filmstrip on the side' : 'Side filmstrip requires a wide desktop window'}
               onclick={() => setFilmstripPosition('side')}>Side</button>
           </div>
-          <button
-            class="review-byte-prefetch-toggle"
-            type="button"
-            aria-pressed={bytePrefetchEnabled}
-            aria-describedby="review-byte-prefetch-help"
-            onclick={toggleBytePrefetch}
-          >Load nearby previews · {bytePrefetchEnabled ? 'On' : 'Off'}</button>
           {#if deepZoomState === 'ready'}
             <button type="button" onclick={() => void returnToPreview()}>Exit zoom</button>
           {:else}
@@ -3242,12 +2726,6 @@
 
         <p id="review-display-mode-help" class="review-display-mode-help" role="status" aria-live="polite">
           Click to enlarge, drag to pan, and use the wheel or pinch to zoom. Original detail loads when the prepared preview runs out of pixels. Fit shows the whole photograph.
-        </p>
-        <p id="review-pregeneration-help" class="review-pregeneration-help" aria-live="polite">
-          {#if pregenerateMessage}{pregenerateMessage}{:else if pregenerateEnabled}Nearby lightbox previews are prepared as derivatives for the next few loaded photos; browser bytes are not prefetched.{:else}Nearby preview preparation is off for this Review session.{/if}
-        </p>
-        <p id="review-byte-prefetch-help" class="review-pregeneration-help" aria-live="polite">
-          {#if bytePrefetchMessage}{bytePrefetchMessage}{:else if bytePrefetchEnabled}Nearby lightbox bytes may be loaded for this Review session only; browser data-saving, slow-connection, and offline hints pause them.{:else}Nearby preview loading is off for this Review session.{/if}
         </p>
         {#if deepZoomCacheState === 'confirming'}
           <section id="deep-zoom-cache-confirmation" class="deep-zoom-cache-confirmation" aria-labelledby="deep-zoom-cache-title">
@@ -3271,63 +2749,22 @@
 
 
         </div>
-        <div id="review-download-panel" class="review-popover" popover="auto" role="region" aria-label="Download photograph">
-          <div class="review-popover-heading"><h3>Download photograph</h3><button type="button" aria-label="Close download photograph" title="Close download photograph" popovertarget="review-download-panel" popovertargetaction="hide"><ActionIcon name="close" /></button></div>
-
-              <button type="button" onclick={() => void showOriginalFile()} disabled={originalState === 'loading'}>
-                {originalState === 'loading' ? 'Loading original file…' : 'Original file…'}
-              </button>
-              {#if originalState === 'error'}
-                <p class="original-file-error" role="status">Original-file details could not be loaded. Try again.</p>
-              {:else if originalOptions}
-                <section class="original-file-confirmation" aria-label="Original file download confirmation">
-                  <p><strong>{originalOptions.filename}</strong></p>
-                  <dl>
-                    <div><dt>Dimensions</dt><dd>{originalOptions.width}×{originalOptions.height}</dd></div>
-                    <div><dt>File</dt><dd>{formatBytes(originalOptions.bytes)} · {originalOptions.media_type}</dd></div>
-                  </dl>
-                  <p>The download is byte-identical to the original. It may be very large, RAW, or not directly viewable in this browser.</p>
-                  <a href={originalURL(selected.asset_id, originalOptions.revision_id)} download={originalOptions.filename}>Download original file</a>
-                </section>
-                <section class="derived-downloads" aria-labelledby="derived-downloads-title">
-                  <h3 id="derived-downloads-title">Generated copies</h3>
-                  {#if originalOptions.derivative_downloads_state === 'unavailable'}
-                    <p>Generated downloads are unavailable for this library right now.</p>
-                  {:else}
-                    <div class="derived-download-purpose" aria-label="Choose generated download purpose">
-                      {#each derivativeDownloadPurposes as purpose (purpose)}
-                        {@const hasPurpose = originalOptions.derivatives.some((choice) => choice.purpose === purpose)}
-                        {#if hasPurpose}
-                          <button type="button" aria-pressed={downloadPurpose === purpose} onclick={() => selectDownloadPurpose(purpose)}>{downloadPurposeLabel(purpose)}</button>
-                        {/if}
-                      {/each}
-                    </div>
-                    {#if downloadPurpose}
-                      {@const choices = originalOptions.derivatives.filter((choice) => choice.purpose === downloadPurpose)}
-                      <label>
-                        Format
-                        <select bind:value={downloadFormat} aria-label={`${downloadPurposeLabel(downloadPurpose)} format`}>
-                          {#each choices as choice (choice.format)}
-                            <option value={choice.format}>{choice.format.toUpperCase()}</option>
-                          {/each}
-                        </select>
-                      </label>
-                      {@const choice = selectedDownloadChoice()}
-                      {#if choice}
-                        <p>{choice.state === 'ready' ? `${choice.width}×${choice.height} · ${formatBytes(choice.bytes ?? 0)}` : choice.state === 'queueable' ? 'Not prepared yet.' : choice.state === 'queued' ? 'Queued for preparation.' : choice.state === 'processing' ? 'Preparing now.' : 'The last preparation failed.'}</p>
-                        {#if choice.state === 'ready' && choice.url}
-                          <a href={choice.url} download={generatedDownloadFilename(selected, choice)}>{downloadPurposeLabel(choice.purpose)} · {choice.format.toUpperCase()}</a>
-                        {:else if choice.state === 'queueable' || choice.state === 'failed'}
-                          <button type="button" disabled={!csrfToken || downloadPreparing} onclick={() => void prepareSelectedDownload()}>{downloadPreparing ? 'Preparing…' : choice.state === 'failed' ? 'Retry preparation' : 'Prepare for download'}</button>
-                        {/if}
-                      {/if}
-                    {/if}
-                    <button type="button" disabled={originalState === 'loading' || downloadPreparing} onclick={() => void showOriginalFile(true)}>Check status</button>
-                    {#if downloadMessage}<p role="status">{downloadMessage}</p>{/if}
-                  {/if}
-                </section>
-              {/if}
-
+        <div id="review-download-panel" class="review-popover" popover="auto" role="region" aria-label="Download photograph" ontoggle={(event) => (downloadOpen = event.newState === 'open')}>
+          <div class="review-popover-heading"><h3>Download</h3><button type="button" aria-label="Close download photograph" title="Close download photograph" popovertarget="review-download-panel" popovertargetaction="hide"><ActionIcon name="close" /></button></div>
+          <div class="download-choices">
+            {#if selectedPreviews.large}
+              {@const large = selectedPreviews.large}
+              <a href={previewURL(large)} download={previewFilename(selected, Math.max(large.width, large.height))}>
+                <strong>JPEG for sharing</strong><small>{large.width} × {large.height}</small>
+              </a>
+            {:else if !selectedPreviews.failed}
+              <p role="status">The JPEG for sharing is being made.</p>
+            {/if}
+            <a href={originalURL(selected.asset_id, selected.revision_id)} download={selected.filename}>
+              <strong>Original file</strong>
+              <small>{selected.width} × {selected.height}{original?.revision_id === selected.revision_id ? `, ${formatBytes(original.bytes)}` : ''}</small>
+            </a>
+          </div>
         </div>
         <div id="review-details-panel" class="review-popover" popover="auto" role="region" aria-label="Photo details" ontoggle={(event) => (detailsOpen = event.newState === 'open')}>
           <div class="review-popover-heading"><h3>Photo details</h3><button type="button" aria-label="Close photo details" title="Close photo details" popovertarget="review-details-panel" popovertargetaction="hide"><ActionIcon name="close" /></button></div>
@@ -3884,27 +3321,9 @@
           </div>
         {:else}
           <div class="ordinary-preview-content" class:ordinary-preview-content-full={reviewDisplayMode === 'full'}>
-            {#if ordinaryFullscreenActive && ordinaryFullscreenDerivative}
-              <DerivativeRendition
-                derivatives={[ordinaryFullscreenDerivative]}
-                formats={[ordinaryFullscreenDerivative.format]}
-                alt={photoName(selected)}
-                decoding="async"
-                onimageerror={handleImageError}
-              />
-            {:else if selectedRenditions?.derivatives.length}
-              <DerivativeRendition
-                derivatives={selectedRenditions.derivatives}
-                formats={selectedRenditions.formats}
-                alt={photoName(selected)}
-                decoding="async"
-                excludedFormats={failedFormats}
-                objectURLOverrides={bytePrefetchObjectURLs}
-                onimageerror={handleImageError}
-              />
-            {:else}
-              <span role="status">{previewState === 'error' ? 'A compatible preview is unavailable.' : 'Preparing a compatible preview…'}</span>
-            {/if}
+            {#key selected.revision_id}
+              <PhotoPicture photo={selected} need="viewer" alt={photoName(selected)} fit="contain" />
+            {/key}
           </div>
           {#if ordinaryFullscreenActive}
             <button
@@ -3915,16 +3334,8 @@
               onclick={() => void exitOrdinaryFullscreen()}
             >Exit full screen</button>
           {/if}
-          {#if previewMessage}
-            <span class:error={previewState === 'error'} class="lightbox-progress" aria-live="polite">{previewMessage}</span>
-          {/if}
           {#if ordinaryFullscreenMessage}
-            <section class:ordinary-fullscreen-error={ordinaryFullscreenState === 'error' || ordinaryFullscreenState === 'unavailable'} class="ordinary-fullscreen-status" role="status" aria-live="polite">
-              <span>{ordinaryFullscreenMessage}</span>
-              {#if ordinaryFullscreenActive && ordinaryFullscreenState === 'error'}
-                <button type="button" onclick={retryOrdinaryFullscreenPreview}>Retry larger preview</button>
-              {/if}
-            </section>
+            <p class="ordinary-fullscreen-status" role="status" aria-live="polite">{ordinaryFullscreenMessage}</p>
           {/if}
 
         {/if}
@@ -3946,7 +3357,7 @@
         <div class="review-zoom-controls" role="group" aria-label="Zoom controls">
           <button type="button" aria-label="Zoom out" title="Zoom out" disabled={reviewDisplayMode === 'fit' || ordinaryFullscreenActive || ordinaryFullscreenRequestPending} onclick={() => void previewInteractions?.zoom(1 / 1.5)}><ActionIcon name="minus" /></button>
           <button type="button" aria-label="Fit photograph" title="Fit photograph" disabled={ordinaryFullscreenActive || ordinaryFullscreenRequestPending} onclick={() => setReviewDisplayMode('fit')}>Fit</button>
-          <button type="button" aria-label="Zoom in" title="Zoom in" disabled={!selectedRenditions?.derivatives.length || ordinaryFullscreenActive || ordinaryFullscreenRequestPending} onclick={() => void zoomPreparedPreview()}><ActionIcon name="plus" /></button>
+          <button type="button" aria-label="Zoom in" title="Zoom in" disabled={!pictureChoices(selectedPreviews, 'viewer').length || ordinaryFullscreenActive || ordinaryFullscreenRequestPending} onclick={() => void zoomPreparedPreview()}><ActionIcon name="plus" /></button>
           <button bind:this={deepZoomStageTrigger} type="button" data-deep-zoom-trigger="stage"
             aria-label="Zoom to original pixels" title="100% — original pixels" disabled={!csrfToken || deepZoomOwnsStage}
             onclick={(event) => void showOriginalPixels(event)}>100%</button>
@@ -4103,12 +3514,6 @@
     opacity: 0.48;
   }
 
-  .review-pregeneration-toggle[aria-pressed="true"] {
-    border-color: color-mix(in srgb, var(--purple) 45%, var(--line-strong));
-    color: var(--purple-deep);
-    background: var(--purple-soft);
-  }
-
   .review-display-mode-controls {
     display: inline-flex;
     align-items: center;
@@ -4149,14 +3554,6 @@
   }
 
   .review-display-mode-help {
-    flex: 1 0 100%;
-    margin: 0;
-    color: var(--ink-muted);
-    font-size: 10px;
-    line-height: 1.45;
-  }
-
-  .review-pregeneration-help {
     flex: 1 0 100%;
     margin: 0;
     color: var(--ink-muted);
@@ -4647,131 +4044,36 @@
     border-color: color-mix(in srgb, var(--danger, #b44949) 56%, var(--line));
   }
 
-  #review-download-panel button {
-    width: 100%;
-    padding: 10px 11px;
-    border: 0;
-    border-radius: 8px;
-    color: var(--ink-soft);
-    background: transparent;
-    cursor: pointer;
-    font: inherit;
-    font-size: 10px;
-    font-weight: 800;
-    text-align: left;
-  }
-
-  #review-download-panel button:hover,
-  #review-download-panel button:focus-visible {
-    color: var(--purple-deep);
-    background: var(--purple-soft);
-  }
-
-  .original-file-confirmation {
+  .download-choices {
     display: grid;
     gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper-raised);
   }
 
-  .original-file-confirmation p {
-    margin: 0;
-    color: var(--ink-muted);
-    font-size: 11px;
-    line-height: 1.4;
-  }
-
-  .original-file-confirmation p:first-child {
-    color: var(--ink);
-  }
-
-  .original-file-confirmation dl {
-    display: grid;
-    gap: 4px;
-    margin: 0;
-    color: var(--ink-muted);
-    font-size: 11px;
-  }
-
-  .original-file-confirmation dl > div {
+  .download-choices a {
     display: flex;
+    min-height: 44px;
+    padding: 10px 12px;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
-  }
-
-  .original-file-confirmation dt,
-  .original-file-confirmation dd {
-    margin: 0;
-  }
-
-  .original-file-confirmation dd {
-    color: var(--ink);
-    text-align: right;
-  }
-
-  .original-file-error {
-    margin: 0;
-    color: var(--danger, #b44949);
-    font-size: 11px;
-  }
-
-  .derived-downloads {
-    display: grid;
-    gap: 8px;
-    padding: 10px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--paper-raised);
-  }
-
-  .derived-downloads h3,
-  .derived-downloads p {
-    margin: 0;
-  }
-
-  .derived-downloads h3 {
     color: var(--ink);
-    font-size: 11px;
+    font-size: 13px;
+    text-decoration: none;
   }
 
-  .derived-downloads p,
-  .derived-downloads label {
-    color: var(--ink-muted);
-    font-size: 10px;
-  }
-
-  .derived-download-purpose {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  #review-download-panel .derived-download-purpose button,
-  #review-download-panel .derived-downloads > button {
-    width: auto;
-  }
-
-  .derived-download-purpose button[aria-pressed="true"] {
-    color: var(--purple-deep);
+  .download-choices a:hover,
+  .download-choices a:focus-visible {
+    border-color: var(--purple);
     background: var(--purple-soft);
   }
 
-  .derived-downloads label {
-    display: grid;
-    gap: 4px;
-    font-weight: 700;
-  }
-
-  .derived-downloads select {
-    min-height: 29px;
-    padding: 0 7px;
-    border: 1px solid var(--line-strong);
-    border-radius: 6px;
-    color: var(--ink);
-    background: var(--paper);
-    font: inherit;
+  .download-choices small,
+  .download-choices p {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 12px;
   }
 
   .deep-zoom-stage {
@@ -4804,7 +4106,7 @@
     overflow: hidden;
   }
 
-  .ordinary-preview-content :global(picture) {
+  .ordinary-preview-content :global(.photo-picture) {
     position: absolute;
     inset: 0;
     display: block;
@@ -4830,7 +4132,7 @@
     overflow: visible;
   }
 
-  .review-image-full-preview .ordinary-preview-content-full :global(picture) {
+  .review-image-full-preview .ordinary-preview-content-full :global(.photo-picture) {
     position: static;
     display: block;
     width: max-content;
@@ -4889,24 +4191,6 @@
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
     font-size: 10px;
     text-align: center;
-  }
-
-  .ordinary-fullscreen-status.ordinary-fullscreen-error {
-    border-color: rgba(255, 170, 160, 0.3);
-  }
-
-  .ordinary-fullscreen-status button {
-    justify-self: center;
-    min-height: 28px;
-    padding: 0 10px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 8px;
-    color: var(--ink);
-    background: rgba(19, 17, 21, 0.9);
-    cursor: pointer;
-    font: inherit;
-    font-size: 10px;
-    font-weight: 800;
   }
 
   .deep-zoom-status {
