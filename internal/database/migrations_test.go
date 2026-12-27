@@ -22,8 +22,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	if len(migrations) != 111 {
-		t.Fatalf("len(migrations) = %d, want 111", len(migrations))
+	if len(migrations) != 115 {
+		t.Fatalf("len(migrations) = %d, want 115", len(migrations))
 	}
 	want := []struct {
 		version  int64
@@ -142,6 +142,10 @@ func TestLoadMigrations(t *testing.T) {
 		{109, "work_follows_its_provider", "410817e17f9bc32acba8542b07422ce99c362898024ad1acaf029be87873c8e0", "DROP COLUMN origin_runtime_generation"},
 		{110, "ai_providers", "c40b6af08c254030f4760edfcd0d07841f7743a1ad8bb0a201a03363ae04148e", "CREATE TABLE carlina.ai_provider_credentials"},
 		{111, "import_limits", "57f78f750f0ee6956e2ff5b00aaddfbc7447ab03bf1e686a8fbb231466ac3a13", "DROP COLUMN byte_limit"},
+		{112, "nextcloud_mutation_outcomes", "1f13c5992e036a3916bb230d2dc39ec8b2e36480e57ecbab3ef5f074528b21ed", "source.outcome_unknown"},
+		{113, "new_files_in_old_places", "2540a367e8e10f06debf5b7541ccb464a9e1ff1224f0902487bf4c765edfd722", "mutation_state = 'active'"},
+		{114, "photos_found_again", "b481256a64359930ea35e27271a6809f2745396a5c62abd163f09987a828e61f", "carlina.validate_found_nextcloud_photo"},
+		{115, "retention_after_a_failed_restore", "87d90606b7a4700c397b52759cb21f831bad6f8ce6651dc606c7d0abb537cc3c", "carlina.validate_retention_projection_event"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]
@@ -163,8 +167,8 @@ func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 111 || current[110].Version != 111 {
-		t.Fatalf("current migration count = %d, want 111 ending at schema 111", len(current))
+	if len(current) != 115 || current[114].Version != 115 {
+		t.Fatalf("current migration count = %d, want 115 ending at schema 115", len(current))
 	}
 	legacyBinary := append([]Migration(nil), current[:29]...)
 	applied := make([]AppliedMigration, 0, len(current))

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,59 @@ func TestCoordinatorGivesUpOnTheOldServerOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An old server can accept a connection and then say nothing. The password that
+// uses up the time of a pass has had its attempt. The others have not.
+func TestAServerThatHangsDoesNotHoldUpTheOthers(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		stop bool
+		want string
+	}{
+		{"the time of the pass is over", false, "first"},
+		{"the process stops", true, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				counted := ""
+				store := &fakeStore{
+					retired: func(context.Context, string, int) ([]identity.RetiredConnectorCredential, error) { return nil, nil },
+					pending: func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error) {
+						return []identity.PendingNextcloudCredentialCleanup{
+							{CleanupID: "first", ServerURL: "https://old.example.test"}, {CleanupID: "second", ServerURL: "https://old.example.test"},
+						}, nil
+					},
+					recordFail: func(ctx context.Context, cleanupID, _ string) error {
+						if ctx.Err() == nil {
+							counted += cleanupID
+						}
+						return ctx.Err()
+					},
+				}
+				coordinator := newTestCoordinator(t, store, &fakeProtocol{serverURL: "https://cloud.example.test"})
+				coordinator.servers = hangingConnector{fakeConnector{client: &fakeProtocol{serverURL: "https://cloud.example.test"}}}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				if test.stop {
+					time.AfterFunc(time.Second, stop)
+				}
+				coordinator.runCleanupPass(ctx)
+				if counted != test.want {
+					t.Fatalf("an attempt was counted for %q, want %q", counted, test.want)
+				}
+			})
+		})
+	}
+}
+
+type hangingConnector struct{ fakeConnector }
+
+func (hangingConnector) DeletePassword(ctx context.Context, _ nextcloudsettings.Server, _ string, _ []byte) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func TestCoordinatorLeavesTheServerAloneWhileNextcloudIsOff(t *testing.T) {

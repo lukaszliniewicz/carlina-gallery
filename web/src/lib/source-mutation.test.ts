@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   getSourceMutationStatus,
   isSourceMutationFailureCode,
+  sourceMutationFailureText,
   isSourceMutationHistoryEntry,
   isSourceMutationCommand,
   isSourceMutationStatus,
@@ -56,7 +57,9 @@ describe('source mutation client', () => {
   });
 
   it('accepts only the closed failure-code vocabulary', () => {
-    const allowed = ['source.authority_lost', 'source.execution_failed', 'source.cancelled'] as const;
+    const allowed = [
+      'source.authority_lost', 'source.execution_failed', 'source.cancelled', 'source.refused', 'source.busy', 'source.outcome_unknown'
+    ] as const;
     for (const failure_code of allowed) {
       const entry = { ...status().history[0], failure_code };
       expect(isSourceMutationFailureCode(failure_code)).toBe(true);
@@ -69,6 +72,12 @@ describe('source mutation client', () => {
       expect(isSourceMutationHistoryEntry(entry)).toBe(false);
       expect(isSourceMutationStatus({ ...status(), history: [entry] }, assetID)).toBe(false);
     }
+  });
+
+  it('says where the photo is after a failure, and why', () => {
+    expect(sourceMutationFailureText('trash')).toBe('The photo was not moved to the trash and stays where it was.');
+    expect(sourceMutationFailureText('restore', 'source.busy')).toContain('stays in the trash. The file was in use in Nextcloud.');
+    expect(sourceMutationFailureText('trash', 'source.outcome_unknown')).toContain('once the next scan has found it');
   });
 
   it('requires exact commands and uses the public GET route', async () => {

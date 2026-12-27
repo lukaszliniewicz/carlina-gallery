@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 func TestDecodeSourceInputPayloadIsStrictAndCanonical(t *testing.T) {
@@ -196,12 +197,17 @@ func TestWorkWaitsWhileNextcloudIsOff(t *testing.T) {
 		name                                          string
 		job                                           jobs.Job
 		openErr, cacheErr, reacquireErr, reconcileErr error
+		mutateErr                                     error
 	}{
 		{name: "open a photo", job: sourceWorkerTestJob("source.materialize"), openErr: off},
 		{name: "store a photo", job: sourceWorkerTestJob("source.materialize"), cacheErr: unpublished},
 		{name: "open a photo again", job: input, openErr: off},
 		{name: "store a photo again", job: input, reacquireErr: unpublished},
 		{name: "look for new photos", job: sourceReconcileTestJob(), reconcileErr: off},
+		{
+			name: "trash a photo", job: sourceWorkerTestJob("source.mutation"),
+			mutateErr: fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, nextcloudsettings.ErrSwitchedOff),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,8 +217,9 @@ func TestWorkWaitsWhileNextcloudIsOff(t *testing.T) {
 				openInputErr:                 test.openErr,
 			}
 			jobRepository := &sourceInputJobRepositoryTestDouble{sourceJobRepositoryTestDouble: &sourceJobRepositoryTestDouble{}}
+			mutations := &sourceMutationProcessorTestDouble{processErr: test.mutateErr}
 			worker := &SourceWorker{
-				jobs: jobRepository, materializer: materializer,
+				jobs: jobRepository, materializer: materializer, mutations: mutations,
 				cacher: &sourceInputCacherTestDouble{
 					sourceCacherTestDouble: &sourceCacherTestDouble{err: test.cacheErr}, reacquireErr: test.reacquireErr,
 				},
@@ -223,9 +230,9 @@ func TestWorkWaitsWhileNextcloudIsOff(t *testing.T) {
 				t.Fatal(err)
 			}
 			if jobRepository.deferCalls != 1 || jobRepository.deferDelay != nextcloudRetryDelay ||
-				jobRepository.failCalls != 0 || materializer.failCalls != 0 || summary != (SourceSummary{Retried: 1}) {
-				t.Fatalf("deferred %d times for %s, failed %d and %d times, summary %+v", jobRepository.deferCalls,
-					jobRepository.deferDelay, jobRepository.failCalls, materializer.failCalls, summary)
+				jobRepository.failCalls != 0 || materializer.failCalls != 0 || mutations.failCalls != 0 || summary != (SourceSummary{Retried: 1}) {
+				t.Fatalf("deferred %d times for %s, failed %d, %d and %d times, summary %+v", jobRepository.deferCalls,
+					jobRepository.deferDelay, jobRepository.failCalls, materializer.failCalls, mutations.failCalls, summary)
 			}
 		})
 	}

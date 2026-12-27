@@ -140,6 +140,19 @@ func TestPlanRestoredMaterializationReplaysHistoricalCachedRevisionAgainstPostgr
 	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM carlina.jobs`).Scan(&jobCount); err != nil {
 		t.Fatal(err)
 	}
+	// Another file was in this place when the folder was last scanned.
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET state = 'missing', missing_at = clock_timestamp() WHERE source_object_id = $1::uuid`, fixture.objectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.source_objects (source_grant_id, connector_account_id, library_id, source_binding_id,
+			external_id, identity_kind, path, name, is_collection, media_type, etag, content_length, seen_scan_id)
+		SELECT source_grant_id, connector_account_id, library_id, source_binding_id,
+			'fileid:another', identity_kind, $2, 'historical.jpg', is_collection, media_type, '"another"', content_length, seen_scan_id
+		FROM carlina.source_objects WHERE source_object_id = $1::uuid`, fixture.objectID, fixture.path); err != nil {
+		t.Fatal(err)
+	}
 	if err := coordinator.PlanRestoredMaterialization(ctx, transaction, request, evidence); err != nil {
 		t.Fatalf("PlanRestoredMaterialization() = %v", err)
 	}
@@ -193,6 +206,11 @@ func TestPlanRestoredMaterializationReplaysHistoricalCachedRevisionAgainstPostgr
 	}
 	if !visible {
 		t.Fatal("planner replay left the source-backed asset invisible to the catalog predicate")
+	}
+	// The file can have been emptied since. The restore is finished all the same.
+	evidence.ObservedETag, evidence.ObservedBytes = `"emptied"`, 0
+	if err := coordinator.PlanRestoredMaterialization(ctx, transaction, request, evidence); err != nil {
+		t.Fatalf("PlanRestoredMaterialization() of an empty file = %v", err)
 	}
 }
 

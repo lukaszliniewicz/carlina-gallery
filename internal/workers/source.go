@@ -383,6 +383,9 @@ func (worker *SourceWorker) processMutation(ctx context.Context, job jobs.Job, s
 		return worker.recordJobFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "source.mutation_unavailable", Message: "source mutation processor is unavailable", Retryable: true}, summary)
 	}
 	if err := worker.mutations.ProcessSourceMutation(ctx, job); err != nil {
+		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+			return worker.deferUntilNextcloudIsOn(ctx, job.CurrentLease(), summary)
+		}
 		failure := jobs.Failure{Code: "source.mutation_failed", Message: "source mutation execution failed", Retryable: true}
 		if errors.Is(err, sourcemutation.ErrInvalidPayload) {
 			failure = jobs.Failure{Code: "source.mutation_invalid", Message: "source mutation payload is invalid", Retryable: false}

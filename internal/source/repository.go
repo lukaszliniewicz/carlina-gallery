@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 const (
@@ -395,7 +398,8 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		  ON membership.library_id = binding.library_id AND membership.user_id = user_record.user_id
 		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
 		  AND user_record.state = 'active' AND membership.state = 'active'
-		FOR UPDATE OF binding, user_record, membership
+		FOR UPDATE OF binding, membership
+		FOR SHARE OF user_record
 	`, bindingID, session.User.ID).Scan(&kind, &libraryID, &systemRole, &membershipRole, &reconcileJobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -2237,11 +2241,14 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 	if !directoryPresent {
 		return Scan{}, fmt.Errorf("%w: DAV listing omitted its requested collection", ErrInvalidInput)
 	}
+	if err := sourcemutation.ReturnFoundPhotos(ctx, transaction, step.GrantID, slices.Collect(maps.Keys(externalIDs))); err != nil {
+		return Scan{}, err
+	}
 	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects
 		SET state = 'missing', missing_at = $3, updated_at = $3
-		WHERE source_grant_id = $1::uuid AND path = ANY($2::text[]) AND state = 'active'`,
+		WHERE source_grant_id = $1::uuid AND path = ANY($2::text[]) AND state = 'active' AND mutation_state = 'active'`,
 		step.GrantID, paths, now); err != nil {
 		return Scan{}, fmt.Errorf("prepare source path reconciliation: %w", err)
 	}

@@ -613,7 +613,8 @@ func projectSourceMutationStatus(status sourcemutation.Status) sourceMutationBro
 
 func projectSourceMutationFailureCode(code string) string {
 	switch code {
-	case "source.authority_lost", "source.execution_failed", "source.cancelled":
+	case "source.authority_lost", "source.execution_failed", "source.cancelled",
+		"source.refused", "source.busy", "source.outcome_unknown":
 		return code
 	}
 	return ""

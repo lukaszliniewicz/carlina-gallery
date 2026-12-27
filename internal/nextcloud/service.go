@@ -17,6 +17,7 @@ const (
 	defaultRemoteConcurrency = 8
 	cleanupBatchSize         = 100
 	cleanupTimeout           = 30 * time.Second
+	cleanupRecordTimeout     = 5 * time.Second
 	// An old server may be gone for good. The attempts take about half an hour.
 	oldServerAttempts = 5
 )
@@ -369,6 +370,9 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 	defer clearPending(cleanups)
 	failures := 0
 	for _, cleanup := range cleanups {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := coordinator.acquire(ctx); err != nil {
 			return len(cleanups), failures + 1, err
 		}
@@ -376,28 +380,39 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 			URL: cleanup.ServerURL, OwnNetwork: cleanup.OwnNetwork,
 		}, cleanup.LoginName, cleanup.AppPassword)
 		coordinator.release()
-		if deleteErr != nil {
-			failures++
-			if cleanup.ServerURL != saved.URL() && cleanup.AttemptCount+1 >= oldServerAttempts {
-				err = coordinator.store.AbandonNextcloudCredentialCleanup(ctx, cleanup.CleanupID)
-				coordinator.logger.Warn("gave up deleting an app password from the old Nextcloud address",
-					"cleanup_id", cleanup.CleanupID, "error", err)
-				continue
-			}
-			if err := coordinator.store.RecordNextcloudCredentialCleanupFailure(ctx, cleanup.CleanupID,
-				"remote_delete_failed"); err != nil {
-				coordinator.logger.Warn("record unpersisted Nextcloud cleanup failure",
-					"cleanup_id", cleanup.CleanupID, "error", err)
-			}
-			continue
+		if deleteErr != nil && errors.Is(ctx.Err(), context.Canceled) {
+			break // The process stops, which says nothing about the server.
 		}
-		if err := coordinator.store.MarkNextcloudCredentialCleanupComplete(ctx, cleanup.CleanupID); err != nil {
+		if !coordinator.recordCleanup(ctx, saved, cleanup, deleteErr == nil) {
 			failures++
-			coordinator.logger.Warn("record unpersisted Nextcloud credential deletion",
-				"cleanup_id", cleanup.CleanupID, "error", err)
 		}
 	}
 	return len(cleanups), failures, nil
+}
+
+// recordCleanup stores how an attempt ended, also when it has used up the time
+// of its pass. It reports whether the password is deleted for good.
+func (coordinator *Coordinator) recordCleanup(ctx context.Context, saved connection,
+	cleanup identity.PendingNextcloudCredentialCleanup, deleted bool) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupRecordTimeout)
+	defer cancel()
+	if deleted {
+		err := coordinator.store.MarkNextcloudCredentialCleanupComplete(ctx, cleanup.CleanupID)
+		if err != nil {
+			coordinator.logger.Warn("record unpersisted Nextcloud credential deletion",
+				"cleanup_id", cleanup.CleanupID, "error", err)
+		}
+		return err == nil
+	}
+	if cleanup.ServerURL != saved.URL() && cleanup.AttemptCount+1 >= oldServerAttempts {
+		err := coordinator.store.AbandonNextcloudCredentialCleanup(ctx, cleanup.CleanupID)
+		coordinator.logger.Warn("gave up deleting an app password from the old Nextcloud address",
+			"cleanup_id", cleanup.CleanupID, "error", err)
+	} else if err := coordinator.store.RecordNextcloudCredentialCleanupFailure(ctx, cleanup.CleanupID, "remote_delete_failed"); err != nil {
+		coordinator.logger.Warn("record unpersisted Nextcloud cleanup failure",
+			"cleanup_id", cleanup.CleanupID, "error", err)
+	}
+	return false
 }
 
 func (coordinator *Coordinator) failFlow(ctx context.Context, poll identity.NextcloudPoll, code, requestID string) {

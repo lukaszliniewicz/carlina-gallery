@@ -425,7 +425,7 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_objects AS existing
 			SET state = 'missing', missing_at = $4, updated_at = $4
-			WHERE existing.source_binding_id = $1::uuid AND existing.state = 'active'
+			WHERE existing.source_binding_id = $1::uuid AND existing.state = 'active' AND existing.mutation_state = 'active'
 			  AND existing.path = ANY($2::text[])
 			  AND NOT EXISTS (
 				SELECT 1

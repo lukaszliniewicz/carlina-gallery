@@ -298,7 +298,8 @@ func (repository *Repository) lockNextcloudUploadAuthority(ctx context.Context, 
 			WHERE credential.connector_account_id = connector.connector_account_id
 			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
 		  )
-		FOR UPDATE OF binding, source_grant, connector, policy, membership, user_record
+		FOR UPDATE OF binding, source_grant, connector, policy, membership
+		FOR SHARE OF user_record
 	`, bindingID, session.User.ID).Scan(
 		&authority.sourceBindingID, &authority.grantID, &authority.connectorID, &authority.canonicalUserID,
 		&authority.loginName, &authority.libraryID, &authority.libraryName, &authority.rootPath, &authority.authorityRevision, &authority.selectionPolicyID,
@@ -574,7 +575,7 @@ func (repository *Repository) activeNextcloudUploadPathConflict(ctx context.Cont
 	err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM carlina.source_objects
-			WHERE source_binding_id = $1::uuid AND path = $2 AND state = 'active' AND external_id <> $3
+			WHERE source_binding_id = $1::uuid AND path = $2 AND state = 'active' AND mutation_state = 'active' AND external_id <> $3
 			FOR KEY SHARE
 		)
 	`, bindingID, path, externalID).Scan(&conflict)

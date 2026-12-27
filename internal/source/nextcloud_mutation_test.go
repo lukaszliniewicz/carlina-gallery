@@ -89,6 +89,10 @@ func TestExecuteNextcloudMutationReturnsPublicationOnlyAfterBoundDAV(t *testing.
 
 type mutationCredentialLoader struct{}
 
+func (mutationCredentialLoader) ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error {
+	return nil
+}
+
 func (mutationCredentialLoader) LoadNextcloudCredential(context.Context, identity.Session, string) (identity.ConnectorCredential, error) {
 	return identity.ConnectorCredential{}, errors.New("not used")
 }
