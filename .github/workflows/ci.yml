@@ -44,7 +44,7 @@ jobs:
         run: go build -trimpath -o bin/galleryd ./cmd/galleryd
 
   openclip:
-    name: Python / OpenCLIP and provider probes
+    name: Python
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -79,42 +79,20 @@ jobs:
           python -m ruff check --config pyproject.toml \
             . \
             ../../scripts/verify-openclip-stack.py \
-            ../../scripts/probe-openclip-service.py \
-            ../../scripts/probe-qwen-embeddings.py \
-            ../../scripts/probe-vertex-embeddings.py \
             ../../scripts/benchmark-openclip.py \
-            ../../scripts/evaluate-gallery-embeddings.py \
-            ../../scripts/tests/test_probe_openclip_service.py \
-            ../../scripts/tests/test_probe_qwen_embeddings.py \
-            ../../scripts/tests/test_probe_vertex_embeddings.py \
             ../../scripts/tests/test_benchmark_openclip.py
           python -m ruff format --check --config pyproject.toml \
             . \
             ../../scripts/verify-openclip-stack.py \
-            ../../scripts/probe-openclip-service.py \
-            ../../scripts/probe-qwen-embeddings.py \
-            ../../scripts/probe-vertex-embeddings.py \
             ../../scripts/benchmark-openclip.py \
-            ../../scripts/evaluate-gallery-embeddings.py \
-            ../../scripts/tests/test_probe_openclip_service.py \
-            ../../scripts/tests/test_probe_qwen_embeddings.py \
-            ../../scripts/tests/test_probe_vertex_embeddings.py \
             ../../scripts/tests/test_benchmark_openclip.py
 
       - name: Type check
         run: |
           python -m mypy --strict \
             src \
-            tests/test_gallery_evaluation.py \
             ../../scripts/verify-openclip-stack.py \
-            ../../scripts/probe-openclip-service.py \
-            ../../scripts/probe-qwen-embeddings.py \
-            ../../scripts/probe-vertex-embeddings.py \
             ../../scripts/benchmark-openclip.py \
-            ../../scripts/evaluate-gallery-embeddings.py \
-            ../../scripts/tests/test_probe_openclip_service.py \
-            ../../scripts/tests/test_probe_qwen_embeddings.py \
-            ../../scripts/tests/test_probe_vertex_embeddings.py \
             ../../scripts/tests/test_benchmark_openclip.py
 
       - name: Unit tests
