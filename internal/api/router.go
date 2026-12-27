@@ -78,7 +78,6 @@ type Dependencies struct {
 	CaptureTimezone         capturetime.Service
 	CaptureDate             capturedate.Service
 	LocationAuthority       locationauthority.Service
-	CandidateBackfill       catalog.CandidateBackfillService
 	Tags                    tags.Service
 	Albums                  albums.Service
 	SmartAlbums             smartalbums.Service
@@ -172,32 +171,31 @@ func New(dependencies Dependencies) http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/config/public", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{
-			"product_name":                            config.ProductName,
-			"environment":                             dependencies.Config.Environment,
-			"authentication_enabled":                  dependencies.Identity != nil,
-			"nextcloud_linking_enabled":               nextcloudEnabled(request, dependencies),
-			"source_management_enabled":               dependencies.Identity != nil && dependencies.Sources != nil,
-			"gallery_enabled":                         dependencies.Identity != nil && dependencies.Gallery != nil,
-			"search_results_enabled":                  dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
-			"browser_upload_enabled":                  dependencies.Identity != nil && dependencies.Uploads != nil,
-			"capture_timezone_enabled":                dependencies.Identity != nil && dependencies.CaptureTimezone != nil,
-			"capture_date_correction_enabled":         dependencies.Identity != nil && dependencies.CaptureDate != nil,
-			"location_authority_enabled":              dependencies.Identity != nil && dependencies.LocationAuthority != nil,
-			"capture_date_candidate_backfill_enabled": dependencies.Identity != nil && dependencies.CandidateBackfill != nil,
-			"taxonomy_tags_enabled":                   dependencies.Identity != nil && dependencies.Tags != nil,
-			"albums_enabled":                          dependencies.Identity != nil && dependencies.Albums != nil,
-			"smart_albums_enabled":                    dependencies.Identity != nil && smartAlbumItemsAvailable(dependencies.SmartAlbums),
-			"album_covers_enabled":                    dependencies.Identity != nil && albumCoverProjectionAvailable(dependencies.Albums),
-			"album_captions_enabled":                  dependencies.Identity != nil && albumCaptionAndCoverProjectionAvailable(dependencies.Albums),
-			"album_reorder_enabled":                   dependencies.Identity != nil && dependencies.Albums != nil,
-			"preferences_enabled":                     dependencies.Identity != nil && dependencies.Preferences != nil,
-			"library_preferences_enabled":             dependencies.Identity != nil && dependencies.LibraryPreferences != nil,
-			"retention_policy_enabled":                dependencies.Identity != nil && dependencies.Retention != nil,
-			"managed_purge_enabled":                   dependencies.Identity != nil && dependencies.ManagedPurge != nil,
-			"source_mutation_enabled":                 dependencies.Identity != nil && dependencies.SourceMutation != nil,
-			"source_mutation_batches_enabled":         dependencies.Identity != nil && dependencies.SourceMutation != nil,
-			"places_results_enabled":                  dependencies.Identity != nil && dependencies.Places != nil && dependencies.PlacesResults != nil && dependencies.PlacesResultScopes != nil && dependencies.PlacesResultPool != nil && dependencies.PlacesResultCatalog != nil,
-			"trash_view_enabled":                      dependencies.Identity != nil && dependencies.SourceMutation != nil,
+			"product_name":                    config.ProductName,
+			"environment":                     dependencies.Config.Environment,
+			"authentication_enabled":          dependencies.Identity != nil,
+			"nextcloud_linking_enabled":       nextcloudEnabled(request, dependencies),
+			"source_management_enabled":       dependencies.Identity != nil && dependencies.Sources != nil,
+			"gallery_enabled":                 dependencies.Identity != nil && dependencies.Gallery != nil,
+			"search_results_enabled":          dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
+			"browser_upload_enabled":          dependencies.Identity != nil && dependencies.Uploads != nil,
+			"capture_timezone_enabled":        dependencies.Identity != nil && dependencies.CaptureTimezone != nil,
+			"capture_date_correction_enabled": dependencies.Identity != nil && dependencies.CaptureDate != nil,
+			"location_authority_enabled":      dependencies.Identity != nil && dependencies.LocationAuthority != nil,
+			"taxonomy_tags_enabled":           dependencies.Identity != nil && dependencies.Tags != nil,
+			"albums_enabled":                  dependencies.Identity != nil && dependencies.Albums != nil,
+			"smart_albums_enabled":            dependencies.Identity != nil && smartAlbumItemsAvailable(dependencies.SmartAlbums),
+			"album_covers_enabled":            dependencies.Identity != nil && albumCoverProjectionAvailable(dependencies.Albums),
+			"album_captions_enabled":          dependencies.Identity != nil && albumCaptionAndCoverProjectionAvailable(dependencies.Albums),
+			"album_reorder_enabled":           dependencies.Identity != nil && dependencies.Albums != nil,
+			"preferences_enabled":             dependencies.Identity != nil && dependencies.Preferences != nil,
+			"library_preferences_enabled":     dependencies.Identity != nil && dependencies.LibraryPreferences != nil,
+			"retention_policy_enabled":        dependencies.Identity != nil && dependencies.Retention != nil,
+			"managed_purge_enabled":           dependencies.Identity != nil && dependencies.ManagedPurge != nil,
+			"source_mutation_enabled":         dependencies.Identity != nil && dependencies.SourceMutation != nil,
+			"source_mutation_batches_enabled": dependencies.Identity != nil && dependencies.SourceMutation != nil,
+			"places_results_enabled":          dependencies.Identity != nil && dependencies.Places != nil && dependencies.PlacesResults != nil && dependencies.PlacesResultScopes != nil && dependencies.PlacesResultPool != nil && dependencies.PlacesResultCatalog != nil,
+			"trash_view_enabled":              dependencies.Identity != nil && dependencies.SourceMutation != nil,
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)
@@ -220,7 +218,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerCaptureTimezoneRoutes(mux, dependencies)
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
 	registerLocationAuthorityRoutes(mux, dependencies)
-	registerCandidateBackfillRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)
 	registerAnalysisRoutes(mux, dependencies)
 	registerGalleryAnalysisRoute(mux, dependencies)

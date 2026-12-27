@@ -54,21 +54,6 @@ func claimCatalogJobByID(ctx context.Context, pool *pgxpool.Pool, repository *jo
 	return repository.Get(ctx, claimedID)
 }
 
-func candidateBackfillCurrentJobID(ctx context.Context, pool *pgxpool.Pool, libraryID string) (string, error) {
-	var jobID string
-	err := pool.QueryRow(ctx, `
-		SELECT run.current_job_id::text
-		FROM carlina.capture_date_candidate_backfill_runs AS run
-		JOIN carlina.jobs AS job ON job.job_id = run.current_job_id
-		WHERE run.library_id=$1::uuid AND run.current_job_id IS NOT NULL
-		  AND job.state='queued'
-		ORDER BY run.created_at DESC LIMIT 1`, libraryID).Scan(&jobID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", jobs.ErrNotFound
-	}
-	return jobID, err
-}
-
 func sourceMutationJobID(ctx context.Context, pool *pgxpool.Pool, mutationID string) (string, error) {
 	var jobID string
 	err := pool.QueryRow(ctx, `

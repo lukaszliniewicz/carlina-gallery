@@ -118,7 +118,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var captureTimezoneService capturetime.Service
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
-	var candidateBackfillService catalog.CandidateBackfillService
 	var tagsService tags.Service
 	var albumsService albums.Service
 	var smartAlbumsService smartalbums.Service
@@ -233,7 +232,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if repositoryErr != nil {
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
 		}
-		candidateBackfillService = catalogRepository
 		if managedOriginalStore != nil {
 			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository, managedOriginalStore)
 			if ingestorErr != nil {
@@ -474,7 +472,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			CaptureTimezone:   captureTimezoneService,
 			CaptureDate:       captureDateService,
 			LocationAuthority: locationAuthorityService,
-			CandidateBackfill: candidateBackfillService,
 
 			Tags:               tagsService,
 			Albums:             albumsService,

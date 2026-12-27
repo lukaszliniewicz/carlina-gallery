@@ -61,7 +61,6 @@ export type PublicConfig = {
   capture_date_correction_enabled: boolean;
   /** Optional until the schema-63 audited location-authority API is enabled. */
   location_authority_enabled?: boolean;
-  capture_date_candidate_backfill_enabled: boolean;
   /** Optional until the schema-56 historical image-preparation API is enabled. */
   taxonomy_tags_enabled: boolean;
   /** Optional for rolling compatibility; absent on pre-album servers. */
@@ -188,7 +187,7 @@ export function isPublicConfig(value: unknown): value is PublicConfig {
   const requiredBooleans: Array<keyof PublicConfig> = [
     'authentication_enabled', 'nextcloud_linking_enabled', 'source_management_enabled', 'gallery_enabled',
     'browser_upload_enabled', 'capture_timezone_enabled',
-    'capture_date_correction_enabled', 'capture_date_candidate_backfill_enabled'
+    'capture_date_correction_enabled'
   ];
   if (!requiredBooleans.every((key) => typeof candidate[key] === 'boolean')) return false;
   if (candidate.taxonomy_tags_enabled !== undefined && typeof candidate.taxonomy_tags_enabled !== 'boolean') return false;
