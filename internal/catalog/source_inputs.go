@@ -182,9 +182,15 @@ func (repository *Repository) reserveSourceInputTx(
 	if err != nil {
 		return SourceInputReservation{}, err
 	}
-	// The lease may expire while waiting for the serialized store budget. The
-	// same job row is already locked, so this recheck preserves job-before-budget
-	// ordering while refreshing the database-clock expiry decision.
+	// Read after the budget row is locked, so that no reservation which waited
+	// for it goes by an older size.
+	limits, err := importsettings.ReadForShare(ctx, transaction)
+	if err != nil {
+		return SourceInputReservation{}, err
+	}
+	// The lease may expire while waiting for the serialized store budget or for
+	// the limits. The same job row is already locked, so this recheck preserves
+	// job-before-budget ordering while refreshing the database-clock expiry decision.
 	producerJob, err = repository.lockSourceInputLeaseTx(ctx, transaction, producer, true)
 	if err != nil {
 		return SourceInputReservation{}, err
@@ -206,14 +212,9 @@ func (repository *Repository) reserveSourceInputTx(
 		return SourceInputReservation{}, fmt.Errorf("read source input reservation replay: %w", err)
 	}
 
-	// Read after the budget row is locked, so that no reservation which waited
-	// for it goes by an older size.
-	limits, err := importsettings.ReadForShare(ctx, transaction)
-	if err != nil {
-		return SourceInputReservation{}, err
-	}
-	if bytes > limits.TemporarySpaceBytes {
-		return SourceInputReservation{}, ErrSourceInputCapacity
+	// The limits are for new reservations. One that has begun is finished.
+	if bytes > limits.LargestFileBytes {
+		return SourceInputReservation{}, storage.ErrObjectTooLarge
 	}
 	var hasCapacity bool
 	err = transaction.QueryRow(ctx, `

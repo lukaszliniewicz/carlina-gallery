@@ -17,14 +17,14 @@ import (
 
 // folder is what Nextcloud lists for the folder of the photo.
 type folder struct {
-	files []nextcloud.DAVEntry
-	scans int
+	files   []nextcloud.DAVEntry
+	changes int
 	// listing, if set, is called while the folder is listed.
 	listing func()
 }
 
 func (folder *folder) StatDAVDirectory(context.Context, string, string, []byte, string) (nextcloud.DAVEntry, error) {
-	return nextcloud.DAVEntry{Path: "/Photos", Name: "Photos", FileID: "1", ETag: fmt.Sprintf(`"%d"`, folder.scans), IsCollection: true}, nil
+	return nextcloud.DAVEntry{Path: "/Photos", Name: "Photos", FileID: "1", ETag: fmt.Sprintf(`"%d"`, folder.changes), IsCollection: true}, nil
 }
 
 func (folder *folder) ListDAVDirectory(ctx context.Context, _, _ string, _ []byte, _ string) ([]nextcloud.DAVEntry, error) {
@@ -79,7 +79,13 @@ func (photo scannedPhoto) LoadNextcloudCredentialForWorker(ctx context.Context, 
 func (photo scannedPhoto) scan(t *testing.T, files ...nextcloud.DAVEntry) {
 	t.Helper()
 	photo.folder.files = files
-	photo.folder.scans++
+	photo.folder.changes++
+	photo.scanAgain(t)
+}
+
+// scanAgain finds the folder as it was, so there is no need to list it.
+func (photo scannedPhoto) scanAgain(t *testing.T) {
+	t.Helper()
 	if _, err := photo.Pool.Exec(t.Context(), `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()`); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +152,26 @@ func TestAScanFindsANewFileInThePlaceOfATrashedOne(t *testing.T) {
 	photo := openScannedPhoto(t)
 	photo.scan(t, file("remote-file-18", "/Photos/a.jpg", "a.jpg", 13))
 	photo.assert(t, "the photo in the trash", "trashed active trashed /Photos/a.jpg 11 completed")
+}
+
+// Somebody can move a photo out of its folder as soon as it is restored, and a scan
+// can find another one in its place, before the gallery writes the restore down.
+func TestARestoreDoesNotHideANewerFileForGood(t *testing.T) {
+	photo := openScannedPhoto(t)
+	newer := func(when, want string) {
+		var state string
+		if err := photo.Pool.QueryRow(t.Context(), `
+			SELECT state FROM carlina.source_objects WHERE external_id = 'fileid:remote-file-18'`).Scan(&state); err != nil || state != want {
+			t.Fatalf("%s: the newer file is %s, %v, want %s", when, state, err, want)
+		}
+	}
+	photo.scan(t, file("remote-file-18", "/Photos/a.jpg", "a.jpg", 13))
+	newer("before the restore", "active")
+	photo.Restore(photo.coordinator)
+	photo.assert(t, "the restore", "active active active /Photos/a.jpg 11 completed")
+	newer("after the restore", "missing")
+	photo.scanAgain(t)
+	newer("after the next scan", "active")
 }
 
 // The photo is given up while a scan reads the folder. What it reads can be from

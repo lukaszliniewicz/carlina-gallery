@@ -130,8 +130,8 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 		t.Fatalf("reservation byte drift = %v, want ErrIdempotencyConflict", err)
 	}
 	oversizedProducer := sourceInputIntLease(t, ctx, jobRepository, "physical-"+suffix, "source.input", "physical-oversized")
-	if _, err := repository.ReserveSourceInput(ctx, oversizedProducer, mainStore, 41); !errors.Is(err, ErrSourceInputCapacity) {
-		t.Fatalf("oversized reservation = %v, want ErrSourceInputCapacity", err)
+	if _, err := repository.ReserveSourceInput(ctx, oversizedProducer, mainStore, 41); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("oversized reservation = %v, want ErrObjectTooLarge", err)
 	}
 	data := []byte("012345678901234567890123456789")
 	staged, err := localStore.StageSourceInput(ctx, reservation.InputID, bytes.NewReader(data), reservation.ReservedBytes)
@@ -626,7 +626,8 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 
 	// Reserve rechecks the lease after waiting for the budget. Expiry during
 	// that material wait must not allocate a row.
-	sourceInputIntBudgetWaitLeaseExpiry(t, ctx, pool, suffix)
+	sourceInputIntWaitLeaseExpiry(t, ctx, pool, "budget-"+suffix, "source_input_budgets", `SELECT FROM carlina.source_input_budgets FOR UPDATE`)
+	sourceInputIntWaitLeaseExpiry(t, ctx, pool, "limits-"+suffix, "settings", `SELECT FROM carlina.settings FOR UPDATE`)
 }
 
 // sourceInputIntStore adds a store and saves the temporary space, which is one
@@ -840,7 +841,9 @@ func sourceInputIntUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 	return objects, bytes
 }
 
-func sourceInputIntBudgetWaitLeaseExpiry(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string) {
+// sourceInputIntWaitLeaseExpiry lets a lease end while its reservation waits for
+// rows that somebody else has locked.
+func sourceInputIntWaitLeaseExpiry(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix, table, lock string) {
 	t.Helper()
 	shortJobs, err := jobs.New(pool, jobs.Options{
 		LeaseDuration: 250 * time.Millisecond, RetryBase: time.Millisecond, RetryMax: time.Millisecond, ReapLimit: 20,
@@ -858,20 +861,20 @@ func sourceInputIntBudgetWaitLeaseExpiry(t *testing.T, ctx context.Context, pool
 	if err != nil || job.LeaseExpiresAt == nil {
 		t.Fatalf("read short lease expiry: job=%+v err=%v", job, err)
 	}
-	budgetTx, err := pool.Begin(ctx)
+	blocker, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatal("begin budget-lock race transaction")
+		t.Fatal("begin the transaction that holds the lock")
 	}
-	defer func() { _ = budgetTx.Rollback(context.Background()) }()
-	if _, err := budgetTx.Exec(ctx, `SELECT budget.store_id FROM carlina.source_input_budgets AS budget JOIN carlina.stores AS store ON store.store_id=budget.store_id WHERE store.backend_key=$1 FOR UPDATE OF budget`, backendKey); err != nil {
-		t.Fatalf("lock source-input budget for lease-wait test: %v", err)
+	defer func() { _ = blocker.Rollback(context.Background()) }()
+	if _, err := blocker.Exec(ctx, lock); err != nil {
+		t.Fatalf("lock %s for lease-wait test: %v", table, err)
 	}
 	result := make(chan error, 1)
 	go func() {
 		_, reserveErr := shortCatalog.ReserveSourceInput(ctx, lease, backendKey, 25)
 		result <- reserveErr
 	}()
-	sourceInputIntWaitForBudgetWaiters(t, ctx, pool, 1)
+	sourceInputIntWaitForWaiters(t, ctx, pool, table, 1)
 	wait := time.Until(*job.LeaseExpiresAt) + 50*time.Millisecond
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -881,16 +884,16 @@ func sourceInputIntBudgetWaitLeaseExpiry(t *testing.T, ctx context.Context, pool
 			t.Fatal("context ended while waiting for source-input lease expiry")
 		}
 	}
-	if err := budgetTx.Commit(ctx); err != nil {
-		t.Fatalf("release budget after lease expiry: %v", err)
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatalf("release the lock after lease expiry: %v", err)
 	}
 	select {
 	case err := <-result:
 		if !errors.Is(err, jobs.ErrLeaseLost) {
-			t.Fatalf("reservation after budget wait = %v, want ErrLeaseLost", err)
+			t.Fatalf("reservation after a wait for %s = %v, want ErrLeaseLost", table, err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("reservation did not finish after the budget lock was released")
+		t.Fatal("reservation did not finish after the lock was released")
 	}
 	if count, used := sourceInputIntUsage(t, ctx, pool, backendKey); count != 0 || used != 0 {
 		t.Fatalf("expired lease reserved capacity after wait: count=%d bytes=%d", count, used)
@@ -899,14 +902,19 @@ func sourceInputIntBudgetWaitLeaseExpiry(t *testing.T, ctx context.Context, pool
 
 func sourceInputIntWaitForBudgetWaiters(t *testing.T, ctx context.Context, pool *pgxpool.Pool, count int) {
 	t.Helper()
+	sourceInputIntWaitForWaiters(t, ctx, pool, "source_input_budgets", count)
+}
+
+func sourceInputIntWaitForWaiters(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string, count int) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var waiting int
 		err := pool.QueryRow(ctx, `
 			SELECT count(*) FROM pg_stat_activity
 			WHERE pid <> pg_backend_pid() AND wait_event_type='Lock'
-			  AND query LIKE '%source_input_budgets%'
-		`).Scan(&waiting)
+			  AND query LIKE '%' || $1 || '%'
+		`, table).Scan(&waiting)
 		if err != nil {
 			t.Fatalf("read PostgreSQL lock waiters: %v", err)
 		}
@@ -915,5 +923,5 @@ func sourceInputIntWaitForBudgetWaiters(t *testing.T, ctx context.Context, pool 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("did not observe %d source-input budget lock waiters", count)
+	t.Fatalf("did not observe %d statements that wait for %s", count, table)
 }

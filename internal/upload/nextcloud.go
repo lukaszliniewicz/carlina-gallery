@@ -161,6 +161,11 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 
 	reconciled, err := repository.nextcloud.ReconcileUploadedNextcloudObject(ctx, session, target, verified,
 		normalized.RequestID)
+	if errors.Is(err, source.ErrChanged) && reconciled.Publication.Valid() {
+		// The file is gone, so trying again would not help.
+		verified.Publication = reconciled.Publication
+		return repository.handleNextcloudPublishError(ctx, session, normalized, prepared, verified, err)
+	}
 	if err != nil {
 		// There is no background reconciler for a remote object that has not yet
 		// been linked to a source materialization. Surface transient failure so
@@ -558,9 +563,11 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 		UPDATE carlina.upload_intents
 		SET state = $2, failure_code = NULLIF($3, ''), completed_at = clock_timestamp(),
 			remote_outcome = CASE WHEN $2 = 'conflict' THEN 'conflict' ELSE remote_outcome END,
+			remote_etag = CASE WHEN $2 = 'conflict' THEN NULL ELSE remote_etag END,
+			remote_file_id = CASE WHEN $2 = 'conflict' THEN NULL ELSE remote_file_id END,
 			updated_at = clock_timestamp()
 		WHERE upload_id = $1::uuid AND actor_user_id = $4::uuid
-		  AND destination_kind = 'nextcloud_dav' AND state IN ('receiving', 'publishing')
+		  AND destination_kind = 'nextcloud_dav' AND state IN ('receiving', 'publishing', 'reconciling')
 		RETURNING upload_id::text, state, COALESCE(job_id::text, ''), COALESCE(asset_id::text, ''),
 			COALESCE(revision_id::text, ''), COALESCE(byte_length, 0),
 			COALESCE(detected_media_type, ''), filename, created_at, updated_at, library_id::text`,

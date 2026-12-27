@@ -229,6 +229,7 @@ func TestALookSaysWhereTheFileIs(t *testing.T) {
 		{name: "restored", request: restore, client: &flexibleMutationDAV{stat: unchanged}, path: "/photos/a.jpg", bytes: 11},
 		{name: "restored and edited", request: restore, client: &flexibleMutationDAV{stat: edited}, path: "/photos/a.jpg", bytes: 12},
 		{name: "restored elsewhere and edited", request: restore, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound, root: inRoot}, path: "/a (1).jpg", bytes: 12},
+		{name: "restored elsewhere and moved on before the look", request: restore, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound, root: inRoot, taken: true}, want: sourcemutation.ErrRemoteTruthUncertain},
 		{name: "not restored", request: restore, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound, trash: item}, notApplied: true, path: "/photos/a.jpg", bytes: 11},
 		{name: "not restored, another file in its place", request: restore, client: &flexibleMutationDAV{stat: another, trash: item}, notApplied: true, path: "/photos/a.jpg", bytes: 11},
 		{name: "neither restored nor in the trash", request: restore, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound}, want: sourcemutation.ErrNoRemoteTrace},
@@ -380,11 +381,13 @@ func (l additionalMutationCredentialLoader) LoadNextcloudCredentialForPinnedMuta
 
 type flexibleMutationDAV struct {
 	davClient
-	stat       nextcloud.DAVObjectStat
-	statErr    error
-	trash      []nextcloud.DAVTrashEntry
-	trashErr   error
-	root       []nextcloud.DAVEntry
+	stat     nextcloud.DAVObjectStat
+	statErr  error
+	trash    []nextcloud.DAVTrashEntry
+	trashErr error
+	root     []nextcloud.DAVEntry
+	// taken says that another file is there by the time somebody looks.
+	taken      bool
 	restoreErr error
 	deleteErr  error
 	deleted    int
@@ -406,7 +409,11 @@ func (m *flexibleMutationDAV) OpenDAVFile(context.Context, string, string, []byt
 func (m *flexibleMutationDAV) StatDAVObject(_ context.Context, _ string, _ string, _ []byte, request nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error) {
 	m.statCalls++
 	if m.statErr != nil && request.Path != "/photos/a.jpg" && len(m.root) == 1 && m.root[0].ContentLength != nil {
-		return nextcloud.DAVObjectStat{Path: request.Path, FileID: m.root[0].FileID, ETag: m.root[0].ETag, Bytes: *m.root[0].ContentLength, MediaType: m.root[0].MediaType, Permissions: "D"}, nil
+		id := m.root[0].FileID
+		if m.taken {
+			id = "99"
+		}
+		return nextcloud.DAVObjectStat{Path: request.Path, FileID: id, ETag: m.root[0].ETag, Bytes: *m.root[0].ContentLength, MediaType: m.root[0].MediaType, Permissions: "D"}, nil
 	}
 	if m.stat.MediaType == "" {
 		m.stat.MediaType = "image/jpeg"

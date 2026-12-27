@@ -11,22 +11,23 @@
   const GB = 1024 ** 3;
 
   let limits = $state<Limits>({ largest_file_bytes: 2 * GB, temporary_space_bytes: 4 * GB, rescan_minutes: 15 });
+  /** What the gallery goes by at present */
+  let current = $state.raw<Limits>();
   let loaded = $state(false);
   let saving = $state(false);
   let saved = $state(false);
   let problem = $state('');
 
-  // A value that somebody saved in another way stays on the list.
-  const withSaved = (choices: number[], current: number) => [...choices.filter((choice) => choice !== current), current].sort((a, b) => a - b);
-  const files = $derived(withSaved([100 * MB, 500 * MB, 2 * GB, 10 * GB], limits.largest_file_bytes));
-  const spaces = $derived(
-    withSaved([4, 10, 20, 50, 100].map((size) => size * GB), limits.temporary_space_bytes).filter((size) => size >= limits.largest_file_bytes)
-  );
-  const intervals = $derived(withSaved([5, 15, 60, 360, 1440], limits.rescan_minutes));
+  // A value that somebody saved in another way is on the list as well.
+  const choices = (usual: number[], what: keyof Limits) => [...new Set([...usual, current?.[what] ?? limits[what], limits[what]])].sort((a, b) => a - b);
+  const files = $derived(choices([100 * MB, 500 * MB, 2 * GB, 10 * GB], 'largest_file_bytes'));
+  const spaces = $derived(choices([4, 10, 20, 50, 100].map((size) => size * GB), 'temporary_space_bytes').filter((size) => size >= limits.largest_file_bytes));
+  const intervals = $derived(choices([5, 15, 60, 360, 1440], 'rescan_minutes'));
 
   onMount(async () => {
     try {
-      limits = await settingsRequest<Limits>('importing');
+      current = await settingsRequest<Limits>('importing');
+      limits = { ...current };
       loaded = true;
     } catch {
       problem = 'The import settings could not be loaded. Reload the page to try again.';
@@ -54,7 +55,8 @@
     saved = false;
     problem = '';
     try {
-      limits = await settingsRequest<Limits>('importing', { method: 'PUT', csrfToken: auth.csrf_token, body: limits });
+      current = await settingsRequest<Limits>('importing', { method: 'PUT', csrfToken: auth.csrf_token, body: limits });
+      limits = { ...current };
       saved = true;
     } catch (error) {
       problem = settingsProblem(error, { invalid_import_limits: 'These limits do not fit together.' }, 'The limits could not be saved. Try again.');
