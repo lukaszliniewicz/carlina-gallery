@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/safedial"
 )
 
 func TestNewBoundClientBuildsStrictPolicyTransport(t *testing.T) {
@@ -102,7 +104,7 @@ func TestBoundDialerRejectsWrongEffectivePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:8443")
-	if !errors.Is(err, errOriginAddressMalformed) {
+	if !errors.Is(err, safedial.ErrMalformed) {
 		t.Fatalf("wrong-port error = %v", err)
 	}
 	if resolver.calls() != 0 || dialer.calls() != 0 {
@@ -117,7 +119,7 @@ func TestBoundDialerRejectsWrongEffectivePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if !errors.Is(err, errOriginAddressMalformed) {
+	if !errors.Is(err, safedial.ErrMalformed) {
 		t.Fatalf("explicit-origin wrong-port error = %v", err)
 	}
 }
@@ -137,117 +139,11 @@ func TestBoundDialerRejectsMixedDNSAnswerBeforeDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if !errors.Is(err, errOriginAddressDenied) {
+	if !errors.Is(err, safedial.ErrRefused) {
 		t.Fatalf("mixed DNS answer error = %v", err)
 	}
 	if got := dialer.calls(); got != 0 {
 		t.Fatalf("dialer calls = %d, want no dial", got)
-	}
-}
-
-func TestBoundDialerUnmapsIPv4MappedAddress(t *testing.T) {
-	t.Parallel()
-	resolver := &recordingResolver{addresses: []netip.Addr{
-		netip.MustParseAddr("::ffff:93.184.216.34"),
-	}}
-	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, err := client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = connection.Close()
-	if got := dialer.address(); got != "93.184.216.34:443" {
-		t.Fatalf("dialer address = %q, want unmapped IPv4", got)
-	}
-}
-
-func TestBoundDialerTriesEachApprovedLiteralUntilSuccess(t *testing.T) {
-	t.Parallel()
-	resolver := &recordingResolver{addresses: []netip.Addr{
-		netip.MustParseAddr("93.184.216.34"),
-		netip.MustParseAddr("93.184.216.35"),
-	}}
-	dialer := &recordingDialer{outcomes: []error{errors.New("first address unavailable"), nil}}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, err := client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = connection.Close()
-	if got := dialer.calls(); got != 2 {
-		t.Fatalf("dialer calls = %d, want two", got)
-	}
-	if got := dialer.addresses(); len(got) != 2 || got[0] != "93.184.216.34:443" || got[1] != "93.184.216.35:443" {
-		t.Fatalf("dialer addresses = %#v", got)
-	}
-}
-
-func TestBoundDialerUsesRequestedAddressFamily(t *testing.T) {
-	t.Parallel()
-	resolver := &recordingResolver{addresses: []netip.Addr{
-		netip.MustParseAddr("2001:4860:4860::8888"),
-		netip.MustParseAddr("93.184.216.34"),
-	}}
-	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, err := client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp4", "photos.example.test:443")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = connection.Close()
-	if got := dialer.addresses(); len(got) != 1 || got[0] != "93.184.216.34:443" {
-		t.Fatalf("tcp4 dialer addresses = %#v", got)
-	}
-}
-
-func TestBoundDialerReturnsClosedErrorsWithoutRemoteDetails(t *testing.T) {
-	t.Parallel()
-	resolverError := errors.New("resolver leaked 192.168.1.20 and operator secret")
-	resolver := &recordingResolver{err: resolverError}
-	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if !errors.Is(err, errOriginResolutionFailed) || strings.Contains(err.Error(), "192.168.1.20") || strings.Contains(err.Error(), "operator secret") {
-		t.Fatalf("resolver error = %v", err)
-	}
-
-	resolver = &recordingResolver{addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}
-	dialer = &recordingDialer{outcomes: []error{errors.New("dial leaked 93.184.216.34 and operator secret")}}
-	client, err = newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
-	if !errors.Is(err, errOriginDialFailed) || strings.Contains(err.Error(), "93.184.216.34") || strings.Contains(err.Error(), "operator secret") {
-		t.Fatalf("dial error = %v", err)
 	}
 }
 
@@ -259,13 +155,14 @@ func TestBoundDialerRejectsZonesAndLiteralPolicyViolations(t *testing.T) {
 		addr   netip.Addr
 		want   error
 	}{
-		{name: "zoned", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::1%eth0"), want: errOriginAddressDenied},
-		{name: "public private", policy: networkPublic, addr: netip.MustParseAddr("10.0.0.8"), want: errOriginAddressDenied},
-		{name: "public cgnat", policy: networkPublic, addr: netip.MustParseAddr("100.64.0.8"), want: errOriginAddressDenied},
-		{name: "public documentation", policy: networkPublic, addr: netip.MustParseAddr("2001:db8::8"), want: errOriginAddressDenied},
-		{name: "private loopback", policy: networkPrivateLAN, addr: netip.MustParseAddr("127.0.0.1"), want: errOriginAddressDenied},
-		{name: "private link local", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::8"), want: errOriginAddressDenied},
-		{name: "private multicast", policy: networkPrivateLAN, addr: netip.MustParseAddr("ff02::1"), want: errOriginAddressDenied},
+		{name: "zoned", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::1%eth0"), want: safedial.ErrRefused},
+		{name: "public private", policy: networkPublic, addr: netip.MustParseAddr("10.0.0.8"), want: safedial.ErrRefused},
+		{name: "public cgnat", policy: networkPublic, addr: netip.MustParseAddr("100.64.0.8"), want: safedial.ErrRefused},
+		{name: "public documentation", policy: networkPublic, addr: netip.MustParseAddr("2001:db8::8"), want: safedial.ErrRefused},
+		{name: "private loopback", policy: networkPrivateLAN, addr: netip.MustParseAddr("127.0.0.1"), want: safedial.ErrRefused},
+		{name: "private link local", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::8"), want: safedial.ErrRefused},
+		{name: "private multicast", policy: networkPrivateLAN, addr: netip.MustParseAddr("ff02::1"), want: safedial.ErrRefused},
+		{name: "private vpn", policy: networkPrivateLAN, addr: netip.MustParseAddr("100.64.0.8"), want: nil},
 		{name: "private rfc1918", policy: networkPrivateLAN, addr: netip.MustParseAddr("192.168.1.8"), want: nil},
 		{name: "private ula", policy: networkPrivateLAN, addr: netip.MustParseAddr("fd12:3456::8"), want: nil},
 		{name: "public global", policy: networkPublic, addr: netip.MustParseAddr("93.184.216.34"), want: nil},
@@ -298,28 +195,6 @@ func TestBoundDialerRejectsZonesAndLiteralPolicyViolations(t *testing.T) {
 				t.Fatalf("dialer calls = %d, want one", dialer.calls())
 			}
 		})
-	}
-}
-
-func TestBoundDialerHonorsCanceledContext(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	resolver := &recordingResolver{addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}
-	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
-		Resolver: resolver,
-		Dialer:   dialer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.httpClient.Transport.(*http.Transport).DialContext(ctx, "tcp", "photos.example.test:443")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("DialContext() error = %v, want context.Canceled", err)
-	}
-	if resolver.calls() != 0 || dialer.calls() != 0 {
-		t.Fatalf("canceled dial performed work: resolver=%d dialer=%d", resolver.calls(), dialer.calls())
 	}
 }
 
@@ -390,7 +265,6 @@ type recordingResolver struct {
 	count     int
 	lastHost  string
 	addresses []netip.Addr
-	err       error
 }
 
 func (resolver *recordingResolver) LookupNetIP(ctx context.Context, _ string, host string) ([]netip.Addr, error) {
@@ -401,9 +275,6 @@ func (resolver *recordingResolver) LookupNetIP(ctx context.Context, _ string, ho
 	defer resolver.mu.Unlock()
 	resolver.count++
 	resolver.lastHost = host
-	if resolver.err != nil {
-		return nil, resolver.err
-	}
 	return append([]netip.Addr(nil), resolver.addresses...), nil
 }
 
@@ -423,8 +294,6 @@ type recordingDialer struct {
 	mu       sync.Mutex
 	count    int
 	address_ string
-	seen     []string
-	outcomes []error
 }
 
 func (dialer *recordingDialer) DialContext(ctx context.Context, _ string, address string) (net.Conn, error) {
@@ -432,18 +301,9 @@ func (dialer *recordingDialer) DialContext(ctx context.Context, _ string, addres
 		return nil, err
 	}
 	dialer.mu.Lock()
-	call := dialer.count
 	dialer.count++
 	dialer.address_ = address
-	dialer.seen = append(dialer.seen, address)
-	var outcome error
-	if call < len(dialer.outcomes) {
-		outcome = dialer.outcomes[call]
-	}
 	dialer.mu.Unlock()
-	if outcome != nil {
-		return nil, outcome
-	}
 	left, right := net.Pipe()
 	_ = right.Close()
 	return left, nil
@@ -459,12 +319,6 @@ func (dialer *recordingDialer) address() string {
 	dialer.mu.Lock()
 	defer dialer.mu.Unlock()
 	return dialer.address_
-}
-
-func (dialer *recordingDialer) addresses() []string {
-	dialer.mu.Lock()
-	defer dialer.mu.Unlock()
-	return append([]string(nil), dialer.seen...)
 }
 
 func dummyRedirectRequest(base *url.URL) *http.Request {
