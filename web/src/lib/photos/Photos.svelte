@@ -2,12 +2,14 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { arrange, type Album } from '../albums/api';
   import Bar from '../frame/Bar.svelte';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Viewer from '../viewer/Viewer.svelte';
   import Toast from '../ui/Toast.svelte';
+  import { message } from '../ui/message.svelte';
   import type { Photo, Question } from './api';
   import { Chosen } from './chosen.svelte';
   import { monthName } from './dates';
@@ -15,7 +17,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp, help }: {
+  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, album, collect, before, end }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -25,14 +27,38 @@
     noneHelp?: string;
     /** Something to know about these photos, above them. */
     help?: string;
+    /** The album with these photos, which can be taken out and put in order. */
+    album?: Album;
+    /** The album for which photos are being chosen here. Nothing else can be done with them then. */
+    collect?: Album;
+    /** In the bar, in front of the title and at its end. */
+    before?: Snippet;
+    end?: Snippet;
   } = $props();
 
   // Another question is another page, so the list is made once.
   const list = untrack(() => new PhotoList(question));
   const chosen = new Chosen(list);
   let month = $state<string>();
+  /** The chosen photos wait for the one that they should come before. */
+  let placing = $state(false);
+
+  async function place(photo?: Photo) {
+    const which = chosen.which();
+    if (!album || !('photos' in which) || (photo && chosen.has(photo.id))) return;
+    placing = false;
+    try {
+      // They keep the order that they have now.
+      await arrange(album.id, list.present.filter(({ id }) => chosen.has(id)).map(({ id }) => id), photo?.id);
+      chosen.clear();
+    } catch {
+      message.say(t.done.problem);
+    }
+    await list.refresh(list.months?.map(({ month }) => month));
+  }
+
   const empty = $derived(list.months?.length === 0);
-  const mayAdd = $derived(!question.selection && session.config?.source_management_enabled
+  const mayAdd = $derived(!question.selection && !collect && session.config?.source_management_enabled
     && session.current?.memberships.some(({ role }) => role !== 'viewer'));
 
   let timeline = $state<ReturnType<typeof Timeline>>();
@@ -67,8 +93,8 @@
   });
 </script>
 
-<Bar title={title ?? (month ? monthName(month) : t.pages.photos)} />
-<Picked {list} {chosen} />
+<Bar title={title ?? (month ? monthName(month) : t.pages.photos)} {before} children={end} />
+<Picked {list} {chosen} {album} {collect} bind:placing onend={() => place()} />
 <main>
   {#if list.problem}<p class="form-message error problem" role="alert">{t.photos.problem}</p>{/if}
   {#if empty}
@@ -79,7 +105,7 @@
     </div>
   {:else}
     {#if help}<p class="help">{help}</p>{/if}
-    <Timeline bind:this={timeline} {list} {chosen} {hrefOf} onopen={open} bind:month />
+    <Timeline bind:this={timeline} {list} {chosen} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
   {/if}
 </main>
 {#if !opened}<Toast />{/if}

@@ -17,11 +17,13 @@
   import { t } from '../text';
   import { frameFor, whereabouts, type Day } from './wall';
 
-  let { list, chosen, hrefOf, onopen, month = $bindable() }: {
+  let { list, chosen, hrefOf, onopen, onpick, month = $bindable() }: {
     list: PhotoList;
     chosen: Chosen;
     hrefOf: (photo: Photo) => string;
     onopen: (photo: Photo) => void;
+    /** Does something else with a photo than to choose it, while photos are chosen. */
+    onpick?: (photo: Photo) => void;
     /** The month at the top of the screen. */
     month?: string;
   } = $props();
@@ -36,7 +38,9 @@
   let step = $state(0);
   let bar = 0;
 
-  const frame = $derived(frameFor(width));
+  // An order by hand has no days, so it needs no room for them.
+  const withDays = $derived(list.question.sort !== 'album');
+  const frame = $derived({ ...frameFor(width), ...(withDays ? {} : { head: 0 }) });
   const places = $derived(width ? arrange(list, frame, dateOf) : []);
   const height = $derived((places.at(-1)?.top ?? 0) + (places.at(-1)?.height ?? 0));
   const shown = $derived(between(places, step - screen, step + 2 * screen));
@@ -115,7 +119,7 @@
   });
 
   const choosing = $derived(chosen.count > 0);
-  const pick = (photo: Photo, stretch: boolean) => void chosen.pick(photo, stretch);
+  const pick = (photo: Photo, stretch: boolean) => (onpick ? onpick(photo) : void chosen.pick(photo, stretch));
 
   /** All photos of a day, also those that are not drawn. */
   const photosOn = ({ wall: whole }: Place, { date }: Day) =>
@@ -149,12 +153,12 @@
         {#each days as day (day.date)}
           {@const all = choosing && photosOn(place, day).every(({ id }) => chosen.has(id))}
           <section style:left="{day.left}px" style:top="{day.top}px" style:width="{day.width}px">
-            <h2 class={{ first: !day.left, choosing }}>
+            {#if withDays}<h2 class={{ first: !day.left, choosing }}>
               <button
                 type="button" aria-pressed={all} aria-label={t.actions.chooseDay(dayName(day.date, 300))}
                 onclick={() => chosen.mark(photosOn(place, day), !all)}
               ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
-            </h2>
+            </h2>{/if}
             {#each day.tiles as tile (tile.photo.id)}
               <Tile {tile} href={hrefOf(tile.photo)} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} />
             {/each}

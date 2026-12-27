@@ -1,0 +1,101 @@
+import { render, screen, waitFor } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
+import { session as signedIn } from '../../test/fixtures';
+import { monthOfPhotos, summary } from '../../test/photos';
+import { session } from '../session.svelte';
+import AlbumPage from './AlbumPage.svelte';
+import Albums from './Albums.svelte';
+import type { Album } from './api';
+
+const [june, july] = [monthOfPhotos('2024-06', 3, 1), monthOfPhotos('2024-07', 3, 1)];
+const album = (more: Partial<Album> = {}): Album => ({
+  id: 'a', name: 'Hel', library: 'photos', private: true, smart: false, order: 'date', photos: 6, from: '2024-06-26', until: '2024-07-28',
+  cover: [], may: { change: true, hide: true }, ...more
+});
+const ids = () => [...document.querySelectorAll<HTMLElement>('[data-photo]')].map(({ dataset }) => dataset.photo);
+
+let server: ReturnType<typeof fakeServer>;
+
+beforeEach(() => {
+  session.signedIn(signedIn());
+  // The test environment does not know how to show dialogs and menus.
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLElement.prototype.hidePopover = () => {};
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1100 });
+  server = fakeServer({
+    'GET /api/v1/albums/a': album(),
+    'GET /api/v1/photos/months': { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } },
+    'GET /api/v1/photos': ({ query }: RecordedRequest) => {
+      if (query.get('sort') === 'album') return { photos: [july[0], june[0], july[1], june[1], july[2], june[2]], next: null };
+      return { photos: query.get('month') === '2024-07' ? july : june, next: null };
+    },
+    'POST /api/v1/previews/requests': { photos: [] }
+  });
+  return () => delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+});
+
+describe('albums', () => {
+  it('are shown with what they hold and who sees them', async () => {
+    server.on('GET /api/v1/albums', { albums: [album(), album({ id: 'b', name: 'All of the sea', private: false, smart: true, photos: 1, from: undefined })] });
+    render(Albums);
+    const one = await screen.findByRole('link', { name: /Hel/ });
+    expect(one.getAttribute('href')).toBe('/albums/a');
+    expect(one.textContent!.replace(/\s+/g, ' ')).toMatch(/6 photos, 26 June – 28 July 2024 Only you/);
+    expect(screen.getByRole('link', { name: /All of the sea/ }).textContent!.replace(/\s+/g, ' ')).toMatch(/1 photo Fills itself/);
+  });
+
+  it('begin with the oldest photo', async () => {
+    render(AlbumPage, { id: 'a' });
+    await waitFor(() => expect(ids()).toEqual([...june.toReversed(), ...july.toReversed()].map(({ id }) => id)));
+    expect(document.querySelector('[data-photo]')!.getAttribute('href')).toBe(`/photo/${june[2].id}?album=a`);
+  });
+
+  it('can be put in order by hand', async () => {
+    const user = userEvent.setup();
+    render(AlbumPage, { id: 'a' });
+    server.on('PATCH /api/v1/albums/a', ({ body }: RecordedRequest) => album(body as Partial<Album>));
+    await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
+    await user.click(screen.getByRole('radio', { name: /^By hand/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(ids()).toEqual([july[0], june[0], july[1], june[1], july[2], june[2]].map(({ id }) => id)));
+    expect(screen.queryAllByRole('heading', { level: 2 })).toHaveLength(0);
+
+    // Chosen in any order, they keep the one that they have.
+    server.on('POST /api/v1/albums/a/order', status(204));
+    for (const { id } of [june[2], july[1]]) document.querySelector<HTMLElement>(`.tile:has([data-photo="${id}"]) .tick`)!.click();
+    await user.click(await screen.findByRole('button', { name: 'Move within the album', hidden: true }));
+    document.querySelector<HTMLElement>(`[data-photo="${june[0].id}"]`)!.click();
+    await waitFor(() => expect(server.calls('POST /api/v1/albums/a/order').map(({ body }) => body))
+      .toEqual([{ photos: [july[1].id, june[2].id], before: june[0].id }]));
+  });
+
+  it('are taken back only by the person who made them', async () => {
+    const user = userEvent.setup();
+    server.on('GET /api/v1/albums/a', album({ private: false, may: { change: true, hide: false } }));
+    server.on('PATCH /api/v1/albums/a', ({ body }: RecordedRequest) => album(body as Partial<Album>));
+    render(AlbumPage, { id: 'a' });
+    await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(server.calls('PATCH /api/v1/albums/a')[0].body).toMatchObject({ private: false }));
+  });
+
+  it('are deleted only when somebody says so twice', async () => {
+    const user = userEvent.setup();
+    render(AlbumPage, { id: 'a' });
+    await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
+    await user.click(screen.getByRole('button', { name: 'Delete the album' }));
+    expect(server.calls('DELETE /api/v1/albums/a')).toHaveLength(0);
+    server.on('DELETE /api/v1/albums/a', status(204));
+    await user.click(screen.getByRole('button', { name: 'Delete it now' }));
+    await vi.waitFor(() => expect(server.calls('DELETE /api/v1/albums/a')).toHaveLength(1));
+  });
+
+  it('that are gone say so', async () => {
+    server.on('GET /api/v1/albums/a', status(404));
+    render(AlbumPage, { id: 'a' });
+    expect(await screen.findByRole('heading', { name: 'This album is not here' })).toBeTruthy();
+  });
+});

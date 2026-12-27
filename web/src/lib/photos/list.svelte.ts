@@ -9,11 +9,12 @@ const enoughPhotos = 40;
 const mostMonths = 12;
 
 /** Begins with the oldest month, so that new photos leave the blocks of earlier years as they are. */
-export function blocksOf(months: Month[]): Block[] {
+export function blocksOf(months: Month[], oldestFirst = false): Block[] {
+  if (oldestFirst) return blocksOf(months.toReversed()).reverse().map((block) => ({ ...block, months: block.months.toReversed() }));
   const blocks: Block[] = [];
   for (const month of months.toReversed()) {
     const last = blocks.at(-1);
-    if (last && last.key !== undated && last.photos < enoughPhotos && last.months.length < mostMonths) {
+    if (last && last.key !== undated && month.month !== undated && last.photos < enoughPhotos && last.months.length < mostMonths) {
       blocks[blocks.length - 1] = {
         key: last.key,
         months: [month, ...last.months],
@@ -40,7 +41,7 @@ export class PhotoList {
   months = $state.raw<Month[]>();
   /** The last question got no answer. */
   problem = $state(false);
-  readonly blocks = $derived(blocksOf(this.months ?? []));
+  readonly blocks = $derived.by(() => blocksOf(this.months ?? [], this.question.oldestFirst));
   readonly total = $derived((this.months ?? []).reduce((total, { photos }) => total + photos, 0));
 
   private loaded = new SvelteMap<string, Photo[]>();
@@ -92,7 +93,7 @@ export class PhotoList {
   show(change: Change, touches: (id: string) => boolean): string[] {
     const touched = [...this.loaded].filter(([, photos]) => photos.some(({ id }) => touches(id)));
     for (const [month, photos] of touched) {
-      this.loaded.set(month, photos.flatMap((photo) => (touches(photo.id) ? (applied(photo, change) ?? []) : photo)));
+      this.loaded.set(month, photos.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question) ?? []) : photo)));
     }
     return touched.map(([month]) => month);
   }

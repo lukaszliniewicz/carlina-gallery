@@ -51,6 +51,18 @@ describe('list of photos', () => {
     expect(blocks[1]).toMatchObject({ photos: 523, days: 3, width: 523 });
   });
 
+  it('can run the other way round, and still ends with the photos without a date', async () => {
+    const list = new PhotoList({ oldestFirst: true });
+    await list.refresh();
+    expect(list.blocks.map(({ months }) => months.map(({ month }) => month))).toEqual([['2025-07'], ['2026-08', '2026-11', '2026-12'], ['none']]);
+    list.want([list.blocks[1]]);
+    await vi.waitFor(() => expect(list.photosOf(list.blocks[1])).toBeTruthy());
+    const taken = list.photosOf(list.blocks[1])!.map((photo) => photo.taken!);
+    expect(taken).toEqual(taken.toSorted());
+    // The month after one that is gone takes its place.
+    expect(find(places(list), { month: '2025-12', share: 0 })).toBe(places(list)[1].top);
+  });
+
   it('knows how many photos there are, and loads only the months that are wanted', async () => {
     const list = await opened(1);
     expect(list.total).toBe(810);
