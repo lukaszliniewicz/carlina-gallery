@@ -39,6 +39,35 @@ export const en = {
     problem: 'The photos could not be loaded. The gallery tries again by itself.'
   },
 
+  photo: {
+    title: 'Photo',
+    close: 'Back to the photos',
+    previous: 'Previous photo',
+    next: 'Next photo',
+    enlarge: 'Enlarge',
+    fit: 'Show the whole photo',
+    download: 'Download the original',
+    details: 'Details',
+    gone: 'This photo is not here',
+    goneHelp: 'It may have been moved to the trash, or you may not be allowed to see it.',
+    failed: 'There is no picture of this photo, because its file could not be read.',
+    preparing: 'The picture is being made…',
+    sharper: (done: number) => (done > 0 ? `Loading every detail, ${done}%` : 'Loading every detail…'),
+    notSharper: 'More detail is not available for this photo.',
+
+    date: 'Date',
+    place: 'Place',
+    camera: 'Camera',
+    file: 'File',
+    albums: 'Albums',
+    tags: 'Tags',
+    addedBy: 'Added by',
+    noDate: 'No date',
+    byHand: 'Set by hand',
+    size: (width: number, height: number) => `${width} × ${height}`,
+    description: 'Description by AI'
+  },
+
   account: {
     menu: 'Your account',
     settings: 'Settings',

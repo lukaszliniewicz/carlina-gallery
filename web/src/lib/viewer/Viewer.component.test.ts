@@ -1,0 +1,107 @@
+import { render, screen, waitFor } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
+import { monthOfPhotos, summary } from '../../test/photos';
+import type { Details, Photo } from '../photos/api';
+import { PhotoList } from '../photos/list.svelte';
+import Viewer from './Viewer.svelte';
+
+const july = monthOfPhotos('2024-07', 3);
+const june = monthOfPhotos('2024-06', 40);
+const all = [...july, ...june];
+
+const details = (photo: Photo): Details => ({
+  photo, camera: { make: 'FUJIFILM', model: 'X-T5', iso: 200 }, taken_from: 'person',
+  file: { type: 'image/jpeg', size: 8_123_456, source: 'Family photos', folder: { id: 'f', path: '2024/Hel' } },
+  tags: [{ id: 't', name: 'Sea' }], albums: [], may: { change: true, trash: true, download: true }
+});
+
+let server: ReturnType<typeof fakeServer>;
+
+beforeEach(() => {
+  // The test environment knows dialogs, but not how to show them.
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  server = fakeServer({
+    'GET /api/v1/photos/months': { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } },
+    'GET /api/v1/photos': ({ query }: RecordedRequest) => ({ photos: query.get('month') === '2024-07' ? july : june, next: null, previous: null }),
+    'POST /api/v1/previews/requests': { photos: [] },
+    ...Object.fromEntries(all.map((photo) => [`GET /api/v1/photos/${encodeURIComponent(photo.id)}`, () => details(photo)]))
+  });
+});
+
+async function open(photo: Photo) {
+  const list = new PhotoList({});
+  await list.refresh();
+  const onstay = vi.fn();
+  const onclose = vi.fn();
+  render(Viewer, { list, id: photo.id, onstay, onclose });
+  await waitFor(() => expect(document.title).not.toMatch(/^Photo,/));
+  return { list, onstay, onclose, user: userEvent.setup() };
+}
+
+const current = () => document.querySelector('.strip [aria-current]');
+const position = () => [...document.querySelectorAll('.strip button')].indexOf(current()!);
+
+describe('viewer', () => {
+  it('goes from photo to photo, also into the next month, and lets the address follow', async () => {
+    const { user, onstay } = await open(july[1]);
+    await waitFor(() => expect(document.querySelectorAll('.strip button').length).toBeGreaterThan(10));
+    expect(position()).toBe(1);
+    await user.keyboard('{ArrowRight}{ArrowRight}');
+    expect(position()).toBe(3);
+    expect(document.title).toBe('28 June 2024 at 12:00, Carlina Gallery');
+    expect(onstay).not.toHaveBeenCalled();
+    await waitFor(() => expect(onstay).toHaveBeenCalledTimes(1));
+    expect(onstay.mock.lastCall![0].id).toBe(june[0].id);
+    await user.click(screen.getByRole('button', { name: 'Previous photo' }));
+    expect(position()).toBe(2);
+  });
+
+  it('has no way on at either end', async () => {
+    const { user, onstay } = await open(july[0]);
+    expect(screen.queryByRole('button', { name: 'Previous photo' })).toBeNull();
+    await user.keyboard('{ArrowLeft}');
+    expect(position()).toBe(0);
+    expect(onstay).not.toHaveBeenCalled();
+  });
+
+  it('shows the details, and for the next photo too', async () => {
+    const { user } = await open(july[0]);
+    const button = screen.getByRole('button', { name: 'Details' });
+    await user.click(button);
+    const panel = screen.getByRole('complementary', { name: 'Details' });
+    expect(panel.textContent).toContain('2024-07-0.jpg');
+    await waitFor(() => expect(panel.textContent).toContain('FUJIFILM X-T5'));
+    expect(panel.textContent).toContain('Family photos, 2024/Hel');
+    expect(panel.textContent).toContain('Set by hand');
+    expect(panel.textContent).toContain('Sea');
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(server.calls(`GET /api/v1/photos/${encodeURIComponent(july[1].id)}`)).toHaveLength(1));
+    await user.click(button);
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('closes with Escape and says which photo was shown last', async () => {
+    const { user, onclose, onstay } = await open(july[0]);
+    await user.keyboard('{ArrowRight}');
+    document.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(onclose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: july[1].id }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(onstay).not.toHaveBeenCalled();
+  });
+
+  it('shows a photo that is not in the list without neighbours, and says when there is none', async () => {
+    const other = { ...july[0], id: 'other', taken: '2020-01-01T10:00:00' };
+    server.on('GET /api/v1/photos/other', details(other));
+    const { list } = await open(other);
+    expect(document.title).toBe('1 January 2020 at 10:00, Carlina Gallery');
+    expect(document.querySelectorAll('.strip button')).toHaveLength(1);
+    document.body.replaceChildren();
+
+    server.on('GET /api/v1/photos/gone', status(404));
+    render(Viewer, { list, id: 'gone', onstay: vi.fn(), onclose: vi.fn() });
+    expect(await screen.findByRole('heading', { name: 'This photo is not here' })).toBeTruthy();
+  });
+});

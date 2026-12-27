@@ -4,8 +4,9 @@
 -->
 <script lang="ts">
   import { snapshot } from '$app/navigation';
-  import { untrack } from 'svelte';
-  import { monthAt, anchorAt, arrange, between, find, spans, topOf, type Anchor, type Place } from './places';
+  import { page } from '$app/state';
+  import { tick, untrack } from 'svelte';
+  import { anchorAt, arrange, between, find, isLoaded, monthAt, spans, topOf, type Anchor, type Place } from './places';
   import type { Photo } from './api';
   import { dayName } from './dates';
   import type { PhotoList } from './list.svelte';
@@ -13,8 +14,10 @@
   import Tile from './Tile.svelte';
   import { frameFor, whereabouts } from './wall';
 
-  let { list, month = $bindable() }: {
+  let { list, hrefOf, onopen, month = $bindable() }: {
     list: PhotoList;
+    hrefOf: (photo: Photo) => string;
+    onopen: (photo: Photo) => void;
     /** The month at the top of the screen. */
     month?: string;
   } = $props();
@@ -45,9 +48,15 @@
     if (Math.abs(at - step) > screen / 4) step = at;
   }
 
+  function scrolled() {
+    look();
+    if (Math.abs(at - put) > 40) wished = undefined;
+  }
+
   function goTo(place: number) {
     window.scrollBy({ top: place - at, behavior: 'instant' });
     look();
+    put = at;
   }
 
   $effect(() => {
@@ -57,19 +66,22 @@
 
   // The places before the last change, to find what was on the screen then.
   let before: Place[] = [];
-  let wished: Anchor | undefined;
+  let wished: Anchor | undefined = page.state.at;
+  /** Where this page has scrolled to by itself. */
+  let put = 0;
 
   $effect(() => {
     const now = places;
     untrack(() => {
       if (!now.length) return;
+      // The browser may have moved the page already, because it was shorter for a moment.
       const anchor = wished ?? (at > 0 ? anchorAt(before, at) : undefined);
       before = now;
-      wished = undefined;
-      // The browser may have moved the page already, because it was shorter for a moment.
       look();
       const place = anchor ? find(now, anchor) : at;
       if (Math.abs(place - at) > 0.5) goTo(place);
+      // A wish for a photo holds until its month is there, and ends when somebody scrolls away.
+      if (!wished?.photo || isLoaded(now, wished.month)) wished = undefined;
     });
   });
 
@@ -97,14 +109,17 @@
     }
   });
 
-  /** Brings a photo into view if it is not. */
-  export function reveal(photo: string) {
+  /** Brings a photo into view if it is not, and the keyboard to it. */
+  export async function reveal(photo: string) {
     const found = topOf(places, photo);
-    if (found && (found.top < at || found.top + found.height > at + screen)) goTo(found.top + found.height / 2 - screen / 2);
+    if (!found) return;
+    if (found.top < at || found.top + found.height > at + screen) goTo(found.top + found.height / 2 - screen / 2);
+    await tick();
+    wall?.querySelector<HTMLElement>(`[data-photo="${CSS.escape(photo)}"]`)?.focus({ preventScroll: true });
   }
 </script>
 
-<svelte:window onscroll={look} onresize={look} />
+<svelte:window onscroll={scrolled} onresize={look} />
 
 <div class="timeline" style:--row="{frame.row}px" style:--gap="{frame.gap}px">
   <div class="wall" bind:this={wall} bind:clientWidth={width} style:height="{height}px">
@@ -113,7 +128,7 @@
         {#each days as day (day.date)}
           <section style:left="{day.left}px" style:top="{day.top}px" style:width="{day.width}px">
             <h2 class={{ first: !day.left }}>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}</h2>
-            {#each day.tiles as tile (tile.photo.id)}<Tile {tile} />{/each}
+            {#each day.tiles as tile (tile.photo.id)}<Tile {tile} href={hrefOf(tile.photo)} {onopen} />{/each}
           </section>
         {/each}
       </div>
