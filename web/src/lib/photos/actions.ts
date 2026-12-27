@@ -100,16 +100,24 @@ async function takeBack(steps: Step[], months: string[]) {
   await refreshLists(months);
 }
 
+/** A download that fails must not take the place of the page. */
+function fetchFile(address: string) {
+  const link = document.createElement('a');
+  link.href = address;
+  link.download = '';
+  link.click();
+}
+
 /** Lets the browser save the originals: one file as it is, several in a ZIP file. */
 export async function download(target: Target) {
   const which = target.which();
   if (tooMany(which)) return;
   if ('photos' in which && which.photos.length === 1) {
-    location.assign(originalOf(which.photos[0]));
+    fetchFile(originalOf(which.photos[0]));
     return;
   }
   try {
-    location.assign((await archive(which)).address);
+    fetchFile((await archive(which)).address);
   } catch (error) {
     explain(error);
   }

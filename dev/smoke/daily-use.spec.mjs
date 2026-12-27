@@ -121,6 +121,64 @@ test('make an album and take a photo out of it', async ({ page }, testInfo) => {
   await expect(page.getByRole('link', { name: new RegExp(name) })).toHaveCount(0);
 });
 
+test('give photos a tag, find them by it, and keep the search as an album', async ({ page }, testInfo) => {
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  const tag = `Tested on ${testInfo.project.name}`;
+  await choose(page, one, other);
+  await button(page, 'Add or remove tags').click();
+  const dialog = page.getByRole('dialog', { name: 'Tags of 2 photos' });
+  await dialog.getByLabel('Add a tag', { exact: true }).fill(tag);
+  await dialog.getByRole('button', { name: `New tag “${tag}”`, exact: true }).click();
+  await button(page, 'Save').click();
+  await says(page, 'Tags of 2 photos changed');
+
+  await page.goto('/');
+  await expect(tiles(page).first()).toBeVisible();
+  const search = page.getByRole('combobox', { name: 'Search' });
+  await search.focus();
+  await search.fill('TESTED ON');
+  await expect(page.getByRole('option', { name: `${tag} 2 photos` })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('suggestions.png') });
+  await page.getByRole('option', { name: `${tag} 2 photos` }).click();
+  await expect(tiles(page)).toHaveCount(2);
+  await expect(page.getByRole('link', { name: `Remove ${tag}` })).toBeVisible();
+  // Whoever gets this address sees the same name, although nobody has picked it there.
+  await page.reload();
+  await expect(page.getByRole('link', { name: `Remove ${tag}` })).toBeVisible();
+
+  await button(page, 'Keep as an album').click();
+  await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill(tag);
+  await button(page, `Create “${tag}”`).click();
+  await expect(page.getByRole('heading', { name: tag, exact: true })).toBeVisible();
+  await expect(tiles(page)).toHaveCount(2);
+  const album = page.url();
+
+  await choose(page, one, other);
+  await button(page, 'Add or remove tags').click();
+  await page.getByRole('dialog').getByRole('button', { name: `Remove ${tag}`, exact: true }).click();
+  await button(page, 'Save').click();
+  await says(page, 'Tags of 2 photos changed');
+  await page.goto(album);
+  await expect(page.getByText('No photo fits this album')).toBeVisible();
+  await button(page, 'Edit the album').click();
+  await button(page, 'Delete the album').click();
+  await button(page, 'Delete it now').click();
+  await expect(page).toHaveURL(/\/albums$/);
+});
+
+test('download the originals of several photos', async ({ page }) => {
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  await choose(page, one, other);
+  const saved = page.waitForEvent('download');
+  await button(page, 'Download the originals').click();
+  const download = await saved;
+  expect(download.suggestedFilename()).toMatch(/^photos-\d{4}-\d\d-\d\d\.zip$/);
+  const archive = readFileSync(await download.path());
+  const names = [...archive.toString('latin1').matchAll(/PK\x01\x02.{42}(dev-pattern-[\w.-]+?\.(?:jpg|png|webp|tiff?))/gs)].map(([, name]) => name);
+  expect(new Set(names).size).toBe(2);
+  await expect(page.getByRole('toolbar')).toHaveCount(0);
+});
+
 test('go from one photo to the next', async ({ page }) => {
   await tiles(page).first().click();
   await picturesOf(page.locator('dialog .strip img'));
