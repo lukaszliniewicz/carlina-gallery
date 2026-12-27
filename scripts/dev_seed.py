@@ -110,23 +110,24 @@ def seed(scope: Scope) -> None:
                 time.sleep(1)
         if pending:
             raise DevError("Fixture upload/inspection did not converge within 180 seconds.")
-        # An actual ready thumbnail delivery is stronger evidence than a queued job.
-        for asset in assets:
-            api_path = f"/api/v1/gallery/assets/{asset['asset_id']}/derivatives"
-            deadline = time.monotonic() + 120
-            while True:
-                result = client.request(api_path, {"recipe": "micro", "formats": ["jpeg"]})
-                item = result["items"][0]
-                if item["state"] == "ready":
-                    image = client.request(
-                        "/api/v1/gallery/derivatives/" + item["derivative"]["id"],
-                        raw=True,
-                    )
-                    if not image.startswith(b"\xff\xd8"):
-                        raise DevError("Ready thumbnail did not deliver actual JPEG bytes.")
-                    break
-                if item["state"] == "failed" or time.monotonic() >= deadline:
-                    raise DevError("Fixture thumbnail did not converge within its bound.")
+        # A delivered picture is stronger evidence than a queued job.
+        deadline = time.monotonic() + 120
+        waiting = [asset["asset_id"] for asset in assets]
+        while waiting:
+            photos = client.request("/api/v1/previews/requests", {"asset_ids": waiting})["photos"]
+            for photo in photos:
+                if photo["previews"].get("failed"):
+                    raise DevError("The previews of a fixture could not be made.")
+                small = photo["previews"].get("small")
+                if small is None:
+                    continue
+                image = client.request("/api/v1/previews/" + small["id"], raw=True)
+                if not image.startswith(b"\xff\xd8"):
+                    raise DevError("A ready preview is not a JPEG.")
+                waiting.remove(photo["asset_id"])
+            if waiting:
+                if time.monotonic() >= deadline:
+                    raise DevError("The previews of the fixtures were not ready in time.")
                 time.sleep(1)
         timeline = client.request("/api/v1/gallery/timeline?limit=25")
         fixture_ids = {a["asset_id"] for a in assets}
@@ -137,7 +138,7 @@ def seed(scope: Scope) -> None:
             "fixture_contract": "synthetic-png-v1",
             "count": FIXTURE_COUNT,
             "ready_uploads": len(assets),
-            "delivered_micro_jpeg": len(assets),
+            "delivered_previews": len(assets),
             "elapsed_seconds": elapsed,
             "qualification": "development-smoke-only",
         }

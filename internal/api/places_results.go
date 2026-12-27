@@ -126,9 +126,6 @@ func registerPlacesResultRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeError(writer, request, http.StatusInternalServerError, "places_result_failed", "the Places result could not be loaded")
 			return
 		}
-		if request.Header.Get(derivativeNegotiationHeader) != "3" {
-			page = withoutTimelineDerivativeNegotiation(page)
-		}
 		if !options.CaptureFactProjection {
 			page = withoutTimelineCaptureFacts(page)
 		} else if !options.CaptureFactProjectionV2 {

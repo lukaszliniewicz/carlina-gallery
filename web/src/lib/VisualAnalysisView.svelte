@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { APIError, type AuthenticatedSession } from './auth';
-  import { derivativeURL, getTimeline, requestDerivatives, type TimelineItem } from './gallery';
+  import { getTimeline, type TimelineItem } from './gallery';
+  import PhotoPicture from './PhotoPicture.svelte';
+  import { previewStore } from './previews.svelte';
   import { analysisLandmarks, analysisOCRStatus, analysisTags, analysisText, cancelAnalysisRun, createAnalysisRun, getAnalysisEligibility, getAnalysisManifest, getAnalysisOptions, getAnalysisResults, getAnalysisRun, listAnalysisRuns, searchAnalysisRun, type AnalysisManifest, type AnalysisOptions, type AnalysisRecipe, type AnalysisResult, type AnalysisRun, type AnalysisSearch, type MediaResolution } from './visual-analysis';
 
   let { auth, refreshKey = 0 }: { auth: AuthenticatedSession; refreshKey?: number } = $props();
@@ -49,10 +51,11 @@
   let refreshing = false;
   let resultGeneration = 0;
   let createIntent: { signature: string; requestKey: string } | undefined;
-  const missing = $derived(photos.filter((p) => selected.includes(p.asset_id) && !p.derivatives.some((d) => d.recipe === recipe && d.format === 'jpeg')).length);
+  const chosenPhotos = $derived(photos.filter((photo) => selected.includes(photo.asset_id)));
+  const missing = $derived(chosenPhotos.filter((photo) => { const { medium, large } = previewStore.of(photo); return !(recipe === 'screen' ? large : medium); }).length);
   const active = $derived(current?.run.state === 'active');
   const eligibleSet = $derived(new Set(eligibleIDs));
-  const selectablePhotos = $derived(photos.filter((photo) => eligibleSet.has(photo.asset_id)));
+  const selectablePhotos = $derived(photos.filter((photo) => eligibleSet.has(photo.asset_id) && !previewStore.of(photo).failed));
 
   $effect(() => { if (!libraries.some((value) => value.library_id === libraryID)) libraryID = libraries[0]?.library_id ?? ''; });
   $effect(() => {
@@ -72,6 +75,11 @@
     void [libraryID, providerKey, modelID, recipe, resolution, instructions, allowManaged];
     void selected.join(','); void permittedSources.join(','); void fields.join(',');
     untrack(() => { approved = false; });
+  });
+  $effect(() => {
+    // The chosen photos need their pictures before the run can start.
+    const ends = chosenPhotos.map((photo) => previewStore.want(photo, recipe === 'screen' ? 'viewer' : 'card'));
+    return () => ends.forEach((end) => end());
   });
   onMount(() => { poll = setInterval(() => { if (current?.run.state === 'active' && !pending) void refreshRun(); }, 3000); });
   onDestroy(() => { destroyed = true; eligibilityGeneration++; eligibilityController?.abort(); controller?.abort(); if (poll) clearInterval(poll); });
@@ -140,23 +148,6 @@
     finally { if (isCurrent(token, id)) pending = ''; }
   }
   function toggle(id: string, checked: boolean) { if (eligibilityState !== 'ready' || !eligibleSet.has(id)) return; selected = checked ? [...selected, id] : selected.filter((v) => v !== id); approved = false; }
-  function preview(photo: TimelineItem): string | null { const d = photo.derivatives.find((v) => v.recipe === 'micro' && v.format === 'jpeg') ?? photo.derivatives.find((v) => v.format === 'jpeg'); return d ? derivativeURL(d.id) : null; }
-  async function prepare() {
-    if (pending) return;
-    pending = 'prepare'; errorMessage = ''; message = ''; const id = libraryID; const token = generation;
-    try {
-      const needed = photos.filter((p) => selected.includes(p.asset_id) && !p.derivatives.some((d) => d.recipe === recipe && d.format === 'jpeg'));
-      for (const photo of needed) {
-        if (!isCurrent(token, id)) return;
-        await requestDerivatives(photo.asset_id, recipe, ['jpeg'], auth.csrf_token, fetch, { signal: controller?.signal });
-      }
-      const page = await getTimeline({ libraryIDs: [id], limit: 100 }, fetch, controller?.signal);
-      if (!isCurrent(token, id)) return;
-      const refreshed = new Map(page.items.map((p) => [p.asset_id, p])); photos = photos.map((p) => refreshed.get(p.asset_id) ?? p);
-      message = 'Preview preparation was requested. Refresh this section when processing finishes.';
-    } catch (error) { if (isCurrent(token, id)) errorMessage = describe(error); }
-    finally { if (isCurrent(token, id)) pending = ''; }
-  }
   async function start(event: SubmitEvent) {
     event.preventDefault(); if (pending || eligibilityState !== 'ready' || !selected.every((id) => eligibleSet.has(id)) || !approved || !selected.length || !fields.length || missing) return;
     pending = 'create'; errorMessage = ''; message = ''; const id = libraryID; const token = generation;
@@ -232,7 +223,6 @@
 
 <section class="visual-analysis settings-card" aria-labelledby="visual-analysis-title">
   <header>
-    <span class="eyebrow">Visual understanding</span>
     <h2 id="visual-analysis-title">Make the details searchable</h2>
     <p>Generate tags, descriptions, visible text and landmark suggestions with Google Cloud. Results appear as each photo finishes; reviewing them is optional.</p>
   </header>
@@ -263,10 +253,9 @@
         <fieldset class="analysis-sources" disabled={Boolean(pending)}><legend>Photo sources</legend><label class="analysis-check"><input type="checkbox" bind:checked={allowManaged} onchange={() => { approved = false; }} />Include photos uploaded directly to Carlina</label>{#each options.sources as source (source.source_binding_id)}<label class="analysis-check"><input type="checkbox" bind:group={permittedSources} value={source.source_binding_id} onchange={() => { approved = false; }} />Include {source.display_name}</label>{/each}<p>These permissions apply to this run. Each source’s AI description folder rules further narrow the selection. The scope check reads metadata; no photos are sent.</p></fieldset>
         {#if eligibilityState === 'loading'}<p role="status" class="analysis-scope-note">Checking selected sources and AI folder rules…</p>{:else if eligibilityState === 'unavailable'}<p role="status" class="analysis-scope-note">Photo eligibility could not be checked. Refresh this section before starting analysis.</p>{:else}<p class="analysis-scope-note">{selectablePhotos.length.toLocaleString()} of {photos.length.toLocaleString()} shown photos are eligible. Excluded photos remain browsable.</p>{/if}
         <div class="analysis-selection-heading"><h3>Choose photos</h3><button type="button" class="secondary-action" onclick={() => { selected = selected.length ? [] : selectablePhotos.slice(0, options?.max_run_items ?? 1000).map((p) => p.asset_id); approved = false; }} disabled={Boolean(pending) || eligibilityState !== 'ready'}>{selected.length ? 'Clear selection' : 'Select eligible shown photos'}</button></div>
-        <div class="analysis-photos">{#each photos as photo, index (photo.asset_id)}{@const src = preview(photo)}<label class:chosen={selected.includes(photo.asset_id)} class:outside-scope={eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)}><input type="checkbox" checked={selected.includes(photo.asset_id)} disabled={Boolean(pending) || eligibilityState !== 'ready' || !eligibleSet.has(photo.asset_id) || (!selected.includes(photo.asset_id) && selected.length >= (options.max_run_items ?? 1000))} onchange={(event) => toggle(photo.asset_id, event.currentTarget.checked)} />{#if src}<img src={src} alt="" loading="lazy" />{:else}<span class="analysis-placeholder">Preview pending</span>{/if}<span>Photo {index + 1}{#if eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)} · outside processing scope{/if}</span></label>{/each}</div>
+        <div class="analysis-photos">{#each photos as photo, index (photo.asset_id)}<label class:chosen={selected.includes(photo.asset_id)} class:outside-scope={eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)}><input type="checkbox" checked={selected.includes(photo.asset_id)} disabled={Boolean(pending) || eligibilityState !== 'ready' || !eligibleSet.has(photo.asset_id) || (!selected.includes(photo.asset_id) && selected.length >= (options.max_run_items ?? 1000))} onchange={(event) => toggle(photo.asset_id, event.currentTarget.checked)} /><span class="analysis-photo"><PhotoPicture {photo} sizes="auto, 180px" fit="contain" /></span><span>Photo {index + 1}{#if eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)} · outside processing scope{/if}</span></label>{/each}</div>
         {#if photoCursor}<button type="button" class="secondary-action" onclick={morePhotos} disabled={Boolean(pending)}>More photos</button>{/if}
-        <p class="analysis-selection-count">{selected.length} selected{#if missing} · {missing} need the selected preview size{/if}</p>
-        {#if missing}<button type="button" class="secondary-action" onclick={prepare} disabled={Boolean(pending)}>{pending === 'prepare' ? 'Requesting previews…' : 'Prepare selected previews'}</button>{/if}
+        <p class="analysis-selection-count">{selected.length} selected{#if missing} · preparing {missing} {missing === 1 ? 'picture' : 'pictures'}{/if}</p>
         <label class="analysis-consent"><input type="checkbox" bind:checked={approved} disabled={Boolean(pending) || eligibilityState !== 'ready' || !selected.length} /><span>Send these selected previews to Google Cloud for analysis. Google charges may apply. Originals and photo locations are excluded.</span></label>
         <button type="submit" class="primary-action" disabled={Boolean(pending) || eligibilityState !== 'ready' || !approved || !selected.length || !fields.length || !providerKey || missing > 0}>{pending === 'create' ? 'Starting…' : 'Analyze selected photos'}</button>
       </form>
@@ -279,8 +268,8 @@
       {#if current.usage.observed_calls}<p class="analysis-usage">{current.usage.known_responses} responses reported token usage · {current.usage.total_tokens.toLocaleString()} reported tokens. Usage from an interrupted request may be unknown.</p>{/if}
       <form class="analysis-run-search" onsubmit={search}><label>Search this run<input type="search" bind:value={searchQuery} maxlength="256" placeholder="A tag, description or visible text" disabled={Boolean(pending)} /></label><button type="submit" class="secondary-action" disabled={Boolean(pending) || !searchQuery.trim()}>Search</button>{#if searchPage}<button type="button" class="secondary-action" onclick={() => { searchPage = null; searchedQuery = ''; searchQuery = ''; }} disabled={Boolean(pending)}>Clear search</button>{/if}</form>
       {#if searchPage}<div class="analysis-search-results"><p>{searchPage.hits.length ? `Matches for “${searchedQuery}”` : `No published matches for “${searchedQuery}”.`}</p>{#each searchPage.hits as hit (hit.item_id)}<p class="analysis-search-snippet">{hit.snippet}</p>{/each}{#if searchPage.next_cursor}<button type="button" class="secondary-action" onclick={() => void search(undefined, searchPage?.next_cursor)} disabled={Boolean(pending)}>More matches</button>{/if}</div>{/if}
-      <div class="analysis-results">{#each results as result, index (result.item_id)}{@const tags = analysisTags(result, manifest)}{@const landmarks = analysisLandmarks(result)}{@const photo = photos.find((p) => p.asset_id === result.asset_id)}{@const src = photo ? preview(photo) : null}<article>
-        <div class="analysis-result-heading">{#if src}<img src={src} alt={`Preview for result ${index + 1}`} loading="lazy" />{/if}<div><h4>Result {index + 1}</h4><p class="analysis-provenance">{Object.values(result.components).some((c) => c.source === 'user') ? 'Includes human corrections' : 'Generated result'} · {current.model_id}</p></div></div>
+      <div class="analysis-results">{#each results as result, index (result.item_id)}{@const tags = analysisTags(result, manifest)}{@const landmarks = analysisLandmarks(result)}{@const photo = photos.find((p) => p.asset_id === result.asset_id)}<article>
+        <div class="analysis-result-heading">{#if photo}<span class="analysis-result-picture"><PhotoPicture {photo} sizes="auto, 88px" fit="contain" /></span>{/if}<div><h4>Result {index + 1}</h4><p class="analysis-provenance">{Object.values(result.components).some((c) => c.source === 'user') ? 'Includes human corrections' : 'Generated result'} · {current.model_id}</p></div></div>
         {#if tags.length}<p class="analysis-tags">{tags.join(' · ')}</p>{/if}
         {#if analysisText(result, 'caption')}<p class="analysis-caption">{analysisText(result, 'caption')}</p>{/if}
         {#if analysisOCRStatus(result)}<details><summary>Visible text · {analysisOCRStatus(result)}</summary>{#if analysisText(result, 'ocr')}<p class="analysis-transcription">{analysisText(result, 'ocr')}</p>{/if}</details>{/if}
@@ -305,11 +294,11 @@
   .analysis-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; } .analysis-toolbar, .analysis-selection-heading { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; justify-content: space-between; } .analysis-toolbar > label { flex: 1; }
   .analysis-fields { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 14px 24px; } legend { font-size: 13px; font-weight: 600; margin-bottom: 14px; } .analysis-fields label, .analysis-check { display: flex; gap: 9px; align-items: center; font-weight: 400; } input[type='checkbox'] { min-height: 18px; width: 18px; accent-color: var(--purple); }
   details > summary { cursor: pointer; font-size: 14px; color: var(--ink); } .analysis-advanced { margin-top: 22px; padding: 20px 0; }
-  .analysis-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 14px; } .analysis-photos label { position: relative; gap: 8px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 400; } .analysis-photos label.chosen { border-color: var(--purple); background: var(--purple-soft); } .analysis-photos input { position: absolute; top: 13px; left: 13px; } .analysis-photos img, .analysis-placeholder { width: 100%; aspect-ratio: 4/3; object-fit: contain; background: var(--paper); } .analysis-placeholder { display: grid; place-items: center; font-size: 11px; color: var(--ink-soft); }
+  .analysis-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 14px; } .analysis-photos label { position: relative; gap: 8px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 400; } .analysis-photos label.chosen { border-color: var(--purple); background: var(--purple-soft); } .analysis-photos input { position: absolute; top: 13px; left: 13px; } .analysis-photo { display: block; aspect-ratio: 4/3; overflow: hidden; }
   .analysis-consent { display: flex; gap: 13px; align-items: start; padding: 20px; background: var(--paper); border-radius: 8px; font-weight: 400; line-height: 1.7; } .analysis-consent input { margin-top: 3px; flex-shrink: 0; }
   .analysis-run-list { display: grid; gap: 10px; } .analysis-run-list button { text-align: left; display: grid; gap: 8px; padding: 18px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; color: var(--ink); } .analysis-run-list button.chosen { border-color: var(--purple); } .analysis-run-list span, .analysis-usage { color: var(--ink-soft); font-size: 12px; }
   .analysis-results { display: grid; gap: 18px; } .analysis-results article { display: grid; gap: 13px; border-top: 1px solid var(--line); padding-top: 22px; } .analysis-caption { color: var(--ink); font-size: 16px; } .analysis-tags { color: var(--purple); font-size: 12px; } .analysis-transcription { white-space: pre-wrap; margin-top: 13px; } .analysis-failure { font-size: 12px; }
-  .analysis-result-heading { display: flex; gap: 18px; align-items: center; } .analysis-result-heading img { width: 88px; height: 72px; object-fit: contain; background: var(--paper); border-radius: 5px; } h4 { margin: 0 0 7px; font-size: 14px; font-weight: 600; } .analysis-provenance { font-size: 12px; }
+  .analysis-result-heading { display: flex; gap: 18px; align-items: center; } .analysis-result-picture { flex: none; width: 88px; height: 72px; } h4 { margin: 0 0 7px; font-size: 14px; font-weight: 600; } .analysis-provenance { font-size: 12px; }
   .analysis-run-search { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; } .analysis-run-search label { flex: 1; min-width: 180px; } .analysis-search-results { display: grid; gap: 14px; padding: 20px; background: var(--paper); border-radius: 8px; } .analysis-search-snippet { color: var(--ink); white-space: pre-wrap; }
   @media (max-width: 600px) { .analysis-pair { grid-template-columns: 1fr; } .analysis-photos { grid-template-columns: repeat(auto-fill, minmax(95px, 1fr)); } form > button { justify-self: stretch; } }
 </style>

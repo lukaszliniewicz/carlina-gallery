@@ -326,6 +326,7 @@ func newOperationPairFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	if err != nil || summary.Claimed != 1 || summary.Succeeded != 1 {
 		t.Fatalf("ordinary inspection summary=%+v error=%v", summary, err)
 	}
+	discardPreviewJobs(t, pool)
 	inspected, err := queue.Get(ctx, ingest.JobID)
 	if err != nil || inspected.State != jobs.StateSucceeded {
 		t.Fatal("owned managed-original inspection did not succeed")

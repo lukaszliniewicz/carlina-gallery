@@ -18,11 +18,13 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -108,7 +110,7 @@ func (f *previewFixture) photo(t *testing.T) testsupport.Photo {
 func (f *previewFixture) request(t *testing.T, photo testsupport.Photo) (state previews.State) {
 	t.Helper()
 	f.in(t, func(tx pgx.Tx) error {
-		states, err := f.previews.Request(t.Context(), tx, []string{photo.AssetID}, false, previews.PriorityOpen)
+		states, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, false, previews.PriorityOpen)
 		state = states[photo.AssetID]
 		return err
 	})
@@ -133,7 +135,7 @@ func (f *previewFixture) run(t *testing.T, want MediaSummary) {
 func (f *previewFixture) set(t *testing.T, photo testsupport.Photo) (set previews.Set) {
 	t.Helper()
 	f.in(t, func(tx pgx.Tx) error {
-		sets, err := f.previews.ForRevisions(t.Context(), tx, []string{photo.RevisionID})
+		sets, err := previews.ForRevisions(t.Context(), tx, []string{photo.RevisionID})
 		set = sets[photo.RevisionID]
 		return err
 	})
@@ -229,7 +231,7 @@ func TestPreviewWorkerGivesUpOnABadPhoto(t *testing.T) {
 
 	f.before = func(context.Context) error { return nil }
 	f.in(t, func(tx pgx.Tx) error {
-		_, err := f.previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
+		_, err := previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
 		return err
 	})
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
@@ -359,7 +361,7 @@ func TestReplacedAndForgottenFilesStayForAWeek(t *testing.T) {
 	photo := f.photo(t)
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 	f.in(t, func(tx pgx.Tx) error {
-		_, err := f.previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
+		_, err := previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
 		return err
 	})
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
@@ -368,7 +370,7 @@ func TestReplacedAndForgottenFilesStayForAWeek(t *testing.T) {
 	if files := f.files(t); len(files) != 4 {
 		t.Fatalf("replaced files after six days: %v", files)
 	}
-	f.in(t, func(tx pgx.Tx) error { return f.previews.Forget(t.Context(), tx, []string{photo.AssetID}) })
+	f.in(t, func(tx pgx.Tx) error { return previews.Forget(t.Context(), tx, []string{photo.AssetID}) })
 	f.passTime(t, "1 day")
 	f.maintain(t)
 	if files := f.files(t); len(files) != 2 {
@@ -404,5 +406,40 @@ func TestMaintainPreviewsWaitsBetweenRounds(t *testing.T) {
 	}
 	if job := f.job(t, added); job.State != jobs.StateQueued || job.Priority != 100 {
 		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestAnUploadedPhotoGetsItsPreviews(t *testing.T) {
+	f := newPreviewFixture(t)
+	content, err := testmedia.InspectionJPEG()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestor, err := catalog.NewIngestor(f.catalog, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploaded, err := ingestor.Ingest(t.Context(), catalog.UploadRequest{
+		LibraryID: f.LibraryID, IdempotencyKey: "upload", Filename: "photo.jpg", MediaType: "image/jpeg", MaximumBytes: 1 << 20,
+	}, bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.worker.inspector = fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{
+		Version: media.InspectionVersion, SourceWidth: 24, SourceHeight: 16, Width: 24, Height: 16, Orientation: 1,
+	}}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	photo := testsupport.Photo{AssetID: uploaded.AssetID, RevisionID: uploaded.RevisionID}
+	if job := f.job(t, photo); job.State != jobs.StateQueued || job.Priority != previews.PriorityNew {
+		t.Fatalf("job = %+v", job)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := browser.Timeline(t.Context(), f.UserID, catalog.TimelineOptions{Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Previews.Small == nil || page.Items[0].Previews.Medium == nil {
+		t.Fatalf("timeline = %+v, %v", page, err)
 	}
 }

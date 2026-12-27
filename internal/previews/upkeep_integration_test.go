@@ -181,7 +181,7 @@ func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	}
 	f.request(t, waiting, false, PriorityOpen)
 	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		return f.previews.Forget(t.Context(), tx, []string{forgotten.AssetID})
+		return Forget(t.Context(), tx, []string{forgotten.AssetID})
 	}); err != nil {
 		t.Fatal(err)
 	}

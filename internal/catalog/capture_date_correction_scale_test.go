@@ -579,19 +579,18 @@ all_entries AS (
 		NULL::timestamptz AS created_at, NULL::timestamp without time zone AS captured_local,
 		NULL::text AS capture_provenance, NULL::text AS capture_timezone, NULL::text AS precision,
 		NULL::smallint AS offset_minutes,
-		NULL::timestamptz AS sort_at,
-		NULL::double precision AS focal_x, NULL::double precision AS focal_y
+		NULL::timestamptz AS sort_at
 	FROM folder_entries
 	UNION ALL
 	SELECT 1 AS kind_rank, 'photo'::text AS kind, tail AS name,
 		normalized_path AS path, 0::bigint AS photo_count,
 		asset_id, revision_id, library_id, name AS library_name, source_filename, width, height,
-		captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, focal_x, focal_y
+		captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
 	FROM descendants
 	WHERE position('/' IN tail) = 0 AND tail <> ''
 )
 SELECT kind_rank, kind, name, path, photo_count, asset_id, revision_id, library_id, library_name,
-	filename, width, height, captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, focal_x, focal_y
+	filename, width, height, captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
 FROM all_entries
 WHERE $5::integer IS NULL
    OR (kind_rank, name, asset_id) > ($5::integer, $6::text, $7::text)

@@ -2,14 +2,9 @@
   import { onMount, tick } from 'svelte';
   import type { GeoJSONSource, Map as MapLibreMap, MapOptions } from 'maplibre-gl';
   import {
-    requestDerivatives,
-    type DerivativeFormat,
-    type GalleryDerivative,
-    type OrdinaryGalleryRecipe,
     type TimelineItem
   } from './gallery';
   import { formatCaptureMetadata } from './capture-facts';
-  import { formatsForRecipe, initialRequestFormats, nextFallbackFormat } from './derivative-renditions';
   import {
     findPhotoArea,
     getMap,
@@ -62,7 +57,6 @@
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
-    reviewPregenerationEnabled = true,
     browserUploadEnabled = false,
     onuploadrequest = () => {},
     oncorrectionchange = () => {},
@@ -93,7 +87,6 @@
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
-    reviewPregenerationEnabled?: boolean;
     browserUploadEnabled?: boolean;
     onuploadrequest?: (request: UploadRequest) => void;
     oncorrectionchange?: () => void;
@@ -135,10 +128,6 @@
   let reviewItems = $state<TimelineItem[]>([]);
   let reviewSelectedIndex = $state(-1);
   let reviewOrigin = $state<HTMLElement | null>(null);
-  let reviewPreviewState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let reviewPreviewMessage = $state('');
-  let reviewPreviewController: AbortController | null = null;
-  let reviewPreviewGeneration = 0;
   let reviewMutationState = $state<'none' | 'reconcile' | 'source'>('none');
   let restoreCandidatePending = '';
   let restoreConsumed = false;
@@ -712,117 +701,16 @@
     const selectedIndex = filmstripItems.findIndex((candidate) => candidate.feature_id === entry.feature_id);
     if (selectedIndex < 0 || selectedIndex >= MAX_PLACES_FILMSTRIP_ITEMS) return;
 
-    reviewPreviewController?.abort();
-    reviewPreviewController = null;
-    reviewPreviewGeneration += 1;
     reviewMutationState = 'none';
     reviewOrigin = opener;
     reviewItems = filmstripItems
       .slice(0, MAX_PLACES_FILMSTRIP_ITEMS)
-      .map(({ item }) => ({ ...item, derivatives: item.derivatives.map((derivative) => ({ ...derivative })) }));
+      .map(({ item }) => item);
     reviewSelectedIndex = selectedIndex;
-    const item = reviewItems[selectedIndex];
-    if (!item) {
-      destroyReviewSession();
-      return;
-    }
-    reviewPreviewState = 'loading';
-    reviewPreviewMessage = 'Preparing a display-sized preview…';
-    const generation = reviewPreviewGeneration;
-    void preparePlacesReviewPreview(item, generation, 'lightbox', initialRequestFormats(item, 'lightbox'));
   }
 
   function selectPlacesReviewIndex(index: number) {
-    if (!reviewItems[index] || index === reviewSelectedIndex) return;
-    reviewSelectedIndex = index;
-    const item = reviewItems[index]!;
-    reviewPreviewController?.abort();
-    reviewPreviewController = null;
-    const generation = ++reviewPreviewGeneration;
-    reviewPreviewState = 'loading';
-    reviewPreviewMessage = 'Preparing a display-sized preview…';
-    void preparePlacesReviewPreview(item, generation, 'lightbox', initialRequestFormats(item, 'lightbox'));
-  }
-
-  async function preparePlacesReviewPreview(
-    item: TimelineItem,
-    generation: number,
-    recipe: OrdinaryGalleryRecipe,
-    formats: DerivativeFormat[]
-  ) {
-    const controller = new AbortController();
-    reviewPreviewController = controller;
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, recipe, formats, csrfToken, fetch, { signal: controller.signal });
-        if (!isCurrentPlacesReviewPreview(item, generation, controller) || result.recipe !== recipe || result.revision_id !== item.revision_id) return;
-        const ready = result.items.flatMap((candidate) => candidate.derivative ?? [])
-          .filter((derivative) => derivative.recipe === recipe);
-        if (ready.length) {
-          mergePlacesReviewDerivatives(item, ready);
-          reviewPreviewState = 'ready';
-          reviewPreviewMessage = '';
-        }
-        const pending = result.items.some((candidate) => candidate.state === 'queued' || candidate.state === 'processing');
-        if (!pending) {
-          if (!ready.length) {
-            reviewPreviewState = 'error';
-            reviewPreviewMessage = 'The larger preview could not be generated; the catalogue rendition remains available.';
-          }
-          return;
-        }
-        await waitForPlacesReviewPreview(controller.signal, 750);
-      }
-      if (isCurrentPlacesReviewPreview(item, generation, controller) && reviewPreviewState === 'loading') {
-        reviewPreviewMessage = 'The larger preview is still processing; the catalogue rendition remains available.';
-      }
-    } catch {
-      if (!isCurrentPlacesReviewPreview(item, generation, controller)) return;
-      reviewPreviewState = 'error';
-      reviewPreviewMessage = 'The larger preview could not be requested; the catalogue rendition remains available.';
-    } finally {
-      if (reviewPreviewController === controller) reviewPreviewController = null;
-    }
-  }
-
-  function isCurrentPlacesReviewPreview(item: TimelineItem, generation: number, controller: AbortController) {
-    const selected = reviewItems[reviewSelectedIndex];
-    return !componentDisposed && !controller.signal.aborted && reviewItems.length > 0 &&
-      generation === reviewPreviewGeneration && selected?.asset_id === item.asset_id && selected.revision_id === item.revision_id;
-  }
-
-  function mergePlacesReviewDerivatives(item: TimelineItem, ready: GalleryDerivative[]) {
-    const replacements = new Map(ready.map((derivative) => [`${derivative.recipe}:${derivative.format}`, derivative]));
-    reviewItems = reviewItems.map((candidate) => {
-      if (candidate.asset_id !== item.asset_id || candidate.revision_id !== item.revision_id) return candidate;
-      const retained = candidate.derivatives.filter(
-        (derivative) => !replacements.has(`${derivative.recipe}:${derivative.format}`)
-      );
-      return { ...candidate, derivatives: [...retained, ...ready] };
-    });
-  }
-
-  function handlePlacesReviewImageError(derivative: GalleryDerivative) {
-    if (derivative.recipe === 'zoom') return;
-    const item = reviewItems[reviewSelectedIndex];
-    if (!item) return;
-    const formats = formatsForRecipe(item, derivative.recipe);
-    const nextFormat = nextFallbackFormat(formats, derivative.format);
-    if (!nextFormat) {
-      reviewPreviewState = 'error';
-      reviewPreviewMessage = 'A compatible display-sized preview is unavailable.';
-      return;
-    }
-    if (item.derivatives.some((candidate) => candidate.recipe === derivative.recipe && candidate.format === nextFormat)) {
-      reviewPreviewState = 'ready';
-      reviewPreviewMessage = '';
-      return;
-    }
-    reviewPreviewController?.abort();
-    const generation = ++reviewPreviewGeneration;
-    reviewPreviewState = 'loading';
-    reviewPreviewMessage = 'Trying the next compatible display-sized preview…';
-    void preparePlacesReviewPreview(item, generation, derivative.recipe, [nextFormat]);
+    if (reviewItems[index]) reviewSelectedIndex = index;
   }
 
   function noteReviewReconcile(callback: () => void) {
@@ -886,14 +774,9 @@
   }
 
   function destroyReviewSession() {
-    reviewPreviewGeneration += 1;
-    reviewPreviewController?.abort();
-    reviewPreviewController = null;
     reviewItems = [];
     reviewSelectedIndex = -1;
     reviewOrigin = null;
-    reviewPreviewState = 'idle';
-    reviewPreviewMessage = '';
     reviewMutationState = 'none';
   }
 
@@ -905,22 +788,6 @@
     if (restoreConsumed || !restoreCamera) return;
     restoreConsumed = true;
     onrestoreconsumed();
-  }
-
-  function waitForPlacesReviewPreview(signal: AbortSignal, delay: number) {
-    return new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      const timer = globalThis.setTimeout(done, delay);
-      signal.addEventListener('abort', done, { once: true });
-      function done() {
-        globalThis.clearTimeout(timer);
-        signal.removeEventListener('abort', done);
-        resolve();
-      }
-    });
   }
 
   function capturePlacesCameraSnapshot(activeMap: MapLibreMap, selectedFeatureID: string): PlacesCameraSnapshot | null {
@@ -1056,8 +923,6 @@
   <ReviewWorkspace
     items={reviewItems}
     selectedIndex={reviewSelectedIndex}
-    previewState={reviewPreviewState}
-    previewMessage={reviewPreviewMessage}
     itemMeta={(item) => `${item.library_name} · ${formatCaptureMetadata(item)}`}
     {csrfToken}
     {editableLibraryIDs}
@@ -1072,12 +937,10 @@
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}
-    {reviewPregenerationEnabled}
     {browserUploadEnabled}
     {onuploadrequest}
     contextDescription={reviewContextDescription}
     dynamicMembershipContext="places-filmstrip"
-    onimageerror={handlePlacesReviewImageError}
     onselect={selectPlacesReviewIndex}
     onclose={closePlacesReview}
     oncorrectionchange={() => noteReviewReconcile(oncorrectionchange)}

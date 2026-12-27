@@ -63,14 +63,14 @@ func (f *fixture) photo(t *testing.T) testsupport.Photo {
 func (f *fixture) request(t *testing.T, photo testsupport.Photo, large bool, priority int16) State {
 	t.Helper()
 	return f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
-		return f.previews.Request(t.Context(), tx, []string{photo.AssetID}, large, priority)
+		return Request(t.Context(), tx, []string{photo.AssetID}, large, priority)
 	})[photo.AssetID]
 }
 
 func (f *fixture) makeAgain(t *testing.T, photo testsupport.Photo) State {
 	t.Helper()
 	return f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
-		return f.previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
+		return MakeAgain(t.Context(), tx, []string{photo.AssetID})
 	})[photo.AssetID]
 }
 
@@ -135,7 +135,7 @@ func (f *fixture) shown(t *testing.T, photo testsupport.Photo) map[media.Preview
 	t.Helper()
 	shown := map[media.PreviewSize]string{}
 	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		sets, err := f.previews.ForRevisions(t.Context(), tx, []string{photo.RevisionID})
+		sets, err := ForRevisions(t.Context(), tx, []string{photo.RevisionID})
 		for size, preview := range map[media.PreviewSize]*Preview{
 			media.PreviewSmall: sets[photo.RevisionID].Small, media.PreviewMedium: sets[photo.RevisionID].Medium, media.PreviewLarge: sets[photo.RevisionID].Large,
 		} {
@@ -209,7 +209,7 @@ func TestManyRequestsMakeOneJob(t *testing.T) {
 				slices.Reverse(ids)
 			}
 			err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-				states, err := f.previews.Request(t.Context(), tx, ids, attempt == 7, PriorityNew+int16(attempt))
+				states, err := Request(t.Context(), tx, ids, attempt == 7, PriorityNew+int16(attempt))
 				if err == nil && len(states) != len(ids) {
 					err = fmt.Errorf("%d states", len(states))
 				}
@@ -236,7 +236,7 @@ func TestRequestKeepsTheOrderOfThePage(t *testing.T) {
 	first, second, third := f.photo(t), f.photo(t), f.photo(t)
 	want := []string{third.AssetID, first.AssetID, second.AssetID}
 	f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
-		return f.previews.Request(t.Context(), tx, want, false, PriorityOpen)
+		return Request(t.Context(), tx, want, false, PriorityOpen)
 	})
 	for _, assetID := range want {
 		if _, work := f.load(t); work.AssetID != assetID {
@@ -491,7 +491,7 @@ func TestForgetPutsAllFilesOnTheList(t *testing.T) {
 		f.make(t)
 	}
 	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		if err := f.previews.Forget(t.Context(), tx, []string{purged.AssetID}); err != nil {
+		if err := Forget(t.Context(), tx, []string{purged.AssetID}); err != nil {
 			return err
 		}
 		_, err := tx.Exec(t.Context(), `UPDATE carlina.assets SET current_revision_id = NULL WHERE asset_id = $1`, purged.AssetID)

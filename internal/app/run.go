@@ -36,6 +36,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
@@ -88,6 +89,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
+	var previewSettings api.PreviewSettings
 	var placesService places.ViewportService
 	var placesFilmstripService places.FilmstripService
 	var placesFilmstripPool api.PlacesFilmstripTransactionPool
@@ -120,7 +122,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var locationAuthorityService locationauthority.Service
 	var candidateBackfillService catalog.CandidateBackfillService
 	var backgroundPregenerationService catalog.BackgroundPregenerationService
-	var reviewPregenerationService catalog.ReviewPregenerationService
 	var tagsService tags.Service
 	var albumsService albums.Service
 	var smartAlbumsService smartalbums.Service
@@ -218,6 +219,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare browser catalog: %w", catalogErr)
 		}
 		galleryService = browserCatalog
+		previewSettings = previews.New(pool, jobRepository)
 		analysisRepository, analysisErr := analysis.NewRepository(pool)
 		if analysisErr != nil {
 			return fmt.Errorf("prepare analysis repository: %w", analysisErr)
@@ -237,7 +239,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		candidateBackfillService = catalogRepository
 		backgroundPregenerationService = catalogRepository
-		reviewPregenerationService = browserCatalog
 		if managedOriginalStore != nil {
 			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository, managedOriginalStore)
 			if ingestorErr != nil {
@@ -450,28 +451,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			<-probeDone
 		}()
 	}
-	if cleaner, ok := reviewPregenerationService.(interface {
-		CleanupReviewPregeneration(context.Context, int) error
-	}); ok {
-		cleanupContext, cleanupCancel := context.WithCancel(context.Background())
-		cleanupDone := make(chan struct{})
-		go func() {
-			defer close(cleanupDone)
-			runReviewPregenerationCleanupLoop(cleanupContext, cleaner, time.Minute, logger)
-		}()
-		defer func() { cleanupCancel(); <-cleanupDone }()
-	}
-	if reconciler, ok := backgroundPregenerationService.(interface {
-		ReconcileBackgroundPregeneration(context.Context, int) error
-	}); ok {
-		reconcileContext, reconcileCancel := context.WithCancel(context.Background())
-		reconcileDone := make(chan struct{})
-		go func() {
-			defer close(reconcileDone)
-			runBackgroundPregenerationReconcileLoop(reconcileContext, reconciler, time.Minute, logger)
-		}()
-		defer func() { reconcileCancel(); <-reconcileDone }()
-	}
 
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
@@ -489,7 +468,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
-			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
 			Sources:        sourceService,
 			Gallery:        galleryService,
 			SemanticSearch: semanticSearchService, SearchResults: searchResultService,
@@ -505,7 +484,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			CandidateBackfill: candidateBackfillService,
 
 			BackgroundPregeneration: backgroundPregenerationService,
-			ReviewPregeneration:     reviewPregenerationService,
 
 			Tags:               tagsService,
 			Albums:             albumsService,
@@ -657,64 +635,6 @@ type searchResultScopeCleaner interface {
 
 type managedPurgeConfirmationCleaner interface {
 	CleanupExpiredConfirmations(context.Context, int) (int, error)
-}
-
-type reviewPregenerationCleaner interface {
-	CleanupReviewPregeneration(context.Context, int) error
-}
-
-type backgroundPregenerationReconciler interface {
-	ReconcileBackgroundPregeneration(context.Context, int) error
-}
-
-func runBackgroundPregenerationReconcileLoop(ctx context.Context, reconciler backgroundPregenerationReconciler, interval time.Duration, logger *slog.Logger) {
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	run := func() {
-		pass, cancel := context.WithTimeout(ctx, time.Minute)
-		err := reconciler.ReconcileBackgroundPregeneration(pass, 256)
-		cancel()
-		if err != nil && ctx.Err() == nil && logger != nil {
-			logger.Warn("background pre-generation reconciliation failed", "error", err)
-		}
-	}
-	run()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
-	}
-}
-
-func runReviewPregenerationCleanupLoop(ctx context.Context, cleaner reviewPregenerationCleaner, interval time.Duration, logger *slog.Logger) {
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	run := func() {
-		pass, cancel := context.WithTimeout(ctx, time.Minute)
-		err := cleaner.CleanupReviewPregeneration(pass, 256)
-		cancel()
-		if err != nil && ctx.Err() == nil && logger != nil {
-			logger.Warn("Review pre-generation cleanup failed", "error", err)
-		}
-	}
-	run()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
-	}
 }
 
 const managedPurgeCleanupBatchSize = 256

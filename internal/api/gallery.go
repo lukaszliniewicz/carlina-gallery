@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,10 +21,7 @@ var (
 	gallerySHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-const (
-	derivativeNegotiationHeader  = "X-Carlina-Derivative-Negotiation"
-	captureFactsProjectionHeader = "X-Carlina-Capture-Facts"
-)
+const captureFactsProjectionHeader = "X-Carlina-Capture-Facts"
 
 func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/gallery/timeline", func(writer http.ResponseWriter, request *http.Request) {
@@ -60,9 +56,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			dependencies.Logger.Error("query gallery timeline", "request_id", requestID(request), "error", err)
 			writeError(writer, request, http.StatusInternalServerError, "gallery_query_failed", "the gallery timeline could not be loaded")
 			return
-		}
-		if request.Header.Get(derivativeNegotiationHeader) != "3" {
-			page = withoutTimelineDerivativeNegotiation(page)
 		}
 		if !options.CaptureFactProjection {
 			page = withoutTimelineCaptureFacts(page)
@@ -101,9 +94,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			}
 			return
 		}
-		if request.Header.Get(derivativeNegotiationHeader) != "3" {
-			page = withoutFolderDerivativeNegotiation(page)
-		}
 		if !options.CaptureFactProjection {
 			page = withoutFolderCaptureFacts(page)
 		} else if !options.CaptureFactProjectionV2 {
@@ -114,51 +104,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, http.StatusOK, page)
 	})
 
-	mux.HandleFunc("GET /api/v1/gallery/derivatives/{derivativeID}", func(writer http.ResponseWriter, request *http.Request) {
-		deliverGalleryObject(writer, request, dependencies, false)
-	})
-	mux.HandleFunc("POST /api/v1/gallery/assets/{assetID}/derivatives", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		if dependencies.Gallery == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "gallery_unavailable", "the gallery catalog is unavailable")
-			return
-		}
-		body, ok := decodeGalleryDerivativeRequest(writer, request)
-		if !ok {
-			return
-		}
-		if request.Header.Get(derivativeNegotiationHeader) == "3" {
-			body.ClientNegotiationVersion = 3
-		}
-		result, err := dependencies.Gallery.RequestDerivatives(
-			request.Context(), session.User.ID, request.PathValue("assetID"), body,
-		)
-		if err != nil {
-			switch {
-			case errors.Is(err, catalog.ErrNotFound):
-				writeError(writer, request, http.StatusNotFound, "gallery_asset_not_found", "the gallery asset was not found")
-			case errors.Is(err, catalog.ErrUnsupportedDerivativeVariant):
-				writeError(writer, request, http.StatusBadRequest, "unsupported_derivative_variant", "the requested size or format is not enabled")
-			default:
-				dependencies.Logger.Error("request gallery derivatives", "request_id", requestID(request), "error", err)
-				writeError(writer, request, http.StatusInternalServerError, "derivative_request_failed", "the requested preview could not be prepared")
-			}
-			return
-		}
-		status := http.StatusOK
-		for _, item := range result.Items {
-			if item.State == "queued" || item.State == "processing" {
-				status = http.StatusAccepted
-				writer.Header().Set("Retry-After", "1")
-				break
-			}
-		}
-		writeJSON(writer, status, result)
-	})
 	mux.HandleFunc("POST /api/v1/gallery/assets/{assetID}/deep-zoom/prepare", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)
@@ -277,7 +222,7 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		deliverDeepZoomTile(writer, request, dependencies)
 	})
 	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/original", func(writer http.ResponseWriter, request *http.Request) {
-		deliverGalleryObject(writer, request, dependencies, true)
+		deliverOriginal(writer, request, dependencies)
 	})
 	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/download-options", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -339,88 +284,6 @@ func decodeEmptyGalleryJSONObject(writer http.ResponseWriter, request *http.Requ
 		return false
 	}
 	return true
-}
-
-// decodeGalleryDerivativeRequest is deliberately exact around intent. An
-// omitted intent keeps the visible default, but a present intent must be one
-// JSON string and cannot be duplicated or silently collapsed by a generic
-// struct decoder. The remaining request fields retain their established JSON
-// shape and catalog-level semantic validation.
-func decodeGalleryDerivativeRequest(writer http.ResponseWriter, request *http.Request) (catalog.DerivativeRequest, bool) {
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(writer, request, http.StatusUnsupportedMediaType, "json_required", "Content-Type must be application/json")
-		return catalog.DerivativeRequest{}, false
-	}
-	request.Body = http.MaxBytesReader(writer, request.Body, maxIdentityBodyBytes)
-	raw, err := io.ReadAll(request.Body)
-	if err != nil {
-		writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-		return catalog.DerivativeRequest{}, false
-	}
-	fields, valid := decodeExactJSONObject(raw)
-	if !valid {
-		writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-		return catalog.DerivativeRequest{}, false
-	}
-	for name := range fields {
-		switch name {
-		case "recipe", "formats", "intent":
-		default:
-			writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-			return catalog.DerivativeRequest{}, false
-		}
-	}
-	var body catalog.DerivativeRequest
-	if value, exists := fields["recipe"]; exists {
-		if err := json.Unmarshal(value, &body.Recipe); err != nil {
-			writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-			return catalog.DerivativeRequest{}, false
-		}
-	}
-	if value, exists := fields["formats"]; exists {
-		if err := json.Unmarshal(value, &body.Formats); err != nil {
-			writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-			return catalog.DerivativeRequest{}, false
-		}
-	}
-	if value, exists := fields["intent"]; exists {
-		intent, valid := decodeExactJSONString(value)
-		if !valid {
-			writeError(writer, request, http.StatusBadRequest, "invalid_json", "the request body must be one JSON object")
-			return catalog.DerivativeRequest{}, false
-		}
-		body.Intent = &intent
-	}
-	return body, true
-}
-
-// Negotiation is response-versioned by an opt-in request header so a cached
-// older SPA keeps receiving the exact v1 item shape after a server rollout.
-// A newer SPA can also talk to an older server: the unknown request header is
-// ignored there and the client deliberately treats an absent projection as v1.
-func withoutTimelineDerivativeNegotiation(page catalog.TimelinePage) catalog.TimelinePage {
-	items := make([]catalog.TimelineItem, len(page.Items))
-	copy(items, page.Items)
-	page.Items = items
-	for index := range page.Items {
-		page.Items[index].DerivativeNegotiation = nil
-	}
-	return page
-}
-
-func withoutFolderDerivativeNegotiation(page catalog.FolderPage) catalog.FolderPage {
-	entries := make([]catalog.FolderEntry, len(page.Entries))
-	copy(entries, page.Entries)
-	page.Entries = entries
-	for index := range page.Entries {
-		if page.Entries[index].Item != nil {
-			item := *page.Entries[index].Item
-			item.DerivativeNegotiation = nil
-			page.Entries[index].Item = &item
-		}
-	}
-	return page
 }
 
 // Capture facts are separately response-versioned because the existing SPA
@@ -1110,20 +973,16 @@ func parseGalleryTagFilter(
 	return canonical, nil
 }
 
-func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, original bool) {
+func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
 	noStore(writer)
 	session, ok := requireSession(writer, request, dependencies)
 	if !ok {
 		return
 	}
-	originalRevisionID := ""
-	if original {
-		var valid bool
-		originalRevisionID, valid = parseOriginalRevisionBinding(request)
-		if !valid {
-			writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
-			return
-		}
+	revisionID, valid := parseOriginalRevisionBinding(request)
+	if !valid {
+		writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
+		return
 	}
 	if dependencies.Gallery == nil {
 		writeError(writer, request, http.StatusServiceUnavailable, "gallery_unavailable", "the gallery catalog is unavailable")
@@ -1134,14 +993,7 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 		writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is invalid")
 		return
 	}
-	var delivery catalog.Delivery
-	var derivativeAuthorization catalog.DerivativeAuthorization
-	if original {
-		delivery, err = openGalleryOriginal(request, dependencies, session, originalRevisionID, requestedRange)
-	} else {
-		derivativeAuthorization, err = dependencies.Gallery.AuthorizeDerivative(request.Context(), session.User.ID,
-			request.PathValue("derivativeID"), requestedRange)
-	}
+	delivery, err := openGalleryOriginal(request, dependencies, session, revisionID, requestedRange)
 	if err != nil {
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
@@ -1154,51 +1006,19 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 		}
 		return
 	}
-	setHeaders := func() {
-		writer.Header().Set("Accept-Ranges", "bytes")
-		writer.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		if !original {
-			writer.Header().Set("Cache-Control", revalidatedCacheControl)
-		}
-		mediaType := delivery.MediaType
-		sha256 := delivery.SHA256
-		bytes := delivery.Bytes
-		offset := delivery.Offset
-		length := delivery.Length
-		if !original {
-			mediaType = derivativeAuthorization.MediaType
-			sha256 = derivativeAuthorization.SHA256
-			bytes = derivativeAuthorization.Bytes
-			offset = derivativeAuthorization.Offset
-			length = derivativeAuthorization.Length
-		}
-		if original {
-			mediaType = safeSourceOriginalMediaType(delivery.Filename, mediaType)
-		}
-		writer.Header().Set("Content-Type", mediaType)
-		writer.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-		writer.Header().Set("ETag", `"sha256-`+sha256+`"`)
-		if original {
-			writer.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": delivery.Filename}))
-		}
-		if requestedRange.Present {
-			writer.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d",
-				offset, offset+length-1, bytes))
-		}
+	defer delivery.Reader.Close() //nolint:errcheck
+	headers := writer.Header()
+	headers.Set("Accept-Ranges", "bytes")
+	headers.Set("Cross-Origin-Resource-Policy", "same-origin")
+	headers.Set("Content-Type", safeSourceOriginalMediaType(delivery.Filename, delivery.MediaType))
+	headers.Set("Content-Length", strconv.FormatInt(delivery.Length, 10))
+	headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
+	headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": delivery.Filename}))
+	if requestedRange.Present {
+		headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d",
+			delivery.Offset, delivery.Offset+delivery.Length-1, delivery.Bytes))
 	}
-
-	if original {
-		defer delivery.Reader.Close() //nolint:errcheck
-		setHeaders()
-	}
-	etag := writer.Header().Get("ETag")
-	if !original {
-		etag = `"sha256-` + derivativeAuthorization.SHA256 + `"`
-	}
-	if !requestedRange.Present && request.Header.Get("If-None-Match") == etag {
-		if !original {
-			setHeaders()
-		}
+	if !requestedRange.Present && request.Header.Get("If-None-Match") == headers.Get("ETag") {
 		writer.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -1206,40 +1026,12 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 	if requestedRange.Present {
 		status = http.StatusPartialContent
 	}
+	writer.WriteHeader(status)
 	if request.Method == http.MethodHead {
-		if !original {
-			setHeaders()
-		}
-		writer.WriteHeader(status)
 		return
 	}
-	if !original {
-		delivery, err = dependencies.Gallery.OpenDerivative(request.Context(), derivativeAuthorization)
-		if err != nil {
-			switch {
-			case errors.Is(err, catalog.ErrNotFound):
-				writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
-			case errors.Is(err, storage.ErrObjectNotFound):
-				// Every view of the photo asks for the file again.
-				if _, known := dependencies.missingPreviews.LoadOrStore(request.PathValue("derivativeID"), struct{}{}); !known {
-					dependencies.Logger.Warn("preview file is missing", "request_id", requestID(request),
-						"preview_id", request.PathValue("derivativeID"))
-				}
-				writeError(writer, request, http.StatusNotFound, "preview_file_missing", "the file of this preview is missing")
-			case errors.Is(err, storage.ErrRangeNotSatisfiable):
-				writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is not satisfiable")
-			default:
-				dependencies.Logger.Error("open gallery object", "request_id", requestID(request), "error", err)
-				writeError(writer, request, http.StatusInternalServerError, "gallery_delivery_failed", "the gallery object could not be opened")
-			}
-			return
-		}
-		defer delivery.Reader.Close() //nolint:errcheck
-		setHeaders()
-	}
-	writer.WriteHeader(status)
 	written, err := sendBody(writer, delivery.Reader, delivery.Length)
-	if err != nil && original {
+	if err != nil {
 		dependencies.Logger.Warn("original download ended early", "request_id", requestID(request),
 			"expected_bytes", delivery.Length, "sent_bytes", written, "error", err)
 	}

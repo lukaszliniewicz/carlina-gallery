@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -298,7 +299,6 @@ const folderAuthorizedVisibleSourceAssetsSQLTemplate = `(
 	SELECT DISTINCT asset.asset_id::text, revision.revision_id::text,
 		library.library_id::text, library.name, revision.source_filename,
 		revision.width, revision.height, asset.created_at,
-		asset.focal_x, asset.focal_y,
 		source_binding.source_binding_id::text AS source_id, source_binding.kind,
 		source_selection_decision.normalized_path
 	FROM __CARLINA_ASSET_FROM__
@@ -470,7 +470,6 @@ visible_source_assets AS (
 		capture_effective.capture_timezone, capture_effective.precision,
 		capture_effective.offset_minutes,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
-		asset.focal_x, asset.focal_y,
 		filtered.source_id, filtered.kind, filtered.normalized_path
 	FROM filtered_authorized_source_assets AS filtered
 	JOIN carlina.assets AS asset
@@ -700,7 +699,6 @@ visible_source_assets AS (
 		capture_effective.capture_timezone, capture_effective.precision,
 		capture_effective.offset_minutes,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
-		asset.focal_x, asset.focal_y,
 		filtered.source_id, filtered.kind, filtered.normalized_path
 	FROM filtered_authorized_source_assets AS filtered
 	JOIN carlina.assets AS asset
@@ -910,19 +908,18 @@ all_entries AS (
 		NULL::timestamptz AS created_at, NULL::timestamp without time zone AS captured_local,
 		NULL::text AS capture_provenance, NULL::text AS capture_timezone, NULL::text AS precision,
 		NULL::smallint AS offset_minutes,
-		NULL::timestamptz AS sort_at,
-		NULL::double precision AS focal_x, NULL::double precision AS focal_y
+		NULL::timestamptz AS sort_at
 	FROM folder_entries
 	UNION ALL
 	SELECT 1 AS kind_rank, 'photo'::text AS kind, tail AS name,
 		normalized_path AS path, 0::bigint AS photo_count,
 		asset_id, revision_id, library_id, name AS library_name, source_filename, width, height,
-		captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, focal_x, focal_y
+		captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
 	FROM descendants
 	WHERE position('/' IN tail) = 0 AND tail <> ''
 )
 SELECT kind_rank, kind, name, path, photo_count, asset_id, revision_id, library_id, library_name,
-	filename, width, height, captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, focal_x, focal_y
+	filename, width, height, captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
 FROM all_entries
 WHERE $5::integer IS NULL
    OR (kind_rank, name, asset_id) > ($5::integer, $6::text, $7::text)
@@ -948,7 +945,7 @@ LIMIT $8
 	if hasMore {
 		entries = entries[:limit]
 	}
-	if err := loadFolderEntryDerivatives(ctx, transaction, entries); err != nil {
+	if err := loadFolderPreviews(ctx, transaction, entries); err != nil {
 		return nil, false, err
 	}
 	return entries, hasMore, nil
@@ -971,11 +968,10 @@ func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjection
 		capturePrecision    pgtype.Text
 		captureOffset       pgtype.Int2
 		createdAt, sortAt   pgtype.Timestamptz
-		focalX, focalY      pgtype.Float8
 	)
 	if err := rows.Scan(&kindRank, &entry.Kind, &entry.Name, &entry.Path, &photoCount,
 		&assetID, &revisionID, &libraryID, &libraryName, &filename, &width, &height,
-		&capturedAt, &createdAt, &capturedLocal, &captureProvenance, &captureTimezone, &capturePrecision, &captureOffset, &sortAt, &focalX, &focalY); err != nil {
+		&capturedAt, &createdAt, &capturedLocal, &captureProvenance, &captureTimezone, &capturePrecision, &captureOffset, &sortAt); err != nil {
 		return FolderEntry{}, fmt.Errorf("scan folder entry: %w", err)
 	}
 	if kindRank == 0 && entry.Kind == "folder" {
@@ -983,15 +979,13 @@ func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjection
 		return entry, nil
 	}
 	if kindRank != 1 || entry.Kind != "photo" || !assetID.Valid || !revisionID.Valid || !libraryID.Valid ||
-		!libraryName.Valid || !filename.Valid || !width.Valid || !height.Valid || !createdAt.Valid || !sortAt.Valid ||
-		!focalX.Valid || !focalY.Valid {
+		!libraryName.Valid || !filename.Valid || !width.Valid || !height.Valid || !createdAt.Valid || !sortAt.Valid {
 		return FolderEntry{}, fmt.Errorf("scan folder entry: invalid photo projection")
 	}
 	item := TimelineItem{
 		AssetID: assetID.String, RevisionID: revisionID.String, LibraryID: libraryID.String, LibraryName: libraryName.String,
 		Filename: filename.String, Width: int(width.Int32), Height: int(height.Int32), CreatedAt: createdAt.Time,
-		SortAt: sortAt.Time, FocalX: focalX.Float64, FocalY: focalY.Float64, Derivatives: make([]GalleryDerivative, 0),
-		DateBasis: timelineItemDateImportFallback, CaptureRank: 1,
+		SortAt: sortAt.Time, DateBasis: timelineItemDateImportFallback, CaptureRank: 1,
 	}
 	if capturedAt.Valid {
 		captured := capturedAt.Time
@@ -1022,22 +1016,21 @@ func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjection
 	return entry, nil
 }
 
-func loadFolderEntryDerivatives(ctx context.Context, transaction pgx.Tx, entries []FolderEntry) error {
-	items := make([]TimelineItem, 0, len(entries))
-	entryIndexes := make([]int, 0, len(entries))
-	for index := range entries {
-		if entries[index].Item == nil {
-			continue
+func loadFolderPreviews(ctx context.Context, transaction pgx.Tx, entries []FolderEntry) error {
+	var revisionIDs []string
+	for _, entry := range entries {
+		if entry.Item != nil {
+			revisionIDs = append(revisionIDs, entry.Item.RevisionID)
 		}
-		items = append(items, *entries[index].Item)
-		entryIndexes = append(entryIndexes, index)
 	}
-	if err := loadTimelineDerivatives(ctx, transaction, items); err != nil {
+	sets, err := previews.ForRevisions(ctx, transaction, revisionIDs)
+	if err != nil {
 		return err
 	}
-	for itemIndex, entryIndex := range entryIndexes {
-		item := items[itemIndex]
-		entries[entryIndex].Item = &item
+	for _, entry := range entries {
+		if entry.Item != nil {
+			entry.Item.Previews = sets[entry.Item.RevisionID]
+		}
 	}
 	return nil
 }

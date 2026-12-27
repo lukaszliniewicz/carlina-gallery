@@ -122,6 +122,8 @@ func registerIdentityRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			return
 		}
 		clearAuthCookies(writer, dependencies.Config.AuthCookieSecure)
+		// Previews stay in the browser's cache for a year.
+		writer.Header().Set("Clear-Site-Data", `"cache"`)
 		writeJSON(writer, http.StatusOK, map[string]any{"authenticated": false})
 	})
 

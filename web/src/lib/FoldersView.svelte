@@ -3,22 +3,11 @@
   import { APIError } from './auth';
 
   import {
-    requestDerivatives,
-    type DerivativeFormat,
-    type GalleryDerivative,
-    type OrdinaryGalleryRecipe,
     type TimelineItem
   } from './gallery';
   import { formatCaptureMetadata } from './capture-facts';
-  import DerivativeRendition from './DerivativeRendition.svelte';
-  import { VisiblePreviewController, type VisiblePreview } from './visible-previews';
-  import {
-    formatLabel,
-    formatsForRecipe,
-    initialRequestFormats,
-    nextFallbackFormat,
-    selectResponsiveCardRenditions
-  } from './derivative-renditions';
+  import PhotoPicture from './PhotoPicture.svelte';
+  import { cardSizes } from './previews.svelte';
   import {
     getFolders,
     type FolderBreadcrumb,
@@ -113,9 +102,6 @@
   let requestGeneration = 0;
   let selectedAssetID = $state<string | null>(null);
   let reviewOrigin = $state<HTMLButtonElement | null>(null);
-  let previewState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
-  let previewMessage = $state('');
-  let previewSequence = 0;
   let reviewCorrectionChanged = false;
   let reviewPreferenceChanged = false;
   let reviewLibraryPreferenceChanged = false;
@@ -140,17 +126,6 @@
   const selectedIndex = $derived(selected ? reviewItems.findIndex((item) => item.asset_id === selected.asset_id) : -1);
   const filterActive = $derived(Boolean(albumID) || isCatalogFilterActive(filter));
 
-  const visiblePreviews = new VisiblePreviewController(() => csrfToken, (expected, ready) => {
-    entries = entries.map((entry) => entry.kind === 'photo' && entry.item.asset_id === expected.asset_id &&
-      entry.item.revision_id === expected.revision_id && entry.item.library_id === expected.library_id
-      ? { ...entry, item: { ...entry.item, derivatives: [...entry.item.derivatives, ...ready.filter((derivative) => !entry.item.derivatives.some((existing) => existing.id === derivative.id))] } }
-      : entry);
-  });
-  function registerVisiblePreview(node: HTMLElement, value: VisiblePreview) {
-    return visiblePreviews.register(node, value);
-  }
-  $effect(() => visiblePreviews.setPaused(!enabled || selectedAssetID !== null));
-
   onMount(() => {
     mounted = true;
     filter = { ...initialFilter };
@@ -171,10 +146,8 @@
   });
 
   onDestroy(() => {
-    visiblePreviews.close();
     requestGeneration += 1;
     requestController?.abort();
-    previewSequence += 1;
   });
 
   async function loadSources(reset: boolean) {
@@ -272,11 +245,8 @@
     sources = [];
     entries = [];
     nextCursor = '';
-    previewSequence += 1;
     selectedAssetID = null;
     reviewOrigin = null;
-    previewState = 'idle';
-    previewMessage = '';
     loadState = 'idle';
     message = '';
     if (currentSource) void loadFolder(true);
@@ -400,10 +370,6 @@
 
   function selectReviewItem(item: TimelineItem) {
     selectedAssetID = item.asset_id;
-    previewState = 'loading';
-    previewMessage = 'Preparing a display-sized preview…';
-    const sequence = ++previewSequence;
-    void prepareLightbox(item, sequence);
   }
 
   function openReview(item: TimelineItem, origin: HTMLButtonElement) {
@@ -429,10 +395,7 @@
     reviewPreferenceChanged = false;
     reviewLibraryPreferenceChanged = false;
     reviewSourceMutationChanged = false;
-    previewSequence += 1;
     selectedAssetID = null;
-    previewState = 'idle';
-    previewMessage = '';
     const origin = reviewOrigin;
     reviewOrigin = null;
     await tick();
@@ -480,81 +443,6 @@
     onsourcemutationchange();
   }
 
-  async function prepareLightbox(item: TimelineItem, sequence: number) {
-    const recipe: OrdinaryGalleryRecipe = 'lightbox';
-    return preparePreview(item, sequence, recipe, initialRequestFormats(item, recipe));
-  }
-
-  async function preparePreview(
-    item: TimelineItem,
-    sequence: number,
-    recipe: OrdinaryGalleryRecipe,
-    formats: DerivativeFormat[]
-  ) {
-    try {
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        const result = await requestDerivatives(item.asset_id, recipe, formats, csrfToken);
-        if (sequence !== previewSequence || selected?.asset_id !== item.asset_id) return;
-        const ready = result.items.flatMap((candidate) => candidate.derivative ?? []);
-        if (ready.length) {
-          mergeReadyDerivatives(item.asset_id, ready);
-          previewState = 'ready';
-          previewMessage = '';
-        }
-        const pending = result.items.some((candidate) => candidate.state === 'queued' || candidate.state === 'processing');
-        if (!pending) {
-          if (!ready.length) {
-            previewState = 'error';
-            previewMessage = 'The larger preview could not be generated; the catalogue rendition remains available.';
-          }
-          return;
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-      }
-      if (sequence === previewSequence && previewState === 'loading') {
-        previewMessage = 'The larger preview is still processing; the catalogue rendition remains available.';
-      }
-    } catch {
-      if (sequence !== previewSequence) return;
-      previewState = 'error';
-      previewMessage = 'The larger preview could not be requested; the catalogue rendition remains available.';
-    }
-  }
-
-  function mergeReadyDerivatives(assetID: string, ready: GalleryDerivative[]) {
-    entries = entries.map((entry) => {
-      if (entry.kind !== 'photo' || entry.item.asset_id !== assetID) return entry;
-      const replacements = new Map(ready.map((derivative) => [`${derivative.recipe}:${derivative.format}`, derivative]));
-      const retained = entry.item.derivatives.filter(
-        (derivative) => !replacements.has(`${derivative.recipe}:${derivative.format}`)
-      );
-      return { ...entry, item: { ...entry.item, derivatives: [...retained, ...ready] } };
-    });
-  }
-
-  function handlePreviewImageError(derivative: GalleryDerivative) {
-    const item = selected;
-    if (!item || derivative.recipe === 'zoom') return;
-    const formats = formatsForRecipe(item, derivative.recipe);
-    const nextFormat = nextFallbackFormat(formats, derivative.format);
-    if (!nextFormat) {
-      previewState = 'error';
-      previewMessage = 'A compatible display-sized preview is unavailable.';
-      return;
-    }
-    const alreadyReady = item.derivatives.some(
-      (candidate) => candidate.recipe === derivative.recipe && candidate.format === nextFormat
-    );
-    if (alreadyReady) {
-      previewState = 'ready';
-      previewMessage = '';
-      return;
-    }
-    previewState = 'loading';
-    previewMessage = 'Trying the next compatible display-sized preview…';
-    const sequence = ++previewSequence;
-    void preparePreview(item, sequence, derivative.recipe, [nextFormat]);
-  }
 </script>
 
 {#if !enabled}
@@ -705,26 +593,10 @@
             data-thumbnail-size={thumbnailSize}
           >
             {#each photos as photo (photo.path)}
-              {@const cardRenditions = selectResponsiveCardRenditions(photo.item, layout, thumbnailSize)}
-              <article class="photo-card live-card" use:registerVisiblePreview={{ item: photo.item, recipe: layout === 'grid' ? 'dense' : 'catalogue', ready: cardRenditions.derivatives.length > 0 }}>
+              <article class="photo-card live-card">
                 <button type="button" aria-label={`Open ${photo.name}`} onclick={(event) => openReview(photo.item, event.currentTarget)}>
                   <span class="photo-surface live-surface" style:aspect-ratio={layout === 'grid' ? '1 / 1' : `${photo.item.width} / ${photo.item.height}`}>
-                    {#if cardRenditions.derivatives.length}
-                      <DerivativeRendition
-                        derivatives={cardRenditions.derivatives}
-                        formats={cardRenditions.formats}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        objectFit={layout === 'grid' ? 'cover' : 'contain'}
-                        objectPosition={`${photo.item.focal_x * 100}% ${photo.item.focal_y * 100}%`}
-                        responsive={cardRenditions.responsive}
-                      />
-                      <span class="format-chip">{formatLabel(cardRenditions.derivatives, cardRenditions.formats)}</span>
-                    {:else}
-                      <span class="preview-pending">Preview queued</span>
-                    {/if}
+                    <PhotoPicture photo={photo.item} sizes={cardSizes(layout, thumbnailSize)} fit={layout === 'grid' ? 'cover' : 'contain'} />
                   </span>
                   {#if showDetails}
                     <span class="photo-caption"><strong>{photo.name}</strong><span>{itemMeta(photo.item)}</span></span>
@@ -752,8 +624,6 @@
   <ReviewWorkspace
     items={reviewItems}
     {selectedIndex}
-    {previewState}
-    {previewMessage}
     {itemMeta}
     {csrfToken}
     {editableLibraryIDs}
@@ -770,7 +640,6 @@
     {sourceMutationEnabled}
     {browserUploadEnabled}
     {onuploadrequest}
-    onimageerror={handlePreviewImageError}
     oncorrectionchange={handleCorrectionChange}
     onpreferencechange={handlePreferenceChange}
     onlibrarypreferencechange={handleLibraryPreferenceChange}

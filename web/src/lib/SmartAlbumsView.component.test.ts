@@ -45,8 +45,7 @@ async function show() {
     memberships: [library],
     csrfToken: 'test-csrf-token',
     enabled: true,
-    sourceMutationEnabled: true,
-    reviewPregenerationEnabled: false
+    sourceMutationEnabled: true
   });
   await user.click(await screen.findByRole('button', { name: /Walks/ }));
   await screen.findByRole('button', { name: 'Open walk-1.jpg' });

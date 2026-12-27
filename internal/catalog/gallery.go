@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -13,14 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 var (
-	ErrAccessDenied                 = errors.New("catalog access is not permitted")
-	ErrUnsupportedDerivativeVariant = errors.New("derivative recipe or format is not available in the active policy")
+	ErrAccessDenied = errors.New("catalog access is not permitted")
 )
 
 const maximumTimelinePage = 200
@@ -78,64 +76,17 @@ type TimelineItem struct {
 	CapturedAt  *time.Time `json:"captured_at,omitempty"`
 	// CapturedLocal is a camera wall timestamp formatted without a timezone.
 	// It is present only through the explicit date-fact projection.
-	CapturedLocal         string                 `json:"captured_local,omitempty"`
-	CaptureProvenance     string                 `json:"capture_provenance,omitempty"`
-	CaptureTimezone       string                 `json:"capture_timezone,omitempty"`
-	CapturePrecision      string                 `json:"capture_precision,omitempty"`
-	CaptureOffsetMinutes  *int16                 `json:"capture_offset_minutes,omitempty"`
-	CreatedAt             time.Time              `json:"created_at"`
-	DateBasis             string                 `json:"date_basis"`
-	SortAt                time.Time              `json:"-"`
-	CaptureRank           int                    `json:"-"`
-	SortFilename          string                 `json:"-"`
-	FocalX                float64                `json:"focal_x"`
-	FocalY                float64                `json:"focal_y"`
-	Derivatives           []GalleryDerivative    `json:"derivatives"`
-	DerivativeNegotiation *DerivativeNegotiation `json:"derivative_negotiation,omitempty"`
-}
-
-type GalleryDerivative struct {
-	ID        string `json:"id"`
-	Recipe    string `json:"recipe"`
-	Format    string `json:"format"`
-	MediaType string `json:"media_type"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	Bytes     int64  `json:"bytes"`
-}
-
-// DerivativeNegotiation is the safe policy projection a browser uses to
-// select one allowed derivative format for a named recipe class. It contains
-// no policy digest, storage, scheduler, or encoder details.
-type DerivativeNegotiation struct {
-	PolicyVersion    int      `json:"policy_version"`
-	CatalogueFormats []string `json:"catalogue_formats"`
-	BrowsingFormats  []string `json:"browsing_formats"`
-}
-
-type DerivativeRequest struct {
-	Recipe  string   `json:"recipe"`
-	Formats []string `json:"formats,omitempty"`
-	// Intent is absent for the compatibility/default visible request. An
-	// explicitly supplied intent must be one of the closed values accepted by
-	// the active derivative-policy generation.
-	Intent                   *string `json:"intent,omitempty"`
-	ClientNegotiationVersion int     `json:"-"`
-}
-
-type DerivativeRequestItem struct {
-	Format     string             `json:"format"`
-	MediaType  string             `json:"media_type"`
-	State      string             `json:"state"`
-	Derivative *GalleryDerivative `json:"derivative,omitempty"`
-}
-
-type DerivativeRequestResult struct {
-	AssetID    string                  `json:"asset_id"`
-	RevisionID string                  `json:"revision_id"`
-	Recipe     string                  `json:"recipe"`
-	Created    bool                    `json:"created"`
-	Items      []DerivativeRequestItem `json:"items"`
+	CapturedLocal        string       `json:"captured_local,omitempty"`
+	CaptureProvenance    string       `json:"capture_provenance,omitempty"`
+	CaptureTimezone      string       `json:"capture_timezone,omitempty"`
+	CapturePrecision     string       `json:"capture_precision,omitempty"`
+	CaptureOffsetMinutes *int16       `json:"capture_offset_minutes,omitempty"`
+	CreatedAt            time.Time    `json:"created_at"`
+	DateBasis            string       `json:"date_basis"`
+	SortAt               time.Time    `json:"-"`
+	CaptureRank          int          `json:"-"`
+	SortFilename         string       `json:"-"`
+	Previews             previews.Set `json:"previews"`
 }
 
 // ByteRange is one normalized single range. End=-1 means through EOF. When
@@ -186,43 +137,25 @@ type derivativeAuthorization struct {
 	length     int64
 }
 
-// DownloadOptions is the deliberately small, revision-bound download manifest.
-// The original remains a distinct byte-identical action. Derived choices are
-// limited to executable v3 full-frame variants and contain no source, storage,
-// policy, runtime, job, or object-key facts.
+// DownloadOptions describes the original that a download returns, bound to the
+// revision that the page shows.
 type DownloadOptions struct {
-	AssetID                  string                     `json:"asset_id"`
-	RevisionID               string                     `json:"revision_id"`
-	Filename                 string                     `json:"filename"`
-	MediaType                string                     `json:"media_type"`
-	Bytes                    int64                      `json:"bytes"`
-	Width                    int                        `json:"width"`
-	Height                   int                        `json:"height"`
-	RangeSupported           bool                       `json:"range_supported"`
-	DerivativeDownloadsState string                     `json:"derivative_downloads_state"`
-	Derivatives              []DerivativeDownloadChoice `json:"derivatives"`
-}
-
-// DerivativeDownloadChoice is one exact, server-authorized full-frame
-// download. URL and byte facts exist only for a published output. A missing
-// enabled output is queueable; no request identity or failure detail is
-// released to the browser.
-type DerivativeDownloadChoice struct {
-	Purpose   string `json:"purpose"`
-	Recipe    string `json:"recipe"`
-	Format    string `json:"format"`
-	MediaType string `json:"media_type"`
-	State     string `json:"state"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	Bytes     int64  `json:"bytes,omitempty"`
-	URL       string `json:"url,omitempty"`
+	AssetID        string `json:"asset_id"`
+	RevisionID     string `json:"revision_id"`
+	Filename       string `json:"filename"`
+	MediaType      string `json:"media_type"`
+	Bytes          int64  `json:"bytes"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	RangeSupported bool   `json:"range_supported"`
 }
 
 type GalleryService interface {
 	Timeline(context.Context, string, TimelineOptions) (TimelinePage, error)
 	Folders(context.Context, string, FolderOptions) (FolderPage, error)
-	RequestDerivatives(context.Context, string, string, DerivativeRequest) (DerivativeRequestResult, error)
+	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
+	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
+	PrepareAnalysisInputs(ctx context.Context, libraryID, recipe string, assetIDs []string) error
 	AuthorizeDerivative(context.Context, string, string, ByteRange) (DerivativeAuthorization, error)
 	OpenDerivative(context.Context, DerivativeAuthorization) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
@@ -238,9 +171,10 @@ type GalleryService interface {
 // resolves opaque blob keys only after current membership checks and owns no
 // source credentials.
 type BrowserCatalog struct {
-	pool   *pgxpool.Pool
-	jobs   *jobs.Repository
-	stores map[string]storage.ObjectStore
+	pool     *pgxpool.Pool
+	jobs     *jobs.Repository
+	previews *previews.Repository
+	stores   map[string]storage.ObjectStore
 }
 
 func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*BrowserCatalog, error) {
@@ -264,73 +198,7 @@ func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*Brows
 	if err != nil {
 		return nil, fmt.Errorf("prepare browser catalog jobs: %w", err)
 	}
-	return &BrowserCatalog{pool: pool, jobs: jobRepository, stores: storeMap}, nil
-}
-
-func loadTimelineDerivatives(ctx context.Context, transaction pgx.Tx, items []TimelineItem) error {
-	if len(items) == 0 {
-		return nil
-	}
-	revisionIDs := make([]string, 0, len(items))
-	itemByRevision := make(map[string]int, len(items))
-	for index := range items {
-		revisionIDs = append(revisionIDs, items[index].RevisionID)
-		itemByRevision[items[index].RevisionID] = index
-	}
-	rows, err := transaction.Query(ctx, `
-		SELECT DISTINCT ON (derivative.revision_id, recipe.recipe_key, format.format_key)
-			derivative.revision_id::text, derivative.derivative_id::text,
-			recipe.recipe_key, format.format_key, format.media_type,
-			derivative.output_width, derivative.output_height, blob.byte_length
-		FROM carlina.derivatives AS derivative
-		JOIN carlina.assets AS asset
-		  ON asset.asset_id = derivative.asset_id
-		 AND asset.library_id = derivative.library_id
-		 AND asset.current_revision_id = derivative.revision_id
-		 AND asset.focal_revision = derivative.source_focal_revision
-		JOIN carlina.blobs AS blob
-		  ON blob.blob_id = derivative.blob_id
-		 AND blob.library_id = derivative.library_id
-		 AND blob.purpose = 'derivative' AND blob.state = 'available'
-		JOIN carlina.libraries AS library ON library.library_id = derivative.library_id
-		JOIN carlina.library_derivative_policy_executable_current AS binding ON binding.library_id = library.library_id
-		 AND binding.binding_id = derivative.derivative_policy_binding_id
-		 AND binding.generation = derivative.derivative_policy_binding_generation
-		JOIN carlina.derivative_variants AS variant
-		  ON variant.variant_id = derivative.variant_id
-		 AND variant.policy_id = binding.policy_id
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		WHERE derivative.revision_id = ANY($1::uuid[])
-		  AND asset.state = 'active'
-		ORDER BY derivative.revision_id, recipe.recipe_key, format.format_key,
-			derivative.generation DESC, derivative.completed_at DESC
-	`, revisionIDs)
-	if err != nil {
-		return fmt.Errorf("query gallery derivatives: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var revisionID string
-		var derivative GalleryDerivative
-		if err := rows.Scan(&revisionID, &derivative.ID, &derivative.Recipe,
-			&derivative.Format, &derivative.MediaType, &derivative.Width,
-			&derivative.Height, &derivative.Bytes); err != nil {
-			return fmt.Errorf("scan gallery derivative: %w", err)
-		}
-		if index, exists := itemByRevision[revisionID]; exists {
-			items[index].Derivatives = append(items[index].Derivatives, derivative)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate gallery derivatives: %w", err)
-	}
-	if err := loadTimelineDerivativeNegotiations(ctx, transaction, items); err != nil {
-		return fmt.Errorf("load gallery derivative negotiation: %w", err)
-	}
-	return nil
+	return &BrowserCatalog{pool: pool, jobs: jobRepository, previews: previews.New(pool, jobRepository), stores: storeMap}, nil
 }
 
 func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, derivativeID string, requested ByteRange) (DerivativeAuthorization, error) {
@@ -471,42 +339,21 @@ func (catalog *BrowserCatalog) OpenOriginalRevision(ctx context.Context, userID,
 	`+currentOriginalAuthorizationSQL(true), assetID, userID, expectedRevisionID)
 }
 
-// DownloadOptions returns only the browser-safe facts needed to decide how an
-// authenticated library member should request the current original. Its
-// predicate and row locks intentionally match OpenOriginal so a download UI
-// cannot observe an original that the delivery endpoint would subsequently
-// conceal.
+// DownloadOptions returns what somebody needs to know before the download of an
+// original. It uses the same rule as OpenOriginal, so it never shows a photo
+// that the download would refuse.
 func (catalog *BrowserCatalog) DownloadOptions(ctx context.Context, userID, assetID string) (DownloadOptions, error) {
 	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(assetID) {
 		return DownloadOptions{}, ErrNotFound
 	}
-	transaction, err := catalog.pool.Begin(ctx)
-	if err != nil {
-		return DownloadOptions{}, fmt.Errorf("begin download manifest: %w", err)
-	}
-	defer rollback(transaction)
-	// Runtime activation locks this singleton first; policy activation then
-	// locks the library. Use the same order so the executable-current view
-	// cannot change between the manifest's policy and variant reads.
-	var installationLocked bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT singleton FROM carlina.installation WHERE singleton FOR SHARE
-	`).Scan(&installationLocked); err != nil || !installationLocked {
-		if err == nil || errors.Is(err, pgx.ErrNoRows) {
-			return DownloadOptions{}, ErrConfigurationConflict
-		}
-		return DownloadOptions{}, fmt.Errorf("lock download manifest runtime authority: %w", err)
-	}
-	var options DownloadOptions
-	var libraryID string
-	err = transaction.QueryRow(ctx, `
+	options := DownloadOptions{RangeSupported: true}
+	err := catalog.pool.QueryRow(ctx, `
 		SELECT asset.asset_id::text, revision.revision_id::text,
 			revision.source_filename, current_revision_blob.media_type,
-			current_revision_blob.byte_length, revision.width, revision.height,
-			asset.library_id::text
+			current_revision_blob.byte_length, revision.width, revision.height
 	`+currentOriginalAuthorizationSQL(false), assetID, userID).Scan(
 		&options.AssetID, &options.RevisionID, &options.Filename,
-		&options.MediaType, &options.Bytes, &options.Width, &options.Height, &libraryID,
+		&options.MediaType, &options.Bytes, &options.Width, &options.Height,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DownloadOptions{}, ErrNotFound
@@ -514,160 +361,7 @@ func (catalog *BrowserCatalog) DownloadOptions(ctx context.Context, userID, asse
 	if err != nil {
 		return DownloadOptions{}, fmt.Errorf("authorize original download options: %w", err)
 	}
-	options.RangeSupported = true
-	options.DerivativeDownloadsState = "unavailable"
-	options.Derivatives = []DerivativeDownloadChoice{}
-
-	// A library can be browsed before its policy is executable. Keep that state
-	// explicit instead of turning absent output into a misleading queueable
-	// variant. This remains v3-only: historical policy shapes have no successor
-	// download contract.
-	var executableV3 bool
-	err = transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM carlina.library_derivative_policy_executable_current AS binding
-			JOIN carlina.derivative_policies AS policy
-			  ON policy.policy_id = binding.policy_id
-			 AND policy.definition_digest = binding.policy_definition_digest
-			WHERE binding.library_id = $1::uuid AND policy.version = 3
-		)
-	`, libraryID).Scan(&executableV3)
-	if err != nil {
-		return DownloadOptions{}, fmt.Errorf("check executable download policy: %w", err)
-	}
-	if executableV3 {
-		policies, err := loadBrowserDerivativePolicies(ctx, transaction, []string{libraryID})
-		if err != nil {
-			return DownloadOptions{}, err
-		}
-		policy, exists := policies[libraryID]
-		if !exists || policy.Negotiation.PolicyVersion != derivativepolicy.Version {
-			return DownloadOptions{}, ErrConfigurationConflict
-		}
-		choices, err := loadDerivativeDownloadChoices(ctx, transaction, assetID, userID, policy)
-		if err != nil {
-			return DownloadOptions{}, err
-		}
-		if len(choices) > 0 {
-			options.DerivativeDownloadsState = "available"
-			options.Derivatives = choices
-		}
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return DownloadOptions{}, fmt.Errorf("commit download manifest: %w", err)
-	}
 	return options, nil
-}
-
-func loadDerivativeDownloadChoices(ctx context.Context, transaction pgx.Tx, assetID, userID string, policy browserDerivativePolicy) ([]DerivativeDownloadChoice, error) {
-	rows, err := transaction.Query(ctx, `
-		SELECT derivative_store.state, recipe.recipe_key, format.format_key, format.media_type,
-			derivative.derivative_id::text, derivative.output_width, derivative.output_height,
-			CASE WHEN published_store.store_id IS NOT NULL THEN blob.byte_length END,
-			COALESCE(job.state, operation_job.state)
-		FROM carlina.assets AS asset
-		JOIN carlina.asset_revisions AS revision
-		  ON revision.revision_id = asset.current_revision_id
-		 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-		JOIN carlina.blobs AS current_revision_blob
-		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id
-		JOIN carlina.libraries AS library ON library.library_id = asset.library_id
-		LEFT JOIN carlina.stores AS derivative_store
-		  ON derivative_store.store_id = library.derivative_store_id
-		JOIN carlina.library_derivative_policy_executable_current AS binding ON binding.library_id = library.library_id
-		JOIN carlina.derivative_policies AS policy
-		  ON policy.policy_id = binding.policy_id AND policy.definition_digest = binding.policy_definition_digest AND policy.version = 3
-		JOIN carlina.derivative_variants AS variant ON variant.policy_id = policy.policy_id
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = policy.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = policy.policy_id
-		JOIN carlina.library_memberships AS membership
-		  ON membership.library_id = asset.library_id AND membership.user_id = $2::uuid AND membership.state = 'active'
-		JOIN carlina.users AS gallery_user
-		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-		LEFT JOIN LATERAL (
-			SELECT candidate.*
-			FROM carlina.derivatives AS candidate
-			WHERE candidate.revision_id = revision.revision_id AND candidate.variant_id = variant.variant_id
-			  AND candidate.source_focal_revision = asset.focal_revision
-			  AND candidate.derivative_policy_binding_id = binding.binding_id
-			  AND candidate.derivative_policy_binding_generation = binding.generation
-			ORDER BY candidate.generation DESC
-			LIMIT 1
-		) AS derivative ON true
-		LEFT JOIN carlina.jobs AS job ON job.job_id = derivative.job_id
-		LEFT JOIN carlina.derivative_operations AS operation ON operation.operation_id = derivative.operation_id
-		LEFT JOIN carlina.jobs AS operation_job ON operation_job.job_id = operation.job_id
-		LEFT JOIN carlina.blobs AS blob
-		  ON blob.blob_id = derivative.blob_id
-		 AND blob.library_id = derivative.library_id
-		 AND blob.purpose = 'derivative' AND blob.state = 'available'
-		LEFT JOIN carlina.stores AS published_store
-		  ON published_store.store_id = blob.store_id
-		 AND published_store.state IN ('active', 'read_only')
-		WHERE asset.asset_id = $1::uuid AND asset.state = 'active' AND revision.state = 'ready'
-		  AND current_revision_blob.state = 'available'
-		  AND recipe.recipe_key IN ('catalogue', 'lightbox', 'screen')
-		  AND `+access.CurrentAssetSourceVisibilitySQL+`
-		ORDER BY CASE recipe.recipe_key WHEN 'catalogue' THEN 1 WHEN 'lightbox' THEN 2 ELSE 3 END,
-			format.sort_order, format.format_key
-	`, assetID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list derivative download choices: %w", err)
-	}
-	defer rows.Close()
-	choices := make([]DerivativeDownloadChoice, 0, 9)
-	for rows.Next() {
-		var choice DerivativeDownloadChoice
-		var derivativeStoreState, derivativeID, jobState sql.NullString
-		var width, height sql.NullInt32
-		var bytes sql.NullInt64
-		if err := rows.Scan(&derivativeStoreState, &choice.Recipe, &choice.Format, &choice.MediaType, &derivativeID, &width, &height, &bytes, &jobState); err != nil {
-			return nil, fmt.Errorf("scan derivative download choice: %w", err)
-		}
-		if !policy.Negotiation.AllowsRecipeFormat(choice.Recipe, derivativepolicy.OutputFormat(choice.Format)) {
-			continue
-		}
-		choice.Purpose = derivativeDownloadPurpose(choice.Recipe)
-		if derivativeID.Valid && width.Valid && width.Int32 > 0 && height.Valid && height.Int32 > 0 && bytes.Valid && bytes.Int64 > 0 {
-			choice.State = "ready"
-			choice.Width, choice.Height, choice.Bytes = int(width.Int32), int(height.Int32), bytes.Int64
-			choice.URL = "/api/v1/gallery/derivatives/" + derivativeID.String
-		} else if derivativeStoreState.String != "active" {
-			// A read-only/offline destination cannot accept a new generation.
-			// Published artifacts remain visible above when their own blob store is
-			// deliverable, but missing or unfinished choices are not actionable.
-			continue
-		} else if !derivativeID.Valid {
-			choice.State = "queueable"
-		} else if jobState.String == "queued" || jobState.String == "waiting" {
-			choice.State = "queued"
-		} else if jobState.String == "running" {
-			choice.State = "processing"
-		} else {
-			choice.State = "failed"
-		}
-		choices = append(choices, choice)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate derivative download choices: %w", err)
-	}
-	return choices, nil
-}
-
-func derivativeDownloadPurpose(recipe string) string {
-	switch recipe {
-	case "catalogue":
-		return "library_preview"
-	case "lightbox":
-		return "review_size"
-	case "screen":
-		return "screen_size"
-	default:
-		return ""
-	}
 }
 
 // currentOriginalAuthorizationSQL contains the shared current-revision,

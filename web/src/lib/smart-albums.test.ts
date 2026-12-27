@@ -173,9 +173,7 @@ function timelineItem() {
     height: 800,
     created_at: createdAt,
     date_basis: 'import' as const,
-    focal_x: 0.5,
-    focal_y: 0.5,
-    derivatives: []
+    previews: {}
   };
 }
 

@@ -308,24 +308,3 @@ func assertSourceOrder(t *testing.T, source string, calls ...string) {
 		from += index + len(call)
 	}
 }
-
-type backgroundPregenerationStub struct {
-	cancel context.CancelFunc
-	passes int
-}
-
-func (s *backgroundPregenerationStub) ReconcileBackgroundPregeneration(context.Context, int) error {
-	s.passes++
-	s.cancel()
-	return errors.New("private diagnostic")
-}
-
-func TestBackgroundPregenerationIsReconciledAtStartup(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stub := &backgroundPregenerationStub{cancel: cancel}
-	runBackgroundPregenerationReconcileLoop(ctx, stub, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if stub.passes != 1 {
-		t.Fatalf("passes = %d, want 1", stub.passes)
-	}
-}

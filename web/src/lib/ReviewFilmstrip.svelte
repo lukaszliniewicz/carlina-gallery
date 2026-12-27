@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  import { selectRecipeRenditions } from './derivative-renditions';
   import {
     calculateReviewFilmstripWindow,
     calculateReviewFilmstripVerticalWindow,
@@ -16,7 +15,7 @@
     type ReviewFilmstripVerticalWindow
   } from './review-filmstrip';
   import type { TimelineItem } from './gallery';
-  import DerivativeRendition from './DerivativeRendition.svelte';
+  import PhotoPicture from './PhotoPicture.svelte';
 
   let {
     items,
@@ -243,7 +242,6 @@
     ></li>
     {#each renderedIndices as index (items[index].asset_id)}
       {@const item = items[index]}
-      {@const thumbnailRenditions = selectRecipeRenditions(item, ['micro', 'dense', 'catalogue', 'screen', 'lightbox'])}
       <li
         class="review-filmstrip-item"
         aria-posinset={index + 1}
@@ -261,17 +259,7 @@
           aria-current={index === activeIndex ? 'true' : undefined}
           onclick={() => onselect(index)}
         >
-          {#if thumbnailRenditions.derivatives.length}
-            <DerivativeRendition
-              derivatives={thumbnailRenditions.derivatives}
-              formats={thumbnailRenditions.formats}
-              alt=""
-              loading="lazy"
-              decoding="async"
-            />
-          {:else}
-            <span aria-hidden="true">{index + 1}</span>
-          {/if}
+          <PhotoPicture photo={item} sizes="auto, 80px" />
         </button>
       </li>
     {/each}
@@ -400,13 +388,6 @@
 
   .review-filmstrip button:hover {
     transform: translateY(-1px);
-  }
-
-  .review-filmstrip :global(img) {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
 
   @media (prefers-reduced-motion: reduce) {

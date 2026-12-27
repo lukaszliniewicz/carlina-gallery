@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
 
-  import DerivativeRendition from './DerivativeRendition.svelte';
-  import { selectRecipeRenditions } from './derivative-renditions';
+  import PhotoPicture from './PhotoPicture.svelte';
   import {
     calculateReviewFilmstripWindow,
     normalizeReviewFilmstripIndex,
@@ -184,7 +183,6 @@
       ></li>
       {#each renderedIndices as index (items[index].feature_id)}
         {@const entry = items[index]}
-        {@const thumbnailRenditions = selectRecipeRenditions(entry.item, ['micro', 'dense', 'catalogue'])}
         <li
           class="places-filmstrip-item"
           aria-posinset={index + 1}
@@ -200,18 +198,7 @@
             aria-current={index === activeIndex ? 'true' : undefined}
             onclick={() => onselect(entry)}
           >
-            {#if thumbnailRenditions.derivatives.length}
-              <DerivativeRendition
-                derivatives={thumbnailRenditions.derivatives}
-                formats={thumbnailRenditions.formats}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                objectFit="cover"
-              />
-            {:else}
-              <span aria-hidden="true">{index + 1}</span>
-            {/if}
+            <PhotoPicture photo={entry.item} sizes="auto, 80px" />
           </button>
         </li>
       {/each}
@@ -345,17 +332,6 @@
 
   .places-filmstrip button.current {
     box-shadow: 0 0 0 2px var(--purple-soft);
-  }
-
-  .places-filmstrip :global(picture),
-  .places-filmstrip :global(img) {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-
-  .places-filmstrip :global(img) {
-    object-fit: cover;
   }
 
   @media (prefers-reduced-motion: reduce) {

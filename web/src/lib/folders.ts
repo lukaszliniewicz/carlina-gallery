@@ -111,7 +111,6 @@ export async function getFolders(
     const response = await fetcher(`/api/v1/gallery/folders${suffix}`, {
       headers: {
         Accept: 'application/json',
-        'X-Carlina-Derivative-Negotiation': '3',
         'X-Carlina-Capture-Facts': '3'
       },
       credentials: 'same-origin',

@@ -134,7 +134,7 @@ test('login, rendered previews, preference, trash and restore', async ({ page },
   // Only that precise post-sign-out media response is an expected diagnostic.
   expect(errors.filter(error => typeof error !== 'object' ||
     error.message !== 'Failed to load resource: the server responded with a status of 401 (Unauthorized)' ||
-    !/^\/api\/v1\/gallery\/derivatives\/[0-9a-f-]+$/.test(error.path))).toEqual([]);
+    !/^\/api\/v1\/previews\/[0-9a-f-]+$/.test(error.path))).toEqual([]);
   console.log(JSON.stringify({ viewport: testInfo.project.name, dailyJourneyMs: Date.now() - started, expectedRevokedMediaResponses: errors.length }));
 });
 
@@ -311,27 +311,17 @@ test('Folders fixture controls and live album menus stay out of the photo area',
 test('visible pending previews arrive without replacing loaded pages', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  // Use the real synthetic corpus and derivative API; deliberately return an
-  // old catalogue snapshot with no ready renditions to reproduce the gap.
+  // The photos and their pictures are real. Only the page says that there are none yet.
   await page.route('**/api/v1/gallery/timeline?*', async route => {
     const url = new URL(route.request().url());
     url.searchParams.set('q', 'dev-pattern');
     url.searchParams.set('limit', '2');
     const response = await route.fetch({ url: url.href });
     const body = await response.json();
-    await route.fulfill({ response, json: { ...body, items: body.items.map(item => ({ ...item, derivatives: [] })) } });
+    await route.fulfill({ response, json: { ...body, items: body.items.map(item => ({ ...item, previews: {} })) } });
   });
-  let active = 0;
-  let peak = 0;
-  await page.route('**/api/v1/gallery/assets/*/derivatives', async route => {
-    active += 1;
-    peak = Math.max(peak, active);
-    try {
-      const response = await route.fetch();
-      await new Promise(resolve => setTimeout(resolve, 100));
-      await route.fulfill({ response });
-    } finally { active -= 1; }
-  });
+  let requests = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/v1/previews/requests') requests += 1; });
   await signIn(page);
   const cards = page.locator('.timeline-virtual-card');
   await expect(cards).toHaveCount(2);
@@ -340,8 +330,31 @@ test('visible pending previews arrive without replacing loaded pages', async ({ 
   await expect(cards).toHaveCount(4);
   await expect.poll(() => cards.locator('img').evaluateAll(images => images.length === 4 && images.every(image => image.complete && image.naturalWidth > 0))).toBe(true);
   await expect(more).toBeVisible();
-  expect(peak).toBeLessThanOrEqual(2);
+  // One request asks for all visible photos of a page.
+  expect(requests).toBeLessThanOrEqual(3);
   expect(errors).toEqual([]);
+});
+
+test('a card loads the picture that fits its size', async ({ page }, testInfo) => {
+  await page.route('**/api/v1/gallery/timeline?*', async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('q', 'dev-pattern');
+    await route.continue({ url: url.href });
+  });
+  const timeline = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/gallery/timeline');
+  await signIn(page);
+  const { items } = await (await timeline).json();
+  const { previews } = items.find(item => item.filename === fixture);
+  expect(previews.small.id).not.toBe(previews.medium.id);
+  const image = (await revealPhoto(page, fixture)).locator('img');
+  await expect.poll(() => image.evaluate(element => element.complete && element.naturalWidth > 0)).toBe(true);
+  // The browser knows the width of the card only if the picture is lazy before it gets its addresses.
+  const { address, needed } = await image.evaluate(element => ({
+    address: new URL(element.currentSrc).pathname,
+    needed: element.getBoundingClientRect().width * devicePixelRatio,
+  }));
+  expect(needed).toBeLessThanOrEqual(previews.small.width);
+  expect(address, `${testInfo.project.name}: ${needed} pixels needed`).toBe(`/api/v1/previews/${previews.small.id}`);
 });
 
 test('Review locks page scrolling, supports filmstrip drag, and zooms into original pixels', async ({ page }, testInfo) => {
@@ -355,12 +368,10 @@ test('Review locks page scrolling, supports filmstrip drag, and zooms into origi
   page.on('pageerror', error => errors.push(error.message));
   let pyramidRequests = 0;
   let deliveredTiles = 0;
-  let cleanupRequests = 0;
   page.on('response', response => {
     if (new URL(response.url()).pathname.match(/\/deep-zoom\/.+\/0\/default\.jpg$/) && response.status() === 200) deliveredTiles += 1;
   });
   page.on('request', request => {
-    if (request.method() === 'DELETE' && new URL(request.url()).pathname === '/api/v1/review/pregeneration') cleanupRequests += 1;
     if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/deep-zoom/prepare')) pyramidRequests += 1;
   });
   await signIn(page);
@@ -469,11 +480,7 @@ test('Review locks page scrolling, supports filmstrip drag, and zooms into origi
     await positions.getByRole('button', { name: 'Bottom', exact: true }).click();
   } else await expect(positions.getByRole('button', { name: 'Side', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
-  const cleanupBeforeClose = cleanupRequests;
-  const cleanupResponse = page.waitForResponse(response => response.request().method() === 'DELETE' && new URL(response.url()).pathname === '/api/v1/review/pregeneration');
   await page.getByRole('button', { name: 'Close review workspace', exact: true }).click();
-  expect((await cleanupResponse).status()).toBe(204);
-  expect(cleanupRequests - cleanupBeforeClose).toBe(1);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
   expect(errors).toEqual([]);
 });

@@ -137,9 +137,6 @@ func registerSearchResultRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeSearchResultInternalError(writer, request, dependencies, "commit Search result timeline")
 			return
 		}
-		if request.Header.Get(derivativeNegotiationHeader) != "3" {
-			page = withoutTimelineDerivativeNegotiation(page)
-		}
 		captureFacts := request.Header.Get(captureFactsProjectionHeader)
 		if captureFacts != "1" && captureFacts != "2" && captureFacts != "3" {
 			page = withoutTimelineCaptureFacts(page)

@@ -15,6 +15,52 @@ import (
 
 const derivativePregeneratePriority int16 = 850
 
+var ErrUnsupportedDerivativeVariant = errors.New("derivative recipe or format is not available in the active policy")
+
+type GalleryDerivative struct {
+	ID        string `json:"id"`
+	Recipe    string `json:"recipe"`
+	Format    string `json:"format"`
+	MediaType string `json:"media_type"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Bytes     int64  `json:"bytes"`
+}
+
+// DerivativeNegotiation is the safe policy projection a browser uses to
+// select one allowed derivative format for a named recipe class. It contains
+// no policy digest, storage, scheduler, or encoder details.
+type DerivativeNegotiation struct {
+	PolicyVersion    int      `json:"policy_version"`
+	CatalogueFormats []string `json:"catalogue_formats"`
+	BrowsingFormats  []string `json:"browsing_formats"`
+}
+
+type DerivativeRequest struct {
+	Recipe  string   `json:"recipe"`
+	Formats []string `json:"formats,omitempty"`
+	// Intent is absent for the compatibility/default visible request. An
+	// explicitly supplied intent must be one of the closed values accepted by
+	// the active derivative-policy generation.
+	Intent                   *string `json:"intent,omitempty"`
+	ClientNegotiationVersion int     `json:"-"`
+}
+
+type DerivativeRequestItem struct {
+	Format     string             `json:"format"`
+	MediaType  string             `json:"media_type"`
+	State      string             `json:"state"`
+	Derivative *GalleryDerivative `json:"derivative,omitempty"`
+}
+
+type DerivativeRequestResult struct {
+	AssetID    string                  `json:"asset_id"`
+	RevisionID string                  `json:"revision_id"`
+	Recipe     string                  `json:"recipe"`
+	Created    bool                    `json:"created"`
+	Items      []DerivativeRequestItem `json:"items"`
+}
+
 type requestedVariant struct {
 	derivativeVariant
 	Format    string

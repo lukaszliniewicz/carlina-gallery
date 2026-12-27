@@ -71,7 +71,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 			return err
 		}
 		complete = len(assetIDs) == 0
-		_, err = repository.Request(ctx, transaction, assetIDs, false, priorityRest)
+		_, err = Request(ctx, transaction, assetIDs, false, priorityRest)
 		return err
 	})
 	if err != nil {
@@ -98,12 +98,12 @@ const topUpQuery = `
 // Status is what the settings page shows. The numbers count active photos of all
 // libraries.
 type Status struct {
-	LargeInAdvance bool
+	LargeInAdvance bool `json:"large_in_advance"`
 	// Waiting photos lack a picture that they should have, by the rule of TopUp.
 	// A large number includes photos whose source is withdrawn.
-	Waiting int
+	Waiting int `json:"waiting"`
 	// Failed photos stay as they are until RetryFailed or MakeAgain is called.
-	Failed int
+	Failed int `json:"failed"`
 }
 
 func (repository *Repository) Status(ctx context.Context) (Status, error) {

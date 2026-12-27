@@ -20,6 +20,7 @@
   import NextcloudSettings from '$lib/NextcloudSettings.svelte';
   import ImportSettings from '$lib/ImportSettings.svelte';
   import MapSettings from '$lib/MapSettings.svelte';
+  import PreviewSettings from '$lib/PreviewSettings.svelte';
   import GalleryView from '$lib/GalleryView.svelte';
   import UploadWorkspace from '$lib/UploadWorkspace.svelte';
   import FoldersView from '$lib/FoldersView.svelte';
@@ -50,12 +51,13 @@
   import { createPlacesWorkspaceController, type PlacesWorkspaceCamera } from '$lib/places-workspace';
   import { getTaxonomy, TaxonomyTagError } from '$lib/taxonomy-tags';
   import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '$lib/structured-query';
+  import { previewStore } from '$lib/previews.svelte';
   import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '$lib/uploads';
 
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings' | 'preview-settings';
   type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
@@ -177,7 +179,6 @@
   let galleryDetailsVisible = $state(true);
   let photoSurfacePreferenceCanRetry = $state(false);
   let photoSurfacePreferenceMessage = $state('');
-  let timelineBytePrefetchEnabled = $state(true);
   let timelineFolderContext = $state<TimelineFolderContext | null>(null);
   let catalogFilter = $state<CatalogFilter>({});
   let selectedAlbumID = $state<string | null>(null);
@@ -208,6 +209,8 @@
     browserUploadQueue?.dispose();
     photoSurfacePreferenceController.destroy();
   });
+
+  $effect(() => previewStore.signedIn(auth?.csrf_token ?? ''));
 
   $effect(() => {
     if (browserUploadEnabled || !browserUploadQueue) return;
@@ -842,7 +845,7 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings') {
+  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings' | 'preview-settings') {
     // Account administration is unrelated navigation, not an explicit return
     // from the opaque Places result. Do not resurrect its prior workspace if
     // the person later opens Places from the primary rail.
@@ -1112,6 +1115,7 @@
                 <button type="button" onclick={() => openPrivateView('nextcloud-settings')}>Nextcloud</button>
                 <button type="button" onclick={() => openPrivateView('intake-settings')}>Importing</button>
                 <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
+                <button type="button" onclick={() => openPrivateView('preview-settings')}>Previews</button>
               {/if}
               <button type="button" onclick={signOut} disabled={logoutPending}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
               {#if logoutError}<p class="account-menu-error" role="alert">{logoutError}</p>{/if}
@@ -1156,6 +1160,8 @@
         <ImportSettings {auth} />
       {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
         <MapSettings {auth} onsaved={() => (mapServerChanged = true)} />
+      {:else if currentView === 'preview-settings' && auth?.user.system_role === 'admin'}
+        <PreviewSettings {auth} />
       {:else if currentView === 'trash' && authState === 'authenticated' && auth && trashViewEnabled}
         <TrashView
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
@@ -1270,11 +1276,9 @@
           layout={galleryLayout}
           thumbnailSize={galleryThumbnailSize}
           showDetails={galleryDetailsVisible}
-          {timelineBytePrefetchEnabled}
           onlayoutchange={setGalleryLayout}
           onthumbnailsizechange={setGalleryThumbnailSize}
           ondetailschange={setGalleryDetailsVisible}
-          ontimelinebyteprefetchchange={(enabled) => (timelineBytePrefetchEnabled = enabled)}
           initialContext={timelineFolderContext}
           placeResultID={selectedPlaceResultID ?? undefined}
           searchResultID={selectedSearchResultID ?? undefined}

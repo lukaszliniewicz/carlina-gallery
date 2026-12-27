@@ -214,7 +214,7 @@ func writeAnalysisError(writer http.ResponseWriter, request *http.Request, depen
 	case errors.Is(err, analysis.ErrLeaseLost):
 		status, code, message = http.StatusConflict, "analysis_claim_expired", "the analysis claim is no longer valid"
 	case errors.Is(err, analysis.ErrInputNotReady):
-		status, code, message = http.StatusConflict, "analysis_input_not_ready", "the analysis input is not ready"
+		status, code, message = http.StatusConflict, "analysis_input_not_ready", "the pictures for this analysis are not ready yet; try again in a moment"
 	case errors.Is(err, analysis.ErrLimit):
 		status, code, message = http.StatusTooManyRequests, "analysis_limit", "the analysis limit was reached"
 		writer.Header().Set("Retry-After", "1")

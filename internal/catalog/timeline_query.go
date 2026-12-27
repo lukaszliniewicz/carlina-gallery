@@ -259,7 +259,6 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 			&item.AssetID, &item.RevisionID, &item.LibraryID, &item.LibraryName,
 			&item.Filename, &item.Width, &item.Height, &capturedAt, &item.CreatedAt,
 			&capturedLocal, &captureProvenance, &captureTimezone, &capturePrecision, &captureOffset, &item.SortAt, &item.DateBasis, &item.CaptureRank, &item.SortFilename,
-			&item.FocalX, &item.FocalY,
 		); err != nil {
 			rows.Close()
 			return TimelinePage{}, fmt.Errorf("scan gallery timeline: %w", err)
@@ -289,7 +288,6 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 			offset := captureOffset.Int16
 			item.CaptureOffsetMinutes = &offset
 		}
-		item.Derivatives = make([]GalleryDerivative, 0)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -302,7 +300,7 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 	if hasMore {
 		items = items[:normalized.Limit]
 	}
-	if err := loadTimelineDerivatives(ctx, transaction, items); err != nil {
+	if err := loadPreviews(ctx, transaction, items); err != nil {
 		return TimelinePage{}, err
 	}
 	page := TimelinePage{Items: items}
@@ -866,8 +864,7 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 		CASE WHEN $3::text = 'capture' AND capture_effective.captured_at IS NULL THEN 1 ELSE 0 END AS capture_rank,
 		CASE WHEN $3::text = 'capture' THEN COALESCE(capture_effective.captured_at, asset.created_at)
 			 ELSE asset.created_at END AS sort_at,
-		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key,
-		asset.focal_x, asset.focal_y
+		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key
 	FROM carlina.assets AS asset
 	JOIN carlina.asset_revisions AS revision
 	  ON revision.revision_id = asset.current_revision_id
@@ -904,7 +901,7 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	` + timelineSourceLocationScopeSQL + `
 )
 SELECT asset_id, revision_id, library_id, name, source_filename, width, height, captured_at,
-	created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, date_basis, capture_rank, filename_sort_key, focal_x, focal_y
+	created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, date_basis, capture_rank, filename_sort_key
 FROM timeline_items
 ` + cursorPredicate + `
 LIMIT $21`
@@ -1083,8 +1080,7 @@ timeline_items AS (
 		CASE WHEN capture_effective.captured_at IS NOT NULL THEN 'capture' ELSE 'import_fallback' END AS date_basis,
 		CASE WHEN capture_effective.captured_at IS NULL THEN 1 ELSE 0 END AS capture_rank,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
-		candidate.filename_sort_key,
-		asset.focal_x, asset.focal_y
+		candidate.filename_sort_key
 	FROM filename_candidates AS candidate
 	JOIN carlina.assets AS asset
 	  ON asset.asset_id = candidate.asset_id
@@ -1107,7 +1103,7 @@ timeline_items AS (
 )
 SELECT asset_id, revision_id, library_id, name, source_filename, width, height, captured_at,
 	created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes,
-	sort_at, date_basis, capture_rank, filename_sort_key, focal_x, focal_y
+	sort_at, date_basis, capture_rank, filename_sort_key
 FROM timeline_items
 ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 }

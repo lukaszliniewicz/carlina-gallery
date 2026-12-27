@@ -21,9 +21,7 @@ const item: TimelineItem = {
   height: 1200,
   created_at: '2026-08-26T10:00:00Z',
   date_basis: 'import',
-  focal_x: 0.5,
-  focal_y: 0.5,
-  derivatives: []
+  previews: {}
 };
 
 const response: PlacesFilmstripResponse = {
