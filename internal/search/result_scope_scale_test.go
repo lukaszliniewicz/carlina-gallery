@@ -57,14 +57,7 @@ func TestSearchResultScopeQueryPlan140k(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	activationGeneration := nextRuntimeActivationGeneration(t, ctx, p)
-	var definitionSetDigest string
-	if err := p.QueryRow(ctx, `SELECT embedding_manifest_digest FROM carlina.installation WHERE singleton`).Scan(&definitionSetDigest); err != nil {
-		t.Fatal(err)
-	}
-	activateRuntimeForSearchTest(t, ctx, p, fixture.UserID, activationGeneration, definitionSetDigest)
-	defer resetRuntimeActivationForSearchTest(t, ctx, p)
-	resultRepository, err := NewResultScopeRepository(p, repository, scaleTextRuntime{activationGeneration: activationGeneration})
+	resultRepository, err := NewResultScopeRepository(p, repository, scaleTextEmbedder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,12 +147,6 @@ type searchResultScaleFixture struct {
 	StoreKey, UserID, LibraryID, SessionID, RunID, SpaceID string
 }
 
-type scaleTextRuntime struct{ activationGeneration int64 }
-
-func (runtime scaleTextRuntime) ResolveTextRuntime(context.Context) (TextRuntime, error) {
-	return TextRuntime{ActivationGeneration: runtime.activationGeneration, Embedder: scaleTextEmbedder{}}, nil
-}
-
 type scaleTextEmbedder struct{}
 
 func (scaleTextEmbedder) EmbedText(_ context.Context, space Space, _ string) ([]float32, error) {
@@ -209,19 +196,6 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 	spaceKey := "search-result-scale-space." + suffix
 	spaceDigest := sha256.Sum256([]byte("search-result-scale-space:" + suffix))
 	definitionDigest = hex.EncodeToString(spaceDigest[:])
-	providerDefinition := ProviderDefinition{Key: providerKey, Kind: ProviderOpenCLIP, DisplayName: "Scale provider " + suffix, ConfigDigest: strings.Repeat("1", 64), Capabilities: json.RawMessage(`{}`)}
-	spaceDefinition := SpaceDefinition{ProviderKey: providerKey, Key: spaceKey, Version: 1, DisplayName: "Scale space " + suffix, ModelID: "scale-model", ModelRevision: "scale-revision", Dimension: dimension, NativeDimension: dimension, AdapterContract: "scale-v1", PreprocessingDigest: strings.Repeat("2", 64), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: definitionDigest}
-	manifestDigest, err := DefinitionSetDigest([]ProviderDefinition{providerDefinition}, []SpaceDefinition{spaceDefinition})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifestGeneration int64
-	if err := tx.QueryRow(ctx, `SELECT embedding_manifest_generation+1 FROM carlina.installation WHERE singleton FOR UPDATE`).Scan(&manifestGeneration); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.installation SET embedding_manifest_generation=$1,embedding_manifest_digest=$2 WHERE singleton`, manifestGeneration, manifestDigest); err != nil {
-		t.Fatal(err)
-	}
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.embedding_provider_profiles(provider_key,kind,display_name,config_digest,capabilities,state,last_probe_at,last_probe_status) VALUES($1,'openclip',$2,repeat('1',64),'{}','active',clock_timestamp(),'ok') RETURNING provider_id::text`, providerKey, "Scale provider "+suffix).Scan(&providerID); err != nil {
 		t.Fatal(err)
 	}
@@ -273,10 +247,10 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_run_items(run_id,library_id,space_id,generation_token,asset_id,revision_id,job_id,state,finished_at,input_sha256,input_byte_length,input_focal_revision,processing_eligible) SELECT $1::uuid,$2::uuid,$3::uuid,run.generation_token,ids.asset_id,ids.revision_id,ids.embedding_job_id,'succeeded',clock_timestamp(),repeat('a',64),128,asset.focal_revision,true FROM search_result_scale_ids AS ids JOIN carlina.embedding_runs AS run ON run.run_id=$1::uuid JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.RunID, fixture.LibraryID, fixture.SpaceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_facts(fact_id,library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,origin_runtime_generation,origin_actor_id,origin_processing_scope,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest) SELECT ids.fact_id,$1::uuid,$2::uuid,ids.asset_id,ids.revision_id,$3,$4::vector,repeat('a',64),128,asset.focal_revision,$5::uuid,ids.embedding_job_id,ids.lease_token,0,$6::uuid,jsonb_build_object('fixture','synthetic-managed-local-query-plan'),repeat('1',64),$7::uuid,$8::uuid,$9,$10 FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.LibraryID, fixture.SpaceID, dimension, searchResultScaleVectorLiteralN(dimension), fixture.RunID, fixture.UserID, policyID, policyBindingID, policyBindingGeneration, policyBindingDigest); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_facts(fact_id,library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,origin_actor_id,origin_processing_scope,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest) SELECT ids.fact_id,$1::uuid,$2::uuid,ids.asset_id,ids.revision_id,$3,$4::vector,repeat('a',64),128,asset.focal_revision,$5::uuid,ids.embedding_job_id,ids.lease_token,$6::uuid,jsonb_build_object('fixture','synthetic-managed-local-query-plan'),repeat('1',64),$7::uuid,$8::uuid,$9,$10 FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.LibraryID, fixture.SpaceID, dimension, searchResultScaleVectorLiteralN(dimension), fixture.RunID, fixture.UserID, policyID, policyBindingID, policyBindingGeneration, policyBindingDigest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision) SELECT $1::uuid,$2::uuid,$3::uuid,ids.asset_id,ids.revision_id,$4,ids.fact_id,ids.embedding_job_id,ids.lease_token,0,repeat('a',64),128,asset.focal_revision FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.RunID, fixture.LibraryID, fixture.SpaceID, dimension); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision) SELECT $1::uuid,$2::uuid,$3::uuid,ids.asset_id,ids.revision_id,$4,ids.fact_id,ids.embedding_job_id,ids.lease_token,repeat('a',64),128,asset.focal_revision FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.RunID, fixture.LibraryID, fixture.SpaceID, dimension); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_embedding_bindings(library_id,run_id,space_id,activated_by) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, fixture.LibraryID, fixture.RunID, fixture.SpaceID, fixture.UserID); err != nil {

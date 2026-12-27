@@ -150,7 +150,7 @@ func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 		t.Fatal(err)
 	}
 	s := out.(*directService)
-	s.generate = func(context.Context, runtimeconfig.Snapshot, string, string, providers.VisionRequest) (providers.VisionResponse, error) {
+	s.generate = func(context.Context, *providers.Registry, string, string, providers.VisionRequest) (providers.VisionResponse, error) {
 		return providers.VisionResponse{Components: json.RawMessage(`{"caption":{"status":"ok","text":"synthetic searchable text"}}`), UsageKnown: true, Usage: providers.VisionUsage{PromptTokens: 12, TotalTokens: 12}, ModelVersion: "test-version"}, nil
 	}
 	return f, s
@@ -329,7 +329,7 @@ func TestDirectRejectsRetrofittingPassiveRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_direct_bindings(run_id,library_id,user_id,request_key,request_digest,revision_id,activation_generation,runtime_digest,definition_set_digest,adapter_build,provider_key,provider_digest,model_id,media_resolution,max_output_tokens) SELECT $1::uuid,library_id,user_id,'retrofit',request_digest,revision_id,activation_generation,runtime_digest,definition_set_digest,adapter_build,provider_key,provider_digest,model_id,media_resolution,max_output_tokens FROM carlina.analysis_direct_bindings WHERE run_id=$2::uuid`, passive.ID, direct.ID)
+	_, err = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_direct_bindings(run_id,library_id,user_id,request_key,request_digest,provider_key,provider_digest,model_id,media_resolution,max_output_tokens) SELECT $1::uuid,library_id,user_id,'retrofit',request_digest,provider_key,provider_digest,model_id,media_resolution,max_output_tokens FROM carlina.analysis_direct_bindings WHERE run_id=$2::uuid`, passive.ID, direct.ID)
 	if err == nil {
 		t.Fatal("retrofitted a previous passive run")
 	}
@@ -341,7 +341,7 @@ func TestDirectWorkerCancellationDoesNotPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
-	s.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, _ providers.VisionRequest) (providers.VisionResponse, error) {
+	s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, _ providers.VisionRequest) (providers.VisionResponse, error) {
 		close(started)
 		<-ctx.Done()
 		return providers.VisionResponse{}, ctx.Err()
@@ -476,7 +476,7 @@ func TestDirectVisionRequestContainsFrozenNodeDefinitions(t *testing.T) {
 		t.Fatal("fixture has no frozen nodes")
 	}
 	called := false
-	s.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+	s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 		called = true
 		if request.AuthorizeEgress == nil {
 			t.Fatal("missing authority callback")
@@ -508,40 +508,15 @@ func TestDirectVisionRequestContainsFrozenNodeDefinitions(t *testing.T) {
 	}
 }
 
-func TestDirectEgressRechecksActivationAfterTokenDelay(t *testing.T) {
+func TestDirectEgressRechecksItsProviderAfterTokenDelay(t *testing.T) {
 	f, s := directTestFixture(t, 1)
 	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "egress-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	settingsRepo, err := settings.NewRepository(f.pool, cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jr, err := jobs.New(f.pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	searchRepo, err := search.NewRepository(f.pool, jr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeSvc, err := runtimeconfig.NewService(settingsRepo, searchRepo, "direct.integration.v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var generation, validation int64
-	var revision string
-	if err = f.pool.QueryRow(f.ctx, `SELECT i.runtime_configuration_activation_generation,i.runtime_configuration_revision_id::text,a.validation_id FROM carlina.installation i JOIN carlina.runtime_configuration_activations a ON a.activation_generation=i.runtime_configuration_activation_generation WHERE i.singleton`).Scan(&generation, &revision, &validation); err != nil {
-		t.Fatal(err)
-	}
 	checked, dispatched := false, false
-	s.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
-		if _, e := runtimeSvc.Activate(ctx, f.fx.Actor.UserID, f.fx.Actor.SessionID, generation, revision, validation, "synthetic reactivation", "direct-egress-reactivate"); e != nil {
+	s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+		if _, e := f.pool.Exec(ctx, `UPDATE carlina.embedding_provider_profiles SET config_digest=repeat('f',64) WHERE provider_key='direct-test-vertex'`); e != nil {
 			return providers.VisionResponse{}, e
 		}
 		if request.AuthorizeEgress == nil {
@@ -597,12 +572,12 @@ func TestDirectWorkerSingleConnectionRemainsAvailableDuringInference(t *testing.
 		t.Fatal(err)
 	}
 	s.repo = repo
-	s.resolver = resolver
+	s.connected = resolver
 	s.shared = directTestInput{Service: &service{Repository: repo}, repo: repo}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan error, 1)
-	s.generate = func(callCtx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+	s.generate = func(callCtx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -674,7 +649,7 @@ func TestDirectExpiredLeaseDoesNotRetryPaidInference(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	s.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+	s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 		calls++
 		if err := request.AuthorizeEgress(ctx); err != nil {
 			return providers.VisionResponse{}, err
@@ -745,7 +720,7 @@ func TestDirectProviderOutageStopsRemainingWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			s.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+			s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 				if err := request.AuthorizeEgress(ctx); err != nil {
 					return providers.VisionResponse{}, err
 				}

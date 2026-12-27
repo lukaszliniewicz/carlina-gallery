@@ -75,7 +75,7 @@ func TestEmbeddingInputPinsOrdinaryDerivativeReclamationPostgreSQL(t *testing.T)
 	completed, terminalJob, terminalPayload, terminalInput := begin()
 	vector := make([]float32, 128)
 	vector[0] = 1
-	if err := repository.CompleteAsset(media.ctx, terminalJob.CurrentLease(), terminalPayload, 0, terminalInput.Space.ProviderConfigDigest, vector); err != nil {
+	if err := repository.CompleteAsset(media.ctx, terminalJob.CurrentLease(), terminalPayload, terminalInput.Space.ProviderConfigDigest, vector); err != nil {
 		t.Fatal(err)
 	}
 	replacement := media.replacement(t)

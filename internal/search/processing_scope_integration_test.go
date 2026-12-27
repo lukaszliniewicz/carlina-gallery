@@ -123,11 +123,11 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 				case "begin":
 					_, err = work.repository.BeginAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload)
 				case "egress":
-					err = work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload)
+					err = work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, work.run.Space.ProviderConfigDigest)
 				case "completion":
 					vector := make([]float32, input.Space.Dimension)
 					vector[0] = 1
-					err = work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, 0, input.Space.ProviderConfigDigest, vector)
+					err = work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector)
 				}
 				if !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("%s %s ABA error=%v", cause, phase, err)
@@ -162,7 +162,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustSearchAuthorityExec(t, ctx, pool, `DELETE FROM carlina.source_assets WHERE asset_id=$1::uuid AND library_id=$2::uuid`, work.sourcePayload.AssetID, work.fixture.LibraryID)
-		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload); !errors.Is(err, ErrSourceAuthorityLost) {
+		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, work.run.Space.ProviderConfigDigest); !errors.Is(err, ErrSourceAuthorityLost) {
 			t.Fatalf("detached egress=%v", err)
 		}
 		run, root, payload := createProcessingRun(t, ctx, work, CreateRunRequest{AllowManaged: true})
@@ -174,7 +174,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		cancelProcessingRun(t, ctx, work, run)
 		mustSearchAuthorityExec(t, ctx, pool, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id)
   VALUES($1::uuid,$2::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`, work.authority.SourceObjectID, work.authority.SourceGrantID, work.authority.ConnectorAccountID, work.fixture.LibraryID, work.sourcePayload.AssetID)
-		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload); !errors.Is(err, ErrSourceAuthorityLost) {
+		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, work.run.Space.ProviderConfigDigest); !errors.Is(err, ErrSourceAuthorityLost) {
 			t.Fatalf("reattached same source revived old tuple: %v", err)
 		}
 	})
@@ -197,7 +197,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
 		go func() {
-			done <- work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, 0, input.Space.ProviderConfigDigest, vector)
+			done <- work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector)
 		}()
 		blocked := false
 		deadline := time.Now().Add(3 * time.Second)
@@ -237,7 +237,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		}
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, 0, input.Space.ProviderConfigDigest, vector); err != nil {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector); err != nil {
 			t.Fatal(err)
 		}
 		finishAuthorityManagedEmbedding(t, ctx, work)
@@ -303,17 +303,17 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_provider_profiles SET config_digest=repeat('f',64) WHERE provider_id=$1::uuid`, work.run.Space.ProviderID)
 		vector := make([]float32, old.Space.Dimension)
 		vector[0] = 1
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, 0, old.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, old.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
 			t.Fatalf("old job config was accepted: %v", err)
 		}
 		current, err := work.repository.BeginAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload)
 		if err != nil {
 			t.Fatalf("local run was unnecessarily rebuilt: %v", err)
 		}
-		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload); err != nil {
+		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, current.Space.ProviderConfigDigest); err != nil {
 			t.Fatal(err)
 		}
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, 0, current.Space.ProviderConfigDigest, vector); err != nil {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, current.Space.ProviderConfigDigest, vector); err != nil {
 			t.Fatal(err)
 		}
 	})

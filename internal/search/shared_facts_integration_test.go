@@ -132,7 +132,7 @@ func TestSharedEmbeddingFactsPostgreSQL(t *testing.T) {
 		if results, err := repo.SearchExact(ctx, f.UserID, scope, v, 10); err != nil || len(results) != 2 {
 			t.Fatalf("search after origin purge=%d %v", len(results), err)
 		}
-		if err := repo.CompleteAsset(ctx, jobs.Lease{JobID: root.ID, WorkerID: root.LeaseOwner, Token: root.LeaseToken}, AssetPayload{RunID: baseline.ID, GenerationToken: payload.GenerationToken, AssetID: f.AssetIDs[0], RevisionID: f.RevisionIDs[0]}, 0, strings.Repeat("a", 64), v); err == nil {
+		if err := repo.CompleteAsset(ctx, jobs.Lease{JobID: root.ID, WorkerID: root.LeaseOwner, Token: root.LeaseToken}, AssetPayload{RunID: baseline.ID, GenerationToken: payload.GenerationToken, AssetID: f.AssetIDs[0], RevisionID: f.RevisionIDs[0]}, strings.Repeat("a", 64), v); err == nil {
 			t.Fatal("stale origin worker published")
 		}
 	})
@@ -231,16 +231,16 @@ func TestSharedEmbeddingFactsPostgreSQL(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT fact_id::text FROM carlina.asset_embeddings WHERE run_id=$1::uuid AND asset_id=$2::uuid`, baseline.ID, payload.AssetID).Scan(&factID); err != nil {
 			t.Fatal(err)
 		}
-		for _, mutation := range []string{`{"input_sha256":null}`, `{"input_byte_length":null}`, `{"origin_processing_scope":{}}`, `{"origin_actor_id":"00000000-0000-4000-8000-000000000001"}`, `{"origin_runtime_generation":1}`, `{"provider_config_digest":"0000000000000000000000000000000000000000000000000000000000000000"}`, `{"origin_lease_token":"00000000-0000-4000-8000-000000000001"}`} {
+		for _, mutation := range []string{`{"input_sha256":null}`, `{"input_byte_length":null}`, `{"origin_processing_scope":{}}`, `{"origin_actor_id":"00000000-0000-4000-8000-000000000001"}`, `{"provider_config_digest":"0000000000000000000000000000000000000000000000000000000000000000"}`, `{"origin_lease_token":"00000000-0000-4000-8000-000000000001"}`} {
 			_, err := pool.Exec(ctx, `INSERT INTO carlina.embedding_facts SELECT (jsonb_populate_record(NULL::carlina.embedding_facts,to_jsonb(fact)||jsonb_build_object(
  'fact_id',gen_random_uuid(),'origin_run_id',$2::uuid,'origin_job_id',$3::uuid,'origin_lease_token',$4::uuid)||$5::jsonb)).*
  FROM carlina.embedding_facts fact WHERE fact.fact_id=$1::uuid`, factID, run.ID, job.ID, job.LeaseToken, mutation)
 			assertSearchResultSQLState(t, err, "23514")
 		}
 		for _, wrongFact := range []bool{false, true} {
-			_, err := pool.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
+			_, err := pool.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
  SELECT item.run_id,item.library_id,item.space_id,item.asset_id,item.revision_id,donor.dimension,donor.fact_id,$3::uuid,
- CASE WHEN $5 THEN $4::uuid ELSE gen_random_uuid() END,0,item.input_sha256,item.input_byte_length,item.input_focal_revision,donor.run_id
+ CASE WHEN $5 THEN $4::uuid ELSE gen_random_uuid() END,item.input_sha256,item.input_byte_length,item.input_focal_revision,donor.run_id
  FROM carlina.embedding_run_items item JOIN carlina.asset_embeddings donor ON donor.run_id=$6::uuid AND ((NOT $5 AND donor.asset_id=item.asset_id) OR ($5 AND donor.asset_id<>item.asset_id))
  WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid`, run.ID, payload.AssetID, job.ID, job.LeaseToken, wrongFact, baseline.ID)
 			assertSearchResultSQLState(t, err, "23514")
@@ -456,55 +456,6 @@ func TestSharedEmbeddingFactsPostgreSQL(t *testing.T) {
 		}
 	})
 
-	for _, valid := range []bool{true, false} {
-		name := "validated current runtime"
-		if !valid {
-			name = "mismatched runtime definitions"
-		}
-		t.Run(name, func(t *testing.T) {
-			f, space := fixtureFor(t)
-			baseline := buildEmbeddingRun(t, ctx, repo, queue, f, space, false)
-			run, root, payload := rootFor(t, f, space)
-			var generation int64
-			var digest string
-			if err := pool.QueryRow(ctx, `SELECT embedding_manifest_generation,embedding_manifest_digest FROM carlina.installation WHERE singleton`).Scan(&generation, &digest); err != nil {
-				t.Fatal(err)
-			}
-			if !valid {
-				generation += 100
-			}
-			activateRuntimeForSearchTest(t, ctx, pool, f.UserID, generation, digest)
-			defer resetRuntimeActivationForSearchTest(t, ctx, pool)
-			if valid {
-				mustSearchAuthorityExec(t, ctx, pool, `INSERT INTO carlina.embedding_run_items(run_id,library_id,space_id,generation_token,asset_id,revision_id,source_attachment_generation,processing_eligible)
- SELECT run.run_id,run.library_id,run.space_id,run.generation_token,asset.asset_id,asset.current_revision_id,asset.source_attachment_generation,true
- FROM carlina.embedding_runs run JOIN carlina.assets asset ON asset.library_id=run.library_id WHERE run.run_id=$1::uuid AND asset.asset_id=$2::uuid`, run.ID, f.AssetIDs[0])
-				_, err := pool.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
- SELECT $1::uuid,library_id,space_id,asset_id,revision_id,dimension,fact_id,$3::uuid,$4::uuid,0,input_sha256,input_byte_length,input_focal_revision,run_id FROM carlina.asset_embeddings WHERE run_id=$2::uuid AND asset_id=$5::uuid`, run.ID, baseline.ID, root.ID, root.LeaseToken, f.AssetIDs[0])
-				assertSearchResultSQLState(t, err, "23514")
-			}
-			result, err := repo.ExpandRun(ctx, root.CurrentLease(), payload, 250)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if valid {
-				var count int
-				if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.asset_embeddings WHERE run_id=$1::uuid AND publication_runtime_generation=$2`, run.ID, generation).Scan(&count); err != nil {
-					t.Fatal(err)
-				}
-				if result.ReusedItems != 2 || result.CreatedItems != 0 || count != 2 {
-					t.Fatalf("validated reuse=%+v generations=%d", result, count)
-				}
-			} else {
-				if result.ReusedItems != 0 || result.CreatedItems != 2 {
-					t.Fatalf("invalid definitions shared=%+v", result)
-				}
-				if _, err := repo.CancelRun(ctx, f.UserID, run.ID, "facts-invalid-runtime-cleanup"); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
-	}
 	t.Run("unavailable provider defers ordinary leaf work", func(t *testing.T) {
 		f, space := fixtureFor(t)
 		buildEmbeddingRun(t, ctx, repo, queue, f, space, false)
@@ -526,15 +477,15 @@ func TestSharedEmbeddingFactsPostgreSQL(t *testing.T) {
 func publishSyntheticEmbeddingFactTx(t *testing.T, ctx context.Context, tx pgx.Tx, runID, assetID, vector string) {
 	t.Helper()
 	_, err := tx.Exec(ctx, `WITH fact AS(INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,
- origin_run_id,origin_job_id,origin_lease_token,origin_runtime_generation,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,origin_actor_id,origin_processing_scope)
+ origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,origin_actor_id,origin_processing_scope)
  SELECT item.library_id,item.space_id,item.asset_id,item.revision_id,run.dimension,$3::vector,item.input_sha256,item.input_byte_length,item.input_focal_revision,
- item.run_id,item.job_id,job.lease_token,installation.runtime_configuration_activation_generation,provider.config_digest,
+ item.run_id,item.job_id,job.lease_token,provider.config_digest,
  run.derivative_policy_id,run.derivative_policy_binding_id,run.derivative_policy_binding_generation,run.derivative_policy_definition_digest,run.created_by,carlina.embedding_fact_processing_origin(item.run_id,item.asset_id)
  FROM carlina.embedding_run_items item JOIN carlina.embedding_runs run ON run.run_id=item.run_id JOIN carlina.jobs job ON job.job_id=item.job_id
- JOIN carlina.embedding_spaces space ON space.space_id=item.space_id JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id CROSS JOIN carlina.installation installation
- WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid AND installation.singleton RETURNING *)
- INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision)
- SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,origin_runtime_generation,input_sha256,input_byte_length,origin_focal_revision FROM fact`, runID, assetID, vector)
+ JOIN carlina.embedding_spaces space ON space.space_id=item.space_id JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id
+ WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid RETURNING *)
+ INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision)
+ SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,input_sha256,input_byte_length,origin_focal_revision FROM fact`, runID, assetID, vector)
 	if err != nil {
 		t.Fatal(err)
 	}

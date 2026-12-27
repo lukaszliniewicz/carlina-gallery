@@ -24,7 +24,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -108,7 +107,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 		return err
 	}
 	defer dependencies.Close()
-	if _, err := dependencies.resolver.Resolve(ctx); err != nil && !errors.Is(err, settings.ErrInactive) {
+	if _, err := dependencies.resolver.Registry(ctx); err != nil {
 		// The worker keeps waiting: an administrator can repair the settings in
 		// the running gallery.
 		fmt.Fprintf(stderr, "embedding work is paused because its settings cannot be used: %v\n", err)
@@ -118,7 +117,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 		return err
 	}
 	worker, err := workers.NewEmbedding(dependencies.search, dependencies.jobs,
-		embeddingWorkerRuntimeResolver{resolver: dependencies.resolver}, stores, workers.EmbeddingOptions{
+		dependencies.resolver, stores, workers.EmbeddingOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			ExpansionSize: *expansionSize, PurgeSize: *purgeSize, MaximumBytes: cfg.EmbeddingMaxImageBytes,
 		})
@@ -127,24 +126,6 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	}
 	finishStartup(observability.OK)
 	return runEmbeddingWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
-}
-
-type embeddingWorkerRuntimeResolver struct {
-	resolver *runtimeconfig.Resolver
-}
-
-func (resolver embeddingWorkerRuntimeResolver) ResolveEmbeddingRuntime(ctx context.Context) (workers.EmbeddingRuntime, error) {
-	if resolver.resolver == nil {
-		return workers.EmbeddingRuntime{}, search.ErrEmbeddingUnavailable
-	}
-	snapshot, err := resolver.resolver.Resolve(ctx)
-	if err != nil || snapshot.ActivationGeneration < 1 || snapshot.Registry == nil {
-		return workers.EmbeddingRuntime{}, search.ErrEmbeddingUnavailable
-	}
-	return workers.EmbeddingRuntime{
-		ActivationGeneration: snapshot.ActivationGeneration,
-		Provider:             snapshot.Registry,
-	}, nil
 }
 
 // openEmbeddingStores opens only pre-existing stores because embedding jobs

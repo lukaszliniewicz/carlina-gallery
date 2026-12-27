@@ -54,44 +54,11 @@ func TestEmbeddingProbeLoopObservesActivationsBeforePeriodicHealthTick(t *testin
 	assertEmbeddingProbeCounts(t, repository, providerCalls, 4, 4)
 	repository.mutex.Lock()
 	defer repository.mutex.Unlock()
-	for index, want := range []int64{1, 2, 2, 2} {
-		got := repository.publications[index]
-		if got.generation != want || !got.healthy || got.providerDigest != repository.space.ProviderConfigDigest || got.definitionDigest != repository.space.DefinitionDigest {
+	for index, got := range repository.publications {
+		if got.problem != "" || got.providerDigest != repository.space.ProviderConfigDigest || got.definitionDigest != repository.space.DefinitionDigest {
 			t.Fatalf("probe publication %d lost snapshot authority: %+v", index, got)
 		}
 	}
-}
-
-func TestEmbeddingProbeLoopProbesActiveStartupAndFencesStalePublication(t *testing.T) {
-	t.Parallel()
-	registry, repository, providerCalls := newEmbeddingProbeLoopFixture(t)
-	repository.requiredGeneration = 2
-	loop := newEmbeddingProbeLoopHarness(t, repository, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	snapshot := runtimeconfig.Snapshot{ActivationGeneration: 1, Registry: registry}
-	loop.reply(snapshot, nil)
-	loop.advance(false)
-	assertEmbeddingProbeCounts(t, repository, providerCalls, 1, 1)
-	repository.mutex.Lock()
-	if len(repository.publications) != 0 {
-		t.Fatal("stale generation published provider health")
-	}
-	repository.mutex.Unlock()
-	loop.reply(snapshot, nil)
-	loop.advance(true)
-	assertEmbeddingProbeCounts(t, repository, providerCalls, 1, 1)
-	loop.reply(snapshot, nil)
-	loop.advance(false)
-	assertEmbeddingProbeCounts(t, repository, providerCalls, 2, 2)
-	snapshot.ActivationGeneration = 2
-	loop.reply(snapshot, nil)
-	loop.advance(false)
-	assertEmbeddingProbeCounts(t, repository, providerCalls, 3, 3)
-	repository.mutex.Lock()
-	if len(repository.publications) != 1 || repository.publications[0].generation != 2 {
-		t.Fatal("fresh generation did not publish after stale rejection")
-	}
-	repository.mutex.Unlock()
-	loop.stop()
 }
 
 func TestEmbeddingProbeLoopResolutionFailuresRemainIdleAndPeriodicallyRedacted(t *testing.T) {
@@ -147,16 +114,13 @@ func TestEmbeddingProbeLoopAlreadyCancelledDoesNotResolveOrProbe(t *testing.T) {
 }
 
 type embeddingProbePublication struct {
-	generation                       int64
-	providerDigest, definitionDigest string
-	healthy                          bool
+	providerDigest, definitionDigest, problem string
 }
 
 type controlledEmbeddingProbeRepository struct {
 	mutex                  sync.Mutex
 	space                  search.Space
 	listCalls, recordCalls int
-	requiredGeneration     int64
 	publications           []embeddingProbePublication
 }
 
@@ -167,14 +131,11 @@ func (repository *controlledEmbeddingProbeRepository) ListSpaces(context.Context
 	return []search.Space{repository.space}, nil
 }
 
-func (repository *controlledEmbeddingProbeRepository) RecordSpaceProbe(_ context.Context, generation int64, _ string, providerDigest, definitionDigest string, healthy bool) error {
+func (repository *controlledEmbeddingProbeRepository) RecordSpaceProbe(_ context.Context, _, providerDigest, definitionDigest, problem string) error {
 	repository.mutex.Lock()
 	defer repository.mutex.Unlock()
 	repository.recordCalls++
-	if generation < repository.requiredGeneration {
-		return search.ErrProviderConfigChanged
-	}
-	repository.publications = append(repository.publications, embeddingProbePublication{generation: generation, providerDigest: providerDigest, definitionDigest: definitionDigest, healthy: healthy})
+	repository.publications = append(repository.publications, embeddingProbePublication{providerDigest: providerDigest, definitionDigest: definitionDigest, problem: problem})
 	return nil
 }
 

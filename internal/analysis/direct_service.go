@@ -14,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 var directModelPattern = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]{0,110}$`)
@@ -23,18 +21,18 @@ var directModelPattern = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]{0,110}$`
 type directService struct {
 	repo          *Repository
 	shared        Service
-	resolver      DirectRuntimeResolver
+	connected     ConnectedProviders
 	logger        *slog.Logger
 	workerRunning atomic.Bool
-	generate      func(context.Context, runtimeconfig.Snapshot, string, string, providers.VisionRequest) (providers.VisionResponse, error)
+	generate      func(context.Context, *providers.Registry, string, string, providers.VisionRequest) (providers.VisionResponse, error)
 }
 
-func NewDirectService(repo *Repository, shared Service, resolver DirectRuntimeResolver, logger *slog.Logger) (DirectService, error) {
-	if repo == nil || shared == nil || resolver == nil || logger == nil {
+func NewDirectService(repo *Repository, shared Service, connected ConnectedProviders, logger *slog.Logger) (DirectService, error) {
+	if repo == nil || shared == nil || connected == nil || logger == nil {
 		return nil, ErrInvalidInput
 	}
-	return &directService{repo: repo, shared: shared, resolver: resolver, logger: logger, generate: func(ctx context.Context, s runtimeconfig.Snapshot, key, digest string, request providers.VisionRequest) (providers.VisionResponse, error) {
-		return s.Registry.GenerateVision(ctx, key, digest, request)
+	return &directService{repo: repo, shared: shared, connected: connected, logger: logger, generate: func(ctx context.Context, registry *providers.Registry, key, digest string, request providers.VisionRequest) (providers.VisionResponse, error) {
+		return registry.GenerateVision(ctx, key, digest, request)
 	}}, nil
 }
 func normalizeDirect(input DirectRunInput) (DirectRunInput, CreateRunInput, AccessSpec, error) {
@@ -77,12 +75,12 @@ func (s *directService) Create(ctx context.Context, actor HumanActor, input Dire
 	if err != nil {
 		return DirectRun{}, err
 	}
-	snap, err := s.resolver.Resolve(ctx)
-	if err != nil || snap.Registry == nil {
+	registry, err := s.connected.Registry(ctx)
+	if err != nil {
 		return DirectRun{}, ErrConflict
 	}
 	var providerDigest string
-	for _, p := range snap.Registry.VisionProviders() {
+	for _, p := range registry.VisionProviders() {
 		if p.Key == input.ProviderKey {
 			providerDigest = p.ConfigDigest
 			break
@@ -103,7 +101,7 @@ func (s *directService) Create(ctx context.Context, actor HumanActor, input Dire
 	if _, err = tx.Exec(ctx, `SELECT 1 FROM carlina.installation WHERE singleton FOR SHARE`); err != nil {
 		return DirectRun{}, safeDB(err)
 	}
-	err = require(ctx, tx, `SELECT TRUE FROM carlina.installation i JOIN carlina.runtime_configuration_activations a ON a.activation_generation=i.runtime_configuration_activation_generation AND a.revision_id=i.runtime_configuration_revision_id AND a.revision_digest=i.runtime_configuration_digest AND a.definition_set_digest=i.runtime_configuration_definition_set_digest AND a.validation_status='ok' JOIN carlina.runtime_configuration_validations v ON v.validation_id=a.validation_id AND v.revision_id=a.revision_id AND v.revision_digest=a.revision_digest AND v.secret_material_set_digest=a.secret_material_set_digest AND v.definition_set_digest=a.definition_set_digest AND v.status='ok' JOIN carlina.embedding_provider_profiles p ON p.provider_key=$6 AND p.kind='vertex' AND p.config_digest=$7 AND p.state<>'disabled' WHERE i.singleton AND i.runtime_configuration_activation_generation=$1 AND i.runtime_configuration_revision_id=$2::uuid AND i.runtime_configuration_digest=$3 AND i.runtime_configuration_definition_set_digest=$4 AND v.adapter_build=$5 FOR SHARE OF p`, snap.ActivationGeneration, snap.RevisionID, snap.RuntimeDigest, snap.DefinitionSetDigest, snap.AdapterBuild, input.ProviderKey, providerDigest)
+	err = require(ctx, tx, `SELECT TRUE FROM carlina.embedding_provider_profiles WHERE provider_key=$1 AND kind='vertex' AND config_digest=$2 AND state<>'disabled' FOR SHARE`, input.ProviderKey, providerDigest)
 	if err != nil {
 		return DirectRun{}, err
 	}
@@ -151,7 +149,7 @@ func (s *directService) Create(ctx context.Context, actor HumanActor, input Dire
 	if err != nil {
 		return DirectRun{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO carlina.analysis_direct_bindings(run_id,library_id,user_id,request_key,request_digest,revision_id,activation_generation,runtime_digest,definition_set_digest,adapter_build,provider_key,provider_digest,model_id,media_resolution,max_output_tokens) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, created.ID, input.LibraryID, actor.UserID, input.RequestKey, digest, snap.RevisionID, snap.ActivationGeneration, snap.RuntimeDigest, snap.DefinitionSetDigest, snap.AdapterBuild, input.ProviderKey, providerDigest, input.ModelID, input.MediaResolution, input.MaxOutputTokens)
+	_, err = tx.Exec(ctx, `INSERT INTO carlina.analysis_direct_bindings(run_id,library_id,user_id,request_key,request_digest,provider_key,provider_digest,model_id,media_resolution,max_output_tokens) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10)`, created.ID, input.LibraryID, actor.UserID, input.RequestKey, digest, input.ProviderKey, providerDigest, input.ModelID, input.MediaResolution, input.MaxOutputTokens)
 	if err != nil {
 		return DirectRun{}, safeDB(err)
 	}
@@ -210,14 +208,11 @@ func (s *directService) Options(ctx context.Context, actor HumanActor, library s
 	if err = commit(ctx, tx); err != nil {
 		return out, err
 	}
-	snap, err := s.resolver.Resolve(ctx)
-	if errors.Is(err, settings.ErrInactive) {
-		return out, nil
-	}
-	if err != nil || snap.Registry == nil {
+	registry, err := s.connected.Registry(ctx)
+	if err != nil {
 		return out, ErrConflict
 	}
-	for _, p := range snap.Registry.VisionProviders() {
+	for _, p := range registry.VisionProviders() {
 		out.Providers = append(out.Providers, DirectProvider{Key: p.Key, DisplayName: p.DisplayName})
 	}
 	return out, nil
@@ -472,7 +467,7 @@ func (s *directService) logProviderFailure(ctx context.Context, err error) {
 	var p *providers.ProviderError
 	if errors.As(err, &p) {
 		switch p.Code {
-		case "provider.request_invalid", "provider.response_invalid", "provider.response_oversized", "provider.timeout", "provider.unavailable", "provider.redirect_refused", "provider.request_rejected", "provider.authentication", "provider.rate_limited", "provider.remote_error", "provider.not_configured", "provider.config_invalid", "provider.config_mismatch", "vision.blocked", "vision.output_truncated", "vision.request_invalid", "vision.response_invalid":
+		case "provider.request_invalid", "provider.response_invalid", "provider.response_oversized", "provider.timeout", "provider.unavailable", "provider.certificate", "provider.redirect_refused", "provider.request_rejected", "provider.authentication", "provider.rate_limited", "provider.remote_error", "provider.not_configured", "provider.config_invalid", "provider.config_mismatch", "vision.blocked", "vision.output_truncated", "vision.request_invalid", "vision.response_invalid":
 			code = p.Code
 		}
 		if p.HTTPStatus >= 100 && p.HTTPStatus <= 599 {
@@ -501,7 +496,7 @@ func directOutcome(err error) string {
 		switch p.Code {
 		case "provider.authentication":
 			return "provider_auth"
-		case "provider.not_configured", "provider.config_invalid", "provider.config_mismatch", "provider.unavailable",
+		case "provider.not_configured", "provider.config_invalid", "provider.config_mismatch", "provider.unavailable", "provider.certificate",
 			"provider.remote_error", "provider.rate_limited", "provider.timeout", "provider.request_rejected", "provider.redirect_refused":
 			return "provider_unavailable"
 		case "vision.output_truncated":
@@ -580,9 +575,7 @@ func (s *directService) directWorkerRun(ctx context.Context, workerID, id string
 	}
 	var provider, digest, model, resolution string
 	var maxTokens int
-	var revision, runtimeDigest, definitionDigest, adapterBuild string
-	var generation int64
-	err = tx.QueryRow(ctx, `SELECT provider_key,provider_digest,model_id,media_resolution,max_output_tokens,revision_id::text,activation_generation,runtime_digest,definition_set_digest,adapter_build FROM carlina.analysis_direct_bindings WHERE run_id=$1::uuid`, id).Scan(&provider, &digest, &model, &resolution, &maxTokens, &revision, &generation, &runtimeDigest, &definitionDigest, &adapterBuild)
+	err = tx.QueryRow(ctx, `SELECT provider_key,provider_digest,model_id,media_resolution,max_output_tokens FROM carlina.analysis_direct_bindings WHERE run_id=$1::uuid`, id).Scan(&provider, &digest, &model, &resolution, &maxTokens)
 	end(tx)
 	if err != nil {
 		return safeDB(err)
@@ -602,21 +595,15 @@ func (s *directService) directWorkerRun(ctx context.Context, workerID, id string
 		return nil
 	}
 	item := batch.Items[0]
-	snap, err := s.resolver.Resolve(ctx)
-	if err != nil || snap.Registry == nil {
-		if ctx.Err() == nil {
-			_ = s.repo.directCancel(ctx, id)
-		}
-		return ErrConflict
-	}
-	if snap.RevisionID != revision || snap.ActivationGeneration != generation || snap.RuntimeDigest != runtimeDigest || snap.DefinitionSetDigest != definitionDigest || snap.AdapterBuild != adapterBuild {
+	registry, err := s.connected.Registry(ctx)
+	if err != nil {
 		if ctx.Err() == nil {
 			_ = s.repo.directCancel(ctx, id)
 		}
 		return ErrConflict
 	}
 	matched := false
-	for _, p := range snap.Registry.VisionProviders() {
+	for _, p := range registry.VisionProviders() {
 		if p.Key == provider && p.ConfigDigest == digest {
 			matched = true
 			break
@@ -632,7 +619,7 @@ func (s *directService) directWorkerRun(ctx context.Context, workerID, id string
 	if err != nil {
 		return err
 	}
-	err = lockDirectRuntime(ctx, tx, actor)
+	err = lockDirectProvider(ctx, tx, actor)
 	end(tx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -663,7 +650,7 @@ func (s *directService) directWorkerRun(ctx context.Context, workerID, id string
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	started := time.Now()
-	response, callErr := s.generate(callCtx, snap, provider, digest, providers.VisionRequest{ModelID: model, MediaResolution: resolution, MaxOutputTokens: maxTokens, MediaType: "image/jpeg", Image: image.Data, ResponseSchema: batch.Manifest.ResultSchema, Instructions: instructions, AuthorizeEgress: func(checkCtx context.Context) error {
+	response, callErr := s.generate(callCtx, registry, provider, digest, providers.VisionRequest{ModelID: model, MediaResolution: resolution, MaxOutputTokens: maxTokens, MediaType: "image/jpeg", Image: image.Data, ResponseSchema: batch.Manifest.ResultSchema, Instructions: instructions, AuthorizeEgress: func(checkCtx context.Context) error {
 		_, e := s.repo.AuthorizeInput(checkCtx, actor, inputRequest)
 		return e
 	}})

@@ -441,106 +441,51 @@ func lockEmbeddingProvidersForDefinitionSync(ctx context.Context, transaction da
 	return nil
 }
 
-func (repository *Repository) MarkSpacesUnverified(ctx context.Context, spaceIDs []string) error {
-	if len(spaceIDs) == 0 {
+// MarkSpacesUnverified closes every space until the first check after a start
+// has shown that it works.
+func (repository *Repository) MarkSpacesUnverified(ctx context.Context) error {
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if _, err := transaction.Exec(ctx, `
+			WITH locked AS (
+				SELECT provider_id FROM carlina.embedding_provider_profiles
+				WHERE state <> 'disabled' ORDER BY provider_id FOR UPDATE
+			)
+			UPDATE carlina.embedding_provider_profiles AS provider
+			SET state = 'unavailable', last_probe_at = NULL, last_probe_status = NULL, updated_at = clock_timestamp()
+			FROM locked WHERE locked.provider_id = provider.provider_id
+		`); err != nil {
+			return fmt.Errorf("mark embedding providers unverified: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.embedding_spaces
+			SET state = 'unavailable', problem = '', updated_at = clock_timestamp()
+			WHERE state <> 'retired'
+		`); err != nil {
+			return fmt.Errorf("mark embedding spaces unverified: %w", err)
+		}
 		return nil
-	}
-	for _, spaceID := range spaceIDs {
-		if !uuidPattern.MatchString(spaceID) {
-			return ErrInvalidInput
-		}
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin embedding health reset: %w", err)
-	}
-	defer rollback(transaction)
-	if _, err := transaction.Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtextextended('carlina.embedding-definitions', 0))
-	`); err != nil {
-		return fmt.Errorf("lock embedding health reset: %w", err)
-	}
-	rows, err := transaction.Query(ctx, `
-		SELECT provider.provider_id::text
-		FROM carlina.embedding_provider_profiles AS provider
-		WHERE provider.provider_id IN (
-			SELECT space.provider_id FROM carlina.embedding_spaces AS space
-			WHERE space.space_id::text = ANY($1::text[])
-		)
-		ORDER BY provider.provider_id
-		FOR UPDATE OF provider
-	`, spaceIDs)
-	if err != nil {
-		return fmt.Errorf("lock unverified embedding providers: %w", err)
-	}
-	providerIDs := make([]string, 0)
-	for rows.Next() {
-		var providerID string
-		if err := rows.Scan(&providerID); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan unverified embedding provider: %w", err)
-		}
-		providerIDs = append(providerIDs, providerID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate unverified embedding providers: %w", err)
-	}
-	rows.Close()
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_spaces
-		SET state = 'unavailable', updated_at = clock_timestamp()
-		WHERE space_id::text = ANY($1::text[]) AND state <> 'retired'
-	`, spaceIDs); err != nil {
-		return fmt.Errorf("mark embedding spaces unverified: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_provider_profiles AS provider
-		SET state = CASE WHEN EXISTS (
-				SELECT 1 FROM carlina.embedding_spaces AS space
-				WHERE space.provider_id = provider.provider_id AND space.state = 'active'
-			) THEN 'active' ELSE 'unavailable' END,
-			last_probe_at = NULL, last_probe_status = NULL,
-			updated_at = clock_timestamp()
-		WHERE provider.provider_id::text = ANY($1::text[])
-		  AND provider.state <> 'disabled'
-	`, providerIDs); err != nil {
-		return fmt.Errorf("aggregate unverified embedding providers: %w", err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit embedding health reset: %w", err)
-	}
-	return nil
+	})
 }
 
-func (repository *Repository) RecordSpaceProbe(ctx context.Context, runtimeActivationGeneration int64,
-	spaceID, providerConfigDigest, spaceDefinitionDigest string, healthy bool,
+// RecordSpaceProbe saves the outcome of a check. An empty problem means that
+// the space works. The digests are those of the checked configuration, and
+// ErrConflict means that the provider has changed since.
+func (repository *Repository) RecordSpaceProbe(ctx context.Context,
+	spaceID, providerConfigDigest, spaceDefinitionDigest, problem string,
 ) error {
-	spaceID = stringTrim(spaceID)
-	providerConfigDigest = stringTrim(providerConfigDigest)
-	spaceDefinitionDigest = stringTrim(spaceDefinitionDigest)
-	if runtimeActivationGeneration < 0 || !uuidPattern.MatchString(spaceID) || !digestPattern.MatchString(providerConfigDigest) ||
+	if !uuidPattern.MatchString(spaceID) || !digestPattern.MatchString(providerConfigDigest) ||
 		!digestPattern.MatchString(spaceDefinitionDigest) {
 		return ErrInvalidInput
 	}
-	status := "error"
-	state := "unavailable"
-	if healthy {
-		status = "ok"
-		state = "active"
+	state, status := "active", "ok"
+	if problem != "" {
+		state, status = "unavailable", "error"
 	}
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin embedding space probe: %w", err)
 	}
 	defer rollback(transaction)
-	// Runtime activation takes the installation row FOR UPDATE before touching
-	// provider definitions. Take its compatible lock first so a probe either
-	// publishes entirely before that activation or observes its new generation;
-	// do not invert this with the provider lock below.
-	if err := lockRuntimeActivationGenerationTx(ctx, transaction, runtimeActivationGeneration); err != nil {
-		return err
-	}
 	var providerID, storedProviderDigest, storedSpaceDigest string
 	err = transaction.QueryRow(ctx, `
 		SELECT provider.provider_id::text, provider.config_digest, space.definition_digest
@@ -561,9 +506,9 @@ func (repository *Repository) RecordSpaceProbe(ctx context.Context, runtimeActiv
 	}
 	command, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_spaces
-		SET state = $2, updated_at = clock_timestamp()
+		SET state = $2, problem = $4, updated_at = clock_timestamp()
 		WHERE space_id = $1::uuid AND provider_id = $3::uuid AND state <> 'retired'
-	`, spaceID, state, providerID)
+	`, spaceID, state, providerID, problem)
 	if err != nil {
 		return fmt.Errorf("record embedding space probe: %w", err)
 	}
@@ -586,40 +531,13 @@ func (repository *Repository) RecordSpaceProbe(ctx context.Context, runtimeActiv
 	`, providerID, status); err != nil {
 		return fmt.Errorf("aggregate embedding provider probe: %w", err)
 	}
-	if healthy {
+	if problem == "" {
 		if err := retryAutomaticActivationsTx(ctx, transaction, spaceID); err != nil {
 			return err
 		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit embedding space probe: %w", err)
-	}
-	return nil
-}
-
-// lockRuntimeActivationGenerationTx fences a bounded provider operation to the
-// immutable runtime activation snapshot acquired by its caller. The
-// installation row is deliberately locked before provider and run rows: an
-// activation locks installation FOR UPDATE and then reconciles providers, so
-// this order serializes the two flows without a lock inversion. The existing
-// ErrProviderConfigChanged remains the neutral handoff signal for every
-// provider/runtime cutover, including a same-digest reactivation.
-func lockRuntimeActivationGenerationTx(ctx context.Context, transaction pgx.Tx, runtimeActivationGeneration int64) error {
-	if runtimeActivationGeneration < 0 {
-		return ErrInvalidInput
-	}
-	var currentActivationGeneration int64
-	err := transaction.QueryRow(ctx, `
-		SELECT runtime_configuration_activation_generation
-		FROM carlina.installation
-		WHERE singleton
-		FOR SHARE
-	`).Scan(&currentActivationGeneration)
-	if err != nil {
-		return fmt.Errorf("lock runtime activation generation: %w", err)
-	}
-	if currentActivationGeneration != runtimeActivationGeneration {
-		return ErrProviderConfigChanged
 	}
 	return nil
 }
@@ -1143,18 +1061,4 @@ func rollback(transaction pgx.Tx) {
 	rollbackContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = transaction.Rollback(rollbackContext)
-}
-
-func stringTrim(value string) string {
-	for len(value) > 0 && (value[0] == ' ' || value[0] == '\t' || value[0] == '\n' || value[0] == '\r') {
-		value = value[1:]
-	}
-	for len(value) > 0 {
-		last := value[len(value)-1]
-		if last != ' ' && last != '\t' && last != '\n' && last != '\r' {
-			break
-		}
-		value = value[:len(value)-1]
-	}
-	return value
 }

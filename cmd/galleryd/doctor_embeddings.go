@@ -76,9 +76,12 @@ func runEmbeddingDoctor(args []string, stdout io.Writer, stderr io.Writer) error
 	for _, space := range spaces {
 		result := snapshot.Registry.Probe(ctx, space)
 		report.Spaces = append(report.Spaces, result)
-		if err := dependencies.search.RecordSpaceProbe(ctx, snapshot.ActivationGeneration, space.ID,
-			result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest,
-			result.Healthy); err != nil {
+		problem := ""
+		if !result.Healthy {
+			problem = "provider_failed"
+		}
+		if err := dependencies.search.RecordSpaceProbe(ctx, space.ID,
+			result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest, problem); err != nil {
 			return fmt.Errorf("record embedding space probe: %w", err)
 		}
 	}

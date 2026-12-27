@@ -12,40 +12,24 @@ type semanticRepository interface {
 	SearchExact(context.Context, string, ActiveScope, []float32, int) ([]Result, error)
 }
 
-// TextEmbedder is the provider-neutral query embedding contract consumed by a
-// semantic request. Implementations are held only through the immutable
-// runtime returned by TextRuntimeResolver.
+// TextEmbedder turns a query into a vector of the given space. It refuses when
+// the provider of the space has changed since the space was read.
 type TextEmbedder interface {
 	EmbedText(context.Context, Space, string) ([]float32, error)
-}
-
-// TextRuntime is one immutable provider snapshot for one semantic request.
-// ActivationGeneration makes the acquisition boundary explicit even though
-// query vectors themselves are never persisted.
-type TextRuntime struct {
-	ActivationGeneration int64
-	Embedder             TextEmbedder
-}
-
-// TextRuntimeResolver acquires the current immutable provider snapshot. A
-// Service calls it at most once per request and never retains the returned
-// adapter beyond that request.
-type TextRuntimeResolver interface {
-	ResolveTextRuntime(context.Context) (TextRuntime, error)
 }
 
 // Service coordinates authorized retrieval across libraries that may use
 // different immutable embedding spaces. Query vectors are never persisted.
 type Service struct {
 	repository semanticRepository
-	runtime    TextRuntimeResolver
+	embedder   TextEmbedder
 }
 
-func NewService(repository semanticRepository, runtime TextRuntimeResolver) (*Service, error) {
-	if repository == nil || runtime == nil {
-		return nil, fmt.Errorf("semantic-search service requires repository and runtime resolver dependencies")
+func NewService(repository semanticRepository, embedder TextEmbedder) (*Service, error) {
+	if repository == nil || embedder == nil {
+		return nil, fmt.Errorf("semantic-search service requires a repository and an embedder")
 	}
-	return &Service{repository: repository, runtime: runtime}, nil
+	return &Service{repository: repository, embedder: embedder}, nil
 }
 
 func (service *Service) Search(ctx context.Context, userID, query string,
@@ -66,14 +50,6 @@ func (service *Service) Search(ctx context.Context, userID, query string,
 	if len(scopes) == 0 {
 		return []Result{}, nil
 	}
-	runtime, err := service.runtime.ResolveTextRuntime(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if runtime.ActivationGeneration < 1 || runtime.Embedder == nil {
-		return nil, ErrEmbeddingUnavailable
-	}
-
 	queryVectors := make(map[string][]float32, len(scopes))
 	defer func() {
 		for _, vector := range queryVectors {
@@ -85,7 +61,7 @@ func (service *Service) Search(ctx context.Context, userID, query string,
 		spaceIdentity := scope.Space.ProviderConfigDigest + ":" + scope.Space.DefinitionDigest
 		vector, exists := queryVectors[spaceIdentity]
 		if !exists {
-			vector, err = runtime.Embedder.EmbedText(ctx, scope.Space, query)
+			vector, err = service.embedder.EmbedText(ctx, scope.Space, query)
 			if err != nil {
 				return nil, fmt.Errorf("embed semantic query for space %q: %w: %w", scope.Space.ID, ErrEmbeddingUnavailable, err)
 			}

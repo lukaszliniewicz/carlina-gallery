@@ -66,10 +66,8 @@ func TestEmbeddingCompletionConfigMismatchIsNeutrallyDeferred(t *testing.T) {
 	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
 		t.Fatalf("processAsset() error = %v", err)
 	}
-	if provider.calls != 1 || repository.completedGeneration != 7 ||
-		repository.completedDigest != repository.input.Space.ProviderConfigDigest {
-		t.Fatalf("handoff = provider calls %d, completion generation %d digest %q",
-			provider.calls, repository.completedGeneration, repository.completedDigest)
+	if provider.calls != 1 || repository.completedDigest != repository.input.Space.ProviderConfigDigest {
+		t.Fatalf("handoff = provider calls %d, completion digest %q", provider.calls, repository.completedDigest)
 	}
 	if repository.deferred != 1 || repository.failure.Code != "" ||
 		summary.Retried != 1 || summary.Dead != 0 || summary.Succeeded != 0 {
@@ -78,44 +76,44 @@ func TestEmbeddingCompletionConfigMismatchIsNeutrallyDeferred(t *testing.T) {
 	}
 }
 
-func TestEmbeddingAcquiresRuntimePerAssetJobBeforeReadingInput(t *testing.T) {
+func TestEmbeddingWorkOfAChangedProviderIsPutOff(t *testing.T) {
 	t.Parallel()
-	worker, repository, provider, job := configMismatchWorkerFixture(t)
-	resolver := worker.runtime.(*staticEmbeddingRuntimeResolver)
-	resolver.err = errors.New("runtime changed")
-	var summary EmbeddingSummary
-	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
-		t.Fatalf("processAsset() error = %v", err)
-	}
-	if resolver.calls != 1 || repository.beginCalls != 0 || provider.calls != 0 ||
-		repository.deferred != 1 || summary.Retried != 1 {
-		t.Fatalf("runtime handoff = resolves %d begins %d providers %d deferred %d summary %+v",
-			resolver.calls, repository.beginCalls, provider.calls, repository.deferred, summary)
-	}
-	resolver.err = nil
-	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
-		t.Fatalf("processAsset(second generation) error = %v", err)
-	}
-	if resolver.calls != 2 || repository.beginCalls != 1 || provider.calls != 1 {
-		t.Fatalf("fresh runtime per job = resolves %d begins %d providers %d",
-			resolver.calls, repository.beginCalls, provider.calls)
-	}
-}
-
-func TestEmbeddingPreSendConfigMismatchIsNeutrallyDeferred(t *testing.T) {
-	t.Parallel()
-	worker, repository, provider, job := configMismatchWorkerFixture(t)
-	provider.err = &providers.ProviderError{
-		Code: "provider.config_mismatch", Retryable: false, Err: providers.ErrProviderConfigMismatch,
-	}
-	var summary EmbeddingSummary
-	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
-		t.Fatalf("processAsset() error = %v", err)
-	}
-	if provider.calls != 1 || repository.completedDigest != "" || repository.deferred != 1 ||
-		repository.failure.Code != "" || summary.Retried != 1 || summary.Dead != 0 {
-		t.Fatalf("pre-send mismatch = provider %d completion %q deferred %d failure %+v summary %+v",
-			provider.calls, repository.completedDigest, repository.deferred, repository.failure, summary)
+	for name, prepare := range map[string]func(*configMismatchEmbeddingRepository, *countingEmbeddingProvider){
+		"before the photo is sent": func(repository *configMismatchEmbeddingRepository, _ *countingEmbeddingProvider) {
+			repository.egressErr = search.ErrProviderConfigChanged
+		},
+		"while the request is prepared": func(_ *configMismatchEmbeddingRepository, provider *countingEmbeddingProvider) {
+			provider.err = fmt.Errorf("final HTTP authorization: %w", search.ErrProviderConfigChanged)
+		},
+		"another key or address": func(_ *configMismatchEmbeddingRepository, provider *countingEmbeddingProvider) {
+			provider.err = &providers.ProviderError{Code: "provider.config_mismatch", Err: providers.ErrProviderConfigMismatch}
+		},
+		"no key or removed": func(_ *configMismatchEmbeddingRepository, provider *countingEmbeddingProvider) {
+			provider.err = &providers.ProviderError{Code: "provider.not_configured", Err: providers.ErrProviderNotConfigured}
+		},
+		"settings that cannot be read": func(_ *configMismatchEmbeddingRepository, provider *countingEmbeddingProvider) {
+			provider.err = fmt.Errorf("%w: connection lost", search.ErrEmbeddingUnavailable)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			worker, repository, provider, job := configMismatchWorkerFixture(t)
+			prepare(repository, provider)
+			var summary EmbeddingSummary
+			if err := worker.processAsset(context.Background(), job, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if repository.deferred != 1 || repository.failure.Code != "" || repository.completedDigest != "" ||
+				summary.Retried != 1 || summary.Dead != 0 {
+				t.Fatalf("deferred %d failure %+v completed %q summary %+v",
+					repository.deferred, repository.failure, repository.completedDigest, summary)
+			}
+			if repository.egressErr != nil && provider.calls != 0 {
+				t.Fatal("the photo went to the changed provider")
+			}
+			if repository.egressDigest != repository.input.Space.ProviderConfigDigest {
+				t.Fatalf("the destination that was checked = %q", repository.egressDigest)
+			}
+		})
 	}
 }
 
@@ -171,9 +169,7 @@ func configMismatchWorkerFixture(t *testing.T) (*EmbeddingWorker,
 	}}
 	provider := &countingEmbeddingProvider{}
 	worker := &EmbeddingWorker{
-		repository: repository, runtime: &staticEmbeddingRuntimeResolver{runtime: EmbeddingRuntime{
-			ActivationGeneration: 7, Provider: provider,
-		}},
+		repository: repository, provider: provider,
 		stores:  map[string]storage.ObjectStore{store.BackendKey(): store},
 		options: EmbeddingOptions{JobTimeout: time.Second, MaximumBytes: 1 << 20},
 	}
@@ -198,9 +194,7 @@ func TestEmbeddingRevocationFenceSkipsProviderAndAcknowledgesCancellation(t *tes
 	provider := &countingEmbeddingProvider{}
 	jobRepository := &acknowledgingEmbeddingJobs{}
 	worker := &EmbeddingWorker{
-		repository: repository, jobs: jobRepository, runtime: &staticEmbeddingRuntimeResolver{runtime: EmbeddingRuntime{
-			ActivationGeneration: 7, Provider: provider,
-		}},
+		repository: repository, jobs: jobRepository, provider: provider,
 		options: EmbeddingOptions{JobTimeout: time.Second, MaximumBytes: 1 << 20},
 	}
 	payload := search.AssetPayload{
@@ -289,28 +283,27 @@ func TestEmbeddingSourceAuthorityLossAtBeginIsNeutralSkip(t *testing.T) {
 }
 
 type configMismatchEmbeddingRepository struct {
-	expansion           *search.ExpansionResult
-	expansionErr        error
-	input               search.EmbeddingInput
-	beginErr            error
-	beginCalls          int
-	egressErr           error
-	egressCalls         int
-	reused              bool
-	reuseErr            error
-	reuseCalls          int
-	reuseGeneration     int64
-	reuseDigest         string
-	completedGeneration int64
-	completedDigest     string
-	completeErr         error
-	completeOK          bool
-	deferred            int
-	deferErr            error
-	skipped             int
-	skipReason          string
-	skipErr             error
-	failure             jobs.Failure
+	expansion       *search.ExpansionResult
+	expansionErr    error
+	input           search.EmbeddingInput
+	beginErr        error
+	beginCalls      int
+	egressErr       error
+	egressCalls     int
+	egressDigest    string
+	reused          bool
+	reuseErr        error
+	reuseCalls      int
+	reuseDigest     string
+	completedDigest string
+	completeErr     error
+	completeOK      bool
+	deferred        int
+	deferErr        error
+	skipped         int
+	skipReason      string
+	skipErr         error
+	failure         jobs.Failure
 }
 
 func (repository *configMismatchEmbeddingRepository) ExpandRun(context.Context, jobs.Lease,
@@ -333,17 +326,18 @@ func (repository *configMismatchEmbeddingRepository) BeginAsset(context.Context,
 }
 
 func (repository *configMismatchEmbeddingRepository) TryReuseAsset(_ context.Context, _ jobs.Lease,
-	_ search.AssetPayload, generation int64, digest string,
+	_ search.AssetPayload, digest string,
 ) (bool, error) {
 	repository.reuseCalls++
-	repository.reuseGeneration, repository.reuseDigest = generation, digest
+	repository.reuseDigest = digest
 	return repository.reused, repository.reuseErr
 }
 
-func (repository *configMismatchEmbeddingRepository) AuthorizeAssetEgress(context.Context, jobs.Lease,
-	search.AssetPayload,
+func (repository *configMismatchEmbeddingRepository) AuthorizeAssetEgress(_ context.Context, _ jobs.Lease,
+	_ search.AssetPayload, digest string,
 ) error {
 	repository.egressCalls++
+	repository.egressDigest = digest
 	return repository.egressErr
 }
 
@@ -358,12 +352,8 @@ func (repository *configMismatchEmbeddingRepository) WakeReadyInputs(context.Con
 }
 
 func (repository *configMismatchEmbeddingRepository) CompleteAsset(_ context.Context, _ jobs.Lease,
-	_ search.AssetPayload, runtimeActivationGeneration int64, providerConfigDigest string, _ []float32,
+	_ search.AssetPayload, providerConfigDigest string, _ []float32,
 ) error {
-	repository.completedGeneration = runtimeActivationGeneration
-	if runtimeActivationGeneration != 7 {
-		return errors.New("unexpected runtime activation generation")
-	}
 	repository.completedDigest = providerConfigDigest
 	if repository.completeErr != nil {
 		return repository.completeErr
@@ -416,17 +406,6 @@ type countingEmbeddingProvider struct {
 	err        error
 	lastData   []byte
 	lastVector []float32
-}
-
-type staticEmbeddingRuntimeResolver struct {
-	runtime EmbeddingRuntime
-	err     error
-	calls   int
-}
-
-func (resolver *staticEmbeddingRuntimeResolver) ResolveEmbeddingRuntime(context.Context) (EmbeddingRuntime, error) {
-	resolver.calls++
-	return resolver.runtime, resolver.err
 }
 
 func (provider *countingEmbeddingProvider) EmbedImage(_ context.Context, _ search.Space, _ string,
@@ -504,7 +483,7 @@ func TestEmbeddingExactInputReuseAvoidsProvider(t *testing.T) {
 	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if repository.reuseCalls != 1 || repository.reuseGeneration != 7 || repository.reuseDigest != repository.input.Space.ProviderConfigDigest ||
+	if repository.reuseCalls != 1 || repository.reuseDigest != repository.input.Space.ProviderConfigDigest ||
 		provider.calls != 0 || repository.egressCalls != 0 || repository.completedDigest != "" || summary.Succeeded != 1 || summary.Reused != 1 {
 		t.Fatalf("reuse: repository=%+v provider=%d summary=%+v", repository, provider.calls, summary)
 	}
@@ -616,18 +595,17 @@ func TestEmbeddingRunOnceReconcilesOptionalMaintenanceBoundedly(t *testing.T) {
 	}
 }
 
-func TestEmbeddingPreBeginDeferralSourceLossSkipsNeutrally(t *testing.T) {
+func TestEmbeddingDeferralAfterSourceLossSkipsNeutrally(t *testing.T) {
 	t.Parallel()
 	worker, repository, provider, job := configMismatchWorkerFixture(t)
-	resolver := worker.runtime.(*staticEmbeddingRuntimeResolver)
-	resolver.err = errors.New("runtime temporarily unavailable")
+	repository.beginErr = search.ErrEmbeddingUnavailable
 	repository.deferErr = search.ErrSourceAuthorityLost
 	var summary EmbeddingSummary
 	if err := worker.processAsset(context.Background(), job, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if repository.beginCalls != 0 || repository.deferred != 1 || repository.skipped != 1 || repository.skipReason != "source_authority_lost" || provider.calls != 0 || repository.failure.Code != "" || summary.Succeeded != 1 || summary.Retried != 0 || summary.Dead != 0 {
-		t.Fatalf("pre-Begin withdrawal: repository=%+v provider=%d summary=%+v", repository, provider.calls, summary)
+	if repository.beginCalls != 1 || repository.deferred != 1 || repository.skipped != 1 || repository.skipReason != "source_authority_lost" || provider.calls != 0 || repository.failure.Code != "" || summary.Succeeded != 1 || summary.Retried != 0 || summary.Dead != 0 {
+		t.Fatalf("withdrawal: repository=%+v provider=%d summary=%+v", repository, provider.calls, summary)
 	}
 }
 

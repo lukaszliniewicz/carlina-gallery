@@ -35,7 +35,7 @@ func TestListRunsCapsRecentHistoryAndRetainsOldestActiveRun(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	fixture := insertEmbeddingFixture(t, ctx, pool, "recent."+suffix)
 	definitionDigest := hexDigest("recent-history:" + suffix)
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
 		Key: "recent." + suffix, Kind: ProviderOpenCLIP, DisplayName: "Recent history fixture",
 		ConfigDigest: strings.Repeat("a", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 	}}, []SpaceDefinition{{
@@ -44,9 +44,9 @@ func TestListRunsCapsRecentHistoryAndRetainsOldestActiveRun(t *testing.T) {
 		PreprocessingDigest: strings.Repeat("b", 64), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: definitionDigest,
 	}})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %d spaces, %v", len(spaces), err)
+		t.Fatalf("saveTestProviders() = %d spaces, %v", len(spaces), err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID, strings.Repeat("a", 64), definitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, strings.Repeat("a", 64), definitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	oldest := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, true)

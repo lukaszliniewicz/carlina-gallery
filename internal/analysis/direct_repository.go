@@ -12,9 +12,10 @@ import (
 
 type directStamp struct{ RunID string }
 
-// lockDirectRuntime establishes the installation/runtime fence before the
-// ordinary library and source locks. The binding is always loaded from the DB.
-func lockDirectRuntime(ctx context.Context, tx pgx.Tx, actor Actor) error {
+// lockDirectProvider makes sure that the provider of a run is still connected
+// with the same key, and keeps it so until the end of the transaction. It comes
+// before the ordinary library and source locks.
+func lockDirectProvider(ctx context.Context, tx pgx.Tx, actor Actor) error {
 	if actor.direct == nil || !ValidUUID(actor.direct.RunID) || !ValidDigest(actor.TokenHash) {
 		return ErrAccessDenied
 	}
@@ -25,9 +26,6 @@ func lockDirectRuntime(ctx context.Context, tx pgx.Tx, actor Actor) error {
 	err := tx.QueryRow(ctx, `SELECT TRUE FROM carlina.analysis_direct_bindings b
  JOIN carlina.analysis_runs r ON r.run_id=b.run_id AND r.library_id=b.library_id
  JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id AND g.token_hash=$2
- JOIN carlina.installation i ON i.singleton AND i.runtime_configuration_activation_generation=b.activation_generation AND i.runtime_configuration_revision_id=b.revision_id AND i.runtime_configuration_digest=b.runtime_digest AND i.runtime_configuration_definition_set_digest=b.definition_set_digest
- JOIN carlina.runtime_configuration_activations a ON a.activation_generation=b.activation_generation AND a.revision_id=b.revision_id AND a.revision_digest=b.runtime_digest AND a.definition_set_digest=b.definition_set_digest AND a.validation_status='ok'
- JOIN carlina.runtime_configuration_validations v ON v.validation_id=a.validation_id AND v.revision_id=a.revision_id AND v.revision_digest=a.revision_digest AND v.secret_material_set_digest=a.secret_material_set_digest AND v.definition_set_digest=a.definition_set_digest AND v.adapter_build=b.adapter_build AND v.status='ok'
  JOIN carlina.embedding_provider_profiles p ON p.provider_key=b.provider_key AND p.kind='vertex' AND p.config_digest=b.provider_digest AND p.state<>'disabled'
  WHERE b.run_id=$1::uuid FOR SHARE OF p`, actor.direct.RunID, actor.TokenHash).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -51,18 +51,11 @@ func TestSearchResultScopePostgreSQLAcceptance(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	fixture := insertEmbeddingFixture(t, ctx, p, "result-scope."+suffix)
 	spaceID := configureSearchResultFixture(t, ctx, p, repository, jobRepository, fixture, suffix)
-	activationGeneration := nextRuntimeActivationGeneration(t, ctx, p)
-	var definitionSetDigest string
-	if err := p.QueryRow(ctx, `SELECT embedding_manifest_digest FROM carlina.installation WHERE singleton`).Scan(&definitionSetDigest); err != nil {
-		t.Fatal(err)
-	}
-	activateRuntimeForSearchTest(t, ctx, p, fixture.UserID, activationGeneration, definitionSetDigest)
-	defer resetRuntimeActivationForSearchTest(t, ctx, p)
 	sessionID := insertSearchResultSession(t, ctx, p, fixture.UserID, suffix+"-owner")
 	foreignUserID := insertSearchResultUser(t, ctx, p, suffix+"-foreign")
 	foreignSessionID := insertSearchResultSession(t, ctx, p, foreignUserID, suffix+"-foreign")
 
-	resultRepository, err := NewResultScopeRepository(p, repository, acceptanceTextRuntime{activationGeneration: activationGeneration})
+	resultRepository, err := NewResultScopeRepository(p, repository, acceptanceTextEmbedder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,12 +246,6 @@ func TestSearchResultScopePostgreSQLAcceptance(t *testing.T) {
 	}
 }
 
-type acceptanceTextRuntime struct{ activationGeneration int64 }
-
-func (runtime acceptanceTextRuntime) ResolveTextRuntime(context.Context) (TextRuntime, error) {
-	return TextRuntime{ActivationGeneration: runtime.activationGeneration, Embedder: acceptanceTextEmbedder{}}, nil
-}
-
 type acceptanceTextEmbedder struct{}
 
 func (acceptanceTextEmbedder) EmbedText(_ context.Context, space Space, _ string) ([]float32, error) {
@@ -271,7 +258,7 @@ func configureSearchResultFixture(t *testing.T, ctx context.Context, p *pgxpool.
 	t.Helper()
 	providerKey := "result-provider." + suffix
 	spaceKey := "result-space." + suffix
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, p), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
 		Key: providerKey, Kind: ProviderOpenCLIP, DisplayName: "Result provider " + suffix,
 		ConfigDigest: strings.Repeat("a", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 	}}, []SpaceDefinition{{
@@ -282,9 +269,9 @@ func configureSearchResultFixture(t *testing.T, ctx context.Context, p *pgxpool.
 		DefinitionDigest: hexDigest("result-space:" + suffix),
 	}})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID, strings.Repeat("a", 64), spaces[0].DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, strings.Repeat("a", 64), spaces[0].DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	run := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, true)
@@ -360,8 +347,8 @@ func insertExpiredSearchResultScopes(t *testing.T, ctx context.Context, p *pgxpo
 	for index := 0; index < count; index++ {
 		var resultID string
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at)
-			VALUES($1,1,$2::uuid,$3::uuid,clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')
+			INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
+			VALUES($1,$2::uuid,$3::uuid,clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')
 			RETURNING result_id::text
 		`, fmt.Sprintf("%064x", index+1), userID, sessionID).Scan(&resultID); err != nil {
 			t.Fatal(err)
@@ -400,8 +387,8 @@ func assertSearchResultPublicationSeal(t *testing.T, ctx context.Context, p *pgx
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var resultID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at)
-		VALUES(repeat('c',64),1,$1::uuid,$2::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes')
+		INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
+		VALUES(repeat('c',64),$1::uuid,$2::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes')
 		RETURNING result_id::text
 	`, actor.UserID, actor.SessionID).Scan(&resultID); err != nil {
 		return err

@@ -62,7 +62,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 	if err != nil {
 		return ExpansionResult{}, embeddingWorkFence(err)
 	}
-	runtime, err := lockSharedFactRuntimeTx(ctx, transaction, payload.RunID)
+	factsUsable, err := lockSharedFactProviderTx(ctx, transaction, payload.RunID)
 	if err != nil {
 		return ExpansionResult{}, err
 	}
@@ -191,7 +191,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 			}
 			continue
 		}
-		if runtime.Usable && candidate.FactID != "" && digestPattern.MatchString(candidate.SHA) && candidate.ByteLength > 0 {
+		if factsUsable && candidate.FactID != "" && digestPattern.MatchString(candidate.SHA) && candidate.ByteLength > 0 {
 			shared = append(shared, candidate)
 			continue
 		}
@@ -249,7 +249,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		}
 		createdItems++
 	}
-	reusedItems, err := publishExpansionFactsTx(ctx, transaction, run, lease, runtime, shared)
+	reusedItems, err := publishExpansionFactsTx(ctx, transaction, run, lease, shared)
 	if err != nil {
 		return ExpansionResult{}, err
 	}
@@ -557,9 +557,10 @@ func (repository *Repository) BeginAsset(ctx context.Context, lease jobs.Lease,
 // has verified exact derivative bytes and immediately before it submits them
 // to any embedding provider. It intentionally does not retain a transaction
 // through network I/O: that would neither revoke an in-flight request nor make
-// external egress transactional.
+// external egress transactional. The digest names the destination and the key
+// that the worker is about to use.
 func (repository *Repository) AuthorizeAssetEgress(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload,
+	payload AssetPayload, providerConfigDigest string,
 ) error {
 	if err := validateAssetPayload(payload); err != nil {
 		return err
@@ -605,6 +606,18 @@ func (repository *Repository) AuthorizeAssetEgress(ctx context.Context, lease jo
 	}
 	if !leaseLive {
 		return jobs.ErrLeaseLost
+	}
+	var providerCurrent bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT provider.config_digest = $2 AND provider.state <> 'disabled' AND space.state <> 'retired'
+		FROM carlina.embedding_spaces AS space
+		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
+		WHERE space.space_id = $1::uuid
+	`, run.SpaceID, providerConfigDigest).Scan(&providerCurrent); err != nil {
+		return fmt.Errorf("verify embedding provider egress destination: %w", err)
+	}
+	if !providerCurrent {
+		return ErrProviderConfigChanged
 	}
 	var itemLive bool
 	if err := transaction.QueryRow(ctx, `
@@ -1326,27 +1339,27 @@ func (repository *Repository) WakeReadyInputs(ctx context.Context, limit int) (i
 }
 
 func (repository *Repository) CompleteAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, runtimeActivationGeneration int64, providerConfigDigest string, vector []float32,
+	payload AssetPayload, providerConfigDigest string, vector []float32,
 ) error {
-	_, err := repository.completeAsset(ctx, lease, payload, runtimeActivationGeneration, providerConfigDigest, vector, false)
+	_, err := repository.completeAsset(ctx, lease, payload, providerConfigDigest, vector, false)
 	return err
 }
 
 // TryReuseAsset publishes only an exact proven input match under all current
 // completion fences. A miss leaves the item and its live job unchanged.
 func (repository *Repository) TryReuseAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, runtimeActivationGeneration int64, providerConfigDigest string,
+	payload AssetPayload, providerConfigDigest string,
 ) (bool, error) {
-	return repository.completeAsset(ctx, lease, payload, runtimeActivationGeneration, providerConfigDigest, nil, true)
+	return repository.completeAsset(ctx, lease, payload, providerConfigDigest, nil, true)
 }
 
 func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, runtimeActivationGeneration int64, providerConfigDigest string, vector []float32, reuse bool,
+	payload AssetPayload, providerConfigDigest string, vector []float32, reuse bool,
 ) (bool, error) {
 	if err := validateAssetPayload(payload); err != nil {
 		return false, err
 	}
-	if runtimeActivationGeneration < 0 || !digestPattern.MatchString(providerConfigDigest) {
+	if !digestPattern.MatchString(providerConfigDigest) {
 		return false, ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -1354,12 +1367,6 @@ func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Leas
 		return false, fmt.Errorf("begin embedding asset completion: %w", err)
 	}
 	defer rollback(transaction)
-	// The runtime activation lock precedes provider and run locks. It shares the
-	// installation row used by activation's FOR UPDATE fence, so an old worker
-	// cannot publish after a same-digest reactivation either.
-	if err := lockRuntimeActivationGenerationTx(ctx, transaction, runtimeActivationGeneration); err != nil {
-		return false, err
-	}
 	if err := lockSharedFactLibraryTx(ctx, transaction, payload.RunID); err != nil {
 		return false, err
 	}
@@ -1367,9 +1374,8 @@ func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Leas
 	if err != nil {
 		return false, err
 	}
-	// The provider lock remains before the run lock and is held through vector
-	// commit, preserving the existing narrower provider-config publication
-	// fence.
+	// The provider is locked before the run and until the vector is committed,
+	// so that no result of a changed provider can be published.
 	var currentProviderConfigDigest string
 	err = transaction.QueryRow(ctx, `
 		SELECT provider.config_digest
@@ -1465,14 +1471,14 @@ func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Leas
 	if reuse {
 		command, err := transaction.Exec(ctx, `
  INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
+ publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
  SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,donor.dimension,donor.fact_id,
- $6::uuid,$7::uuid,$11,$8::character(64),$9,$10,donor.run_id
+ $6::uuid,$7::uuid,$8::character(64),$9,$10,donor.run_id
  FROM carlina.asset_embeddings donor JOIN carlina.embedding_runs ready ON ready.run_id=donor.run_id
  WHERE donor.library_id=$2::uuid AND donor.space_id=$3::uuid AND donor.asset_id=$4::uuid AND donor.revision_id=$5::uuid
  AND donor.input_sha256=$8::character(64) AND donor.input_byte_length=$9 AND donor.run_id<>$1::uuid
  AND ready.state IN('ready','ready_partial') ORDER BY ready.generation DESC,donor.run_id DESC LIMIT 1`,
-			run.ID, run.LibraryID, run.SpaceID, payload.AssetID, payload.RevisionID, lease.JobID, lease.Token, *sha, *byteLength, *focalRevision, runtimeActivationGeneration)
+			run.ID, run.LibraryID, run.SpaceID, payload.AssetID, payload.RevisionID, lease.JobID, lease.Token, *sha, *byteLength, *focalRevision)
 		if err != nil {
 			return false, fmt.Errorf("reuse asset embedding fact: %w", err)
 		}
@@ -1490,18 +1496,18 @@ func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Leas
 		}
 		_, err = transaction.Exec(ctx, `WITH fact AS (
  INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,
- origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,origin_runtime_generation,provider_config_digest,
+ origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,
  derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,
  origin_actor_id,origin_processing_scope)
- SELECT library_id,space_id,$2::uuid,$3::uuid,dimension,$4::vector,$5::character(64),$6,$7,run_id,$8::uuid,$9::uuid,$10,$11::character(64),
+ SELECT library_id,space_id,$2::uuid,$3::uuid,dimension,$4::vector,$5::character(64),$6,$7,run_id,$8::uuid,$9::uuid,$10::character(64),
  derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,
  created_by,carlina.embedding_fact_processing_origin(run_id,$2::uuid)
  FROM carlina.embedding_runs WHERE run_id=$1::uuid RETURNING *)
  INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision)
+ publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision)
  SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,
- origin_runtime_generation,input_sha256,input_byte_length,origin_focal_revision FROM fact`,
-			run.ID, payload.AssetID, payload.RevisionID, vectorLiteral(normalized), *sha, *byteLength, *focalRevision, lease.JobID, lease.Token, runtimeActivationGeneration, providerConfigDigest)
+ input_sha256,input_byte_length,origin_focal_revision FROM fact`,
+			run.ID, payload.AssetID, payload.RevisionID, vectorLiteral(normalized), *sha, *byteLength, *focalRevision, lease.JobID, lease.Token, providerConfigDigest)
 		if err != nil {
 			return false, fmt.Errorf("store immutable embedding fact and membership: %w", err)
 		}
@@ -1548,8 +1554,7 @@ func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Leas
 	return true, nil
 }
 
-// DeferAsset neutrally hands an item back to a later worker generation after
-// a provider configuration cutover. It keeps the domain item and durable job
+// DeferAsset puts an item back into the queue after its provider was changed. It keeps the domain item and durable job
 // queued in one transaction without consuming the job's failure budget.
 func (repository *Repository) DeferAsset(ctx context.Context, lease jobs.Lease, payload AssetPayload) (jobs.Job, error) {
 	return repository.deferAsset(ctx, lease, payload, false)
