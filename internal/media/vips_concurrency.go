@@ -35,18 +35,6 @@ func (runner vipsConcurrencyCommandRunner) Run(ctx context.Context, name string,
 	return runner.runner.Run(ctx, name, args...)
 }
 
-func (runner vipsConcurrencyCommandRunner) RunWithChildCPU(ctx context.Context, name string, args ...string) ([]byte, childCommandMeasurement, error) {
-	measured, ok := runner.runner.(childCPUCommandRunner)
-	if !ok {
-		output, err := runner.Run(ctx, name, args...)
-		return output, childCommandMeasurement{}, err
-	}
-	if name == runner.vipsCommand {
-		args = append([]string{vipsConcurrencyArgument(runner.concurrency)}, args...)
-	}
-	return measured.RunWithChildCPU(ctx, name, args...)
-}
-
 func bindVIPSConcurrency(runner commandRunner, command string, concurrency int) (commandRunner, error) {
 	if runner == nil {
 		return nil, fmt.Errorf("media command runner is required")

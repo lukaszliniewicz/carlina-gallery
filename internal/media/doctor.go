@@ -27,8 +27,8 @@ const defaultDoctorTimeout = 5 * time.Minute
 const maxDoctorCommandOutput = 64 * 1024
 const maxLibRawCapabilitiesOutput = 1024
 
-const expectedVIPSVersion = "vips-8.18.5"
-const expectedLibRawVersion = "0.22.2"
+// The first version of libvips that reads RAW photos is 8.18.
+const minimumVIPSMajor, minimumVIPSMinor = 8, 18
 
 var safeVIPSVersion = regexp.MustCompile(`^vips-[0-9]+(\.[0-9]+)+$`)
 var safeLibRawVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
@@ -36,7 +36,6 @@ var safeLibRawVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
 const (
 	DoctorSuiteQuick   = "quick"
 	DoctorSuiteRelease = "release"
-	DoctorSuiteCohort  = "cohort"
 )
 
 var codecProbes = []codecSpec{
@@ -85,13 +84,9 @@ type DoctorOptions struct {
 	Timeout                   time.Duration
 	Suite                     string
 	ICCProfile                string
-	CohortIterations          int
-	CohortRawFixture          string
-	CohortIncludeLightbox     bool
-	CohortTargetProfile       string
 }
 
-// ToolProbe identifies the exact libvips executable exercised by the doctor.
+// ToolProbe identifies the libvips executable exercised by the doctor.
 type ToolProbe struct {
 	Command string `json:"command"`
 	Version string `json:"version,omitempty"`
@@ -181,7 +176,6 @@ type DoctorReport struct {
 	ColorProfile *ColorProfileProbe `json:"color_profile,omitempty"`
 	Codecs       []CodecProbe       `json:"codecs"`
 	Checks       []CorpusProbe      `json:"checks,omitempty"`
-	Cohort       *CohortReport      `json:"cohort,omitempty"`
 }
 
 // Healthy reports whether libvips and every release codec completed a real
@@ -281,61 +275,12 @@ func (output *boundedOutput) Bytes() []byte {
 	return result
 }
 
-// ProbeCodecs runs the production libvips capability probe.
+// ProbeCodecs tries the image tools that the gallery uses.
 func ProbeCodecs(ctx context.Context, options DoctorOptions) DoctorReport {
-	if strings.TrimSpace(options.Suite) == DoctorSuiteCohort {
-		if reason := cohortTargetProfileProblem(options); reason != "" {
-			return invalidCohortOptionsReport(options, time.Now, reason)
-		}
-	}
 	if options.VIPSConcurrency == 0 {
 		options.VIPSConcurrency = defaultVIPSConcurrency
 	}
-	command := strings.TrimSpace(options.VIPSCommand)
-	if command == "" {
-		command = "vips"
-	}
-	runner, err := bindVIPSConcurrency(execCommandRunner{}, command, options.VIPSConcurrency)
-	if err != nil {
-		return invalidVIPSConcurrencyReport(options, time.Now)
-	}
-	measured, _ := bindVIPSConcurrency(measuredExecCommandRunner{}, command, options.VIPSConcurrency)
-	return probeCodecsWithCohortRunner(ctx, options, runner, newMeasuredCommandRunner(measured), time.Now)
-}
-
-func invalidCohortOptionsReport(options DoctorOptions, now func() time.Time, reason string) DoctorReport {
-	cohort := invalidCohortReport(options, reason)
-	return DoctorReport{
-		Status: "error", Suite: DoctorSuiteCohort, CheckedAt: now().UTC(),
-		Tool:   ToolProbe{Command: "libvips", Status: "error", Message: "cohort options are invalid"},
-		LibRaw: LibRawProbe{Status: "not_run", Message: "cohort qualification was not run"},
-		Codecs: []CodecProbe{}, Cohort: &cohort,
-	}
-}
-
-func probeCodecs(
-	ctx context.Context,
-	options DoctorOptions,
-	runner commandRunner,
-	now func() time.Time,
-) (report DoctorReport) {
-	if strings.TrimSpace(options.Suite) == DoctorSuiteCohort {
-		if reason := cohortTargetProfileProblem(options); reason != "" {
-			return invalidCohortOptionsReport(options, now, reason)
-		}
-	}
-	if options.VIPSConcurrency > 0 {
-		command := strings.TrimSpace(options.VIPSCommand)
-		if command == "" {
-			command = "vips"
-		}
-		bound, err := bindVIPSConcurrency(runner, command, options.VIPSConcurrency)
-		if err != nil {
-			return invalidVIPSConcurrencyReport(options, now)
-		}
-		runner = bound
-	}
-	return probeCodecsWithCohortRunner(ctx, options, runner, newMeasuredCommandRunner(runner), now)
+	return probeCodecs(ctx, options, execCommandRunner{}, time.Now)
 }
 
 func invalidVIPSConcurrencyReport(options DoctorOptions, now func() time.Time) DoctorReport {
@@ -347,11 +292,10 @@ func invalidVIPSConcurrencyReport(options DoctorOptions, now func() time.Time) D
 	}
 }
 
-func probeCodecsWithCohortRunner(
+func probeCodecs(
 	ctx context.Context,
 	options DoctorOptions,
 	runner commandRunner,
-	cohortRunner *measuredCommandRunner,
 	now func() time.Time,
 ) (report DoctorReport) {
 	started := time.Now()
@@ -362,6 +306,13 @@ func probeCodecsWithCohortRunner(
 	command := strings.TrimSpace(options.VIPSCommand)
 	if command == "" {
 		command = "vips"
+	}
+	if options.VIPSConcurrency > 0 {
+		bound, err := bindVIPSConcurrency(runner, command, options.VIPSConcurrency)
+		if err != nil {
+			return invalidVIPSConcurrencyReport(options, now)
+		}
+		runner = bound
 	}
 	timeout := options.Timeout
 	if timeout <= 0 {
@@ -375,33 +326,18 @@ func probeCodecsWithCohortRunner(
 	probeContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	toolCommand := command
-	if suite == DoctorSuiteCohort {
-		// Cohort reports must not reveal caller-selected executable paths, even
-		// when the initial version probe fails.
-		toolCommand = "libvips"
-	}
 	report = DoctorReport{
 		Status:    "error",
 		Suite:     suite,
 		CheckedAt: now().UTC(),
-		Tool:      ToolProbe{Command: toolCommand, Status: "error"},
+		Tool:      ToolProbe{Command: command, Status: "error"},
 		LibRaw:    LibRawProbe{Status: "not_run", Message: "libvips version was not accepted"},
 		Codecs:    make([]CodecProbe, 0, len(codecProbes)),
 	}
-	if suite != DoctorSuiteQuick && suite != DoctorSuiteRelease && suite != DoctorSuiteCohort {
+	if suite != DoctorSuiteQuick && suite != DoctorSuiteRelease {
 		report.Tool.Message = fmt.Sprintf("unsupported doctor suite %q", suite)
 		return report
 	}
-	if suite == DoctorSuiteCohort {
-		if reason := cohortTargetProfileProblem(options); reason != "" {
-			report.Tool.Message = "cohort options are invalid"
-			cohort := invalidCohortReport(options, reason)
-			report.Cohort = &cohort
-			return report
-		}
-	}
-
 	versionOutput, err := runner.Run(probeContext, command, "--version")
 	if err != nil {
 		report.Tool.Message = boundedProbeError(probeContext, "libvips version probe failed")
@@ -416,31 +352,12 @@ func probeCodecsWithCohortRunner(
 		return report
 	}
 	report.Tool.Version = version
-	if version != expectedVIPSVersion {
-		report.Tool.Message = "libvips version must be " + expectedVIPSVersion
+	if !recentVIPSVersion(version) {
+		report.Tool.Message = fmt.Sprintf("libvips must be version %d.%d or newer, this is %s", minimumVIPSMajor, minimumVIPSMinor, version)
 		appendNotRunCodecs(&report, "libvips version was not accepted")
 		return report
 	}
 	report.Tool.Status = "ok"
-	if suite == DoctorSuiteCohort {
-		report.LibRaw = LibRawProbe{
-			Status:  "not_run",
-			Message: "cohort suite reports optional RAW qualification separately",
-		}
-		cohortDirectory, cohortErr := os.MkdirTemp("", "carlina-media-cohort-")
-		if cohortErr != nil {
-			report.Tool.Status = "error"
-			report.Tool.Message = "create cohort directory failed"
-			return report
-		}
-		defer os.RemoveAll(cohortDirectory)
-		cohort := probeCohort(probeContext, options, cohortRunner, report.Tool.Version, cohortDirectory)
-		report.Cohort = &cohort
-		if cohort.Healthy() {
-			report.Status = "ok"
-		}
-		return report
-	}
 	report.LibRaw = probeLibRaw(probeContext, runner, command, options.LibRawCapabilitiesCommand)
 	if suite == DoctorSuiteRelease && report.LibRaw.CaptureMetadataContract != RawCaptureMetadataContract {
 		report.LibRaw.Status = "error"
@@ -613,6 +530,14 @@ func parseVIPSVersion(output []byte) (string, error) {
 	return version, nil
 }
 
+func recentVIPSVersion(version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "vips-%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > minimumVIPSMajor || major == minimumVIPSMajor && minor >= minimumVIPSMinor
+}
+
 func parseLibRawCapabilities(output []byte) (libRawCapabilitiesPayload, error) {
 	var payload libRawCapabilitiesPayload
 	if len(output) == 0 || len(output) > maxLibRawCapabilitiesOutput {
@@ -674,7 +599,7 @@ func parseLibRawCapabilities(output []byte) (libRawCapabilitiesPayload, error) {
 	if optionalContractPresent && payload.CaptureMetadataContract != RawCaptureMetadataContract {
 		return libRawCapabilitiesPayload{}, fmt.Errorf("LibRaw capability payload has an unsupported capture contract")
 	}
-	if !safeLibRawVersion.MatchString(payload.Version) || payload.Version != expectedLibRawVersion ||
+	if !safeLibRawVersion.MatchString(payload.Version) ||
 		payload.VersionNumber < 0 || payload.Capabilities < 0 {
 		return libRawCapabilitiesPayload{}, fmt.Errorf("LibRaw capability payload has unsafe values")
 	}
@@ -921,11 +846,6 @@ func WriteDoctorText(writer io.Writer, report DoctorReport) error {
 			continue
 		}
 		if _, err := fmt.Fprintf(writer, "%s: %s (%s)\n", label, check.Status, check.Message); err != nil {
-			return err
-		}
-	}
-	if report.Cohort != nil {
-		if err := WriteCohortText(writer, *report.Cohort); err != nil {
 			return err
 		}
 	}

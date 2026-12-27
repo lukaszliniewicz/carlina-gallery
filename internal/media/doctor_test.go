@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const testVIPSVersion = "vips-8.18.8"
+
 func TestProbeCodecsPassesRealRoundTripContractWithRunner(t *testing.T) {
 	t.Parallel()
 
@@ -28,10 +30,10 @@ func TestProbeCodecsPassesRealRoundTripContractWithRunner(t *testing.T) {
 	if report.CheckedAt.Location() != time.UTC || !report.CheckedAt.Equal(checkedAt) {
 		t.Fatalf("CheckedAt = %v, want %v in UTC", report.CheckedAt, checkedAt)
 	}
-	if report.Tool.Command != "test-vips" || report.Tool.Version != expectedVIPSVersion {
+	if report.Tool.Command != "test-vips" || report.Tool.Version != testVIPSVersion {
 		t.Fatalf("Tool = %+v", report.Tool)
 	}
-	if report.LibRaw.Status != "ok" || report.LibRaw.Version != expectedLibRawVersion ||
+	if report.LibRaw.Status != "ok" || report.LibRaw.Version != "0.22.2" ||
 		!report.LibRaw.RAWEnabled || !report.LibRaw.DCRawLoadRegistered ||
 		!report.LibRaw.CompressedDNGSupported || report.LibRaw.RawDecodeQualified {
 		t.Fatalf("LibRaw = %+v", report.LibRaw)
@@ -184,7 +186,7 @@ func TestWriteDoctorText(t *testing.T) {
 	}
 	text := output.String()
 	for _, expected := range []string{
-		"Media doctor: ok", expectedVIPSVersion, "LibRaw: ok", "compressed DNG=true", "jpeg-xl: ok", "avif: ok",
+		"Media doctor: ok", testVIPSVersion, "LibRaw: ok", "compressed DNG=true", "jpeg-xl: ok", "avif: ok",
 		"accepted_progressive", "ICC equivalent (max channel delta 0)",
 	} {
 		if !strings.Contains(text, expected) {
@@ -246,7 +248,7 @@ func TestParseLibRawCapabilitiesRequiresExactBoundedPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseLibRawCapabilities() error = %v", err)
 	}
-	if payload.Version != expectedLibRawVersion || payload.VersionNumber != 140738 || payload.Capabilities != 31 ||
+	if payload.Version != "0.22.2" || payload.VersionNumber != 140738 || payload.Capabilities != 31 ||
 		!payload.ZLIB || !payload.JPEG || !payload.DNGSDK || payload.RAWSPEED || !payload.X3FTOOLS {
 		t.Fatalf("payload = %+v", payload)
 	}
@@ -255,7 +257,6 @@ func TestParseLibRawCapabilitiesRequiresExactBoundedPayload(t *testing.T) {
 		"unknown field":   []byte(`{"version":"0.22.2","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true,"unexpected":true}`),
 		"duplicate field": []byte(`{"version":"0.22.2","version":"0.22.2","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`),
 		"trailing data":   append(validLibRawCapabilitiesJSON()[:len(validLibRawCapabilitiesJSON())-1], []byte(` {}`)...),
-		"wrong version":   []byte(`{"version":"0.22.1","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`),
 		"unsafe version":  []byte(`{"version":"0.22.2/x","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`),
 		"negative value":  []byte(`{"version":"0.22.2","version_number":-1,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`),
 		"oversized":       []byte("{" + strings.Repeat("x", maxLibRawCapabilitiesOutput) + "}"),
@@ -266,6 +267,18 @@ func TestParseLibRawCapabilitiesRequiresExactBoundedPayload(t *testing.T) {
 				t.Fatalf("parseLibRawCapabilities(%q) error = nil", input)
 			}
 		})
+	}
+}
+
+func TestRecentVIPSVersion(t *testing.T) {
+	t.Parallel()
+	for version, want := range map[string]bool{
+		"vips-8.18.0": true, "vips-8.18.8": true, "vips-8.20.1": true, "vips-9.0.0": true,
+		"vips-8.17.9": false, "vips-7.42.3": false, "8.18.8": false, "": false,
+	} {
+		if got := recentVIPSVersion(version); got != want {
+			t.Errorf("recentVIPSVersion(%q) = %t, want %t", version, got, want)
+		}
 	}
 }
 
@@ -285,9 +298,9 @@ func TestProbeCodecsFailsClosedForRawGates(t *testing.T) {
 			want:    "must be explicit",
 		},
 		{
-			name:    "wrong helper version",
+			name:    "malformed helper version",
 			options: DoctorOptions{VIPSCommand: "test-vips", LibRawCapabilitiesCommand: "test-libraw-capabilities"},
-			runner:  fakeVIPSRunner{helperOutput: []byte(`{"version":"0.22.1","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`)},
+			runner:  fakeVIPSRunner{helperOutput: []byte(`{"version":"0.22.1/x","version_number":140738,"capabilities":31,"zlib":true,"jpeg":true,"dngsdk":true,"rawspeed":false,"x3ftools":true}`)},
 			want:    "helper output is invalid",
 		},
 		{
@@ -309,10 +322,10 @@ func TestProbeCodecsFailsClosedForRawGates(t *testing.T) {
 			want:    "not registered",
 		},
 		{
-			name:     "wrong libvips version",
+			name:     "old libvips version",
 			options:  DoctorOptions{LibRawCapabilitiesCommand: "test-libraw-capabilities"},
-			runner:   fakeVIPSRunner{versionOutput: []byte("vips-8.18.4\n")},
-			want:     "must be " + expectedVIPSVersion,
+			runner:   fakeVIPSRunner{versionOutput: []byte("vips-8.17.3\n")},
+			want:     "must be version 8.18 or newer",
 			toolWant: true,
 		},
 		{
@@ -389,7 +402,7 @@ func (runner fakeVIPSRunner) Run(ctx context.Context, _ string, args ...string) 
 		if runner.versionOutput != nil {
 			return runner.versionOutput, nil
 		}
-		return []byte(expectedVIPSVersion + "\n"), nil
+		return []byte(testVIPSVersion + "\n"), nil
 	}
 	if len(args) == 1 && args[0] == "--vips-config" {
 		if runner.rawConfigError != nil {
@@ -455,7 +468,7 @@ func (deadlineVIPSRunner) Run(ctx context.Context, _ string, args ...string) ([]
 		return validLibRawCapabilitiesJSON(), nil
 	}
 	if len(args) == 1 && args[0] == "--version" {
-		return []byte(expectedVIPSVersion + "\n"), nil
+		return []byte(testVIPSVersion + "\n"), nil
 	}
 	if len(args) == 1 && args[0] == "--vips-config" {
 		return []byte("RAW load: libraw_r true\n"), nil
