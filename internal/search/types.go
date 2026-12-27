@@ -22,8 +22,6 @@ const (
 	JobKindEmbedAsset           = "embedding.asset"
 	JobKindPurgeRun             = "embedding.purge"
 	DefaultExpansionLimit       = 250
-	DefaultSearchLimit          = 60
-	MaximumSearchLimit          = 200
 	ResultScopeTTL              = 5 * time.Minute
 	MaximumResultScopeItems     = 200
 	MaximumResultScopeLibraries = 64
@@ -246,9 +244,10 @@ type ActiveScope struct {
 	ProviderState string `json:"-"`
 }
 
+// SearchOptions restricts a search. Without library IDs it covers every library
+// of the user.
 type SearchOptions struct {
 	LibraryIDs []string
-	Limit      int
 }
 
 // ResultScopeActor is the session witness for an opaque saved semantic result.
@@ -305,32 +304,13 @@ func normalizeResultScopeQuery(query string) (string, error) {
 	return query, nil
 }
 
-type Result struct {
-	AssetID     string       `json:"asset_id"`
-	RevisionID  string       `json:"revision_id"`
-	LibraryID   string       `json:"library_id"`
-	LibraryName string       `json:"library_name"`
-	Filename    string       `json:"filename"`
-	Width       int          `json:"width"`
-	Height      int          `json:"height"`
-	CapturedAt  *time.Time   `json:"captured_at,omitempty"`
-	FocalX      float64      `json:"focal_x"`
-	FocalY      float64      `json:"focal_y"`
-	Similarity  float64      `json:"similarity"`
-	RankScore   float64      `json:"rank_score"`
-	SpaceID     string       `json:"space_id"`
-	RunID       string       `json:"run_id"`
-	Derivatives []Derivative `json:"derivatives"`
-}
-
-type Derivative struct {
-	ID        string `json:"id"`
-	Recipe    string `json:"recipe"`
-	Format    string `json:"format"`
-	MediaType string `json:"media_type"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	Bytes     int64  `json:"bytes"`
+// result is one photo that a search found in one index.
+type result struct {
+	AssetID    string
+	RevisionID string
+	LibraryID  string
+	RunID      string
+	SpaceID    string
 }
 
 func normalizeProviderDefinition(value ProviderDefinition) (ProviderDefinition, error) {
@@ -435,10 +415,7 @@ func normalizeVector(values []float32, dimension int) ([]float32, error) {
 }
 
 func normalizeSearchOptions(options SearchOptions) (SearchOptions, error) {
-	if options.Limit == 0 {
-		options.Limit = DefaultSearchLimit
-	}
-	if options.Limit < 1 || options.Limit > MaximumSearchLimit || len(options.LibraryIDs) > 1000 {
+	if len(options.LibraryIDs) > 1000 {
 		return SearchOptions{}, ErrInvalidInput
 	}
 	seen := make(map[string]struct{}, len(options.LibraryIDs))

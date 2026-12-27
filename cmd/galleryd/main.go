@@ -82,7 +82,6 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd doctor embeddings [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd migrate [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd catalog ingest --library-key KEY --file PATH --idempotency-key KEY [--media-type TYPE] [--json]")
-		fmt.Fprintln(stderr, "       galleryd catalog reclaim-derivatives --library-key KEY [--limit N] [--cursor TOKEN] [--confirm DIGEST] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker media [--max-jobs N] [--worker-id ID] [--watch] [--poll-interval DURATION] [--vips-command PATH] [--vipsheader-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker source [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--watch] [--poll-interval DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker embedding [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--expansion-size N] [--purge-size N] [--watch] [--poll-interval DURATION] [--json]")

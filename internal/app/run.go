@@ -108,7 +108,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var galleryService catalog.GalleryService
 	var analysisService analysis.Service
 	var directAnalysisService analysis.DirectService
-	var semanticSearchService search.QueryService
 	var searchResultService search.ResultScopeService
 	var searchResultScopes api.SearchResultScopeResolver
 	var searchResultPool api.SearchResultTransactionPool
@@ -307,10 +306,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if analysisErr != nil {
 			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
 		}
-		semanticSearchService, searchErr = search.NewService(searchRepository, aiSettings)
-		if searchErr != nil {
-			return fmt.Errorf("prepare semantic-search service: %w", searchErr)
-		}
 		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository, aiSettings)
 		if resultErr != nil {
 			return fmt.Errorf("prepare Search result repository: %w", resultErr)
@@ -460,9 +455,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
-			Sources:        sourceService,
-			Gallery:        galleryService,
-			SemanticSearch: semanticSearchService, SearchResults: searchResultService,
+			Sources:            sourceService,
+			Gallery:            galleryService,
+			SearchResults:      searchResultService,
 			SearchResultScopes: searchResultScopes, SearchResultPool: searchResultPool,
 			SearchResultCatalog: searchResultCatalog, EmbeddingAdmin: embeddingAdministration,
 

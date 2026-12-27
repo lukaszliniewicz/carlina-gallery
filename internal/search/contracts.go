@@ -2,8 +2,10 @@ package search
 
 import "context"
 
-type QueryService interface {
-	Search(context.Context, string, string, SearchOptions) ([]Result, error)
+// TextEmbedder turns a query into a vector of the given space. It refuses when
+// the provider of the space has changed since the space was read.
+type TextEmbedder interface {
+	EmbedText(context.Context, Space, string) ([]float32, error)
 }
 
 type AdministrationService interface {

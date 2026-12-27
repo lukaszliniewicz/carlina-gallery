@@ -13,9 +13,9 @@ func TestFuseRankedCandidatesUsesRRFAndStableRepresentative(t *testing.T) {
 	// Asset duplicate is intentionally individually worse than the first hit,
 	// but its two reciprocal-rank contributions must outrank that singleton.
 	candidates := []rankedCandidate{
-		{Result: Result{LibraryID: testResultLibraryID, AssetID: testResultAssetA, RevisionID: testResultRevisionA, RunID: "00000000-0000-4000-8000-000000000031", SpaceID: "00000000-0000-4000-8000-000000000041", Similarity: 0.99}, rank: 1},
-		{Result: Result{LibraryID: testResultLibraryID, AssetID: testResultAssetB, RevisionID: testResultRevisionB, RunID: "00000000-0000-4000-8000-000000000032", SpaceID: "00000000-0000-4000-8000-000000000042", Similarity: 0.10}, rank: 2},
-		{Result: Result{LibraryID: testResultLibraryID, AssetID: testResultAssetB, RevisionID: testResultRevisionB, RunID: "00000000-0000-4000-8000-000000000030", SpaceID: "00000000-0000-4000-8000-000000000040", Similarity: 0.01}, rank: 2},
+		{result: result{LibraryID: testResultLibraryID, AssetID: testResultAssetA, RevisionID: testResultRevisionA, RunID: "00000000-0000-4000-8000-000000000031", SpaceID: "00000000-0000-4000-8000-000000000041"}, rank: 1},
+		{result: result{LibraryID: testResultLibraryID, AssetID: testResultAssetB, RevisionID: testResultRevisionB, RunID: "00000000-0000-4000-8000-000000000032", SpaceID: "00000000-0000-4000-8000-000000000042"}, rank: 2},
+		{result: result{LibraryID: testResultLibraryID, AssetID: testResultAssetB, RevisionID: testResultRevisionB, RunID: "00000000-0000-4000-8000-000000000030", SpaceID: "00000000-0000-4000-8000-000000000040"}, rank: 2},
 	}
 	fused := fuseRankedCandidates(candidates)
 	if len(fused) != 2 || fused[0].AssetID != testResultAssetB || fused[1].AssetID != testResultAssetA {
@@ -25,7 +25,7 @@ func TestFuseRankedCandidatesUsesRRFAndStableRepresentative(t *testing.T) {
 		t.Fatalf("duplicate representative = (%s,%s), want lowest tuple", fused[0].RunID, fused[0].SpaceID)
 	}
 	if fused[0].RevisionID != testResultRevisionB || fused[0].LibraryID != testResultLibraryID {
-		t.Fatalf("duplicate lost revision/library fence: %+v", fused[0].Result)
+		t.Fatalf("duplicate lost revision/library fence: %+v", fused[0].result)
 	}
 }
 

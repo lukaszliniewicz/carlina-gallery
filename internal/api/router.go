@@ -68,7 +68,6 @@ type Dependencies struct {
 	PreviewSettings         PreviewSettings
 	Sources                 source.Service
 	Gallery                 catalog.GalleryService
-	SemanticSearch          search.QueryService
 	SearchResults           search.ResultScopeService
 	SearchResultScopes      SearchResultScopeResolver
 	SearchResultPool        SearchResultTransactionPool

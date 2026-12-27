@@ -9,8 +9,7 @@ const embeddingRevisionJoinSQL = `
 		JOIN LATERAL (
 			WITH keyed_revision AS MATERIALIZED (
 				SELECT candidate.revision_id, candidate.asset_id, candidate.library_id,
-					candidate.blob_id, candidate.state, candidate.source_filename,
-					candidate.width, candidate.height, candidate.captured_at
+					candidate.blob_id, candidate.state
 				FROM carlina.asset_revisions AS candidate
 				WHERE candidate.revision_id = embedding.revision_id
 			)

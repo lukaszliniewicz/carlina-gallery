@@ -123,13 +123,13 @@ func TestSharedEmbeddingFactsPostgreSQL(t *testing.T) {
 		if oldItems != 0 || oldJobs != 0 || remainingFacts != 2 {
 			t.Fatalf("origin cleanup items=%d jobs=%d facts=%d", oldItems, oldJobs, remainingFacts)
 		}
-		scope, err := repo.ActiveRunForLibrary(ctx, f.UserID, f.LibraryID)
+		scope, err := activeScope(ctx, repo, f.UserID, f.LibraryID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		v := make([]float32, 128)
 		v[0] = 1
-		if results, err := repo.SearchExact(ctx, f.UserID, scope, v, 10); err != nil || len(results) != 2 {
+		if results, err := searchPhotos(ctx, repo, f.UserID, scope, v, 10); err != nil || len(results) != 2 {
 			t.Fatalf("search after origin purge=%d %v", len(results), err)
 		}
 		if err := repo.CompleteAsset(ctx, jobs.Lease{JobID: root.ID, WorkerID: root.LeaseOwner, Token: root.LeaseToken}, AssetPayload{RunID: baseline.ID, GenerationToken: payload.GenerationToken, AssetID: f.AssetIDs[0], RevisionID: f.RevisionIDs[0]}, strings.Repeat("a", 64), v); err == nil {

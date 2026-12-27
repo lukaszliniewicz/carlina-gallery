@@ -26,9 +26,9 @@ const (
 )
 
 // TestSharedExactQueryPlan10k is a disposable real-PostgreSQL structural
-// regression for the two exact-search call paths. The one-hot vector exists
-// only to exercise query shape; timings are diagnostic and make no retrieval,
-// WAL, storage, or model-throughput claim.
+// regression for the exact search. The one-hot vector exists only to exercise
+// query shape; timings are diagnostic and make no retrieval, WAL, storage, or
+// model-throughput claim.
 func TestSharedExactQueryPlan10k(t *testing.T) {
 	if os.Getenv("CARLINA_SEARCH_QUERY_PLAN_10K") != "1" {
 		t.Skip("CARLINA_SEARCH_QUERY_PLAN_10K=1 is required for the 10k exact-query plan gate")
@@ -81,31 +81,17 @@ func TestSharedExactQueryPlan10k(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopes, err := repository.ActiveScopes(ctx, fixture.UserID, SearchOptions{LibraryIDs: []string{fixture.LibraryID}, Limit: 1})
+	scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil {
-		t.Fatalf("ActiveScopes: %v", err)
+		t.Fatal(err)
 	}
-	if len(scopes) != 1 {
-		t.Fatalf("ActiveScopes returned %d scopes, want one", len(scopes))
-	}
-	scope := scopes[0]
 	if scope.LibraryID != fixture.LibraryID || scope.RunID != fixture.RunID || scope.Space.ID != fixture.SpaceID || scope.Space.Dimension != sharedExactQueryPlanDimension {
-		t.Fatalf("ActiveScopes returned unexpected current binding: library=%q run=%q space=%q dimension=%d", scope.LibraryID, scope.RunID, scope.Space.ID, scope.Space.Dimension)
+		t.Fatalf("unexpected active index: library=%q run=%q space=%q dimension=%d", scope.LibraryID, scope.RunID, scope.Space.ID, scope.Space.Dimension)
 	}
 	expected := expectedSharedExactQueryResult(t, ctx, p, fixture.RunID)
 	queryVector := make([]float32, sharedExactQueryPlanDimension)
 	queryVector[0] = 1
 	tracer.reset()
-	started := time.Now()
-	apiResults, err := repository.SearchExact(ctx, fixture.UserID, scope, queryVector, 1)
-	apiElapsed := time.Since(started)
-	if err != nil {
-		t.Fatalf("Repository.SearchExact(limit=1): %v", err)
-	}
-	assertSharedExactResult(t, "Repository.SearchExact", apiResults, expected)
-	if err := assertSharedExactPoolProfile(ctx, p, "after SearchExact commit"); err != nil {
-		t.Fatal(err)
-	}
 
 	transaction, err := p.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -116,9 +102,9 @@ func TestSharedExactQueryPlan10k(t *testing.T) {
 		_ = transaction.Rollback(ctx)
 		t.Fatal(err)
 	}
-	started = time.Now()
-	transactionResults, err := searchExactInTransaction(ctx, transaction, fixture.UserID, scope, queryVector, 1)
-	transactionElapsed := time.Since(started)
+	started := time.Now()
+	results, err := searchExactInTransaction(ctx, transaction, fixture.UserID, scope, queryVector, 1)
+	elapsed := time.Since(started)
 	if err != nil {
 		_ = transaction.Rollback(ctx)
 		t.Fatalf("searchExactInTransaction(limit=1): %v", err)
@@ -127,45 +113,29 @@ func TestSharedExactQueryPlan10k(t *testing.T) {
 		_ = transaction.Rollback(ctx)
 		t.Fatal(err)
 	}
-	assertSharedExactResult(t, "searchExactInTransaction", transactionResults, expected)
+	if len(results) != 1 || results[0] != expected {
+		t.Fatalf("searchExactInTransaction() = %+v, want %+v", results, expected)
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatalf("commit read-only exact-search transaction: %v", err)
 	}
 	if err := assertSharedExactPoolProfile(ctx, p, "after searchExactInTransaction commit"); err != nil {
 		t.Fatal(err)
 	}
-	if len(apiResults) != len(transactionResults) {
-		t.Fatalf("exact-search paths returned different result counts: API=%d transaction=%d", len(apiResults), len(transactionResults))
-	}
-	for index := range apiResults {
-		if apiResults[index].AssetID != transactionResults[index].AssetID ||
-			apiResults[index].RevisionID != transactionResults[index].RevisionID ||
-			apiResults[index].Width != transactionResults[index].Width ||
-			apiResults[index].Height != transactionResults[index].Height ||
-			apiResults[index].FocalX != transactionResults[index].FocalX ||
-			apiResults[index].FocalY != transactionResults[index].FocalY {
-			t.Fatalf("exact-search paths disagree at rank %d: API=%+v transaction=%+v", index+1, apiResults[index], transactionResults[index])
-		}
-	}
-
 	coreQueries := tracer.coreQueries()
-	if len(coreQueries) != 2 {
-		t.Fatalf("captured %d actual core exact-search SELECTs, want SearchExact and searchExactInTransaction", len(coreQueries))
+	if len(coreQueries) != 1 {
+		t.Fatalf("captured %d exact-search SELECTs, want one", len(coreQueries))
 	}
-	for index, query := range coreQueries {
-		assertSharedExactQueryContract(t, index+1, query)
-		// Test output is retained as a private VM receipt; the query contains only
-		// synthetic opaque IDs and the one-hot vector, never the database URL.
-		t.Logf("actual core exact-search SELECT %d SQL:\n%s", index+1, query.SQL)
-		t.Logf("actual core exact-search SELECT %d args: %#v", index+1, query.Args)
-	}
-
-	for index, query := range coreQueries {
-		plan, elapsed := explainSharedExactQueryPlan(t, ctx, p, index+1, query)
-		assertSharedExactRevisionPlan(t, index+1, plan)
-		t.Logf("shared exact 10k EXPLAIN path=%d planning_ms=%.3f execution_ms=%.3f elapsed_ms=%.3f", index+1, plan.PlanningMS, plan.ExecutionMS, elapsed.Seconds()*1000)
-	}
-	t.Logf("shared exact 10k result path latency_ms: SearchExact=%.3f searchExactInTransaction=%.3f; no timing threshold", apiElapsed.Seconds()*1000, transactionElapsed.Seconds()*1000)
+	query := coreQueries[0]
+	assertSharedExactQueryContract(t, query)
+	// Test output is retained as a private VM receipt; the query contains only
+	// synthetic opaque IDs and the one-hot vector, never the database URL.
+	t.Logf("exact-search SELECT:\n%s", query.SQL)
+	t.Logf("exact-search SELECT args: %#v", query.Args)
+	plan, explained := explainSharedExactQueryPlan(t, ctx, p, query)
+	assertSharedExactRevisionPlan(t, plan)
+	t.Logf("shared exact 10k EXPLAIN planning_ms=%.3f execution_ms=%.3f elapsed_ms=%.3f", plan.PlanningMS, plan.ExecutionMS, explained.Seconds()*1000)
+	t.Logf("shared exact 10k result latency_ms: %.3f; no timing threshold", elapsed.Seconds()*1000)
 }
 
 type sharedExactQueryTrace struct {
@@ -240,35 +210,19 @@ func openSharedExactQueryPlanPool(ctx context.Context, databaseURL string, trace
 	return pool, nil
 }
 
-func expectedSharedExactQueryResult(t *testing.T, ctx context.Context, pool *pgxpool.Pool, runID string) Result {
+func expectedSharedExactQueryResult(t *testing.T, ctx context.Context, pool *pgxpool.Pool, runID string) result {
 	t.Helper()
-	var result Result
+	var expected result
 	err := pool.QueryRow(ctx, `
-		SELECT member.asset_id::text, member.revision_id::text,
-			revision.width, revision.height, asset.focal_x, asset.focal_y
-		FROM carlina.asset_embeddings AS member
-		JOIN carlina.assets AS asset ON asset.asset_id=member.asset_id AND asset.library_id=member.library_id
-		JOIN carlina.asset_revisions AS revision ON revision.revision_id=member.revision_id AND revision.asset_id=member.asset_id AND revision.library_id=member.library_id
-		WHERE member.run_id=$1::uuid
-		ORDER BY member.asset_id
-		LIMIT 1`, runID).Scan(&result.AssetID, &result.RevisionID, &result.Width, &result.Height, &result.FocalX, &result.FocalY)
+		SELECT asset_id::text, revision_id::text, library_id::text, run_id::text, space_id::text
+		FROM carlina.asset_embeddings
+		WHERE run_id=$1::uuid
+		ORDER BY asset_id
+		LIMIT 1`, runID).Scan(&expected.AssetID, &expected.RevisionID, &expected.LibraryID, &expected.RunID, &expected.SpaceID)
 	if err != nil {
 		t.Fatalf("read deterministic top-result witness: %v", err)
 	}
-	return result
-}
-
-func assertSharedExactResult(t *testing.T, name string, results []Result, expected Result) {
-	t.Helper()
-	if len(results) != 1 {
-		t.Fatalf("%s returned %d results, want one", name, len(results))
-	}
-	result := results[0]
-	if result.AssetID != expected.AssetID || result.RevisionID != expected.RevisionID ||
-		result.Width != expected.Width || result.Height != expected.Height ||
-		result.FocalX != expected.FocalX || result.FocalY != expected.FocalY {
-		t.Fatalf("%s top result identity/geometry=%+v, want asset=%s revision=%s geometry=%dx%d focal=(%.3f,%.3f)", name, result, expected.AssetID, expected.RevisionID, expected.Width, expected.Height, expected.FocalX, expected.FocalY)
-	}
+	return expected
 }
 
 func assertSharedExactPoolProfile(ctx context.Context, pool *pgxpool.Pool, phase string) error {
@@ -293,12 +247,12 @@ func assertSharedExactTransactionProfile(ctx context.Context, transaction pgx.Tx
 	return nil
 }
 
-func assertSharedExactQueryContract(t *testing.T, index int, query sharedExactQueryTrace) {
+func assertSharedExactQueryContract(t *testing.T, query sharedExactQueryTrace) {
 	t.Helper()
 	normalized := normalizedExactSQL(query.SQL)
 	visibility := normalizedExactSQL(access.CurrentAssetSourceVisibilitySQL)
 	if !strings.Contains(normalized, visibility) {
-		t.Fatalf("core exact-search SELECT %d omitted current source visibility", index)
+		t.Fatal("exact-search SELECT omitted current source visibility")
 	}
 	for _, predicate := range []string{
 		"join carlina.embedding_facts as fact",
@@ -306,14 +260,14 @@ func assertSharedExactQueryContract(t *testing.T, index int, query sharedExactQu
 		"order by fact.embedding <=> $5::vector, embedding.asset_id limit $6",
 	} {
 		if !strings.Contains(normalized, predicate) {
-			t.Fatalf("core exact-search SELECT %d omitted %q", index, predicate)
+			t.Fatalf("exact-search SELECT omitted %q", predicate)
 		}
 	}
 	if strings.Contains(normalized, "offset") || strings.Contains(normalized, "derivative") || strings.Contains(normalized, "history") {
-		t.Fatalf("core exact-search SELECT %d widened beyond the current bounded query path", index)
+		t.Fatal("exact-search SELECT widened beyond the current bounded query path")
 	}
 	if len(query.Args) != 6 {
-		t.Fatalf("core exact-search SELECT %d captured %d args, want six", index, len(query.Args))
+		t.Fatalf("exact-search SELECT captured %d args, want six", len(query.Args))
 	}
 }
 
@@ -327,7 +281,7 @@ type sharedExactPlan struct {
 	ExecutionMS float64
 }
 
-func explainSharedExactQueryPlan(t *testing.T, ctx context.Context, pool *pgxpool.Pool, index int, query sharedExactQueryTrace) (sharedExactPlan, time.Duration) {
+func explainSharedExactQueryPlan(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query sharedExactQueryTrace) (sharedExactPlan, time.Duration) {
 	t.Helper()
 	transaction, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -340,7 +294,7 @@ func explainSharedExactQueryPlan(t *testing.T, ctx context.Context, pool *pgxpoo
 	started := time.Now()
 	var raw []byte
 	if err := transaction.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) "+query.SQL, query.Args...).Scan(&raw); err != nil {
-		t.Fatalf("explain actual exact-search query %d: %v", index, err)
+		t.Fatalf("explain actual exact-search query: %v", err)
 	}
 	elapsed := time.Since(started)
 	var documents []map[string]any
@@ -365,15 +319,15 @@ func explainSharedExactQueryPlan(t *testing.T, ctx context.Context, pool *pgxpoo
 	return plan, elapsed
 }
 
-func assertSharedExactRevisionPlan(t *testing.T, index int, plan sharedExactPlan) {
+func assertSharedExactRevisionPlan(t *testing.T, plan sharedExactPlan) {
 	t.Helper()
 	root, ok := plan.Document["Plan"].(map[string]any)
 	if !ok {
-		t.Fatalf("query-plan EXPLAIN path %d omitted its Plan", index)
+		t.Fatal("query-plan EXPLAIN omitted its Plan")
 	}
 	settings, ok := plan.Document["Settings"].(map[string]any)
 	if !ok || settings["jit"] != "off" || settings["join_collapse_limit"] != "4" {
-		t.Fatalf("query-plan EXPLAIN path %d settings=%v, want jit=off and join_collapse_limit=4", index, plan.Document["Settings"])
+		t.Fatalf("query-plan EXPLAIN settings=%v, want jit=off and join_collapse_limit=4", plan.Document["Settings"])
 	}
 	indexedRevisionLookup := false
 	walkSharedExactPlan(root, func(node map[string]any) {
@@ -385,17 +339,17 @@ func assertSharedExactRevisionPlan(t *testing.T, index int, plan sharedExactPlan
 		loops, _ := node["Actual Loops"].(float64)
 		rows, _ := node["Actual Rows"].(float64)
 		if nodeType == "Seq Scan" && loops > 1 {
-			t.Errorf("query-plan EXPLAIN path %d repeats an asset_revisions sequential scan %.0f times", index, loops)
+			t.Errorf("query-plan EXPLAIN repeats an asset_revisions sequential scan %.0f times", loops)
 		}
 		if nodeType == "Index Scan" || nodeType == "Index Only Scan" || nodeType == "Bitmap Heap Scan" {
 			indexedRevisionLookup = true
 			if rows > 1 {
-				t.Errorf("query-plan EXPLAIN path %d indexed asset_revisions lookup returns %.2f rows per loop", index, rows)
+				t.Errorf("query-plan EXPLAIN indexed asset_revisions lookup returns %.2f rows per loop", rows)
 			}
 		}
 	})
 	if !indexedRevisionLookup {
-		t.Fatalf("query-plan EXPLAIN path %d has no indexed asset_revisions lookup", index)
+		t.Fatal("query-plan EXPLAIN has no indexed asset_revisions lookup")
 	}
 }
 

@@ -61,7 +61,7 @@ func TestSearchResultScopePostgreSQLAcceptance(t *testing.T) {
 	}
 	actor := ResultScopeActor{UserID: fixture.UserID, SessionID: sessionID}
 	result, err := resultRepository.CreateResultScope(ctx, ResultScopeCreateInput{
-		Actor: actor, Query: "  family cafe  ", Options: SearchOptions{LibraryIDs: []string{fixture.LibraryID}, Limit: 1},
+		Actor: actor, Query: "  family cafe  ", Options: SearchOptions{LibraryIDs: []string{fixture.LibraryID}},
 	})
 	if err != nil {
 		t.Fatalf("CreateResultScope() error = %v", err)

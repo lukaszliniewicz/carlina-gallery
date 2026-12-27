@@ -24,15 +24,13 @@ import (
 
 func runCatalog(args []string, stdout io.Writer, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("catalog requires a target; supported targets: ingest, reclaim-derivatives")
+		return fmt.Errorf("catalog requires a target; supported target: ingest")
 	}
 	switch args[0] {
 	case "ingest":
 		return runCatalogIngest(args[1:], stdout, stderr)
-	case "reclaim-derivatives":
-		return runCatalogReclaimDerivatives(args[1:], stdout, stderr)
 	default:
-		return fmt.Errorf("unsupported catalog target; supported targets: ingest, reclaim-derivatives")
+		return fmt.Errorf("unsupported catalog target; supported target: ingest")
 	}
 }
 

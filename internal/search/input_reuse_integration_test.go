@@ -117,13 +117,13 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 			t.Fatalf("latest donor=%d %v", latest, err)
 		}
 		purgeReuseRun(t, ctx, repository, jobRepository, fixture, baseline.ID)
-		scope, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+		scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		vector := make([]float32, 128)
 		vector[0] = 1
-		results, err := repository.SearchExact(ctx, fixture.UserID, scope, vector, 10)
+		results, err := searchPhotos(ctx, repository, fixture.UserID, scope, vector, 10)
 		if err != nil || len(results) != 2 {
 			t.Fatalf("independent copy after donor purge: %d %v", len(results), err)
 		}
@@ -347,7 +347,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 
 func assertReuseActiveRun(t *testing.T, ctx context.Context, repository *Repository, fixture embeddingFixture, runID string) {
 	t.Helper()
-	scope, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || scope.RunID != runID {
 		t.Fatalf("active binding=%+v %v want %s", scope, err, runID)
 	}

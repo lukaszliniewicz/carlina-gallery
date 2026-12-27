@@ -69,7 +69,7 @@ func TestRetainedIndexRemovalSerializesActivation(t *testing.T) {
 	if (activationErr == nil) == (removalErr == nil) {
 		t.Fatalf("commands must have one winner: activation=%v removal=%v", activationErr, removalErr)
 	}
-	selected, err := repo.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	selected, err := activeScope(ctx, repo, fixture.UserID, fixture.LibraryID)
 	if err != nil {
 		t.Fatal(err)
 	}
