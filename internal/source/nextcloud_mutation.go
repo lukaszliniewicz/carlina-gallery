@@ -190,7 +190,8 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 		  AND source_grant.state='active' AND connector.provider='nextcloud' AND connector.state='active' AND connector.user_id=binding.created_by
 		  AND owner.state='active' AND membership.state='active' AND membership.role IN ('owner','manager','contributor')
 		  AND EXISTS(SELECT 1 FROM carlina.connector_credentials credential WHERE credential.connector_account_id=connector.connector_account_id AND credential.secret_kind='app_password' AND credential.state='active')
-		FOR UPDATE OF binding,source_grant,policy,connector,owner,membership`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
+		FOR UPDATE OF binding,source_grant,policy,connector,membership
+		FOR SHARE OF owner`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -942,18 +942,18 @@ func LockNextcloudConnectorMutation(ctx context.Context, transaction pgx.Tx, con
 // changes those witnesses or lets the source-grant trigger update the binding.
 // Grant creation holds the shared connector mutation lock before it can add a
 // binding, so this ordered set cannot acquire an unobserved concurrent member.
-func lockNextcloudConnectorSourceBindings(ctx context.Context, transaction pgx.Tx, connectorID string) error {
+func lockNextcloudConnectorSourceBindings(ctx context.Context, transaction pgx.Tx, connectorIDs ...string) error {
 	rows, err := transaction.Query(ctx, `
 		SELECT binding.source_binding_id::text
 		FROM carlina.source_bindings AS binding
 		JOIN carlina.source_grants AS source_grant
 		  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
 		 AND source_grant.source_grant_id = binding.source_binding_id
-		WHERE source_grant.connector_account_id = $1::uuid
+		WHERE source_grant.connector_account_id = ANY($1::uuid[])
 		  AND binding.kind = 'nextcloud_dav'
 		ORDER BY binding.source_binding_id
 		FOR UPDATE OF binding
-	`, connectorID)
+	`, connectorIDs)
 	if err != nil {
 		return fmt.Errorf("lock nextcloud connector source bindings: %w", err)
 	}

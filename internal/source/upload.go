@@ -298,7 +298,8 @@ func (repository *Repository) lockNextcloudUploadAuthority(ctx context.Context, 
 			WHERE credential.connector_account_id = connector.connector_account_id
 			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
 		  )
-		FOR UPDATE OF binding, source_grant, connector, policy, membership, user_record
+		FOR UPDATE OF binding, source_grant, connector, policy, membership
+		FOR SHARE OF user_record
 	`, bindingID, session.User.ID).Scan(
 		&authority.sourceBindingID, &authority.grantID, &authority.connectorID, &authority.canonicalUserID,
 		&authority.loginName, &authority.libraryID, &authority.libraryName, &authority.rootPath, &authority.authorityRevision, &authority.selectionPolicyID,

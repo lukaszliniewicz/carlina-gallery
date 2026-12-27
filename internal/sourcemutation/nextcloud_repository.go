@@ -94,7 +94,8 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		  AND actor_user.state='active' AND actor_membership.state='active' AND actor_membership.role IN ('owner','manager','contributor')
 		  AND credential.state='active' AND position('D' in upper(coalesce(so.permissions,'')))>0
 		  AND coalesce(ca.capabilities #>> '{files,undelete}','false')='true'
-		FOR UPDATE OF a,sa,so,sb,sg,sp,sd,ca,owner_user,owner_membership,actor_user,actor_membership,credential
+		FOR UPDATE OF a,sa,so,sb,sg,sp,sd,ca,owner_membership,actor_membership,credential
+		FOR SHARE OF owner_user,actor_user
 	`, a.assetID, a.libraryID, a.revisionID, actor.UserID, string(in.Operation)).Scan(
 		&t.SourceBindingID, &t.SourceGrantID, &t.ConnectorID, &t.CredentialID, &t.SourceObjectID, &t.FileID, &t.Path, &t.Name, &t.ETag, &t.MediaType, &t.Bytes, &t.ModifiedAt, &t.Permissions,
 		&objectGeneration, &priorMutationID, &authorityRevision, &grantRevision, &attachmentGeneration, new(string), &selectionGeneration, new(string),

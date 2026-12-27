@@ -66,14 +66,16 @@ func (repository *Repository) MoveNextcloudAccounts(ctx context.Context, transac
 	if inUse {
 		return ErrNextcloudAddressInUse
 	}
-	// The same order as when one account is disconnected.
+	// The same order as when one account is disconnected. The folders of all
+	// accounts come in one statement, because workers lock the folders of several
+	// people in the order of their IDs.
 	for _, connectorID := range connectorIDs {
 		if err := LockNextcloudConnectorMutation(ctx, transaction, connectorID); err != nil {
 			return err
 		}
-		if err := lockNextcloudConnectorSourceBindings(ctx, transaction, connectorID); err != nil {
-			return err
-		}
+	}
+	if err := lockNextcloudConnectorSourceBindings(ctx, transaction, connectorIDs...); err != nil {
+		return err
 	}
 	if err := repository.keepRetiredNextcloudPasswords(ctx, transaction, serverURL, ownNetwork); err != nil {
 		return err

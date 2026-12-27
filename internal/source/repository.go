@@ -395,7 +395,8 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		  ON membership.library_id = binding.library_id AND membership.user_id = user_record.user_id
 		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
 		  AND user_record.state = 'active' AND membership.state = 'active'
-		FOR UPDATE OF binding, user_record, membership
+		FOR UPDATE OF binding, membership
+		FOR SHARE OF user_record
 	`, bindingID, session.User.ID).Scan(&kind, &libraryID, &systemRole, &membershipRole, &reconcileJobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
