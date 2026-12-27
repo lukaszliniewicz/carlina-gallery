@@ -188,16 +188,4 @@
     align-items: start;
     gap: 14px;
   }
-
-  .question {
-    display: grid;
-    padding: 16px;
-    gap: 14px;
-    border-radius: 10px;
-    background: var(--panel);
-  }
-
-  .question .secondary-action {
-    background: var(--ground);
-  }
 </style>

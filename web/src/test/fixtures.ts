@@ -47,7 +47,7 @@ export function session(
   };
 }
 
-const config: PublicConfig = {
+export const config: PublicConfig = {
   nextcloud_linking_enabled: false,
   source_management_enabled: false,
   browser_upload_enabled: false,

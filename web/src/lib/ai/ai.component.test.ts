@@ -1,0 +1,177 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fakeServer, status } from '../../test/fake-server';
+import { config, session as signedIn, uuid } from '../../test/fixtures';
+import { session } from '../session.svelte';
+import AISettings from './AISettings.svelte';
+import { extraOf } from './api';
+
+const path = '/api/v1/admin/settings/ai';
+const local = {
+  key: 'local', kind: 'openclip', name: 'Search service', endpoint: 'http://search.home:8096', has_credential: true, timeout_seconds: 60, can_describe: false,
+  models: [{ space_id: uuid(1), name: 'SigLIP2', dimension: 768, state: 'ready', problem: '' }]
+};
+const google = {
+  key: 'google', kind: 'vertex', name: 'Google Cloud', endpoint: '', has_credential: true, timeout_seconds: 60, can_describe: true,
+  models: [{ space_id: uuid(2), name: 'Gemini Embedding 2', dimension: 768, state: 'ready', problem: '' }]
+};
+const cellar = {
+  key: 'cellar', kind: 'openai_compatible', name: 'qwen', endpoint: 'http://ollama.home:11434/v1', has_credential: false, timeout_seconds: 600, can_describe: true,
+  models: [], describes: { model: 'qwen', at_once: 1, extra: { seed: 1 }, problem: '' }
+};
+const search = { space_id: uuid(1), next_space_id: '', ready: 0, waiting: 0, failed: 0, libraries_to_allow: 0 };
+
+function show(providers: unknown[], routes: Record<string, unknown> = {}) {
+  const server = fakeServer({ [`GET ${path}`]: { providers }, [`GET ${path}/search`]: search, ...routes });
+  render(AISettings);
+  return { server, user: userEvent.setup() };
+}
+
+const field = (name: string | RegExp) => screen.getByRole<HTMLInputElement>('textbox', { name });
+
+describe('AI providers', () => {
+  beforeEach(() => {
+    session.current = signedIn();
+    session.config = config;
+  });
+
+  it('connects the search service from an empty page', async () => {
+    const { server, user } = show([], { [`POST ${path}/providers`]: local });
+    await user.type(await screen.findByRole('textbox', { name: 'Address' }), 'http://search.home:8096/');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+
+    expect(await screen.findByRole('heading', { name: 'Search service' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('only seen test pictures');
+    expect(server.calls(`POST ${path}/providers`)[0].body).toEqual({ kind: 'openclip', endpoint: 'http://search.home:8096' });
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Switch search on for a library' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Have photos described' })).toBeNull();
+  });
+
+  it('connects a model that describes photos, and names the models that there are', async () => {
+    const { server, user } = show([], {
+      [`POST ${path}/providers`]: status(422, { error: { code: 'provider_model_not_found', message: 'no', models: ['qwen', 'gemma'] } })
+    });
+    await user.click(await screen.findByRole('radio', { name: /A model that describes photos/ }));
+    await user.type(field('Address'), 'http://ollama.home:11434/v1/');
+    await user.type(screen.getByRole('combobox', { name: 'Name of the model' }), 'quen');
+    await user.click(screen.getByText('More settings'));
+    await user.click(field(/Extra fields/));
+    await user.paste('[1]');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('JSON object');
+    expect(server.calls(`POST ${path}/providers`)).toHaveLength(0);
+
+    await user.clear(field(/Extra fields/));
+    await user.paste('{"seed": 1}');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The provider has no model with this name. It has qwen and gemma.'));
+
+    server.on(`POST ${path}/providers`, cellar);
+    const name = screen.getByRole<HTMLInputElement>('combobox', { name: 'Name of the model' });
+    expect(name.value).toBe('quen');
+    await user.clear(name);
+    await user.type(name, 'qwen');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByText('qwen, for descriptions')).toBeTruthy();
+    expect(server.calls(`POST ${path}/providers`)[1].body).toEqual({
+      kind: 'openai_compatible', endpoint: 'http://ollama.home:11434/v1', model: { id: 'qwen' }, at_once: 1, timeout_seconds: 600, extra: { seed: 1 }
+    });
+    expect(screen.getByRole('link', { name: 'Have photos described' })).toBeTruthy();
+  });
+
+  it('says why a model could not be connected and keeps what was typed', async () => {
+    const refused = status(422, { error: { code: 'provider_no_images', message: 'text only' } });
+    const { user } = show([], { [`POST ${path}/providers`]: refused });
+    await user.click(await screen.findByRole('radio', { name: /Another model/ }));
+    await user.type(field('Address'), 'https://models.example.com');
+    await user.type(screen.getByRole('combobox', { name: 'Name of the model' }), 'text-only');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('cannot see pictures');
+    expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Name of the model' }).value).toBe('text-only');
+  });
+
+  it('changes an address and sends the key only when it was entered again', async () => {
+    const { server, user } = show([local], { [`PUT ${path}/providers/local`]: { ...local, endpoint: 'http://new.home:8096' } });
+    await user.click(await screen.findByRole('button', { name: 'Change' }));
+    await user.clear(field('Address'));
+    await user.type(field('Address'), 'http://new.home:8096');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('http://new.home:8096')).toBeTruthy();
+    expect(server.calls(`PUT ${path}/providers/local`)[0].body).toEqual({ name: 'Search service', endpoint: 'http://new.home:8096', timeout_seconds: 60 });
+  });
+
+  it('changes how a model that describes photos is asked', async () => {
+    const { server, user } = show([cellar], { [`PUT ${path}/providers/cellar`]: { ...cellar, describes: { ...cellar.describes, at_once: 4, extra: undefined } } });
+    await user.click(await screen.findByRole('button', { name: 'Change' }));
+    await user.click(screen.getByText('More settings'));
+    expect(field(/Extra fields/).value).toBe('{"seed":1}');
+    await user.clear(field(/Extra fields/));
+    const atOnce = screen.getByRole('spinbutton', { name: 'Photos at once' });
+    await user.clear(atOnce);
+    await user.type(atOnce, '4');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(server.calls(`PUT ${path}/providers/cellar`)).toHaveLength(1));
+    expect(server.calls(`PUT ${path}/providers/cellar`)[0].body).toEqual({
+      name: 'qwen', endpoint: 'http://ollama.home:11434/v1', timeout_seconds: 600, at_once: 4, extra: {}
+    });
+  });
+
+  it('shows what a check has found', async () => {
+    const { user } = show([cellar], {
+      [`POST ${path}/providers/cellar/check`]: { ...cellar, describes: { ...cellar.describes, problem: 'provider_unusable_answers' } }
+    });
+    await user.click(await screen.findByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText(/not in a form that the gallery can use/)).toBeTruthy();
+    expect(screen.getByText('Not available')).toBeTruthy();
+    expect(screen.queryByText('qwen works.')).toBeNull();
+  });
+
+  it('asks before it removes a provider', async () => {
+    const { server, user } = show([local], { [`DELETE ${path}/providers/local`]: status(204) });
+    await user.click(await screen.findByRole('button', { name: 'Remove' }));
+    const question = within(screen.getByRole('group', { name: 'Remove Search service?' }));
+    expect(question.getByText(/Nobody can search by meaning/)).toBeTruthy();
+    await user.click(question.getByRole('button', { name: 'Cancel' }));
+    expect(server.calls(`DELETE ${path}/providers/local`)).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('group', { name: 'Remove Search service?' })).getByRole('button', { name: 'Remove' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Search service has been removed.');
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+  });
+
+  it('changes the model for search and shows how far it is', async () => {
+    const changing = { ...search, next_space_id: uuid(2), ready: 1200, waiting: 300, libraries_to_allow: 1 };
+    const { server, user } = show([local, google], { [`PUT ${path}/search`]: changing });
+    const present = await screen.findByRole<HTMLInputElement>('radio', { name: /Search service.*in use now/ });
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Change the model' });
+    expect([present.checked, button.disabled]).toEqual([true, true]);
+
+    server.on(`GET ${path}/search`, changing);
+    await user.click(screen.getByRole('radio', { name: /Google Cloud/ }));
+    await user.click(button);
+    expect(await screen.findByText(/Google Cloud is looking at the photos: 1,200 done, 300 to go\./)).toBeTruthy();
+    expect(screen.getByText(/One library has not allowed it/)).toBeTruthy();
+    expect(server.calls(`PUT ${path}/search`)[0].body).toEqual({ space_id: uuid(2) });
+
+    server.on(`PUT ${path}/search`, search);
+    server.on(`GET ${path}/search`, search);
+    await user.click(screen.getByRole('button', { name: 'Stay with Search service' }));
+    await waitFor(() => expect(screen.queryByText(/is looking at the photos/)).toBeNull());
+    expect(server.calls(`PUT ${path}/search`)[1].body).toEqual({ space_id: uuid(1) });
+    expect(present.checked).toBe(true);
+  });
+
+  it('offers no choice between one model', async () => {
+    show([local]);
+    expect(await screen.findByRole('heading', { name: 'Search service' })).toBeTruthy();
+    expect(screen.queryByText('Which model should search use?')).toBeNull();
+  });
+
+  it('takes only a JSON object as extra fields', () => {
+    expect(['', ' {"a": 1} ', '[1]', '1', 'null', '{'].map(extraOf)).toEqual([{}, { a: 1 }, undefined, undefined, undefined, undefined]);
+  });
+});

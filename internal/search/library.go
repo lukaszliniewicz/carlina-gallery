@@ -26,6 +26,7 @@ type LibrarySearch struct {
 
 type LibraryModel struct {
 	SpaceID  string `json:"space_id"`
+	Provider string `json:"provider"`
 	Name     string `json:"name"`
 	External bool   `json:"external"`
 	Works    bool   `json:"works"`
@@ -79,7 +80,7 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 		}
 		result.Models = make([]LibraryModel, len(spaces))
 		for index, space := range spaces {
-			model := LibraryModel{SpaceID: space.ID, Name: space.ProviderName, External: space.External, Works: space.State == "active", Approvals: []consents.Approval{}}
+			model := LibraryModel{SpaceID: space.ID, Provider: space.ProviderKey, Name: space.ProviderName, External: space.External, Works: space.State == "active", Approvals: []consents.Approval{}}
 			allowed, err := readPermissions(ctx, transaction, space.ID, libraryID)
 			if err != nil {
 				return err

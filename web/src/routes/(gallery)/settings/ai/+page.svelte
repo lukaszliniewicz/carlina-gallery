@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { session } from '#lib/session.svelte.ts';
-  import AISettings from '#lib/AISettings.svelte';
+  import AISettings from '#lib/ai/AISettings.svelte';
 </script>
 
-{#if session.current}<AISettings auth={session.current} />{/if}
+<AISettings />

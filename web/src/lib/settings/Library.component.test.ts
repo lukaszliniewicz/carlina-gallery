@@ -1,0 +1,63 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import { fakeServer, status } from '../../test/fake-server';
+import { config, library, session, uuid } from '../../test/fixtures';
+import Library from './Library.svelte';
+
+const consents = `/api/v1/libraries/${library.library_id}/consents`;
+const search = `/api/v1/libraries/${library.library_id}/search`;
+const approvals = [
+  { source_id: '', allowed: false, outdated: false, yours: true },
+  { source_id: uuid(11), allowed: false, outdated: false, yours: false }
+];
+const rented = { provider: 'rented', name: 'Rented model', approvals };
+const google = { provider: 'google', name: 'Google Cloud', approvals };
+const allowed = (one: typeof google) => ({ ...one, approvals: [{ ...approvals[0], allowed: true }, approvals[1]] });
+
+function show(providers: unknown[], searching = false, routes: Record<string, unknown> = {}) {
+  const model = { space_id: uuid(2), provider: 'google', name: 'Google Cloud', external: true, works: true, ready: 0, waiting: 0, failed: 0, approvals };
+  const server = fakeServer({
+    [`GET ${consents}`]: { providers }, [`GET ${search}`]: { enabled: true, paused: false, models: [model] },
+    'GET /api/v1/sources': { sources: [{ source_binding_id: uuid(11), kind: 'nextcloud_dav', connector_display_name: 'Ben', root_path: '/Photos' }] }, ...routes
+  });
+  render(Library, { auth: session(), membership: { ...library, role: 'manager' }, config: { ...config, search_results_enabled: searching } });
+  return { server, user: userEvent.setup() };
+}
+
+describe('what a library lets providers have', () => {
+  it('asks which photos may be described outside the gallery', async () => {
+    const { server, user } = show([rented], false, { [`PUT ${consents}/rented`]: { providers: [allowed(rented)] } });
+    const form = within(await screen.findByRole('group', { name: 'Which photos may Rented model have?' }));
+    expect((await form.findByRole<HTMLInputElement>('checkbox', { name: /Ben, folder Photos/ })).disabled).toBe(true);
+    const save = form.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    expect(save.disabled).toBe(true);
+    await user.click(form.getByRole('checkbox', { name: 'Uploaded photos' }));
+    await user.click(save);
+    await waitFor(() => expect(save.disabled).toBe(true));
+    expect(server.calls(`PUT ${consents}/rented`)[0].body).toEqual({ uploaded: true, source_ids: [] });
+    expect(form.getByRole<HTMLInputElement>('checkbox', { name: 'Uploaded photos' }).checked).toBe(true);
+  });
+
+  it('keeps what was ticked when it could not be saved', async () => {
+    const { user } = show([rented], false, { [`PUT ${consents}/rented`]: status(403, { error: { code: 'consent_forbidden', message: '' } }) });
+    const uploaded = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Uploaded photos' });
+    await user.click(uploaded);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('You cannot decide this');
+    expect(uploaded.checked).toBe(true);
+  });
+
+  it('asks only once about a provider that also searches', async () => {
+    show([google, rented], true);
+    expect(await screen.findByText(/It may also describe the photos/)).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByRole('group', { name: /Which photos may/ })).toHaveLength(2));
+    expect(screen.getAllByRole('group', { name: 'Which photos may Google Cloud have?' })).toHaveLength(1);
+  });
+
+  it('says nothing when no provider needs a consent', async () => {
+    const { server } = show([]);
+    await waitFor(() => expect(server.calls(`GET ${consents}`)).toHaveLength(1));
+    expect(screen.queryByRole('heading')).toBeNull();
+  });
+});

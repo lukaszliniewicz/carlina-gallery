@@ -63,6 +63,19 @@
     overflow-wrap: anywhere;
   }
 
+  /* Whether somebody means it, before something is gone */
+  .question {
+    display: grid;
+    padding: 16px;
+    gap: 14px;
+    border-radius: 10px;
+    background: var(--panel);
+  }
+
+  .question .secondary-action {
+    background: var(--ground);
+  }
+
   /* What is going on, such as how many photos still wait */
   .progress {
     display: grid;
