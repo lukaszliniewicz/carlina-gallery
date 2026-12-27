@@ -80,7 +80,7 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 	f := open(t)
 	ids, _ := f.differentPhotos()
-	album, err := albums.NewRepository(f.pool).Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}

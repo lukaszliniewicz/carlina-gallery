@@ -18,8 +18,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
+
+// Actor is who changes an album. What a program does gets into the changelog.
+type Actor = changelog.Actor
 
 // ErrNotAllowed is the answer to a person who may only look at an album.
 var ErrNotAllowed = errors.New("this person may not change the album")
@@ -33,7 +37,8 @@ const (
 )
 
 type New struct {
-	Name    string `json:"name"`
+	Name string `json:"name"`
+	// Library can be missing if the person has only one.
 	Library string `json:"library"`
 	Private bool   `json:"private"`
 	// Selection makes a smart album, which has the photos that it finds.
@@ -58,39 +63,77 @@ func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 
 // Create adds an album without photos, or a smart one, and returns its ID. Everybody can have albums of
 // their own in a library whose photos they see.
-func (repository *Repository) Create(ctx context.Context, userID string, album New) (id string, err error) {
+func (repository *Repository) Create(ctx context.Context, actor Actor, album New) (id string, err error) {
 	name, err := text(album.Name, maximumName)
 	if err != nil || name == "" {
 		return "", photolist.InputError("an album needs a name of at most 160 letters")
 	}
-	if !isID(album.Library) {
+	if album.Library != "" && !isID(album.Library) {
 		return "", photolist.ErrNotFound
 	}
-	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		var role string
-		if err := transaction.QueryRow(ctx, `
-			SELECT membership.role FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
-			WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
-			FOR SHARE`, album.Library, userID).Scan(&role); err != nil {
-			return missing(err)
-		}
-		if role == "viewer" && !album.Private {
-			return ErrNotAllowed
-		}
-		if album.Selection != nil {
-			if err := photolist.CheckSmartAlbum(ctx, transaction, userID, album.Library, string(album.Selection), album.Private); err != nil {
+	err = repository.begin(ctx, actor, func(transaction pgx.Tx) error {
+		if album.Library == "" {
+			if album.Library, err = onlyLibrary(ctx, transaction, actor.UserID); err != nil {
 				return err
 			}
 		}
-		return transaction.QueryRow(ctx, `
+		if err := mayCreate(ctx, transaction, actor.UserID, album.Library, album.Private); err != nil {
+			return err
+		}
+		if album.Selection != nil {
+			if err := photolist.CheckSmartAlbum(ctx, transaction, actor.UserID, album.Library, string(album.Selection), album.Private); err != nil {
+				return err
+			}
+		}
+		if err := transaction.QueryRow(ctx, `
 			INSERT INTO carlina.albums (library_id, created_by, private, name, selection)
 			VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::jsonb) RETURNING album_id::text`,
-			album.Library, userID, album.Private, name, album.Selection).Scan(&id)
+			album.Library, actor.UserID, album.Private, name, album.Selection).Scan(&id); err != nil {
+			return err
+		}
+		return log(ctx, transaction, actor, id, nil)
 	})
 	return id, failed("create an album", err)
 }
 
-func (repository *Repository) Change(ctx context.Context, userID, id string, change Change) error {
+// onlyLibrary returns the library of a person, or an error that names them all.
+func onlyLibrary(ctx context.Context, transaction pgx.Tx, userID string) (string, error) {
+	rows, _ := transaction.Query(ctx, `
+		SELECT library.library_id::text, library.name FROM carlina.libraries AS library JOIN carlina.library_memberships AS membership USING (library_id)
+		WHERE membership.user_id = $1::uuid AND membership.state = 'active' ORDER BY library.name, library.library_id`, userID)
+	type library struct{ ID, Name string }
+	libraries, err := pgx.CollectRows(rows, pgx.RowToStructByPos[library])
+	if err != nil {
+		return "", err
+	}
+	switch len(libraries) {
+	case 0:
+		return "", photolist.ErrNotFound
+	case 1:
+		return libraries[0].ID, nil
+	}
+	var names strings.Builder
+	for _, library := range libraries {
+		fmt.Fprintf(&names, " %q is %s.", library.Name, library.ID)
+	}
+	return "", photolist.InputError("say in which library, with its ID." + names.String())
+}
+
+func mayCreate(ctx context.Context, transaction pgx.Tx, userID, library string, private bool) error {
+	var role string
+	if err := transaction.QueryRow(ctx, `
+		SELECT membership.role FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
+		WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
+		FOR SHARE`, library, userID).Scan(&role); err != nil {
+		return missing(err)
+	}
+	if role == "viewer" && !private {
+		return ErrNotAllowed
+	}
+	return nil
+}
+
+func (repository *Repository) Change(ctx context.Context, actor Actor, id string, change Change) error {
 	for given, maximum := range map[*string]int{change.Name: maximumName, change.Description: maximumText} {
 		if given == nil {
 			continue
@@ -106,29 +149,17 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 	if change.Order != nil && *change.Order != "date" && *change.Order != "hand" {
 		return photolist.InputError(`the order of an album is "date" or "hand"`)
 	}
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx, album locked) error {
+	return repository.change(ctx, actor, id, func(transaction pgx.Tx, album locked) error {
 		if album.Selection != nil && (change.Order != nil && *change.Order == "hand" || change.Cover != nil && *change.Cover != "") {
 			return errSmart
 		}
 		if change.Private != nil {
-			var mayHide bool
-			if err := transaction.QueryRow(ctx, `
-				SELECT `+photolist.MayHideAlbumSQL+` FROM carlina.albums AS album
-				JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
-				WHERE album.album_id = $1::uuid`, id, userID).Scan(&mayHide); err != nil {
+			if err := mayHide(ctx, transaction, actor.UserID, id, album, *change.Private); err != nil {
 				return err
-			}
-			if !mayHide {
-				return ErrNotAllowed
-			}
-			if album.Selection != nil {
-				if err := photolist.CheckSmartAlbum(ctx, transaction, userID, album.Library, *album.Selection, *change.Private); err != nil {
-					return err
-				}
 			}
 		}
 		if change.Cover != nil && *change.Cover != "" {
-			if err := inAlbum(ctx, transaction, userID, id, *change.Cover); err != nil {
+			if err := inAlbum(ctx, transaction, actor.UserID, id, *change.Cover); err != nil {
 				return err
 			}
 		}
@@ -155,9 +186,28 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 	})
 }
 
-// Delete removes an album for good. Its photos stay.
-func (repository *Repository) Delete(ctx context.Context, userID, id string) error {
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx, _ locked) error {
+// mayHide says whether a person may share an album, or take it back for themselves.
+func mayHide(ctx context.Context, transaction pgx.Tx, userID, id string, album locked, private bool) error {
+	var may bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT `+photolist.MayHideAlbumSQL+` FROM carlina.albums AS album
+		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
+		WHERE album.album_id = $1::uuid`, id, userID).Scan(&may); err != nil {
+		return err
+	}
+	if !may {
+		return ErrNotAllowed
+	}
+	if album.Selection == nil {
+		return nil
+	}
+	return photolist.CheckSmartAlbum(ctx, transaction, userID, album.Library, *album.Selection, private)
+}
+
+// Delete removes an album. Its photos stay. If a program does it, the changelog can
+// bring the album back.
+func (repository *Repository) Delete(ctx context.Context, actor Actor, id string) error {
+	return repository.change(ctx, actor, id, func(transaction pgx.Tx, _ locked) error {
 		_, err := transaction.Exec(ctx, `DELETE FROM carlina.albums WHERE album_id = $1::uuid`, id)
 		return err
 	})
@@ -165,7 +215,7 @@ func (repository *Repository) Delete(ctx context.Context, userID, id string) err
 
 // Move puts photos in front of another one, or at the end, in the given order.
 // Photos that are not in the album are left out.
-func (repository *Repository) Move(ctx context.Context, userID, id string, photoIDs []string, before string) error {
+func (repository *Repository) Move(ctx context.Context, actor Actor, id string, photoIDs []string, before string) error {
 	for _, photoID := range photoIDs {
 		if !isID(photoID) {
 			return photolist.InputError("a photo to move has no valid ID")
@@ -174,12 +224,12 @@ func (repository *Repository) Move(ctx context.Context, userID, id string, photo
 	if slices.Contains(photoIDs, before) {
 		return photolist.InputError("a photo cannot be moved in front of itself")
 	}
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx, album locked) error {
+	return repository.change(ctx, actor, id, func(transaction pgx.Tx, album locked) error {
 		if album.Selection != nil {
 			return errSmart
 		}
 		if before != "" {
-			if err := inAlbum(ctx, transaction, userID, id, before); err != nil {
+			if err := inAlbum(ctx, transaction, actor.UserID, id, before); err != nil {
 				return err
 			}
 		}
@@ -201,14 +251,36 @@ func (repository *Repository) Move(ctx context.Context, userID, id string, photo
 	})
 }
 
-func (repository *Repository) change(ctx context.Context, userID, id string, change func(pgx.Tx, locked) error) error {
-	return failed("change an album", pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		album, err := lock(ctx, transaction, userID, id)
+func (repository *Repository) change(ctx context.Context, actor Actor, id string, change func(pgx.Tx, locked) error) error {
+	return failed("change an album", repository.begin(ctx, actor, func(transaction pgx.Tx) error {
+		album, err := lock(ctx, transaction, actor.UserID, id)
 		if err != nil {
 			return err
 		}
-		return change(transaction, album)
+		if actor.ProgramID == "" {
+			return change(transaction, album)
+		}
+		before, err := read(ctx, transaction, id)
+		if err != nil {
+			return err
+		}
+		if err := change(transaction, album); err != nil {
+			return err
+		}
+		return log(ctx, transaction, actor, id, before)
 	}))
+}
+
+// begin does something in one transaction. The key of a program works until its end.
+func (repository *Repository) begin(ctx context.Context, actor Actor, do func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if actor.ProgramID != "" {
+			if err := changelog.Hold(ctx, transaction, actor); err != nil {
+				return err
+			}
+		}
+		return do(transaction)
+	})
 }
 
 // locked is an album that nobody else changes until the end of the transaction.

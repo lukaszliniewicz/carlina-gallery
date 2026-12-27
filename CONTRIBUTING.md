@@ -22,6 +22,7 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `internal/catalog` | Photos and their versions |
 | `internal/photos`, `internal/photolist` | The list of all photos, and the part of it that a person sees: timeline, folders, filters |
 | `internal/photochanges`, `internal/albums` | Everything that people change about photos, with the way back, and albums |
+| `internal/changelog` | What programs have changed in somebody's name, and how to take it back |
 | `internal/workers`, `internal/media` | Background jobs, reading metadata, making previews, sending photos to AI services |
 | `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
 | `internal/consents` | Which photos an AI service outside the house may have |
