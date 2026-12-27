@@ -123,3 +123,39 @@ func (catalog *BrowserCatalog) OpenPreview(ctx context.Context, userID, previewI
 		Reader: object.Reader, MediaType: "image/jpeg", SHA256: file.SHA256, Bytes: file.Bytes, Length: object.Length,
 	}, nil
 }
+
+// PrepareAnalysisInputs makes the pictures that an analysis of these photos
+// reads. The caller has checked that the user may analyse them. An analysis still
+// takes its pictures from the older derivatives; this goes when it reads the
+// previews.
+func (catalog *BrowserCatalog) PrepareAnalysisInputs(ctx context.Context, libraryID, recipe string, assetIDs []string) error {
+	scope, err := loadExecutableDerivativePolicyScope(ctx, catalog.pool, libraryID)
+	if err != nil {
+		return err
+	}
+	rows, err := catalog.pool.Query(ctx, `
+		SELECT asset_id::text, current_revision_id::text FROM carlina.assets
+		WHERE library_id = $1::uuid AND asset_id = ANY($2::uuid[]) AND state = 'active' AND current_revision_id IS NOT NULL
+		ORDER BY asset_id`, libraryID, assetIDs)
+	if err != nil {
+		return fmt.Errorf("list photos for an analysis: %w", err)
+	}
+	photos, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ AssetID, RevisionID string }])
+	if err != nil {
+		return fmt.Errorf("list photos for an analysis: %w", err)
+	}
+	for _, photo := range photos {
+		err := pgx.BeginFunc(ctx, catalog.pool, func(transaction pgx.Tx) error {
+			_, err := EnsureDerivativeDependencyTx(ctx, transaction, catalog.jobs, DerivativeDependencyRequest{
+				RevisionID: photo.RevisionID, AssetID: photo.AssetID, LibraryID: libraryID, PolicyID: scope.PolicyID,
+				PolicyBindingID: scope.BindingID, PolicyBindingGeneration: scope.Generation,
+				PolicyDefinitionDigest: scope.DefinitionDigest, RecipeKey: recipe, FormatKey: "jpeg",
+			})
+			return err
+		})
+		if err != nil && !errors.Is(err, ErrSourceAuthorityLost) {
+			return fmt.Errorf("prepare the picture for an analysis: %w", err)
+		}
+	}
+	return nil
+}

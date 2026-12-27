@@ -441,6 +441,7 @@ func (repository *Repository) FailDerivative(ctx context.Context, lease jobs.Lea
 	return job, nil
 }
 
+//lint:ignore U1000 Goes with the old preview schedulers.
 func (repository *Repository) enqueueAutomaticDerivatives(ctx context.Context, transaction pgx.Tx, target InspectionTarget) error {
 	if err := requireCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID); err != nil {
 		if errors.Is(err, ErrSourceAuthorityLost) {
@@ -586,6 +587,7 @@ func automaticDerivativeSourceFacts(target InspectionTarget) (derivativepolicy.S
 	}, nil
 }
 
+//lint:ignore U1000 Goes with the old preview schedulers.
 func loadAutomaticV2Variants(ctx context.Context, transaction pgx.Tx, policyID string) ([]derivativeVariant, error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT variant.variant_id::text, recipe.recipe_key, format.format_key,

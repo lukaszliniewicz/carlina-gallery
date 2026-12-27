@@ -420,7 +420,7 @@ func TestAnUploadedPhotoGetsItsPreviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	uploaded, err := ingestor.Ingest(t.Context(), catalog.UploadRequest{
-		LibraryID: f.LibraryID, IdempotencyKey: "upload", Filename: "photo.jpg", MediaType: "image/jpeg",
+		LibraryID: f.LibraryID, IdempotencyKey: "upload", Filename: "photo.jpg", MediaType: "image/jpeg", MaximumBytes: 1 << 20,
 	}, bytes.NewReader(content))
 	if err != nil {
 		t.Fatal(err)

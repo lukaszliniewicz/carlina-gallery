@@ -268,15 +268,3 @@ func persistBrowserNegotiationV3Shape(t *testing.T, ctx context.Context, transac
 		t.Fatal(err)
 	}
 }
-
-func sameNegotiatedFormats(got, want []string) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for index := range got {
-		if got[index] != want[index] {
-			return false
-		}
-	}
-	return true
-}
