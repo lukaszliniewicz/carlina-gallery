@@ -66,7 +66,7 @@ test('a new gallery takes an account, a library and a first photo', async ({ pag
 test('the account and the photo survive new containers', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Username', { exact: true }).fill(account.username);
-  await page.getByLabel('Password', { exact: true }).fill(account.password);
+  await page.getByLabel('Password', { exact: true }).fill(process.env.GALLERY_PASSWORD ?? account.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expectPhoto(page);
 });

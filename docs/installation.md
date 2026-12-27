@@ -45,7 +45,7 @@ services:
 ```
 
 Run `docker compose up --detach` again. You can now add them under **Folders with photos**
-in the settings.
+in the settings, and leave out parts of them there under **Choose folders**.
 
 For drives that you plug in now and then, give the gallery the folder in which they
 appear, with `rslave` at the end, as in `- /media/me:/photos/Drives:ro,rslave`.

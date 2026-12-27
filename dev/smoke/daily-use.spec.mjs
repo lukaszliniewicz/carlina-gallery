@@ -276,6 +276,66 @@ test('every page of the settings opens, and the way back leads to the photos', a
   await expect(tiles(page).first()).toBeVisible();
 });
 
+test('put photos on a map, and open them there', async ({ page }, testInfo) => {
+  // The map server is not a part of this, but the gallery has to let the browser ask it.
+  const pieces = [];
+  await page.route('https://tiles.openfreemap.org/**', (route) => {
+    const { pathname } = new URL(route.request().url());
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (pathname.startsWith('/styles/')) {
+      return route.fulfill({ headers, json: {
+        version: 8,
+        sources: { land: { type: 'vector', tiles: ['https://tiles.openfreemap.org/land/{z}/{x}/{y}.pbf'], maxzoom: 14 } },
+        layers: [
+          { id: 'sea', type: 'background', paint: { 'background-color': '#9cc3d5' } },
+          { id: 'land', type: 'fill', source: 'land', 'source-layer': 'land', paint: { 'fill-color': '#e9e4d4' } }
+        ]
+      } });
+    }
+    if (pathname.startsWith('/land/')) pieces.push(pathname);
+    return route.fulfill({ headers, contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+  });
+  const setMap = async (name) => {
+    await page.goto('/settings/map');
+    await page.getByRole('radio', { name }).check();
+    await button(page, 'Save').click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+  };
+
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  const place = async (action) => {
+    await page.goto(patterns);
+    await expect(tile(page, one)).toBeVisible();
+    await choose(page, one, other);
+    await button(page, 'Change the place').click();
+    await action(page.getByRole('dialog', { name: 'Place of 2 photos' }));
+    await says(page, /2 photos/);
+  };
+  // Far away from the places of the invented library.
+  await place(async (dialog) => {
+    await dialog.getByLabel('Town or region').fill('honolu');
+    await dialog.getByRole('button', { name: /^Honolulu/ }).first().click();
+  });
+
+  await setMap(/OpenFreeMap/);
+  await page.getByRole('link', { name: 'Open the map' }).click();
+  await expect.poll(() => pieces.length).toBeGreaterThan(0);
+  const pin = page.getByRole('button', { name: 'Honolulu, 2 photos', exact: true });
+  await expect(pin).toBeVisible();
+  await picturesOf(pin.locator('img'));
+  await page.screenshot({ path: testInfo.outputPath('map.png') });
+  await fits(page);
+  await pin.click();
+  await expect(tiles(page)).toHaveCount(2);
+  await expect(tile(page, one)).toBeVisible();
+  await expect(tile(page, other)).toBeVisible();
+
+  await place((dialog) => dialog.getByRole('button', { name: 'Use the place from the file again' }).click());
+  await setMap(/No map/);
+  await page.goto('/places');
+  await expect(page.getByRole('link', { name: 'Choose a map' })).toBeVisible();
+});
+
 test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {
   const inside = '/?words=';
   const names = { all: ['beach', 'cake', 'mountains', 'office'], without: ['beach', 'mountains'] };

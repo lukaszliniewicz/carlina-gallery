@@ -21,11 +21,10 @@ There is no release, and an update can require a new, empty database.
 
 ## What I am working on
 
-1. Simpler settings pages.
-2. Speed with libraries of well over 100,000 photos.
-3. An easier interface for everyday use, on a phone too.
-4. An MCP server through which an assistant can do whatever the web interface
+1. An MCP server through which an assistant can do whatever the web interface
    can, including tagging a whole library.
+2. Search by meaning that makes better use of the hardware it has.
+3. The first release.
 
 ## Try it
 
