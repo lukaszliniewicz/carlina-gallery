@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"golang.org/x/sync/semaphore"
 )
@@ -77,6 +78,8 @@ type MediaOptions struct {
 	DerivativeTransformer      DerivativeTransformer
 	DerivativeBatchTransformer DerivativeBatchTransformer
 	DeepZoomTransformer        DeepZoomTransformer
+	Previews                   *previews.Repository
+	PreviewRenderer            PreviewRenderer
 	MaximumDerivativeBytes     int64
 	MaximumDecodeBytes         int64
 	MaximumSourcePixels        int64
@@ -450,6 +453,8 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processDerivative(jobContext, job, summary)
 	case "media.derivative_operation":
 		return worker.processDerivativeOperation(jobContext, job, summary)
+	case previews.JobKind:
+		return worker.processPreview(jobContext, job, summary)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:
