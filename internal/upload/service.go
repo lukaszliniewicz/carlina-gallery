@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -167,14 +168,43 @@ func (repository *Repository) Create(ctx context.Context, session identity.Sessi
 	content io.Reader,
 ) (Status, error) {
 	destination := strings.ToLower(strings.TrimSpace(request.DestinationID))
+	if content == nil {
+		return Status{}, ErrInvalidInput
+	}
+	sent := &sentContent{source: content}
+	var status Status
+	var err error
 	switch {
 	case strings.HasPrefix(destination, DestinationKindManagedOriginals+":"):
-		return repository.CreateManaged(ctx, session, request, content)
+		status, err = repository.CreateManaged(ctx, session, request, sent)
 	case strings.HasPrefix(destination, DestinationKindNextcloudDAV+":"):
-		return repository.createNextcloud(ctx, session, request, content)
+		status, err = repository.createNextcloud(ctx, session, request, sent)
 	default:
 		return Status{}, ErrInvalidInput
 	}
+	switch {
+	case err == nil || sent.err == nil || errors.Is(err, ErrTooLarge):
+		return status, err
+	case errors.Is(sent.err, os.ErrDeadlineExceeded):
+		return Status{}, context.DeadlineExceeded
+	default:
+		return Status{}, ErrInterrupted
+	}
+}
+
+// sentContent remembers whether the browser stopped sending. That is not a
+// failure of the gallery.
+type sentContent struct {
+	source io.Reader
+	err    error
+}
+
+func (content *sentContent) Read(buffer []byte) (int, error) {
+	count, err := content.source.Read(buffer)
+	if err != nil && !errors.Is(err, io.EOF) {
+		content.err = err
+	}
+	return count, err
 }
 
 // CreateManaged prepares an actor-scoped durable intent, streams into the
@@ -229,7 +259,7 @@ func (repository *Repository) CreateManaged(ctx context.Context, session identit
 		if errors.Is(ingestErr, context.DeadlineExceeded) {
 			return Status{}, context.DeadlineExceeded
 		}
-		return Status{}, ErrFailed
+		return Status{}, failed(ingestErr)
 	}
 
 	return database.Retry(ctx, func() (Status, error) {

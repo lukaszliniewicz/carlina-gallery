@@ -8,6 +8,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -348,12 +349,13 @@ func writeSourceError(writer http.ResponseWriter, request *http.Request, depende
 	case errors.Is(err, source.ErrConflict):
 		writeError(writer, request, http.StatusConflict, "source_conflict", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
+		dependencies.Logger.Warn(operation, "request_id", requestID(request), "error", observability.Cause(err))
 		writeError(writer, request, http.StatusGatewayTimeout, "source_timeout", "the source did not respond before the request deadline")
 	case errors.Is(err, source.ErrRemote):
-		dependencies.Logger.Warn(operation, "request_id", requestID(request), "error", err)
+		dependencies.Logger.Warn(operation, "request_id", requestID(request), "error", observability.Cause(err))
 		writeError(writer, request, http.StatusBadGateway, "source_remote_failed", "the upstream source could not complete the request")
 	default:
-		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", err)
+		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", observability.Cause(err))
 		writeError(writer, request, http.StatusInternalServerError, "source_operation_failed", "the source operation could not be completed")
 	}
 }

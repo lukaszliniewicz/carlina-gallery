@@ -391,7 +391,7 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 		return prepared, Status{}, ErrFailed
 	}
 	if err := verified.Publication.Publish(ctx, transaction); err != nil {
-		return prepared, Status{}, ErrFailed
+		return prepared, Status{}, failed(err)
 	}
 	status, err := scanStatus(transaction.QueryRow(ctx, `
 		UPDATE carlina.upload_intents
@@ -498,7 +498,7 @@ func (repository *Repository) handleNextcloudPublishError(ctx context.Context, s
 		if !verified.Publication.Valid() {
 			status, err := repository.Get(ctx, session, prepared.UploadID)
 			if err != nil {
-				return Status{}, ErrFailed
+				return Status{}, failed(err)
 			}
 			return status, ErrConflict
 		}
@@ -518,12 +518,12 @@ func (repository *Repository) handleNextcloudPublishError(ctx context.Context, s
 		}
 		status, err := repository.Get(ctx, session, prepared.UploadID)
 		if err != nil {
-			return Status{}, ErrFailed
+			return Status{}, failed(err)
 		}
 		// Publication ambiguity is durable and recoverable only when the client
 		// repeats this exact idempotent POST. Do not acknowledge it as accepted,
 		// because a status poll alone cannot drive remote reconciliation.
-		return status, ErrFailed
+		return status, failed(publishErr)
 	}
 	if errors.Is(publishErr, nextcloud.ErrUnauthorized) || errors.Is(publishErr, nextcloud.ErrDAVForbidden) {
 		return Status{}, ErrForbidden
@@ -558,7 +558,7 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 		}
 		// This has to come before every other lock, as in recordNextcloudVerified.
 		if err := publication.Publish(ctx, transaction); err != nil {
-			return Status{}, ErrFailed
+			return Status{}, failed(err)
 		}
 	}
 	if err := repository.requireCurrentSession(ctx, transaction, session, true); err != nil {
@@ -628,6 +628,6 @@ func mapSourceError(err error) error {
 	case errors.Is(err, source.ErrTooLarge):
 		return ErrTooLarge
 	default:
-		return ErrFailed
+		return failed(err)
 	}
 }

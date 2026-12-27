@@ -695,7 +695,7 @@ func TestUploadDAVFileBoundsResponsesAndDoesNotExposeSecrets(t *testing.T) {
 			ParentPath: testDAVUploadParent, FinalPath: testDAVUploadFinal, StagingPath: testDAVUploadStaging, StagingSuffix: testDAVUploadStagingSuffix,
 			Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl",
 		})
-		if !errors.Is(err, ErrDAVUnavailable) || strings.Contains(err.Error(), remoteSecret) || strings.Contains(err.Error(), string(testDAVUploadPassword())) {
+		if !errors.Is(err, ErrDAVUnavailable) || !strings.Contains(err.Error(), "HTTP status 500") || strings.Contains(err.Error(), remoteSecret) || strings.Contains(err.Error(), string(testDAVUploadPassword())) {
 			t.Fatalf("unsafe remote error = %v", err)
 		}
 	})

@@ -4,13 +4,18 @@ package upload
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
 	"testing/iotest"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 )
 
 func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
@@ -70,8 +75,9 @@ func TestAnUploadThatHasExpiredGoesOnPostgreSQL(t *testing.T) {
 		DestinationID: fixture.destination(t), Filename: "late.png", DeclaredMedia: "image/png",
 		IdempotencyKey: "late", RequestID: "late",
 	}
-	if _, err := fixture.uploads.CreateManaged(fixture.ctx, fixture.actor, request, iotest.ErrReader(errors.New("the connection is gone"))); err == nil {
-		t.Fatal("half a file was taken")
+	half := io.MultiReader(bytes.NewReader(content[:20]), iotest.ErrReader(errors.New("the connection is gone")))
+	if _, err := fixture.uploads.Create(fixture.ctx, fixture.actor, request, half); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("half a file = %v, want ErrInterrupted", err)
 	}
 	if _, err := fixture.pool.Exec(fixture.ctx, `UPDATE carlina.upload_intents SET updated_at = updated_at - interval '25 hours'
 		WHERE actor_user_id = $1::uuid`, fixture.actor.User.ID); err != nil {
@@ -84,6 +90,31 @@ func TestAnUploadThatHasExpiredGoesOnPostgreSQL(t *testing.T) {
 	if err != nil || status.State != StateInspecting {
 		t.Fatalf("the upload was sent again = %+v, %v", status, err)
 	}
+}
+
+func TestAFailedUploadKeepsItsCausePostgreSQL(t *testing.T) {
+	fixture := newInspectionLeaseFixture(t)
+	full := &fs.PathError{Op: "write", Path: "/originals/half", Err: errors.New("no space left on device")}
+	uploads, err := NewWithOptions(fixture.pool, brokenIngestor{full}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = uploads.Create(fixture.ctx, fixture.actor, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
+		DestinationID: fixture.destination(t), Filename: "full.png", DeclaredMedia: "image/png",
+		IdempotencyKey: "full", RequestID: "full",
+	}, strings.NewReader("a photo"))
+	if !errors.Is(err, ErrFailed) || !errors.Is(err, full) {
+		t.Fatalf("Create() = %v, want ErrFailed with its cause", err)
+	}
+}
+
+type brokenIngestor struct{ err error }
+
+func (brokenIngestor) BackendKey() string { return "broken" }
+
+func (ingestor brokenIngestor) Ingest(context.Context, catalog.UploadRequest, io.Reader) (catalog.IngestResult, error) {
+	return catalog.IngestResult{}, ingestor.err
 }
 
 func (f inspectionLeaseFixture) destination(t *testing.T) string {

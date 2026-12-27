@@ -14,6 +14,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
 const (
@@ -283,7 +285,7 @@ func (client *Client) mkcolDAVChunkedUpload(ctx context.Context, userID, loginNa
 	case http.StatusNotFound:
 		return false, ErrDAVNotFound
 	default:
-		return false, ErrDAVUnavailable
+		return false, davUnavailable(response.StatusCode)
 	}
 }
 
@@ -316,7 +318,7 @@ func (client *Client) propfindDAVChunkedUploadCollection(ctx context.Context, us
 	case http.StatusMultiStatus:
 	default:
 		client.discardDAVUploadBody(response.Body)
-		return davChunkedUploadCollection{}, ErrDAVUnavailable
+		return davChunkedUploadCollection{}, davUnavailable(response.StatusCode)
 	}
 	document, err := io.ReadAll(io.LimitReader(response.Body, davChunkedUploadListingBytes+1))
 	if err != nil || len(document) > davChunkedUploadListingBytes {
@@ -475,7 +477,7 @@ func (client *Client) putDAVChunkedUploadChunk(ctx context.Context, userID, logi
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		return ErrDAVConflict
 	default:
-		return ErrDAVUnavailable
+		return davUnavailable(response.StatusCode)
 	}
 }
 
@@ -507,7 +509,7 @@ func (client *Client) moveDAVChunkedUploadFile(ctx context.Context, userID, logi
 	case http.StatusConflict, http.StatusPreconditionFailed, http.StatusNoContent:
 		return ErrDAVConflict
 	default:
-		return ErrDAVUnavailable
+		return davUnavailable(response.StatusCode)
 	}
 }
 
@@ -577,7 +579,7 @@ func (client *Client) propfindDAVChunkedUploadFinal(ctx context.Context, userID,
 	case http.StatusMultiStatus:
 	default:
 		client.discardDAVUploadBody(response.Body)
-		return davUploadObject{}, ErrDAVUnavailable
+		return davUploadObject{}, davUnavailable(response.StatusCode)
 	}
 	document, err := io.ReadAll(io.LimitReader(response.Body, maxDAVResponseBytes+1))
 	if err != nil || len(document) > maxDAVResponseBytes {
@@ -697,7 +699,7 @@ func (source *davChunkedUploadSource) read(length int64) ([]byte, error) {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, ErrDAVPrecondition
 		}
-		return nil, ErrDAVUnavailable
+		return nil, fmt.Errorf("%w: %s", ErrDAVUnavailable, observability.Cause(err))
 	}
 	source.remaining -= length
 	if source.hash != nil {

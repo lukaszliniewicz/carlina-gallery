@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -206,14 +209,18 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, context.Canceled):
+			writeError(writer, request, http.StatusServiceUnavailable, "download_interrupted", "the download was interrupted")
 		case errors.Is(err, catalog.ErrNotFound):
 			writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
 		case errors.Is(err, catalog.ErrPlaceWithheld):
 			writeError(writer, request, http.StatusForbidden, photolist.PlaceWithheld, "this file says exactly where the photo was taken, which this library does not show to you")
 		case errors.Is(err, storage.ErrRangeNotSatisfiable):
 			writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is not satisfiable")
+		case errors.Is(err, source.ErrRemote), errors.Is(err, context.DeadlineExceeded):
+			writeSourceError(writer, request, dependencies, "open an original", err)
 		default:
-			dependencies.Logger.Error("open gallery object", "request_id", requestID(request), "error", err)
+			dependencies.Logger.Error("open gallery object", "request_id", requestID(request), "error", observability.Cause(err))
 			writeError(writer, request, http.StatusInternalServerError, "gallery_delivery_failed", "the gallery object could not be opened")
 		}
 		return
@@ -245,7 +252,7 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 	written, err := sendBody(writer, delivery.Reader, delivery.Length)
 	if err != nil {
 		dependencies.Logger.Warn("original download ended early", "request_id", requestID(request),
-			"expected_bytes", delivery.Length, "sent_bytes", written, "error", err)
+			"expected_bytes", delivery.Length, "sent_bytes", written, "error", observability.Cause(err))
 	}
 }
 

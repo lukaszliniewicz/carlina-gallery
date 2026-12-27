@@ -1,6 +1,9 @@
 package nextcloud
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // DAVUploadStage is the closed set of meaningful stages in a Nextcloud
 // upload. It is deliberately value-only: it never carries a path, URL,
@@ -56,8 +59,8 @@ func (family DAVUploadConflictFamily) Valid() bool {
 }
 
 // DAVUploadError carries only a closed stage and, for conflict-like errors, a
-// closed family. Its wrapped cause remains one of the existing safe sentinels
-// so errors.Is keeps the established adapter contract.
+// closed family. Its cause is an error of this package, which never repeats an
+// answer of the server.
 type DAVUploadError struct {
 	stage  DAVUploadStage
 	family DAVUploadConflictFamily
@@ -68,7 +71,7 @@ func (err *DAVUploadError) Error() string {
 	if err == nil {
 		return "nextcloud DAV upload failed"
 	}
-	return "nextcloud DAV upload failed"
+	return fmt.Sprintf("nextcloud DAV upload failed at %s: %v", err.stage, err.cause)
 }
 
 func (err *DAVUploadError) Unwrap() error {

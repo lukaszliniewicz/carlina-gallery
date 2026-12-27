@@ -347,7 +347,7 @@ func TestTheAnswerToADeleteOrMove(t *testing.T) {
 				}
 				coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: testDAVBinder{client: client}, slots: make(chan struct{}, 1)}
 				execution, err := coordinator.PreflightAndExecuteNextcloudMutation(t.Context(), request, func(context.Context) error { return nil })
-				if !errors.Is(err, test.want) || client.deleted+client.restored != 1 || execution.Publication == nil {
+				if !errors.Is(err, test.want) || !strings.Contains(err.Error(), test.answer.Error()) || client.deleted+client.restored != 1 || execution.Publication == nil {
 					t.Fatalf("PreflightAndExecuteNextcloudMutation() = %+v, %v after %d requests, want %v", execution, err, client.deleted+client.restored, test.want)
 				}
 			})

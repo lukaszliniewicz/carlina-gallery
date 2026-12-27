@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
@@ -240,10 +240,12 @@ func writeUploadError(writer http.ResponseWriter, request *http.Request, depende
 		writeError(writer, request, http.StatusConflict, "upload_conflict", "the upload conflicts with an existing request or file")
 	case errors.Is(err, upload.ErrUnsupported):
 		writeError(writer, request, http.StatusConflict, "upload_not_cancellable", "the upload can no longer be cancelled")
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, upload.ErrInterrupted), errors.Is(err, context.Canceled):
+		writeError(writer, request, http.StatusBadRequest, "upload_interrupted", "the file did not arrive completely")
+	case errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, upload.ErrFailed):
 		writeError(writer, request, http.StatusGatewayTimeout, "upload_timeout", "the upload did not complete before its deadline")
 	default:
-		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", fmt.Errorf("upload operation failed: %w", err))
+		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", observability.Cause(err))
 		writeError(writer, request, http.StatusInternalServerError, "upload_failed", "the upload could not be completed")
 	}
 }

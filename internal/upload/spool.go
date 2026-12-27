@@ -7,12 +7,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
 const (
@@ -39,6 +42,11 @@ var (
 
 	errSpoolFactsMismatch = errors.New("upload spool facts mismatch")
 )
+
+// spoolFailure says what went wrong, without the path.
+func spoolFailure(err error) error {
+	return fmt.Errorf("%w: %s", ErrSpoolUnavailable, observability.Cause(err))
+}
 
 // Spool keeps browser-upload bytes available across a process restart while a
 // provider publication or source materialization is retried. Its root and all
@@ -92,11 +100,11 @@ func NewSpool(root string) (*Spool, error) {
 	}
 	if created {
 		if err := syncSpoolDirectory(parent); err != nil {
-			return nil, ErrSpoolUnavailable
+			return nil, spoolFailure(err)
 		}
 	}
 	if err := syncSpoolDirectory(root); err != nil {
-		return nil, ErrSpoolUnavailable
+		return nil, spoolFailure(err)
 	}
 	return &Spool{root: root}, nil
 }
@@ -171,7 +179,7 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 			break
 		}
 		if readErr != nil {
-			return SpoolObject{}, ErrSpoolUnavailable
+			return SpoolObject{}, spoolFailure(readErr)
 		}
 		if read == 0 {
 			return SpoolObject{}, ErrSpoolUnavailable
@@ -181,13 +189,13 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 		return SpoolObject{}, ErrInvalidContent
 	}
 	if err := temporary.Chmod(spoolFileMode); err != nil {
-		return SpoolObject{}, ErrSpoolUnavailable
+		return SpoolObject{}, spoolFailure(err)
 	}
 	if err := temporary.Sync(); err != nil {
-		return SpoolObject{}, ErrSpoolUnavailable
+		return SpoolObject{}, spoolFailure(err)
 	}
 	if err := temporary.Close(); err != nil {
-		return SpoolObject{}, ErrSpoolUnavailable
+		return SpoolObject{}, spoolFailure(err)
 	}
 	closed = true
 
@@ -199,16 +207,16 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 	linkErr := os.Link(temporaryPath, finalPath)
 	if linkErr == nil {
 		if err := os.Remove(temporaryPath); err != nil {
-			return SpoolObject{}, ErrSpoolUnavailable
+			return SpoolObject{}, spoolFailure(err)
 		}
 		cleanup = false
 		if err := syncSpoolDirectory(spool.root); err != nil {
-			return SpoolObject{}, ErrSpoolUnavailable
+			return SpoolObject{}, spoolFailure(err)
 		}
 		return result, nil
 	}
 	if !errors.Is(linkErr, os.ErrExist) {
-		return SpoolObject{}, ErrSpoolUnavailable
+		return SpoolObject{}, spoolFailure(linkErr)
 	}
 
 	matching, verifyErr := spool.matches(ctx, result)
@@ -220,7 +228,7 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 	}
 	// RemoveUnused goes by this time.
 	if err := os.Chtimes(finalPath, time.Time{}, time.Now()); err != nil {
-		return SpoolObject{}, ErrSpoolUnavailable
+		return SpoolObject{}, spoolFailure(err)
 	}
 	return result, nil
 }
@@ -269,10 +277,10 @@ func (spool *Spool) Remove(ctx context.Context, token string) error {
 		return ErrSpoolUnavailable
 	}
 	if err := os.Remove(objectPath); err != nil {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	if err := syncSpoolDirectory(spool.root); err != nil {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	return nil
 }
@@ -285,7 +293,7 @@ func (spool *Spool) RemoveUnused(ctx context.Context, cutoff time.Time) error {
 	}
 	entries, err := os.ReadDir(spool.root)
 	if err != nil {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -299,14 +307,14 @@ func (spool *Spool) RemoveUnused(ctx context.Context, cutoff time.Time) error {
 			continue
 		}
 		if err != nil {
-			return ErrSpoolUnavailable
+			return spoolFailure(err)
 		}
 		if err := os.Remove(filepath.Join(spool.root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return ErrSpoolUnavailable
+			return spoolFailure(err)
 		}
 	}
 	if err := syncSpoolDirectory(spool.root); err != nil {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	return nil
 }
@@ -320,7 +328,7 @@ func (spool *Spool) createTemporary(token string) (*os.File, string, error) {
 	path := filepath.Join(spool.root, name)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, spoolFileMode)
 	if err != nil {
-		return nil, "", ErrSpoolUnavailable
+		return nil, "", spoolFailure(err)
 	}
 	info, err := file.Stat()
 	if err != nil || !validSpoolFile(info) {
@@ -333,10 +341,10 @@ func (spool *Spool) createTemporary(token string) (*os.File, string, error) {
 
 func (spool *Spool) removeTemporary(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	if err := syncSpoolDirectory(spool.root); err != nil {
-		return ErrSpoolUnavailable
+		return spoolFailure(err)
 	}
 	return nil
 }
@@ -350,7 +358,7 @@ func (spool *Spool) matches(ctx context.Context, expected SpoolObject) (bool, er
 		return false, err
 	}
 	if err := file.Close(); err != nil {
-		return false, ErrSpoolUnavailable
+		return false, spoolFailure(err)
 	}
 	return true, nil
 }
@@ -375,7 +383,7 @@ func (spool *Spool) openExpected(ctx context.Context, expected SpoolObject) (*os
 		return nil, ErrSpoolMissing
 	}
 	if err != nil {
-		return nil, ErrSpoolUnavailable
+		return nil, spoolFailure(err)
 	}
 	info, err := file.Stat()
 	if err != nil || !validSpoolFile(info) || !os.SameFile(linkedInfo, info) {
@@ -473,7 +481,7 @@ func writeSpoolBytes(ctx context.Context, file *os.File, contents []byte) (int, 
 		}
 		written += count
 		if err != nil {
-			return written, ErrSpoolUnavailable
+			return written, spoolFailure(err)
 		}
 		if count == 0 {
 			return written, ErrSpoolUnavailable

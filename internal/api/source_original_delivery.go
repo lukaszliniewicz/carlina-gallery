@@ -34,12 +34,11 @@ func openGalleryOriginal(request *http.Request, dependencies Dependencies, sessi
 					Method: request.Method, Range: request.Header.Get("Range"),
 				})
 			if err != nil {
-				// Provider paths, responses and credentials never enter gallery logs.
 				if errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrForbidden) ||
 					errors.Is(err, source.ErrChanged) || errors.Is(err, source.ErrConflict) {
 					return catalog.Delivery{}, catalog.ErrNotFound
 				}
-				return catalog.Delivery{}, fmt.Errorf("authorized source original could not be opened")
+				return catalog.Delivery{}, err
 			}
 			delivery := authorization.Delivery
 			valid := original.Body != nil && original.ETag == authorization.ETag &&

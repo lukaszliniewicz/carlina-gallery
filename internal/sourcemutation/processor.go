@@ -1,15 +1,18 @@
 package sourcemutation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
@@ -97,6 +100,9 @@ type NextcloudMutationAdapter interface {
 type Processor struct {
 	repository *Repository
 	adapter    NextcloudMutationAdapter
+	// ErrorOutput is told why a photo did not go into the trash or come back,
+	// unless it is nil. It gets no names, paths or addresses.
+	ErrorOutput io.Writer
 }
 
 func NewProcessor(repository *Repository, adapter NextcloudMutationAdapter) (*Processor, error) {
@@ -107,34 +113,47 @@ func NewProcessor(repository *Repository, adapter NextcloudMutationAdapter) (*Pr
 }
 
 func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) error {
+	cause, err := p.process(ctx, job)
+	if !errors.Is(err, cause) {
+		cause = errors.Join(cause, err)
+	}
+	if cause != nil && p.ErrorOutput != nil {
+		fmt.Fprintf(p.ErrorOutput, "moving a photo into the trash or back did not work, job %s: %s\n", job.ID, observability.Cause(cause)) //nolint:errcheck
+	}
+	return err
+}
+
+// process also returns what Nextcloud, or the way to it, had to say. That can be
+// the reason for a new attempt, and is then not an error of the job.
+func (p *Processor) process(ctx context.Context, job jobs.Job) (cause, err error) {
 	id, ok := mutationIDFromJob(job)
 	if !ok {
-		return ErrInvalidPayload
+		return nil, ErrInvalidPayload
 	}
 	payload, err := decodePayload(job.Payload)
 	if err != nil || payload.MutationID != id {
-		return ErrInvalidPayload
+		return nil, ErrInvalidPayload
 	}
 	kind, err := p.targetKind(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if kind == "managed_original" {
-		return p.repository.ProcessSourceMutation(ctx, job)
+		return nil, p.repository.ProcessSourceMutation(ctx, job)
 	}
 	if kind != "nextcloud_dav" {
-		return ErrInvalidPayload
+		return nil, ErrInvalidPayload
 	}
 	req, reconcile, err := p.beginNextcloudRequest(ctx, job, id, payload.ExecutionGeneration)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if reconcile && req.Disconnected {
 		err = p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
 		if errors.Is(err, ErrRemoteTruthUncertain) {
-			return p.deferNextcloudReconciliation(ctx, job, id)
+			return err, p.deferNextcloudReconciliation(ctx, job, id)
 		}
-		return err
+		return nil, err
 	}
 	var execution NextcloudMutationExecution
 	started := reconcile
@@ -151,6 +170,7 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 			return nil
 		})
 	}
+	cause = err
 	switch {
 	case errors.Is(err, ErrRefused):
 		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
@@ -172,9 +192,9 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 	// Nextcloud can also be switched off or move before its answer is stored.
 	// Then a later look has to find out what happened.
 	if started && errors.Is(err, ErrRemoteTruthUncertain) {
-		return p.deferNextcloudReconciliation(ctx, job, id)
+		return cmp.Or(cause, err), p.deferNextcloudReconciliation(ctx, job, id)
 	}
-	return err
+	return cause, err
 }
 
 func (p *Processor) targetKind(ctx context.Context, id string) (string, error) {

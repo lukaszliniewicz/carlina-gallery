@@ -3,6 +3,7 @@ package upload
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -32,10 +33,13 @@ var (
 	// ErrInvalidContent means the bounded source bytes do not match the declared
 	// or filename-derived image format.
 	ErrInvalidContent = errors.New("upload content is not a supported image")
-	// ErrFailed is a redacted operational failure. The classified durable code
-	// is retained only in the intent ledger.
+	// ErrFailed comes with a cause for the log, which a browser does not get.
 	ErrFailed = errors.New("upload could not be completed")
+	// ErrInterrupted means that the browser stopped sending the file.
+	ErrInterrupted = errors.New("the browser stopped sending the file")
 )
+
+func failed(cause error) error { return fmt.Errorf("%w: %w", ErrFailed, cause) }
 
 // storedFailure returns the error for an upload that already failed, so that
 // sending the same file again gives the same answer as the first time.
