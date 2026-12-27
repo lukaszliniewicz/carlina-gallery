@@ -23,7 +23,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
@@ -81,7 +80,6 @@ type Dependencies struct {
 	CaptureDate             capturedate.Service
 	LocationAuthority       locationauthority.Service
 	CandidateBackfill       catalog.CandidateBackfillService
-	BackgroundPregeneration catalog.BackgroundPregenerationService
 	Tags                    tags.Service
 	Albums                  albums.Service
 	SmartAlbums             smartalbums.Service
@@ -89,7 +87,6 @@ type Dependencies struct {
 	LibraryPreferences      librarypreferences.Service
 	PhotoSurfacePreferences photosurfacepreferences.Service
 	Retention               retention.Service
-	DerivativePolicy        derivativepolicy.Service
 	ManagedPurge            managedpurge.Service
 	SourceMutation          sourcemutation.Service
 	Logger                  *slog.Logger
@@ -225,7 +222,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
 	registerLocationAuthorityRoutes(mux, dependencies)
 	registerCandidateBackfillRoutes(mux, dependencies)
-	registerBackgroundPregenerationRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)
 	registerAnalysisRoutes(mux, dependencies)
 	registerGalleryAnalysisRoute(mux, dependencies)
@@ -236,7 +232,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerLibraryPreferenceRoutes(mux, dependencies)
 	registerPhotoSurfacePreferenceRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
-	registerDerivativePolicyRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerSourceMutationRoutes(mux, dependencies)
 	registerPlacesResultRoutes(mux, dependencies)

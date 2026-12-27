@@ -1,38 +1,26 @@
 <script lang="ts">
-  import type { Membership } from './auth';
-  import type { BackgroundPregenerationStatus } from './background-pregeneration';
   import {
-    buildPreparationActivityRows,
-    type PreparationStatusState,
+    sourceActivityRow,
     type SourcePreparationActivityState,
     type SourcePreparationStageState
   } from './preparation-activity';
   import type { SourceBinding } from './sources';
 
   let {
-    memberships,
     sources,
     sourcePreparationStates,
-    sourcePreparationStageStates,
-    backgroundStates,
-    sourcesEnabled
+    sourcePreparationStageStates
   }: {
-    memberships: Membership[];
     sources: SourceBinding[];
     sourcePreparationStates: Record<string, SourcePreparationActivityState>;
     sourcePreparationStageStates: Record<string, SourcePreparationStageState>;
-    backgroundStates: Record<string, PreparationStatusState<BackgroundPregenerationStatus>>;
-    sourcesEnabled: boolean;
   } = $props();
 
-  const rows = $derived(buildPreparationActivityRows({
-    memberships,
-    sources,
-    sourcePreparationStates,
-    sourcePreparationStageStates,
-    backgroundStates,
-    sourcesEnabled
-  }));
+  const rows = $derived(sources.map((source) => sourceActivityRow(
+    source,
+    sourcePreparationStates[source.id],
+    sourcePreparationStageStates[source.id]
+  )));
 
   function focusTarget(event: MouseEvent, targetID: string) {
     const target = document.getElementById(targetID);
@@ -45,22 +33,17 @@
 
 <article class="settings-card preparation-activity-card" aria-labelledby="preparation-activity-title">
   <h2 id="preparation-activity-title">Preparation activity</h2>
-  <p class="settings-note">Source intake and recent-photo settings are reported separately.</p>
-  {#if rows.length === 0}
-    <p class="settings-note">No preparation activity is available for the libraries you manage.</p>
-  {:else}
-    <ul class="preparation-activity-list">
-      {#each rows as row (row.key)}
-        <li>
-          <div>
-            <strong>{row.title}</strong>
-            <span>{row.detail}</span>
-          </div>
-          <a class="quiet-action" href={`#${row.targetID}`} onclick={(event) => focusTarget(event, row.targetID)}>{row.targetLabel}</a>
-        </li>
-      {/each}
-    </ul>
-  {/if}
+  <ul class="preparation-activity-list">
+    {#each rows as row (row.key)}
+      <li>
+        <div>
+          <strong>{row.title}</strong>
+          <span>{row.detail}</span>
+        </div>
+        <a class="quiet-action" href={`#${row.targetID}`} onclick={(event) => focusTarget(event, row.targetID)}>{row.targetLabel}</a>
+      </li>
+    {/each}
+  </ul>
 </article>
 
 <style>
@@ -69,8 +52,7 @@
     gap: 0.8rem;
   }
 
-  .preparation-activity-card h2,
-  .preparation-activity-card p {
+  .preparation-activity-card h2 {
     margin: 0;
   }
 

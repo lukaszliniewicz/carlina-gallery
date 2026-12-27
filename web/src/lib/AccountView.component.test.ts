@@ -30,7 +30,6 @@ describe('account sources', () => {
     let release = () => {};
     let loads = 0;
     fakeServer({
-      [`GET /api/v1/libraries/${library.library_id}/derivative-policy`]: status(503),
       [`GET /api/v1/sources/${source.id}/selection`]: status(503),
       'GET /api/v1/sources': async () => {
         if (++loads > 1) await new Promise<void>((resolve) => (release = resolve));

@@ -7,11 +7,10 @@
     type CPUMaintenance, type SearchIndexRun, type SearchProvider, type SearchSpace, type EmbeddingProcessingSource
   } from './library-semantic-search';
 
-  let { auth, membership, enabled, policyState, onopenproviders }: {
+  let { auth, membership, enabled, onopenproviders }: {
     auth: AuthenticatedSession;
     membership: Membership;
     enabled: boolean;
-    policyState: 'active' | 'inactive' | 'loading' | 'unavailable';
     onopenproviders?: () => void;
   } = $props();
 
@@ -54,7 +53,7 @@
   const indexActionLabel = $derived(`${updatingSelectedIndex ? 'Update' : 'Build'} ${cloudSelected ? 'Google Cloud search index' : selectedSpace && isRecommendedCPUSpace(selectedSpace) ? 'CPU search index' : 'selected model’s index'}`);
   const buildingRun = $derived(runs.find((run) => run.state === 'building'));
   const canEnableMaintenance = $derived(Boolean(activeRun && isRecommendedCPUSpace(activeRun.space) &&
-    ['ready', 'ready_partial'].includes(activeRun.state) && policyState === 'active' &&
+    ['ready', 'ready_partial'].includes(activeRun.state) &&
     activeRun.space.state === 'active' && providers.some((provider) => provider.id === activeRun.space.provider_id && provider.state === 'active' && !provider.requires_disclosure)));
   const busy = $derived(loading || mutating);
 
@@ -187,7 +186,7 @@
 
   async function act(action: 'build' | 'cancel' | 'activate' | 'purge', run?: SearchIndexRun) {
     if (!canManage || !fresh || busy || disposed) return;
-    if (action === 'build' && (!selectedSpace || !selectedReady || policyState !== 'active' || buildingRun || ((optionalSelected || requiresDisclosure) && !cloudApproved) || (requiresDisclosure && !allowManaged && !selectedSources.length))) return;
+    if (action === 'build' && (!selectedSpace || !selectedReady || buildingRun || ((optionalSelected || requiresDisclosure) && !cloudApproved) || (requiresDisclosure && !allowManaged && !selectedSources.length))) return;
     if (action !== 'build' && (!run || (action !== 'purge' && !isBrowserSearchSpace(run.space)))) return;
     if (action === 'activate' && run && !isRecommendedCPUSpace(run.space) && (!cloudApproved || selectedSpaceID !== run.space.id)) return;
     if (action === 'purge' && (!run || run.active || purgeRunID !== run.id || !['ready', 'ready_partial', 'failed', 'cancelled'].includes(run.state))) return;
@@ -270,9 +269,6 @@
         </select>
       </label>
       {#if !selectedReady}<p class="index-note">The selected provider is not ready. Check its connection in provider settings, then refresh status.</p>{/if}
-      {#if policyState === 'inactive'}<p class="index-note">Activate this library’s image-preparation policy before building an index.</p>
-      {:else if policyState === 'loading'}<p class="index-note">Checking the library’s image-preparation policy…</p>
-      {:else if policyState === 'unavailable'}<p class="index-note">The image-preparation policy could not be checked. Reload the library settings before building.</p>{/if}
       <fieldset class="processing-scope" disabled={busy}>
         <legend>Photos to index</legend>
         <label class="index-auto-use"><input type="checkbox" bind:checked={allowManaged} onchange={() => { cloudApproved = false; }} /><span>Include photos uploaded directly to Carlina</span></label>
@@ -293,7 +289,7 @@
       <p class="index-note">Changing the model, dimensions or preprocessing creates a separate index. A model you haven’t used needs new embeddings for every eligible photo; matching saved embeddings can be reused when switching back. Existing previews and originals are kept.</p>
       {#if activeRun}<p class="index-note">Your current index stays usable while the replacement builds. It will be retained for switching back; its matching model must still be available. Remove retained indexes below when you no longer need them.</p>{/if}
       <label class="index-auto-use"><input type="checkbox" bind:checked={autoActivate} disabled={busy} /><span>Use the new index automatically when ready</span></label>
-      <button class="primary-action" type="button" onclick={() => void act('build')} disabled={busy || !fresh || !selectedReady || policyState !== 'active' || Boolean(buildingRun) || ((optionalSelected || requiresDisclosure) && !cloudApproved) || (requiresDisclosure && !allowManaged && !selectedSources.length)}>{mutating ? 'Updating…' : indexActionLabel}</button>
+      <button class="primary-action" type="button" onclick={() => void act('build')} disabled={busy || !fresh || !selectedReady || Boolean(buildingRun) || ((optionalSelected || requiresDisclosure) && !cloudApproved) || (requiresDisclosure && !allowManaged && !selectedSources.length)}>{mutating ? 'Updating…' : indexActionLabel}</button>
       <details class="index-details"><summary>Model and input details</summary>
         {#if cloudSelected}<p>Gemini Embedding 2 · 768 dimensions · Google’s global endpoint. Uses stripped, full-frame catalogue JPEGs up to 768 pixels and raw text queries.</p>
         {:else if isRecommendedCPUSpace(selectedSpace)}<p>SigLIP2 ViT-B/16 · 768 dimensions. Uses stripped, full-frame catalogue JPEGs up to 768 pixels; the model preprocesses them at 224 × 224.</p>

@@ -1,25 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Membership } from './auth';
-import type { BackgroundPregenerationStatus } from './background-pregeneration';
-import { buildPreparationActivityRows } from './preparation-activity';
+import { sourceActivityRow, type SourcePreparationActivityState, type SourcePreparationStageState } from './preparation-activity';
 import type { SourceBinding, SourcePreparation, SourcePreparationStages } from './sources';
-
-const membership: Membership = {
-  library_id: 'library-one',
-  library_key: 'one',
-  library_name: 'One',
-  role: 'owner',
-  location_precision: 'exact',
-  revision: 1
-};
 
 const source: SourceBinding = {
   id: 'source-one',
   source_binding_id: 'source-one',
-  library_id: membership.library_id,
-  library_key: membership.library_key,
-  library_name: membership.library_name,
+  library_id: 'library-one',
+  library_key: 'one',
+  library_name: 'One',
   kind: 'nextcloud_dav',
   state: 'active',
   runtime_available: true,
@@ -73,44 +62,26 @@ const sourcePreparationStages: SourcePreparationStages = {
   failed: 1
 };
 
-const background: BackgroundPregenerationStatus = {
-  generation: 2,
-  mode: 'selected',
-  recipes: ['micro', 'dense', 'catalogue', 'lightbox'],
-  formats: ['avif', 'jpeg'],
-  recent_days: 30,
-  recent_limit: 1000,
-  lightbox_recent_limit: 100,
-  max_outstanding: 64,
-  max_schedule_per_pass: 2
-};
+const clean: SourcePreparationStageState = { state: 'clean', stages: sourcePreparationStages };
 
-function rows(overrides: Partial<Parameters<typeof buildPreparationActivityRows>[0]> = {}) {
-  return buildPreparationActivityRows({
-    memberships: [membership],
-    sources: [source],
-    sourcePreparationStates: { [source.id]: { state: 'ready', preparation: sourcePreparation } },
-    sourcePreparationStageStates: { [source.id]: { state: 'clean', stages: sourcePreparationStages } },
-    backgroundStates: { [membership.library_id]: { state: 'ready', status: background } },
-    sourcesEnabled: true,
-    ...overrides
-  });
+function row(
+  activity: SourcePreparationActivityState = { state: 'ready', preparation: sourcePreparation },
+  stages: SourcePreparationStageState = clean
+) {
+  return sourceActivityRow(source, activity, stages);
 }
 
 describe('preparation activity projection', () => {
-  it('keeps source accounting and background configuration distinct', () => {
-    const result = rows();
-    expect(result).toHaveLength(2);
-    expect(result[0]?.detail).toContain('Discovery observed 1000 records.');
-    expect(result[0]?.detail).toContain('accounted for all selected photos');
-    expect(result[0]?.detail).toContain('previews may still be processing');
-    expect(result[1]?.detail).toContain('configured for selected');
-    expect(result[1]?.detail).toContain('not a claim that work is active or complete');
-    expect(result.map((row) => row.detail).join(' ')).not.toMatch(/%|\bETA\b|caught up/i);
+  it('reports what was accounted for without claiming that photos are ready', () => {
+    const { detail } = row();
+    expect(detail).toContain('Discovery observed 1000 records.');
+    expect(detail).toContain('accounted for all selected photos');
+    expect(detail).toContain('previews may still be processing');
+    expect(detail).not.toMatch(/%|\bETA\b|caught up/i);
   });
 
   it('describes clean source-stage evidence as overlapping facts, not readiness progress', () => {
-    const detail = rows()[0]?.detail;
+    const { detail } = row();
     expect(detail).toContain('2 queued, 970 cached, 4 being inspected, 960 Catalogue-ready, and 1 failed');
     expect(detail).toContain('can overlap');
     expect(detail).toContain('not a percentage, total, or final-readiness measure');
@@ -118,14 +89,10 @@ describe('preparation activity projection', () => {
   });
 
   it('withholds source-stage counts while refreshing and never treats zero as evidence', () => {
-    const detail = rows({
-      sourcePreparationStageStates: {
-        [source.id]: {
-          state: 'refreshing',
-          stages: { ...sourcePreparationStages, projection_state: 'refreshing', queued: 0, cached: 0, inspecting: 0, catalogue_ready: 0, failed: 0 }
-        }
-      }
-    })[0]?.detail;
+    const { detail } = row(undefined, {
+      state: 'refreshing',
+      stages: { ...sourcePreparationStages, projection_state: 'refreshing', queued: 0, cached: 0, inspecting: 0, catalogue_ready: 0, failed: 0 }
+    });
     expect(detail).toContain('being recalculated');
     expect(detail).toContain('counts are withheld');
     expect(detail).not.toContain('0 queued');
@@ -136,73 +103,31 @@ describe('preparation activity projection', () => {
     ['loading', 'is loading'],
     ['unavailable', 'is unavailable']
   ] as const)('describes source-stage %s without retaining old counts', (state, wording) => {
-    const detail = rows({
-      sourcePreparationStageStates: { [source.id]: { state } }
-    })[0]?.detail;
+    const { detail } = row(undefined, { state });
     expect(detail).toContain(`Current stage evidence ${wording}`);
     expect(detail).not.toContain('970 cached');
   });
 
-  it.each([
-    ['off', 'configured Off'],
-    ['policy_refinement', 'Follow and refine is configured'],
-    ['policy', 'configured to follow the image policy'],
-    ['selected', 'configured for selected'],
-    ['all', 'configured for all policy-authorized']
-  ] as const)('describes background mode %s only as configuration', (mode, wording) => {
-    const status: BackgroundPregenerationStatus = {
-      ...background,
-      mode,
-      recipes: mode !== 'selected' ? [] : background.recipes,
-      formats: mode !== 'selected' ? [] : background.formats
-    };
-    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status } } })[1]?.detail;
-    expect(detail).toContain(wording);
-    expect(detail).not.toMatch(/currently preparing|completed all|caught up/i);
-  });
-
-  it('mentions the bounded lightbox set only when the selected profile includes it', () => {
-    const withoutLightbox: BackgroundPregenerationStatus = {
-      ...background,
-      recipes: ['micro', 'dense', 'catalogue'],
-      lightbox_recent_limit: 100
-    };
-    const detail = rows({ backgroundStates: { [membership.library_id]: { state: 'ready', status: withoutLightbox } } })[1]?.detail;
-    expect(detail).not.toContain('lightbox previews');
-  });
-
   it('does not copy private source presentation fields into a summary row', () => {
-    const row = rows()[0]!;
-    expect(`${row.title} ${row.detail}`).not.toContain(source.root_path);
-    expect(`${row.title} ${row.detail}`).not.toContain(source.root_reference);
-    expect(row.targetID).toBe('source-settings');
+    const { title, detail, targetID } = row();
+    expect(`${title} ${detail}`).not.toContain(source.root_path);
+    expect(`${title} ${detail}`).not.toContain(source.root_reference);
+    expect(targetID).toBe('source-settings');
   });
 
   it('refuses to attribute a preparation to a different discovery scan', () => {
     const mismatched = { ...sourcePreparation, scan_id: 'older-scan' };
-    const detail = rows({
-      sourcePreparationStates: { [source.id]: { state: 'ready', preparation: mismatched } }
-    })[0]?.detail;
+    const { detail } = row({ state: 'ready', preparation: mismatched });
     expect(detail).toContain('loading for the current discovery');
     expect(detail).not.toContain('accounted for all');
   });
 
   it('distinguishes loading, unavailable, and authoritative absence', () => {
-    const loading = rows({ sourcePreparationStates: { [source.id]: { state: 'loading' } } })[0]?.detail;
-    const unavailable = rows({ sourcePreparationStates: { [source.id]: { state: 'unavailable' } } })[0]?.detail;
-    const none = rows({ sourcePreparationStates: { [source.id]: { state: 'none' } } })[0]?.detail;
+    const loading = row({ state: 'loading' }).detail;
+    const unavailable = row({ state: 'unavailable' }).detail;
+    const none = row({ state: 'none' }).detail;
     expect(loading).toContain('is loading');
     expect(unavailable).toContain('is unavailable');
     expect(none).toContain('has not been started');
-
-    const backgroundUnavailable = rows({
-      backgroundStates: { [membership.library_id]: { state: 'unavailable' } }
-    })[1]?.detail;
-    expect(backgroundUnavailable).toContain('configuration is unavailable');
-  });
-
-  it('omits inaccessible domains supplied as empty, capability-gated inputs', () => {
-    expect(rows({ memberships: [], sources: [], sourcesEnabled: false })).toEqual([]);
-    expect(rows({ memberships: [] })).toHaveLength(1);
   });
 });
