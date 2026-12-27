@@ -2325,37 +2325,6 @@ kbd {
   font-size: 13px;
 }
 
-.map-layer-control {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.3);
-}
-
-.map-layer-control button {
-  min-height: 34px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 8px;
-  color: var(--ink-soft);
-  background: transparent;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.map-layer-control button.active {
-  color: var(--purple-deep);
-  background: var(--purple-soft);
-}
-
-.map-layer-control button:disabled {
-  cursor: not-allowed;
-  opacity: 0.42;
-}
-
 .places-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 330px);
@@ -2384,6 +2353,11 @@ kbd {
   position: absolute;
   inset: 0;
   height: 100%;
+}
+
+/* MapLibre's boxes stay white in the dark theme. */
+.map-canvas .maplibregl-ctrl-attrib {
+  color: #333;
 }
 
 .map-state {
@@ -2442,31 +2416,6 @@ kbd {
   backdrop-filter: blur(12px);
   font-size: 10px;
   pointer-events: none;
-}
-
-.map-profile-attribution {
-  position: absolute;
-  z-index: 3;
-  top: 14px;
-  left: 14px;
-  max-width: min(430px, calc(100% - 84px));
-  max-height: calc(100% - 28px);
-  padding: 6px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  border-radius: 8px;
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(37, 33, 39, 0.68);
-  backdrop-filter: blur(12px);
-  font-size: 10px;
-  line-height: 1.35;
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
-
-.map-profile-attribution a {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .places-results {

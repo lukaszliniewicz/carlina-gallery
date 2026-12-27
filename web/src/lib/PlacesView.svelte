@@ -11,11 +11,12 @@
   import { formatCaptureMetadata } from './capture-facts';
   import { formatsForRecipe, initialRequestFormats, nextFallbackFormat } from './derivative-renditions';
   import {
-    getMapConfig,
+    findPhotoArea,
+    getMap,
     getMapViewport,
+    mapFont,
     MAPLIBRE_WORKER_URL,
     normalizeMapBounds,
-    type MapConfig,
     type MapFeature,
     type MapViewport,
     type RawMapBounds
@@ -72,7 +73,8 @@
     ondynamicmembershipchange = () => {},
     onbrowsetimeline = () => {},
     restoreCamera = null,
-    onrestoreconsumed = () => {}
+    onrestoreconsumed = () => {},
+    onchoosemap
   }: {
     filterToken?: string;
     getFilterToken?: (force: boolean, signal?: AbortSignal) => Promise<string>;
@@ -103,6 +105,8 @@
     onbrowsetimeline?: (resultID: string, cameraSnapshot: PlacesCameraSnapshot) => void;
     restoreCamera?: PlacesCameraSnapshot | null;
     onrestoreconsumed?: () => void;
+    /** Opens the map setting. Only administrators have it. */
+    onchoosemap?: () => void;
   } = $props();
 
   type MapState = 'loading' | 'ready' | 'disabled' | 'webgl-unavailable' | 'error';
@@ -110,9 +114,9 @@
 
   let mapContainer: HTMLDivElement;
   let map: MapLibreMap | undefined;
-  let mapConfig = $state<MapConfig | null>(null);
   let mapState = $state<MapState>('loading');
   let message = $state('Preparing the map…');
+  let incompleteMap = $state(false);
   let features = $state<MapFeature[]>([]);
   let selectedID = $state('');
   let currentMapFilterToken = $state('');
@@ -179,12 +183,13 @@
 
     async function initialize() {
       try {
-        const configuredMap = await getMapConfig();
-        mapConfig = configuredMap;
-        if (!configuredMap.enabled || !configuredMap.profile) {
+        const { style_url: style } = await getMap();
+        if (!style) {
           clearMapAuthority();
           mapState = 'disabled';
-          message = 'No open-map profile is configured yet.';
+          message = onchoosemap
+            ? 'Choose a map to see where your photos were taken.'
+            : 'An administrator can choose a map in the settings.';
           if (initialRestore) focusPlacesHeadingSoon();
           return;
         }
@@ -195,7 +200,6 @@
           if (initialRestore) focusPlacesHeadingSoon();
           return;
         }
-        const profile = configuredMap.profile;
 
         await runMapInitialization(
           async (signal) => {
@@ -215,23 +219,11 @@
 
             const mapOptions: MapOptions = {
               container: mapContainer,
-              style: profile.style_url,
-              center: profile.center,
-              zoom: profile.initial_zoom,
+              style,
+              center: initialRestore?.center ?? [0, 20],
+              zoom: initialRestore?.zoom ?? 1,
               attributionControl: false
             };
-            if (initialRestore) {
-              mapOptions.center = initialRestore.center;
-              mapOptions.zoom = Math.min(profile.max_zoom ?? 22, Math.max(profile.min_zoom ?? 0, initialRestore.zoom));
-            }
-            if (profile.bounds) {
-              mapOptions.maxBounds = [
-                [profile.bounds[0], profile.bounds[1]],
-                [profile.bounds[2], profile.bounds[3]]
-              ];
-            }
-            if (profile.min_zoom !== undefined) mapOptions.minZoom = profile.min_zoom;
-            if (profile.max_zoom !== undefined) mapOptions.maxZoom = profile.max_zoom;
             const activeMap = new Map(mapOptions);
             map = activeMap;
             activeMap.addControl(new NavigationControl({ showCompass: false }), 'top-right');
@@ -239,26 +231,20 @@
             await waitForMapLoad(activeMap, signal);
             if (signal.aborted || componentDisposed || map !== activeMap) return;
             activeMap.on('error', () => {
-              if (componentDisposed || map !== activeMap) return;
-              clearMapAuthority();
-              map = undefined;
-              try {
-                activeMap.remove();
-              } catch {
-                // A resource failure can leave only part of MapLibre initialized.
-              }
-              mapState = 'error';
-              message = 'The configured map style or resources could not be loaded. Check the map configuration and try again.';
+              incompleteMap = true;
             });
             installPhotoLayers(activeMap);
             mapState = 'ready';
             message = filterToken || getFilterToken
-              ? 'Showing authorized photo locations.'
-              : 'The basemap is ready. Sign in to load authorized photo locations.';
-            if (filterToken || getFilterToken) void refreshViewport();
-            activeMap.on('moveend', () => {
-              if (filterToken || getFilterToken) void refreshViewport();
-            });
+              ? 'Looking for photos…'
+              : 'Sign in to see your photos.';
+            if (!filterToken && !getFilterToken) return;
+            activeMap.on('moveend', () => void refreshViewport());
+            // The map is there, so a slow answer here must not count as one that does not load.
+            void (async () => {
+              if (!initialRestore && await showAllPhotos(activeMap, initializationController.signal)) return;
+              if (!componentDisposed && map === activeMap) void refreshViewport();
+            })();
           },
           { signal: initializationController.signal }
         );
@@ -275,13 +261,32 @@
         }
         mapState = 'error';
         message = error instanceof MapInitializationTimeoutError
-          ? 'The map did not finish initializing. Check the configured style and try again.'
+          ? 'The map takes too long to load.'
           : error instanceof MapStyleLoadError
-            ? 'The configured map style could not be loaded.'
-            : 'Places could not load its map configuration.';
+            ? 'The map could not be loaded from its server.'
+            : 'The map could not be started.';
         if (initialRestore) focusPlacesHeadingSoon();
       } finally {
         consumeRestoreSnapshot();
+      }
+    }
+
+    /** Goes to the part of the world where the photos are, unless somebody has moved the map already. */
+    async function showAllPhotos(activeMap: MapLibreMap, signal: AbortSignal): Promise<boolean> {
+      let moved = false;
+      activeMap.once('movestart', () => (moved = true));
+      try {
+        const token = getFilterToken ? await getFilterToken(false, signal) : filterToken;
+        const area = token ? await findPhotoArea(token, fetch, signal) : null;
+        if (moved) return true;
+        if (!area || componentDisposed || map !== activeMap) return false;
+        const camera = activeMap.cameraForBounds([area.west, area.south, area.east, area.north], { padding: 60, maxZoom: 10 });
+        if (!camera) return false;
+        activeMap.jumpTo(camera);
+        return true;
+      } catch {
+        // The world view that is already there will do.
+        return false;
       }
     }
 
@@ -337,7 +342,7 @@
         return true;
       } catch {
         if (componentDisposed || generation !== viewportRequestGeneration) return false;
-        message = 'Authorized photo locations could not be loaded.';
+        message = 'The places of your photos could not be loaded.';
         return false;
       } finally {
         if (viewportRequestController === requestController) viewportRequestController = null;
@@ -501,7 +506,11 @@
       type: 'symbol',
       source: 'carlina-photos',
       filter: ['==', ['get', 'kind'], 'cluster'],
-      layout: { 'text-field': ['to-string', ['get', 'count']], 'text-size': 11 },
+      layout: {
+        'text-field': ['to-string', ['get', 'count']],
+        'text-font': mapFont(activeMap.getStyle().layers),
+        'text-size': 11
+      },
       paint: { 'text-color': '#ffffff' }
     });
     activeMap.addLayer({
@@ -553,7 +562,7 @@
     centreOnFeature(feature);
     if (feature.properties.kind === 'cluster') {
       const currentZoom = map?.getZoom() ?? 0;
-      const maximumZoom = Math.min(22, mapConfig?.profile?.max_zoom ?? 22);
+      const maximumZoom = Math.min(22, map?.getMaxZoom() ?? 22);
       if (currentZoom < maximumZoom - 0.001) {
         const targetZoom = Math.min(maximumZoom, currentZoom + 2);
         moveMap(feature.geometry.coordinates, targetZoom);
@@ -936,46 +945,39 @@
 
 <section class="places-heading" aria-labelledby="places-title">
   <div>
-    <span class="eyebrow">Location library</span>
     <h1 id="places-title" bind:this={placesHeading} tabindex="-1">Places</h1>
-    <p>Explore photographs through their authorized GPS locations.</p>
-  </div>
-  <div class="map-layer-control" aria-label="Map layer">
-    <button class="active" type="button" aria-pressed="true">Vector</button>
-    <button type="button" disabled title="Configure a compatible raster source first">Satellite</button>
+    <p>See where your photos were taken.</p>
   </div>
 </section>
 
 <section class="places-workspace" aria-label="Photo map and location results">
   <div class="map-card">
     <div class="map-canvas" bind:this={mapContainer} aria-label="Photo location map"></div>
-    {#if mapState === 'ready' && mapConfig?.profile}
-      <div class="map-profile-attribution" aria-label="Basemap attribution">
-        {#if mapConfig.profile.attribution_url}
-          <a href={mapConfig.profile.attribution_url} target="_blank" rel="noopener noreferrer">{mapConfig.profile.attribution}</a>
-        {:else}
-          <span>{mapConfig.profile.attribution}</span>
-        {/if}
-      </div>
-    {/if}
     {#if mapState !== 'ready'}
       <div class="map-state" role="status">
         <span class="map-state-mark" aria-hidden="true">⌖</span>
-        <strong>{mapState === 'loading' ? 'Loading Places' : 'Map unavailable'}</strong>
+        <strong>{mapState === 'loading' ? 'Loading the map' : mapState === 'disabled' ? 'No map yet' : 'No map right now'}</strong>
         <span>{message}</span>
+        {#if mapState === 'disabled' && onchoosemap}
+          <button class="primary-action" type="button" onclick={onchoosemap}>Choose a map</button>
+        {:else if mapState === 'error'}
+          <button class="primary-action" type="button" onclick={() => window.location.reload()}>Try again</button>
+        {/if}
+      </div>
+    {:else}
+      <div class="map-message" aria-live="polite">
+        {incompleteMap ? `${message} Parts of the map could not be loaded.` : message}
       </div>
     {/if}
-    <div class="map-message" aria-live="polite">{message}</div>
   </div>
 
   <aside class="places-results" aria-label="Locations in the current map">
       <div class="places-results-heading">
       <div>
-        <span class="eyebrow">Current view</span>
         {#if viewportTruncated}
-          <strong>Some photo locations in current view</strong>
+          <strong>Many photos in this area</strong>
         {:else}
-          <strong>{locatedCount} located {locatedCount === 1 ? 'photo' : 'photos'}</strong>
+          <strong>{locatedCount} {locatedCount === 1 ? 'photo' : 'photos'} in this area</strong>
         {/if}
       </div>
       <button
@@ -993,8 +995,8 @@
     {#if features.length === 0}
       <div class="places-empty">
         <span aria-hidden="true">◎</span>
-        <strong>No authorized locations yet</strong>
-        <p>Photos without GPS remain available in Timeline. Hidden locations are never shown here.</p>
+        <strong>No photos here</strong>
+        <p>Move the map or zoom out. Photos without a place are only in the timeline.</p>
       </div>
     {:else}
       <ul class="places-feature-list">
@@ -1010,7 +1012,7 @@
                 <strong>
                   {feature.properties.kind === 'cluster'
                     ? `${feature.properties.count} photographs`
-                    : 'Located photograph'}
+                    : '1 photograph'}
                 </strong>
                 <small>{feature.properties.precision === 'coarse' ? 'Approximate location' : 'Exact location'}</small>
               </span>

@@ -19,8 +19,6 @@ import (
 const (
 	// ContractVersion changes when viewport identity or response semantics change.
 	ContractVersion = "places-v1"
-	// MapLibreVersion is the exact browser renderer version tested with this contract.
-	MapLibreVersion = "6.4.1"
 	// MaxMercatorLatitude is the finite latitude limit of Web Mercator.
 	MaxMercatorLatitude = 85.05112878
 	defaultFeatureLimit = 2_000

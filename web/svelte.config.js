@@ -26,7 +26,8 @@ const config = {
         'script-src': ['self'],
         'style-src': ['self', 'unsafe-inline'],
         'img-src': ['self', 'data:', 'blob:'],
-        'connect-src': ['self'],
+        // The server's own policy narrows this to itself and the chosen map server.
+        'connect-src': ['self', 'http:', 'https:'],
         'font-src': ['self', 'data:'],
         'object-src': ['none'],
         'base-uri': ['self']

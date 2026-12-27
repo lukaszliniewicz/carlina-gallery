@@ -9,7 +9,7 @@ VERSION ?= dev
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)
 
-.PHONY: all fmt test vet web-install web-check web-test web-build audit map-style-validator-build map-style-validator-test check build linux-amd64 clean
+.PHONY: all fmt test vet web-install web-check web-test web-build audit check build linux-amd64 clean
 
 all: check build
 
@@ -66,16 +66,10 @@ web-test:
 web-build:
 	cd web && $(NPM) run build
 
-map-style-validator-build:
-	./scripts/build-maplibre-style-validator.sh
-
-map-style-validator-test:
-	node scripts/test-maplibre-style-validator.mjs
-
 audit: go-vuln
 	cd web && $(NPM) audit --audit-level=critical
 
-check: fmt-check vet go-static python-check test web-static web-test map-style-validator-test
+check: fmt-check vet go-static python-check test web-static web-test
 
 # Capture source identity after prerequisites and publish only an unchanged build.
 define BUILD_EXECUTABLE

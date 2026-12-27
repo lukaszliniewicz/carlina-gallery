@@ -47,9 +47,6 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 	if cfg.DatabaseURL != "" || cfg.DatabaseMaxConns != 10 || cfg.DatabaseMinConns != 1 {
 		t.Errorf("unexpected database defaults: %+v", cfg)
 	}
-	if cfg.MapProfile != "disabled" {
-		t.Errorf("MapProfile = %q, want disabled", cfg.MapProfile)
-	}
 	if cfg.AuthCookieSecure || cfg.AuthSessionIdle != 60*24*time.Hour || cfg.AuthSessionAbsolute != 365*24*time.Hour ||
 		cfg.AuthMapFilterTTL != 5*time.Minute || cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != 15*time.Minute {
 		t.Errorf("unexpected authentication defaults: %+v", cfg)
@@ -124,7 +121,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_AUTH_PASSWORD_CONCURRENCY":                    "3",
 		"CARLINA_AUTH_LOGIN_FAILURE_LIMIT":                     "7",
 		"CARLINA_AUTH_LOGIN_LOCK_DURATION":                     "20m",
-		"CARLINA_MAP_PROFILE":                                  "disabled",
 		"CARLINA_LOG_FORMAT":                                   "json",
 		"CARLINA_HTTP_READ_TIMEOUT":                            "45s",
 	}))
@@ -292,8 +288,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "duplicate store keys", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "same", "CARLINA_DERIVATIVE_STORE_KEY": "same"}, wantErr: "must be distinct"},
 		{name: "original byte limit", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "0"}, wantErr: "MAX_BYTES"},
 		{name: "original byte integer", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "huge"}, wantErr: "integer"},
-		{name: "map profile", values: map[string]string{"CARLINA_MAP_PROFILE": "mystery"}, wantErr: "MAP_PROFILE"},
-		{name: "fixture in staging", values: map[string]string{"CARLINA_ENVIRONMENT": "staging", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_MAP_PROFILE": "local-fixture"}, wantErr: "only in development or test"},
 		{name: "public URL", values: map[string]string{"CARLINA_PUBLIC_URL": "relative"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "public URL path", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost/gallery"}, wantErr: "must not contain a path"},
 		{name: "nextcloud insecure staging", values: map[string]string{"CARLINA_ENVIRONMENT": "staging", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_CREDENTIAL_KEY_FILE": "key", "CARLINA_NEXTCLOUD_URL": "http://cloud.example.com"}, wantErr: "must use https"},
@@ -374,195 +368,6 @@ func TestLoadWithLookupDerivativeRAMCacheZeroOffAndClosedBounds(t *testing.T) {
 				t.Fatalf("cache max entry = %d", cfg.DerivativeRAMCacheMaxEntryBytes)
 			}
 		})
-	}
-}
-
-func TestLoadWithLookupOpenVectorMapConfig(t *testing.T) {
-	t.Parallel()
-
-	values := openVectorMapValues()
-	values["CARLINA_MAP_ATTRIBUTION"] = "  Open data contributors  "
-	cfg, err := LoadWithLookup(mapLookup(values))
-	if err != nil {
-		t.Fatalf("LoadWithLookup() error = %v", err)
-	}
-	if cfg.MapProfile != "open-vector" || cfg.MapOpenVector == nil {
-		t.Fatalf("map configuration = %+v", cfg)
-	}
-	profile := cfg.MapOpenVector
-	if profile.StylePath != "/maps/open/style.json" || profile.Attribution != "Open data contributors" ||
-		profile.AttributionURL != "https://example.test/credits" || profile.Center != [2]float64{19.5, 50.1} || profile.InitialZoom != 6.5 {
-		t.Fatalf("parsed map profile = %+v", profile)
-	}
-	if profile.Bounds == nil || *profile.Bounds != [4]float64{14, 48, 25, 55} || profile.MinZoom == nil || *profile.MinZoom != 3 || profile.MaxZoom == nil || *profile.MaxZoom != 18 {
-		t.Fatalf("parsed map camera limits = %+v", profile)
-	}
-}
-
-func TestLoadWithLookupOpenVectorMapProductionConfig(t *testing.T) {
-	t.Parallel()
-
-	values := openVectorMapValues()
-	values["CARLINA_ENVIRONMENT"] = "production"
-	values["CARLINA_DATABASE_URL"] = "postgresql://example.invalid/carlina"
-	values["CARLINA_PUBLIC_URL"] = "https://gallery.example.com"
-	values["CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY"] = "/var/lib/carlina-gallery/staging/browser-uploads"
-	if _, err := LoadWithLookup(mapLookup(values)); err != nil {
-		t.Fatalf("production open-vector configuration rejected: %v", err)
-	}
-}
-
-func TestLoadWithLookupOpenVectorMapIgnoresMapValuesWhenDisabled(t *testing.T) {
-	t.Parallel()
-
-	values := map[string]string{
-		"CARLINA_MAP_PROFILE":      "disabled",
-		"CARLINA_MAP_STYLE_PATH":   "https://unsafe.example/style.json",
-		"CARLINA_MAP_CENTER":       "NaN,Inf",
-		"CARLINA_MAP_INITIAL_ZOOM": "not-a-number",
-	}
-	cfg, err := LoadWithLookup(mapLookup(values))
-	if err != nil {
-		t.Fatalf("disabled map configuration rejected: %v", err)
-	}
-	if cfg.MapOpenVector != nil {
-		t.Fatalf("disabled map profile unexpectedly parsed: %+v", cfg.MapOpenVector)
-	}
-}
-
-func TestLoadWithLookupRejectsInvalidOpenVectorMapConfig(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		mutate    func(map[string]string)
-		wantError string
-		leak      string
-	}{
-		{name: "style missing", mutate: func(values map[string]string) { delete(values, "CARLINA_MAP_STYLE_PATH") }, wantError: "MAP_STYLE_PATH"},
-		{name: "style external", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "https://tiles.example/style.json" }, wantError: "MAP_STYLE_PATH", leak: "tiles.example"},
-		{name: "style scheme relative", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "//tiles.example/style.json" }, wantError: "MAP_STYLE_PATH", leak: "tiles.example"},
-		{name: "style traversal", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/../style.json" }, wantError: "MAP_STYLE_PATH"},
-		{name: "style dot segment", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/./style.json" }, wantError: "MAP_STYLE_PATH"},
-		{name: "style repeated segment", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps//style.json" }, wantError: "MAP_STYLE_PATH"},
-		{name: "style encoded", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/style%2Ejson" }, wantError: "MAP_STYLE_PATH"},
-		{name: "style query", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/style.json?token=secret" }, wantError: "MAP_STYLE_PATH", leak: "secret"},
-		{name: "style too long", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/" + strings.Repeat("x", 1024) }, wantError: "MAP_STYLE_PATH"},
-		{name: "style invalid UTF-8", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = string([]byte{'/', 0xff}) }, wantError: "MAP_STYLE_PATH"},
-		{name: "style non-ASCII", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/żółć.json" }, wantError: "MAP_STYLE_PATH"},
-		{name: "style environment quote", mutate: func(values map[string]string) { values["CARLINA_MAP_STYLE_PATH"] = "/maps/'style'.json" }, wantError: "MAP_STYLE_PATH"},
-		{name: "center missing", mutate: func(values map[string]string) { delete(values, "CARLINA_MAP_CENTER") }, wantError: "MAP_CENTER"},
-		{name: "center nonfinite", mutate: func(values map[string]string) { values["CARLINA_MAP_CENTER"] = "NaN,50" }, wantError: "MAP_CENTER"},
-		{name: "center longitude range", mutate: func(values map[string]string) { values["CARLINA_MAP_CENTER"] = "181,50" }, wantError: "MAP_CENTER"},
-		{name: "center latitude range", mutate: func(values map[string]string) { values["CARLINA_MAP_CENTER"] = "19,86" }, wantError: "MAP_CENTER"},
-		{name: "center parse ambiguity", mutate: func(values map[string]string) { values["CARLINA_MAP_CENTER"] = "19,50,1" }, wantError: "MAP_CENTER"},
-		{name: "initial zoom missing", mutate: func(values map[string]string) { delete(values, "CARLINA_MAP_INITIAL_ZOOM") }, wantError: "INITIAL_ZOOM"},
-		{name: "initial zoom nonfinite", mutate: func(values map[string]string) { values["CARLINA_MAP_INITIAL_ZOOM"] = "Inf" }, wantError: "INITIAL_ZOOM"},
-		{name: "initial zoom range", mutate: func(values map[string]string) { values["CARLINA_MAP_INITIAL_ZOOM"] = "23" }, wantError: "INITIAL_ZOOM"},
-		{name: "bounds parse", mutate: func(values map[string]string) { values["CARLINA_MAP_BOUNDS"] = "1,2,3" }, wantError: "MAP_BOUNDS"},
-		{name: "bounds nonfinite", mutate: func(values map[string]string) { values["CARLINA_MAP_BOUNDS"] = "-180,-85,Inf,85" }, wantError: "MAP_BOUNDS"},
-		{name: "bounds longitude range", mutate: func(values map[string]string) { values["CARLINA_MAP_BOUNDS"] = "-181,-85,180,85" }, wantError: "MAP_BOUNDS"},
-		{name: "bounds inverted", mutate: func(values map[string]string) { values["CARLINA_MAP_BOUNDS"] = "20,-85,10,85" }, wantError: "MAP_BOUNDS"},
-		{name: "center outside bounds", mutate: func(values map[string]string) { values["CARLINA_MAP_CENTER"] = "40,50.1" }, wantError: "MAP_CENTER"},
-		{name: "min zoom nonfinite", mutate: func(values map[string]string) { values["CARLINA_MAP_MIN_ZOOM"] = "NaN" }, wantError: "MIN_ZOOM"},
-		{name: "max zoom range", mutate: func(values map[string]string) { values["CARLINA_MAP_MAX_ZOOM"] = "23" }, wantError: "MAX_ZOOM"},
-		{name: "zoom order", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_MIN_ZOOM"] = "10"
-			values["CARLINA_MAP_MAX_ZOOM"] = "4"
-		}, wantError: "MIN_ZOOM"},
-		{name: "initial below minimum", mutate: func(values map[string]string) { values["CARLINA_MAP_MIN_ZOOM"] = "7" }, wantError: "INITIAL_ZOOM"},
-		{name: "attribution missing", mutate: func(values map[string]string) { delete(values, "CARLINA_MAP_ATTRIBUTION") }, wantError: "ATTRIBUTION"},
-		{name: "attribution control", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\nData" }, wantError: "ATTRIBUTION"},
-		{name: "attribution markup", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "<Open data>" }, wantError: "ATTRIBUTION"},
-		{name: "attribution invalid UTF-8", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = string([]byte{'O', 0xff}) }, wantError: "ATTRIBUTION"},
-		{name: "attribution environment quote", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = `Open "data"` }, wantError: "ATTRIBUTION"},
-		{name: "attribution environment apostrophe", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Provider's data" }, wantError: "ATTRIBUTION"},
-		{name: "attribution environment escape", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = `Open\\data` }, wantError: "ATTRIBUTION"},
-		{name: "attribution byte order mark", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\ufeffdata" }, wantError: "ATTRIBUTION"},
-		{name: "attribution noncharacter", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\ufdd0data" }, wantError: "ATTRIBUTION"},
-		{name: "attribution nbsp", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\u00a0data" }, wantError: "ATTRIBUTION"},
-		{name: "attribution figure space", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\u2007data" }, wantError: "ATTRIBUTION"},
-		{name: "attribution narrow nbsp", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION"] = "Open\u202fdata" }, wantError: "ATTRIBUTION"},
-		{name: "attribution too long", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION"] = strings.Repeat("x", MapAttributionLimit+1)
-		}, wantError: "ATTRIBUTION"},
-		{name: "attribution URL external", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION_URL"] = "http://example.test/credits" }, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL credential", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://user:pass@example.test/credits"
-		}, wantError: "ATTRIBUTION_URL", leak: "user:pass"},
-		{name: "attribution URL relative", mutate: func(values map[string]string) { values["CARLINA_MAP_ATTRIBUTION_URL"] = "/credits" }, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL raw query space", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://example.test/credits?q=has space"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL environment quote", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://example.test/provider's-credits"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL byte order mark", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://example.test/\ufeffcredits"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL unicode host", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://mäps.example.test/credits"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL invalid IPv6", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://[2001:db8::zz]/credits"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL unicode whitespace", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://example.test/open\u00a0credits"
-		}, wantError: "ATTRIBUTION_URL"},
-		{name: "attribution URL too long", mutate: func(values map[string]string) {
-			values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://example.test/" + strings.Repeat("x", MapAttributionURLLimit)
-		}, wantError: "ATTRIBUTION_URL"},
-	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			values := openVectorMapValues()
-			test.mutate(values)
-			_, err := LoadWithLookup(mapLookup(values))
-			if err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("error = %v, want containing %q", err, test.wantError)
-			}
-			if test.leak != "" && strings.Contains(err.Error(), test.leak) {
-				t.Fatalf("error leaked unsafe input %q: %v", test.leak, err)
-			}
-		})
-	}
-}
-
-func TestOpenVectorMapConfigValidateRejectsWrongProfileBinding(t *testing.T) {
-	t.Parallel()
-	profile := openVectorMapValues()
-	cfg, err := LoadWithLookup(mapLookup(profile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MapProfile = "disabled"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "MAP_OPEN_VECTOR") {
-		t.Fatalf("Validate() error = %v, want profile binding error", err)
-	}
-}
-
-func TestOpenVectorMapConfigAcceptsBracketedIPv6AttributionURL(t *testing.T) {
-	t.Parallel()
-	values := openVectorMapValues()
-	values["CARLINA_MAP_ATTRIBUTION_URL"] = "https://[2001:db8::1]:8443/credits?x=1#map"
-	if _, err := LoadWithLookup(mapLookup(values)); err != nil {
-		t.Fatalf("LoadWithLookup(bracketed IPv6) = %v", err)
-	}
-}
-
-func openVectorMapValues() map[string]string {
-	return map[string]string{
-		"CARLINA_MAP_PROFILE":         "open-vector",
-		"CARLINA_MAP_STYLE_PATH":      "/maps/open/style.json",
-		"CARLINA_MAP_ATTRIBUTION":     "Open data contributors",
-		"CARLINA_MAP_ATTRIBUTION_URL": "https://example.test/credits",
-		"CARLINA_MAP_CENTER":          "19.5,50.1",
-		"CARLINA_MAP_INITIAL_ZOOM":    "6.5",
-		"CARLINA_MAP_BOUNDS":          "14,48,25,55",
-		"CARLINA_MAP_MIN_ZOOM":        "3",
-		"CARLINA_MAP_MAX_ZOOM":        "18",
 	}
 }
 

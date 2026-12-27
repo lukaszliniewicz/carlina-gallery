@@ -172,4 +172,13 @@ jobs:
         if: failure()
         run: |
           python3 scripts/dev.py status
-          docker ps --all --quiet | xargs --max-args 1 docker logs --tail 100
+          docker ps --all --quiet | xargs --max-args 1 docker logs --tail 400
+
+      # Only generated photos are in them.
+      - name: Keep the pictures of the failed test
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser
+          path: var/dev/browser
+          retention-days: 7

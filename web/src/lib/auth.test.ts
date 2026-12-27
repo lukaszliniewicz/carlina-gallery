@@ -99,22 +99,6 @@ describe('identity API client', () => {
     );
   });
 
-  it('reads the administrator map-profile settings capability and defaults it off', async () => {
-    const base = {
-      product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
-      nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false,
-      capture_date_candidate_backfill_enabled: false
-    };
-    const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, map_profile_settings_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(enabled)).resolves.toMatchObject({ map_profile_settings_enabled: true });
-    const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(absent)).resolves.toMatchObject({ map_profile_settings_enabled: false });
-    const malformed: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, map_profile_settings_enabled: 'yes' }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(malformed)).rejects.toMatchObject({ code: 'invalid_public_config' });
-  });
-
   it('reads the location-authority capability and defaults it off when absent', async () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,

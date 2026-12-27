@@ -1,77 +1,64 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
-type mapRenderer struct {
-	ID      string `json:"id"`
-	Engine  string `json:"engine"`
-	Version string `json:"version"`
-}
-
-type mapProfile struct {
-	ID               string      `json:"id"`
-	StyleURL         string      `json:"style_url"`
-	Attribution      string      `json:"attribution"`
-	AttributionURL   string      `json:"attribution_url,omitempty"`
-	Bounds           *[4]float64 `json:"bounds,omitempty"`
-	Center           [2]float64  `json:"center"`
-	InitialZoom      float64     `json:"initial_zoom"`
-	MinZoom          *float64    `json:"min_zoom,omitempty"`
-	MaxZoom          *float64    `json:"max_zoom,omitempty"`
-	Vector           bool        `json:"vector"`
-	Satellite        bool        `json:"satellite"`
-	Hybrid           bool        `json:"hybrid"`
-	ExternalRequests bool        `json:"external_requests"`
-}
-
-type publicMapConfig struct {
-	ContractVersion string        `json:"contract_version"`
-	Enabled         bool          `json:"enabled"`
-	Renderers       []mapRenderer `json:"renderers"`
-	Profile         *mapProfile   `json:"profile,omitempty"`
+// MapSettings reads and saves the map that an administrator chose.
+type MapSettings interface {
+	Map(context.Context) (mapsettings.Map, error)
+	SaveMap(context.Context, settings.Actor, mapsettings.Map) error
 }
 
 func registerMapRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	registerMapFilmstripRoute(mux, dependencies)
 	mux.HandleFunc("GET /api/v1/maps/config", func(writer http.ResponseWriter, request *http.Request) {
-		writer.Header().Set("Cache-Control", "no-store")
-		if isLocalFixtureMapConfig(dependencies.Config) {
-			writeJSON(writer, http.StatusOK, currentMapConfig(dependencies.Config))
+		noStore(writer)
+		if _, ok := requireSession(writer, request, dependencies); !ok {
 			return
 		}
-		if dependencies.MapRuntime == nil {
-			writeMapConfigUnavailable(writer, request, dependencies)
-			return
-		}
-		public, err := dependencies.MapRuntime.CurrentPublic(request.Context())
-		if err != nil {
-			writeMapConfigUnavailable(writer, request, dependencies)
-			return
-		}
-		projected, ok := mapConfigFromRuntime(public)
-		if !ok {
-			writeMapConfigUnavailable(writer, request, dependencies)
-			return
-		}
-		writeJSON(writer, http.StatusOK, projected)
+		writeMap(writer, request, dependencies)
 	})
-	mux.HandleFunc("GET /api/v1/maps/style", func(writer http.ResponseWriter, request *http.Request) {
-		if !isLocalFixtureMapConfig(dependencies.Config) {
-			writeError(writer, request, http.StatusNotFound, "map_style_not_found", "map style is not configured")
+	mux.HandleFunc("GET /api/v1/admin/settings/map", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
 			return
 		}
-		writer.Header().Set("Cache-Control", "public, max-age=3600")
-		writeJSON(writer, http.StatusOK, localFixtureStyle())
+		writeMap(writer, request, dependencies)
+	})
+	mux.HandleFunc("PUT /api/v1/admin/settings/map", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireAdministrator(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var chosen mapsettings.Map
+		if !decodeIdentityJSON(writer, request, &chosen) {
+			return
+		}
+		chosen.StyleURL = strings.TrimSpace(chosen.StyleURL)
+		err := dependencies.MapSettings.SaveMap(request.Context(), settings.Actor{
+			UserID: session.User.ID, SessionID: session.ID, RequestID: requestID(request),
+		}, chosen)
+		switch {
+		case errors.Is(err, mapsettings.ErrInvalidStyle):
+			writeError(writer, request, http.StatusBadRequest, "invalid_map_style", "enter the full address of a map style, or a path on this server")
+		case errors.Is(err, settings.ErrForbidden):
+			writeError(writer, request, http.StatusForbidden, "administrator_required", "administrator access is required")
+		case err != nil:
+			writeMapUnavailable(writer, request, dependencies, err)
+		default:
+			writeJSON(writer, http.StatusOK, chosen)
+		}
 	})
 	mux.HandleFunc("GET /api/v1/maps/viewport", func(writer http.ResponseWriter, request *http.Request) {
 		query, err := parseViewportQuery(request)
@@ -112,92 +99,18 @@ func registerMapRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	})
 }
 
-func writeMapConfigUnavailable(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
-	// Keep authority/database failures out of both the public response and the
-	// log record. The request ID is sufficient for correlating a generic
-	// service-unavailable response with a separately protected server log.
-	if dependencies.Logger != nil {
-		dependencies.Logger.Error("read map runtime authority", "request_id", requestID(request), "error_class", "authority_unavailable")
+func writeMap(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
+	chosen, err := dependencies.MapSettings.Map(request.Context())
+	if err != nil {
+		writeMapUnavailable(writer, request, dependencies, err)
+		return
 	}
-	writeError(writer, request, http.StatusServiceUnavailable, "maps_unavailable", "map configuration is unavailable")
+	writeJSON(writer, http.StatusOK, chosen)
 }
 
-func isLocalFixtureMapConfig(cfg config.Config) bool {
-	return normalizedMapProfile(cfg.MapProfile) == "local-fixture" &&
-		(cfg.Environment == "development" || cfg.Environment == "test")
-}
-
-func mapConfigFromRuntime(public mapruntime.PublicConfig) (publicMapConfig, bool) {
-	result := baseMapConfig()
-	switch public.Profile {
-	case mapruntime.ProfileDisabled:
-		if public.Enabled || public.OpenVector != nil {
-			return publicMapConfig{}, false
-		}
-		return result, true
-	case mapruntime.ProfileOpenVector:
-		if !public.Enabled || public.OpenVector == nil || public.OpenVector.Validate() != nil {
-			return publicMapConfig{}, false
-		}
-		openVector := public.OpenVector
-		result.Enabled = true
-		result.Profile = &mapProfile{
-			ID:               mapruntime.ProfileOpenVector,
-			StyleURL:         openVector.StylePath,
-			Attribution:      openVector.Attribution,
-			AttributionURL:   openVector.AttributionURL,
-			Bounds:           openVector.Bounds,
-			Center:           openVector.Center,
-			InitialZoom:      openVector.InitialZoom,
-			MinZoom:          openVector.MinZoom,
-			MaxZoom:          openVector.MaxZoom,
-			Vector:           true,
-			Satellite:        false,
-			Hybrid:           false,
-			ExternalRequests: false,
-		}
-		return result, true
-	default:
-		return publicMapConfig{}, false
-	}
-}
-
-func baseMapConfig() publicMapConfig {
-	return publicMapConfig{
-		ContractVersion: places.ContractVersion,
-		Enabled:         false,
-		Renderers: []mapRenderer{{
-			ID: "open", Engine: "maplibre-gl-js", Version: places.MapLibreVersion,
-		}},
-	}
-}
-
-func currentMapConfig(cfg config.Config) publicMapConfig {
-	result := baseMapConfig()
-	if isLocalFixtureMapConfig(cfg) {
-		bounds := [4]float64{-180, -places.MaxMercatorLatitude, 180, places.MaxMercatorLatitude}
-		result.Enabled = true
-		result.Profile = &mapProfile{
-			ID:               "local-fixture",
-			StyleURL:         "/api/v1/maps/style",
-			Attribution:      "Carlina deterministic map fixture",
-			Bounds:           &bounds,
-			Center:           [2]float64{19.5, 50.1},
-			InitialZoom:      4,
-			Vector:           true,
-			Satellite:        false,
-			Hybrid:           false,
-			ExternalRequests: false,
-		}
-	}
-	return result
-}
-
-func normalizedMapProfile(profile string) string {
-	if strings.TrimSpace(profile) == "" {
-		return "disabled"
-	}
-	return strings.TrimSpace(profile)
+func writeMapUnavailable(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
+	dependencies.Logger.Error("map settings", "request_id", requestID(request), "error", err)
+	writeError(writer, request, http.StatusServiceUnavailable, "maps_unavailable", "the map settings are unavailable")
 }
 
 func parseViewportQuery(request *http.Request) (places.ViewportQuery, error) {
@@ -223,36 +136,4 @@ func parseViewportQuery(request *http.Request) (places.ViewportQuery, error) {
 		},
 		Zoom: zoom,
 	}, nil
-}
-
-func localFixtureStyle() map[string]any {
-	return map[string]any{
-		"version": 8,
-		"name":    "Carlina local vector fixture",
-		"sources": map[string]any{
-			"land": map[string]any{
-				"type": "geojson",
-				"data": map[string]any{
-					"type": "FeatureCollection",
-					"features": []any{
-						map[string]any{
-							"type":       "Feature",
-							"properties": map[string]any{"name": "fixture land"},
-							"geometry": map[string]any{
-								"type": "Polygon",
-								"coordinates": []any{[]any{
-									[]float64{-11, 35}, []float64{31, 35}, []float64{31, 61},
-									[]float64{-11, 61}, []float64{-11, 35},
-								}},
-							},
-						},
-					},
-				},
-			},
-		},
-		"layers": []any{
-			map[string]any{"id": "background", "type": "background", "paint": map[string]any{"background-color": "#dbe3df"}},
-			map[string]any{"id": "land", "type": "fill", "source": "land", "paint": map[string]any{"fill-color": "#f5f0e8", "fill-outline-color": "#938a8e"}},
-		},
-	}
 }

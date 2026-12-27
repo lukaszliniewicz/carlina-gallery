@@ -24,7 +24,6 @@ reviews:
     - '!**/package-lock.json'
     - '!**/*.lock'
     - '!go.sum'
-    - '!internal/mapruntime/stylespec/style_validator.js'
 
   path_instructions:
     - path: '**/*.go'

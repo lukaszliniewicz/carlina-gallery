@@ -14,7 +14,7 @@ export class MapStyleLoadError extends Error {
   }
 }
 
-type MapLoadEvent = 'error' | 'load';
+type MapLoadEvent = 'error' | 'style.load' | 'load';
 type MapLoadListener = () => void;
 
 export type MapLoadTarget = {
@@ -106,6 +106,7 @@ export function waitForMapLoad(target: MapLoadTarget, signal: AbortSignal): Prom
     let settled = false;
     const cleanup = () => {
       target.off('load', load);
+      target.off('style.load', styleLoaded);
       target.off('error', error);
       signal.removeEventListener('abort', abort);
     };
@@ -117,9 +118,12 @@ export function waitForMapLoad(target: MapLoadTarget, signal: AbortSignal): Prom
     };
     const load = () => settle(resolve);
     const error = () => settle(() => reject(new MapStyleLoadError()));
+    // Without a style there is no map. A tile or an icon that is missing later leaves a gap.
+    const styleLoaded = () => target.off('error', error);
     const abort = () => settle(() => reject(createAbortError()));
 
     target.once('load', load);
+    target.once('style.load', styleLoaded);
     target.once('error', error);
     signal.addEventListener('abort', abort, { once: true });
   });
