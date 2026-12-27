@@ -76,7 +76,6 @@ const config: PublicConfig = {
   nextcloud_linking_enabled: false,
   source_management_enabled: false,
   gallery_enabled: true,
-  runtime_settings_enabled: false,
   browser_upload_enabled: false,
   capture_timezone_enabled: false,
   capture_date_correction_enabled: false,

@@ -1,58 +1,13 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
-type runtimeVertexStageService interface {
-	StageBrowserVertex(context.Context, string, string, runtimeconfig.BrowserAddVertexInput, string) (runtimeconfig.BrowserRevision, error)
-}
-
-type vertexStageRequest struct {
-	ExpectedActivationGeneration int64  `json:"expected_activation_generation"`
-	ExpectedBaseRevisionID       string `json:"expected_base_revision_id"`
-	Credential                   string `json:"credential"`
-}
-
-func (vertexStageRequest) String() string   { return "vertexStageRequest(redacted)" }
-func (vertexStageRequest) GoString() string { return "vertexStageRequest(redacted)" }
-
 func registerDirectAnalysisRoutes(mux *http.ServeMux, dependencies Dependencies) {
-	mux.HandleFunc("POST /api/v1/admin/settings/runtime/providers/vertex", func(w http.ResponseWriter, r *http.Request) {
-		noStore(w)
-		session, ok := requireAdministrator(w, r, dependencies)
-		if !ok || !requireUnsafeAuthorization(w, r, dependencies, session) {
-			return
-		}
-		service, ok := dependencies.RuntimeSettings.(runtimeVertexStageService)
-		if !ok {
-			writeRuntimeSettingsUnavailable(w, r)
-			return
-		}
-		var body vertexStageRequest
-		if !decodeRuntimeSettingsJSON(w, r, &body) {
-			return
-		}
-		if len(body.Credential) < 2 || len(body.Credential) > maximumRuntimeCredentialBytes {
-			writeRuntimeSettingsError(w, r, dependencies, "add Vertex provider", settings.ErrInvalidInput, false)
-			return
-		}
-		credential := []byte(body.Credential)
-		body.Credential = ""
-		defer clear(credential)
-		result, err := service.StageBrowserVertex(r.Context(), session.User.ID, session.ID, runtimeconfig.BrowserAddVertexInput{ExpectedActivationGeneration: body.ExpectedActivationGeneration, ExpectedBaseRevisionID: body.ExpectedBaseRevisionID, Credential: credential}, requestID(r))
-		if err != nil {
-			writeRuntimeSettingsError(w, r, dependencies, "add Vertex provider", err, false)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	})
 	mux.HandleFunc("GET /api/v1/libraries/{libraryID}/analysis/options", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := directAnalysisSession(w, r, dependencies, false)
 		if !ok {
@@ -119,9 +74,6 @@ func registerDirectAnalysisRoutes(mux *http.ServeMux, dependencies Dependencies)
 	mux.HandleFunc("POST /api/v1/libraries/{libraryID}/analysis/runs/{runID}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := directAnalysisSession(w, r, dependencies, true)
 		if !ok {
-			return
-		}
-		if !decodeOptionalEmptyRuntimeSettingsJSON(w, r) {
 			return
 		}
 		if _, ok := directAnalysisTarget(w, r, dependencies, actor); !ok {

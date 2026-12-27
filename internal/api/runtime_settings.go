@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -57,14 +56,8 @@ func (runtimeProviderStageRequest) GoString() string {
 // model, endpoint, and activation fields remain server-owned.
 // Its formatting methods must remain redacted because Credential is write-only.
 type runtimeInitialStageRequest struct {
-	Preset               string `json:"preset"`
-	Credential           string `json:"credential,omitempty"`
-	UseManagedCredential bool   `json:"use_managed_credential,omitempty"`
-}
-
-type runtimeStatusResponse struct {
-	runtimeconfig.BrowserStatus
-	ManagedCPU bool `json:"managed_cpu"`
+	Preset     string `json:"preset"`
+	Credential string `json:"credential,omitempty"`
 }
 
 func (runtimeInitialStageRequest) String() string { return "api.runtimeInitialStageRequest(redacted)" }
@@ -80,7 +73,6 @@ type runtimeActivateRequest struct {
 }
 
 func registerRuntimeSettingsRoutes(mux *http.ServeMux, dependencies Dependencies) {
-	registerRuntimeEmbeddingProfileRoutes(mux, dependencies)
 	mux.HandleFunc("GET /api/v1/admin/settings/runtime", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)
@@ -96,9 +88,7 @@ func registerRuntimeSettingsRoutes(mux *http.ServeMux, dependencies Dependencies
 			writeRuntimeSettingsError(writer, request, dependencies, "read runtime settings", err, false)
 			return
 		}
-		writeJSON(writer, http.StatusOK, runtimeStatusResponse{
-			BrowserStatus: status, ManagedCPU: dependencies.Config.ManagedCPUKeyFile != "",
-		})
+		writeJSON(writer, http.StatusOK, status)
 	})
 
 	mux.HandleFunc("GET /api/v1/admin/settings/runtime/revisions/{revisionID}", func(writer http.ResponseWriter, request *http.Request) {
@@ -134,23 +124,7 @@ func registerRuntimeSettingsRoutes(mux *http.ServeMux, dependencies Dependencies
 			return
 		}
 		defer func() { body.Credential = "" }()
-		var credential []byte
-		var valid bool
-		if body.UseManagedCredential {
-			if body.Preset != runtimeconfig.InitialBrowserRuntimePresetSigLIP2CPU || body.Credential != "" || dependencies.Config.ManagedCPUKeyFile == "" {
-				writeError(writer, request, http.StatusBadRequest, "invalid_runtime_settings_request", "the runtime settings request is invalid")
-				return
-			}
-			var err error
-			credential, err = providers.ReadManagedCPUBearerFile(dependencies.Config.ManagedCPUKeyFile)
-			if err != nil {
-				writeRuntimeSettingsUnavailable(writer, request)
-				return
-			}
-			valid = settings.ValidInitialBrowserRuntimeCredential(body.Preset, credential)
-		} else {
-			credential, valid = body.credentialBytes()
-		}
+		credential, valid := body.credentialBytes()
 		defer clear(credential)
 		if !valid {
 			writeError(writer, request, http.StatusBadRequest, "invalid_runtime_settings_request", "the runtime settings request is invalid")

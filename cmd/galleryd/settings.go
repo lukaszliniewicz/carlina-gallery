@@ -114,11 +114,9 @@ func newRuntimeService(dependencies *runtimeDependencies) (*runtimeconfig.Servic
 
 func runSettings(args []string, stdout io.Writer, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("settings requires a target; supported targets: prepare-embedding-profile, import-provider-manifest, validate, activate, status")
+		return errors.New("settings requires a target; supported targets: import-provider-manifest, validate, activate, status")
 	}
 	switch args[0] {
-	case "prepare-embedding-profile":
-		return runPrepareEmbeddingProfile(args[1:], stdout, stderr)
 	case "import-provider-manifest":
 		return runSettingsImport(args[1:], stdout, stderr)
 	case "validate":
@@ -128,7 +126,7 @@ func runSettings(args []string, stdout io.Writer, stderr io.Writer) error {
 	case "status":
 		return runSettingsStatus(args[1:], stdout, stderr)
 	default:
-		return errors.New("unsupported settings target; supported targets: prepare-embedding-profile, import-provider-manifest, validate, activate, status")
+		return errors.New("unsupported settings target; supported targets: import-provider-manifest, validate, activate, status")
 	}
 }
 

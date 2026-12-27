@@ -73,7 +73,7 @@
         </span>
       </label>
       {#if choice === 'own'}
-        <div class="field">
+        <div class="field nested">
           <label for="map-style">Address of the map style</label>
           <input
             id="map-style" type="text" inputmode="url" bind:value={address} required maxlength="2048" autocomplete="off"

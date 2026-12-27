@@ -12,12 +12,11 @@
     logout,
     type AuthenticatedSession
   } from '$lib/auth';
-  import { canViewRuntimeSettings } from '$lib/runtime-settings';
   import LoginView from '$lib/LoginView.svelte';
   import SetupView from '$lib/SetupView.svelte';
   import AccountView from '$lib/AccountView.svelte';
   import AdminView from '$lib/AdminView.svelte';
-  import RuntimeSettingsView from '$lib/RuntimeSettingsView.svelte';
+  import AISettings from '$lib/AISettings.svelte';
   import NextcloudSettings from '$lib/NextcloudSettings.svelte';
   import MapSettings from '$lib/MapSettings.svelte';
   import GalleryView from '$lib/GalleryView.svelte';
@@ -55,7 +54,7 @@
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-settings' | 'map-settings';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'map-settings';
   type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
@@ -145,7 +144,6 @@
   let nextcloudEnabled = $state(false);
   let sourceEnabled = $state(false);
   let galleryEnabled = $state(false);
-  let runtimeSettingsEnabled = $state(false);
   let browserUploadEnabled = $state(false);
   let captureTimezoneEnabled = $state(false);
   let captureDateCorrectionEnabled = $state(false);
@@ -340,7 +338,6 @@
       nextcloudEnabled = publicConfig.nextcloud_linking_enabled;
       sourceEnabled = publicConfig.source_management_enabled;
       galleryEnabled = publicConfig.gallery_enabled;
-      runtimeSettingsEnabled = publicConfig.runtime_settings_enabled;
       browserUploadEnabled = publicConfig.browser_upload_enabled;
       captureTimezoneEnabled = publicConfig.capture_timezone_enabled;
       captureDateCorrectionEnabled = publicConfig.capture_date_correction_enabled;
@@ -844,7 +841,7 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'runtime-settings' | 'nextcloud-settings' | 'map-settings') {
+  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'map-settings') {
     // Account administration is unrelated navigation, not an explicit return
     // from the opaque Places result. Do not resurrect its prior workspace if
     // the person later opens Places from the primary rail.
@@ -1109,10 +1106,8 @@
               {#if auth.user.system_role === 'admin'}
                 <button type="button" onclick={() => openPrivateView('admin')}>People and access</button>
               {/if}
-              {#if canViewRuntimeSettings(auth.user.system_role, runtimeSettingsEnabled)}
-                <button type="button" onclick={() => openPrivateView('runtime-settings')}>AI providers</button>
-              {/if}
               {#if auth.user.system_role === 'admin'}
+                <button type="button" onclick={() => openPrivateView('ai-settings')}>AI providers</button>
                 <button type="button" onclick={() => openPrivateView('nextcloud-settings')}>Nextcloud</button>
                 <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
               {/if}
@@ -1141,19 +1136,18 @@
           {captureTimezoneEnabled}
           {captureDateCandidateBackfillEnabled}
           semanticSearchEnabled={searchResultsEnabled}
-          onopenproviders={runtimeSettingsEnabled ? () => openPrivateView('runtime-settings') : undefined}
+          onopenproviders={auth.user.system_role === 'admin' ? () => openPrivateView('ai-settings') : undefined}
           {taxonomyTagsEnabled}
           {taxonomyAdminLibraryIDs}
         />
         <OptionalAIOnboardingCard
           {auth}
-          {runtimeSettingsEnabled}
-          onopenruntime={() => openPrivateView('runtime-settings')}
+          onopenruntime={() => openPrivateView('ai-settings')}
         />
       {:else if currentView === 'admin' && auth && auth.user.system_role === 'admin'}
         <AdminView {auth} />
-      {:else if currentView === 'runtime-settings' && auth && canViewRuntimeSettings(auth.user.system_role, runtimeSettingsEnabled)}
-        <RuntimeSettingsView {auth} {runtimeSettingsEnabled} onopenlibraries={() => openPrivateView('account')} />
+      {:else if currentView === 'ai-settings' && auth?.user.system_role === 'admin'}
+        <AISettings {auth} onopenlibraries={() => openPrivateView('account')} />
       {:else if currentView === 'nextcloud-settings' && auth?.user.system_role === 'admin'}
         <NextcloudSettings {auth} />
       {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}

@@ -68,7 +68,6 @@ describe('identity API client', () => {
           nextcloud_linking_enabled: false,
           source_management_enabled: false,
           gallery_enabled: true,
-          runtime_settings_enabled: true,
           browser_upload_enabled: true,
           capture_timezone_enabled: true,
           capture_date_correction_enabled: true,
@@ -83,7 +82,6 @@ describe('identity API client', () => {
       )
     );
     await expect(getPublicConfig(fetcher)).resolves.toMatchObject({
-      runtime_settings_enabled: true,
       browser_upload_enabled: true,
       capture_timezone_enabled: true,
       capture_date_correction_enabled: true,
@@ -103,7 +101,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -119,7 +117,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -135,7 +133,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -151,7 +149,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -167,7 +165,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -183,7 +181,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -199,7 +197,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -215,7 +213,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -231,7 +229,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -261,7 +259,7 @@ describe('identity API client', () => {
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     }), { headers: { 'Content-Type': 'application/json' } }));
@@ -272,7 +270,7 @@ describe('identity API client', () => {
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false, albums_enabled: 'yes', source_path: '/private'
     }), { headers: { 'Content-Type': 'application/json' } }));
@@ -283,7 +281,7 @@ describe('identity API client', () => {
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false, album_covers_enabled: 'yes'
     }), { headers: { 'Content-Type': 'application/json' } }));
@@ -294,7 +292,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };
@@ -308,7 +306,7 @@ describe('identity API client', () => {
     const base = {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      runtime_settings_enabled: false, browser_upload_enabled: false,
+      browser_upload_enabled: false,
       capture_timezone_enabled: false, capture_date_correction_enabled: false,
       capture_date_candidate_backfill_enabled: false
     };

@@ -67,18 +67,7 @@ func readSecretLine(path string) (string, error) {
 // values are operator-local references and do not belong in logs or status
 // surfaces.
 func readProviderBearerFile(path string) ([]byte, error) {
-	return readProviderBearerFileWithPermissions(path, 0o007)
-}
-
-// ReadManagedCPUBearerFile loads the installation-generated local service token.
-// Its file may have only owner read/write permissions. The caller owns and must
-// clear the returned buffer; no secret contents or path enter returned errors.
-func ReadManagedCPUBearerFile(path string) ([]byte, error) {
-	return readProviderBearerFileWithPermissions(path, 0o177)
-}
-
-func readProviderBearerFileWithPermissions(path string, forbidden os.FileMode) ([]byte, error) {
-	return readProviderBearerFileWithMinimum(path, forbidden, minimumBearerSecretBytes)
+	return readProviderBearerFileWithMinimum(path, 0o007, minimumBearerSecretBytes)
 }
 
 func readProviderBearerFileWithMinimum(path string, forbidden os.FileMode, minimum int) ([]byte, error) {

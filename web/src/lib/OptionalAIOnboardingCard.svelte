@@ -12,11 +12,9 @@
 
   let {
     auth,
-    runtimeSettingsEnabled = false,
     onopenruntime
   }: {
     auth: AuthenticatedSession;
-    runtimeSettingsEnabled?: boolean;
     onopenruntime: () => void;
   } = $props();
 
@@ -26,9 +24,7 @@
   let errorMessage = $state('');
   let errorNotice = $state<HTMLParagraphElement>();
 
-  const canManageOptionalAI = $derived(
-    runtimeSettingsEnabled && canContinueInitialLibraryAIOnboarding(auth)
-  );
+  const canManageOptionalAI = $derived(canContinueInitialLibraryAIOnboarding(auth));
   // The status endpoint itself is restricted to the initial library's
   // creating owner, so a successful status response establishes that scope.
   const hasActiveRuntime = $derived(Boolean(status?.ai_active));
