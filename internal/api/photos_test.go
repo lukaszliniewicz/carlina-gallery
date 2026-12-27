@@ -109,7 +109,8 @@ func (lists *stubPhotoLists) Originals(_ context.Context, userID string, which p
 	lists.userID = userID
 	var originals []photolist.Original
 	for _, name := range which.Photos {
-		originals = append(originals, photolist.Original{ID: name, Name: name, Bytes: 7, Taken: authTestNow, Unavailable: strings.HasPrefix(name, "gone")})
+		originals = append(originals, photolist.Original{ID: name, Name: name, Bytes: 7, Taken: authTestNow, Unavailable: strings.HasPrefix(name, "gone"),
+			PlaceWithheld: strings.HasPrefix(name, "placed")})
 	}
 	return originals, lists.err
 }

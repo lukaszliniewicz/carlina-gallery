@@ -32,6 +32,9 @@ func (stub *originalsStub) OpenOriginal(_ context.Context, _, id string, _ catal
 	if stub.opened != nil {
 		stub.opened()
 	}
+	if strings.HasPrefix(id, "placed") {
+		return catalog.Delivery{}, catalog.ErrPlaceWithheld
+	}
 	name, found := map[string]string{"1": "sea.jpg", "2": "SEA.JPG", "3": "sea.jpg", "4": "../missing.txt", "5": "half.jpg"}[id]
 	if !found {
 		return catalog.Delivery{}, catalog.ErrNotFound
@@ -81,7 +84,7 @@ func TestAnArchiveOfOriginals(t *testing.T) {
 		return response
 	}
 
-	address := askForArchive(t, handler, `["1","2","3","gone.jpg","4","5"]`)
+	address := askForArchive(t, handler, `["1","2","3","gone.jpg","placed.jpg","4","5"]`)
 	if response := fetch(http.MethodHead, address); response.Code != http.StatusMethodNotAllowed {
 		t.Errorf("only looking: %d", response.Code)
 	}
@@ -108,7 +111,8 @@ func TestAnArchiveOfOriginals(t *testing.T) {
 	}
 	if want := map[string]string{
 		"sea.jpg": "photo 1", "SEA (2).JPG": "photo 2", "sea (3).jpg": "photo 3", ".._missing.txt": "photo 4", "half.jpg": "pho",
-		"missing.txt": "These photos could not be read:\r\n\r\ngone.jpg\r\nhalf.jpg (only the beginning is here)\r\n",
+		"missing.txt": "These photos could not be read:\r\n\r\ngone.jpg\r\nhalf.jpg (only the beginning is here)\r\n" +
+			"\r\nThese photos are left out, because their files say exactly where they were taken:\r\n\r\nplaced.jpg\r\n",
 	}; !maps.Equal(files, want) {
 		t.Errorf("the archive has %q, want %q", files, want)
 	}
@@ -119,6 +123,8 @@ func TestAnArchiveOfOriginals(t *testing.T) {
 	for photos, want := range map[string]string{
 		`["gone.jpg"]`:              `{"photos":1,"bytes":7,"unavailable":1}`,
 		`["1","gone.jpg","gone 2"]`: `,"photos":3,"bytes":21,"unavailable":2}`,
+		`["1","placed.jpg"]`:        `,"photos":2,"bytes":14,"place_withheld":1}`,
+		`["gone.jpg","placed.jpg"]`: `{"photos":2,"bytes":14,"unavailable":1,"place_withheld":1}`,
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/photos/archive", `{"photos":`+photos+`}`, true))

@@ -575,7 +575,7 @@ func (catalog *BrowserCatalog) OpenDeepZoomTile(ctx context.Context, userID, ass
 	}
 	return catalog.openAuthorized(ctx, ByteRange{}, false, `
 		SELECT tile_store.backend_key, tile_blob.object_key, tile_blob.sha256, tile_blob.byte_length,
-			tile_blob.media_type, ''
+			tile_blob.media_type, '', FALSE
 		FROM carlina.deep_zoom_tiles AS tile
 		JOIN carlina.deep_zoom_pyramids AS pyramid
 		  ON pyramid.pyramid_id = tile.pyramid_id AND pyramid.revision_id = tile.revision_id

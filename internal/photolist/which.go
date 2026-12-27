@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
@@ -104,6 +105,9 @@ type Original struct {
 	Taken time.Time
 	// Unavailable says that its source cannot be reached, whoever asks.
 	Unavailable bool
+	// PlaceWithheld says that this person must not have the file, because the exact
+	// place is in it.
+	PlaceWithheld bool
 }
 
 // Originals returns those of the photos that the person can download now, the
@@ -128,12 +132,15 @@ func (repository *Repository) Originals(ctx context.Context, userID string, whic
 		if err != nil {
 			return err
 		}
+		viewer := search.argument(userID)
 		rows, _ := search.query(ctx, `
 			SELECT photo.asset_id::text, photo.name, revision.byte_length, CASE photo.taken_from WHEN 'import' THEN photo.added_at
 				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END,
 				photo.origin_id IN (SELECT source.source_binding_id FROM carlina.source_bindings AS source
-					WHERE source.unavailable_since IS NOT NULL OR NOT `+nextcloudsettings.ConnectedSourceSQL+`)
+					WHERE source.unavailable_since IS NOT NULL OR NOT `+nextcloudsettings.ConnectedSourceSQL+`),
+				`+access.PlaceWithheldSQL+`
 			FROM carlina.listed_photos AS photo JOIN carlina.asset_revisions AS revision USING (revision_id)
+			JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = `+viewer+`::uuid
 			WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
 		if originals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Original]); err != nil {
 			return fmt.Errorf("read what to download: %w", err)
