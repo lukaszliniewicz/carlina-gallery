@@ -19,14 +19,11 @@ import (
 func TestNextcloudMutationCredentialHoldDirectSQLGuardsPostgreSQL(t *testing.T) {
 	ctx, pool, repository, _ := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-credential-hold-guards")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{
-		AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-		ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "credential-hold-guards",
-	})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply() = %+v, %v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v, %v", pending, err)
 	}
-	mutationID := pending.ActiveMutation.MutationID
+	mutationID := pending.mutationID
 
 	if _, err = pool.Exec(ctx, `DELETE FROM carlina.nextcloud_mutation_credential_holds WHERE mutation_id=$1::uuid`, mutationID); err == nil {
 		t.Fatal("direct credential-hold delete was accepted")
@@ -49,34 +46,31 @@ func TestNextcloudMutationCredentialHoldDirectSQLGuardsPostgreSQL(t *testing.T) 
 func TestNextcloudMutationCredentialHoldReleasesWithVerifiedTerminalPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-credential-hold-release")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{
-		AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-		ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "credential-hold-release",
-	})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply() = %+v, %v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v, %v", pending, err)
 	}
 	processor, err := NewProcessor(repository, holdTerminalAdapter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-credential-hold-release-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-credential-hold-release-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("ProcessSourceMutation() = %v", err)
 	}
 	var released bool
-	if err = pool.QueryRow(ctx, `SELECT released_at IS NOT NULL FROM carlina.nextcloud_mutation_credential_holds WHERE mutation_id=$1::uuid`, pending.ActiveMutation.MutationID).Scan(&released); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT released_at IS NOT NULL FROM carlina.nextcloud_mutation_credential_holds WHERE mutation_id=$1::uuid`, pending.mutationID).Scan(&released); err != nil {
 		t.Fatal(err)
 	}
 	if !released {
 		var remoteState, jobState string
-		if err = pool.QueryRow(ctx, `SELECT rs.state,j.state FROM carlina.nextcloud_mutation_remote_states rs JOIN carlina.jobs j ON j.idempotency_key='source.mutation.'||rs.mutation_id::text WHERE rs.mutation_id=$1::uuid`, pending.ActiveMutation.MutationID).Scan(&remoteState, &jobState); err != nil {
+		if err = pool.QueryRow(ctx, `SELECT rs.state,j.state FROM carlina.nextcloud_mutation_remote_states rs JOIN carlina.jobs j ON j.idempotency_key='source.mutation.'||rs.mutation_id::text WHERE rs.mutation_id=$1::uuid`, pending.mutationID).Scan(&remoteState, &jobState); err != nil {
 			t.Fatal(err)
 		}
 		t.Fatalf("verified terminal mutation retained its credential hold (remote=%s job=%s)", remoteState, jobState)
 	}
 	var targetFileID, evidenceFileID, sourceExternalID string
-	if err = pool.QueryRow(ctx, `SELECT t.file_id,e.remote_file_id,o.external_id FROM carlina.nextcloud_mutation_targets t JOIN carlina.nextcloud_mutation_remote_evidence e ON e.mutation_id=t.mutation_id AND e.evidence_kind='trashbin_verified' JOIN carlina.source_objects o ON o.source_object_id=t.source_object_id AND o.source_binding_id=t.source_binding_id WHERE t.mutation_id=$1::uuid`, pending.ActiveMutation.MutationID).Scan(&targetFileID, &evidenceFileID, &sourceExternalID); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT t.file_id,e.remote_file_id,o.external_id FROM carlina.nextcloud_mutation_targets t JOIN carlina.nextcloud_mutation_remote_evidence e ON e.mutation_id=t.mutation_id AND e.evidence_kind='trashbin_verified' JOIN carlina.source_objects o ON o.source_object_id=t.source_object_id AND o.source_binding_id=t.source_binding_id WHERE t.mutation_id=$1::uuid`, pending.mutationID).Scan(&targetFileID, &evidenceFileID, &sourceExternalID); err != nil {
 		t.Fatal(err)
 	}
 	if targetFileID != evidenceFileID {
@@ -90,20 +84,17 @@ func TestNextcloudMutationCredentialHoldReleasesWithVerifiedTerminalPostgreSQL(t
 func TestNextcloudMutationEvidenceRejectsForgedFileIdentityPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-evidence-file-identity")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{
-		AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-		ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-evidence-file-identity",
-	})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply() = %+v, %v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v, %v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-evidence-file-identity-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-evidence-file-identity-worker")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	mutationID := pending.ActiveMutation.MutationID
+	mutationID := pending.mutationID
 	if _, err = tx.Exec(ctx, `UPDATE carlina.nextcloud_mutation_remote_states SET state='request_started',request_started_at=clock_timestamp(),request_started_job_id=$2::uuid,request_started_attempt=$3,request_started_lease_token=$4::uuid,generation=generation+1,updated_at=clock_timestamp() WHERE mutation_id=$1::uuid AND state='not_sent'`, mutationID, claimed.ID, claimed.AttemptCount, claimed.LeaseToken); err != nil {
 		t.Fatal(err)
 	}
@@ -121,14 +112,11 @@ func TestNextcloudMutationEvidenceRejectsForgedFileIdentityPostgreSQL(t *testing
 func TestReapExpiredNextcloudMutationHeartbeatWinsPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-reaper-heartbeat-wins")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{
-		AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-		ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-reaper-heartbeat-wins",
-	})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply() = %+v, %v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v, %v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-reaper-heartbeat-wins-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-reaper-heartbeat-wins-worker")
 	deferOtherRunningSourceMutationRecovery(t, ctx, pool, claimed.ID)
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET lease_expires_at=clock_timestamp()+interval '500 milliseconds' WHERE job_id=$1::uuid`, claimed.ID); err != nil {
 		t.Fatal(err)
@@ -169,7 +157,7 @@ func TestReapExpiredNextcloudMutationHeartbeatWinsPostgreSQL(t *testing.T) {
 	var state, token, remoteState string
 	var attempt int32
 	var unexpired bool
-	if err = pool.QueryRow(ctx, `SELECT j.state,j.lease_token::text,j.attempt_count,j.lease_expires_at>clock_timestamp(),rs.state FROM carlina.jobs j JOIN carlina.nextcloud_mutation_remote_states rs ON rs.mutation_id=$2::uuid WHERE j.job_id=$1::uuid`, claimed.ID, pending.ActiveMutation.MutationID).Scan(&state, &token, &attempt, &unexpired, &remoteState); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT j.state,j.lease_token::text,j.attempt_count,j.lease_expires_at>clock_timestamp(),rs.state FROM carlina.jobs j JOIN carlina.nextcloud_mutation_remote_states rs ON rs.mutation_id=$2::uuid WHERE j.job_id=$1::uuid`, claimed.ID, pending.mutationID).Scan(&state, &token, &attempt, &unexpired, &remoteState); err != nil {
 		t.Fatal(err)
 	}
 	if state != "running" || token != claimed.LeaseToken || attempt != claimed.AttemptCount || !unexpired || remoteState != "not_sent" {
@@ -180,14 +168,11 @@ func TestReapExpiredNextcloudMutationHeartbeatWinsPostgreSQL(t *testing.T) {
 func TestReapExpiredNextcloudMutationRecoversStillExpiredPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-reaper-expired")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{
-		AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-		ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-reaper-expired",
-	})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply() = %+v, %v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v, %v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-reaper-expired-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-reaper-expired-worker")
 	deferOtherRunningSourceMutationRecovery(t, ctx, pool, claimed.ID)
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE job_id=$1::uuid`, claimed.ID); err != nil {
 		t.Fatal(err)
@@ -205,7 +190,7 @@ func TestReapExpiredNextcloudMutationRecoversStillExpiredPostgreSQL(t *testing.T
 	}
 	var state, remoteState string
 	var failures int
-	if err = pool.QueryRow(ctx, `SELECT j.state,j.failure_count,rs.state FROM carlina.jobs j JOIN carlina.nextcloud_mutation_remote_states rs ON rs.mutation_id=$2::uuid WHERE j.job_id=$1::uuid`, claimed.ID, pending.ActiveMutation.MutationID).Scan(&state, &failures, &remoteState); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT j.state,j.failure_count,rs.state FROM carlina.jobs j JOIN carlina.nextcloud_mutation_remote_states rs ON rs.mutation_id=$2::uuid WHERE j.job_id=$1::uuid`, claimed.ID, pending.mutationID).Scan(&state, &failures, &remoteState); err != nil {
 		t.Fatal(err)
 	}
 	if state != "queued" || failures != 1 || remoteState != "not_sent" {
@@ -275,9 +260,9 @@ func waitForNextcloudReaperJobLock(t *testing.T, ctx context.Context, pool inter
 func TestNextcloudRestoreQuarantinesOutOfRootFallbackPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-restore-root-quarantine")
-	trash, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "root-quarantine-trash"})
-	if err != nil || trash.ActiveMutation == nil {
-		t.Fatalf("trash Apply() = %+v, %v", trash, err)
+	trash, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("trash begin = %+v, %v", trash, err)
 	}
 	processor, err := NewProcessor(repository, holdTerminalAdapter{})
 	if err != nil {
@@ -287,9 +272,9 @@ func TestNextcloudRestoreQuarantinesOutOfRootFallbackPostgreSQL(t *testing.T) {
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("trash ProcessSourceMutation() = %v", err)
 	}
-	restore, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "root-quarantine-restore"})
-	if err != nil || restore.ActiveMutation == nil {
-		t.Fatalf("restore Apply() = %+v, %v", restore, err)
+	restore, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Restore)
+	if err != nil {
+		t.Fatalf("restore begin = %+v, %v", restore, err)
 	}
 	processor, err = NewProcessor(repository, rootFallbackRestoreAdapter{})
 	if err != nil {
@@ -313,8 +298,8 @@ func TestNextcloudRestoreQuarantinesOutOfRootFallbackPostgreSQL(t *testing.T) {
 	if visible != 0 {
 		t.Fatal("root fallback remained source-visible through stale include decision")
 	}
-	if _, err = repository.Status(ctx, fixture.Actor, fixture.AssetID); err != ErrNotFound {
-		t.Fatalf("root fallback Status()=%v, want hidden source ErrNotFound", err)
+	if photos := seen(t, ctx, pool, fixture.mutationFixture); len(photos) != 0 {
+		t.Fatalf("a photo outside the folder is shown: %+v", photos)
 	}
 }
 

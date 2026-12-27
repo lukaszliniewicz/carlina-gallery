@@ -412,6 +412,11 @@ func clearSecret(value []byte) {
 	}
 }
 
+func decodeLowerGalleryUUID(raw json.RawMessage) (string, bool) {
+	value, ok := decodeExactJSONString(raw)
+	return value, ok && value == strings.ToLower(value) && galleryUUIDPattern.MatchString(value)
+}
+
 func decodeExactInt64(raw json.RawMessage) (int64, bool) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.ContainsAny(raw, ".eE") || bytes.Equal(raw, []byte("-0")) {

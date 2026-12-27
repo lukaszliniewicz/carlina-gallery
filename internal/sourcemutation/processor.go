@@ -174,20 +174,6 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 	return err
 }
 
-// ProcessSourceMutationBatch publishes ordinary child source.mutation jobs;
-// the repository owns the transaction and recovery, without issuing DAV calls.
-func (p *Processor) ProcessSourceMutationBatch(ctx context.Context, job jobs.Job) error {
-	return p.repository.ProcessSourceMutationBatch(ctx, job)
-}
-
-func (p *Processor) FailSourceMutationBatch(ctx context.Context, job jobs.Job, failure jobs.Failure) (jobs.Job, error) {
-	return p.repository.FailSourceMutationBatch(ctx, job, failure)
-}
-
-func (p *Processor) ReapExpiredSourceMutationBatches(ctx context.Context, limit int) (BatchReapSummary, error) {
-	return p.repository.ReapExpiredSourceMutationBatches(ctx, limit)
-}
-
 func (p *Processor) targetKind(ctx context.Context, id string) (string, error) {
 	var kind string
 	err := p.repository.pool.QueryRow(ctx, `SELECT target_kind FROM carlina.source_mutation_intents WHERE mutation_id=$1::uuid`, id).Scan(&kind)
@@ -666,12 +652,6 @@ func (p *Processor) finishNextcloudLifecycle(ctx context.Context, tx pgx.Tx, i e
 		to = Active
 		objectState = "active"
 	}
-	if err := insertEvent(ctx, tx, i.mutationID, a, i.operation, "completed", a.state, to, ""); err != nil {
-		return err
-	}
-	if err := insertAudit(ctx, tx, Actor{UserID: i.userID, SessionID: i.sessionID, RequestID: i.requestID}, a.libraryID, i.mutationID, i.operation, "completed", a.generation+1); err != nil {
-		return err
-	}
 	var objectID, bindingID, rootPath string
 	var objectGeneration int64
 	if err := tx.QueryRow(ctx, `SELECT o.source_object_id::text,o.source_binding_id::text,o.mutation_generation,g.root_path FROM carlina.nextcloud_mutation_targets t JOIN carlina.source_objects o ON o.source_object_id=t.source_object_id AND o.source_binding_id=t.source_binding_id AND o.library_id=t.library_id JOIN carlina.source_grants g ON g.source_grant_id=t.source_grant_id AND g.connector_account_id=t.connector_account_id AND g.library_id=t.library_id WHERE t.mutation_id=$1::uuid FOR UPDATE OF o,g`, i.mutationID).Scan(&objectID, &bindingID, &objectGeneration, &rootPath); err != nil {
@@ -699,17 +679,7 @@ func (p *Processor) finishNextcloudLifecycle(ctx context.Context, tx pgx.Tx, i e
 	} else if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	tag, err := tx.Exec(ctx, `UPDATE carlina.assets SET state=$4,lifecycle_generation=$3,lifecycle_mutation_id=$5::uuid,trashed_at=CASE WHEN $4='active' THEN NULL ELSE COALESCE(trashed_at,clock_timestamp()) END,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND library_id=$2::uuid AND lifecycle_generation=$6 AND state=$7`, a.assetID, a.libraryID, a.generation+1, string(to), i.mutationID, a.generation, string(a.state))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrGeneration
-	}
-	if err = showLifecycle(ctx, tx, a); err != nil {
-		return err
-	}
-	return nil
+	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, "completed", to, "")
 }
 
 func withinPinnedSourceRoot(rootPath, candidate string) bool {
@@ -1037,23 +1007,7 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 	if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	if err = insertEvent(ctx, tx, i.mutationID, a, i.operation, "rolled_back", a.state, assetState, failure); err != nil {
-		return err
-	}
-	if err = insertAudit(ctx, tx, Actor{UserID: i.userID, SessionID: i.sessionID, RequestID: i.requestID}, a.libraryID, i.mutationID, i.operation, "rolled_back", a.generation+1); err != nil {
-		return err
-	}
-	tag, err = tx.Exec(ctx, `UPDATE carlina.assets SET state=$4,lifecycle_generation=$3,lifecycle_mutation_id=$5::uuid,trashed_at=CASE WHEN $4='active' THEN NULL ELSE COALESCE(trashed_at,clock_timestamp()) END,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND library_id=$2::uuid AND lifecycle_generation=$6 AND state=$7`, a.assetID, a.libraryID, a.generation+1, string(assetState), i.mutationID, a.generation, string(a.state))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrGeneration
-	}
-	if err = showLifecycle(ctx, tx, a); err != nil {
-		return err
-	}
-	return nil
+	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, "rolled_back", assetState, failure)
 }
 
 var _ interface {

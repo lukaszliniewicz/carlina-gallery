@@ -54,10 +54,10 @@ func (adapter *answeringNextcloud) ExecuteNextcloudMutation(_ context.Context, r
 func (o photoOperations) start(operation Operation) (mutationID string) {
 	o.t.Helper()
 	if operation == Trash {
-		return o.request(Trash, 0)
+		return o.request(Trash)
 	}
-	o.run(o.request(Trash, 0), holdTerminalAdapter{})
-	return o.request(Restore, 2)
+	o.run(o.request(Trash), holdTerminalAdapter{})
+	return o.request(Restore)
 }
 
 // outcome is where a photo is after an operation, and what the page can say.

@@ -154,8 +154,8 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 			_, err := tx.Exec(ctx, `
 				WITH move AS (
 					INSERT INTO carlina.source_mutation_intents (asset_id, library_id, observed_revision_id, execution_generation, operation, target_kind,
-						created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256, created_at)
-					VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, 'managed_original', $5::uuid, $6::uuid, 'test', $1, repeat('a', 64), now() - make_interval(days => $9))
+						created_by_user_id, created_by_session_id, request_id, created_at)
+					VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, 'managed_original', $5::uuid, $6::uuid, 'test', now() - make_interval(days => $9))
 					RETURNING mutation_id
 				), event AS (
 					INSERT INTO carlina.asset_lifecycle_events (asset_id, library_id, mutation_id, generation, operation, transition, from_state, to_state,

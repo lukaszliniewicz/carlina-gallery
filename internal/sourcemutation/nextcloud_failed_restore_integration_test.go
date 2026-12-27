@@ -4,7 +4,6 @@ package sourcemutation
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,9 +16,9 @@ func TestAFailedRestoreLeavesThePhotoInTheTrash(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	photo := insertNextcloudMutationFixture(t, ctx, pool, "failed-restore")
 	operations := photoOperations{t: t, ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, photo: photo}
-	operations.run(operations.request(Trash, 0), holdTerminalAdapter{})
+	operations.run(operations.request(Trash), holdTerminalAdapter{})
 
-	restore := operations.request(Restore, 2)
+	restore := operations.request(Restore)
 	processor, err := NewProcessor(repository, holdTerminalAdapter{})
 	if err != nil {
 		t.Fatal(err)
@@ -28,13 +27,8 @@ func TestAFailedRestoreLeavesThePhotoInTheTrash(t *testing.T) {
 	if _, err := processor.FailSourceMutation(ctx, job, jobs.Failure{Code: "source.preflight_failed", Message: "not reachable"}); err != nil {
 		t.Fatal(err)
 	}
-	status, err := repository.Status(ctx, photo.Actor, photo.AssetID)
-	if err != nil || status.LifecycleState != Trashed {
-		t.Fatalf("Status() after a failed restore = %+v, %v, want a photo in the trash", status, err)
-	}
-	page, err := repository.Trash(ctx, photo.Actor, TrashOptions{Limit: 10})
-	if err != nil || len(page.Items) != 1 || page.Items[0].AssetID != photo.AssetID {
-		t.Fatalf("Trash() after a failed restore = %+v, %v", page, err)
+	if photos := seen(t, ctx, pool, photo.mutationFixture); len(photos) != 1 || photos[0].State != string(Trashed) || photos[0].Fixed != "" {
+		t.Fatalf("after a failed restore, the person sees %+v", photos)
 	}
 	keeper, err := retention.NewRepository(pool)
 	if err != nil {
@@ -46,7 +40,7 @@ func TestAFailedRestoreLeavesThePhotoInTheTrash(t *testing.T) {
 	}); err != nil || !held.Held {
 		t.Fatalf("ApplyHold() after a failed restore = %+v, %v", held, err)
 	}
-	operations.run(operations.request(Restore, 4), holdTerminalAdapter{})
+	operations.run(operations.request(Restore), holdTerminalAdapter{})
 	if state := directLifecycleState(t, ctx, pool, photo.AssetID); state.state != string(Active) {
 		t.Fatalf("after the second restore the photo is %s", state.state)
 	}
@@ -62,16 +56,13 @@ type photoOperations struct {
 	photo      nextcloudMutationFixture
 }
 
-func (o photoOperations) request(operation Operation, generation int64) (mutationID string) {
+func (o photoOperations) request(operation Operation) (mutationID string) {
 	o.t.Helper()
-	status, err := o.repository.Apply(o.ctx, o.photo.Actor, Input{
-		AssetID: o.photo.AssetID, ExpectedRevisionID: o.photo.RevisionID, ExpectedGeneration: generation,
-		Operation: operation, IdempotencyKey: fmt.Sprintf("%s-%d", operation, generation),
-	})
-	if err != nil || status.ActiveMutation == nil {
-		o.t.Fatalf("request %s = %+v, %v", operation, status, err)
+	move, err := begin(o.ctx, o.repository, o.photo.Actor, o.photo.AssetID, operation)
+	if err != nil {
+		o.t.Fatalf("request %s = %v", operation, err)
 	}
-	return status.ActiveMutation.MutationID
+	return move.mutationID
 }
 
 func (o photoOperations) run(mutationID string, nextcloud NextcloudMutationAdapter) {

@@ -9,14 +9,62 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
 
-// ApplyTx is Apply in a serializable transaction of the caller, who repeats it as
-// a whole.
-func (r *Repository) ApplyTx(ctx context.Context, tx pgx.Tx, actor Actor, in Input) error {
-	if !validActor(actor, true) || !validInput(in) {
-		return ErrInvalidInput
+// Begin moves a photo to the trash or back, and leaves the rest to a worker. The
+// caller has checked that the person may move the photo, holds both in a
+// serializable transaction, and repeats that as a whole if somebody was faster.
+func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, operation Operation) error {
+	photo := asset{assetID: assetID}
+	var kept bool
+	var source string
+	if err := tx.QueryRow(ctx, `
+		SELECT asset.library_id::text, asset.current_revision_id::text, asset.lifecycle_generation, asset.state,
+			asset.source_attachment_generation = 0, COALESCE(source.kind, '')
+		FROM carlina.assets AS asset
+		LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id
+		LEFT JOIN carlina.source_bindings AS source ON source.source_binding_id = source_asset.source_binding_id
+		WHERE asset.asset_id = $1::uuid`, assetID).Scan(
+		&photo.libraryID, &photo.revisionID, &photo.generation, &photo.state, &kept, &source); err != nil {
+		return fmt.Errorf("read the photo that is to be moved: %w", err)
 	}
-	_, err := r.applyInTx(ctx, tx, actor, in, digestInput(in))
-	return err
+	from, pending := Active, TrashPending
+	if operation == Restore {
+		from, pending = Trashed, RestorePending
+	}
+	if photo.state != from {
+		return ErrGeneration
+	}
+	var mutationID string
+	var err error
+	switch {
+	case source == "nextcloud_dav":
+		mutationID, err = beginInNextcloud(ctx, tx, actor, photo, operation)
+	case kept:
+		mutationID, err = insertIntent(ctx, tx, actor, photo, operation, "managed_original")
+	default:
+		return ErrUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := r.jobs.EnqueueTx(ctx, tx, jobs.EnqueueRequest{
+		Queue: "source", Kind: "source.mutation", Payload: executionPayload{mutationID, photo.generation + 1}.json(),
+		Priority: 900, IdempotencyKey: "source.mutation." + mutationID, MaxAttempts: 5,
+	}); err != nil {
+		return fmt.Errorf("enqueue a move: %w", err)
+	}
+	return setState(ctx, tx, actor, mutationID, operation, photo, "requested", pending, "")
+}
+
+func insertIntent(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, operation Operation, target string) (mutationID string, err error) {
+	err = tx.QueryRow(ctx, `
+		INSERT INTO carlina.source_mutation_intents (asset_id, library_id, observed_revision_id, execution_generation, operation, target_kind,
+			created_by_user_id, created_by_session_id, request_id)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid, $8::uuid, $9) RETURNING mutation_id::text`,
+		photo.assetID, photo.libraryID, photo.revisionID, photo.generation+1, operation, target, actor.UserID, actor.SessionID, actor.RequestID).Scan(&mutationID)
+	if err != nil {
+		return "", fmt.Errorf("write down a move: %w", err)
+	}
+	return mutationID, nil
 }
 
 // TakeBack ends the move of a photo that no worker has begun, so that the photo

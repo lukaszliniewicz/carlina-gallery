@@ -29,9 +29,6 @@ var script string
 //go:embed vectors.sql
 var vectors string
 
-// CSRFHash belongs to the session of every person.
-const CSRFHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-
 // Library is a filled database that is dropped after the test.
 type Library struct {
 	Pool *pgxpool.Pool

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,31 +34,13 @@ type nextcloudMutationFixture struct {
 	ContributorID string
 }
 
-func TestNextcloudMutationLifecycleReplayAndPrivateProjectionPostgreSQL(t *testing.T) {
+func TestNextcloudMutationLifecycleAndPrivateProjectionPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-lifecycle")
 	beforeBlob := blobFacts(t, ctx, pool, fixture.mutationFixture)
-	initial, err := repository.Status(ctx, fixture.Actor, fixture.AssetID)
-	if err != nil || initial.LifecycleState != Active || !initial.Editable || initial.Generation != 0 {
-		t.Fatalf("initial nextcloud status=%+v err=%v", initial, err)
-	}
-	assertSafeMutationStatus(t, initial)
-
-	trash := Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-trash"}
-	pending, err := repository.Apply(ctx, fixture.Actor, trash)
-	if err != nil || pending.LifecycleState != TrashPending || pending.Generation != 1 || pending.ActiveMutation == nil {
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil || pending.state != TrashPending || pending.generation != 1 {
 		t.Fatalf("nextcloud trash pending=%+v err=%v", pending, err)
-	}
-	assertSafeMutationStatus(t, pending)
-
-	replayed, err := repository.Apply(ctx, fixture.Actor, trash)
-	if err != nil || !replayed.Replayed || replayed.ActiveMutation == nil || replayed.ActiveMutation.MutationID != pending.ActiveMutation.MutationID {
-		t.Fatalf("nextcloud exact replay=%+v err=%v", replayed, err)
-	}
-	divergent := trash
-	divergent.Operation = Restore
-	if _, err = repository.Apply(ctx, fixture.Actor, divergent); !errors.Is(err, ErrReplayConflict) {
-		t.Fatalf("nextcloud divergent replay=%v, want ErrReplayConflict", err)
 	}
 
 	adapter := &acceptanceNextcloudAdapter{restoreMediaType: "image/heic"}
@@ -65,7 +48,7 @@ func TestNextcloudMutationLifecycleReplayAndPrivateProjectionPostgreSQL(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-trash-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-trash-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("nextcloud trash processor=%v", err)
 	}
@@ -73,15 +56,14 @@ func TestNextcloudMutationLifecycleReplayAndPrivateProjectionPostgreSQL(t *testi
 		t.Fatalf("nextcloud trashed state=%+v", got)
 	}
 	assertBlobFactsUnchanged(t, ctx, pool, fixture.mutationFixture, beforeBlob)
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "verified")
-	assertNextcloudAuditPrivateProjection(t, ctx, pool, fixture.AssetID, pending.ActiveMutation.MutationID)
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "verified")
+	assertNextcloudAuditPrivateProjection(t, ctx, pool, fixture.AssetID, pending.mutationID)
 
-	restore := Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "nextcloud-restore"}
-	restorePending, err := repository.Apply(ctx, fixture.Actor, restore)
-	if err != nil || restorePending.LifecycleState != RestorePending || restorePending.Generation != 3 {
+	restorePending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Restore)
+	if err != nil || restorePending.state != RestorePending || restorePending.generation != 3 {
 		t.Fatalf("nextcloud restore pending=%+v err=%v", restorePending, err)
 	}
-	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restorePending.ActiveMutation.MutationID, "nextcloud-restore-worker")
+	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restorePending.mutationID, "nextcloud-restore-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("nextcloud restore processor=%v", err)
 	}
@@ -95,11 +77,8 @@ func TestNextcloudMutationLifecycleReplayAndPrivateProjectionPostgreSQL(t *testi
 	if restoredMediaType != "image/heic" {
 		t.Fatalf("restore copied pinned media type=%q, want freshly requalified image/heic", restoredMediaType)
 	}
-	if status, statusErr := repository.Status(ctx, fixture.Actor, fixture.AssetID); statusErr != nil || status.LifecycleState != Active {
-		t.Fatalf("restored requalification-gap Status()=%+v, %v", status, statusErr)
-	}
 	assertBlobFactsUnchanged(t, ctx, pool, fixture.mutationFixture, beforeBlob)
-	assertNextcloudRemoteState(t, ctx, pool, restorePending.ActiveMutation.MutationID, "verified")
+	assertNextcloudRemoteState(t, ctx, pool, restorePending.mutationID, "verified")
 }
 
 func TestNextcloudMutationRetrashAfterRestorePostgreSQL(t *testing.T) {
@@ -109,29 +88,28 @@ func TestNextcloudMutationRetrashAfterRestorePostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trash, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-retrash-initial"})
-	if err != nil || trash.ActiveMutation == nil {
+	trash, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("nextcloud initial trash=%+v err=%v", trash, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.ActiveMutation.MutationID, "nextcloud-retrash-initial-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.mutationID, "nextcloud-retrash-initial-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("nextcloud initial trash processor=%v", err)
 	}
-	restore, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "nextcloud-retrash-restore"})
-	if err != nil || restore.ActiveMutation == nil {
+	restore, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Restore)
+	if err != nil {
 		t.Fatalf("nextcloud restore=%+v err=%v", restore, err)
 	}
-	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.ActiveMutation.MutationID, "nextcloud-retrash-restore-worker")
+	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.mutationID, "nextcloud-retrash-restore-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("nextcloud restore processor=%v", err)
 	}
-	retrash := Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 4, Operation: Trash, IdempotencyKey: "nextcloud-retrash-again"}
-	retrashPending, err := repository.Apply(ctx, fixture.Actor, retrash)
-	if err != nil || retrashPending.LifecycleState != TrashPending || retrashPending.Generation != 5 || retrashPending.ActiveMutation == nil {
+	retrashPending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil || retrashPending.state != TrashPending || retrashPending.generation != 5 {
 		t.Fatalf("nextcloud retrash pending=%+v err=%v", retrashPending, err)
 	}
 	var restoreFromMutationID *string
-	if err = pool.QueryRow(ctx, `SELECT restore_from_mutation_id::text FROM carlina.nextcloud_mutation_targets WHERE mutation_id=$1::uuid`, retrashPending.ActiveMutation.MutationID).Scan(&restoreFromMutationID); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT restore_from_mutation_id::text FROM carlina.nextcloud_mutation_targets WHERE mutation_id=$1::uuid`, retrashPending.mutationID).Scan(&restoreFromMutationID); err != nil {
 		t.Fatal(err)
 	}
 	if restoreFromMutationID != nil {
@@ -144,29 +122,28 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		mutate func(context.Context, *pgxpool.Pool, nextcloudMutationFixture)
-		want   error
 	}{
 		{name: "connector owner revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='revoked',revoked_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, f.ConnectorID)
-		}, want: ErrUnsupported},
+		}},
 		{name: "grant revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_grants SET state='revoked',revoked_at=clock_timestamp(),grant_revision=grant_revision+1 WHERE source_grant_id=$1::uuid`, f.GrantID)
-		}, want: ErrNotFound},
+		}},
 		{name: "binding authority superseded", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_bindings SET authority_revision=authority_revision+1 WHERE source_binding_id=$1::uuid`, f.BindingID)
-		}, want: ErrNotFound},
+		}},
 		{name: "credential revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, f.CredentialID)
-		}, want: ErrUnsupported},
+		}},
 		{name: "file edited", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=clock_timestamp() WHERE source_object_id=$1::uuid`, f.ObjectID)
-		}, want: ErrUnsupported},
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := insertNextcloudMutationFixture(t, ctx, pool, "authority-"+strings.ReplaceAll(test.name, " ", "-"))
 			test.mutate(ctx, pool, f)
-			if _, err := repository.Apply(ctx, f.Actor, Input{AssetID: f.AssetID, ExpectedRevisionID: f.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "authority-fence"}); err == nil || (!errors.Is(err, test.want) && !(test.name == "binding authority superseded" && errors.Is(err, ErrUnsupported))) {
-				t.Fatalf("Apply()=%v, want %v", err, test.want)
+			if _, err := begin(ctx, repository, f.Actor, f.AssetID, Trash); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("begin = %v, want ErrUnsupported", err)
 			}
 			if state := directLifecycleState(t, ctx, pool, f.AssetID); state.state != string(Active) || state.generation != 0 {
 				t.Fatalf("fenced authority changed lifecycle=%+v", state)
@@ -178,11 +155,11 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 func TestNextcloudMutationDirectSQLGuardsPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-sql-guards")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-sql-guards"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("guard fixture Apply=%+v err=%v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("guard fixture begin = %+v err=%v", pending, err)
 	}
-	mutationID := pending.ActiveMutation.MutationID
+	mutationID := pending.mutationID
 
 	if _, err = pool.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_targets(mutation_id,library_id,source_binding_id,source_grant_id,connector_account_id,source_object_id,source_attachment_generation,binding_authority_revision,grant_revision,selection_policy_id,selection_generation,selection_digest,file_id,source_path,source_name,source_etag,source_byte_length,source_media_type) VALUES(gen_random_uuid(),$1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,1,1,1,$6::uuid,1,repeat('a',64),'file','/Photos/a.jpg','a.jpg','"etag"',11,'image/jpeg')`, fixture.LibraryID, fixture.BindingID, fixture.GrantID, fixture.ConnectorID, fixture.ObjectID, fixture.SelectionID); err == nil {
 		t.Fatal("orphan nextcloud mutation target was accepted")
@@ -243,47 +220,47 @@ func TestNextcloudMutationPostMarkerNoEffectClaimsRemainReconciliationRequiredPo
 	}
 
 	trashFixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-not-applied-trash")
-	pending, err := repository.Apply(ctx, trashFixture.Actor, Input{AssetID: trashFixture.AssetID, ExpectedRevisionID: trashFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-not-applied-trash"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("not-applied trash Apply=%+v err=%v", pending, err)
+	pending, err := begin(ctx, repository, trashFixture.Actor, trashFixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("not-applied trash begin = %+v err=%v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "nextcloud-not-applied-trash-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "nextcloud-not-applied-trash-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("ambiguous trash processor=%v", err)
 	}
 	if got := directLifecycleState(t, ctx, pool, trashFixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("ambiguous trash local state=%+v, want pending generation 1", got)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "reconcile_required")
-	assertNextcloudPendingWithoutTerminal(t, ctx, pool, trashFixture.AssetID, pending.ActiveMutation.MutationID, claimed.ID)
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "reconcile_required")
+	assertNextcloudPendingWithoutTerminal(t, ctx, pool, trashFixture.AssetID, pending.mutationID, claimed.ID)
 
 	// Build a verified trash first. A still-present exact Trashbin entry after
 	// request_started is not causal proof that MOVE never happened.
 	restoreFixture := insertNextcloudMutationFixture(t, ctx, pool, "nextcloud-not-applied-restore")
 	adapter.notApplied = false
-	trashPending, err := repository.Apply(ctx, restoreFixture.Actor, Input{AssetID: restoreFixture.AssetID, ExpectedRevisionID: restoreFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "nextcloud-not-applied-restore-trash"})
-	if err != nil || trashPending.ActiveMutation == nil {
-		t.Fatalf("restore lane trash Apply=%v", err)
+	trashPending, err := begin(ctx, repository, restoreFixture.Actor, restoreFixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("restore lane trash begin = %v", err)
 	}
-	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, trashPending.ActiveMutation.MutationID, "nextcloud-not-applied-restore-trash-worker")
+	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, trashPending.mutationID, "nextcloud-not-applied-restore-trash-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("restore lane trash processor=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, trashPending.ActiveMutation.MutationID, "verified")
+	assertNextcloudRemoteState(t, ctx, pool, trashPending.mutationID, "verified")
 	adapter.notApplied = true
-	restorePending, err := repository.Apply(ctx, restoreFixture.Actor, Input{AssetID: restoreFixture.AssetID, ExpectedRevisionID: restoreFixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "nextcloud-not-applied-restore"})
-	if err != nil || restorePending.ActiveMutation == nil || restorePending.LifecycleState != RestorePending {
-		t.Fatalf("not-applied restore Apply=%+v err=%v", restorePending, err)
+	restorePending, err := begin(ctx, repository, restoreFixture.Actor, restoreFixture.AssetID, Restore)
+	if err != nil || restorePending.state != RestorePending {
+		t.Fatalf("not-applied restore begin = %+v err=%v", restorePending, err)
 	}
-	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restorePending.ActiveMutation.MutationID, "nextcloud-not-applied-restore-worker")
+	claimed = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restorePending.mutationID, "nextcloud-not-applied-restore-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("ambiguous restore processor=%v", err)
 	}
 	if got := directLifecycleState(t, ctx, pool, restoreFixture.AssetID); got.state != string(RestorePending) || got.generation != 3 {
 		t.Fatalf("ambiguous restore local state=%+v, want pending generation 3", got)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, restorePending.ActiveMutation.MutationID, "reconcile_required")
-	assertNextcloudPendingWithoutTerminal(t, ctx, pool, restoreFixture.AssetID, restorePending.ActiveMutation.MutationID, claimed.ID)
+	assertNextcloudRemoteState(t, ctx, pool, restorePending.mutationID, "reconcile_required")
+	assertNextcloudPendingWithoutTerminal(t, ctx, pool, restoreFixture.AssetID, restorePending.mutationID, claimed.ID)
 }
 
 func TestNextcloudMutationPublicationFailureDefersWithoutTerminalEvidencePostgreSQL(t *testing.T) {
@@ -294,21 +271,21 @@ func TestNextcloudMutationPublicationFailureDefersWithoutTerminalEvidencePostgre
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "publication-failure"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply=%+v err=%v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v err=%v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "publication-failure-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "publication-failure-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("publication-loss reconciliation=%v", err)
 	}
 	if adapter.markerCalls != 1 || adapter.remoteCalls != 1 {
 		t.Fatalf("publication loss did not follow the remote effect: markers=%d remote=%d", adapter.markerCalls, adapter.remoteCalls)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "reconcile_required")
-	assertNextcloudPendingWithoutTerminal(t, ctx, pool, fixture.AssetID, pending.ActiveMutation.MutationID, claimed.ID)
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "reconcile_required")
+	assertNextcloudPendingWithoutTerminal(t, ctx, pool, fixture.AssetID, pending.mutationID, claimed.ID)
 	var evidenceCount int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.nextcloud_mutation_remote_evidence WHERE mutation_id=$1::uuid`, pending.ActiveMutation.MutationID).Scan(&evidenceCount); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.nextcloud_mutation_remote_evidence WHERE mutation_id=$1::uuid`, pending.mutationID).Scan(&evidenceCount); err != nil {
 		t.Fatal(err)
 	}
 	if evidenceCount != 0 {
@@ -331,8 +308,8 @@ func assertNextcloudPendingWithoutTerminal(t *testing.T, ctx context.Context, po
 func TestNextcloudMutationMarkerAndAmbiguousRemoteAcceptancePostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "marker-acceptance")
-	noEffectPending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "marker-preflight"})
-	if err != nil || noEffectPending.ActiveMutation == nil {
+	noEffectPending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("preflight pending=%+v err=%v", noEffectPending, err)
 	}
 	noEffectAdapter := &acceptanceNextcloudAdapter{preflightErr: ErrRemoteTruthUncertain}
@@ -340,14 +317,14 @@ func TestNextcloudMutationMarkerAndAmbiguousRemoteAcceptancePostgreSQL(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	noEffectJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, noEffectPending.ActiveMutation.MutationID, "marker-preflight-worker")
+	noEffectJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, noEffectPending.mutationID, "marker-preflight-worker")
 	if err = noEffectProcessor.ProcessSourceMutation(ctx, noEffectJob); !errors.Is(err, ErrRemoteTruthUncertain) {
 		t.Fatalf("preflight error=%v, want remote-truth uncertainty", err)
 	}
 	if noEffectAdapter.markerCalls != 0 || noEffectAdapter.remoteCalls != 0 {
 		t.Fatalf("preflight failure crossed remote marker/effect boundary: markers=%d remote=%d", noEffectAdapter.markerCalls, noEffectAdapter.remoteCalls)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, noEffectPending.ActiveMutation.MutationID, "not_sent")
+	assertNextcloudRemoteState(t, ctx, pool, noEffectPending.mutationID, "not_sent")
 	if got := directLifecycleState(t, ctx, pool, fixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("preflight failure changed lifecycle=%+v", got)
 	}
@@ -356,8 +333,8 @@ func TestNextcloudMutationMarkerAndAmbiguousRemoteAcceptancePostgreSQL(t *testin
 	}
 
 	fixture = insertNextcloudMutationFixture(t, ctx, pool, "marker-ambiguity")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "marker-ambiguity"})
-	if err != nil || pending.ActiveMutation == nil {
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("ambiguity pending=%+v err=%v", pending, err)
 	}
 	adapter := &acceptanceNextcloudAdapter{executeErr: ErrRemoteTruthUncertain}
@@ -365,28 +342,28 @@ func TestNextcloudMutationMarkerAndAmbiguousRemoteAcceptancePostgreSQL(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "marker-ambiguity-worker")
+	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "marker-ambiguity-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("post-marker ambiguity defer=%v", err)
 	}
 	if adapter.markerCalls != 1 || adapter.remoteCalls != 1 {
 		t.Fatalf("marker/effect ordering markers=%d remote=%d, want 1/1", adapter.markerCalls, adapter.remoteCalls)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "reconcile_required")
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "reconcile_required")
 	if got := directLifecycleState(t, ctx, pool, fixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("ambiguous response changed lifecycle=%+v", got)
 	}
 	adapter.executeErr = nil
 	adapter.notApplied = true
-	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "marker-ambiguity-reconciler")
+	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "marker-ambiguity-reconciler")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("causally ambiguous reconciliation=%v", err)
 	}
 	if got := directLifecycleState(t, ctx, pool, fixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("causally ambiguous reconciliation changed lifecycle=%+v", got)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "reconcile_required")
-	assertNextcloudJobState(t, ctx, pool, pending.ActiveMutation.MutationID, "queued", 0)
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "reconcile_required")
+	assertNextcloudJobState(t, ctx, pool, pending.mutationID, "queued", 0)
 }
 
 func TestNextcloudMutationCredentialHoldRotationAndPostMarkerRevocationPostgreSQL(t *testing.T) {
@@ -396,9 +373,9 @@ func TestNextcloudMutationCredentialHoldRotationAndPostMarkerRevocationPostgreSQ
 	// therefore cannot make a pending request silently switch credentials or
 	// lose the cleanup hold before remote truth is terminal.
 	rotated := insertNextcloudMutationFixture(t, ctx, pool, "credential-rotation")
-	pending, err := repository.Apply(ctx, rotated.Actor, Input{AssetID: rotated.AssetID, ExpectedRevisionID: rotated.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "credential-rotation"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("rotation Apply=%+v err=%v", pending, err)
+	pending, err := begin(ctx, repository, rotated.Actor, rotated.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("rotation begin = %+v err=%v", pending, err)
 	}
 	if _, err = pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='superseded',revoked_at=clock_timestamp() WHERE credential_id=$1::uuid`, rotated.CredentialID); err != nil {
 		t.Fatalf("supersede held credential=%v", err)
@@ -408,13 +385,13 @@ func TestNextcloudMutationCredentialHoldRotationAndPostMarkerRevocationPostgreSQ
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "credential-rotation-worker")
+	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "credential-rotation-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("superseded credential mutation=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "verified")
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "verified")
 	var released bool
-	if err = pool.QueryRow(ctx, `SELECT released_at IS NOT NULL FROM carlina.nextcloud_mutation_credential_holds WHERE mutation_id=$1::uuid`, pending.ActiveMutation.MutationID).Scan(&released); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT released_at IS NOT NULL FROM carlina.nextcloud_mutation_credential_holds WHERE mutation_id=$1::uuid`, pending.mutationID).Scan(&released); err != nil {
 		t.Fatal(err)
 	}
 	if !released {
@@ -425,9 +402,9 @@ func TestNextcloudMutationCredentialHoldRotationAndPostMarkerRevocationPostgreSQ
 	// erase the remote result. The terminal publication records the verified
 	// truth while the ordinary live authority remains fenced for later commands.
 	afterMarker := insertNextcloudMutationFixture(t, ctx, pool, "post-marker-revocation")
-	pending, err = repository.Apply(ctx, afterMarker.Actor, Input{AssetID: afterMarker.AssetID, ExpectedRevisionID: afterMarker.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "post-marker-revocation"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("post-marker Apply=%+v err=%v", pending, err)
+	pending, err = begin(ctx, repository, afterMarker.Actor, afterMarker.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("post-marker begin = %+v err=%v", pending, err)
 	}
 	postMarkerAdapter := &acceptanceNextcloudAdapter{afterMarker: func() error {
 		_, callbackErr := pool.Exec(ctx, `UPDATE carlina.sessions SET revoked_at=clock_timestamp(),revocation_reason='post-marker-acceptance' WHERE session_id=$1::uuid`, afterMarker.Actor.SessionID)
@@ -444,11 +421,11 @@ func TestNextcloudMutationCredentialHoldRotationAndPostMarkerRevocationPostgreSQ
 	if err != nil {
 		t.Fatal(err)
 	}
-	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "post-marker-revocation-worker")
+	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "post-marker-revocation-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("post-marker revocation publication=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "verified")
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "verified")
 	if got := directLifecycleState(t, ctx, pool, afterMarker.AssetID); got.state != string(Trashed) || got.generation != 2 {
 		t.Fatalf("post-marker revocation lifecycle=%+v", got)
 	}
@@ -484,9 +461,9 @@ func TestNextcloudMutationAuthorityDriftBeforeMarkerPostgreSQL(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := insertNextcloudMutationFixture(t, ctx, pool, "before-marker-"+test.name)
-			pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "before-marker-" + test.name})
-			if err != nil || pending.ActiveMutation == nil {
-				t.Fatalf("Apply=%+v err=%v", pending, err)
+			pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+			if err != nil {
+				t.Fatalf("begin = %+v err=%v", pending, err)
 			}
 			if err = test.mutate(ctx, pool, fixture); err != nil {
 				t.Fatalf("mutate authority=%v", err)
@@ -496,14 +473,14 @@ func TestNextcloudMutationAuthorityDriftBeforeMarkerPostgreSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "before-marker-"+test.name)
+			job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "before-marker-"+test.name)
 			if err = processor.ProcessSourceMutation(ctx, job); err == nil {
 				t.Fatal("stale authority crossed request marker")
 			}
 			if adapter.remoteCalls != 0 {
 				t.Fatalf("stale authority crossed DAV effect boundary: marker=%d effect=%d", adapter.markerCalls, adapter.remoteCalls)
 			}
-			assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "not_sent")
+			assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "not_sent")
 			if got := directLifecycleState(t, ctx, pool, fixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 				t.Fatalf("stale authority changed lifecycle=%+v", got)
 			}
@@ -517,9 +494,9 @@ func TestNextcloudMutationAuthorityDriftBeforeMarkerPostgreSQL(t *testing.T) {
 func TestNextcloudMutationSourceObservationDriftPreservedAndAuditedPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "source-observation-drift")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "source-observation-drift"})
-	if err != nil || pending.ActiveMutation == nil {
-		t.Fatalf("Apply=%+v err=%v", pending, err)
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("begin = %+v err=%v", pending, err)
 	}
 	var pinnedPath, pinnedName, pinnedETag, pinnedPermissions string
 	var pinnedModified *time.Time
@@ -542,11 +519,11 @@ func TestNextcloudMutationSourceObservationDriftPreservedAndAuditedPostgreSQL(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "source-observation-drift-worker")
+	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.mutationID, "source-observation-drift-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("pinned source observation processing=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, pending.ActiveMutation.MutationID, "verified")
+	assertNextcloudRemoteState(t, ctx, pool, pending.mutationID, "verified")
 }
 
 func sameAcceptanceTime(left, right *time.Time) bool {
@@ -563,36 +540,36 @@ func TestNextcloudMutationCancellationAndLeaseRecoveryPostgreSQL(t *testing.T) {
 	// consume the normal queue terminal transition and rolls back the paired
 	// local pending heads in that same transaction.
 	cancelFixture := insertNextcloudMutationFixture(t, ctx, pool, "cancel-before-marker")
-	cancelPending, err := repository.Apply(ctx, cancelFixture.Actor, Input{AssetID: cancelFixture.AssetID, ExpectedRevisionID: cancelFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "cancel-before-marker"})
-	if err != nil || cancelPending.ActiveMutation == nil {
-		t.Fatalf("cancel Apply=%+v err=%v", cancelPending, err)
+	cancelPending, err := begin(ctx, repository, cancelFixture.Actor, cancelFixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("cancel begin = %+v err=%v", cancelPending, err)
 	}
 	cancelAdapter := &acceptanceNextcloudAdapter{}
 	cancelProcessor, err := NewProcessor(repository, cancelAdapter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, cancelPending.ActiveMutation.MutationID, "cancel-before-marker-worker")
+	cancelJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, cancelPending.mutationID, "cancel-before-marker-worker")
 	if _, err = jobRepository.RequestCancellation(ctx, cancelJob.ID); err != nil {
 		t.Fatalf("request cancellation=%v", err)
 	}
 	if _, err = cancelProcessor.FailSourceMutation(ctx, cancelJob, jobs.Failure{Code: "source.cancelled", Message: "acceptance cancellation", Retryable: false}); err != nil {
 		t.Fatalf("cancel rollback=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, cancelPending.ActiveMutation.MutationID, "not_sent")
+	assertNextcloudRemoteState(t, ctx, pool, cancelPending.mutationID, "not_sent")
 	if got := directLifecycleState(t, ctx, pool, cancelFixture.AssetID); got.state != string(Active) || got.generation != 2 {
 		t.Fatalf("cancelled local lifecycle=%+v", got)
 	}
-	assertNextcloudJobState(t, ctx, pool, cancelPending.ActiveMutation.MutationID, "cancelled", 0)
+	assertNextcloudJobState(t, ctx, pool, cancelPending.mutationID, "cancelled", 0)
 
 	// Reaping a not_sent lease at the retry boundary has the same definite
 	// no-effect rollback; no request_started truth is invented.
 	reapFixture := insertNextcloudMutationFixture(t, ctx, pool, "reap-not-sent")
-	reapPending, err := repository.Apply(ctx, reapFixture.Actor, Input{AssetID: reapFixture.AssetID, ExpectedRevisionID: reapFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "reap-not-sent"})
-	if err != nil || reapPending.ActiveMutation == nil {
-		t.Fatalf("reap not-sent Apply=%+v err=%v", reapPending, err)
+	reapPending, err := begin(ctx, repository, reapFixture.Actor, reapFixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("reap not-sent begin = %+v err=%v", reapPending, err)
 	}
-	reapJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, reapPending.ActiveMutation.MutationID, "reap-not-sent-worker")
+	reapJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, reapPending.mutationID, "reap-not-sent-worker")
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET failure_count=max_attempts-1,lease_expires_at=clock_timestamp()-interval '1 second' WHERE job_id=$1::uuid`, reapJob.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -604,23 +581,23 @@ func TestNextcloudMutationCancellationAndLeaseRecoveryPostgreSQL(t *testing.T) {
 	if err != nil || summary.Dead != 1 {
 		t.Fatalf("not-sent reaper summary=%+v err=%v", summary, err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, reapPending.ActiveMutation.MutationID, "not_sent")
+	assertNextcloudRemoteState(t, ctx, pool, reapPending.mutationID, "not_sent")
 	if got := directLifecycleState(t, ctx, pool, reapFixture.AssetID); got.state != string(Active) || got.generation != 2 {
 		t.Fatalf("reaped not-sent lifecycle=%+v", got)
 	}
-	assertNextcloudJobState(t, ctx, pool, reapPending.ActiveMutation.MutationID, "dead", 5)
+	assertNextcloudJobState(t, ctx, pool, reapPending.mutationID, "dead", 5)
 
 	// Once request_started is durable, lease recovery only requeues truth
 	// reconciliation and must not spend the failure budget or roll back local
 	// state. A later source-present observation remains causally ambiguous: an
 	// external actor could have restored the object after Carlina's DELETE.
 	startedFixture := insertNextcloudMutationFixture(t, ctx, pool, "reap-request-started")
-	startedPending, err := repository.Apply(ctx, startedFixture.Actor, Input{AssetID: startedFixture.AssetID, ExpectedRevisionID: startedFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "reap-request-started"})
-	if err != nil || startedPending.ActiveMutation == nil {
-		t.Fatalf("request-started Apply=%+v err=%v", startedPending, err)
+	startedPending, err := begin(ctx, repository, startedFixture.Actor, startedFixture.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("request-started begin = %+v err=%v", startedPending, err)
 	}
-	startedJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, startedPending.ActiveMutation.MutationID, "reap-request-started-worker")
-	if _, err = pool.Exec(ctx, `UPDATE carlina.nextcloud_mutation_remote_states SET state='request_started',request_started_at=clock_timestamp(),request_started_job_id=$2::uuid,request_started_attempt=$3,request_started_lease_token=$4::uuid,generation=generation+1 WHERE mutation_id=$1::uuid`, startedPending.ActiveMutation.MutationID, startedJob.ID, startedJob.AttemptCount, startedJob.LeaseToken); err != nil {
+	startedJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, startedPending.mutationID, "reap-request-started-worker")
+	if _, err = pool.Exec(ctx, `UPDATE carlina.nextcloud_mutation_remote_states SET state='request_started',request_started_at=clock_timestamp(),request_started_job_id=$2::uuid,request_started_attempt=$3,request_started_lease_token=$4::uuid,generation=generation+1 WHERE mutation_id=$1::uuid`, startedPending.mutationID, startedJob.ID, startedJob.AttemptCount, startedJob.LeaseToken); err != nil {
 		t.Fatalf("request-started marker fixture=%v", err)
 	}
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE job_id=$1::uuid`, startedJob.ID); err != nil {
@@ -634,22 +611,22 @@ func TestNextcloudMutationCancellationAndLeaseRecoveryPostgreSQL(t *testing.T) {
 	if err != nil || summary.Retried != 1 || summary.Dead != 0 || summary.Cancelled != 0 {
 		t.Fatalf("request-started reaper summary=%+v err=%v", summary, err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, startedPending.ActiveMutation.MutationID, "request_started")
+	assertNextcloudRemoteState(t, ctx, pool, startedPending.mutationID, "request_started")
 	if got := directLifecycleState(t, ctx, pool, startedFixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("request-started reaper rolled back=%+v", got)
 	}
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET priority=32767,available_at=clock_timestamp() WHERE job_id=$1::uuid`, startedJob.ID); err != nil {
 		t.Fatal(err)
 	}
-	reconciledJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, startedPending.ActiveMutation.MutationID, "reap-request-started-reconciler")
+	reconciledJob := claimNextcloudMutationJob(t, ctx, pool, jobRepository, startedPending.mutationID, "reap-request-started-reconciler")
 	if err = startedProcessor.ProcessSourceMutation(ctx, reconciledJob); err != nil {
 		t.Fatalf("request-started causally ambiguous reconciliation=%v", err)
 	}
-	assertNextcloudRemoteState(t, ctx, pool, startedPending.ActiveMutation.MutationID, "reconcile_required")
+	assertNextcloudRemoteState(t, ctx, pool, startedPending.mutationID, "reconcile_required")
 	if got := directLifecycleState(t, ctx, pool, startedFixture.AssetID); got.state != string(TrashPending) || got.generation != 1 {
 		t.Fatalf("request-started reconciliation changed lifecycle=%+v", got)
 	}
-	assertNextcloudJobState(t, ctx, pool, startedPending.ActiveMutation.MutationID, "queued", 0)
+	assertNextcloudJobState(t, ctx, pool, startedPending.mutationID, "queued", 0)
 }
 
 func assertNextcloudJobState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, mutationID, wantState string, wantFailureCount int) {
@@ -677,19 +654,19 @@ func TestNextcloudMutationRestoreMaterializationHistoricalTuplePostgreSQL(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	trash, err := repository.Apply(ctx, fresh.Actor, Input{AssetID: fresh.AssetID, ExpectedRevisionID: fresh.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "restore-materialization-fresh-trash"})
-	if err != nil || trash.ActiveMutation == nil {
-		t.Fatalf("fresh trash Apply=%+v err=%v", trash, err)
+	trash, err := begin(ctx, repository, fresh.Actor, fresh.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("fresh trash begin = %+v err=%v", trash, err)
 	}
-	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.ActiveMutation.MutationID, "restore-materialization-fresh-trash")
+	job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.mutationID, "restore-materialization-fresh-trash")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("fresh trash=%v", err)
 	}
-	restore, err := repository.Apply(ctx, fresh.Actor, Input{AssetID: fresh.AssetID, ExpectedRevisionID: fresh.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "restore-materialization-fresh"})
-	if err != nil || restore.ActiveMutation == nil {
-		t.Fatalf("fresh restore Apply=%+v err=%v", restore, err)
+	restore, err := begin(ctx, repository, fresh.Actor, fresh.AssetID, Restore)
+	if err != nil {
+		t.Fatalf("fresh restore begin = %+v err=%v", restore, err)
 	}
-	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.ActiveMutation.MutationID, "restore-materialization-fresh-worker")
+	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.mutationID, "restore-materialization-fresh-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("fresh restore=%v", err)
 	}
@@ -720,12 +697,8 @@ func TestNextcloudMutationRestoreMaterializationHistoricalTuplePostgreSQL(t *tes
 	if reconcileJobs != 0 {
 		t.Fatalf("fresh restore unexpectedly queued periodic reconciliation jobs=%d", reconcileJobs)
 	}
-	freshStatus, err := repository.Status(ctx, fresh.Actor, fresh.AssetID)
-	if err != nil {
-		t.Fatalf("fresh restore materialization-gap Status=%v", err)
-	}
-	if freshStatus.Editable || len(freshStatus.AllowedOperations) != 0 {
-		t.Fatalf("fresh restore materialization-gap status=%+v, want readable but non-editable", freshStatus)
+	if _, err := begin(ctx, repository, fresh.Actor, fresh.AssetID, Trash); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("trash a file that nobody has looked at = %v, want ErrUnsupported", err)
 	}
 
 	// The same historical tuple remains a valid current cache only when its
@@ -738,19 +711,19 @@ func TestNextcloudMutationRestoreMaterializationHistoricalTuplePostgreSQL(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	trash, err = repository.Apply(ctx, historical.Actor, Input{AssetID: historical.AssetID, ExpectedRevisionID: historical.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "restore-materialization-historical-trash"})
-	if err != nil || trash.ActiveMutation == nil {
-		t.Fatalf("historical trash Apply=%+v err=%v", trash, err)
+	trash, err = begin(ctx, repository, historical.Actor, historical.AssetID, Trash)
+	if err != nil {
+		t.Fatalf("historical trash begin = %+v err=%v", trash, err)
 	}
-	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.ActiveMutation.MutationID, "restore-materialization-historical-trash")
+	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.mutationID, "restore-materialization-historical-trash")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("historical trash=%v", err)
 	}
-	restore, err = repository.Apply(ctx, historical.Actor, Input{AssetID: historical.AssetID, ExpectedRevisionID: historical.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "restore-materialization-historical"})
-	if err != nil || restore.ActiveMutation == nil {
-		t.Fatalf("historical restore Apply=%+v err=%v", restore, err)
+	restore, err = begin(ctx, repository, historical.Actor, historical.AssetID, Restore)
+	if err != nil {
+		t.Fatalf("historical restore begin = %+v err=%v", restore, err)
 	}
-	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.ActiveMutation.MutationID, "restore-materialization-historical-worker")
+	job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.mutationID, "restore-materialization-historical-worker")
 	if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 		t.Fatalf("historical restore=%v", err)
 	}
@@ -763,12 +736,8 @@ func TestNextcloudMutationRestoreMaterializationHistoricalTuplePostgreSQL(t *tes
 	if count != 1 {
 		t.Fatalf("historical exact tuple materializations=%d, want 1", count)
 	}
-	historicalStatus, err := repository.Status(ctx, historical.Actor, historical.AssetID)
-	if err != nil {
-		t.Fatalf("historical exact cache Status=%v", err)
-	}
-	if !historicalStatus.Editable || len(historicalStatus.AllowedOperations) != 1 || historicalStatus.AllowedOperations[0] != Trash {
-		t.Fatalf("historical exact cache status=%+v, want editable trash", historicalStatus)
+	if _, err := begin(ctx, repository, historical.Actor, historical.AssetID, Trash); err != nil {
+		t.Fatalf("trash a file that is still the same = %v", err)
 	}
 }
 
@@ -796,17 +765,17 @@ func TestNextcloudMutationRestoreQualificationExclusionRootAndRevocationPostgreS
 			if err != nil {
 				t.Fatal(err)
 			}
-			trash, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "restore-qualification-" + test.name + "-trash"})
-			if err != nil || trash.ActiveMutation == nil {
-				t.Fatalf("trash Apply=%+v err=%v", trash, err)
+			trash, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+			if err != nil {
+				t.Fatalf("trash begin = %+v err=%v", trash, err)
 			}
-			job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.ActiveMutation.MutationID, "restore-qualification-"+test.name+"-trash")
+			job := claimNextcloudMutationJob(t, ctx, pool, jobRepository, trash.mutationID, "restore-qualification-"+test.name+"-trash")
 			if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 				t.Fatalf("trash=%v", err)
 			}
-			restore, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "restore-qualification-" + test.name + "-restore"})
-			if err != nil || restore.ActiveMutation == nil {
-				t.Fatalf("restore Apply=%+v err=%v", restore, err)
+			restore, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Restore)
+			if err != nil {
+				t.Fatalf("restore begin = %+v err=%v", restore, err)
 			}
 			requalificationAdapter := &acceptanceNextcloudAdapter{planRestoredMaterialization: true, restorePath: test.restorePath, restoreName: "requalified.jpg", restoreETag: `"requalified"`, restoreBytes: 23, restoreMediaType: "image/heic", restorePermissions: "RDNVCKD"}
 			if test.name == "excluded" {
@@ -817,14 +786,14 @@ func TestNextcloudMutationRestoreQualificationExclusionRootAndRevocationPostgreS
 			}
 			if test.afterMarker != nil {
 				requalificationAdapter.afterMarker = func() error {
-					return test.afterMarker(ctx, pool, fixture, restore.ActiveMutation.MutationID)
+					return test.afterMarker(ctx, pool, fixture, restore.mutationID)
 				}
 			}
 			processor, err = NewProcessor(repository, requalificationAdapter)
 			if err != nil {
 				t.Fatal(err)
 			}
-			job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.ActiveMutation.MutationID, "restore-qualification-"+test.name+"-restore")
+			job = claimNextcloudMutationJob(t, ctx, pool, jobRepository, restore.mutationID, "restore-qualification-"+test.name+"-restore")
 			if err = processor.ProcessSourceMutation(ctx, job); err != nil {
 				t.Fatalf("restore=%v", err)
 			}
@@ -856,39 +825,31 @@ func TestNextcloudMutationConcurrentApplyCASPostgreSQL(t *testing.T) {
 	ctx, pool, repository, _ := openMutationAcceptance(t)
 	fixture := insertNextcloudMutationFixture(t, ctx, pool, "concurrent-cas")
 	start := make(chan struct{})
-	results := make(chan Status, 2)
+	var successes atomic.Int64
 	errorsFound := make(chan error, 2)
 	var group sync.WaitGroup
-	for _, key := range []string{"concurrent-cas-a", "concurrent-cas-b"} {
-		group.Add(1)
-		go func(idempotencyKey string) {
-			defer group.Done()
+	for range 2 {
+		group.Go(func() {
 			<-start
-			status, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: idempotencyKey})
-			if err != nil {
+			if _, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash); err != nil {
 				errorsFound <- err
 				return
 			}
-			results <- status
-		}(key)
+			successes.Add(1)
+		})
 	}
 	close(start)
 	group.Wait()
-	close(results)
 	close(errorsFound)
-	var successes int
-	for range results {
-		successes++
-	}
 	var failed int
 	for err := range errorsFound {
 		failed++
-		if !errors.Is(err, ErrGeneration) && !strings.Contains(err.Error(), "40001") && !strings.Contains(strings.ToLower(err.Error()), "serialization") {
+		if !errors.Is(err, ErrGeneration) {
 			t.Fatalf("concurrent divergent Apply error=%v", err)
 		}
 	}
-	if successes != 1 || failed != 1 {
-		t.Fatalf("concurrent divergent Apply successes=%d failures=%d, want 1/1", successes, failed)
+	if successes.Load() != 1 || failed != 1 {
+		t.Fatalf("concurrent divergent Apply successes=%d failures=%d, want 1/1", successes.Load(), failed)
 	}
 	var intents int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.source_mutation_intents WHERE asset_id=$1::uuid AND target_kind='nextcloud_dav'`, fixture.AssetID).Scan(&intents); err != nil {
@@ -922,19 +883,6 @@ func claimExactMutationJob(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		t.Fatalf("claimed source mutation %q, want %q", job.IdempotencyKey, "source.mutation."+mutationID)
 	}
 	return job
-}
-
-func assertSafeMutationStatus(t *testing.T, status Status) {
-	t.Helper()
-	encoded, err := json.Marshal(status)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, private := range []string{"/Photos/", "fileid", "etag", "href", "password", "ciphertext"} {
-		if strings.Contains(strings.ToLower(string(encoded)), strings.ToLower(private)) {
-			t.Fatalf("status exposed private source fact %q: %s", private, encoded)
-		}
-	}
 }
 
 func assertNextcloudRemoteState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, mutationID, want string) {

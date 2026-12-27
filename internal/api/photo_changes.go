@@ -69,7 +69,8 @@ func changePhotos(dependencies Dependencies) http.HandlerFunc {
 		// Half of a change is worse than one that nobody waits for any more.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
 		defer cancel()
-		result, err := dependencies.PhotoChanges.Apply(ctx, sourceMutationActor(session, request), body.Which, change, report)
+		actor := photochanges.Actor{UserID: session.User.ID, SessionID: session.ID, CSRFHash: session.CSRFHash, RequestID: requestID(request)}
+		result, err := dependencies.PhotoChanges.Apply(ctx, actor, body.Which, change, report)
 		// After the first line, this only adds the last one. The status stays.
 		if finish() && err != nil {
 			dependencies.Logger.Error("a change of photos failed after a while", "request_id", requestID(request), "error", err)

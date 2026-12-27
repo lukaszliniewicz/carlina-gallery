@@ -45,26 +45,12 @@ func returnFoundPhoto(ctx context.Context, tx pgx.Tx, mutationID string) error {
 	if photo.state != Trashed || photo.mutationID != mutationID {
 		return ErrGeneration
 	}
-	generation := photo.generation + 1
-	if err := insertEvent(ctx, tx, mutationID, photo, intent.operation, "found", Trashed, Active, ""); err != nil {
-		return err
-	}
-	actor := Actor{UserID: intent.userID, SessionID: intent.sessionID, RequestID: intent.requestID}
-	if err := insertAudit(ctx, tx, actor, photo.libraryID, mutationID, intent.operation, "found", generation); err != nil {
-		return err
-	}
 	// The file is missing until the caller stores where it is now.
 	if _, err := tx.Exec(ctx, `
 		UPDATE carlina.source_objects
 		SET mutation_state = 'active', mutation_generation = $2, state = 'missing', missing_at = clock_timestamp()
-		WHERE mutation_id = $1::uuid`, mutationID, generation); err != nil {
+		WHERE mutation_id = $1::uuid`, mutationID, photo.generation+1); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE carlina.assets
-		SET state = 'active', lifecycle_generation = $2, trashed_at = NULL, updated_at = clock_timestamp()
-		WHERE asset_id = $1::uuid`, photo.assetID, generation); err != nil {
-		return err
-	}
-	return showLifecycle(ctx, tx, photo)
+	return setState(ctx, tx, intent.actor(), mutationID, intent.operation, photo, "found", Active, "")
 }

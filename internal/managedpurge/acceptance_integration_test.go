@@ -875,8 +875,10 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := sm.Apply(ctx, sourcemutation.Actor{UserID: f.actor.UserID, SessionID: f.actor.SessionID, CSRFHash: f.actor.CSRFHash, RequestID: "purge-trash"}, sourcemutation.Input{AssetID: f.asset, ExpectedRevisionID: f.revision, ExpectedGeneration: 0, Operation: sourcemutation.Trash, IdempotencyKey: "purge-trash"})
-	if err != nil {
+	person := sourcemutation.Actor{UserID: f.actor.UserID, SessionID: f.actor.SessionID, RequestID: "purge-trash"}
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+		return sm.Begin(ctx, tx, person, f.asset, sourcemutation.Trash)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	j, ok, err := mustJobs(t, pool).ClaimKind(ctx, "source", "source.mutation", "purge-trash")
@@ -887,7 +889,6 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 		t.Fatal(err)
 	}
 	agePurgeAsset(t, ctx, pool, f.asset)
-	_ = pending
 	return f
 }
 

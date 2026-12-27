@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
@@ -37,34 +36,18 @@ func (moving *move) apply(ctx context.Context, batch *batch) error {
 				continue
 			}
 		default:
-			reason, err := batch.begin(ctx, photo, operation)
+			err := batch.moves.Begin(ctx, batch.Tx, batch.actor, photo.ID, operation)
+			if errors.Is(err, sourcemutation.ErrUnsupported) {
+				// The file has just changed, and nobody has looked at it yet.
+				batch.refuse(photo.ID, Busy)
+				continue
+			}
 			if err != nil {
 				return err
-			}
-			if reason != "" {
-				batch.refuse(photo.ID, reason)
-				continue
 			}
 			batch.pending = true
 		}
 		batch.done(photo.ID, map[string]any{undo: true})
 	}
 	return nil
-}
-
-// begin returns why a photo is not moved.
-func (batch *batch) begin(ctx context.Context, photo photolist.Seen, operation sourcemutation.Operation) (reason string, err error) {
-	err = batch.moves.ApplyTx(ctx, batch.Tx, batch.actor, sourcemutation.Input{
-		AssetID: photo.ID, ExpectedRevisionID: photo.Version, ExpectedGeneration: photo.Generation, Operation: operation, IdempotencyKey: batch.key,
-	})
-	switch {
-	case errors.Is(err, sourcemutation.ErrNotFound):
-		return Gone, nil
-	case errors.Is(err, sourcemutation.ErrAccessDenied):
-		return NotAllowed, nil
-	case errors.Is(err, sourcemutation.ErrUnsupported), errors.Is(err, sourcemutation.ErrGeneration), errors.Is(err, sourcemutation.ErrRevision):
-		// The file has just changed, and nobody has looked at it yet.
-		return Busy, nil
-	}
-	return "", err
 }
