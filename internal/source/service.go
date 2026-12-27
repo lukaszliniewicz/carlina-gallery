@@ -162,8 +162,12 @@ type davMutationClient interface {
 	davStatter
 	KeepsDeletedFiles(ctx context.Context, loginName string, password []byte) (bool, error)
 	DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error
-	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
+	davTrashLister
 	RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error
+}
+
+type davTrashLister interface {
+	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
 }
 
 // davUploadPublisher stays private to source. The upload package can request

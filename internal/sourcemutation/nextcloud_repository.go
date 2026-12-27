@@ -52,7 +52,7 @@ func beginInNextcloud(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, 
 		WHERE asset.asset_id = $1::uuid AND account.user_id = $2::uuid
 		  AND source.state = 'active' AND folder.state = 'active' AND account.state = 'active' AND credential.state = 'active'
 		  AND decision.action = 'include' AND file.state = 'active'
-		  AND CASE WHEN $3 = 'restore' THEN file.mutation_state = 'trashed' AND trashed.mutation_id IS NOT NULL ELSE file.mutation_state = 'active' END
+		  AND CASE WHEN $3 = 'restore' THEN file.mutation_state = 'trashed' AND file.trash_emptied_at IS NULL AND trashed.mutation_id IS NOT NULL ELSE file.mutation_state = 'active' END
 		  AND file.identity_kind = 'fileid' AND file.external_id LIKE 'fileid:_%' AND strpos(upper(file.permissions), 'D') > 0
 		  AND file.etag IS NOT NULL AND file.content_length IS NOT NULL AND file.media_type IS NOT NULL
 		  AND (file.handled_version <> file.version) IS NOT TRUE

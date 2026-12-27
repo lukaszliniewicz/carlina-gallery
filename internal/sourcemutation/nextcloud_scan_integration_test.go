@@ -4,6 +4,7 @@ package sourcemutation_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
@@ -22,6 +24,13 @@ type folder struct {
 	// listing, if set, is called while the folder is listed, and after when the answer
 	// is known.
 	listing, after func()
+	// trash is what is in the trash, and trashErr why nobody can tell.
+	trash    []nextcloud.DAVTrashEntry
+	trashErr error
+}
+
+func (folder *folder) ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error) {
+	return folder.trash, folder.trashErr
 }
 
 func (folder *folder) StatDAVDirectory(context.Context, string, string, []byte, string) (nextcloud.DAVEntry, error) {
@@ -50,6 +59,8 @@ func file(id, path, name string, length int64) nextcloud.DAVEntry {
 	return nextcloud.DAVEntry{Path: path, Name: name, FileID: id, ETag: `"` + name + `"`, MediaType: "image/jpeg", ContentLength: &length, Permissions: "RGDNVW"}
 }
 
+var inTrash = nextcloud.DAVTrashEntry{Href: "/a.jpg.d1", FileID: "remote-file-17", Filename: "a.jpg", OriginalLocation: "Photos/a.jpg"}
+
 type scannedPhoto struct {
 	sourcemutation.TrashedPhoto
 	folder      *folder
@@ -58,7 +69,7 @@ type scannedPhoto struct {
 
 func openScannedPhoto(t *testing.T) scannedPhoto {
 	t.Helper()
-	photo := scannedPhoto{TrashedPhoto: sourcemutation.OpenTrashedPhoto(t), folder: &folder{}}
+	photo := scannedPhoto{TrashedPhoto: sourcemutation.OpenTrashedPhoto(t), folder: &folder{trash: []nextcloud.DAVTrashEntry{inTrash}}}
 	repository, err := source.NewRepository(photo.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -117,16 +128,77 @@ func (photo scannedPhoto) assert(t *testing.T, when, want string) {
 	}
 }
 
+// Somebody takes the file out of the trash in Nextcloud itself.
+func TestAPhotoThatIsRestoredInNextcloudIsBack(t *testing.T) {
+	photo := openScannedPhoto(t)
+	photo.scan(t)
+	photo.assert(t, "a scan without the file", "trashed active trashed /Photos/a.jpg 11 completed")
+	found := file("remote-file-17", "/Photos/a.jpg", "a.jpg", 11)
+	photo.scan(t, found)
+	photo.assert(t, "a scan with the file", "active active active /Photos/a.jpg 11 found")
+	if _, err := photo.Pool.Exec(t.Context(), `UPDATE carlina.source_objects SET handled_version = version`); err != nil {
+		t.Fatal(err)
+	}
+	photo.TrashAgain()
+	photo.scan(t)
+	photo.assert(t, "in the trash again", "trashed active trashed /Photos/a.jpg 11 completed")
+	photo.Restore(photo.coordinator)
+	photo.assert(t, "the restore", "active active active /Photos/a.jpg 11 completed")
+}
+
+// Nextcloud empties its trash after some time. Only an answer that leaves no doubt
+// counts, and it takes nothing away: the photo is offered again if it is there.
+func TestNobodyRestoresWhatNextcloudNoLongerKeeps(t *testing.T) {
+	photo := openScannedPhoto(t)
+	const gone = photolist.NotInTrash
+	other := nextcloud.DAVTrashEntry{Href: "/b.jpg.d1", FileID: "remote-file-18", Filename: "b.jpg", OriginalLocation: "Photos/b.jpg"}
+	for _, step := range []struct {
+		name  string
+		trash []nextcloud.DAVTrashEntry
+		err   error
+		want  string
+	}{
+		{"it is there", []nextcloud.DAVTrashEntry{other, inTrash}, nil, ""},
+		{"Nextcloud has no trash", nil, nextcloud.ErrDAVNotFound, ""},
+		{"Nextcloud does not answer", nil, errors.New("not reachable"), ""},
+		{"an entry cannot be read", []nextcloud.DAVTrashEntry{{Unreadable: true}}, nil, ""},
+		{"its entry cannot be read", []nextcloud.DAVTrashEntry{{Unreadable: true, FileID: "remote-file-17"}}, nil, ""},
+		{"it is gone", []nextcloud.DAVTrashEntry{other}, nil, gone},
+		{"Nextcloud does not answer again", nil, errors.New("not reachable"), gone},
+		{"it is there after all", []nextcloud.DAVTrashEntry{inTrash}, nil, ""},
+		{"the trash is empty", nil, nil, gone},
+	} {
+		photo.folder.trash, photo.folder.trashErr = step.trash, step.err
+		if _, err := photo.Pool.Exec(t.Context(), `UPDATE carlina.source_bindings SET trash_checked_at = NULL`); err != nil {
+			t.Fatal(err)
+		}
+		photo.scan(t)
+		photo.AssertRestorable(t, step.name, step.want)
+	}
+	photo.folder.trash = []nextcloud.DAVTrashEntry{inTrash}
+	photo.scan(t)
+	photo.AssertRestorable(t, "the same day", gone)
+	photo.scan(t, file("remote-file-17", "/Photos/a.jpg", "a.jpg", 11))
+	photo.assert(t, "a scan with the file", "active active active /Photos/a.jpg 11 found")
+}
+
+// The photo comes into the trash while Nextcloud says what is in it.
+func TestAnAnswerFromBeforeDoesNotMakeAPhotoGone(t *testing.T) {
+	photo := openScannedPhoto(t)
+	if _, err := photo.Pool.Exec(t.Context(), `UPDATE carlina.source_objects SET updated_at = clock_timestamp() + interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	photo.folder.trash = nil
+	photo.scan(t)
+	photo.AssertRestorable(t, "the photo is newer than the answer", "")
+}
+
 // A photo whose restore was given up is not in the trash of Nextcloud. Somebody
 // may have moved it to another place, where a scan finds it by its file ID.
 func TestAScanBringsBackAPhotoWhoseRestoreFailed(t *testing.T) {
 	photo := openScannedPhoto(t)
 	const trashed = "trashed active trashed /Photos/a.jpg 11 "
 	found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
-
-	// Nobody asked for the photo yet, so it stays in the trash of the gallery.
-	photo.scan(t, found)
-	photo.assert(t, "before the restore", trashed+"completed")
 
 	photo.GiveUpRestore(t.Context(), t)
 	photo.scan(t)
@@ -193,7 +265,7 @@ func TestAListingFromBeforeProvesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			photo := openScannedPhoto(t)
 			found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
-			photo.scan(t, found)
+			photo.scan(t)
 			photo.folder.listing = func() { photo.GiveUpRestore(t.Context(), t) }
 			photo.folder.after = func() {
 				if test.left {

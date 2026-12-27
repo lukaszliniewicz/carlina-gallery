@@ -4,6 +4,7 @@ package sourcemutation
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,27 @@ func (photo TrashedPhoto) GiveUpRestore(ctx context.Context, t *testing.T) {
 	letTheRequestAge(t, ctx, photo.Pool, mutation)
 	photo.operations.run(mutation, nowhere)
 	photo.operations.assertOutcome(mutation, outcome{state: Trashed, reason: "source.outcome_unknown", remote: "given_up"})
+}
+
+// AssertRestorable compares why the person cannot restore the photo, or that nothing
+// keeps them from it.
+func (photo TrashedPhoto) AssertRestorable(t *testing.T, when, reason string) {
+	t.Helper()
+	photos := seen(t, t.Context(), photo.Pool, photo.operations.photo.mutationFixture)
+	if len(photos) != 1 || photos[0].State != string(Trashed) || photos[0].Fixed != reason {
+		t.Fatalf("%s: the person sees %+v, want it in the trash with %q", when, photos, reason)
+	}
+	if reason == "" {
+		return
+	}
+	if _, err := begin(t.Context(), photo.operations.repository, photo.operations.photo.Actor, photo.AssetID, Restore); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("%s: a restore = %v", when, err)
+	}
+}
+
+// TrashAgain moves the photo to the trash once more, after it was back.
+func (photo TrashedPhoto) TrashAgain() {
+	photo.operations.run(photo.operations.request(Trash), holdTerminalAdapter{})
 }
 
 // Recorder writes down what a restore has brought back, as source.Coordinator does.
