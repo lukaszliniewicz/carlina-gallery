@@ -60,6 +60,9 @@ FROM (VALUES (1, 1, 'owner'), (1, 2, 'manager'), (1, 3, 'contributor'), (1, 4, '
              (2, 2, 'owner'), (2, 3, 'viewer'), (3, 5, 'owner'), (3, 1, 'manager')) AS given (library, person, role)
 JOIN library ON library.n = given.library JOIN person ON person.n = given.person;
 
+-- David only gets rounded positions.
+UPDATE carlina.library_memberships SET location_precision = 'coarse' WHERE user_id = pg_temp.id('person', 4);
+
 -- From here on, rows are written as they are. What the triggers have put off
 -- until the end has to happen before that.
 SET CONSTRAINTS ALL IMMEDIATE;

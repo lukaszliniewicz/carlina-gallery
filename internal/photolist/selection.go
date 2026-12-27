@@ -352,9 +352,14 @@ func place(given fields) (condition, error) {
 		return nil, err
 	}
 	within := func(value *float64, limit float64) bool { return value != nil && *value >= -limit && *value <= limit }
-	box := within(area.West, 180) && within(area.East, 180) && within(area.South, 90) && within(area.North, 90) && *area.South <= *area.North
+	var box Box
+	isBox := area.West != nil && area.South != nil && area.East != nil && area.North != nil
+	if isBox {
+		box = Box{*area.West, *area.South, *area.East, *area.North}
+		isBox = box.valid()
+	}
 	circle := within(area.Longitude, 180) && within(area.Latitude, 90) && area.Radius != nil && *area.Radius > 0 && *area.Radius <= 20_000
-	if box == circle {
+	if isBox == circle {
 		return nil, wrongValue("place")
 	}
 	return func(_ context.Context, search *search) (string, error) {
@@ -362,13 +367,7 @@ func place(given fields) (condition, error) {
 			return search.located(fmt.Sprintf("ST_DWithin(shown.point::geography, ST_MakePoint(%s, %s)::geography, %s)",
 				search.argument(*area.Longitude), search.argument(*area.Latitude), search.argument(*area.Radius*1000))), nil
 		}
-		// A box from 170 to -170 degrees lies across the date line.
-		operator := "AND"
-		if *area.West > *area.East {
-			operator = "OR"
-		}
-		return search.located(fmt.Sprintf("ST_Y(shown.point) BETWEEN %s AND %s AND (ST_X(shown.point) >= %s %s ST_X(shown.point) <= %s)",
-			search.argument(*area.South), search.argument(*area.North), search.argument(*area.West), operator, search.argument(*area.East))), nil
+		return search.located(box.contains(search)), nil
 	}, nil
 }
 
