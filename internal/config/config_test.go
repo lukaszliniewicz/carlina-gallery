@@ -272,7 +272,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "credential authority timeout too long", values: map[string]string{"CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT": "121s"}, wantErr: "CREDENTIAL_AUTHORITY_TIMEOUT"},
 		{name: "log format", values: map[string]string{"CARLINA_LOG_FORMAT": "pretty"}, wantErr: "CARLINA_LOG_FORMAT"},
 		{name: "staging database", values: map[string]string{"CARLINA_ENVIRONMENT": "staging"}, wantErr: "CARLINA_DATABASE_URL"},
-		{name: "production public URL", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "database max", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "0"}, wantErr: "MAX_CONNECTIONS"},
 		{name: "database minimum", values: map[string]string{"CARLINA_DATABASE_MIN_CONNECTIONS": "11"}, wantErr: "MIN_CONNECTIONS"},
 		{name: "database integer", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "many"}, wantErr: "integer"},
@@ -298,6 +297,8 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "public URL", values: map[string]string{"CARLINA_PUBLIC_URL": "relative"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "public URL path", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost/gallery"}, wantErr: "must not contain a path"},
 		{name: "nextcloud insecure staging", values: map[string]string{"CARLINA_ENVIRONMENT": "staging", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_CREDENTIAL_KEY_FILE": "key", "CARLINA_NEXTCLOUD_URL": "http://cloud.example.com"}, wantErr: "must use https"},
+		{name: "relative photo directory", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "photos"}, wantErr: "PHOTO_DIRECTORY"},
+		{name: "two lists of photo folders", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "/photos", "CARLINA_LOCAL_SOURCE_ROOTS_FILE": "/roots.json"}, wantErr: "cannot be combined"},
 		{name: "nextcloud database", values: map[string]string{"CARLINA_NEXTCLOUD_URL": "http://localhost:8080", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CARLINA_DATABASE_URL"},
 		{name: "nextcloud credential key", values: map[string]string{"CARLINA_NEXTCLOUD_URL": "http://localhost:8080", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina"}, wantErr: "CARLINA_CREDENTIAL_KEY_FILE"},
 		{name: "nextcloud request timeout", values: map[string]string{"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT": "500ms"}, wantErr: "REQUEST_TIMEOUT"},
@@ -320,7 +321,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "nextcloud scheduler exceeds reconcile", values: map[string]string{"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL": "1m", "CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL": "2m"}, wantErr: "must not exceed"},
 		{name: "nextcloud schedule batch", values: map[string]string{"CARLINA_NEXTCLOUD_SCHEDULE_BATCH": "0"}, wantErr: "SCHEDULE_BATCH"},
 		{name: "secure cookie over http", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost:8088", "CARLINA_AUTH_COOKIE_SECURE": "true"}, wantErr: "requires an https"},
-		{name: "insecure production cookie", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_PUBLIC_URL": "https://gallery.example.com", "CARLINA_AUTH_COOKIE_SECURE": "false", "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "/var/lib/carlina-gallery/staging/browser-uploads"}, wantErr: "must be true in production"},
 		{name: "cookie boolean", values: map[string]string{"CARLINA_AUTH_COOKIE_SECURE": "sometimes"}, wantErr: "true or false"},
 		{name: "session idle", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "30s"}, wantErr: "IDLE_TIMEOUT"},
 		{name: "session absolute", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "2h", "CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT": "1h"}, wantErr: "ABSOLUTE_TIMEOUT"},
@@ -578,5 +578,23 @@ func mapLookup(values map[string]string) LookupEnv {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
 		return value, ok
+	}
+}
+
+func TestCookiesFollowThePublicAddress(t *testing.T) {
+	t.Parallel()
+	for address, secure := range map[string]bool{
+		"":                            false,
+		"http://gallery.home:8088":    false,
+		"https://gallery.example.com": true,
+		"HTTPS://gallery.example.com": true,
+	} {
+		cfg, err := LoadWithLookup(mapLookup(map[string]string{
+			"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina",
+			"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "/data/uploads", "CARLINA_PUBLIC_URL": address,
+		}))
+		if err != nil || cfg.AuthCookieSecure != secure {
+			t.Errorf("%q: secure cookies %t, %v", address, cfg.AuthCookieSecure, err)
+		}
 	}
 }

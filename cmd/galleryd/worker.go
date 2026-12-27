@@ -455,7 +455,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	localRoots, err := gallerysource.LoadLocalRootsWithOptions(cfg.LocalSourceRootsFile,
+	localRoots, err := gallerysource.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		gallerysource.LocalRootOptions{MaximumFileBytes: cfg.SourceOriginalMaxBytes},
 		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
 	if err != nil {

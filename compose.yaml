@@ -1,0 +1,54 @@
+# Carlina Gallery and its database. Start it with "docker compose up --detach",
+# then open http://localhost:8088 and create your account.
+#
+# Settings go into a file named .env next to this one:
+#
+#   GALLERY_PORT=8088
+#   GALLERY_ADDRESS=https://photos.example.com
+#
+# GALLERY_ADDRESS is the address in the browser. It is needed for https, behind
+# a proxy such as Caddy, nginx or Traefik.
+
+name: carlina-gallery
+
+services:
+  gallery:
+    build: .
+    image: carlina-gallery
+    ports:
+      - ${GALLERY_PORT:-8088}:8088
+    environment:
+      CARLINA_PUBLIC_URL: ${GALLERY_ADDRESS:-}
+    volumes:
+      - gallery:/data
+      - database-socket:/run/postgresql
+      # Folders with photos that the gallery may read, each under its own name:
+      # - /home/me/Pictures:/photos/Pictures:ro
+    depends_on:
+      database:
+        condition: service_healthy
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+  # The database has no network and no password. Only the gallery can reach it,
+  # through the shared folder with its socket.
+  database:
+    build:
+      context: .
+      dockerfile: docker/database.Dockerfile
+    image: carlina-gallery-database
+    network_mode: none
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
+    shm_size: 256m
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+volumes:
+  gallery:
+  database:
+  database-socket:

@@ -1,0 +1,100 @@
+# Installing Carlina Gallery
+
+You need a Linux server or PC with Docker Engine 25 or newer and Compose, and about
+5 GB of free space besides the photos. I test on amd64.
+
+## Start it
+
+```sh
+git clone https://github.com/lukaszliniewicz/carlina-gallery.git
+cd carlina-gallery
+docker compose up --build --detach
+```
+
+The first start builds the image and takes several minutes. Then open
+<http://localhost:8088>, or the same port on a server in your home, and create your
+account.
+
+Do this right away: whoever opens a new gallery first becomes its administrator.
+
+**On a server that the internet can reach**, close the port before the first start, so
+that nobody is faster than you and your password does not travel unprotected:
+
+```sh
+echo "GALLERY_PORT=127.0.0.1:8088" >> .env
+```
+
+Then open the gallery through SSH. Run this on your own computer and go to
+<http://localhost:8088> there:
+
+```sh
+ssh -L 8088:127.0.0.1:8088 you@your-server
+```
+
+## Add your photo folders
+
+The gallery sees only the folders you give it, and it never writes to them. Create
+`compose.override.yaml` next to `compose.yaml`:
+
+```yaml
+services:
+  gallery:
+    volumes:
+      - /home/me/Pictures:/photos/Pictures:ro
+      - /mnt/archive/scans:/photos/Scans:ro
+```
+
+Run `docker compose up --detach` again. The folders now appear under **Sources** in
+the settings, where you choose what to add to a library.
+
+The gallery reads them as user 1000. If it may not read a folder, add
+`user: "1001:1001"` with the owner's numbers to the same file, and give the
+gallery's own data to that user:
+
+```sh
+docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_SEARCH \
+  --entrypoint chown gallery --recursive 1001:1001 /data
+```
+
+Photos in Nextcloud need no folder. Connect the account in the settings instead.
+
+## Address and HTTPS
+
+To reach the gallery from other places, put it behind a proxy that provides HTTPS.
+Write its address into a file named `.env`:
+
+```sh
+GALLERY_ADDRESS=https://photos.example.com
+GALLERY_PORT=127.0.0.1:8088
+```
+
+The second line keeps the port away from the network, so that only the proxy on the
+same machine can use it. With [Caddy](https://caddyserver.com) the whole
+configuration of the proxy is:
+
+```
+photos.example.com {
+    reverse_proxy 127.0.0.1:8088
+}
+```
+
+Run `docker compose up --detach` after a change to `.env`.
+
+## Update
+
+```sh
+git pull
+docker compose up --build --detach
+```
+
+The database is brought up to date at the start. Until the first release, an update
+can also require a new, empty database; the pull request that causes it says so.
+
+## When something is wrong
+
+`docker compose ps` shows whether both containers are healthy, and
+`docker compose logs gallery` what the gallery reports.
+
+`docker compose down` stops the gallery and keeps everything.
+`docker compose down --volumes` also **deletes** the accounts, the uploaded photos
+and the previews. Your own photo folders are safe in either case.

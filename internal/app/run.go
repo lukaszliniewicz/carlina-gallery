@@ -81,7 +81,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		managedOriginalStore = originalStore
 		browserStores = append(browserStores, originalStore)
 	}
-	localRoots, err := source.LoadLocalRootsWithOptions(cfg.LocalSourceRootsFile,
+	localRoots, err := source.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		source.LocalRootOptions{MaximumFileBytes: cfg.SourceOriginalMaxBytes},
 		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
 	if err != nil {

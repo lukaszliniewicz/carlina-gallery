@@ -44,6 +44,12 @@ func run() error {
 }
 
 func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "start" {
+		return runStart(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "health" {
+		return runHealth(args[1:])
+	}
 	if len(args) > 0 && args[0] == "doctor" {
 		return runDoctor(args[1:], stdout, stderr)
 	}
@@ -74,6 +80,8 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 	showVersion := flags.Bool("version", false, "print build information and exit")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: galleryd [--version]")
+		fmt.Fprintln(stderr, "       galleryd start")
+		fmt.Fprintln(stderr, "       galleryd health")
 		fmt.Fprintln(stderr, "       galleryd doctor media [--json] [--suite quick|release] [--vips-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd doctor database [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd doctor jobs [--json] [--timeout DURATION]")

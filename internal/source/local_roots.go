@@ -123,6 +123,15 @@ type LocalReader interface {
 	Open(rootID, canonicalPath string, expected LocalFilePin) (io.ReadCloser, LocalEntry, error)
 }
 
+// OpenServerFolders opens the folders on this server which administrators may
+// add as sources: those in photoDirectory, or those that a manifest lists.
+func OpenServerFolders(photoDirectory, manifestPath string, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {
+	if photoDirectory != "" {
+		return LoadPhotoDirectory(photoDirectory, options, managedPaths...)
+	}
+	return LoadLocalRootsWithOptions(manifestPath, options, managedPaths...)
+}
+
 // LoadLocalRoots parses an operator manifest once, canonicalizes and opens
 // roots, and rejects overlap with every Carlina-managed directory supplied by
 // the caller. The error text deliberately does not include host paths.
@@ -159,6 +168,12 @@ func LoadLocalRootsWithOptions(manifestPath string, options LocalRootOptions, ma
 	}
 	if len(manifest.Roots) > 128 {
 		return nil, fmt.Errorf("local source root manifest exceeds 128 roots")
+	}
+	for index := range manifest.Roots {
+		entry := &manifest.Roots[index]
+		entry.ID = strings.TrimSpace(entry.ID)
+		entry.Label = strings.TrimSpace(entry.Label)
+		entry.HostPath = strings.TrimSpace(entry.HostPath)
 	}
 	return loadLocalRootEntries(manifest.Roots, options, managedPaths, openLocalRoot)
 }
@@ -199,9 +214,6 @@ func loadLocalRootEntries(entries []LocalRootManifestEntry, options LocalRootOpt
 		return nil, err
 	}
 	for _, entry := range entries {
-		entry.ID = strings.TrimSpace(entry.ID)
-		entry.Label = strings.TrimSpace(entry.Label)
-		entry.HostPath = strings.TrimSpace(entry.HostPath)
 		if !localRootIDPattern.MatchString(entry.ID) || !utf8.ValidString(entry.ID) || !norm.NFC.IsNormalString(entry.ID) {
 			return closeOnFailure(fmt.Errorf("local source root ID is invalid"))
 		}

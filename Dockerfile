@@ -1,0 +1,128 @@
+# syntax=docker/dockerfile:1
+
+# The whole application in one image: the server with its workers, the web
+# interface, and the programs that read photos and render previews.
+
+ARG DEBIAN=trixie
+
+# Debian's own versions of these three libraries are older and read fewer
+# camera formats, so they are built here.
+FROM debian:${DEBIAN}-slim AS image-library-tools
+RUN apt-get update && apt-get install --no-install-recommends --yes \
+      build-essential ca-certificates cmake meson ninja-build pkg-config xz-utils \
+      libarchive-dev libbrotli-dev libexif-dev libexpat1-dev libglib2.0-dev \
+      libheif-dev libhwy-dev libjpeg62-turbo-dev liblcms2-dev libpng-dev \
+      libtiff-dev libwebp-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+
+FROM image-library-tools AS libjxl
+ARG LIBJXL=0.13.0
+ADD --checksum=sha256:24d18c9af2d1f5a17730b3f8d3f70a5c16e5ac303f5d9d5fe9dc00cf7ca82af2 \
+  https://github.com/libjxl/libjxl/archive/refs/tags/v${LIBJXL}.tar.gz libjxl.tar.gz
+RUN tar --extract --no-same-owner --strip-components=1 --file libjxl.tar.gz \
+    && cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+      -DBUILD_TESTING=OFF \
+      -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
+      -DJPEGXL_ENABLE_JNI=OFF -DJPEGXL_ENABLE_JPEGLI=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \
+      -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_SKCMS=OFF \
+      -DJPEGXL_ENABLE_TOOLS=OFF \
+      -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_LCMS2=ON \
+    && ninja -C build \
+    && DESTDIR=/out ninja -C build install
+
+FROM image-library-tools AS libraw
+ARG LIBRAW=0.22.3
+ADD --checksum=sha256:789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4 \
+  https://www.libraw.org/data/LibRaw-${LIBRAW}.tar.gz libraw.tar.gz
+RUN tar --extract --no-same-owner --strip-components=1 --file libraw.tar.gz \
+    && ./configure --prefix=/usr/local --disable-examples --disable-static \
+    && make -j "$(nproc)" \
+    && make DESTDIR=/out install
+
+FROM image-library-tools AS libvips
+ARG LIBVIPS=8.18.8
+COPY --from=libjxl /out/usr/local/ /usr/local/
+COPY --from=libraw /out/usr/local/ /usr/local/
+ADD --checksum=sha256:7871fc98498d90879d866b7de46cb52209dc859de7662dd6f596e7b0ff95014b \
+  https://github.com/libvips/libvips/releases/download/v${LIBVIPS}/vips-${LIBVIPS}.tar.xz libvips.tar.xz
+# Only the formats and features that the gallery uses.
+RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
+    && ldconfig \
+    && meson setup build --prefix /usr/local --libdir lib --buildtype release \
+      -Dauto_features=disabled -Dcplusplus=false -Ddeprecated=false -Dexamples=false \
+      -Danalyze=false -Dnsgif=false -Dppm=false -Dradiance=false \
+      -Darchive=enabled -Dexif=enabled -Dheif=enabled -Dhighway=enabled -Djpeg=enabled \
+      -Djpeg-xl=enabled -Dlcms=enabled -Dpng=enabled -Draw=enabled -Dtiff=enabled \
+      -Dwebp=enabled -Dzlib=enabled \
+    && ninja -C build \
+    && meson install -C build --no-rebuild \
+    && ldconfig
+COPY scripts/vipsheader-fields.c scripts/libraw-capabilities.cpp ./helpers/
+RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
+      -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
+    && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
+      -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
+    && mkdir -p /out/lib /out/bin \
+    && cp --no-dereference /usr/local/lib/lib*.so.* /out/lib/ \
+    && cp /usr/local/bin/vips /usr/local/bin/vipsheader /usr/local/bin/carlina-* /out/bin/ \
+    && strip --strip-unneeded /out/lib/*.so.* /out/bin/*
+
+FROM --platform=$BUILDPLATFORM node:24.24.0-${DEBIAN}-slim AS web
+ARG REVISION=development
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web/ ./
+RUN CARLINA_RELEASE_REVISION="${REVISION}" npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.26.12-${DEBIAN} AS server
+ARG TARGETOS TARGETARCH
+ARG VERSION=dev REVISION=none BUILD_TIME=unknown
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY db/ db/
+COPY internal/ internal/
+COPY services/ services/
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+      -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${REVISION} -X main.buildTime=${BUILD_TIME}" \
+      -o /out/galleryd ./cmd/galleryd
+
+FROM debian:${DEBIAN}-slim AS runtime
+RUN apt-get update && apt-get install --no-install-recommends --yes \
+      ca-certificates icc-profiles-free tzdata \
+      libarchive13t64 libbrotli1 libexif12 libexpat1 libglib2.0-0t64 libgomp1 \
+      libheif1 libheif-plugin-aomenc libheif-plugin-dav1d libheif-plugin-libde265 \
+      libhwy1t64 libjpeg62-turbo liblcms2-2 libpng16-16t64 libtiff6 \
+      libwebp7 libwebpdemux2 libwebpmux3 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=libvips /out/ /usr/local/
+RUN ldconfig \
+    && vips --vips-version \
+    && carlina-libraw-capabilities > /dev/null \
+    && carlina-vipsheader-fields --inspection-contract > /dev/null \
+    && useradd --uid 1000 --user-group --no-create-home --home-dir /data gallery \
+    && install --directory --owner=gallery --group=gallery --mode=0750 /data
+
+FROM runtime
+COPY --from=web /src/web/build /usr/local/share/carlina-gallery/web
+COPY --from=server /out/galleryd /usr/local/bin/galleryd
+USER gallery
+VOLUME /data
+EXPOSE 8088
+ENV CARLINA_ENVIRONMENT=production \
+    CARLINA_HTTP_ADDRESS=0.0.0.0:8088 \
+    CARLINA_WEB_DIRECTORY=/usr/local/share/carlina-gallery/web \
+    CARLINA_DATABASE_URL="postgresql:///gallery?host=/run/postgresql&user=gallery" \
+    CARLINA_CREDENTIAL_KEY_FILE=/data/credential.key \
+    CARLINA_DERIVATIVE_DIRECTORY=/data/previews \
+    CARLINA_MANAGED_ORIGINAL_DIRECTORY=/data/originals \
+    CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY=/data/uploads \
+    CARLINA_PHOTO_DIRECTORY=/photos
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --start-interval=2s CMD ["galleryd", "health"]
+ENTRYPOINT ["galleryd"]
+CMD ["start"]

@@ -16,6 +16,7 @@ coverage.out
 # Runtime state and local configuration
 /var/
 /.env
+/compose.override.yaml
 /.env.*
 !/.env.example
 *.log
