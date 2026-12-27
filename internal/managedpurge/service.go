@@ -41,18 +41,7 @@ func validActor(a Actor, csrf bool) bool {
 }
 
 func (r *Repository) CreateConfirmation(ctx context.Context, actor Actor, in ConfirmationInput) (Confirmation, error) {
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		confirmation, err := r.createConfirmationOnce(ctx, actor, in)
-		if !database.IsTransactionConflict(err) || ctx.Err() != nil || time.Now().After(deadline) {
-			return confirmation, err
-		}
-		select {
-		case <-ctx.Done():
-			return Confirmation{}, ctx.Err()
-		case <-time.After(2 * time.Millisecond):
-		}
-	}
+	return database.Retry(ctx, func() (Confirmation, error) { return r.createConfirmationOnce(ctx, actor, in) })
 }
 
 func (r *Repository) createConfirmationOnce(ctx context.Context, actor Actor, in ConfirmationInput) (Confirmation, error) {
