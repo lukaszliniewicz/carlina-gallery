@@ -130,7 +130,11 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 		return err
 	}
 	if reconcile && req.Disconnected {
-		return p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
+		err = p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
+		if errors.Is(err, ErrRemoteTruthUncertain) {
+			return p.deferNextcloudReconciliation(ctx, job, id)
+		}
+		return err
 	}
 	var execution NextcloudMutationExecution
 	started := reconcile
@@ -535,11 +539,12 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	// Without the account there is no answer, and none to publish.
 	if execution.Publication != nil {
 		if err = execution.Publication.Publish(ctx, tx); err != nil {
 			return fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
 		}
+	} else if err = lockDisconnectedAccount(ctx, tx, id); err != nil {
+		return err
 	}
 	if err = lockNextcloudTerminalBinding(ctx, tx, id); err != nil {
 		return err
@@ -593,6 +598,23 @@ func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID, assetID strin
 // completion from deadlocking a binding-first source scan/revocation. Missing
 // private target facts are an ordinary stale mutation, not a query detail that
 // may escape the worker boundary.
+// lockDisconnectedAccount makes sure that there is still nobody who could ask
+// Nextcloud. If the account is connected again, a later look finds the answer.
+func lockDisconnectedAccount(ctx context.Context, tx pgx.Tx, mutationID string) error {
+	var disconnected bool
+	err := tx.QueryRow(ctx, `
+		SELECT account.state = 'revoked' FROM carlina.connector_accounts AS account
+		JOIN carlina.nextcloud_mutation_targets AS target USING (connector_account_id)
+		WHERE target.mutation_id = $1::uuid FOR SHARE OF account`, mutationID).Scan(&disconnected)
+	if err != nil {
+		return fmt.Errorf("read the account of a mutation: %w", err)
+	}
+	if !disconnected {
+		return ErrRemoteTruthUncertain
+	}
+	return nil
+}
+
 func lockNextcloudTerminalBinding(ctx context.Context, tx pgx.Tx, mutationID string) error {
 	var bindingID string
 	if err := tx.QueryRow(ctx, `SELECT source_binding_id::text FROM carlina.nextcloud_mutation_targets WHERE mutation_id=$1::uuid`, mutationID).Scan(&bindingID); err != nil {
