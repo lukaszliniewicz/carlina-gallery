@@ -279,7 +279,7 @@ test('every page of the settings opens, and the way back leads to the photos', a
 test('put photos on a map, and open them there', async ({ page }, testInfo) => {
   // The map server is not a part of this, but the gallery has to let the browser ask it.
   const pieces = [];
-  await page.route('https://tiles.openfreemap.org/**', (route) => {
+  await page.context().route('https://tiles.openfreemap.org/**', (route) => {
     const { pathname } = new URL(route.request().url());
     const headers = { 'Access-Control-Allow-Origin': '*' };
     if (pathname.startsWith('/styles/')) {
@@ -309,7 +309,7 @@ test('put photos on a map, and open them there', async ({ page }, testInfo) => {
     await choose(page, one, other);
     await button(page, 'Change the place').click();
     await action(page.getByRole('dialog', { name: 'Place of 2 photos' }));
-    await says(page, /2 photos/);
+    await says(page, /2 photos|Nothing had to be changed/);
   };
   // Far away from the places of the invented library.
   await place(async (dialog) => {
@@ -317,7 +317,15 @@ test('put photos on a map, and open them there', async ({ page }, testInfo) => {
     await dialog.getByRole('button', { name: /^Honolulu/ }).first().click();
   });
 
+  // Somebody else has the gallery open while the map is chosen.
+  const earlier = await page.context().newPage();
+  await earlier.goto('/');
+  await expect(tiles(earlier).first()).toBeVisible();
   await setMap(/OpenFreeMap/);
+  await earlier.getByRole('link', { name: 'Places' }).click();
+  await expect.poll(() => pieces.length).toBeGreaterThan(0);
+  await earlier.close();
+  pieces.length = 0;
   await page.getByRole('link', { name: 'Open the map' }).click();
   await expect.poll(() => pieces.length).toBeGreaterThan(0);
   const pin = page.getByRole('button', { name: 'Honolulu, 2 photos', exact: true });

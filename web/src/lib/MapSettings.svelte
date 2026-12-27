@@ -96,7 +96,7 @@
         Saved.
         {#if style}
           <!-- A full page load, so that the browser learns which map server it may use. -->
-          <a href="/places">Open the map</a>
+          <a href="/places" data-sveltekit-reload>Open the map</a>
         {/if}
       </p>
     {/if}
