@@ -6,12 +6,19 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { innerWidth } from 'svelte/reactivity/window';
+  import { act, only, originalOf } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
-  import { moment } from '../photos/dates';
+  import Asking, { type Question } from '../photos/Asking.svelte';
+  import type { Change } from '../photos/changes';
+  import { clock, dayTitle, moment } from '../photos/dates';
   import type { PhotoList } from '../photos/list.svelte';
+  import { isTrash } from '../photos/question';
   import { proportion } from '../photos/wall';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
+  import Toast from '../ui/Toast.svelte';
   import Picture from '../ui/Picture.svelte';
   import Facts from './Facts.svelte';
   import Stage from './Stage.svelte';
@@ -60,6 +67,9 @@
   const previous = $derived(around?.before.at(-1));
   const next = $derived(around?.after[0]);
   const when = $derived(photo?.taken ? moment(photo.taken, photo.day_only) : t.photo.noDate);
+  const short = $derived((innerWidth.current ?? 1000) <= 700);
+  const role = $derived(session.current?.memberships.find(({ library_id }) => library_id === photo?.library)?.role);
+  const trashed = $derived(isTrash(list.question));
   const altOf = ({ taken, day_only, place, name }: Photo) => (taken ? t.photos.alt(moment(taken, day_only), place) : name);
 
   $effect(() => {
@@ -98,6 +108,31 @@
     if (strip && present) strip.scrollLeft = present.offsetLeft - (strip.clientWidth - present.offsetWidth) / 2;
   });
 
+  let asking = $state<Question>();
+  /** Counts what was changed here, so that the details are read again. */
+  let changes = $state(0);
+
+  function leave() {
+    if (next) step(next);
+    else if (previous) step(previous);
+    else close();
+  }
+
+  const target = $derived(photo && { ...only(photo), leave });
+
+  async function changed() {
+    changes += 1;
+    // The list has a new version of its photos by itself.
+    if (!around) alone = (await detailsOf(open)).photo;
+  }
+
+  async function run(change: Change, said?: (photos: string) => string) {
+    if (target && (await act(list, target, [change], said))) await changed();
+  }
+
+  const favourite = () => photo && run({ favourite: !photo.favourite });
+  const trash = () => (trashed ? run({ restore: true }, t.done.restore) : role !== 'viewer' && run({ trash: true }, t.done.trash));
+
   function close() {
     clearTimeout(staying);
     onclose(photo);
@@ -113,7 +148,7 @@
 
   function keys(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target instanceof Element && event.target.closest('input, textarea, select')) return;
+    if (asking || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
     const way = 80;
     const actions: Record<string, (() => void) | undefined> = {
       ArrowLeft: enlarged ? () => stage?.move(way, 0) : previous && (() => step(previous)),
@@ -126,7 +161,9 @@
       '=': () => stage?.enlarge(1.5),
       '-': () => stage?.enlarge(1 / 1.5),
       '0': () => enlarged && stage?.toggle(),
-      i: () => (withDetails = !withDetails)
+      i: () => (withDetails = !withDetails),
+      f: event.repeat || trashed ? undefined : () => void favourite(),
+      Delete: event.repeat || trashed ? undefined : () => void trash()
     };
     if (!(event.key in actions)) return;
     event.preventDefault();
@@ -147,18 +184,33 @@
   <header>
     <button type="button" aria-label={t.photo.close} title={t.photo.close} onclick={close}><Icon name="back" /></button>
     <div class="about" aria-live="polite">
-      {#if photo}<h2>{when}</h2>{#if photo.place}<span>{photo.place}</span>{/if}{/if}
+      {#if photo?.taken}
+        <h2>{dayTitle(photo.taken, short)}</h2>
+        <span>{[photo.day_only ? '' : clock(photo.taken), photo.place].filter(Boolean).join(', ')}</span>
+      {:else if photo}<h2>{t.photo.noDate}</h2>{#if photo.place}<span>{photo.place}</span>{/if}{/if}
     </div>
     {#if photo}
       <button
         class="enlarge" type="button" aria-label={enlarged ? t.photo.fit : t.photo.enlarge} title={enlarged ? t.photo.fit : t.photo.enlarge}
         onclick={() => stage?.toggle()}
       ><Icon name={enlarged ? 'reduce' : 'enlarge'} /></button>
-      <a href="/api/v1/gallery/assets/{photo.id}/original" download aria-label={t.photo.download} title={t.photo.download}><Icon name="download" /></a>
+      {#if !trashed}
+        <button
+          class={{ loved: photo.favourite }} type="button" aria-label={t.actions.favourite} title={t.actions.favourite}
+          aria-pressed={photo.favourite} onclick={favourite}
+        ><Icon name="heart" /></button>
+        <button type="button" aria-label={t.actions.albumLong} title={t.actions.albumLong} onclick={() => (asking = 'album')}><Icon name="album" /></button>
+        <a href={originalOf(photo.id)} download aria-label={t.photo.download} title={t.photo.download}><Icon name="download" /></a>
+      {/if}
       <button
         type="button" aria-label={t.photo.details} title={t.photo.details} aria-pressed={withDetails}
         onclick={() => (withDetails = !withDetails)}
       ><Icon name="info" /></button>
+      {#if trashed}
+        <button class="restore" type="button" onclick={trash}><Icon name="restore" />{t.actions.restore}</button>
+      {:else if role !== 'viewer'}
+        <button type="button" aria-label={t.actions.trashLong} title={t.actions.trashLong} onclick={trash}><Icon name="trash" /></button>
+      {/if}
     {/if}
   </header>
   {#if photo}
@@ -172,10 +224,14 @@
         ><Picture photo={other} width={56 * proportion(other)} alt="" /></button>
       {/each}
     </div>
-    {#if withDetails}<Facts {photo} />{/if}
+    {#if withDetails}<Facts {photo} {changes} readonly={trashed} onask={(question) => (asking = question)} onchange={run} />{/if}
   {:else if gone}
     <div class="gone"><h2>{t.photo.gone}</h2><p>{t.photo.goneHelp}</p><button class="secondary-action" type="button" onclick={close}>{t.photo.close}</button></div>
   {/if}
+  {#if asking && photo && target}
+    <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={(done) => { asking = undefined; if (done) void changed(); }} />
+  {/if}
+  <Toast />
 </dialog>
 
 <style>
@@ -233,7 +289,20 @@
     background: var(--press);
   }
 
-  header [aria-pressed='true'] {
+  .loved :global(svg) {
+    color: var(--thistle);
+    fill: currentColor;
+  }
+
+  header .restore {
+    display: flex;
+    align-items: center;
+    width: auto;
+    padding: 0 14px;
+    gap: 8px;
+  }
+
+  header [aria-pressed='true']:not(.loved) {
     color: var(--thistle);
     background: var(--thistle-soft);
   }
@@ -310,8 +379,21 @@
       gap: 0;
     }
 
+    header button,
+    header a {
+      width: 44px;
+    }
+
     h2 {
-      font-size: 17px;
+      font-size: 16px;
+    }
+
+    .about {
+      margin-left: 2px;
+    }
+
+    .about span {
+      font-size: 14px;
     }
 
     .enlarge {

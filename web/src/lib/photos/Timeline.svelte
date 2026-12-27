@@ -7,24 +7,26 @@
   import { page } from '$app/state';
   import { tick, untrack } from 'svelte';
   import { anchorAt, arrange, between, find, isLoaded, monthAt, spans, topOf, type Anchor, type Place } from './places';
-  import { monthOf, type Photo } from './api';
+  import { dayOf, monthOf, type Photo } from './api';
+  import type { Chosen } from './chosen.svelte';
   import { dayName } from './dates';
   import type { PhotoList } from './list.svelte';
   import Rail from './Rail.svelte';
   import Tile from './Tile.svelte';
-  import { frameFor, whereabouts } from './wall';
+  import Icon from '../ui/Icon.svelte';
+  import { t } from '../text';
+  import { frameFor, whereabouts, type Day } from './wall';
 
-  let { list, hrefOf, onopen, month = $bindable() }: {
+  let { list, chosen, hrefOf, onopen, month = $bindable() }: {
     list: PhotoList;
+    chosen: Chosen;
     hrefOf: (photo: Photo) => string;
     onopen: (photo: Photo) => void;
     /** The month at the top of the screen. */
     month?: string;
   } = $props();
 
-  const dateOf = $derived(list.question.sort === 'added'
-    ? (photo: Photo) => photo.added.slice(0, 10)
-    : (photo: Photo) => photo.taken?.slice(0, 10) ?? '');
+  const dateOf = (photo: Photo) => dayOf(photo, list.question);
 
   let wall = $state<HTMLElement>();
   let width = $state(0);
@@ -112,6 +114,13 @@
     }
   });
 
+  const choosing = $derived(chosen.count > 0);
+  const pick = (photo: Photo, stretch: boolean) => void chosen.pick(photo, stretch);
+
+  /** All photos of a day, also those that are not drawn. */
+  const photosOn = ({ wall: whole }: Place, { date }: Day) =>
+    whole?.days.filter((day) => day.date === date).flatMap(({ tiles }) => tiles.map(({ photo }) => photo)) ?? [];
+
   /** Brings a photo into view if it is not, and the keyboard to it. */
   export async function reveal(photo: string) {
     const found = topOf(places, photo);
@@ -138,9 +147,17 @@
     {#each shown as { place, days } (place.block.key)}
       <div class={['block', { waits: !place.wall }]} style:top="{place.top}px" style:height="{place.height}px">
         {#each days as day (day.date)}
+          {@const all = choosing && photosOn(place, day).every(({ id }) => chosen.has(id))}
           <section style:left="{day.left}px" style:top="{day.top}px" style:width="{day.width}px">
-            <h2 class={{ first: !day.left }}>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}</h2>
-            {#each day.tiles as tile (tile.photo.id)}<Tile {tile} href={hrefOf(tile.photo)} {onopen} />{/each}
+            <h2 class={{ first: !day.left, choosing }}>
+              <button
+                type="button" aria-pressed={all} aria-label={t.actions.chooseDay(dayName(day.date, 300))}
+                onclick={() => chosen.mark(photosOn(place, day), !all)}
+              ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
+            </h2>
+            {#each day.tiles as tile (tile.photo.id)}
+              <Tile {tile} href={hrefOf(tile.photo)} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} />
+            {/each}
           </section>
         {/each}
       </div>
@@ -188,6 +205,51 @@
     font: 600 16px/1 var(--text);
     letter-spacing: 0;
     white-space: nowrap;
+  }
+
+  h2 button {
+    position: absolute;
+    display: grid;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--quiet);
+    border-radius: 50%;
+    color: transparent;
+    opacity: 0;
+    pointer-events: none;
+    place-items: center;
+  }
+
+  h2 button :global(svg) {
+    width: 14px;
+    height: 14px;
+    stroke-width: 3.4;
+  }
+
+  h2 [aria-pressed='true'] {
+    border-color: var(--thistle);
+    color: var(--on-thistle);
+    background: var(--thistle);
+  }
+
+  h2 button:focus-visible,
+  .choosing button {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  h2 button:focus-visible {
+    outline-offset: 0;
+  }
+
+  @media (hover: hover) {
+    section:hover h2 button {
+      position: static;
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
 
   h2 span {

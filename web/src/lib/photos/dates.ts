@@ -26,3 +26,14 @@ export function dayName(day: string, room: number, today = new Date()): string {
 /** 19 July 2024, 14:03 */
 export const moment = (taken: string, dayOnly = false) =>
   write(taken, { day: 'numeric', month: 'long', year: 'numeric', ...(dayOnly ? {} : { hour: '2-digit', minute: '2-digit' }) });
+
+/** The day for a title: Friday, 19 July 2024, or 19 Jul 2024 where there is little room */
+export const dayTitle = (taken: string, short: boolean) =>
+  write(taken, short ? { day: 'numeric', month: 'short', year: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+/** 14:03 */
+export const clock = (taken: string) => write(taken, { hour: '2-digit', minute: '2-digit' });
+
+/** The same clock some minutes later, or earlier. */
+export const moved = (taken: string, minutes: number) =>
+  new Date(Date.parse(`${taken.length === 10 ? `${taken}T00:00` : taken.slice(0, 19)}Z`) + minutes * 60_000).toISOString().slice(0, 19);

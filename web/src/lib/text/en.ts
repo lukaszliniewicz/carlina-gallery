@@ -7,6 +7,10 @@ export const en = {
 
   common: {
     cancel: 'Cancel',
+    close: 'Close',
+    save: 'Save',
+    undo: 'Undo',
+    open: 'Open',
     tryAgain: 'Try again',
     saving: 'Saving…',
     loading: 'Loading…',
@@ -36,6 +40,9 @@ export const en = {
     addFolder: 'Add a folder with photos',
     noFavourites: 'No favourites yet',
     noFavouritesHelp: 'Mark a photo with the heart, and it appears here.',
+    noTrash: 'The trash is empty',
+    noTrashHelp: 'Photos that somebody moves to the trash wait here, and can be restored.',
+    trashHelp: 'You can restore these photos. Nextcloud empties its own trash after a while, usually after 30 days. The gallery cannot bring back what is gone there.',
     problem: 'The photos could not be loaded. The gallery tries again by itself.'
   },
 
@@ -64,6 +71,17 @@ export const en = {
     addedBy: 'Added by',
     noDate: 'No date',
     byHand: 'Set by hand',
+    change: 'Change',
+    changeDate: 'Change the date',
+    changePlace: 'Change the place',
+    changeTags: 'Change the tags',
+    addTags: 'Add tags',
+    noPlace: 'No place',
+    caption: 'Caption',
+    addCaption: 'Add a caption',
+    changeCaption: 'Change the caption',
+    rating: 'Rating',
+    stars: (stars: number) => (stars === 1 ? '1 star' : `${stars} stars`),
     size: (width: number, height: number) => `${width} × ${height}`,
     description: 'Description by AI'
   },
@@ -250,6 +268,103 @@ export const en = {
     goBack: 'Go back to this',
     changedElsewhere: 'Somebody else has just changed the tags. This is the present list.',
     problem: 'The tags could not be changed. There may be one with this name already.'
+  },
+
+  /** Doing something with one or several photos */
+  actions: {
+    chosen: 'Chosen photos',
+    count: (photos: string) => `${photos} chosen`,
+    clear: 'Choose nothing',
+    all: (photos: string) => `Choose all ${photos}`,
+    choose: 'Choose',
+    chooseDay: (day: string) => `Choose ${day}`,
+    favourite: 'Favourite',
+    noFavourite: 'No longer a favourite',
+    album: 'Album',
+    albumLong: 'Add to an album',
+    tags: 'Tags',
+    tagsLong: 'Add or remove tags',
+    download: 'Download',
+    downloadLong: 'Download the originals',
+    date: 'Date',
+    dateLong: 'Change the date',
+    place: 'Place',
+    placeLong: 'Change the place',
+    trash: 'Trash',
+    trashLong: 'Move to the trash',
+    restore: 'Restore',
+    restoreLong: 'Take out of the trash'
+  },
+
+  /** What came of it. The number is a text such as "12 photos". */
+  done: {
+    favourite: (photos: string, on: boolean) => (on ? `${photos} added to the favourites` : `${photos} removed from the favourites`),
+    album: (photos: string, album: string) => `${photos} added to ${album}`,
+    outOfAlbum: (photos: string) => `${photos} removed from the album`,
+    tags: (photos: string) => `Tags of ${photos} changed`,
+    date: (photos: string) => `Date of ${photos} changed`,
+    place: (photos: string) => `Place of ${photos} changed`,
+    trash: (photos: string) => `${photos} moved to the trash`,
+    restore: (photos: string) => `${photos} restored`,
+    nothing: 'Nothing had to be changed.',
+    undone: 'Everything is as it was before.',
+    undoProblem: 'Not everything could be undone. Look at the photos again.',
+    problem: 'This did not work. Try again.',
+    otherNumber: 'Photos have been added or removed in the meantime. Look at the number again, and then try once more.',
+    tooMany: (most: string) => `No more than ${most} can be chosen one by one. Choose all of them instead, or fewer.`,
+    refused: {
+      gone: (photos: string) => `${photos} could not be found any more.`,
+      not_allowed: (photos: string) => `You may not change ${photos}.`,
+      read_only: (photos: string) => `${photos} stayed where they are, because the gallery may only read that folder.`,
+      busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
+    }
+  },
+
+  albumDialog: {
+    title: (photos: string) => `Add ${photos} to an album`,
+    name: 'Find an album, or name a new one',
+    create: (name: string) => `Create “${name}”`,
+    shared: (library: string) => `Everyone in ${library} can see it`,
+    none: 'There are no albums yet. Write a name to make the first one.'
+  },
+
+  tagDialog: {
+    title: (photos: string) => `Tags of ${photos}`,
+    add: 'Add a tag',
+    create: (name: string) => `New tag “${name}”`,
+    present: 'Tags now',
+    remove: (tag: string) => `Remove ${tag}`,
+    keep: (tag: string) => `Keep ${tag}`
+  },
+
+  dateDialog: {
+    title: (photos: string) => `Date of ${photos}`,
+    day: 'Day',
+    time: 'Time',
+    timeHelp: 'Leave it empty if you only know the day.',
+    how: 'What was wrong?',
+    shift: 'The clock of the camera',
+    shiftHelp: 'All photos move by the same time.',
+    same: 'The day itself',
+    sameHelp: 'All photos get the same date.',
+    direction: 'They were taken',
+    later: 'later',
+    earlier: 'earlier',
+    days: 'Days',
+    hours: 'Hours',
+    minutes: 'Minutes',
+    example: (before: string, after: string) => `${before} becomes ${after}.`,
+    fromFile: 'Use the date from the file again'
+  },
+
+  placeDialog: {
+    title: (photos: string) => `Place of ${photos}`,
+    search: 'Town or region',
+    searchHelp: 'Or a position, such as 54.608, 18.801',
+    position: (latitude: number, longitude: number) => `${latitude}, ${longitude}`,
+    nothing: 'No place has this name.',
+    fromFile: 'Use the place from the file again',
+    none: 'Remove the place'
   }
 };
 

@@ -1,20 +1,41 @@
 <!-- What is known about a photo. The list already knows some of it, so that is there at once. -->
 <script lang="ts">
   import { detailsOf, type Details, type Photo } from '../photos/api';
+  import type { Question } from '../photos/Asking.svelte';
+  import type { Change } from '../photos/changes';
   import { moment } from '../photos/dates';
   import { cameraName, cameraSettings, measures } from '../photos/facts';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
 
-  let { photo }: { photo: Photo } = $props();
+  let { photo, changes, readonly, onask, onchange }: {
+    photo: Photo;
+    /** Another number means that something about the photo has changed. */
+    changes: number;
+    readonly: boolean;
+    onask: (question: Question) => void;
+    onchange: (change: Change) => Promise<void>;
+  } = $props();
 
   let answer = $state.raw<Details>();
   let problem = $state(false);
   const details = $derived(answer?.photo.id === photo.id ? answer : undefined);
+  const may = $derived(readonly ? undefined : details?.may);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
+
+  /** A caption while somebody writes it. It belongs to one photo, so it does not move on to the next. */
+  let draft = $state<{ id: string; text: string }>();
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    const text = draft?.text.trim() ?? '';
+    if (text !== (details?.caption ?? '')) await onchange({ caption: text });
+    draft = undefined;
+  }
 
   $effect(() => {
     const { id } = photo;
+    void changes;
     const under = new AbortController();
     problem = false;
     // Nobody reads the details of photos that only pass by.
@@ -33,17 +54,38 @@
 </script>
 
 <aside aria-label={t.photo.details}>
-  {#if details?.caption}<p class="caption">{details.caption}</p>{/if}
+  {#if draft?.id === photo.id}
+    <form class="field" onsubmit={save}>
+      <label for="caption">{t.photo.caption}</label>
+      <!-- svelte-ignore a11y_autofocus (somebody has just asked for this field) -->
+      <textarea id="caption" rows="3" maxlength="2000" autofocus bind:value={draft.text}></textarea>
+      <div class="actions">
+        <button class="primary-action">{t.common.save}</button>
+        <button class="quiet-action" type="button" onclick={() => (draft = undefined)}>{t.common.cancel}</button>
+      </div>
+    </form>
+  {:else if details?.caption || may?.change}
+    <div class="caption">
+      {#if details?.caption}<p>{details.caption}</p>{/if}
+      {#if may?.change}
+        <button class="fix" type="button" aria-label={details?.caption ? t.photo.changeCaption : undefined} onclick={() => (draft = { id: photo.id, text: details?.caption ?? '' })}>
+          {details?.caption ? t.photo.change : t.photo.addCaption}
+        </button>
+      {/if}
+    </div>
+  {/if}
   <dl>
     <div>
       <dt><Icon name="date" /><span class="sr-only">{t.photo.date}</span></dt>
       <dd>{photo.taken ? moment(photo.taken, photo.day_only) : t.photo.noDate}</dd>
+      {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changeDate} onclick={() => onask('date')}>{t.photo.change}</button></dd>{/if}
       {#if details?.taken_from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
     </div>
-    {#if photo.place || details?.location}
+    {#if photo.place || details?.location || may?.correct}
       <div>
         <dt><Icon name="place" /><span class="sr-only">{t.photo.place}</span></dt>
-        {#if photo.place}<dd>{photo.place}</dd>{/if}
+        {#if photo.place || !details?.location}<dd>{photo.place ?? t.photo.noPlace}</dd>{/if}
+        {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changePlace} onclick={() => onask('place')}>{t.photo.change}</button></dd>{/if}
         {#if details?.location}<dd>{details.location.latitude.toFixed(5)}, {details.location.longitude.toFixed(5)}</dd>{/if}
         {#if details?.location?.from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
       </div>
@@ -68,10 +110,33 @@
         <dd>{details.albums.map(({ name }) => name).join(', ')}</dd>
       </div>
     {/if}
-    {#if details?.tags.length}
+    {#if details?.tags.length || may?.change}
       <div>
         <dt><Icon name="tag" /><span class="sr-only">{t.photo.tags}</span></dt>
-        <dd class="tags">{#each details.tags as tag (tag.id)}<span>{tag.name}</span>{/each}</dd>
+        <dd class="tags">
+          {#each details?.tags ?? [] as tag (tag.id)}<span>{tag.name}</span>{/each}
+          {#if may?.change}
+            <button type="button" aria-label={details?.tags.length ? t.photo.changeTags : undefined} onclick={() => onask('tags')}>
+              {details?.tags.length ? t.photo.change : t.photo.addTags}
+            </button>
+          {/if}
+        </dd>
+      </div>
+    {/if}
+    {#if photo.rating || may?.change}
+      <div>
+        <dt class="sr-only">{t.photo.rating}</dt>
+        <dd class="stars">
+          {#each [1, 2, 3, 4, 5] as stars (stars)}
+            {#if may?.change}
+              <button
+                class={{ on: stars <= (photo.rating ?? 0) }} type="button" aria-label={t.photo.stars(stars)} aria-pressed={photo.rating === stars}
+                onclick={() => onchange({ rating: photo.rating === stars ? null : stars })}
+              ><Icon name="star" /></button>
+            {:else if stars <= (photo.rating ?? 0)}<Icon name="star" />{/if}
+          {/each}
+          {#if !may?.change}<span class="sr-only">{t.photo.stars(photo.rating ?? 0)}</span>{/if}
+        </dd>
       </div>
     {/if}
     {#if details?.added_by}
@@ -96,9 +161,36 @@
     background: var(--panel);
   }
 
-  .caption {
+  .caption,
+  form {
     margin-bottom: 20px;
+  }
+
+  .caption p {
     font-size: 18px;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
+  form textarea {
+    resize: vertical;
+  }
+
+  .fix,
+  .tags button {
+    color: var(--thistle);
+    font-size: 15px;
+  }
+
+  button.fix,
+  .fix button {
+    min-height: 44px;
+    margin: -10px -8px;
+    padding: 0 8px;
+  }
+
+  button.fix {
+    margin-block: 0 -10px;
   }
 
   dl {
@@ -109,7 +201,7 @@
 
   dl > div {
     display: grid;
-    grid-template-columns: 34px 1fr;
+    grid-template-columns: 34px 1fr auto;
   }
 
   dt {
@@ -128,6 +220,37 @@
     font-size: 15px;
   }
 
+  dd.fix {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  .stars {
+    display: flex;
+    color: var(--thistle);
+  }
+
+  .stars button {
+    display: grid;
+    width: 36px;
+    height: 40px;
+    margin: -8px 0;
+    color: var(--quiet);
+    place-items: center;
+  }
+
+  .stars button:first-child {
+    margin-left: -7px;
+  }
+
+  .stars .on {
+    color: var(--thistle);
+  }
+
+  .stars .on :global(svg) {
+    fill: currentColor;
+  }
+
   .tags {
     display: flex;
     flex-wrap: wrap;
@@ -139,6 +262,15 @@
     border-radius: 18px;
     background: var(--press);
     font-size: 15px;
+  }
+
+  .tags button {
+    min-height: 34px;
+    padding: 0 8px;
+  }
+
+  .tags button:first-child {
+    margin: -6px 0 0 -8px;
   }
 
   details {

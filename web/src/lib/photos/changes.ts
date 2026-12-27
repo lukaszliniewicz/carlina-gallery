@@ -1,0 +1,86 @@
+import { APIError } from '../auth';
+import { ask } from '../request';
+import type { Photo, Selection } from './api';
+
+/** Photos one by one, or all that belong to a selection, with the number that the person has seen. */
+export type Which = { photos: string[] } | { selection: Selection; expected: number };
+
+/** Exactly one thing that becomes different. */
+export type Change =
+  | { favourite: boolean }
+  | { rating: number | null }
+  /** IDs or names. A new name becomes a new tag. */
+  | { add_tags: string[] }
+  | { remove_tags: string[] }
+  | { add_to_album: string }
+  | { remove_from_album: string }
+  /** Without a time if only the day is known. Nothing means the date from the file. */
+  | { taken: { at: string } | { shift_minutes: number } | null }
+  /** Nothing means the place from the file, which is not the same as no place. */
+  | { location: { latitude: number; longitude: number } | { place: number } | { none: true } | null }
+  | { caption: string }
+  | { trash: true }
+  | { restore: true };
+
+export type Refusal = 'gone' | 'not_allowed' | 'read_only' | 'busy';
+
+export type Outcome = {
+  changed: number;
+  unchanged: number;
+  refused: { id: string; reason: Refusal }[];
+  refused_total: number;
+  /** Files in Nextcloud are still being moved. */
+  pending: boolean;
+  /** What leads back to how it was. Left out if that would be too much. */
+  undo?: Step[];
+};
+
+/** One change as the server takes it. */
+export type Step = Which & { change: Change };
+
+/** The most photos that can be named one by one. */
+export const most = 10_000;
+
+export const send = (step: Step) => ask<Outcome>('/api/v1/photos/changes', { method: 'POST', body: step });
+
+/** Somebody has added or removed photos since the person saw their number. */
+export const isOtherNumber = (error: unknown) => error instanceof APIError && error.code === 'other_number';
+
+export type Common = { id: string; name: string; photos: number };
+
+/** What some photos have in common. */
+export type Summary = { photos: number; bytes: number; tags: Common[]; albums: Common[] };
+
+export const summaryOf = (which: Which, signal?: AbortSignal) =>
+  ask<Summary>('/api/v1/photos/summary', { method: 'POST', body: which, signal });
+
+/** The address of a ZIP file with the originals. It works once. */
+export const archive = (which: Which) =>
+  ask<{ address: string }>('/api/v1/photos/archive', { method: 'POST', body: which });
+
+export type Suggestion = {
+  kind: 'place' | 'tag' | 'date' | 'camera' | 'person' | 'folder' | 'album';
+  label: string;
+  condition: Selection;
+  photos?: number;
+};
+
+export async function suggestions(text: string, more: { kind?: Suggestion['kind']; selection?: Selection } = {}, signal?: AbortSignal) {
+  const query = new URLSearchParams({ text });
+  if (more.kind) query.set('kind', more.kind);
+  if (more.selection) query.set('selection', JSON.stringify(more.selection));
+  return (await ask<{ suggestions: Suggestion[] }>(`/api/v1/photos/suggestions?${query}`, { signal })).suggestions;
+}
+
+export type KnownPlace = { id: number; name: string; region?: string; country: string };
+
+export const placesCalled = async (text: string, signal?: AbortSignal) =>
+  (await ask<{ places: KnownPlace[] }>(`/api/v1/places?${new URLSearchParams({ text })}`, { signal })).places;
+
+/** What a list can show at once, without asking the server again. */
+export function applied(photo: Photo, change: Change): Photo | undefined {
+  if ('trash' in change || 'restore' in change) return undefined;
+  if ('favourite' in change) return { ...photo, favourite: change.favourite };
+  if ('rating' in change) return { ...photo, rating: change.rating ?? undefined };
+  return photo;
+}

@@ -22,6 +22,8 @@ export type Photo = {
   favourite: boolean;
   rating?: number;
   previews: Previews;
+  /** When it was moved to the trash, only in lists of the trash. */
+  trashed?: string;
 };
 
 /** How many photos there are in a month, and how much room they need. */
@@ -36,7 +38,7 @@ export type Month = {
 /** Which photos are wanted. Nothing means all of them. The server explains the conditions. */
 export type Selection = { [condition: string]: unknown };
 
-export type Sort = 'taken' | 'added';
+export type Sort = 'taken' | 'added' | 'trashed';
 
 export type Question = { selection?: Selection; sort?: Sort };
 
@@ -92,15 +94,17 @@ export type Details = {
   file: { type: string; size: number; source?: string; folder?: { id: string; path: string } };
   caption?: string;
   description?: { text: string };
-  tags: { id: string; name: string }[];
+  tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
   added_by?: string;
-  may: { change: boolean; trash: boolean; download: boolean };
+  may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean };
 };
 
 export const detailsOf = (id: string, signal?: AbortSignal) =>
   ask<Details>(`/api/v1/photos/${encodeURIComponent(id)}`, { signal });
 
-/** The month in which a list has a photo. */
-export const monthOf = (photo: Photo, { sort }: Question) =>
-  (sort === 'added' ? photo.added : photo.taken)?.slice(0, 7) ?? undated;
+/** The day under which a list has a photo, empty for one without a date. */
+export const dayOf = (photo: Photo, { sort }: Question) =>
+  (sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
+
+export const monthOf = (photo: Photo, question: Question) => dayOf(photo, question).slice(0, 7) || undated;

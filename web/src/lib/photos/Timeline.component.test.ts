@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { fakeServer, type RecordedRequest } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
+import { Chosen } from './chosen.svelte';
 import { PhotoList } from './list.svelte';
 import Timeline from './Timeline.svelte';
 
@@ -24,7 +25,7 @@ it('finds a photo when all months are there that are laid out together with its 
   await list.refresh();
   list.wantMonths(['2024-07']); // The opened photo needs only this one.
   await waitFor(() => expect(list.around(july[1].id, 0)).toBeTruthy());
-  const page = render(Timeline, { list, hrefOf: ({ id }) => `/photo/${id}`, onopen: vi.fn() });
+  const page = render(Timeline, { list, chosen: new Chosen(list), hrefOf: ({ id }) => `/photo/${id}`, onopen: vi.fn() });
   await page.component.reveal(july[1].id);
   expect(screen.queryByRole('link')).toBeNull();
   resolve({ photos: june, next: null, previous: null });
