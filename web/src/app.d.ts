@@ -7,6 +7,12 @@ declare global {
       at?: Anchor;
     }
   }
+
+  /** Hears the way back of a phone, and Escape. Safari and Firefox do not have it yet. */
+  class CloseWatcher extends EventTarget {
+    onclose: (() => void) | null;
+    destroy(): void;
+  }
 }
 
 export {};

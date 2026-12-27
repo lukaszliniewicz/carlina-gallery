@@ -99,6 +99,21 @@
     action();
   }
 
+  function end() {
+    if (placing) placing = false;
+    else chosen.clear();
+  }
+
+  const choosing = $derived(chosen.count > 0);
+  // On a phone, the way back ends the choice before it leaves the page, as far as the browser offers that.
+  $effect(() => {
+    if (!choosing || !('CloseWatcher' in window)) return;
+    void placing; // Each watcher is for one time.
+    const watcher = new CloseWatcher();
+    watcher.onclose = end;
+    return () => watcher.destroy();
+  });
+
   function keys(event: KeyboardEvent) {
     if (event.altKey || document.querySelector('dialog[open]')) return;
     if (event.target instanceof Element && event.target.closest('input, textarea, select')) return;
@@ -107,8 +122,8 @@
       chosen.all();
     } else if (!chosen.count || event.ctrlKey || event.metaKey) return;
     else if (event.key === 'Escape') {
-      if (placing) placing = false;
-      else chosen.clear();
+      event.preventDefault();
+      end();
     }
     // In an album, this key could just as well mean the album. So there it does nothing.
     else if (event.key === 'Delete' && mayChange && !trashed && !album && !collect) void trash();

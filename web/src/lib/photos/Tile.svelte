@@ -6,9 +6,11 @@
   import type { Photo } from './api';
   import type { Tile } from './wall';
 
-  let { tile, href, chosen, choosing, onopen, onpick }: {
+  let { tile, href, stop, chosen, choosing, onopen, onpick }: {
     tile: Tile;
     href: string;
+    /** Tab reaches this photo. */
+    stop: boolean;
     chosen: boolean;
     /** Some photo is chosen, so a click chooses too and does not open. */
     choosing: boolean;
@@ -51,11 +53,11 @@
 
 <div class={['tile', { chosen, choosing }]} style:left="{tile.left}px" style:top="{tile.top}px" style:width="{tile.width}px" style:height="{tile.height}px">
   <a
-    {href} data-photo={photo.id} aria-keyshortcuts="x" onclick={click} onpointerdown={down} onpointerup={() => clearTimeout(press)}
+    {href} tabindex={stop ? 0 : -1} data-photo={photo.id} aria-keyshortcuts="x" onclick={click} onpointerdown={down} onpointerup={() => clearTimeout(press)}
     onpointercancel={() => clearTimeout(press)} oncontextmenu={(event) => { if (touched) event.preventDefault(); }}
-    onkeydown={(event) => { if (event.key === 'x') onpick(photo, false); }}
+    onkeydown={({ key }) => { if (key === 'x') onpick(photo, false); }}
   ><Picture {photo} width={tile.width} {alt} /></a>
-  <!-- With the keyboard, x does the same, so that Tab leads from photo to photo. -->
+  <!-- With the keyboard, x does the same. -->
   <button class="tick" type="button" tabindex="-1" aria-label={t.actions.choose(alt)} aria-pressed={chosen} onclick={({ shiftKey }) => onpick(photo, shiftKey)}>
     <i><Icon name="tick" /></i>
   </button>

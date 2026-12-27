@@ -717,7 +717,7 @@ export const en = {
     title: 'Keys',
     groups: [
       { name: 'Among the photos', keys: [
-        ['← → ↑ ↓', 'From photo to photo, once Tab has reached one'], ['Enter', 'Open it'], ['X', 'Choose it'], ['Ctrl A', 'Choose all'],
+        ['← → ↑ ↓', 'From photo to photo, once Tab has reached one'], ['Enter', 'Open it'], ['X', 'Choose it'], ['Shift X', 'Choose its whole day'], ['Ctrl A', 'Choose all'],
         ['Delete', 'Move the chosen ones to the trash'], ['Esc', 'Choose none']
       ] },
       { name: 'In a photo', keys: [
