@@ -27,6 +27,9 @@ type Status struct {
 	// CheckedAt is when the last scan ended that went through the whole source.
 	CheckedAt   *time.Time   `json:"checked_at,omitempty"`
 	Unavailable *Unavailable `json:"unavailable,omitempty"`
+	// Paused is true while the account of whoever added the source is switched off.
+	// Its photos stay, and nothing new comes in.
+	Paused bool `json:"paused,omitempty"`
 	// Photos are shown with their present content. Waiting ones are still to come
 	// in, and failed ones could not. An edited photo that waits or failed is still
 	// shown with its old content. Counting takes too long for a page that asks

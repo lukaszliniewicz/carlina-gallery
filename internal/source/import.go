@@ -48,7 +48,8 @@ const (
 	// readableSource is true while the gallery may read from a source.
 	readableSource = ownedSource + ` AND ` + nextcloudsettings.ConnectedSourceSQL
 
-	// ownedSource: its owner may still add photos to the library.
+	// ownedSource: its owner may still add photos to the library, and can sign in.
+	// While their account is switched off, scans and imports wait.
 	ownedSource = `source.state = 'active' AND EXISTS (
 			SELECT FROM carlina.users AS owner
 			JOIN carlina.library_memberships AS membership ON membership.user_id = owner.user_id

@@ -146,14 +146,12 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 		JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id=binding.nextcloud_source_grant_id AND source_grant.source_grant_id=$2::uuid AND source_grant.connector_account_id=$3::uuid
 		JOIN carlina.source_selection_policies AS policy ON policy.policy_id=binding.active_policy_id AND policy.source_binding_id=binding.source_binding_id
 		JOIN carlina.connector_accounts AS connector ON connector.connector_account_id=source_grant.connector_account_id
-		JOIN carlina.users AS owner ON owner.user_id=connector.user_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id=binding.library_id AND membership.user_id=connector.user_id
 		WHERE binding.source_binding_id=$1::uuid AND binding.kind='nextcloud_dav' AND binding.state='active'
 		  AND source_grant.state='active' AND connector.provider='nextcloud' AND connector.state='active' AND connector.user_id=binding.created_by
-		  AND owner.state='active' AND membership.state='active' AND membership.role IN ('owner','manager','contributor')
+		  AND membership.state='active' AND membership.role IN ('owner','manager','contributor')
 		  AND EXISTS(SELECT 1 FROM carlina.connector_credentials credential WHERE credential.connector_account_id=connector.connector_account_id AND credential.secret_kind='app_password' AND credential.state='active')
-		FOR UPDATE OF binding,source_grant,policy,connector,membership
-		FOR SHARE OF owner`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
+		FOR UPDATE OF binding,source_grant,policy,connector,membership`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

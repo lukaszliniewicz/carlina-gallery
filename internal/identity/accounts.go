@@ -275,8 +275,7 @@ func (repository *Repository) replacePassword(ctx context.Context, transaction p
 		"success", requestID, map[string]any{})
 }
 
-// EnableUser lets somebody sign in again. Access to libraries and connected
-// accounts ended with the account, and have to be given and made anew.
+// EnableUser lets somebody sign in again. Everything they had is still there.
 func (repository *Repository) EnableUser(ctx context.Context, session Session, userID, requestID string) error {
 	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(userID) {
 		return ErrInvalidInput

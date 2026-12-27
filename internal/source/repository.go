@@ -62,11 +62,10 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = binding.library_id
 		 AND membership.user_id = $1::uuid AND membership.state = 'active'
-		JOIN carlina.users AS binding_creator ON binding_creator.user_id = binding.created_by
 		JOIN carlina.library_memberships AS creator_membership
 		  ON creator_membership.library_id = binding.library_id
 		 AND creator_membership.user_id = binding.created_by AND creator_membership.state = 'active'
-		WHERE binding.state = 'active' AND binding_creator.state = 'active'
+		WHERE binding.state = 'active'
 		  AND creator_membership.role IN ('owner', 'manager', 'contributor')
 		  AND (binding.kind = 'local_readonly' OR (
 			binding.created_by = $1::uuid AND source_grant.state = 'active' AND connector.state <> 'revoked'))
@@ -1486,7 +1485,8 @@ const bindingSelect = `
 		COALESCE(binding.local_root_path, binding.root_reference), binding.root_reference, binding.state, binding.authority_revision,
 		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
 		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
-		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text
+		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text,
+		EXISTS (SELECT FROM carlina.users AS creator WHERE creator.user_id = binding.created_by AND creator.state = 'disabled')
 	FROM carlina.source_bindings AS binding
 	JOIN carlina.libraries AS library ON library.library_id = binding.library_id
 	LEFT JOIN carlina.source_grants AS source_grant
@@ -1525,12 +1525,12 @@ func scanBinding(row rowScanner) (Binding, error) {
 		&binding.RootPath, &binding.RootReference, &binding.State, &binding.AuthorityRevision,
 		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
 		&unavailableSince, &unavailableReason,
-		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy); err != nil {
+		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy, &binding.Status.Paused); err != nil {
 		return Binding{}, err
 	}
 	binding.SourceBindingID = binding.ID
 	binding.Revision = binding.AuthorityRevision
-	if foldersLeft != nil {
+	if foldersLeft != nil && !binding.Status.Paused {
 		binding.Status.Checking = &Checking{FoldersLeft: *foldersLeft}
 	}
 	if unavailableSince != nil {

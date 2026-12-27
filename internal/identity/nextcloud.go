@@ -769,10 +769,8 @@ func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Conte
 			c.login_name, k.nonce, k.ciphertext
 		FROM carlina.connector_accounts AS c
 		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
-		JOIN carlina.users AS u ON u.user_id = c.user_id
 		WHERE c.connector_account_id = $1::uuid AND c.provider = 'nextcloud'
-		  AND c.state = 'active' AND k.secret_kind = 'app_password' AND k.state = 'active'
-		  AND u.state = 'active'`, connectorID)
+		  AND c.state = 'active' AND k.secret_kind = 'app_password' AND k.state = 'active'`, connectorID)
 	return repository.openNextcloudCredential(ctx, row, connectorID, now)
 }
 

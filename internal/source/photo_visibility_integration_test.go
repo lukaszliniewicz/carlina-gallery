@@ -4,6 +4,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -146,9 +147,6 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 		"the owner of the folder leaves the library": {lose: func(ctx context.Context, photo *folderPhoto) error {
 			return photo.identities.RevokeMembership(ctx, photo.adminID, photo.libraryID, photo.targetUserID, request)
 		}},
-		"the owner of the folder is disabled": {lose: func(ctx context.Context, photo *folderPhoto) error {
-			return photo.identities.DisableUser(ctx, photo.adminID, photo.targetUserID, request)
-		}},
 		"the account is disconnected": {lose: func(ctx context.Context, photo *folderPhoto) error {
 			return photo.identities.RevokeNextcloudConnector(ctx, photo.session, photo.connectorID, request)
 		}},
@@ -209,6 +207,70 @@ func TestAPhotoFollowsItsFile(t *testing.T) {
 	restore()
 	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
+}
+
+// Switching an account off keeps the person out and takes nothing away from the
+// others. Scans wait, and go on without another step when it is on again.
+func TestASwitchedOffAccountKeepsItsPhotos(t *testing.T) {
+	photo := openFolderPhoto(t)
+	const request = "folder-photo-off"
+	setRole := func(userID, role string) {
+		t.Helper()
+		if _, err := photo.identities.SetMembership(t.Context(), photo.adminID, photo.libraryID, userID,
+			identity.SetMembershipInput{Role: role}, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRole(photo.targetUserID, identity.MembershipRoleOwner)
+	setRole(photo.adminID, identity.MembershipRoleManager)
+	if err := photo.identities.DisableUser(t.Context(), photo.adminID, photo.targetUserID, request); !errors.Is(err, identity.ErrConflict) {
+		t.Fatalf("the only owner of the library can be switched off: %v", err)
+	}
+	setRole(photo.adminID, identity.MembershipRoleOwner)
+	if err := photo.identities.DisableUser(t.Context(), photo.adminID, photo.targetUserID, request); err != nil {
+		t.Fatal(err)
+	}
+	photo.assertVisible(t, true, true)
+	photo.cloud.Put("/Existing/new.jpg", []byte("a new photo"), time.Now())
+	photo.cloud.Requests()
+	files := func() (count int, paused bool) {
+		t.Helper()
+		if err := photo.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.source_objects`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		binding, err := queryBinding(t.Context(), photo.pool, photo.bindingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, binding.Status.Paused
+	}
+	ScanNow(t, photo.coordinator)
+	if count, paused := files(); count != 1 || !paused {
+		t.Errorf("while the account is off, %d files are known, paused=%t", count, paused)
+	}
+	if asked := photo.cloud.Requests(); len(asked) != 0 {
+		t.Errorf("while the account is off, Nextcloud was asked for %q", asked)
+	}
+	// Its owner is not somebody whom the library can be left to.
+	if err := photo.identities.RevokeMembership(t.Context(), photo.adminID, photo.libraryID, photo.adminID, request); !errors.Is(err, identity.ErrConflict) {
+		t.Errorf("the library was left to somebody who cannot sign in: %v", err)
+	}
+
+	admin := identity.Session{User: identity.User{ID: photo.adminID}}
+	if err := photo.pool.QueryRow(t.Context(), `
+		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, clock_timestamp() + interval '1 hour', clock_timestamp() + interval '2 hours'
+		FROM carlina.users WHERE user_id = $1::uuid RETURNING session_id::text`, photo.adminID).Scan(&admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := photo.identities.EnableUser(t.Context(), admin, photo.targetUserID, request); err != nil {
+		t.Fatal(err)
+	}
+	ScanNow(t, photo.coordinator)
+	photo.assertVisible(t, true, true)
+	if count, paused := files(); count != 2 || paused {
+		t.Errorf("after the account is on again, %d files are known, paused=%t", count, paused)
+	}
 }
 
 // The scan needs a new password. The photos do not.

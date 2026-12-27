@@ -286,6 +286,42 @@ func TestARejectedPasswordGivesWayToTheNewOne(t *testing.T) {
 	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
 }
 
+// An operation that has been sent is looked up although the person can no longer
+// sign in. One that waits is not sent any more.
+func TestAnOperationOfASwitchedOffAccount(t *testing.T) {
+	operations, accounts, mutation := lookedUp(t, "off")
+	if _, err := operations.pool.Exec(operations.ctx, `
+		UPDATE carlina.users SET state = 'disabled', disabled_at = clock_timestamp(), auth_revision = auth_revision + 1`); err != nil {
+		t.Fatal(err)
+	}
+	session := identity.Session{ID: operations.photo.Actor.SessionID, User: identity.User{ID: operations.photo.UserID}}
+	if err := accounts.RevokeNextcloudConnector(operations.ctx, session, operations.photo.ConnectorID, "off"); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("somebody who is switched off can disconnect the account: %v", err)
+	}
+	operations.run(mutation, holdTerminalAdapter{})
+	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
+
+	operations = openPhotoOperations(t, "off-waiting")
+	mutation = operations.request(Trash)
+	if _, err := operations.pool.Exec(operations.ctx, `
+		UPDATE carlina.users SET state = 'disabled', disabled_at = clock_timestamp(), auth_revision = auth_revision + 1`); err != nil {
+		t.Fatal(err)
+	}
+	nextcloud := &answeringNextcloud{answers: []error{nil}, publication: testNextcloudMutationPublication{}}
+	processor, err := NewProcessor(operations.repository, nextcloud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := claimNextcloudMutationJob(t, operations.ctx, operations.pool, operations.jobs, mutation, "off-waiting")
+	if err := processor.ProcessSourceMutation(operations.ctx, job); !errors.Is(err, ErrGeneration) || nextcloud.sent != 0 {
+		t.Fatalf("a move of somebody who is switched off = %v after %d requests", err, nextcloud.sent)
+	}
+	if _, err := processor.FailSourceMutation(operations.ctx, job, jobs.Failure{Code: "source.mutation_failed", Message: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	operations.assertOutcome(mutation, outcome{state: Active, visible: true, reason: "source.execution_failed", remote: "not_sent"})
+}
+
 // Nobody can ask Nextcloud about an operation without the account. That must
 // not keep a person from leaving, nor the password from being deleted.
 func TestAnOperationEndsWithItsAccount(t *testing.T) {
@@ -296,20 +332,6 @@ func TestAnOperationEndsWithItsAccount(t *testing.T) {
 			}
 			session := identity.Session{ID: o.photo.Actor.SessionID, User: identity.User{ID: o.photo.UserID}}
 			return accounts.RevokeNextcloudConnector(o.ctx, session, o.photo.ConnectorID, "leave")
-		},
-		"user disabled": func(o photoOperations, accounts *identity.Repository) error {
-			var administratorID string
-			if err := o.pool.QueryRow(o.ctx, `
-				INSERT INTO carlina.users (username, display_name, system_role) VALUES ('leave-admin', 'Administrator', 'admin')
-				RETURNING user_id::text`).Scan(&administratorID); err != nil {
-				return err
-			}
-			if _, err := o.pool.Exec(o.ctx, `
-				INSERT INTO carlina.library_memberships (library_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`,
-				o.photo.LibraryID, administratorID); err != nil {
-				return err
-			}
-			return accounts.DisableUser(o.ctx, administratorID, o.photo.UserID, "leave")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

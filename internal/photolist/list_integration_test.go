@@ -414,7 +414,6 @@ func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 		{"the person has left", `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = '{viewer}'`, false},
 		{"the person is disabled", `UPDATE carlina.users SET state = 'disabled', disabled_at = now() WHERE user_id = '{viewer}'`, false},
 		{"the owner of the source has left", `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = '{owner}'`, false},
-		{"the owner of the source is disabled", `UPDATE carlina.users SET state = 'disabled', disabled_at = now() WHERE user_id = '{owner}'`, false},
 		{"the owner of the source may only look", `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = '{owner}'`, false},
 		{"the source is disconnected", `UPDATE carlina.source_bindings SET state = 'revoked'`, false},
 		{"the photo is in the trash", trash, true},

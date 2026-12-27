@@ -54,20 +54,6 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		restore func(context.Context)
 	}{
 		{
-			name: "source owner is disabled",
-			disable: func(ctx context.Context) {
-				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.users
-					SET state = 'disabled', disabled_at = clock_timestamp()
-					WHERE user_id = $1::uuid`, fixture.SourceOwnerID)
-			},
-			restore: func(ctx context.Context) {
-				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.users SET state = 'active', disabled_at = NULL
-					WHERE user_id = $1::uuid`, fixture.SourceOwnerID)
-			},
-		},
-		{
 			name: "source owner membership is revoked",
 			disable: func(ctx context.Context) {
 				mustCatalogVisibilityExec(t, ctx, pool, `
