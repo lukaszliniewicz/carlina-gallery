@@ -201,6 +201,10 @@ expression_tag_tags AS MATERIALIZED (
 	SELECT predicate.clause_ordinal, predicate.predicate_ordinal, below.node_id
 	FROM expression_tag_predicates AS predicate
 	JOIN carlina.active_tags AS below ON predicate.match_kind = 'branch' AND predicate.node_id = ANY(below.ancestors)
+	UNION
+	SELECT predicate.clause_ordinal, predicate.predicate_ordinal, below.keyword_id
+	FROM expression_tag_predicates AS predicate
+	JOIN carlina.file_keywords AS below ON predicate.match_kind = 'branch' AND below.ancestors @> ARRAY[predicate.node_id]
 ),
 expression_tag_predicate_matches AS MATERIALIZED (
 	SELECT tag.asset_id, asset.library_id, wanted.clause_ordinal, wanted.predicate_ordinal

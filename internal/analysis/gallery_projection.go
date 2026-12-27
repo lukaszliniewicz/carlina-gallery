@@ -26,12 +26,16 @@ type ComponentProvenance struct {
 }
 
 type GalleryAnalysisTag struct {
-	NodeID     string   `json:"node_id"`
-	Label      string   `json:"label"`
-	Facet      string   `json:"facet"`
-	Ancestors  []string `json:"ancestors"`
-	Source     string   `json:"source"`
-	Deprecated bool     `json:"deprecated"`
+	NodeID    string   `json:"node_id"`
+	Label     string   `json:"label"`
+	Facet     string   `json:"facet"`
+	Ancestors []string `json:"ancestors"`
+	// Source is "user" for a person, "model" for an AI service, or "file" for a
+	// keyword that another program wrote into the file.
+	Source     string `json:"source"`
+	Deprecated bool   `json:"deprecated"`
+	// Path has all parts of a keyword, the general ones first.
+	Path []string `json:"path,omitempty"`
 }
 
 type BlockedAnalysisTag struct {
@@ -233,13 +237,13 @@ func (r *Repository) AssetAnalysis(ctx context.Context, actor HumanActor, target
 	if e != nil {
 		return out, safeDB(e)
 	}
-	rows, e := tx.Query(ctx, `SELECT node_id::text,label,facet,ancestors::text[],source,deprecated FROM carlina.gallery_effective_analysis_tags($1::uuid,$2::uuid[],$3::uuid) ORDER BY node_id`, actor.UserID, []string{library}, target.AssetID)
+	rows, e := tx.Query(ctx, `SELECT node_id::text,label,facet,ancestors::text[],source,deprecated,path FROM carlina.gallery_effective_analysis_tags($1::uuid,$2::uuid[],$3::uuid) ORDER BY node_id`, actor.UserID, []string{library}, target.AssetID)
 	if e != nil {
 		return out, safeDB(e)
 	}
 	for rows.Next() {
 		var tag GalleryAnalysisTag
-		if e = rows.Scan(&tag.NodeID, &tag.Label, &tag.Facet, &tag.Ancestors, &tag.Source, &tag.Deprecated); e != nil {
+		if e = rows.Scan(&tag.NodeID, &tag.Label, &tag.Facet, &tag.Ancestors, &tag.Source, &tag.Deprecated, &tag.Path); e != nil {
 			rows.Close()
 			return out, safeDB(e)
 		}
@@ -257,7 +261,7 @@ func (r *Repository) AssetAnalysis(ctx context.Context, actor HumanActor, target
 	if e = filterGalleryModelTags(out.Components, out.Tags); e != nil {
 		return out, e
 	}
-	rows, e = tx.Query(ctx, `SELECT n.node_id::text,n.label FROM carlina.taxonomy_states s JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=s.active_taxonomy_version_id AND n.library_id=s.library_id WHERE s.library_id=$1::uuid AND n.node_id=ANY($2::uuid[]) ORDER BY n.node_id`, library, out.Review.Input.BlockedNodeIDs)
+	rows, e = tx.Query(ctx, `SELECT n.node_id::text,n.label FROM carlina.taxonomy_states s JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=s.active_taxonomy_version_id AND n.library_id=s.library_id WHERE s.library_id=$1::uuid AND n.node_id=ANY($2::uuid[]) UNION ALL SELECT keyword_id::text,path[cardinality(path)] FROM carlina.file_keywords WHERE library_id=$1::uuid AND keyword_id=ANY($2::uuid[]) ORDER BY node_id`, library, out.Review.Input.BlockedNodeIDs)
 	if e != nil {
 		return out, safeDB(e)
 	}

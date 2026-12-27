@@ -127,8 +127,24 @@ type UserTagStatus struct {
 	Replayed           bool             `json:"replayed,omitempty"`
 }
 
+// FileKeyword is a keyword that other programs wrote into files. It can be used
+// in a filter like the ID of a tag.
+type FileKeyword struct {
+	NodeID string   `json:"node_id"`
+	Label  string   `json:"label"`
+	Path   []string `json:"path"`
+}
+
+// FileKeywordPage holds the first keywords in the order of the alphabet. A
+// longer search finds the others.
+type FileKeywordPage struct {
+	Keywords []FileKeyword `json:"keywords"`
+	More     bool          `json:"more"`
+}
+
 // Service is the narrow API-facing core contract.
 type Service interface {
+	FileKeywords(ctx context.Context, actor Actor, libraryID, search string) (FileKeywordPage, error)
 	TaxonomyStatus(context.Context, Actor, string) (TaxonomyStatus, error)
 	ApplyTaxonomy(context.Context, Actor, TaxonomyInput) (TaxonomyStatus, error)
 	UserTagStatus(context.Context, Actor, string) (UserTagStatus, error)

@@ -282,13 +282,22 @@ func libraryPreferenceCTE(filter Filter, userArgument, libraryArgument int) stri
 	if filter.LibraryFavorite {
 		conditions = append(conditions, "state.favorite")
 	}
+	states := "carlina.library_asset_preference_states"
 	if filter.LibraryRatingMin > 0 {
 		conditions = append(conditions, fmt.Sprintf("state.rating >= %d", filter.LibraryRatingMin))
+		// Photos that nobody has rated have the stars of their file.
+		states = `(
+		SELECT asset_id, library_id, favorite, rating FROM carlina.library_asset_preference_states
+		UNION ALL
+		SELECT from_file.asset_id, from_file.library_id, COALESCE(person.favorite, false), from_file.rating
+		FROM carlina.photo_file_ratings AS from_file
+		LEFT JOIN carlina.library_asset_preference_states AS person ON person.asset_id = from_file.asset_id
+	)`
 	}
 	return `
 current_library_preference_matches AS (
 	SELECT state.asset_id, state.library_id
-	FROM carlina.library_asset_preference_states AS state
+	FROM ` + states + ` AS state
 	JOIN carlina.library_memberships AS membership ON membership.library_id = state.library_id
 	JOIN carlina.users AS gallery_user ON gallery_user.user_id = membership.user_id
 	WHERE ` + strings.Join(conditions, "\n      AND ") + `
@@ -326,6 +335,10 @@ tag_filter_tags AS MATERIALIZED (
 	SELECT predicate.ordinal, below.node_id
 	FROM tag_filter_predicates AS predicate
 	JOIN carlina.active_tags AS below ON predicate.match_kind = 'branch' AND predicate.node_id = ANY(below.ancestors)
+	UNION
+	SELECT predicate.ordinal, below.keyword_id
+	FROM tag_filter_predicates AS predicate
+	JOIN carlina.file_keywords AS below ON predicate.match_kind = 'branch' AND below.ancestors @> ARRAY[predicate.node_id]
 ),
 tag_predicate_matches AS (
 	SELECT tag.asset_id, asset.library_id, wanted.ordinal

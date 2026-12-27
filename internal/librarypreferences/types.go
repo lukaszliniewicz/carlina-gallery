@@ -45,16 +45,19 @@ type PreferenceHistory struct {
 	CreatedBy            string    `json:"created_by"`
 }
 type PreferenceStatus struct {
-	AssetID              string              `json:"asset_id"`
-	CurrentRevisionID    string              `json:"current_revision_id"`
-	LibraryID            string              `json:"library_id"`
-	Generation           int64               `json:"generation"`
-	PreferenceRevisionID string              `json:"preference_revision_id,omitempty"`
-	Favorite             bool                `json:"favorite"`
-	Rating               *int                `json:"rating,omitempty"`
-	Editable             bool                `json:"editable"`
-	History              []PreferenceHistory `json:"history"`
-	Replayed             bool                `json:"replayed,omitempty"`
+	AssetID              string `json:"asset_id"`
+	CurrentRevisionID    string `json:"current_revision_id"`
+	LibraryID            string `json:"library_id"`
+	Generation           int64  `json:"generation"`
+	PreferenceRevisionID string `json:"preference_revision_id,omitempty"`
+	Favorite             bool   `json:"favorite"`
+	Rating               *int   `json:"rating,omitempty"`
+	// FileRating has the stars in the file, 1 to 5, or -1 for a rejected photo.
+	// It is only there as long as no person has rated the photo.
+	FileRating *int                `json:"file_rating,omitempty"`
+	Editable   bool                `json:"editable"`
+	History    []PreferenceHistory `json:"history"`
+	Replayed   bool                `json:"replayed,omitempty"`
 }
 type Service interface {
 	PreferenceStatus(context.Context, Actor, string) (PreferenceStatus, error)

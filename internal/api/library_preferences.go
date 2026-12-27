@@ -82,6 +82,7 @@ type libraryPreferenceBrowserStatus struct {
 	PreferenceRevisionID *string                           `json:"preference_revision_id"`
 	Favorite             bool                              `json:"favorite"`
 	Rating               *int                              `json:"rating"`
+	FileRating           *int                              `json:"file_rating,omitempty"`
 	Editable             bool                              `json:"editable"`
 	History              []libraryPreferenceBrowserHistory `json:"history"`
 	Replayed             bool                              `json:"replayed,omitempty"`
@@ -101,7 +102,7 @@ func projectLibraryPreferenceStatus(status librarypreferences.PreferenceStatus) 
 	projected := libraryPreferenceBrowserStatus{
 		AssetID: status.AssetID, CurrentRevisionID: status.CurrentRevisionID, LibraryID: status.LibraryID,
 		Generation: status.Generation, Favorite: status.Favorite, Rating: copyPreferenceRating(status.Rating),
-		Editable: status.Editable, History: make([]libraryPreferenceBrowserHistory, len(status.History)), Replayed: status.Replayed,
+		FileRating: status.FileRating, Editable: status.Editable, History: make([]libraryPreferenceBrowserHistory, len(status.History)), Replayed: status.Replayed,
 	}
 	if status.PreferenceRevisionID != "" {
 		id := status.PreferenceRevisionID

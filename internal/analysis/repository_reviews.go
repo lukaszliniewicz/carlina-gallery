@@ -130,7 +130,7 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 		return Review{}, safeDB(e)
 	}
 	var count int
-	e = tx.QueryRow(ctx, `SELECT count(*) FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_id=ANY($2::uuid[])`, library, input.BlockedNodeIDs).Scan(&count)
+	e = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_id=ANY($2::uuid[]))+(SELECT count(*) FROM carlina.file_keywords WHERE library_id=$1::uuid AND keyword_id=ANY($2::uuid[]))`, library, input.BlockedNodeIDs).Scan(&count)
 	if e != nil {
 		return Review{}, safeDB(e)
 	}

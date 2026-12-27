@@ -250,6 +250,9 @@ func (repository *Repository) CompleteInspection(
 	if err := insertPhotoDetails(ctx, transaction, target.RevisionID, target.LibraryID, inspection.Details); err != nil {
 		return jobs.Job{}, err
 	}
+	if err := insertPhotoKeywords(ctx, transaction, target.RevisionID, target.LibraryID, inspection.Details.Keywords); err != nil {
+		return jobs.Job{}, err
+	}
 	if err := phototags.Refresh(ctx, transaction, []string{target.AssetID}); err != nil {
 		return jobs.Job{}, err
 	}

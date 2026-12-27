@@ -27,6 +27,8 @@ export type LibraryPreferenceStatus = {
   preference_revision_id: string | null;
   favorite: boolean;
   rating: 1 | 2 | 3 | 4 | 5 | null;
+  /** Stars in the file, or -1 for a rejected photo, as long as no person has rated it. */
+  file_rating?: -1 | 1 | 2 | 3 | 4 | 5;
   history: LibraryPreferenceHistoryEntry[];
   editable: boolean;
   replayed?: boolean;
@@ -163,7 +165,7 @@ export function isLibraryPreferenceStatus(value: unknown, expectedAssetID?: stri
   if (!hasExactKeys(
     value,
     ['asset_id', 'current_revision_id', 'library_id', 'generation', 'preference_revision_id', 'favorite', 'rating', 'history', 'editable'],
-    ['replayed']
+    ['replayed', 'file_rating']
   )) return false;
   if (
     !isUUID(value.asset_id) ||
@@ -174,6 +176,7 @@ export function isLibraryPreferenceStatus(value: unknown, expectedAssetID?: stri
     (value.preference_revision_id !== null && !isUUID(value.preference_revision_id)) ||
     typeof value.favorite !== 'boolean' ||
     !isRatingOrNull(value.rating) ||
+    (value.file_rating !== undefined && value.file_rating !== -1 && (value.file_rating === null || !isRatingOrNull(value.file_rating))) ||
     !Array.isArray(value.history) ||
     value.history.length > 50 ||
     !value.history.every(isLibraryPreferenceHistoryEntry) ||

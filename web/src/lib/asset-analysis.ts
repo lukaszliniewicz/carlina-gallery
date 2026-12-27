@@ -7,7 +7,7 @@ export type AssetAnalysisComponent = {
   data?: Record<string, unknown>;
 };
 export type AssetAnalysisField = 'tags' | 'caption' | 'ocr' | 'landmarks';
-export type AssetAnalysisTag = { node_id: string; label: string; facet: string; ancestors: string[]; source: 'model' | 'user'; deprecated: boolean };
+export type AssetAnalysisTag = { node_id: string; label: string; facet: string; ancestors: string[]; source: 'model' | 'user' | 'file'; deprecated: boolean; path?: string[] };
 export type AssetAnalysisReviewInput = {
   asset_id: string; revision_id: string; expected_generation: number; request_key: string;
   blocked_node_ids: string[]; blocked_landmark_names: string[];
@@ -56,7 +56,7 @@ function project(value: unknown, assetID: string, revisionID: string): AssetAnal
   for (const [key, entry] of Object.entries(value.provenance)) {
     if (!fields.has(key) || !record(entry) || typeof entry.run_id !== 'string' || !uuid.test(entry.run_id) || !text(entry.model, 128) || !text(entry.executor, 64) || typeof entry.published_at !== 'string' || !Number.isFinite(Date.parse(entry.published_at)) || typeof entry.taxonomy_version_id !== 'string' || !uuid.test(entry.taxonomy_version_id) || !text(entry.picture, 64)) invalid();
   }
-  if (!Array.isArray(value.tags) || value.tags.length > 1024 || !value.tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200) && text(tag.facet, 128) && ids(tag.ancestors, 128) && ['model', 'user'].includes(String(tag.source)) && typeof tag.deprecated === 'boolean') || !Array.isArray(value.blocked_tags) || value.blocked_tags.length > 64 || !value.blocked_tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200))) invalid();
+  if (!Array.isArray(value.tags) || value.tags.length > 1024 || !value.tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200) && text(tag.facet, 128) && ids(tag.ancestors, 128) && ['model', 'user', 'file'].includes(String(tag.source)) && typeof tag.deprecated === 'boolean') || !Array.isArray(value.blocked_tags) || value.blocked_tags.length > 64 || !value.blocked_tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200))) invalid();
   const normalizedReview = review(value.review, assetID, revisionID);
   return { ...value, review: normalizedReview } as unknown as AssetAnalysis;
 }
