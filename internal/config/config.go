@@ -308,7 +308,7 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	// Browsers keep secure cookies only for https, and many home networks have none.
-	secureDefault := strings.HasPrefix(cfg.PublicURL, "https://")
+	secureDefault := strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://")
 	if cfg.AuthCookieSecure, err = readBool(lookup, "CARLINA_AUTH_COOKIE_SECURE", secureDefault); err != nil {
 		return Config{}, err
 	}

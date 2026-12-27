@@ -5,6 +5,8 @@ package source
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +46,28 @@ func TestPhotoDirectoryOffersEachFolderInIt(t *testing.T) {
 	entries, err := photoDirectoryEntries("/proc")
 	if err != nil || len(entries) != 1 || entries[0].Label != "Photos" {
 		t.Fatalf("a mounted directory: %v, %v", entries, err)
+	}
+}
+
+func TestPhotoDirectoryTakesFoldersWithOddNames(t *testing.T) {
+	photos := filepath.Join(t.TempDir(), "photos")
+	long, broken := strings.Repeat("ż", 120), "two\nlines"
+	for _, name := range []string{"family ", long, broken, "\xff"} {
+		if err := os.MkdirAll(filepath.Join(photos, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots, err := LoadPhotoDirectory(photos, LocalRootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roots.Close() //nolint:errcheck
+	var labels []string
+	for _, root := range roots.ConfiguredRoots() {
+		labels = append(labels, root.Label)
+	}
+	slices.Sort(labels)
+	if want := []string{"family", "two lines", strings.Repeat("ż", 100), "\uFFFD"}; !slices.Equal(labels, want) {
+		t.Fatalf("folders: %q, want %q", labels, want)
 	}
 }

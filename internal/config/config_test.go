@@ -587,6 +587,7 @@ func TestCookiesFollowThePublicAddress(t *testing.T) {
 		"":                            false,
 		"http://gallery.home:8088":    false,
 		"https://gallery.example.com": true,
+		"HTTPS://gallery.example.com": true,
 	} {
 		cfg, err := LoadWithLookup(mapLookup(map[string]string{
 			"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina",

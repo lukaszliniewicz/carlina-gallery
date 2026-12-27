@@ -9,10 +9,12 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -75,12 +77,38 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 	supervisor := supervisor{executable: executable, stdout: stdout, stderr: stderr, logger: logger,
 		restartFirst: workerRestartFirst, restartLast: workerRestartLast, stopTimeout: stopTimeout}
-	return supervisor.run(ctx, nil, []workerProcess{
+	workers, err := workerProcesses(cfg.ObservabilityAddress)
+	if err != nil {
+		return err
+	}
+	return supervisor.run(ctx, nil, workers)
+}
+
+// workerProcesses lists the workers that run next to the server. If the server
+// has an address for metrics, the workers use the ports that follow it.
+func workerProcesses(metrics string) ([]workerProcess, error) {
+	workers := []workerProcess{
 		{name: "source", args: []string{"worker", "source", "--watch", "--max-jobs", "4"}},
 		{name: "media", args: []string{"worker", "media", "--watch", "--max-jobs", "2"}},
 		{name: "embedding", args: []string{"worker", "embedding", "--watch"}},
 		{name: "credential", args: []string{"worker", "credential", "--watch"}},
-	})
+	}
+	if metrics == "" {
+		return workers, nil
+	}
+	host, port, err := net.SplitHostPort(metrics)
+	if err != nil {
+		return nil, fmt.Errorf("read the address for metrics: %w", err)
+	}
+	first, err := strconv.Atoi(port)
+	if err != nil || first+len(workers) > 65535 {
+		return nil, fmt.Errorf("the port for metrics must leave room for %d more", len(workers))
+	}
+	for index := range workers {
+		workers[index].args = append(workers[index].args,
+			"--observability-address", net.JoinHostPort(host, strconv.Itoa(first+index+1)))
+	}
+	return workers, nil
 }
 
 func prepareDataDirectories(cfg config.Config) error {
@@ -130,7 +158,16 @@ func createCredentialKey(path string) (bool, error) {
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return false, fmt.Errorf("write the credential key: %w", err)
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	// A link never replaces the key of another start that was faster.
+	err = os.Link(file.Name(), path)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		// Some file systems have no links.
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
 		return false, fmt.Errorf("write the credential key: %w", err)
 	}
 	return true, nil

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
@@ -52,7 +54,7 @@ func photoDirectoryEntries(directory string) ([]LocalRootManifestEntry, error) {
 			continue
 		}
 		entries = append(entries, LocalRootManifestEntry{
-			ID: photoFolderID(child.Name()), Label: norm.NFC.String(child.Name()),
+			ID: photoFolderID(child.Name()), Label: photoFolderLabel(child.Name()),
 			HostPath: filepath.Join(directory, child.Name()),
 		})
 	}
@@ -68,6 +70,26 @@ func photoFolderID(name string) string {
 	}
 	digest := sha256.Sum256([]byte(name))
 	return "folder-" + hex.EncodeToString(digest[:8])
+}
+
+// photoFolderLabel is the name of a folder as people see it: one line, without
+// spaces at the ends and at most 200 bytes long. Linux allows more than that.
+func photoFolderLabel(name string) string {
+	label := norm.NFC.String(strings.ToValidUTF8(name, "\uFFFD"))
+	label = strings.TrimSpace(strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return ' '
+		}
+		return character
+	}, label))
+	for len(label) > 200 {
+		_, size := utf8.DecodeLastRuneInString(label)
+		label = strings.TrimSpace(label[:len(label)-size])
+	}
+	if label == "" {
+		return photoFolderID(name)
+	}
+	return label
 }
 
 func isMountPoint(directory string) (bool, error) {

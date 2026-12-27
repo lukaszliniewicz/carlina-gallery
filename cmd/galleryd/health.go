@@ -21,14 +21,14 @@ func runHealth(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, port, err := net.SplitHostPort(cfg.ListenAddress)
+	address, err := healthAddress(cfg.ListenAddress)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://"+net.JoinHostPort("127.0.0.1", port)+"/api/v1/health/ready", nil)
+		"http://"+address+"/api/v1/health/ready", nil)
 	if err != nil {
 		return err
 	}
@@ -42,4 +42,16 @@ func runHealth(args []string) error {
 		return fmt.Errorf("the server is not ready (%d): %s", response.StatusCode, body)
 	}
 	return nil
+}
+
+// healthAddress is where this machine reaches a server that listens at listen.
+func healthAddress(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
 }

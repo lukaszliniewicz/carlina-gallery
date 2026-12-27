@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +40,64 @@ func TestStartCreatesOneCredentialKey(t *testing.T) {
 	entries, err := os.ReadDir(directory)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("left %d files, %v", len(entries), err)
+	}
+}
+
+func TestStartsAtTheSameTimeShareOneKey(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "credential.key")
+	var created atomic.Int32
+	var starts sync.WaitGroup
+	for range 20 {
+		starts.Go(func() {
+			first, err := createCredentialKey(path)
+			if err != nil {
+				t.Error(err)
+			}
+			if first {
+				created.Add(1)
+			}
+		})
+	}
+	starts.Wait()
+	if created.Load() != 1 {
+		t.Fatalf("%d starts believe that they created the key", created.Load())
+	}
+}
+
+func TestEachProcessHasItsOwnMetricsAddress(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{"127.0.0.1:9400": true}
+	processes, err := workerProcesses("127.0.0.1:9400")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, process := range processes {
+		index := slices.Index(process.args, "--observability-address")
+		if index < 0 || seen[process.args[index+1]] {
+			t.Errorf("%s: %v", process.name, process.args)
+			continue
+		}
+		seen[process.args[index+1]] = true
+	}
+	processes, err = workerProcesses("")
+	if err != nil || slices.Contains(processes[0].args, "--observability-address") {
+		t.Errorf("without metrics: %v, %v", processes, err)
+	}
+	if _, err := workerProcesses("127.0.0.1:65535"); err == nil {
+		t.Error("accepted an address without room for the workers")
+	}
+}
+
+func TestHealthAsksWhereTheServerListens(t *testing.T) {
+	t.Parallel()
+	for listen, want := range map[string]string{
+		":8088": "127.0.0.1:8088", "0.0.0.0:8088": "127.0.0.1:8088", "[::]:8088": "127.0.0.1:8088",
+		"[::1]:8088": "[::1]:8088", "192.168.1.5:80": "192.168.1.5:80",
+	} {
+		if got, err := healthAddress(listen); err != nil || got != want {
+			t.Errorf("%s: %s, %v, want %s", listen, got, err, want)
+		}
 	}
 }
 

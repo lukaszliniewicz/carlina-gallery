@@ -12,9 +12,24 @@ docker compose up --build --detach
 ```
 
 The first start builds the image and takes several minutes. Then open
-<http://localhost:8088>, or the same port on your server, and create your account.
+<http://localhost:8088>, or the same port on a server in your home, and create your
+account.
 
 Do this right away: whoever opens a new gallery first becomes its administrator.
+
+**On a server that the internet can reach**, close the port before the first start, so
+that nobody is faster than you and your password does not travel unprotected:
+
+```sh
+echo "GALLERY_PORT=127.0.0.1:8088" >> .env
+```
+
+Then open the gallery through SSH. Run this on your own computer and go to
+<http://localhost:8088> there:
+
+```sh
+ssh -L 8088:127.0.0.1:8088 you@your-server
+```
 
 ## Add your photo folders
 

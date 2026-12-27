@@ -40,7 +40,8 @@ docker compose up --build --detach
 
 After a few minutes, open <http://localhost:8088> and create your account.
 [Installing Carlina Gallery](docs/installation.md) explains how to add your photo
-folders, set up HTTPS and update.
+folders, set up HTTPS and update. Read it first if the internet can reach your
+machine.
 
 ## Contributing
 
