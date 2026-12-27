@@ -14,29 +14,26 @@ import {
   originalURL,
   prepareDeepZoom,
   reclaimDeepZoomCache,
-  type Fetcher
+  type Fetcher,
+  type TimelineItem,
+  type TimelineQuery
 } from './gallery';
-import { encodeCatalogExpression } from './catalog-query';
+import { photo as fixturePhoto, timeline as answer, uuid } from '../test/fixtures';
 
-const timeline = {
-  items: [
-    {
-      asset_id: '00000000-0000-4000-8000-000000000001',
-      revision_id: '00000000-0000-4000-8000-000000000002',
-      library_id: '00000000-0000-4000-8000-000000000003',
-      library_name: 'Carlina',
-      filename: 'flower.jpg',
-      width: 1200,
-      height: 800,
-      captured_local: '2026-08-04T13:00:00',
-      capture_provenance: 'camera',
-      capture_precision: 'second',
-      created_at: '2026-08-04T12:00:00Z',
-      date_basis: 'capture',
-      previews: { small: { id: 'preview-id', width: 540, height: 360 } }
-    }
-  ],
-  next_cursor: 'next-page'
+const item: TimelineItem = {
+  asset_id: '00000000-0000-4000-8000-000000000001',
+  revision_id: '00000000-0000-4000-8000-000000000002',
+  library_id: '00000000-0000-4000-8000-000000000003',
+  library_name: 'Carlina',
+  filename: 'flower.jpg',
+  width: 1200,
+  height: 800,
+  captured_local: '2026-08-04T13:00:00',
+  capture_provenance: 'camera',
+  capture_precision: 'second',
+  created_at: '2026-08-04T12:00:00Z',
+  date_basis: 'capture',
+  previews: { small: { id: 'preview-id', width: 540, height: 360 } }
 };
 
 const deepZoomAssetID = '00000000-0000-4000-8000-000000000001';
@@ -59,221 +56,96 @@ const deepZoomInfo = {
 };
 
 describe('gallery API client', () => {
-  it('forwards generated and human tag predicates as separate authenticated parameters', async () => {
-    const node = '00000000-0000-4000-8000-000000000101';
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    await getTimeline({ tagIDs: [node], analysisTagIDs: [node], analysisTagBranchIDs: ['00000000-0000-4000-8000-000000000102'] }, fetcher);
-    const url = new URL(String(vi.mocked(fetcher).mock.calls[0][0]), 'http://localhost');
-    expect(url.searchParams.get('tag')).toBe(node);
-    expect(url.searchParams.get('analysis_tag')).toBe(node);
-    expect(url.searchParams.get('analysis_tag_branch')).toBe('00000000-0000-4000-8000-000000000102');
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+  async function asked(query: TimelineQuery) {
+    const fetcher = vi.fn<Fetcher>(async () => json(answer()));
+    await getTimeline(query, fetcher);
+    const url = new URL(String(fetcher.mock.calls[0]![0]), 'http://localhost');
+    expect(url.pathname).toBe('/api/v1/photos');
+    const { selection, ...rest } = Object.fromEntries(url.searchParams);
+    return { ...rest, ...(selection ? { selection: JSON.parse(selection) } : {}) };
+  }
+
+  it('asks for all photos without a selection', async () => {
+    expect(await asked({ limit: 60, cursor: 'place+' })).toEqual({ limit: '60', after: 'place+' });
   });
+
+  it('puts all filters into one selection', async () => {
+    const [library, other, album, folder, tag] = [1, 2, 3, 4, 5].map(uuid);
+    expect(await asked({
+      libraryIDs: [library!, other!], albumID: album, folderID: folder, sourceKind: 'nextcloud_dav', location: 'absent',
+      text: 'market square', q: 'lake "north shore"', captureAfter: '2026-01-02T03:04:05.000Z',
+      tagIDs: [tag!], tagBranchIDs: [tag!.replace('5', '6')], analysisTagIDs: [tag!.replace('5', '7')], analysisTagBranchIDs: [tag!.replace('5', '8')],
+      favorite: true, ratingMin: 5, libraryFavorite: true, libraryRatingMin: 2, sort: 'import_oldest'
+    })).toEqual({
+      sort: 'added_oldest',
+      selection: {
+        all: [
+          { any: [{ library }, { library: other }] }, { album }, { folder, subfolders: true }, { source: 'nextcloud' }, { located: false },
+          { words: 'market square' }, { name: 'lake "north shore"' }, { taken: { from: '2026-01-02T03:04:05.000' } },
+          { tag, from: 'people' }, { tag: uuid(6), below: true, from: 'people' }, { tag: uuid(7), from: 'ai' }, { tag: uuid(8), below: true, from: 'ai' },
+          { favourite: 'mine' }, { rating: { min: 5, of: 'mine' } }, { favourite: 'library' }, { rating: { min: 2, of: 'library' } }
+        ]
+      }
+    });
+  });
+
+  it('asks for any clause of an expression', async () => {
+    const expression = { version: 1 as const, root: { anyOf: [{ filenameTerms: ['summer lake', 'dawn'], tagIDs: [uuid(5)] }, { captureBefore: '2026-02-03T04:05:06Z' }] } };
+    const { selection } = await asked({ expression, sort: 'filename_ascending' }) as { selection: { any: unknown[] } };
+    expect(selection.any).toHaveLength(2);
+    expect(selection.any).toContainEqual({ all: [{ name: '"summer lake" "dawn"' }, { tag: uuid(5), from: 'people' }] });
+    expect(selection.any).toContainEqual({ taken: { before: '2026-02-03T04:05:06' } });
+  });
+
+  it.each([
+    [{ q: 'ab' }, 'Each filename term must be between 3 and 64 characters.'],
+    [{ albumID: 'not-an-album' }, 'Album identity must be a valid UUID.'],
+    [{ albumID: uuid(3), expression: { version: 1 as const, root: { anyOf: [{ filenameTerms: ['summer lake'] }, { filenameTerms: ['forest'] }] } } },
+      'Boolean expression cannot be combined with this catalog context.']
+  ])('refuses a filter before it asks the server %#', async (query, message) => {
+    const fetcher = vi.fn<Fetcher>();
+    await expect(getTimeline(query, fetcher)).rejects.toThrow(message);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('shows the clock, the day or that there is no date', async () => {
+    const photos = [
+      { ...item, capture_offset_minutes: -210 }, { ...item, captured_local: '2026-08-04T12:00:00', capture_precision: 'day' as const }, fixturePhoto(1)
+    ];
+    const page = await getTimeline({}, async () => json({ ...answer(...photos), next: 'further' }));
+    expect(page.next_cursor).toBe('further');
+    expect(page.items.map((photo) => [photo.date_basis, photo.captured_local, photo.capture_precision, photo.capture_offset_minutes])).toEqual([
+      ['capture', '2026-08-04T13:00:00', 'second', -210],
+      ['capture', '2026-08-04T12:00:00', 'day', undefined],
+      ['import_fallback', undefined, undefined, undefined]
+    ]);
+    const { capture_provenance: _from, library_name: _library, ...listed } = item;
+    expect((await getTimeline({}, async () => json(answer(item)))).items).toEqual([listed]);
+    expect((await getTimeline({ sort: 'import_newest' }, async () => json(answer(item)))).items[0]!.date_basis).toBe('import');
+  });
+
   it('reports the status of an error answer without a JSON body', async () => {
     const fetcher: Fetcher = vi.fn(async () => new Response('<h1>Unauthorized</h1>', { status: 401 }));
     await expect(getTimeline({}, fetcher)).rejects.toMatchObject({ name: 'APIError', status: 401 });
   });
-  it('sends published text and filename terms as distinct predicates', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    await getTimeline({ text: 'market square', q: 'photo', limit: 12 }, fetcher);
-    const url = new URL(String(vi.mocked(fetcher).mock.calls[0][0]), 'http://localhost');
-    expect(url.searchParams.get('text')).toBe('market square');
-    expect(url.searchParams.get('q')).toBe('photo');
-  });
 
-  it('encodes scoped keyset timeline queries', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(timeline), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    await expect(
-      getTimeline({ libraryIDs: ['library one', 'library/two'], limit: 40, cursor: 'cursor+' }, fetcher)
-    ).resolves.toEqual(timeline);
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe(
-      '/api/v1/gallery/timeline?library_id=library+one&library_id=library%2Ftwo&limit=40&cursor=cursor%2B'
-    );
-    expect(init).toEqual(
-      expect.objectContaining({
-        credentials: 'same-origin',
-        headers: {
-          Accept: 'application/json'
-        }
-      })
-    );
-  });
-
-  it('serializes the exact root Timeline request without stale filters or a cursor', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify({ items: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    await getTimeline(
-      {
-        libraryIDs: [
-          '00000000-0000-4000-8000-000000000003',
-          '00000000-0000-4000-8000-000000000004'
-        ],
-        dateBasis: 'capture',
-        direction: 'newest',
-        limit: 60
-      },
-      fetcher
-    );
-
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?library_id=00000000-0000-4000-8000-000000000003&library_id=00000000-0000-4000-8000-000000000004&limit=60'
-    );
-  });
-
-  it('serializes private and library preference predicates conjunctively', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
-    await getTimeline({ favorite: true, ratingMin: 5, libraryFavorite: true, libraryRatingMin: 2, limit: 12 }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?favorite=1&rating_min=5&library_favorite=1&library_rating_min=2&limit=12'
-    );
-  });
-
-  it('serializes the opaque album predicate and rejects malformed programmatic IDs', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
-    await getTimeline({ albumID: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', limit: 12 }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?album=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&limit=12'
-    );
-    await expect(getTimeline({ albumID: 'not-an-album' }, fetcher)).rejects.toThrow('Album identity must be a valid UUID.');
-  });
-
-  it('serializes the canonical filename/effective-capture filters and omits default sort', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    );
-    await getTimeline({
-      q: 'mountain lake',
-      captureAfter: '2026-01-02T03:04:05.000Z',
-      captureBefore: '2026-02-03T04:05:06.000Z',
-      sort: 'filename_ascending',
-      limit: 12
-    }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?q=mountain+lake&capture_after=2026-01-02T03%3A04%3A05.000Z&capture_before=2026-02-03T04%3A05%3A06.000Z&sort=filename_ascending&limit=12'
-    );
-  });
-
-  it('serializes canonical tag predicates as opaque repeated API parameters', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    await getTimeline({
-      tagIDs: ['AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'],
-      tagBranchIDs: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
-      limit: 12
-    }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?tag=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&tag_branch=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb&limit=12'
-    );
-  });
-
-  it('serializes a typed Boolean expression as opaque expr while retaining global sort', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const expression = {
-      version: 1 as const,
-      root: {
-        anyOf: [
-          { filenameTerms: ['summer lake'] },
-          { filenameTerms: ['forest'] }
-        ]
-      }
-    };
-    await getTimeline({ expression, sort: 'filename_ascending', limit: 12 }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      `/api/v1/gallery/timeline?expr=${encodeCatalogExpression(expression)}&sort=filename_ascending&limit=12`
-    );
-  });
-
-  it('rejects album-scoped Boolean expressions before fetching', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200 }));
-    const expression = {
-      version: 1 as const,
-      root: { anyOf: [{ filenameTerms: ['summer lake'] }, { filenameTerms: ['forest'] }] }
-    };
-    await expect(getTimeline({ albumID: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', expression }, fetcher)).rejects.toThrow(
-      'Boolean expression cannot be combined with this catalog context.'
-    );
-    expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it('serializes private favorite and rating predicates as the closed API grammar', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    await getTimeline({ favorite: true, ratingMin: 4, limit: 12 }, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?favorite=1&rating_min=4&limit=12'
-    );
-  });
-
-  it('uses shared filter normalization before sending a request', async () => {
-    await expect(getTimeline({ q: 'ab' }, async () => new Response(JSON.stringify(timeline), { status: 200 }))).rejects.toThrow(
-      'Each filename term must be between 3 and 64 characters.'
-    );
-  });
-
-  it('serializes the supported filter contract without exposing any UI-only context label', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    );
-    await getTimeline(
-      {
-        libraryIDs: ['00000000-0000-4000-8000-000000000003'],
-        dateBasis: 'import',
-        direction: 'oldest',
-        after: '2026-01-02T03:04:05Z',
-        before: '2026-02-03T04:05:06Z',
-        sourceKind: 'nextcloud_dav',
-        sourceID: '00000000-0000-4000-8000-000000000004',
-        folder: '/Photographs/2026',
-        location: 'present',
-        limit: 12,
-        cursor: 'opaque+'
-      },
-      fetcher
-    );
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/gallery/timeline?library_id=00000000-0000-4000-8000-000000000003&date_basis=import&direction=oldest&after=2026-01-02T03%3A04%3A05Z&before=2026-02-03T04%3A05%3A06Z&source_kind=nextcloud_dav&source_id=00000000-0000-4000-8000-000000000004&folder=%2FPhotographs%2F2026&location=present&limit=12&cursor=opaque%2B'
-    );
-  });
-
-  it('rejects structurally incomplete catalogue data', async () => {
-    const fetcher: Fetcher = async () =>
-      new Response(JSON.stringify({ items: [{ asset_id: 'only-one-field' }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    await expect(getTimeline({}, fetcher)).rejects.toThrow('invalid timeline');
-  });
-
-  it('rejects unknown timeline fields and a missing honest date basis', async () => {
-    const unknownField = {
-      ...timeline,
-      items: [{ ...timeline.items[0], source_root: '/private/source' }]
-    };
-    const { date_basis: _dateBasis, ...withoutBasis } = timeline.items[0];
-    const missingBasis = { ...timeline, items: [withoutBasis] };
-    const fetcher: Fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(unknownField), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(missingBasis), { status: 200 }));
-    await expect(getTimeline({}, fetcher)).rejects.toThrow('invalid timeline');
-    await expect(getTimeline({}, fetcher)).rejects.toThrow('invalid timeline');
+  it('rejects an answer without what a photo needs', async () => {
+    for (const change of [{ id: 'one' }, { taken: '2026-08-04T13:00:00Z' }, { offset: 900 }, { width: 0 }, { previews: null }]) {
+      const { photos: [photo], ...rest } = answer(item);
+      await expect(getTimeline({}, async () => json({ ...rest, photos: [{ ...photo, ...change }] }))).rejects.toThrow('invalid list of photos');
+    }
   });
 
   it('accepts a photo with a date from any source, and one without', () => {
-    const { captured_local: _clock, capture_provenance: _from, capture_precision: _precision, ...undated } = timeline.items[0]!;
+    const { captured_local: _clock, capture_provenance: _from, capture_precision: _precision, ...undated } = item;
     expect(isTimelineItem({ ...undated, date_basis: 'import_fallback' })).toBe(true);
     for (const facts of [
       { capture_provenance: 'camera' }, { capture_provenance: 'camera', captured_local: '2026-08-04T13:00:00.125', capture_offset_minutes: 120 },
       { capture_provenance: 'correction', capture_offset_minutes: -210 }, { capture_provenance: 'name', capture_precision: 'day' },
       { capture_provenance: 'file' }, { date_basis: 'import' }
-    ]) expect(isTimelineItem({ ...timeline.items[0], ...facts })).toBe(true);
+    ]) expect(isTimelineItem({ ...item, ...facts })).toBe(true);
   });
 
   it.each([
@@ -287,7 +159,7 @@ describe('gallery API client', () => {
     { capture_offset_minutes: 900 },
     { captured_at: '2026-08-04T11:00:00Z' }
   ])('rejects a malformed date %#', (facts) => {
-    expect(isTimelineItem({ ...timeline.items[0], ...facts })).toBe(false);
+    expect(isTimelineItem({ ...item, ...facts })).toBe(false);
   });
 
   it('keeps opaque object identities in same-origin paths', () => {

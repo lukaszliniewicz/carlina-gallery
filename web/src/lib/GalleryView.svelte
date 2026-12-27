@@ -183,7 +183,6 @@
   let analysisReviewTargets = $state<AnalysisReviewTarget[] | null>(null);
   let analysisReviewOrigin: HTMLElement | null = null;
   let analysisReviewChanged = false;
-  let continuationChanged = $state(false);
   let selectedBatchItems = $state<SourceMutationBatchItemInput[]>([]);
   let batchFlowState = $state<BatchFlowState>('idle');
   let batchMessage = $state('');
@@ -439,7 +438,6 @@
     }
     message = '';
     timelineError = null;
-    continuationChanged = false;
     try {
       const page = searchResultID
         ? await getSearchResultTimeline(
@@ -492,14 +490,11 @@
         batchMessage = '';
         if (batchFlowState === 'confirming' || batchFlowState === 'error') batchFlowState = 'idle';
       }
-      continuationChanged = Boolean(requestedCursor && !searchResultID && !placeResultID && timelineError?.code === 'invalid_gallery_query');
-      message = continuationChanged
-        ? 'Results changed while you were browsing. Reload photographs to continue with the same filters.'
-        : isSearchResultUnavailable()
+      message = isSearchResultUnavailable()
         ? 'This search result is no longer available. Return to Timeline to start a new search.'
         : isPlaceResultUnavailable()
         ? 'This selected map area is no longer available. Return to Places to choose another area.'
-        : timelineError?.code === 'invalid_gallery_query'
+        : timelineError?.code === 'invalid_query'
         ? 'These filters are no longer valid; reset filters to continue.'
         : 'The catalogue could not be loaded. Your originals remain untouched.';
     }
@@ -637,7 +632,7 @@
     folderContext = null;
     observedExternalContext = JSON.stringify(null);
     onclearcontext();
-    const { sourceID: _sourceID, folder: _folder, ...withoutContext } = query;
+    const { folderID: _folderID, ...withoutContext } = query;
     query = { ...withoutContext, libraryIDs };
     resetTimelineForQuery();
   }
@@ -922,7 +917,8 @@
   }
 
   function itemMeta(item: TimelineItem) {
-    return `${item.library_name} · ${formatCaptureMetadata(item)}`;
+    const library = item.library_name ?? taxonomyLibraries.find((known) => known.library_id === item.library_id)?.library_name;
+    return [library, formatCaptureMetadata(item)].filter(Boolean).join(' · ');
   }
 
   function selectReviewItem(item: TimelineItem) {
@@ -1193,13 +1189,13 @@
         ? 'Search result unavailable'
         : isPlaceResultUnavailable()
         ? 'Map area unavailable'
-        : timelineError?.code === 'invalid_gallery_query' ? 'Filters need resetting' : 'Timeline unavailable'}
+        : timelineError?.code === 'invalid_query' ? 'Filters need resetting' : 'Timeline unavailable'}
     </strong><p>{message}</p>
     {#if isSearchResultUnavailable()}
       <button class="secondary-action" type="button" onclick={onbacktotimeline}>Back to Timeline</button>
     {:else if isPlaceResultUnavailable()}
       <button class="secondary-action" type="button" onclick={onbacktoplaces}>Return to Places</button>
-    {:else if timelineError?.code === 'invalid_gallery_query'}
+    {:else if timelineError?.code === 'invalid_query'}
       <button class="secondary-action" type="button" onclick={resetQuery}>Reset filters</button>
     {:else}
       <button class="secondary-action" type="button" onclick={() => void loadTimeline(true)}>Try again</button>
@@ -1279,15 +1275,15 @@
 
   {#if nextCursor}
     <div class="gallery-more">
-      <button class="secondary-action" type="button" disabled={loadState === 'loading'} onclick={() => continuationChanged ? resetTimelineForQuery() : void loadTimeline(false)}>
-        {continuationChanged ? 'Reload photographs' : loadState === 'loading' ? 'Loading…' : 'Load more photographs'}
+      <button class="secondary-action" type="button" disabled={loadState === 'loading'} onclick={() => void loadTimeline(false)}>
+        {loadState === 'loading' ? 'Loading…' : 'Load more photographs'}
       </button>
       {#if message}<p class="form-message error">{message}</p>{/if}
       {#if isSearchResultUnavailable()}
         <button class="secondary-action" type="button" onclick={onbacktotimeline}>Back to Timeline</button>
       {:else if isPlaceResultUnavailable()}
         <button class="secondary-action" type="button" onclick={onbacktoplaces}>Return to Places</button>
-      {:else if timelineError?.code === 'invalid_gallery_query' && !continuationChanged}
+      {:else if timelineError?.code === 'invalid_query'}
         <button class="secondary-action" type="button" onclick={resetQuery}>Reset filters</button>
       {/if}
     </div>

@@ -63,9 +63,6 @@
   const catalogFilter = $derived(catalogFilterFromTimelineQuery({ ...query, expression: undefined }));
 
   function applyCatalogFilter(filter: CatalogFilter) {
-    // Applying the visible successor controls deliberately retires an
-    // invisible basis-dependent range restored from a legacy query.  The old
-    // query remains exact until the person explicitly applies the new bar.
     const nextValues = applyCatalogFilterToTimelineValues(values, filter);
     const prepared = prepareTimelineQuery(nextValues, query.libraryIDs ?? [], context, albumID || undefined);
     if ('error' in prepared) {
@@ -120,7 +117,7 @@
 
       {#if context}
         <div class="timeline-context" aria-label="Folder context">
-          <span>{context.label} · {context.folder === '/' ? 'Source root' : context.folder}</span>
+          <span>{context.label} · {context.path === '/' ? 'Source root' : context.path}</span>
           <button type="button" class="quiet-action" onclick={onremovecontext} disabled={disabled} aria-label="Remove folder context">
             Remove
           </button>

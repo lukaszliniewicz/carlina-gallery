@@ -93,6 +93,7 @@
   let sources = $state<FolderSource[]>([]);
   let currentSource = $state<FolderSource | null>(null);
   let currentPath = $state('/');
+  let currentFolderID = $state('');
   let breadcrumbs = $state<FolderBreadcrumb[]>([]);
   let entries = $state<FolderEntry[]>([]);
   let nextCursor = $state('');
@@ -212,6 +213,7 @@
       }
       currentSource = page.source ?? requestedSource;
       currentPath = page.path;
+      currentFolderID = page.folder_id ?? '';
       breadcrumbs = page.breadcrumbs;
       entries = reset ? page.entries : [...entries, ...page.entries];
       nextCursor = page.next_cursor ?? '';
@@ -329,9 +331,9 @@
   function openFolderInTimeline() {
     if (!currentSource) return;
     ontimelinefolder({
-      sourceID: currentSource.source_id,
+      folderID: currentFolderID,
       sourceKind: currentSource.kind,
-      folder: currentPath,
+      path: currentPath,
       label: currentSource.label
     }, filter);
   }
@@ -521,7 +523,7 @@
       {#if browserUploadEnabled}<button class="secondary-action compact-action" type="button" aria-label="Upload photographs" title="Upload photographs" onclick={(event) => onuploadrequest({ opener: event.currentTarget as HTMLElement })}><ActionIcon name="upload" /></button>{/if}
       <PhotoOptionsMenu id="folder-options" label="Folder options">
         <GalleryDisplayControls {layout} {showDetails} {thumbnailSize} {onlayoutchange} {ondetailschange} {onthumbnailsizechange} />
-        <button class="secondary-action" type="button" onclick={openFolderInTimeline}>Open this folder in Timeline</button>
+        <button class="secondary-action" type="button" disabled={!currentFolderID} onclick={openFolderInTimeline}>Open this folder in Timeline</button>
         <button class="secondary-action" type="button" onclick={resetListing}>Refresh folder</button>
       </PhotoOptionsMenu>
     </div>

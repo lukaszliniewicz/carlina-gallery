@@ -10,7 +10,7 @@ const first = photo(1, 'meadow.jpg');
 function show(...pages: ReturnType<typeof timeline>[]) {
   let page = 0;
   const server = fakeServer({
-    'GET /api/v1/gallery/timeline': () => pages[Math.min(page++, pages.length - 1)],
+    'GET /api/v1/photos': () => pages[Math.min(page++, pages.length - 1)],
     ...viewerRoutes(first)
   });
   const view = render(GalleryView, {
@@ -21,7 +21,7 @@ function show(...pages: ReturnType<typeof timeline>[]) {
     csrfToken: 'test-csrf-token',
     uploadedPhotoCount: 0
   });
-  const loads = () => server.calls('GET /api/v1/gallery/timeline').length;
+  const loads = () => server.calls('GET /api/v1/photos').length;
   return { server, view, loads, user: userEvent.setup() };
 }
 

@@ -126,7 +126,7 @@ describe('a session that has ended', () => {
   const expired = status(401, { error: { code: 'authentication_required', message: 'Expired.' } });
 
   it('leads to the sign-in page, with a reason, from the list of photos', async () => {
-    open({}, { 'GET /api/v1/gallery/timeline': expired });
+    open({}, { 'GET /api/v1/photos': expired });
     expect(await screen.findByText(/^You have been signed out\./)).toBeTruthy();
     expect(screen.queryByRole('navigation')).toBeNull();
   });

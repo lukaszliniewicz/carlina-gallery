@@ -87,6 +87,16 @@ func TestBrowserCatalogFoldersListsDirectVisibleSourcePhoto(t *testing.T) {
 		UPDATE carlina.source_selection_decisions
 		SET normalized_path = '/Trips/source.jpg'
 		WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
+	var chosen, trips string
+	if err := pool.QueryRow(ctx, `
+		WITH chosen AS (
+			INSERT INTO carlina.source_folders (source_binding_id, external_id, path) VALUES ($1::uuid, 'chosen', '/Photos') RETURNING folder_id
+		)
+		INSERT INTO carlina.source_folders (source_binding_id, parent_id, external_id, path)
+		SELECT $1::uuid, folder_id, 'trips', '/Photos/Trips' FROM chosen
+		RETURNING parent_id::text, folder_id::text`, fixture.SourceGrantID).Scan(&chosen, &trips); err != nil {
+		t.Fatal(err)
+	}
 	rootWithFolder, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
 		SourceID: fixture.SourceGrantID, Path: "/", Limit: 10,
 	})
@@ -109,6 +119,9 @@ func TestBrowserCatalogFoldersListsDirectVisibleSourcePhoto(t *testing.T) {
 		nested.Entries[0].Path != "/Trips/source.jpg" || nested.Entries[0].Item == nil ||
 		nested.Entries[0].Item.AssetID != fixture.SourceAssetID {
 		t.Fatalf("Folders(nested direct photo) = %+v, want nested direct source photo", nested)
+	}
+	if rootWithFolder.FolderID != chosen || nested.FolderID != trips {
+		t.Errorf("the folders are %q and %q, want %q and %q", rootWithFolder.FolderID, nested.FolderID, chosen, trips)
 	}
 }
 
