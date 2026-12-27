@@ -79,6 +79,9 @@ type ConnectorCredential struct {
 	Account     ConnectorAccount
 	LoginName   string
 	AppPassword []byte
+	// Replaced is true for a mutation whose own password is gone. This is then
+	// the password that the same account has now.
+	Replaced bool
 }
 
 // RetiredConnectorCredential is an encrypted-at-rest app password that no
@@ -768,27 +771,43 @@ func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Conte
 	return repository.openNextcloudCredential(ctx, row, connectorID, now)
 }
 
-// LoadNextcloudCredentialForPinnedMutation opens the exact credential retained
-// by a durable source-mutation hold. Superseded is allowed only here: ordinary
-// worker loading remains active-only.
+// LoadNextcloudCredentialForPinnedMutation opens the password that a trash or
+// restore was requested with, also after the account has got a new one. When it
+// has been removed, it opens the present password of the account instead.
 func (repository *Repository) LoadNextcloudCredentialForPinnedMutation(ctx context.Context, connectorID, credentialID string) (ConnectorCredential, error) {
 	if repository.credentialCipher == nil || !uuidPattern.MatchString(connectorID) || !uuidPattern.MatchString(credentialID) {
 		return ConnectorCredential{}, ErrForbidden
 	}
-	row := repository.pool.QueryRow(ctx, `SELECT c.connector_account_id::text,c.provider,c.server_url,c.external_subject,c.login_name,COALESCE(c.display_name,''),c.capabilities,c.state,c.created_at,c.verified_at,c.updated_at,c.login_name,k.nonce,k.ciphertext FROM carlina.connector_accounts c JOIN carlina.connector_credentials k ON k.connector_account_id=c.connector_account_id WHERE c.connector_account_id=$1::uuid AND c.provider='nextcloud' AND c.state='active' AND k.credential_id=$2::uuid AND k.secret_kind='app_password' AND k.state IN ('active','superseded')`, connectorID, credentialID)
-	return repository.openNextcloudCredential(ctx, row, connectorID, repository.now().UTC())
+	row := repository.pool.QueryRow(ctx, `
+		SELECT c.connector_account_id::text, c.provider, c.server_url, c.external_subject,
+			c.login_name, COALESCE(c.display_name, ''), c.capabilities, c.state,
+			c.created_at, c.verified_at, c.updated_at,
+			c.login_name, k.nonce, k.ciphertext, k.credential_id <> $2::uuid
+		FROM carlina.connector_accounts AS c
+		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
+		WHERE c.connector_account_id = $1::uuid AND c.provider = 'nextcloud' AND c.state = 'active'
+		  AND k.secret_kind = 'app_password'
+		  AND ((k.credential_id = $2::uuid AND k.state IN ('active', 'superseded'))
+			OR (k.state = 'active' AND EXISTS (
+				SELECT 1 FROM carlina.connector_credentials AS requested
+				WHERE requested.credential_id = $2::uuid AND requested.connector_account_id = c.connector_account_id
+				  AND requested.state = 'revoked')))`, connectorID, credentialID)
+	var replaced bool
+	credential, err := repository.openNextcloudCredential(ctx, row, connectorID, repository.now().UTC(), &replaced)
+	credential.Replaced = replaced
+	return credential, err
 }
 
 func (repository *Repository) openNextcloudCredential(ctx context.Context, row pgx.Row, connectorID string,
-	now time.Time) (ConnectorCredential, error) {
+	now time.Time, further ...any) (ConnectorCredential, error) {
 	var credential ConnectorCredential
 	var nonce, ciphertext []byte
 	var capabilityDocument []byte
-	err := row.Scan(&credential.Account.ID, &credential.Account.Provider, &credential.Account.ServerURL,
+	err := row.Scan(append([]any{&credential.Account.ID, &credential.Account.Provider, &credential.Account.ServerURL,
 		&credential.Account.ExternalSubject, &credential.Account.LoginName, &credential.Account.DisplayName,
 		&capabilityDocument, &credential.Account.State, &credential.Account.CreatedAt,
 		&credential.Account.VerifiedAt, &credential.Account.UpdatedAt,
-		&credential.LoginName, &nonce, &ciphertext)
+		&credential.LoginName, &nonce, &ciphertext}, further...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ConnectorCredential{}, ErrForbidden
 	}
@@ -847,12 +866,11 @@ func (repository *Repository) revokeNextcloudConnectorOnce(ctx context.Context, 
 	if err := lockNextcloudConnectorSourceBindings(ctx, transaction, connectorID); err != nil {
 		return err
 	}
-	// A pinned mutation may still need this exact credential to establish
-	// already-sent DAV truth.  Disconnect is intentionally immediate rather
-	// than an asynchronous drain, so reject it before changing any connector,
-	// grant, identity, or credential state.
+	// A trash or restore that has been sent may still need its password to learn
+	// what became of it, so the account cannot be disconnected before. When the
+	// password is already gone, the operation is given up instead.
 	var held int
-	err = transaction.QueryRow(ctx, `SELECT 1 FROM carlina.nextcloud_mutation_credential_holds h JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=h.mutation_id AND t.credential_id=h.credential_id WHERE t.connector_account_id=$1::uuid AND h.released_at IS NULL LIMIT 1 FOR UPDATE OF h`, connectorID).Scan(&held)
+	err = transaction.QueryRow(ctx, `SELECT 1 FROM carlina.nextcloud_mutation_credential_holds h JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=h.mutation_id AND t.credential_id=h.credential_id JOIN carlina.connector_credentials c ON c.credential_id=h.credential_id WHERE t.connector_account_id=$1::uuid AND h.released_at IS NULL AND c.state<>'revoked' LIMIT 1 FOR UPDATE OF h`, connectorID).Scan(&held)
 	if err == nil {
 		return ErrConflict
 	}

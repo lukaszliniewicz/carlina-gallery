@@ -181,6 +181,49 @@ func TestCoordinatorNextcloudMutationReconciliationDoesNotInferNotApplied(t *tes
 	}
 }
 
+// Once the password of a request is gone, nothing more can be learned than what
+// Nextcloud shows now.
+func TestCoordinatorNextcloudMutationReconcilesWithAnotherPassword(t *testing.T) {
+	trash := sourcemutation.NextcloudMutationRequest{
+		Operation: sourcemutation.Trash, Reconcile: true, ConnectorID: "connector", CredentialID: "credential", FileID: "17",
+		Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D",
+	}
+	restore := trash
+	restore.Operation, restore.TrashHref = sourcemutation.Restore, "/trash/a.d17"
+	notSent := trash
+	notSent.Reconcile = false
+	item := nextcloud.DAVTrashEntry{Href: "/trash/a.d17", FileID: "17", Filename: "a.jpg", OriginalLocation: "photos/a.jpg"}
+	for _, test := range []struct {
+		name    string
+		request sourcemutation.NextcloudMutationRequest
+		client  *flexibleMutationDAV
+		want    error
+	}{
+		{"file in the trash", trash, &flexibleMutationDAV{trash: []nextcloud.DAVTrashEntry{item}}, nil},
+		{"file not in the trash", trash, &flexibleMutationDAV{}, sourcemutation.ErrNoRemoteTrace},
+		{"no answer about the trash", trash, &flexibleMutationDAV{trashErr: errors.New("timeout")}, sourcemutation.ErrRemoteTruthUncertain},
+		{"file restored", restore, &flexibleMutationDAV{stat: nextcloud.DAVObjectStat{Path: "/photos/a.jpg", FileID: "17", Bytes: 11}}, nil},
+		{"file not restored", restore, &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound}, sourcemutation.ErrNoRemoteTrace},
+		{"no answer about the file", restore, &flexibleMutationDAV{statErr: errors.New("timeout")}, sourcemutation.ErrRemoteTruthUncertain},
+		{"not sent yet", notSent, &flexibleMutationDAV{trash: []nextcloud.DAVTrashEntry{item}}, sourcemutation.ErrRemoteTruthUncertain},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loader := additionalMutationCredentialLoader{credential: identity.ConnectorCredential{
+				Account:   identity.ConnectorAccount{ID: "connector", Provider: "nextcloud", State: "active", ExternalSubject: "remote-user"},
+				LoginName: "login", AppPassword: []byte("another-secret"), Replaced: true,
+			}}
+			coordinator := &Coordinator{credentials: loader, nextcloud: testDAVBinder{client: test.client}, slots: make(chan struct{}, 1)}
+			execution, err := coordinator.ExecuteNextcloudMutation(t.Context(), test.request)
+			if !errors.Is(err, test.want) || test.client.deleted != 0 || test.client.restored != 0 {
+				t.Fatalf("ExecuteNextcloudMutation() = %v after %d deletes and %d restores, want %v", err, test.client.deleted, test.client.restored, test.want)
+			}
+			if test.want == sourcemutation.ErrNoRemoteTrace && execution.Publication == nil {
+				t.Fatal("giving up needs to know which server answered")
+			}
+		})
+	}
+}
+
 type additionalMutationCredentialLoader struct {
 	credential identity.ConnectorCredential
 }
@@ -204,6 +247,7 @@ type flexibleMutationDAV struct {
 	stat       nextcloud.DAVObjectStat
 	statErr    error
 	trash      []nextcloud.DAVTrashEntry
+	trashErr   error
 	root       []nextcloud.DAVEntry
 	restoreErr error
 	deleted    int
@@ -243,7 +287,7 @@ func (m *flexibleMutationDAV) DeleteDAVObject(context.Context, string, string, [
 
 func (m *flexibleMutationDAV) ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error) {
 	m.trashCalls++
-	return m.trash, nil
+	return m.trash, m.trashErr
 }
 
 func (m *flexibleMutationDAV) RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error {

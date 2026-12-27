@@ -52,15 +52,17 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 	}
 	var t nextcloudTarget
 	var objectGeneration, authorityRevision, grantRevision, attachmentGeneration, selectionGeneration int64
-	var priorMutationID string
+	var priorMutationID *string
 	err = tx.QueryRow(ctx, `
 		SELECT sa.source_binding_id::text,sa.source_grant_id::text,sa.connector_account_id::text,credential.credential_id::text,
 		       so.source_object_id::text,substring(so.external_id FROM 8),so.path,so.name,so.etag,so.media_type,so.content_length,so.modified_at,so.permissions,
-		       so.mutation_generation,COALESCE(so.mutation_id::text,''),sb.authority_revision,sg.grant_revision,a.source_attachment_generation,
+		       so.mutation_generation,COALESCE(last_target.restore_from_mutation_id,so.mutation_id)::text,sb.authority_revision,sg.grant_revision,a.source_attachment_generation,
 		       sb.active_policy_id::text,sb.selection_generation,sp.definition_digest
 		FROM carlina.assets a
 		JOIN carlina.source_assets sa ON sa.asset_id=a.asset_id AND sa.library_id=a.library_id
 		JOIN carlina.source_objects so ON so.source_object_id=sa.source_object_id AND so.source_binding_id=sa.source_binding_id AND so.library_id=sa.library_id
+		-- After a restore that failed, this is the trash that it started from.
+		LEFT JOIN carlina.nextcloud_mutation_targets last_target ON last_target.mutation_id=so.mutation_id
 		JOIN carlina.source_materializations sm ON sm.source_object_id=so.source_object_id AND sm.source_binding_id=sa.source_binding_id AND sm.asset_id=sa.asset_id AND sm.library_id=sa.library_id
 		JOIN carlina.source_bindings sb ON sb.source_binding_id=sa.source_binding_id AND sb.library_id=sa.library_id AND sb.kind='nextcloud_dav'
 		JOIN carlina.source_grants sg ON sg.source_grant_id=sa.source_grant_id AND sg.connector_account_id=sa.connector_account_id AND sg.library_id=sa.library_id
@@ -81,7 +83,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 			SELECT 1 FROM carlina.source_mutation_intents prior
 			JOIN carlina.nextcloud_mutation_remote_states prior_state ON prior_state.mutation_id=prior.mutation_id AND prior_state.state='verified'
 			JOIN carlina.nextcloud_mutation_remote_evidence prior_evidence ON prior_evidence.mutation_id=prior.mutation_id AND prior_evidence.evidence_kind='trashbin_verified'
-			WHERE prior.mutation_id=so.mutation_id AND prior.operation='trash' AND prior.target_kind='nextcloud_dav'
+			WHERE prior.mutation_id=COALESCE(last_target.restore_from_mutation_id,so.mutation_id) AND prior.operation='trash' AND prior.target_kind='nextcloud_dav'
 		  ))
 		  AND so.etag IS NOT NULL AND so.content_length IS NOT NULL AND so.media_type IS NOT NULL
 		  AND sm.state='cached' AND sm.revision_id=a.current_revision_id AND sm.source_etag=so.etag AND sm.source_byte_length=so.content_length AND sm.source_media_type=so.media_type
@@ -122,14 +124,14 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		// Only a restore may bind that prior verified trash as its provenance;
 		// carrying a completed restore into a later trash would publish a false
 		// restore edge and is rejected by the deferred database validator.
-		priorMutationID = ""
+		priorMutationID = nil
 	}
 	mutationID, err := r.insertNextcloudIntent(ctx, tx, actor, in, commandDigest, a)
 	if err != nil {
 		return Status{}, err
 	}
 	t.MutationID = mutationID
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_targets(mutation_id,library_id,source_binding_id,source_grant_id,connector_account_id,credential_id,source_object_id,restore_from_mutation_id,source_attachment_generation,binding_authority_revision,grant_revision,selection_policy_id,selection_generation,selection_digest,file_id,source_path,source_name,source_etag,source_byte_length,source_media_type,source_modified_at,source_permissions) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,NULLIF($8,'')::uuid,$9,$10,$11,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, mutationID, a.libraryID, t.SourceBindingID, t.SourceGrantID, t.ConnectorID, t.CredentialID, t.SourceObjectID, priorMutationID, attachmentGeneration, authorityRevision+1, grantRevision+1, policyID, selectionGeneration, selectionDigest, t.FileID, t.Path, t.Name, t.ETag, t.Bytes, t.MediaType, t.ModifiedAt, t.Permissions); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_targets(mutation_id,library_id,source_binding_id,source_grant_id,connector_account_id,credential_id,source_object_id,restore_from_mutation_id,source_attachment_generation,binding_authority_revision,grant_revision,selection_policy_id,selection_generation,selection_digest,file_id,source_path,source_name,source_etag,source_byte_length,source_media_type,source_modified_at,source_permissions) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9,$10,$11,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, mutationID, a.libraryID, t.SourceBindingID, t.SourceGrantID, t.ConnectorID, t.CredentialID, t.SourceObjectID, priorMutationID, attachmentGeneration, authorityRevision+1, grantRevision+1, policyID, selectionGeneration, selectionDigest, t.FileID, t.Path, t.Name, t.ETag, t.Bytes, t.MediaType, t.ModifiedAt, t.Permissions); err != nil {
 		return Status{}, fmt.Errorf("pin nextcloud mutation target: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_remote_states(mutation_id) VALUES($1::uuid)`, mutationID); err != nil {

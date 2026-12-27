@@ -240,15 +240,21 @@ func (coordinator *Coordinator) ExecuteNextcloudMutation(ctx context.Context, re
 		return sourcemutation.NextcloudMutationExecution{}, err
 	}
 	defer release()
-	if request.Operation == sourcemutation.Trash {
-		evidence, executeErr := executeNextcloudTrash(remoteCtx, client, credential, request)
-		return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, executeErr
+	var evidence sourcemutation.NextcloudMutationEvidence
+	switch request.Operation {
+	case sourcemutation.Trash:
+		evidence, err = executeNextcloudTrash(remoteCtx, client, credential, request)
+	case sourcemutation.Restore:
+		evidence, err = executeNextcloudRestore(remoteCtx, client, credential, request)
+	default:
+		return sourcemutation.NextcloudMutationExecution{}, sourcemutation.ErrRemoteTruthUncertain
 	}
-	if request.Operation == sourcemutation.Restore {
-		evidence, executeErr := executeNextcloudRestore(remoteCtx, client, credential, request)
-		return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, executeErr
+	// With its own password, a request may still be on its way. It is no longer
+	// when the account has got another one since.
+	if errors.Is(err, sourcemutation.ErrNoRemoteTrace) && !credential.Replaced {
+		err = sourcemutation.ErrRemoteTruthUncertain
 	}
-	return sourcemutation.NextcloudMutationExecution{}, sourcemutation.ErrRemoteTruthUncertain
+	return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, err
 }
 
 func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (context.Context, davMutationClient, identity.ConnectorCredential, NextcloudPublication, func(), error) {
@@ -258,6 +264,12 @@ func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context,
 	}
 	credential, err := pinnedLoader.LoadNextcloudCredentialForPinnedMutation(ctx, request.ConnectorID, request.CredentialID)
 	if err != nil || credential.Account.ID != request.ConnectorID || credential.Account.Provider != "nextcloud" || credential.Account.State != "active" || credential.Account.ExternalSubject == "" {
+		clearBytes(credential.AppPassword)
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+	}
+	// A new password may look for the effect of an old request, but it must not
+	// send a request that somebody made before the account was connected again.
+	if credential.Replaced && !request.Reconcile {
 		clearBytes(credential.AppPassword)
 		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
@@ -295,13 +307,11 @@ func executeNextcloudTrash(ctx context.Context, client davMutationClient, creden
 		if err == nil {
 			return sourcemutation.NextcloudMutationEvidence{RemoteFileID: entry.FileID, PrivateHref: entry.Href, ObservedPath: request.Path, ObservedName: request.Name, ObservedETag: request.ETag, ObservedBytes: request.Bytes, ObservedMediaType: request.MediaType, ObservedModifiedAt: request.ModifiedAt, ObservedPermissions: request.Permissions}, nil
 		}
-		// An exact source object is not causally sufficient to prove no DELETE:
-		// the DELETE could have succeeded and another actor could have restored
-		// the same file. DAV supplies no request identity, so retain the pending
-		// mutation rather than publishing a false not_applied rollback.
-		stat, statErr := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
-		if statErr == nil && stat.FileID == request.FileID && stat.ETag == request.ETag && stat.Bytes == request.Bytes && stat.MediaType == request.MediaType && sameModified(stat.ModifiedAt, request.ModifiedAt) && stat.Permissions == request.Permissions && strings.Contains(strings.ToUpper(stat.Permissions), "D") {
-			return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
+		// The source object may still exist without proving that there was no
+		// DELETE: somebody could have restored the file since. DAV does not say
+		// which request did what, so this is no evidence either way.
+		if errors.Is(err, errNoTrashEntry) {
+			return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrNoRemoteTrace
 		}
 		return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
 	}
@@ -319,16 +329,10 @@ func executeNextcloudTrash(ctx context.Context, client davMutationClient, creden
 
 func executeNextcloudRestore(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationEvidence, error) {
 	if request.Reconcile {
-		if evidence, found := findRestoredObject(ctx, client, credential, request); found {
-			return evidence, nil
-		}
-		// A still-present exact trash item is likewise not causally sufficient:
-		// MOVE may have completed and a second actor may have trashed it again.
-		// Repeating MOVE would be a new remote effect, so retain reconciliation.
-		if _, listErr := findExactTrashEntry(ctx, client, credential, request); listErr == nil {
-			return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
-		}
-		return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
+		// An item that is still in the trash is no evidence either: MOVE may have
+		// succeeded and somebody may have deleted the file again. Repeating MOVE
+		// would be a new request.
+		return findRestoredObject(ctx, client, credential, request)
 	}
 	// Preflight uniquely correlated this private href. Constructing the same
 	// closed transport input avoids a second resolution step between marker and
@@ -337,19 +341,30 @@ func executeNextcloudRestore(ctx context.Context, client davMutationClient, cred
 	if err := client.RestoreDAVTrashObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, entry); err != nil {
 		return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
 	}
-	if evidence, found := findRestoredObject(ctx, client, credential, request); found {
-		return evidence, nil
+	evidence, err := findRestoredObject(ctx, client, credential, request)
+	if err != nil {
+		return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
 	}
-	return sourcemutation.NextcloudMutationEvidence{}, sourcemutation.ErrRemoteTruthUncertain
+	return evidence, nil
 }
 
 // findRestoredObject accepts only exact requalification. A collision may cause
 // Nextcloud to rename within the original parent; root remains the documented
-// fallback. Neither probe broadens into a recursive search.
-func findRestoredObject(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationEvidence, bool) {
+// fallback. Neither probe broadens into a recursive search. Without a match it
+// returns ErrNoRemoteTrace if Nextcloud has answered every question.
+func findRestoredObject(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationEvidence, error) {
+	result := sourcemutation.ErrNoRemoteTrace
+	unanswered := func(err error) {
+		if !errors.Is(err, nextcloud.ErrDAVNotFound) {
+			result = sourcemutation.ErrRemoteTruthUncertain
+		}
+	}
 	stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
 	if err == nil && stat.FileID == request.FileID && stat.Bytes == request.Bytes && stat.MediaType != "" && stat.Permissions != "" {
-		return restoredEvidence(request, stat), true
+		return restoredEvidence(stat), nil
+	}
+	if err != nil {
+		unanswered(err)
 	}
 	parent := path.Dir(request.Path)
 	directories := []string{parent}
@@ -359,23 +374,29 @@ func findRestoredObject(ctx context.Context, client davMutationClient, credentia
 	for _, directory := range directories {
 		entries, listErr := client.ListDAVDirectory(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, directory)
 		if listErr != nil {
+			unanswered(listErr)
 			continue
 		}
 		for _, entry := range entries {
 			if entry.FileID == request.FileID && !entry.IsCollection && entry.ContentLength != nil && *entry.ContentLength == request.Bytes {
 				fresh, freshErr := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: entry.Path})
 				if freshErr == nil && fresh.FileID == request.FileID && fresh.Bytes == request.Bytes && fresh.MediaType != "" && fresh.Permissions != "" {
-					return restoredEvidence(request, fresh), true
+					return restoredEvidence(fresh), nil
+				}
+				if freshErr != nil {
+					unanswered(freshErr)
 				}
 			}
 		}
 	}
-	return sourcemutation.NextcloudMutationEvidence{}, false
+	return sourcemutation.NextcloudMutationEvidence{}, result
 }
 
-func restoredEvidence(request sourcemutation.NextcloudMutationRequest, stat nextcloud.DAVObjectStat) sourcemutation.NextcloudMutationEvidence {
+func restoredEvidence(stat nextcloud.DAVObjectStat) sourcemutation.NextcloudMutationEvidence {
 	return sourcemutation.NextcloudMutationEvidence{RemoteFileID: stat.FileID, PrivateHref: stat.Path, ObservedPath: stat.Path, ObservedName: path.Base(stat.Path), ObservedETag: stat.ETag, ObservedBytes: stat.Bytes, ObservedMediaType: stat.MediaType, ObservedModifiedAt: stat.ModifiedAt, ObservedPermissions: stat.Permissions}
 }
+
+var errNoTrashEntry = errors.New("nextcloud trash correlation unavailable")
 
 func findExactTrashEntry(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (nextcloud.DAVTrashEntry, error) {
 	entries, err := client.ListDAVTrash(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword)
@@ -397,7 +418,7 @@ func findExactTrashEntry(ctx context.Context, client davMutationClient, credenti
 		found = &entry
 	}
 	if found == nil {
-		return nextcloud.DAVTrashEntry{}, fmt.Errorf("nextcloud trash correlation unavailable")
+		return nextcloud.DAVTrashEntry{}, errNoTrashEntry
 	}
 	return *found, nil
 }
@@ -406,4 +427,3 @@ func sameOriginalLocation(got, want string) bool {
 }
 
 var _ sourcemutation.NextcloudMutationAdapter = (*Coordinator)(nil)
-var _ = errors.Is
