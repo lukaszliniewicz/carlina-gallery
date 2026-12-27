@@ -460,6 +460,9 @@ var (
 
 func findExactTrashEntry(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (nextcloud.DAVTrashEntry, error) {
 	entries, err := client.ListDAVTrash(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword)
+	if errors.Is(err, nextcloud.ErrDAVNotFound) {
+		return nextcloud.DAVTrashEntry{}, errNoTrashEntry // The trash app is off, and Nextcloud deletes for good.
+	}
 	if err != nil {
 		return nextcloud.DAVTrashEntry{}, err
 	}

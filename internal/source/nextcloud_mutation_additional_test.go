@@ -222,6 +222,7 @@ func TestALookSaysWhereTheFileIs(t *testing.T) {
 		{name: "not trashed and edited", request: trash, client: &flexibleMutationDAV{stat: edited}, want: sourcemutation.ErrNoRemoteTrace, inPlace: true},
 		{name: "another file in its place", request: trash, client: &flexibleMutationDAV{stat: another}, want: sourcemutation.ErrNoRemoteTrace},
 		{name: "neither in place nor in the trash", request: trash, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound}, want: sourcemutation.ErrNoRemoteTrace},
+		{name: "deleted for good, without a trash", request: trash, client: &flexibleMutationDAV{statErr: nextcloud.ErrDAVNotFound, trashErr: nextcloud.ErrDAVNotFound}, want: sourcemutation.ErrNoRemoteTrace},
 		{name: "no answer about the trash", request: trash, client: &flexibleMutationDAV{stat: unchanged, trashErr: errors.New("timeout")}, want: sourcemutation.ErrRemoteTruthUncertain},
 		{name: "no answer about its place", request: trash, client: &flexibleMutationDAV{statErr: errors.New("timeout")}, want: sourcemutation.ErrRemoteTruthUncertain},
 
