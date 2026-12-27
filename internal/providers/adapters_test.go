@@ -623,3 +623,45 @@ func unitVector(vector []float32) bool {
 	}
 	return math.Abs(math.Sqrt(squared)-1) < 0.0001
 }
+
+// llama-server makes a new marker for pictures every time it starts.
+func TestLlamaCPPAsksForTheMarkerAgainAfterARestart(t *testing.T) {
+	t.Parallel()
+	var mutex sync.Mutex
+	marker, pictures := "<__media_first__>", 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/props" {
+			_ = json.NewEncoder(writer).Encode(map[string]any{"media_marker": marker, "modalities": map[string]bool{"vision": true}})
+			return
+		}
+		var payload llamaEmbeddingRequest
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil || len(payload.Content) != 1 {
+			http.Error(writer, "bad request", http.StatusBadRequest)
+			return
+		}
+		pictures++
+		if !strings.Contains(payload.Content[0].PromptString, marker) {
+			http.Error(writer, `{"error":{"code":500,"message":"Failed to tokenize prompt"}}`, http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(writer).Encode([]any{map[string]any{"index": 0, "embedding": [][]float32{testVector(128, 3, 4)}}})
+	}))
+	defer server.Close()
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderLlamaCPP), "")
+	embed := func() error {
+		_, err := registry.EmbedImage(context.Background(), space, "image/jpeg", []byte("jpeg"))
+		return err
+	}
+	if err := embed(); err != nil {
+		t.Fatal(err)
+	}
+	mutex.Lock()
+	marker, pictures = "<__media_second__>", 0
+	mutex.Unlock()
+	if err := embed(); err != nil || pictures != 2 {
+		t.Fatalf("after a restart: %d requests, %v", pictures, err)
+	}
+}
