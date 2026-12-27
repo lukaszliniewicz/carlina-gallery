@@ -96,7 +96,6 @@ export function appRoutes(
       thumbnail_size: 'comfortable',
       show_details: true
     },
-    'GET /api/v1/source-intake-activity': { state: 'no_source' },
     'GET /api/v1/gallery/timeline': timeline(...(options.photos ?? [photo(1), photo(2)]))
   };
 }

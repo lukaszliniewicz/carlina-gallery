@@ -11,7 +11,6 @@ function show(...pages: ReturnType<typeof timeline>[]) {
   let page = 0;
   const server = fakeServer({
     'GET /api/v1/gallery/timeline': () => pages[Math.min(page++, pages.length - 1)],
-    'GET /api/v1/source-intake-activity': { state: 'no_source' },
     ...viewerRoutes(first)
   });
   const view = render(GalleryView, {

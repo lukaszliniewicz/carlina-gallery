@@ -179,9 +179,6 @@ export type SourceMaterialization = {
   asset_id: string;
   library_id: string;
   job_id: string;
-  request_revision: number;
-  bytes: number;
-  media_type: string;
   state: 'requested' | 'cached' | 'failed';
   blob_id?: string;
   revision_id?: string;
@@ -199,66 +196,6 @@ export type SourceMaterializationResult = {
   requeued: boolean;
 };
 
-// Preparation intentionally exposes aggregate counters only. Object IDs,
-// paths, provider metadata, and the durable cursor remain server-side.
-export type SourcePreparation = {
-  id: string;
-  scan_id: string;
-  state: 'queued' | 'running' | 'enqueued' | 'cancelled' | 'failed';
-  eligible_count: number;
-  processed_count: number;
-  enqueued_count: number;
-  replayed_count: number;
-  skipped_count: number;
-  run_revision: number;
-  created_at: string;
-  updated_at: string;
-  started_at?: string;
-  completed_at?: string;
-  failure_code?: string;
-};
-
-export type SourcePreparationResult = {
-  preparation: SourcePreparation;
-  created: boolean;
-};
-
-export type SourcePreparationStages = {
-  preparation: SourcePreparation;
-  projection_state: 'refreshing' | 'clean';
-  queued: number;
-  cached: number;
-  inspecting: number;
-  catalogue_ready: number;
-  failed: number;
-};
-
-export type SourcePreparationStagesRequestOptions = Pick<RequestInit, 'signal'>;
-
-// This is a deliberately identifier-free Timeline projection. It says nothing
-// about a particular source, path, count, failure, or preview; `limited`
-// is used when a collaborator's source cannot safely be represented here.
-export type SourceIntakeActivityState =
-  | 'no_source'
-  | 'discovery'
-  | 'discovered_not_started'
-  | 'caching'
-  | 'inspecting'
-  | 'partial_ready'
-  | 'complete'
-  | 'failed'
-  | 'reauthorization_required'
-  | 'limited';
-
-export type SourceIntakeActivity = { state: SourceIntakeActivityState };
-
-export async function getSourceIntakeActivity(
-  fetcher: Fetcher = fetch,
-  signal?: AbortSignal
-): Promise<SourceIntakeActivity> {
-  return requestJSON(fetcher, '/api/v1/source-intake-activity', { cache: 'no-store', signal });
-}
-
 export type SourceSelectionAction = 'include' | 'exclude';
 export type SourceSelectionCaseMode = 'sensitive' | 'folded';
 export type SourceSelectionMatcher = 'exact' | 'prefix' | 'glob' | 'regex';
@@ -269,7 +206,7 @@ export type SourceSelectionRequestOptions = { purpose?: SourceProcessingPurpose;
 export type SourceSelectionActivationWork = {
   id: string;
   policy_id: string;
-  state: 'queued' | 'running' | 'cleaning' | 'completed' | 'cancelled' | 'failed';
+  state: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
   checks_completed: number;
   passes: number;
   created_at: string;
@@ -563,18 +500,6 @@ export async function listSourceObjects(
   );
 }
 
-export async function listSourceMaterializations(
-  sourceID: string,
-  objectID: string,
-  limit = 20,
-  fetcher: Fetcher = fetch
-): Promise<{ materializations: SourceMaterialization[] }> {
-  return requestJSON(
-    fetcher,
-    `/api/v1/sources/${encodeURIComponent(sourceID)}/objects/${encodeURIComponent(objectID)}/materializations?limit=${encodeURIComponent(limit)}`
-  );
-}
-
 export async function requestSourceMaterialization(
   sourceID: string,
   objectID: string,
@@ -584,79 +509,6 @@ export async function requestSourceMaterialization(
   return requestJSON(
     fetcher,
     `/api/v1/sources/${encodeURIComponent(sourceID)}/objects/${encodeURIComponent(objectID)}/materializations`,
-    mutation('POST', csrfToken)
-  );
-}
-
-export async function startSourcePreparation(
-  sourceID: string,
-  scanID: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch
-): Promise<SourcePreparationResult> {
-  return requestJSON(
-    fetcher,
-    sourcePreparationURL(sourceID),
-    {
-      ...mutation('POST', csrfToken),
-      body: JSON.stringify({ scan_id: scanID })
-    }
-  );
-}
-
-export async function getSourcePreparation(
-  sourceID: string,
-  preparationID: string,
-  fetcher: Fetcher = fetch
-): Promise<SourcePreparation> {
-  return requestJSON(
-    fetcher,
-    `${sourcePreparationURL(sourceID)}/${encodeURIComponent(preparationID)}`
-  );
-}
-
-export async function getLatestSourcePreparation(
-  sourceID: string,
-  fetcher: Fetcher = fetch
-): Promise<SourcePreparation> {
-  return requestJSON(fetcher, `${sourcePreparationURL(sourceID)}/latest`);
-}
-
-export async function getSourcePreparationStages(
-  sourceID: string,
-  preparationID: string,
-  fetcher: Fetcher = fetch,
-  options: SourcePreparationStagesRequestOptions = {}
-): Promise<SourcePreparationStages> {
-  return requestJSON(
-    fetcher,
-    `${sourcePreparationURL(sourceID)}/${encodeURIComponent(preparationID)}/stages`,
-    { cache: 'no-store', signal: options.signal }
-  );
-}
-
-export async function cancelSourcePreparation(
-  sourceID: string,
-  preparationID: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch
-): Promise<SourcePreparation> {
-  return requestJSON(
-    fetcher,
-    `${sourcePreparationURL(sourceID)}/${encodeURIComponent(preparationID)}/cancel`,
-    mutation('POST', csrfToken)
-  );
-}
-
-export async function retrySourcePreparation(
-  sourceID: string,
-  preparationID: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch
-): Promise<SourcePreparation> {
-  return requestJSON(
-    fetcher,
-    `${sourcePreparationURL(sourceID)}/${encodeURIComponent(preparationID)}/retry`,
     mutation('POST', csrfToken)
   );
 }
@@ -730,10 +582,6 @@ export async function cancelSourceSelectionActivation(sourceID: string, workID: 
 function sourceSelectionURL(sourceID: string, purpose?: SourceProcessingPurpose) {
   if (purpose) return `/api/v1/sources/${encodeURIComponent(sourceID)}/processing/${purpose}/selection`;
   return `/api/v1/sources/${encodeURIComponent(sourceID)}/selection`;
-}
-
-function sourcePreparationURL(sourceID: string) {
-  return `/api/v1/sources/${encodeURIComponent(sourceID)}/preparations`;
 }
 
 function mutation(method: string, csrfToken: string): RequestInit {

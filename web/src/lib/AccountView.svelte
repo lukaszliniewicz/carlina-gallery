@@ -8,25 +8,17 @@
     type ConnectorAccount
   } from './auth';
   import {
-    cancelSourcePreparation,
     createSource,
-    getLatestSourcePreparation,
-    getSourcePreparation,
-    getSourcePreparationStages,
     listConfiguredLocalRoots,
     listSourceObjects,
     listSources,
     removeSource,
     requestSourceMaterialization,
-    retrySourcePreparation,
     scanSource,
-    startSourcePreparation,
     sourcePermissions,
     type LocalSourceRoot,
     type SourceBinding,
-    type SourceObject,
-    type SourcePreparation,
-    type SourcePreparationStages
+    type SourceObject
   } from './sources';
   import PhotoOptionsMenu from './PhotoOptionsMenu.svelte';
   import NextcloudFlowAction from './NextcloudFlowAction.svelte';
@@ -36,12 +28,7 @@
   import CaptureDateCandidateBackfill from './CaptureDateCandidateBackfill.svelte';
   import SourceConfigurationEditor from './SourceConfigurationEditor.svelte';
   import TaxonomyCard from './TaxonomyCard.svelte';
-  import PreparationActivitySummary from './PreparationActivitySummary.svelte';
   import LibrarySemanticSearch from './LibrarySemanticSearch.svelte';
-  import type {
-    SourcePreparationActivityState,
-    SourcePreparationStageState
-  } from './preparation-activity';
   let {
     auth,
     nextcloudEnabled = false,
@@ -88,33 +75,9 @@
   let loadingObjectsID = $state('');
   let preparingObjectID = $state('');
   let sourceObjects = $state<Record<string, SourceObject[]>>({});
-  let sourcePreparations = $state<Record<string, SourcePreparation>>({});
-  let startingPreparationSourceIDs = $state<Record<string, boolean>>({});
-  let preparationActionBySourceID = $state<Record<string, 'cancel' | 'retry'>>({});
-  let preparationErrorBySourceID = $state<Record<string, string>>({});
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const preparationPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const preparationRequestGenerations = new Map<string, number>();
-  let preparationPollingDisposed = false;
   let sourceRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let sourceRefreshAttempts = 0;
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const sourcePreparationStagePollTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const sourcePreparationStageControllers = new Map<string, AbortController>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const sourcePreparationStageRequestGenerations = new Map<string, number>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const sourcePreparationStageKeys = new Map<string, string>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const sourcePreparationStagePollAttempts = new Map<string, number>();
-  let sourcePreparationStagePollingDisposed = true;
-  let sourcePreparationStageMounted = $state(false);
-  let sourcePreparationStageReloading = $state(false);
-  let sourcePreparationStageMutationPending = $state<Record<string, boolean>>({});
-  let sourcePreparationActivityStates = $state<Record<string, SourcePreparationActivityState>>({});
-  let sourcePreparationStageStates = $state<Record<string, SourcePreparationStageState>>({});
+  let disposed = false;
 
   const materializableMediaTypes = new Set([
     'image/avif',
@@ -204,28 +167,6 @@
     });
   };
 
-  const preparableSources = $derived(sources.filter((source) => permissionsFor(source).canMaterialize));
-
-  function replaceSourcePreparationActivityState(
-    sourceID: string,
-    nextState: SourcePreparationActivityState | null
-  ) {
-    const next = { ...sourcePreparationActivityStates };
-    if (nextState) next[sourceID] = nextState;
-    else delete next[sourceID];
-    sourcePreparationActivityStates = next;
-  }
-
-  function replaceSourcePreparationStageState(
-    sourceID: string,
-    nextState: SourcePreparationStageState | null
-  ) {
-    const next = { ...sourcePreparationStageStates };
-    if (nextState) next[sourceID] = nextState;
-    else delete next[sourceID];
-    sourcePreparationStageStates = next;
-  }
-
   const sourceRootLabel = (source: SourceBinding) =>
     source.kind === 'local_readonly' ? source.root_label || 'Configured local root' : source.root_path;
 
@@ -240,516 +181,14 @@
   const originalURL = (sourceID: string, objectID: string) =>
     `/api/v1/sources/${encodeURIComponent(sourceID)}/objects/${encodeURIComponent(objectID)}/original`;
 
-  const preparationIsActive = (preparation?: SourcePreparation) =>
-    preparation?.state === 'queued' || preparation?.state === 'running';
-
-  const preparationStateLabel = (preparation: SourcePreparation) => {
-    switch (preparation.state) {
-      case 'queued':
-        return 'Preparation queued';
-      case 'running':
-        return 'Preparing selected photos';
-      case 'enqueued':
-        return 'Photos queued';
-      case 'cancelled':
-        return 'Preparation cancelled';
-      case 'failed':
-        return 'Preparation failed';
-    }
-  };
-
-  function replacePreparation(sourceID: string, preparation: SourcePreparation) {
-    sourcePreparations = { ...sourcePreparations, [sourceID]: preparation };
-    replaceSourcePreparationActivityState(sourceID, { state: 'ready', preparation });
-  }
-
-  function replacePreparationError(sourceID: string, message?: string) {
-    const next = { ...preparationErrorBySourceID };
-    if (message) next[sourceID] = message;
-    else delete next[sourceID];
-    preparationErrorBySourceID = next;
-  }
-
-  function setPreparationStarting(sourceID: string, starting: boolean) {
-    const next = { ...startingPreparationSourceIDs };
-    if (starting) next[sourceID] = true;
-    else delete next[sourceID];
-    startingPreparationSourceIDs = next;
-  }
-
-  function setPreparationAction(sourceID: string, action?: 'cancel' | 'retry') {
-    const next = { ...preparationActionBySourceID };
-    if (action) next[sourceID] = action;
-    else delete next[sourceID];
-    preparationActionBySourceID = next;
-  }
-
-  function stopPreparationPolling(sourceID: string) {
-    const timer = preparationPollTimers.get(sourceID);
-    if (timer !== undefined) clearTimeout(timer);
-    preparationPollTimers.delete(sourceID);
-  }
-
-  function stopAllPreparationPolling() {
-    for (const sourceID of [...preparationPollTimers.keys()]) stopPreparationPolling(sourceID);
-  }
-
-  function invalidatePreparationRequests(sourceID: string) {
-    const generation = (preparationRequestGenerations.get(sourceID) ?? 0) + 1;
-    preparationRequestGenerations.set(sourceID, generation);
-    return generation;
-  }
-
-  function preparationRequestIsCurrent(sourceID: string, generation: number) {
-    return !preparationPollingDisposed && preparationRequestGenerations.get(sourceID) === generation;
-  }
-
-  function setSourcePreparationStageMutationPending(sourceID: string, pending: boolean) {
-    const next = { ...sourcePreparationStageMutationPending };
-    if (pending) next[sourceID] = true;
-    else delete next[sourceID];
-    sourcePreparationStageMutationPending = next;
-  }
-
-  function stopSourcePreparationStageTimer(sourceID: string) {
-    const timer = sourcePreparationStagePollTimers.get(sourceID);
-    if (timer !== undefined) clearTimeout(timer);
-    sourcePreparationStagePollTimers.delete(sourceID);
-  }
-
-  function invalidateSourcePreparationStage(
-    sourceID: string,
-    nextState: SourcePreparationStageState | null = null
-  ) {
-    stopSourcePreparationStageTimer(sourceID);
-    sourcePreparationStageControllers.get(sourceID)?.abort();
-    sourcePreparationStageControllers.delete(sourceID);
-    sourcePreparationStageKeys.delete(sourceID);
-    sourcePreparationStagePollAttempts.delete(sourceID);
-    const generation = (sourcePreparationStageRequestGenerations.get(sourceID) ?? 0) + 1;
-    sourcePreparationStageRequestGenerations.set(sourceID, generation);
-    replaceSourcePreparationStageState(sourceID, nextState);
-    return generation;
-  }
-
-  function stopAllSourcePreparationStagePolling() {
-    const sourceIDs = new Set([
-      ...sourcePreparationStageKeys.keys(),
-      ...sourcePreparationStagePollTimers.keys(),
-      ...sourcePreparationStageControllers.keys(),
-      ...Object.keys(sourcePreparationStageStates),
-      ...Object.keys(sourcePreparationStageMutationPending)
-    ]);
-    for (const sourceID of sourceIDs) invalidateSourcePreparationStage(sourceID);
-    sourcePreparationStageMutationPending = {};
-  }
-
-  function sourcePreparationStageScopeIsCurrent(
-    sourceID: string,
-    scanID: string,
-    preparationID: string,
-    sourceRevision?: number,
-    sourceAuthorityRevision?: number
-  ) {
-    const source = sources.find((item) => item.id === sourceID);
-    const preparation = sourcePreparations[sourceID];
-    return source?.latest_scan?.id === scanID &&
-      source.latest_scan.state === 'completed' &&
-      (sourceRevision === undefined || source.revision === sourceRevision) &&
-      (sourceAuthorityRevision === undefined || source.authority_revision === sourceAuthorityRevision) &&
-      preparation?.id === preparationID &&
-      preparation.scan_id === scanID &&
-      preparableSources.some((item) => item.id === sourceID);
-  }
-
-  function sourcePreparationStageRequestIsCurrent(
-    sourceID: string,
-    scanID: string,
-    preparationID: string,
-    sourceRevision: number,
-    sourceAuthorityRevision: number,
-    key: string,
-    generation: number,
-    controller: AbortController
-  ) {
-    return !sourcePreparationStagePollingDisposed &&
-      !sourcePreparationStageReloading &&
-      sourcePreparationStageKeys.get(sourceID) === key &&
-      sourcePreparationStageRequestGenerations.get(sourceID) === generation &&
-      sourcePreparationStageControllers.get(sourceID) === controller &&
-      !controller.signal.aborted &&
-      auth.session.id === key.split('\u0000', 1)[0] &&
-      sourcePreparationStageScopeIsCurrent(sourceID, scanID, preparationID, sourceRevision, sourceAuthorityRevision);
-  }
-
-  function sourcePreparationStageDelay(sourceID: string) {
-    const attempts = sourcePreparationStagePollAttempts.get(sourceID) ?? 0;
-    return Math.min(1500 * 2 ** Math.min(attempts, 4), 15000);
-  }
-
-  function sourcePreparationStageKey(
-    sessionID: string,
-    source: SourceBinding,
-    scanID: string,
-    preparationID: string
-  ) {
-    return `${sessionID}\u0000${source.id}\u0000${source.revision}\u0000${source.authority_revision}\u0000${scanID}\u0000${preparationID}`;
-  }
-
-  function retainUnavailableSourcePreparationStage(sourceID: string) {
-    const source = sources.find((item) => item.id === sourceID);
-    const preparation = sourcePreparations[sourceID];
-    if (source?.latest_scan?.state !== 'completed' || !preparation || preparation.scan_id !== source.latest_scan.id) return;
-    sourcePreparationStageKeys.set(
-      sourceID,
-      sourcePreparationStageKey(auth.session.id, source, source.latest_scan.id, preparation.id)
-    );
-  }
-
-  function scheduleSourcePreparationStagePoll(
-    source: SourceBinding,
-    scanID: string,
-    preparationID: string,
-    key: string,
-    generation: number
-  ) {
-    if (sourcePreparationStagePollTimers.has(source.id) ||
-        sourcePreparationStageStates[source.id]?.state !== 'refreshing' ||
-        !sourcePreparationStageScopeIsCurrent(source.id, scanID, preparationID, source.revision, source.authority_revision) ||
-        sourcePreparationStageKeys.get(source.id) !== key ||
-        sourcePreparationStageRequestGenerations.get(source.id) !== generation) {
-      return;
-    }
-    const delay = sourcePreparationStageDelay(source.id);
-    sourcePreparationStagePollAttempts.set(
-      source.id,
-      (sourcePreparationStagePollAttempts.get(source.id) ?? 0) + 1
-    );
-    sourcePreparationStagePollTimers.set(
-      source.id,
-      setTimeout(() => {
-        sourcePreparationStagePollTimers.delete(source.id);
-        void refreshSourcePreparationStages(source, scanID, preparationID, key, generation);
-      }, delay)
-    );
-  }
-
-  function sourcePreparationStageResponseIsValid(
-    stages: SourcePreparationStages,
-    scanID: string,
-    preparationID: string
-  ) {
-    const counts = [stages.queued, stages.cached, stages.inspecting, stages.catalogue_ready, stages.failed];
-    return stages.preparation?.id === preparationID &&
-      stages.preparation.scan_id === scanID &&
-      (stages.projection_state === 'refreshing' || stages.projection_state === 'clean') &&
-      counts.every((count) => Number.isSafeInteger(count) && count >= 0);
-  }
-
-  async function refreshSourcePreparationStages(
-    source: SourceBinding,
-    scanID: string,
-    preparationID: string,
-    key: string,
-    generation: number
-  ) {
-    if (!sourcePreparationStageScopeIsCurrent(source.id, scanID, preparationID, source.revision, source.authority_revision) ||
-        sourcePreparationStageControllers.has(source.id)) return;
-    const controller = new AbortController();
-    sourcePreparationStageControllers.set(source.id, controller);
-    try {
-      const stages = await getSourcePreparationStages(
-        source.id,
-        preparationID,
-        fetch,
-        { signal: controller.signal }
-      );
-      if (!sourcePreparationStageRequestIsCurrent(source.id, scanID, preparationID, source.revision, source.authority_revision, key, generation, controller)) return;
-      if (!sourcePreparationStageResponseIsValid(stages, scanID, preparationID)) {
-        throw new Error('invalid source preparation stage response');
-      }
-      if (stages.projection_state === 'refreshing') {
-        replaceSourcePreparationStageState(source.id, { state: 'refreshing', stages });
-        scheduleSourcePreparationStagePoll(source, scanID, preparationID, key, generation);
-      } else {
-        sourcePreparationStagePollAttempts.delete(source.id);
-        stopSourcePreparationStageTimer(source.id);
-        replaceSourcePreparationStageState(source.id, { state: 'clean', stages });
-      }
-    } catch {
-      if (!sourcePreparationStageRequestIsCurrent(source.id, scanID, preparationID, source.revision, source.authority_revision, key, generation, controller)) return;
-      stopSourcePreparationStageTimer(source.id);
-      if (sourcePreparationStageScopeIsCurrent(source.id, scanID, preparationID, source.revision, source.authority_revision)) {
-        sourcePreparationStageKeys.set(source.id, sourcePreparationStageKey(auth.session.id, source, scanID, preparationID));
-      }
-      replaceSourcePreparationStageState(source.id, { state: 'unavailable' });
-    } finally {
-      if (sourcePreparationStageControllers.get(source.id) === controller) {
-        sourcePreparationStageControllers.delete(source.id);
-      }
-    }
-  }
-
-  function synchronizeSourcePreparationStageRequests(sessionID: string) {
-    if (!sourcePreparationStageMounted || sourcePreparationStagePollingDisposed || sourcePreparationStageReloading) return;
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Function-local working collection; publish the computed result rather than reactive intermediate mutations.
-    const desired = new Set<string>();
-    for (const source of preparableSources) {
-      const scan = source.latest_scan;
-      const preparation = sourcePreparations[source.id];
-      if (!scan || scan.state !== 'completed' || !preparation || preparation.scan_id !== scan.id) continue;
-      desired.add(source.id);
-      if (sourcePreparationStageMutationPending[source.id]) continue;
-      const key = sourcePreparationStageKey(sessionID, source, scan.id, preparation.id);
-      if (sourcePreparationStageKeys.get(source.id) === key) {
-        if (sourcePreparationStageStates[source.id]?.state === 'refreshing' &&
-            !sourcePreparationStagePollTimers.has(source.id) &&
-            !sourcePreparationStageControllers.has(source.id)) {
-          const generation = sourcePreparationStageRequestGenerations.get(source.id) ?? 0;
-          scheduleSourcePreparationStagePoll(source, scan.id, preparation.id, key, generation);
-        }
-        continue;
-      }
-      const generation = invalidateSourcePreparationStage(source.id, { state: 'loading' });
-      sourcePreparationStageKeys.set(source.id, key);
-      void refreshSourcePreparationStages(source, scan.id, preparation.id, key, generation);
-    }
-    for (const sourceID of [...sourcePreparationStageKeys.keys()]) {
-      if (desired.has(sourceID)) continue;
-      invalidateSourcePreparationStage(sourceID);
-    }
-  }
-
-  function sourceScanIsCurrent(source: SourceBinding) {
-    const current = sources.find((item) => item.id === source.id);
-    return current?.latest_scan?.id === source.latest_scan?.id;
-  }
-
-  function removePreparationActivity(sourceID: string) {
-    invalidatePreparationRequests(sourceID);
-    stopPreparationPolling(sourceID);
-    invalidateSourcePreparationStage(sourceID);
-    setSourcePreparationStageMutationPending(sourceID, false);
-    const next = { ...sourcePreparations };
-    delete next[sourceID];
-    sourcePreparations = next;
-    replaceSourcePreparationActivityState(sourceID, null);
-    setPreparationStarting(sourceID, false);
-    setPreparationAction(sourceID);
-    replacePreparationError(sourceID);
-  }
-
-  function schedulePreparationPoll(
-    source: SourceBinding,
-    preparation: SourcePreparation,
-    generation = preparationRequestGenerations.get(source.id) ?? 0
-  ) {
-    stopPreparationPolling(source.id);
-    if (
-      !preparationIsActive(preparation) ||
-      !preparationRequestIsCurrent(source.id, generation) ||
-      !sourceScanIsCurrent(source)
-    ) {
-      return;
-    }
-    preparationPollTimers.set(
-      source.id,
-      setTimeout(() => void refreshPreparation(source, preparation.id, generation), 1500)
-    );
-  }
-
-  async function refreshPreparation(source: SourceBinding, preparationID: string, generation: number) {
-    try {
-      const preparation = await getSourcePreparation(source.id, preparationID);
-      if (
-        !preparationRequestIsCurrent(source.id, generation) ||
-        !sourceScanIsCurrent(source) ||
-        sourcePreparations[source.id]?.id !== preparationID
-      ) {
-        return;
-      }
-      replacePreparation(source.id, preparation);
-      replacePreparationError(source.id);
-      schedulePreparationPoll(source, preparation, generation);
-    } catch (error) {
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      stopPreparationPolling(source.id);
-      replaceSourcePreparationActivityState(source.id, { state: 'unavailable' });
-      replacePreparationError(
-        source.id,
-        error instanceof APIError && error.code === 'source_not_found'
-          ? 'Preparation status is no longer available. Refresh sources before preparing again.'
-          : 'Preparation status could not be refreshed. Refresh sources before retrying.'
-      );
-    }
-  }
-
-  async function restorePreparationActivity(source: SourceBinding) {
-    stopPreparationPolling(source.id);
-    const generation = invalidatePreparationRequests(source.id);
-    // A source refresh supersedes any in-flight browser action. Clear its
-    // presentation flags here; the durable server status below remains the
-    // authority if that earlier request committed after the refresh began.
-    setPreparationStarting(source.id, false);
-    setPreparationAction(source.id);
-    if (!permissionsFor(source).canMaterialize) {
-      removePreparationActivity(source.id);
-      return;
-    }
-    if (source.latest_scan?.state !== 'completed') {
-      removePreparationActivity(source.id);
-      return;
-    }
-    const currentPreparation = sourcePreparations[source.id];
-    if (currentPreparation && currentPreparation.scan_id !== source.latest_scan.id) {
-      const next = { ...sourcePreparations };
-      delete next[source.id];
-      sourcePreparations = next;
-    }
-    replaceSourcePreparationActivityState(source.id, { state: 'loading' });
-    try {
-      const preparation = await getLatestSourcePreparation(source.id);
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      if (preparation.scan_id !== source.latest_scan.id) {
-        const next = { ...sourcePreparations };
-        delete next[source.id];
-        sourcePreparations = next;
-        replaceSourcePreparationActivityState(source.id, { state: 'none' });
-        return;
-      }
-      replacePreparation(source.id, preparation);
-      schedulePreparationPoll(source, preparation, generation);
-    } catch (error) {
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      // No activity is the ordinary pre-preparation state. Other failures stay
-      // local to this optional recovery read and do not hide the source card.
-      if (error instanceof APIError && error.code === 'source_not_found') {
-        const next = { ...sourcePreparations };
-        delete next[source.id];
-        sourcePreparations = next;
-        replaceSourcePreparationActivityState(source.id, { state: 'none' });
-      } else {
-        replaceSourcePreparationActivityState(source.id, { state: 'unavailable' });
-        replacePreparationError(source.id, 'Preparation activity could not be restored. Refresh sources to retry.');
-      }
-    }
-  }
-
-  function preparationStartError(error: unknown) {
-    if (error instanceof APIError && (error.code === 'source_conflict' || error.code === 'source_not_found')) {
-      return 'The discovery snapshot is no longer current. Rediscover this source, then try preparation again.';
-    }
-    if (error instanceof APIError && error.code === 'source_forbidden') {
-      return 'Your current source access does not permit preparing these photos.';
-    }
-    return 'Selected photos could not be queued for preparation. Retry after refreshing this source.';
-  }
-
-  async function prepareAll(source: SourceBinding) {
-    const scan = source.latest_scan;
-    if (
-      !scan ||
-      scan.state !== 'completed' ||
-      !permissionsFor(source).canMaterialize ||
-      startingPreparationSourceIDs[source.id] ||
-      preparationActionBySourceID[source.id]
-    ) {
-      return;
-    }
-    stopPreparationPolling(source.id);
-    setSourcePreparationStageMutationPending(source.id, true);
-    invalidateSourcePreparationStage(source.id, { state: 'loading' });
-    const generation = invalidatePreparationRequests(source.id);
-    setPreparationStarting(source.id, true);
-    replaceSourcePreparationActivityState(source.id, { state: 'loading' });
-    replacePreparationError(source.id);
-    sourceMessage = '';
-    sourceError = '';
-    try {
-      const result = await startSourcePreparation(source.id, scan.id, auth.csrf_token);
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      replacePreparation(source.id, result.preparation);
-      setSourcePreparationStageMutationPending(source.id, false);
-      sourceMessage = result.created
-        ? 'Preparation was scheduled for the selected source photos.'
-        : 'The existing preparation for this discovery snapshot is shown below.';
-      schedulePreparationPoll(source, result.preparation, generation);
-    } catch (error) {
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      replaceSourcePreparationActivityState(source.id, { state: 'unavailable' });
-      retainUnavailableSourcePreparationStage(source.id);
-      replaceSourcePreparationStageState(source.id, { state: 'unavailable' });
-      setSourcePreparationStageMutationPending(source.id, false);
-      sourceError = preparationStartError(error);
-    } finally {
-      if (preparationRequestIsCurrent(source.id, generation)) setPreparationStarting(source.id, false);
-    }
-  }
-
-  async function updatePreparation(source: SourceBinding, action: 'cancel' | 'retry') {
-    const preparation = sourcePreparations[source.id];
-    if (!preparation || preparationActionBySourceID[source.id]) return;
-    stopPreparationPolling(source.id);
-    setSourcePreparationStageMutationPending(source.id, true);
-    invalidateSourcePreparationStage(source.id, { state: 'loading' });
-    const generation = invalidatePreparationRequests(source.id);
-    setPreparationAction(source.id, action);
-    replaceSourcePreparationActivityState(source.id, { state: 'loading' });
-    replacePreparationError(source.id);
-    sourceMessage = '';
-    sourceError = '';
-    try {
-      const updated =
-        action === 'cancel'
-          ? await cancelSourcePreparation(source.id, preparation.id, auth.csrf_token)
-          : await retrySourcePreparation(source.id, preparation.id, auth.csrf_token);
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      replacePreparation(source.id, updated);
-      setSourcePreparationStageMutationPending(source.id, false);
-      sourceMessage =
-        action === 'cancel'
-          ? 'The preparation was cancelled. Already queued work may continue independently.'
-          : 'Preparation was queued again for the current discovery snapshot.';
-      schedulePreparationPoll(source, updated, generation);
-    } catch (error) {
-      if (!preparationRequestIsCurrent(source.id, generation) || !sourceScanIsCurrent(source)) return;
-      replaceSourcePreparationActivityState(source.id, { state: 'unavailable' });
-      retainUnavailableSourcePreparationStage(source.id);
-      replaceSourcePreparationStageState(source.id, { state: 'unavailable' });
-      setSourcePreparationStageMutationPending(source.id, false);
-      sourceError =
-        error instanceof APIError && (error.code === 'source_conflict' || error.code === 'source_not_found')
-          ? 'This preparation no longer matches the current discovery. Rediscover the source, then try again.'
-          : `Preparation could not be ${action === 'cancel' ? 'cancelled' : 'retried'}. Refresh sources before retrying.`;
-    } finally {
-      if (preparationRequestIsCurrent(source.id, generation)) setPreparationAction(source.id);
-    }
-  }
-
   onMount(() => {
-    preparationPollingDisposed = false;
-    sourcePreparationStagePollingDisposed = false;
-    sourcePreparationStageMounted = true;
     if (nextcloudEnabled) void loadConnectors();
     if (sourceEnabled) void loadSources();
     if (sourceEnabled && auth.user.system_role === 'admin') void loadLocalRoots();
     return () => {
-      preparationPollingDisposed = true;
+      disposed = true;
       if (sourceRefreshTimer) clearTimeout(sourceRefreshTimer);
-      stopAllPreparationPolling();
-      sourcePreparationStageMounted = false;
-      sourcePreparationStagePollingDisposed = true;
-      stopAllSourcePreparationStagePolling();
     };
-  });
-
-  $effect(() => {
-    const sessionID = auth.session.id;
-    const visibleSources = preparableSources;
-    const currentPreparations = sourcePreparations;
-    const mutationPending = sourcePreparationStageMutationPending;
-    if (!visibleSources || !currentPreparations || !mutationPending) return;
-    synchronizeSourcePreparationStageRequests(sessionID);
   });
 
   async function loadConnectors() {
@@ -788,14 +227,10 @@
     connectorMessage = '';
     try {
       const result = await disconnectNextcloud(connector.id, auth.csrf_token);
-      const disconnectedSources = sources.filter(
-        (item) => item.kind === 'nextcloud_dav' && item.connector_account_id === connector.id
-      );
       connectors = connectors.filter((item) => item.id !== connector.id);
       sources = sources.filter(
         (item) => item.kind !== 'nextcloud_dav' || item.connector_account_id !== connector.id
       );
-      for (const source of disconnectedSources) removePreparationActivity(source.id);
       confirmingID = '';
       connectorMessage = result.remote_cleanup_pending
         ? 'Carlina access is closed. Nextcloud token removal will retry automatically.'
@@ -813,49 +248,22 @@
   function scheduleSourceRefresh() {
     if (sourceRefreshTimer) clearTimeout(sourceRefreshTimer);
     sourceRefreshTimer = undefined;
-    if (preparationPollingDisposed || sourceError || sourceRefreshAttempts >= 60 ||
+    if (disposed || sourceError || sourceRefreshAttempts >= 60 ||
       !sources.some((source) => !source.latest_scan || source.latest_scan.state === 'running')) return;
     sourceRefreshAttempts += 1;
     sourceRefreshTimer = setTimeout(() => void loadSources(), 2_000);
   }
 
   async function loadSources() {
-    if (loadingSources || preparationPollingDisposed) return;
+    if (loadingSources || disposed) return;
     loadingSources = true;
-    sourcePreparationStageReloading = true;
-    stopAllSourcePreparationStagePolling();
     sourceError = '';
-    for (const source of sources) {
-      if (source.latest_scan?.state === 'completed' && permissionsFor(source).canMaterialize) {
-        replaceSourcePreparationActivityState(source.id, { state: 'loading' });
-      }
-    }
     try {
-      const loadedSources = (await listSources()).sources;
-      const loadedIDs = new Set(loadedSources.map((source) => source.id));
-      for (const sourceID of Object.keys(sourcePreparations)) {
-        if (!loadedIDs.has(sourceID)) removePreparationActivity(sourceID);
-      }
-      for (const sourceID of Object.keys(sourcePreparationActivityStates)) {
-        if (!loadedIDs.has(sourceID)) replaceSourcePreparationActivityState(sourceID, null);
-      }
-      sources = loadedSources;
-      await Promise.all(loadedSources.map((source) => restorePreparationActivity(source)));
+      sources = (await listSources()).sources;
     } catch {
-      for (const source of sources) {
-        if (source.latest_scan?.state === 'completed' && permissionsFor(source).canMaterialize) {
-          replaceSourcePreparationActivityState(source.id, { state: 'unavailable' });
-          if (sourcePreparations[source.id]?.scan_id === source.latest_scan.id) {
-            retainUnavailableSourcePreparationStage(source.id);
-            replaceSourcePreparationStageState(source.id, { state: 'unavailable' });
-          }
-        }
-      }
       sourceError = 'Sources could not be loaded.';
     } finally {
       loadingSources = false;
-      sourcePreparationStageReloading = false;
-      synchronizeSourcePreparationStageRequests(auth.session.id);
       scheduleSourceRefresh();
     }
   }
@@ -913,7 +321,7 @@
       addOrReplaceSource(result.grant);
       sourceRootPath = '/Photos';
       sourceMessage = result.created
-        ? 'Folder added. Discovery and photo preparation will start automatically.'
+        ? 'Folder added. Discovery and import will start automatically.'
         : 'That Nextcloud source was already authorized.';
     } catch (error) {
       sourceError =
@@ -962,7 +370,7 @@
       if (!result.binding) throw new Error('source response did not include a local binding');
       addOrReplaceSource(result.binding);
       sourceMessage = result.created
-        ? 'Local folder added. Discovery and photo preparation will start automatically.'
+        ? 'Local folder added. Discovery and import will start automatically.'
         : 'That local source was already authorized.';
       sourceLocalRootPath = '/';
     } catch (error) {
@@ -989,10 +397,6 @@
     try {
       const scan = await scanSource(source.id, auth.csrf_token);
       sources = sources.map((item) => (item.id === source.id ? { ...item, latest_scan: scan } : item));
-      const existingPreparation = sourcePreparations[source.id];
-      if (existingPreparation && existingPreparation.scan_id !== scan.id) {
-        removePreparationActivity(source.id);
-      }
       sourceMessage =
         scan.state === 'completed'
           ? `Discovery completed after ${scan.directories_processed} folders.`
@@ -1032,7 +436,6 @@
       const remaining = { ...sourceObjects };
       delete remaining[source.id];
       sourceObjects = remaining;
-      removePreparationActivity(source.id);
       if (expandedSourceID === source.id) expandedSourceID = '';
       sourceMessage = 'The source and its discovered access were removed.';
     } catch {
@@ -1148,13 +551,6 @@
       </ul>
     {/if}
   </article>
-  {#if sourceEnabled && preparableSources.length > 0}
-    <PreparationActivitySummary
-      sources={preparableSources}
-      sourcePreparationStates={sourcePreparationActivityStates}
-      sourcePreparationStageStates={sourcePreparationStageStates}
-    />
-  {/if}
   {#if semanticSearchEnabled}
     {#each auth.memberships as membership (membership.library_id)}
       <LibrarySemanticSearch
@@ -1321,15 +717,6 @@
                     {scanningSourceID === source.id ? 'Discovering…' : source.latest_scan?.state === 'running' ? 'Continue discovery' : source.state === 'inaccessible' ? 'Check access' : 'Discover now'}
                   </button>
                 {/if}
-                {#if source.latest_scan?.state === 'completed' && permissionsFor(source).canMaterialize}
-                  {#if startingPreparationSourceIDs[source.id]}
-                    <button class="primary-action" type="button" disabled>Scheduling preparation…</button>
-                  {:else if !sourcePreparations[source.id]}
-                    <button class="primary-action" type="button" onclick={() => prepareAll(source)} disabled={removingSourceID !== '' || preparationActionBySourceID[source.id] !== undefined}>
-                      Retry scheduling
-                    </button>
-                  {/if}
-                {/if}
                 {#if permissionsFor(source).canBrowse}
                   <button class="quiet-action" type="button" onclick={() => toggleSourceObjects(source)} disabled={loadingObjectsID !== '' || removingSourceID !== ''} aria-expanded={expandedSourceID === source.id}>
                     {loadingObjectsID === source.id ? 'Loading files…' : expandedSourceID === source.id ? 'Hide files' : 'Show files'}
@@ -1340,80 +727,6 @@
                 {/if}
                 </PhotoOptionsMenu>
               </div>
-              {#if startingPreparationSourceIDs[source.id] || sourcePreparations[source.id]}
-                <section class="source-preparation-panel" aria-label="Source preparation activity" aria-live="polite">
-                  {#if startingPreparationSourceIDs[source.id]}
-                    <div class="source-preparation-heading">
-                      <div>
-                        <span class="eyebrow">Source preparation</span>
-                        <h3>Scheduling selected photos</h3>
-                      </div>
-                    </div>
-                    <p class="settings-note">Creating the durable preparation activity. This does not upload or alter your originals.</p>
-                  {:else if sourcePreparations[source.id]}
-                    {@const preparation = sourcePreparations[source.id]}
-                    <div class="source-preparation-heading">
-                      <div>
-                        <span class="eyebrow">Source preparation</span>
-                        <h3>{preparationStateLabel(preparation)}</h3>
-                      </div>
-                      {#if preparationIsActive(preparation)}
-                        <span class="source-preparation-state">Live progress</span>
-                      {/if}
-                    </div>
-                    <dl class="source-preparation-counts">
-                      <div><dt>Eligible</dt><dd>{preparation.eligible_count}</dd></div>
-                      <div><dt>Processed</dt><dd>{preparation.processed_count}</dd></div>
-                      <div><dt>Enqueued</dt><dd>{preparation.enqueued_count}</dd></div>
-                      <div><dt>Replayed</dt><dd>{preparation.replayed_count}</dd></div>
-                      <div><dt>Skipped</dt><dd>{preparation.skipped_count}</dd></div>
-                    </dl>
-                    {#if preparation.state === 'enqueued'}
-                      <p class="settings-note">Every selected photo has been accounted for. The counters distinguish newly enqueued work from exact replay; inspection and gallery previews may still be processing.</p>
-                    {:else if preparation.state === 'failed'}
-                      <p class="settings-note">Preparation stopped before every eligible photo was processed. Retry uses this completed discovery snapshot when it is still current.</p>
-                    {:else if preparation.state === 'cancelled'}
-                      <p class="settings-note">Preparation was stopped. Retry uses this completed discovery snapshot when it is still current.</p>
-                    {:else}
-                      <p class="settings-note">Preparation creates durable requests for selected photos. Individual-file preparation remains available for exceptions.</p>
-                    {/if}
-                    {@const stageState = sourcePreparationStageStates[source.id]}
-                    <section class="source-preparation-stage-evidence" aria-labelledby={`source-preparation-stages-${source.id}`} aria-live="polite">
-                      <h4 id={`source-preparation-stages-${source.id}`}>Current stage evidence</h4>
-                      {#if !stageState || stageState.state === 'loading' || ((stageState.state === 'clean' || stageState.state === 'refreshing') && stageState.stages.preparation.id !== preparation.id)}
-                        <p class="settings-note" role="status">Loading current stage evidence…</p>
-                      {:else if stageState.state === 'unavailable'}
-                        <p class="settings-note" role="status">Current stage evidence is unavailable. Refresh this source to retry.</p>
-                      {:else if stageState.state === 'refreshing'}
-                        <p class="settings-note" role="status">Current stage evidence is being recalculated; counts are temporarily withheld and do not indicate readiness.</p>
-                      {:else}
-                        <dl class="source-preparation-stage-counts">
-                          <div><dt>Queued</dt><dd>{stageState.stages.queued}</dd></div>
-                          <div><dt>Cached</dt><dd>{stageState.stages.cached}</dd></div>
-                          <div><dt>Inspecting</dt><dd>{stageState.stages.inspecting}</dd></div>
-                          <div><dt>Catalogue-ready</dt><dd>{stageState.stages.catalogue_ready}</dd></div>
-                          <div><dt>Failed</dt><dd>{stageState.stages.failed}</dd></div>
-                        </dl>
-                        <p class="settings-note">These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not that its previews are ready.</p>
-                      {/if}
-                    </section>
-                    {#if preparationErrorBySourceID[source.id]}
-                      <p class="form-message error" role="alert">{preparationErrorBySourceID[source.id]}</p>
-                    {/if}
-                    <div class="source-preparation-actions">
-                      {#if preparationIsActive(preparation)}
-                        <button class="secondary-action" type="button" onclick={() => updatePreparation(source, 'cancel')} disabled={preparationActionBySourceID[source.id] !== undefined || removingSourceID !== ''}>
-                          {preparationActionBySourceID[source.id] === 'cancel' ? 'Cancelling…' : 'Cancel preparation'}
-                        </button>
-                      {:else if preparation.state === 'failed' || preparation.state === 'cancelled'}
-                        <button class="secondary-action" type="button" onclick={() => updatePreparation(source, 'retry')} disabled={preparationActionBySourceID[source.id] !== undefined || removingSourceID !== ''}>
-                          {preparationActionBySourceID[source.id] === 'retry' ? 'Retrying…' : 'Retry preparation'}
-                        </button>
-                      {/if}
-                    </div>
-                  {/if}
-                </section>
-              {/if}
               {#if expandedSourceID === source.id && permissionsFor(source).canBrowse}
                 <div class="source-object-panel">
                   <div class="source-object-heading">
@@ -1500,145 +813,5 @@
     font-family: Georgia, 'Times New Roman', serif;
     font-size: 15px;
     font-weight: 500;
-  }
-
-  .source-preparation-panel {
-    display: grid;
-    grid-column: 1 / -1;
-    gap: 11px;
-    padding: 13px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--purple-soft) 24%, var(--paper));
-  }
-
-  .source-preparation-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .source-preparation-heading > div {
-    display: grid;
-    gap: 3px;
-  }
-
-  .source-preparation-heading h3 {
-    margin: 0;
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: 16px;
-    font-weight: 500;
-  }
-
-  .source-preparation-state {
-    padding: 5px 8px;
-    border-radius: 999px;
-    color: var(--purple-deep);
-    background: var(--purple-soft);
-    font-size: 8px;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .source-preparation-counts {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
-    margin: 0;
-  }
-
-  .source-preparation-counts > div {
-    display: grid;
-    gap: 3px;
-    min-width: 0;
-    padding: 8px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--paper) 78%, transparent);
-  }
-
-  .source-preparation-counts dt {
-    color: var(--ink-faint);
-    font-size: 8px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .source-preparation-counts dd {
-    margin: 0;
-    color: var(--ink);
-    font-size: 12px;
-    font-weight: 800;
-  }
-
-  .source-preparation-stage-evidence {
-    display: grid;
-    gap: 7px;
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
-  }
-
-  .source-preparation-stage-evidence h4 {
-    margin: 0;
-    color: var(--ink-soft);
-    font-size: 11px;
-    font-weight: 700;
-  }
-
-  .source-preparation-stage-counts {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 7px;
-    margin: 0;
-  }
-
-  .source-preparation-stage-counts > div {
-    display: grid;
-    gap: 3px;
-    min-width: 0;
-    padding: 7px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-  }
-
-  .source-preparation-stage-counts dt {
-    color: var(--ink-faint);
-    font-size: 8px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .source-preparation-stage-counts dd {
-    margin: 0;
-    color: var(--ink);
-    font-size: 12px;
-    font-weight: 800;
-  }
-
-  .source-preparation-panel .settings-note {
-    margin: 0;
-  }
-
-  .source-preparation-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  @media (max-width: 620px) {
-    .source-preparation-heading {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-
-    .source-preparation-counts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .source-preparation-stage-counts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
   }
 </style>

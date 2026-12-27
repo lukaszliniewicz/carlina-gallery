@@ -53,7 +53,7 @@
   const activePolicy = $derived(selection?.active_policy);
   const editorID = $derived(`${sourceID}-${purpose ?? 'general'}`);
   const title = $derived(purpose === 'embedding' ? 'Semantic search folders' : purpose === 'visual_analysis' ? 'AI description folders' : 'Library inclusion');
-  const pendingWork = $derived(selection?.activation && ['queued', 'running', 'cleaning'].includes(selection.activation.state) ? selection.activation : null);
+  const pendingWork = $derived(selection?.activation && ['queued', 'running'].includes(selection.activation.state) ? selection.activation : null);
   const maxRules = 128;
   const maxNameBytes = 200;
   const maxPatternBytes = 1024;
@@ -341,7 +341,7 @@
   }
 
   async function cancelActivation() {
-    if (busy || !pendingWork || pendingWork.state === 'cleaning') return;
+    if (busy || !pendingWork) return;
     const workID = pendingWork.id; const request = beginRequest(); busy = 'cancel'; errorMessage = '';
     try {
       const result = await cancelSourceSelectionActivation(request.sourceID, workID, request.csrfToken, fetch, { signal: request.signal });
@@ -389,12 +389,12 @@
   {#if errorMessage}<p class="selection-message error" role="alert">{errorMessage}</p>{/if}
   {#if pendingWork}
     <div class="policy-progress" role="status">
-      <strong>{pendingWork.state === 'cleaning' ? 'New rules are active · finishing previous work' : 'Preparing library rules'}</strong>
-      <p>{pendingWork.state === 'cleaning' ? 'Previous processing is being stopped in small batches.' : `${pendingWork.checks_completed.toLocaleString()} path checks completed. Current rules stay active until preparation finishes.`}</p>
-      {#if pendingWork.state !== 'cleaning'}<button class="quiet-action" type="button" onclick={() => void cancelActivation()} disabled={busy !== ''}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel preparation'}</button>{/if}
+      <strong>Preparing library rules</strong>
+      <p>{pendingWork.checks_completed.toLocaleString()} path checks completed. Current rules stay active until preparation finishes.</p>
+      <button class="quiet-action" type="button" onclick={() => void cancelActivation()} disabled={busy !== ''}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel preparation'}</button>
     </div>
   {:else if selection?.activation?.state === 'failed'}
-    <p class="selection-message error" role="status">{selection.activation.policy_id === activePolicy?.id ? 'The new rules are active, but cleanup of previous processing stopped.' : 'The last preparation stopped. Your active rules are kept; you can try activating the saved version again.'}</p>
+    <p class="selection-message error" role="status">The last preparation stopped. Your active rules are kept; you can try activating the saved version again.</p>
   {/if}
 
   {#if expanded}
