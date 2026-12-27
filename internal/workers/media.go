@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -46,7 +47,9 @@ type DeepZoomRenderer interface {
 // MediaOptions bounds one explicit worker run. A service-mode polling loop can
 // wrap this later without changing job semantics.
 type MediaOptions struct {
-	WorkerID               string
+	WorkerID string
+	// Logger says why a photo could not be processed. Without it, nothing is logged.
+	Logger                 *slog.Logger
 	JobTimeout             time.Duration
 	MaximumConcurrentJobs  int
 	DeepZoomRenderer       DeepZoomRenderer
@@ -67,6 +70,9 @@ type MediaSummary struct {
 	Dead              int `json:"dead"`
 	Cancelled         int `json:"cancelled"`
 	UnreferencedFiles int `json:"unreferenced_files"`
+	// code and cause describe the failure of the one job, for the log: the code
+	// that the job keeps and what a tool said.
+	code, cause string
 }
 
 // MediaWorker consumes media.inspect jobs using configured opaque stores.
@@ -99,6 +105,9 @@ func NewMedia(
 	options.WorkerID = strings.TrimSpace(options.WorkerID)
 	if options.WorkerID == "" || len(options.WorkerID) > 200 {
 		return nil, fmt.Errorf("media worker ID must contain between 1 and 200 bytes")
+	}
+	if options.Logger == nil {
+		options.Logger = slog.New(slog.DiscardHandler)
 	}
 	if options.JobTimeout == 0 {
 		options.JobTimeout = defaultMediaJobTimeout
@@ -403,7 +412,13 @@ func mediaJobOutcome(before, after MediaSummary, resultErr error) observability.
 func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *MediaSummary) (result error) {
 	jobContext, finish := observability.Job(ctx, job.Kind, job.AvailableAt)
 	before := *summary
-	defer func() { finish(mediaJobOutcome(before, *summary, result)) }()
+	defer func() {
+		finish(mediaJobOutcome(before, *summary, result))
+		if summary.Dead > before.Dead {
+			worker.options.Logger.Warn("a media job has failed for good",
+				"job", job.ID, "kind", job.Kind, "code", summary.code, "cause", summary.cause)
+		}
+	}()
 
 	switch job.Kind {
 	case mediaInspectionJobKind:
@@ -515,6 +530,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
 		code, message, retryable := media.ClassifyInspectionError(inspectErr)
+		summary.cause = media.Cause(inspectErr)
 		return worker.recordInspectionFailure(ctx, lease, jobs.Failure{
 			Code: code, Message: message, Retryable: retryable,
 		}, summary)
@@ -595,17 +611,7 @@ func (worker *MediaWorker) recordInspectionFailure(
 	if err != nil {
 		return fmt.Errorf("record media inspection failure: %w", err)
 	}
-	switch job.State {
-	case jobs.StateQueued:
-		summary.Retried++
-	case jobs.StateDead:
-		summary.Dead++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	default:
-		return fmt.Errorf("record media inspection failure returned state %q", job.State)
-	}
-	return nil
+	return countMediaFailure(job, summary)
 }
 
 func (worker *MediaWorker) recordGenericFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure, summary *MediaSummary) error {
@@ -625,6 +631,7 @@ func (worker *MediaWorker) recordGenericFailure(ctx context.Context, lease jobs.
 }
 
 func countMediaFailure(job jobs.Job, summary *MediaSummary) error {
+	summary.code = job.LastErrorCode
 	switch job.State {
 	case jobs.StateQueued:
 		summary.Retried++

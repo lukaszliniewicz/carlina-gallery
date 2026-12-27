@@ -109,7 +109,7 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		return err
 	}
 
-	logger := newLogger(cfg.LogFormat)
+	logger := newLogger(cfg.LogFormat, os.Stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -350,10 +350,10 @@ func writeJSON(writer io.Writer, value any) error {
 	return encoder.Encode(value)
 }
 
-func newLogger(format string) *slog.Logger {
+func newLogger(format string, output io.Writer) *slog.Logger {
 	options := &slog.HandlerOptions{Level: slog.LevelInfo}
 	if format == "json" {
-		return slog.New(slog.NewJSONHandler(os.Stdout, options))
+		return slog.New(slog.NewJSONHandler(output, options))
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, options))
+	return slog.New(slog.NewTextHandler(output, options))
 }

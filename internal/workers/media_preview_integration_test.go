@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -373,6 +375,8 @@ func TestPreviewWorkerGivesUpOnABadPhoto(t *testing.T) {
 	f.before = func(context.Context) error {
 		return &media.RenderError{Code: "media.preview_encode", Message: "preview could not be encoded", Retryable: true}
 	}
+	var log bytes.Buffer
+	f.worker.options.Logger = slog.New(slog.NewTextHandler(&log, nil))
 	for range 4 {
 		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
 		time.Sleep(5 * time.Millisecond)
@@ -380,6 +384,10 @@ func TestPreviewWorkerGivesUpOnABadPhoto(t *testing.T) {
 	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
 	if job := f.job(t, photo); job.State != jobs.StateDead || job.LastErrorCode != "media.preview_encode" {
 		t.Fatalf("job = %+v", job)
+	}
+	// The log says once why the job has been given up.
+	if strings.Count(log.String(), "code=media.preview_encode") != 1 {
+		t.Fatalf("log = %s", log.String())
 	}
 	if state := f.request(t, photo); state != previews.Failed {
 		t.Fatalf("state = %q", state)

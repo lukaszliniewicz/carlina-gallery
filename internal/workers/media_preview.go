@@ -98,6 +98,7 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 		if ctx.Err() != nil {
 			err = previewOutage(codeWorkerStopped, "media worker stopped before completion")
 		}
+		summary.cause = media.Cause(err)
 		// The result is written down even when the worker is stopping.
 		endContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
