@@ -80,6 +80,10 @@ describe('gallery API client', () => {
     expect(url.searchParams.get('analysis_tag')).toBe(node);
     expect(url.searchParams.get('analysis_tag_branch')).toBe('00000000-0000-4000-8000-000000000102');
   });
+  it('reports the status of an error answer without a JSON body', async () => {
+    const fetcher: Fetcher = vi.fn(async () => new Response('<h1>Unauthorized</h1>', { status: 401 }));
+    await expect(getTimeline({}, fetcher)).rejects.toMatchObject({ name: 'APIError', status: 401 });
+  });
   it('sends published text and filename terms as distinct predicates', async () => {
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(timeline), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     await getTimeline({ text: 'market square', q: 'photo', limit: 12 }, fetcher);

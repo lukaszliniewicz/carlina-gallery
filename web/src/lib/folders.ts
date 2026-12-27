@@ -117,8 +117,8 @@ export async function getFolders(
       credentials: 'same-origin',
       signal: controller.signal
     });
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isFolderPage(payload)) throw new Error('The gallery returned an invalid folders page.');
     return payload;
   } finally {
