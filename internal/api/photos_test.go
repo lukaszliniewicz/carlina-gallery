@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -209,6 +210,18 @@ func TestPlacesAreForPeopleWhoAreSignedIn(t *testing.T) {
 	}
 	if response := photoRequest(t, lists, "/api/v1/places?text=Hel", true); response.Body.String() != `{"places":[{"id":1,"name":"Hel","country":"PL"}]}`+"\n" {
 		t.Errorf("%d %s", response.Code, response.Body)
+	}
+}
+
+func TestAListByMeaningSaysThatItCannotAnswer(t *testing.T) {
+	t.Parallel()
+	lists := &stubPhotoLists{err: fmt.Errorf("read: %w", photolist.ErrNoAnswer)}
+	for _, address := range []string{"/api/v1/photos?limit=1", "/api/v1/photos/months", "/api/v1/albums", "/api/v1/photos/suggestions?text=a"} {
+		response := photoRequest(t, lists, address, true)
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"search_unavailable"`) ||
+			!strings.Contains(response.Body.String(), "does not answer") {
+			t.Errorf("%s: %d %s", address, response.Code, response.Body)
+		}
 	}
 }
 

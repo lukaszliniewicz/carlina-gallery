@@ -149,9 +149,12 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 
 func writeListError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	wrong, isInput := errors.AsType[photolist.InputError](err)
+	unavailable, isUnavailable := errors.AsType[photolist.Unavailable](err)
 	switch {
 	case isInput:
 		writeError(writer, request, http.StatusBadRequest, "invalid_query", wrong.Error())
+	case isUnavailable:
+		writeError(writer, request, http.StatusServiceUnavailable, "search_unavailable", unavailable.Error())
 	case errors.Is(err, photolist.ErrNotFound):
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 	case errors.Is(err, photochanges.ErrSignedOut):

@@ -87,7 +87,7 @@ func (repository *Repository) Map(ctx context.Context, userID string, selection 
 	}
 	found := Map{Groups: []Group{}}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
 		}

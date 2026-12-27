@@ -1,6 +1,7 @@
 package photolist
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,9 +35,12 @@ type search struct {
 	transaction pgx.Tx
 	userID      string
 	origins     []origin
+	model       Model
 	from        string
-	where       string
-	arguments   []any
+	// visible matches all photos that the person may see, and where those that are
+	// also in the selection.
+	visible, where string
+	arguments      []any
 	// missing are the conditions about something that is gone, or that this person
 	// may not see. They match nothing.
 	missing []map[string]string
@@ -44,6 +48,8 @@ type search struct {
 	smart []string
 	// private says that an album in the selection is private.
 	private bool
+	// rankings are the conditions by meaning in the last condition.
+	rankings []ranking
 }
 
 // maximumSmart keeps albums of albums of albums from becoming endless.
@@ -52,7 +58,7 @@ const (
 	errManySmart = InputError("the albums in this selection are made of too many others")
 )
 
-func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection Selection) (*search, error) {
+func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID string, selection Selection) (*search, error) {
 	rows, _ := transaction.Query(ctx, `
 		WITH mine AS (
 			SELECT membership.library_id FROM carlina.users AS person
@@ -70,11 +76,12 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 	if err != nil {
 		return nil, fmt.Errorf("read what a person may see: %w", err)
 	}
-	search := &search{transaction: transaction, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
+	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
 	search.where = search.of(func(origin) bool { return true })
 	if !selection.trash {
 		search.where += " AND photo.trashed_at IS NULL"
 	}
+	search.visible = search.where
 	if selection.matches != nil {
 		return search.and(ctx, selection.matches)
 	}
@@ -83,8 +90,11 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 
 // and returns a search for those of the photos that also meet a condition.
 func (search search) and(ctx context.Context, matches condition) (*search, error) {
-	search.arguments = slices.Clone(search.arguments)
+	search.arguments, search.rankings = slices.Clone(search.arguments), nil
 	sql, err := matches(ctx, &search)
+	if err == nil {
+		sql, err = search.rank(ctx, sql)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +207,16 @@ func smartAlbum(id, library, text string) condition {
 		if err != nil {
 			return "", err
 		}
+		before := len(search.rankings)
 		matches, err := selection.matches(ctx, search)
-		return search.of(func(origin origin) bool { return origin.LibraryID == library }) + " AND (" + matches + ")", err
+		if err != nil {
+			return "", err
+		}
+		matches = search.all(search.of(func(origin origin) bool { return origin.LibraryID == library }), matches)
+		for index := before; index < len(search.rankings); index++ {
+			search.rankings[index].album = cmp.Or(search.rankings[index].album, library)
+		}
+		return matches, nil
 	}
 }
 

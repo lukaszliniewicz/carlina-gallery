@@ -4,6 +4,7 @@ package photolist
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -121,6 +122,7 @@ var orders = map[string]order{
 	"added_oldest": {added.column, added.kind, false, &added},
 	"name":         {nameKey, "text", false, nil},
 	"album":        {"member.position", "integer", false, nil},
+	"meaning":      {"COALESCE(ranked.distance, 3)", "float8", false, nil}, // 2 is the largest distance
 	"trashed":      {trashed.column, trashed.kind, true, &trashed},
 }
 
@@ -139,16 +141,20 @@ func (date *date) during(search *search, from, before time.Time) string {
 const maximumLimit = 500
 
 // Repository answers which photos a person may see.
-type Repository struct{ pool *pgxpool.Pool }
+type Repository struct {
+	pool *pgxpool.Pool
+	// Model is for conditions by meaning. Without it they are Unavailable.
+	Model Model
+}
 
-func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
+func New(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
 // Page returns a part of a list. It has fewer photos than the limit only at the
 // end.
 func (repository *Repository) Page(ctx context.Context, userID string, query Query) (Page, error) {
 	order, known := orders[query.Sort]
 	if !known {
-		return Page{}, InputError(`the order has to be "taken", "added", "name", "album" or "trashed"`)
+		return Page{}, InputError(`the order has to be "taken", "added", "name", "album", "trashed" or "meaning"`)
 	}
 	if err := query.Selection.fits(query.Sort); err != nil {
 		return Page{}, err
@@ -166,7 +172,7 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 	}
 	page := Page{Photos: []Photo{}}
 	err = repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, query.Selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, query.Selection)
 		if err != nil {
 			return err
 		}
@@ -179,6 +185,11 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 			}
 			search.from += " JOIN carlina.album_photos AS member ON member.asset_id = photo.asset_id AND member.album_id = " +
 				search.argument(query.Selection.album) + "::uuid"
+		}
+		if query.Sort == "meaning" {
+			if err := search.inOrder(); err != nil {
+				return err
+			}
 		}
 		page.Missing = search.missing
 		places := map[string]any{}
@@ -277,7 +288,7 @@ func (repository *Repository) Months(ctx context.Context, userID string, selecti
 	}
 	months := Months{Months: []Month{}}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
 		}
@@ -373,9 +384,20 @@ func (repository *Repository) Places(ctx context.Context, text string) ([]placen
 	return placenames.Find(ctx, repository.pool, text)
 }
 
-// read lets a list and what it looks up see the same moment.
+// read lets a list and what it looks up see the same moment. If that needs a text
+// that the model does not know, it asks and begins again.
 func (repository *Repository) read(ctx context.Context, read func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, read)
+	for range maximumRounds {
+		err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, read)
+		texts, unknown := errors.AsType[unaskedTexts](err)
+		if !unknown {
+			return err
+		}
+		if err := repository.Model.Ask(ctx, texts.userID, texts.space, texts.texts); err != nil {
+			return err
+		}
+	}
+	return ErrNoAnswer
 }
 
 // A position is the place of a photo in a list. It stays right when photos come
@@ -414,6 +436,13 @@ func (order order) parse(text string) (*position, error) {
 			return nil, wrong
 		}
 		return &position{value, id.String()}, nil
+	}
+	if order.kind == "float8" {
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return nil, wrong
+		}
+		return &position{number, id.String()}, nil
 	}
 	if order.kind == "integer" {
 		number, err := strconv.ParseInt(value, 10, 32)

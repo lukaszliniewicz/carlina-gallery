@@ -122,8 +122,8 @@ func (r *ResultScopeRepository) create(ctx context.Context, actor ResultScopeAct
 // searchedLibraries returns the libraries of the user that can be searched. An
 // external model gets the text of a search only if one of them has allowed it, at
 // the address and with the key that it has now.
-func searchedLibraries(ctx context.Context, transaction pgx.Tx, space Space, userID string, options SearchOptions) ([]string, error) {
-	rows, err := transaction.Query(ctx, `
+func searchedLibraries(ctx context.Context, database querier, space Space, userID string, options SearchOptions) ([]string, error) {
+	rows, err := database.Query(ctx, `
 		SELECT setting.library_id::text
 		FROM carlina.library_search AS setting
 		JOIN carlina.library_memberships AS membership

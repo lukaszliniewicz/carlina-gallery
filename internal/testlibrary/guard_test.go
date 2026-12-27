@@ -5,6 +5,7 @@ package testlibrary_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -170,6 +171,9 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return len(photos), err
 		}, 60},
 		// These read every vector, which takes 28,400 pages.
+		{"photos by meaning", 55000, byMeaning(`{"meaning":"a garden"}`), 200},
+		{"photos by meaning in a folder", 55000, byMeaning(`{"all":[{"meaning":"a garden"},{"folder":"` + top + `","subfolders":true}]}`), 200},
+		{"photos like another", 55000, byMeaning(`{"like":"` + page[0] + `"}`), 200},
 		{"search by meaning", 75000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			results, err := search.NewResultScopeRepository(pool, subject{})
 			if err != nil {
@@ -237,6 +241,19 @@ func choose(t *testing.T, text string, ids ...any) photolist.Selection {
 func list(query photolist.Query) call {
 	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 		page, err := photolist.New(pool).Page(ctx, testlibrary.ID("person", 2), query)
+		return len(page.Photos), err
+	}
+}
+
+func byMeaning(text string) call {
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		selection, err := photolist.ParseSelection(text)
+		if err != nil {
+			return 0, err
+		}
+		repository := photolist.New(pool)
+		repository.Model = search.NewTexts(pool, subject{}, 100, 2, slog.New(slog.DiscardHandler))
+		page, err := repository.Page(ctx, testlibrary.ID("person", 2), photolist.Query{Selection: selection, Sort: "meaning", Limit: 200})
 		return len(page.Photos), err
 	}
 }

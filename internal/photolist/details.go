@@ -99,6 +99,8 @@ type May struct {
 	// Trash is about moving it there, or out of it again.
 	Trash    bool `json:"trash"`
 	Download bool `json:"download"`
+	// Like is about finding photos that are like it.
+	Like bool `json:"like"`
 }
 
 // Details returns everything about a photo, or ErrNotFound if this person may
@@ -117,7 +119,7 @@ func (repository *Repository) Details(ctx context.Context, userID, id string) (D
 			return ErrNotFound
 		}
 		details.Photo = photos[0]
-		if err := details.read(ctx, transaction, userID); err != nil {
+		if err := details.read(ctx, transaction, repository.Model, userID); err != nil {
 			return fmt.Errorf("read the details of a photo: %w", err)
 		}
 		return nil
@@ -129,7 +131,7 @@ func (repository *Repository) Details(ctx context.Context, userID, id string) (D
 }
 
 // read adds the rest to a photo that this person may see.
-func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID string) error {
+func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Model, userID string) error {
 	var camera Camera
 	var latitude, longitude *float64
 	var located Location
@@ -176,6 +178,16 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 		return err
 	}
 	details.May.Download = true
+	search := &search{transaction: transaction, model: model, userID: userID}
+	if space, libraries, err := search.byMeaning(ctx); err != nil {
+		return err
+	} else if len(libraries) > 0 {
+		_, err := search.vectorOf(ctx, details.Photo.ID, space, libraries)
+		if err != nil && err != errNotPrepared {
+			return err
+		}
+		details.May.Like = err == nil
+	}
 	if details.Photo.Trashed != nil {
 		details.May = May{Trash: details.May.Trash}
 		details.Trashed = &Trashed{At: *details.Photo.Trashed}

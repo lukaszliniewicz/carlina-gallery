@@ -49,7 +49,7 @@ type Folder struct {
 func (repository *Repository) Folders(ctx context.Context, userID string) ([]SourceFolder, error) {
 	folders := []SourceFolder{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 	}
 	folder := Folder{Path: []FolderName{}, Folders: []Subfolder{}}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
 		if err != nil {
 			return err
 		}
