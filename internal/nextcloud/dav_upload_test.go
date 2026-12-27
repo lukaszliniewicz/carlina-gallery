@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/http/httptest"
-	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +17,7 @@ import (
 
 const (
 	testDAVUploadParent        = "/Shared Łódź"
-	testDAVUploadFinal         = "/Shared Łódź/Carlina łąka.jxl"
+	testDAVUploadFinal         = "/Shared Łódź/100% #1 łąka?.jxl"
 	testDAVUploadStaging       = "/Shared Łódź/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl"
 	testDAVUploadStagingSuffix = ".jxl"
 	testDAVLegacyUploadStaging = "/Shared Łódź/.carlina-upload-4fhf7d97ff2e4cb7b4582d75"
@@ -35,6 +33,8 @@ type davUploadTestObject struct {
 	checksum    string
 }
 
+// Nextcloud does not know every format, and #, ? and % are ordinary characters in
+// a name.
 func TestUploadDAVFileUsesVerifiedNoOverwriteStagingPublication(t *testing.T) {
 	payload := []byte("Carlina upload body\\x00with exact bytes")
 	digest := testDAVUploadSHA256(payload)
@@ -60,14 +60,14 @@ func TestUploadDAVFileUsesVerifiedNoOverwriteStagingPublication(t *testing.T) {
 					writer.WriteHeader(http.StatusNotFound)
 					return
 				}
-				writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "final-id", etag: `"final-v1"`, mediaType: "image/jxl", length: int64(len(payload)), checksum: "SHA256:" + digest})
+				writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "final-id", etag: `"final-v1"`, mediaType: "application/octet-stream", length: int64(len(payload)), checksum: "SHA256:" + digest})
 			case "/nextcloud/remote.php/dav/files/canonical.user" + testDAVUploadStaging:
 				if !stagingExists {
 					writer.WriteHeader(http.StatusNotFound)
 					return
 				}
 				writer.Header().Set("X-Hash", "sha256="+digest)
-				writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "staging-id", etag: `"stage-v1"`, mediaType: "image/jxl", length: int64(len(payload))})
+				writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "staging-id", etag: `"stage-v1"`, mediaType: "application/octet-stream", length: int64(len(payload))})
 			default:
 				t.Errorf("unexpected PROPFIND path %q", request.URL.Path)
 				writer.WriteHeader(http.StatusNotFound)
@@ -90,7 +90,7 @@ func TestUploadDAVFileUsesVerifiedNoOverwriteStagingPublication(t *testing.T) {
 			if request.URL.Path != "/nextcloud/remote.php/dav/files/canonical.user"+testDAVUploadStaging {
 				t.Errorf("MOVE source path = %q", request.URL.Path)
 			}
-			wantDestination := server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/Carlina%20%C5%82%C4%85ka.jxl"
+			wantDestination := server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/100%25%20%231%20%C5%82%C4%85ka%3F.jxl"
 			if request.Header.Get("Destination") != wantDestination || request.Header.Get("Overwrite") != "F" || request.Header.Get("If-None-Match") != "" {
 				t.Errorf("MOVE Destination=%q Overwrite=%q If-None-Match=%q", request.Header.Get("Destination"), request.Header.Get("Overwrite"), request.Header.Get("If-None-Match"))
 			}
@@ -113,89 +113,21 @@ func TestUploadDAVFileUsesVerifiedNoOverwriteStagingPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.Path != testDAVUploadFinal || result.ETag != `"final-v1"` || result.FileID != "final-id" ||
-		result.ContentLength != int64(len(payload)) || result.MediaType != "image/jxl" {
+		result.ContentLength != int64(len(payload)) {
 		t.Fatalf("upload result = %+v", result)
 	}
 	wantCalls := []string{
 		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA",
-		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/Carlina%20%C5%82%C4%85ka.jxl",
+		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/100%25%20%231%20%C5%82%C4%85ka%3F.jxl",
 		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl",
 		"PUT /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl",
 		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl",
 		"MOVE /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl",
-		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/Carlina%20%C5%82%C4%85ka.jxl",
+		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/100%25%20%231%20%C5%82%C4%85ka%3F.jxl",
 		"PROPFIND /nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.jxl",
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantCalls, "\n") {
 		t.Fatalf("request sequence =\n%s\nwant=\n%s", strings.Join(calls, "\n"), strings.Join(wantCalls, "\n"))
-	}
-}
-
-func TestUploadDAVFileVerifiesMIMEFromStagingFilename(t *testing.T) {
-	for _, test := range []struct {
-		name          string
-		finalPath     string
-		mediaType     string
-		stagingSuffix string
-	}{
-		{name: "PNG", finalPath: "/Shared Łódź/flower.png", mediaType: "image/png", stagingSuffix: ".png"},
-		{name: "JPEG", finalPath: "/Shared Łódź/flower.JPG", mediaType: "image/jpeg", stagingSuffix: ".jpg"},
-		{name: "extensionless JPEG", finalPath: "/Shared Łódź/flower", mediaType: "image/jpeg", stagingSuffix: ".jpg"},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			payload := []byte("MIME from staging filename")
-			stagingName, err := DAVUploadStagingName(test.finalPath, "4fhf7d97ff2e4cb7b4582d75", test.stagingSuffix)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stagingPath := path.Dir(test.finalPath) + "/" + stagingName
-			var stagingExists, finalExists bool
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				assertTestAuthentication(t, request)
-				switch {
-				case request.Method == "PROPFIND" && request.URL.Path == "/nextcloud/remote.php/dav/files/canonical.user"+testDAVUploadParent:
-					writeDAVUploadTestPropfind(writer, request, davUploadTestObject{collection: true, permissions: "RDNVCK"})
-				case request.Method == "PROPFIND" && request.URL.Path == "/nextcloud/remote.php/dav/files/canonical.user"+test.finalPath:
-					if !finalExists {
-						writer.WriteHeader(http.StatusNotFound)
-						return
-					}
-					writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "final", etag: `"final-v1"`, mediaType: test.mediaType, length: int64(len(payload))})
-				case request.Method == "PROPFIND" && request.URL.Path == "/nextcloud/remote.php/dav/files/canonical.user"+stagingPath:
-					if !stagingExists {
-						writer.WriteHeader(http.StatusNotFound)
-						return
-					}
-					derived, _, err := mime.ParseMediaType(mime.TypeByExtension(path.Ext(request.URL.Path)))
-					if err != nil || derived != test.mediaType {
-						t.Errorf("staging MIME from %q = %q, %v; want %q", request.URL.Path, derived, err, test.mediaType)
-					}
-					writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "staging", etag: `"staging-v1"`, mediaType: derived, length: int64(len(payload))})
-				case request.Method == http.MethodPut && request.URL.Path == "/nextcloud/remote.php/dav/files/canonical.user"+stagingPath:
-					stagingExists = true
-					writer.WriteHeader(http.StatusCreated)
-				case request.Method == "MOVE" && request.URL.Path == "/nextcloud/remote.php/dav/files/canonical.user"+stagingPath:
-					if request.Header.Get("Overwrite") != "F" {
-						t.Errorf("MOVE Overwrite = %q, want F", request.Header.Get("Overwrite"))
-					}
-					stagingExists, finalExists = false, true
-					writer.WriteHeader(http.StatusCreated)
-				default:
-					t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
-					writer.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer server.Close()
-
-			result, err := testDAVUploadClient(t, server).UploadDAVFile(t.Context(), "canonical.user", "login@example.test", testDAVUploadPassword(), DAVUploadRequest{
-				ParentPath: testDAVUploadParent, FinalPath: test.finalPath, StagingPath: stagingPath, StagingSuffix: test.stagingSuffix,
-				Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: test.mediaType,
-			})
-			if err != nil || result.Path != test.finalPath || result.MediaType != test.mediaType {
-				t.Fatalf("UploadDAVFile() = %+v, %v", result, err)
-			}
-		})
 	}
 }
 
@@ -508,7 +440,7 @@ func TestRecoverDAVUploadReconcilesOnlyKnownFinalAndStaging(t *testing.T) {
 					stateMu.Lock()
 					moves++
 					stateMu.Unlock()
-					wantDestination := server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/Carlina%20%C5%82%C4%85ka.jxl"
+					wantDestination := server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Shared%20%C5%81%C3%B3d%C5%BA/100%25%20%231%20%C5%82%C4%85ka%3F.jxl"
 					if request.Header.Get("Destination") != wantDestination || request.Header.Get("Overwrite") != "F" {
 						t.Errorf("recovery MOVE Destination=%q Overwrite=%q", request.Header.Get("Destination"), request.Header.Get("Overwrite"))
 					}
@@ -612,7 +544,7 @@ func TestRecoverLegacyDAVUploadFencesUnsuffixedStagingIdentity(t *testing.T) {
 				ContentLength: int64(len(payload)), MediaType: "image/jxl", SHA256: digest,
 			})
 			if test.wantErr == nil {
-				if err != nil || result.Path != testDAVUploadFinal || result.MediaType != "image/jxl" {
+				if err != nil || result.Path != testDAVUploadFinal {
 					t.Fatalf("RecoverLegacyDAVUpload() = %+v, %v", result, err)
 				}
 			} else if !errors.Is(err, test.wantErr) {
@@ -816,7 +748,6 @@ func TestDAVUploadInputRejectsEscapesAndUnsafeStaging(t *testing.T) {
 		{ParentPath: testDAVUploadParent, FinalPath: testDAVUploadFinal, StagingPath: "/Shared Łódź/.carlina-upload-4fhf7d97ff2e4cb7b4582d75.JXL", StagingSuffix: testDAVUploadStagingSuffix, Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl"},
 		{ParentPath: testDAVUploadParent, FinalPath: "/Shared Łódź/Carlina łąka.png", StagingPath: testDAVUploadStaging, StagingSuffix: ".png", Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl"},
 		{ParentPath: testDAVUploadParent, FinalPath: testDAVUploadFinal, StagingPath: "/Shared Łódź/nested/.carlina-upload-4fhf7d97ff2e4cb7b4582d75", Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl"},
-		{ParentPath: testDAVUploadParent, FinalPath: "/Shared Łódź/Carlina%20łąka.jxl", StagingPath: testDAVUploadStaging, Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl"},
 		{ParentPath: testDAVUploadParent + "/", FinalPath: testDAVUploadFinal, StagingPath: testDAVUploadStaging, Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl"},
 		{ParentPath: testDAVUploadParent, FinalPath: testDAVUploadFinal, StagingPath: testDAVUploadStaging, Content: strings.NewReader(string(payload)), ContentLength: int64(len(payload)), MediaType: "image/jxl; charset=binary"},
 	} {

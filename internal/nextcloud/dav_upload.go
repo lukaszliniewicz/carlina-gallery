@@ -93,7 +93,6 @@ type DAVUploadResult struct {
 	ETag          string
 	FileID        string
 	ContentLength int64
-	MediaType     string
 }
 
 type davUploadInput struct {
@@ -249,7 +248,7 @@ func (client *Client) RecoverDAVUpload(ctx context.Context, userID, loginName st
 	if err != nil {
 		return DAVUploadResult{}, err
 	}
-	return client.recoverDAVUpload(ctx, userID, loginName, password, input, false)
+	return client.recoverDAVUpload(ctx, userID, loginName, password, input)
 }
 
 // RecoverLegacyDAVUpload fences a resumed ordinary intent against its exact
@@ -263,13 +262,12 @@ func (client *Client) RecoverLegacyDAVUpload(ctx context.Context, userID, loginN
 	if err != nil {
 		return DAVUploadResult{}, err
 	}
-	return client.recoverDAVUpload(ctx, userID, loginName, password, input, true)
+	return client.recoverDAVUpload(ctx, userID, loginName, password, input)
 }
 
 func (client *Client) recoverDAVUpload(ctx context.Context, userID, loginName string, password []byte,
-	input davUploadInput, legacyStaging bool,
+	input davUploadInput,
 ) (DAVUploadResult, error) {
-
 	final, finalErr := client.propfindDAVUploadObject(ctx, userID, loginName, password, input.finalPath)
 	staging, stagingErr := client.propfindDAVUploadObject(ctx, userID, loginName, password, input.stagingPath)
 
@@ -281,7 +279,7 @@ func (client *Client) recoverDAVUpload(ctx context.Context, userID, loginName st
 		}
 	}
 	if stagingErr == nil {
-		if err := verifyDAVUploadStagingObject(staging, input, legacyStaging); err != nil {
+		if err := verifyDAVUploadObject(staging, input); err != nil {
 			return DAVUploadResult{}, wrapDAVUploadError(DAVUploadStagePostMoveStagingVerify, ErrDAVConflict)
 		}
 	}
@@ -397,7 +395,7 @@ func validateDAVUploadInput(client *Client, userID, loginName string, password [
 
 func canonicalDAVUploadPath(value string) (string, error) {
 	canonical, err := NormalizeDAVPath(value)
-	if err != nil || canonical != value || strings.ContainsAny(canonical, "%?#") {
+	if err != nil || canonical != value {
 		return "", ErrInvalidResponse
 	}
 	return canonical, nil
@@ -409,9 +407,7 @@ func isDAVUploadDirectChild(parentPath, childPath string) bool {
 
 // DAVUploadStagingName derives the only permitted current staging basename for
 // one canonical final path, an opaque server-generated token, and a canonical
-// safe suffix selected from the resolved image descriptor. Keeping that suffix
-// on staging lets DAV servers infer getcontenttype without constraining the
-// user's final filename to have an extension.
+// safe suffix selected from the resolved image descriptor.
 func DAVUploadStagingName(finalPath, token, stagingSuffix string) (string, error) {
 	final, err := canonicalDAVUploadPath(finalPath)
 	if err != nil || final == "/" || isDAVUploadReservedPath(path.Dir(final)) ||
@@ -809,9 +805,11 @@ func (client *Client) resolveDAVUploadMove(userID, loginName string, password []
 	return DAVUploadResult{}, wrapDAVUploadError(DAVUploadStagePostMoveStagingVerify, ErrDAVUploadPending), false
 }
 
+// verifyDAVUploadObject does not look at the type that Nextcloud reports. It is
+// made from the name of the file, and is not the gallery's own type for RAW files
+// and formats that Nextcloud does not know.
 func verifyDAVUploadObject(object davUploadObject, input davUploadInput) error {
-	if object.entry.IsCollection || object.entry.ContentLength == nil || *object.entry.ContentLength != input.length ||
-		object.entry.MediaType != input.mediaType {
+	if object.entry.IsCollection || object.entry.ContentLength == nil || *object.entry.ContentLength != input.length {
 		return ErrDAVPrecondition
 	}
 	if input.sha256 == "" {
@@ -828,18 +826,6 @@ func verifyDAVUploadObject(object davUploadObject, input davUploadInput) error {
 	// SHA-256. The locally verified streaming digest is authoritative for input;
 	// a server-advertised SHA-256, when present, is an additional assertion.
 	return nil
-}
-
-// verifyDAVUploadStagingObject preserves strict staging verification for the
-// current suffixed format. Legacy extensionless staging may be reported as
-// application/octet-stream by Nextcloud; it is permitted only during the
-// explicit legacy fence and is still bound by length/hash checks before the
-// final object is strictly verified after MOVE.
-func verifyDAVUploadStagingObject(object davUploadObject, input davUploadInput, legacy bool) error {
-	if legacy && object.entry.MediaType == "application/octet-stream" {
-		input.mediaType = object.entry.MediaType
-	}
-	return verifyDAVUploadObject(object, input)
 }
 
 func davUploadSHA256(value string) (string, bool) {
@@ -871,7 +857,7 @@ func davUploadResult(entry DAVEntry) DAVUploadResult {
 	}
 	return DAVUploadResult{
 		Path: entry.Path, ETag: etag, FileID: entry.FileID,
-		ContentLength: *entry.ContentLength, MediaType: entry.MediaType,
+		ContentLength: *entry.ContentLength,
 	}
 }
 

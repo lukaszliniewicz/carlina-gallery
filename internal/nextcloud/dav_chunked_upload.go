@@ -56,7 +56,6 @@ type DAVChunkedUploadResult struct {
 	ETag          string
 	FileID        string
 	ContentLength int64
-	MediaType     string
 }
 
 type davChunkedUploadInput struct {
@@ -518,7 +517,7 @@ func (client *Client) verifyDAVChunkedUploadFinal(ctx context.Context, userID, l
 	if err != nil {
 		return DAVChunkedUploadResult{}, wrapDAVUploadError(DAVUploadStagePostMoveFinalVerify, err)
 	}
-	if err := verifyDAVUploadObject(object, davUploadInput{length: input.length, mediaType: input.mediaType, sha256: input.sha256}); err != nil {
+	if err := verifyDAVUploadObject(object, davUploadInput{length: input.length, sha256: input.sha256}); err != nil {
 		return DAVChunkedUploadResult{}, wrapDAVUploadError(DAVUploadStagePostMoveFinalVerify, err)
 	}
 	result := davUploadResult(object.entry)

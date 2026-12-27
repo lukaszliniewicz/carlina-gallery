@@ -17,7 +17,7 @@ import (
 
 const (
 	testDAVChunkedUploadID = "ac7fc5e8a3fb4a7ca15d74c82e5a82d4"
-	testDAVChunkedFinal    = "/Uploads/Łódź/Carlina łąka.jxl"
+	testDAVChunkedFinal    = "/Uploads/Łódź/100% #1 łąka?.jxl"
 )
 
 func TestUploadDAVFileChunkedV2PublishesNumericChunksWithVirtualChildrenAndVerifiedFinal(t *testing.T) {
@@ -30,7 +30,7 @@ func TestUploadDAVFileChunkedV2PublishesNumericChunksWithVirtualChildrenAndVerif
 		t.Fatal(err)
 	}
 	if result.Path != testDAVChunkedFinal || result.ETag != `"chunked-final-v1"` || result.FileID != "chunked-final" ||
-		result.ContentLength != int64(len(payload)) || result.MediaType != "image/jxl" {
+		result.ContentLength != int64(len(payload)) {
 		t.Fatalf("chunked upload result = %+v", result)
 	}
 	fixture.mu.Lock()
@@ -292,11 +292,6 @@ func TestDAVChunkedUploadValidationRejectsUnsafeInputs(t *testing.T) {
 		}(),
 		func() DAVChunkedUploadRequest {
 			copy := valid
-			copy.FinalPath = "/Uploads/Carlina%20escape.jxl"
-			return copy
-		}(),
-		func() DAVChunkedUploadRequest {
-			copy := valid
 			copy.FinalPath = "/Uploads/.carlina-upload-not-final"
 			return copy
 		}(),
@@ -425,7 +420,7 @@ func (fixture *davChunkedUploadFixture) handle(writer http.ResponseWriter, reque
 	assertTestAuthentication(fixture.t, request)
 	finalPath := "/nextcloud/remote.php/dav/files/canonical.user" + testDAVChunkedFinal
 	collectionPath := "/nextcloud/remote.php/dav/uploads/canonical.user/" + testDAVChunkedUploadID
-	destination := fixture.server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Uploads/%C5%81%C3%B3d%C5%BA/Carlina%20%C5%82%C4%85ka.jxl"
+	destination := fixture.server.URL + "/nextcloud/remote.php/dav/files/canonical.user/Uploads/%C5%81%C3%B3d%C5%BA/100%25%20%231%20%C5%82%C4%85ka%3F.jxl"
 	if request.Header.Get("Destination") != destination || request.Header.Get("OC-Total-Length") != strconvFormatInt(fixture.totalLength) {
 		fixture.t.Errorf("%s %s upload headers Destination=%q OC-Total-Length=%q", request.Method, request.URL.Path, request.Header.Get("Destination"), request.Header.Get("OC-Total-Length"))
 	}
@@ -436,7 +431,7 @@ func (fixture *davChunkedUploadFixture) handle(writer http.ResponseWriter, reque
 			writer.WriteHeader(http.StatusNotFound)
 			return
 		}
-		writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "chunked-final", etag: `"chunked-final-v1"`, mediaType: "image/jxl", length: int64(len(fixture.finalBody)), checksum: "sha256:" + testDAVUploadSHA256(fixture.finalBody)})
+		writeDAVUploadTestPropfind(writer, request, davUploadTestObject{fileID: "chunked-final", etag: `"chunked-final-v1"`, mediaType: "application/octet-stream", length: int64(len(fixture.finalBody)), checksum: "sha256:" + testDAVUploadSHA256(fixture.finalBody)})
 	case request.Method == "MKCOL" && request.URL.Path == collectionPath:
 		fixture.calls = append(fixture.calls, "MKCOL collection")
 		if fixture.collectionExists {

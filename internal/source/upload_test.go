@@ -37,21 +37,25 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.ParentPath != "/Photos/2026/Summer" || target.FinalPath != "/Photos/2026/Summer/Lake.jpg" ||
-		target.SelectionGeneration != 2 || target.SelectionDigest != selection.Digest() {
+	if target.ParentPath != "/Photos/2026/Summer" || target.FinalPath != "/Photos/2026/Summer/Lake.jpg" {
 		t.Fatalf("target = %+v", target)
 	}
 	for _, input := range []NextcloudUploadTargetInput{
 		{DestinationID: authority.destinationID, RelativeChild: "/../outside", Filename: "Lake.jpg"},
-		{DestinationID: authority.destinationID, RelativeChild: "/%2e%2e", Filename: "Lake.jpg"},
 		{DestinationID: authority.destinationID, RelativeChild: "/.carlina-upload-work", Filename: "Lake.jpg"},
 		{DestinationID: authority.destinationID, RelativeChild: "/2026", Filename: ".carlina-upload-work"},
-		{DestinationID: authority.destinationID, RelativeChild: "/2026", Filename: "Lake%2Ejpg"},
+		{DestinationID: authority.destinationID, RelativeChild: "/2026", Filename: "../Lake.jpg"},
 	} {
 		_, err := buildNextcloudUploadTarget(authority, input)
 		if !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("buildNextcloudUploadTarget(%+v) = %v", input, err)
 		}
+	}
+	ordinary, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
+		DestinationID: authority.destinationID, RelativeChild: "/50% off #2", Filename: "Where? %2e%2e.jpg",
+	})
+	if err != nil || ordinary.FinalPath != "/Photos/50% off #2/Where? %2e%2e.jpg" {
+		t.Errorf("a name with #, ? and %%: %+v, %v", ordinary, err)
 	}
 	excluded, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
 		DestinationID: authority.destinationID, RelativeChild: "/excluded", Filename: "Lake.jpg",
@@ -76,17 +80,13 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 func TestPublishNextcloudUploadUsesOnlyClosedTargetFacts(t *testing.T) {
 	t.Parallel()
 	target := NextcloudUploadTarget{
-		DestinationID:       nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
-		SourceBindingID:     "00000000-0000-4000-8000-000000000001",
-		LibraryID:           "00000000-0000-4000-8000-000000000002",
-		RelativeChild:       "/2026",
-		Filename:            "Lake.jpg",
-		ParentPath:          "/Photos/2026",
-		FinalPath:           "/Photos/2026/Lake.jpg",
-		AuthorityRevision:   1,
-		SelectionPolicyID:   "00000000-0000-4000-8000-000000000003",
-		SelectionGeneration: 1,
-		SelectionDigest:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		DestinationID:   nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
+		SourceBindingID: "00000000-0000-4000-8000-000000000001",
+		LibraryID:       "00000000-0000-4000-8000-000000000002",
+		RelativeChild:   "/2026",
+		Filename:        "Lake.jpg",
+		ParentPath:      "/Photos/2026",
+		FinalPath:       "/Photos/2026/Lake.jpg",
 	}
 	publisher := &uploadPublisherFake{}
 	credential := identity.ConnectorCredential{
@@ -137,7 +137,7 @@ func TestPublishNextcloudUploadRejectsUnverifiedAdapterOutcome(t *testing.T) {
 	t.Parallel()
 	target := NextcloudUploadTarget{FinalPath: "/Photos/Lake.jpg"}
 	publisher := &uploadPublisherFake{ordinaryResult: nextcloud.DAVUploadResult{
-		Path: "/Photos/Lake.jpg", ETag: `W/"weak"`, ContentLength: 1, MediaType: "image/jpeg",
+		Path: "/Photos/Lake.jpg", ETag: `W/"weak"`, ContentLength: 1,
 	}}
 	credential := identity.ConnectorCredential{Account: identity.ConnectorAccount{ExternalSubject: "nc-user"}, LoginName: "nc-login"}
 	_, err := publishNextcloudUpload(t.Context(), publisher, credential, target, NextcloudUploadPublishRequest{
@@ -153,7 +153,7 @@ func TestPublishNextcloudUploadResumesOrdinaryFinalWithoutReput(t *testing.T) {
 	t.Parallel()
 	target := NextcloudUploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/Lake.jpg"}
 	publisher := &uploadPublisherFake{recoveryResult: nextcloud.DAVUploadResult{
-		Path: target.FinalPath, ETag: `"recovered"`, FileID: "file-id", ContentLength: 11, MediaType: "image/jpeg",
+		Path: target.FinalPath, ETag: `"recovered"`, FileID: "file-id", ContentLength: 11,
 	}}
 	credential := identity.ConnectorCredential{
 		Account: identity.ConnectorAccount{ExternalSubject: "nc-user"}, LoginName: "nc-login",
@@ -194,10 +194,10 @@ func TestPublishNextcloudUploadFencesLegacyOrdinaryIdentityBeforeCurrentStaging(
 	}{
 		{name: "legacy staging only completes then current final is clean", publisher: &uploadPublisherFake{
 			legacyRecoveryResult: nextcloud.DAVUploadResult{
-				Path: target.FinalPath, ETag: `"legacy"`, ContentLength: 11, MediaType: "image/jpeg",
+				Path: target.FinalPath, ETag: `"legacy"`, ContentLength: 11,
 			},
 			recoveryResult: nextcloud.DAVUploadResult{
-				Path: target.FinalPath, ETag: `"current"`, ContentLength: 11, MediaType: "image/jpeg",
+				Path: target.FinalPath, ETag: `"current"`, ContentLength: 11,
 			},
 		}, wantCurrent: true},
 		{name: "both absent allows suffixed publication", publisher: &uploadPublisherFake{}, wantUpload: true, wantCurrent: true},
@@ -251,7 +251,7 @@ func TestPublishNextcloudUploadSupportsExtensionlessOrdinaryAndChunkedFinals(t *
 	})
 	t.Run("chunked remains extension agnostic", func(t *testing.T) {
 		publisher := &uploadPublisherFake{chunkedResult: nextcloud.DAVChunkedUploadResult{
-			Path: target.FinalPath, ETag: `"chunked"`, ContentLength: 11, MediaType: "image/jpeg",
+			Path: target.FinalPath, ETag: `"chunked"`, ContentLength: 11,
 		}}
 		result, err := publishNextcloudUpload(t.Context(), publisher, credential, target, NextcloudUploadPublishRequest{
 			Mode: NextcloudUploadPublishChunkedV2, UploadID: "0123456789abcdef0123456789abcdef", ChunkBytes: 5 << 20,
@@ -266,13 +266,9 @@ func TestPublishNextcloudUploadSupportsExtensionlessOrdinaryAndChunkedFinals(t *
 func TestValidateNextcloudUploadTargetAcceptsRootAndNestedImmediateChildren(t *testing.T) {
 	t.Parallel()
 	base := NextcloudUploadTarget{
-		DestinationID:       nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
-		SourceBindingID:     "00000000-0000-4000-8000-000000000001",
-		LibraryID:           "00000000-0000-4000-8000-000000000002",
-		AuthorityRevision:   1,
-		SelectionPolicyID:   "00000000-0000-4000-8000-000000000003",
-		SelectionGeneration: 1,
-		SelectionDigest:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		DestinationID:   nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
+		SourceBindingID: "00000000-0000-4000-8000-000000000001",
+		LibraryID:       "00000000-0000-4000-8000-000000000002",
 	}
 	for _, test := range []struct {
 		name      string
@@ -361,7 +357,7 @@ func TestVerifyPublishedNextcloudUploadPinsAndHashesFinalContent(t *testing.T) {
 				reader.body = body
 				reader.response = nextcloud.DAVFileResponse{
 					StatusCode: 200, Body: body, ContentLength: published.Bytes, TotalLength: published.Bytes,
-					ETag: published.ETag, MediaType: published.MediaType,
+					ETag: published.ETag, MediaType: "application/octet-stream",
 				}
 			}
 			result, err := verifyPublishedNextcloudUpload(t.Context(), reader, credential, target, published, expectedSHA256)
@@ -458,7 +454,6 @@ func (fake *uploadPublisherFake) UploadDAVFile(_ context.Context, _, _ string, _
 	}
 	return nextcloud.DAVUploadResult{
 		Path: request.FinalPath, ETag: `"verified"`, FileID: "file-id", ContentLength: request.ContentLength,
-		MediaType: request.MediaType,
 	}, nil
 }
 

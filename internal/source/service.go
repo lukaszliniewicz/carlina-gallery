@@ -725,7 +725,7 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 	publication := object.Publication
 	if !publication.Valid() {
 		var err error
-		publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
+		object, publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
 		if err != nil {
 			return NextcloudUploadReconcileResult{Publication: publication}, err
 		}
@@ -737,52 +737,57 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 
 // confirmEarlierNextcloudUpload supports only a retry hand-off whose
 // process-local publication has been lost. It reauthorizes the exact opaque
-// destination and asks the server of the account whether the file is still the
-// one that was uploaded. That can be long ago, and at another address. With
-// ErrChanged it returns the publication as well, because the server has said so.
+// destination and asks the server of the account whether the uploaded file is
+// still there. That can be long ago, and at another address, and somebody can have
+// edited the file since, so the object it returns is what the server says now.
+// With ErrChanged it returns the publication as well, because the server has said so.
 func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Context, session identity.Session,
 	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject,
-) (NextcloudPublication, error) {
+) (VerifiedNextcloudUploadObject, NextcloudPublication, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
 		NextcloudUploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
 	if err != nil {
-		return NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
+		return object, NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
 	}
 	if !sameNextcloudUploadTarget(target, current) {
-		return NextcloudPublication{}, ErrConflict
+		return object, NextcloudPublication{}, ErrConflict
 	}
 	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, authority.connectorID)
 	defer clearBytes(credential.AppPassword)
 	if err != nil {
 		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return NextcloudPublication{}, ErrNotFound
+			return object, NextcloudPublication{}, ErrNotFound
 		}
-		return NextcloudPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
+		return object, NextcloudPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
 	}
 	if !credentialMatchesNextcloudUploadAuthority(credential, authority) {
-		return NextcloudPublication{}, ErrConflict
+		return object, NextcloudPublication{}, ErrConflict
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return NextcloudPublication{}, err
+		return object, NextcloudPublication{}, err
 	}
 	client, ok := binding.DAV().(davStatter)
 	if !ok {
-		return NextcloudPublication{}, ErrNotFound
+		return object, NextcloudPublication{}, ErrNotFound
 	}
 	stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword,
 		nextcloud.DAVObjectStatRequest{Path: target.FinalPath})
 	if errors.Is(err, nextcloud.ErrDAVNotFound) {
-		return NextcloudPublication{binding: binding}, ErrChanged
+		return object, NextcloudPublication{binding: binding}, ErrChanged
 	}
 	if err != nil {
-		return NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
+		return object, NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
 	}
-	// Some uploads only learn the ETag.
-	if stat.ETag != object.ETag || stat.Bytes != object.Bytes || object.FileID != "" && stat.FileID != object.FileID {
-		return NextcloudPublication{binding: binding}, ErrChanged
+	same := stat.FileID == object.FileID
+	if object.FileID == "" { // some uploads only learn the ETag
+		same = stat.ETag == object.ETag && stat.Bytes == object.Bytes
 	}
-	return NextcloudPublication{binding: binding}, nil
+	if !same {
+		return object, NextcloudPublication{binding: binding}, ErrChanged
+	}
+	object.ETag, object.Bytes, object.ModifiedAt = stat.ETag, stat.Bytes, stat.ModifiedAt
+	return object, NextcloudPublication{binding: binding}, nil
 }
 
 func immediateDAVChild(parent, candidate string) bool {

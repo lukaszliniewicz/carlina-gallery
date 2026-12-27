@@ -175,17 +175,40 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || replay.SourceObjectID != first.SourceObjectID || replay.Materialization != first.Materialization {
 		t.Fatalf("ReconcileUploadedNextcloudObject(replay) = %+v, %v", replay, err)
 	}
-	dav.stat.ETag = `"upload-v2"`
-	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, VerifiedNextcloudUploadObject{
-		Path: target.FinalPath, FileID: "upload-file-1", ETag: `"upload-v2"`, Bytes: 42, MediaType: "image/jpeg",
-	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("changed verified facts error = %v", err)
+	// The file has arrived, so whatever happened to it or to the folder since is no
+	// reason to call the upload a failure.
+	for _, change := range []string{
+		`UPDATE carlina.source_objects SET etag = '"upload-v2"', modified_at = clock_timestamp(), permissions = 'RGDNVW' WHERE source_binding_id = $1::uuid`,
+		`UPDATE carlina.source_objects SET media_type = 'image/png' WHERE source_binding_id = $1::uuid`,
+		`UPDATE carlina.source_objects SET path = '/Photos/.carlina-upload-0123.jpg', name = '.carlina-upload-0123.jpg' WHERE source_binding_id = $1::uuid`,
+		`UPDATE carlina.source_objects SET state = 'missing', missing_at = clock_timestamp() WHERE source_binding_id = $1::uuid`,
+	} {
+		if _, err := pool.Exec(ctx, change, target.SourceBindingID); err != nil {
+			t.Fatal(err)
+		}
+		linked, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test")
+		if err != nil || linked.SourceObjectID != first.SourceObjectID {
+			t.Fatalf("after %s: %+v, %v", change, linked, err)
+		}
+		var path, state string
+		if err := pool.QueryRow(ctx, `SELECT path, state FROM carlina.source_objects WHERE source_object_id = $1::uuid`,
+			first.SourceObjectID).Scan(&path, &state); err != nil || path != target.FinalPath || state != "active" {
+			t.Fatalf("after %s the file is %s at %s, %v", change, state, path, err)
+		}
 	}
 	var objects int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.source_objects WHERE source_binding_id = $1::uuid`, target.SourceBindingID).Scan(&objects); err != nil || objects != 1 {
 		t.Fatalf("one upload made %d files, %v", objects, err)
 	}
+	imports := func() (requested int) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.source_materializations WHERE source_object_id = $1::uuid`,
+			first.SourceObjectID).Scan(&requested); err != nil {
+			t.Fatal(err)
+		}
+		return requested
+	}
+	before := imports()
 	policy, err := coordinator.CreateSelectionPolicy(ctx, session, grant.Grant.ID, CreateSelectionPolicyInput{Definition: SelectionDefinition{
 		Name: "Exclude root upload", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
 		Rules: []SelectionRule{{Action: SelectionExclude, Matcher: SelectionMatchExact, Pattern: "/Lake.jpg"}},
@@ -199,9 +222,8 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("policy-drift reconciliation error = %v", err)
 	}
-	var materializations int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.source_materializations WHERE source_object_id = $1::uuid`, first.SourceObjectID).Scan(&materializations); err != nil || materializations != 1 {
-		t.Fatalf("policy drift mutated materializations = %d, %v", materializations, err)
+	if after := imports(); after != before {
+		t.Fatalf("a file that is left out now was imported: %d imports, %d before", after, before)
 	}
 	if err := identities.RevokeSession(ctx, session, "test_cleanup", "source-upload-test"); err != nil {
 		t.Fatal(err)
