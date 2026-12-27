@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
@@ -121,8 +122,8 @@ func TestMapRuntimeGenesisMigrationPhasesPostgreSQL(t *testing.T) {
 	if documentCount != 1 {
 		t.Fatalf("replay map document count = %d, want 1", documentCount)
 	}
-	if _, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileDisabled}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("mismatched generation-one setup input = %v, want conflict", err)
+	if _, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileDisabled}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("mismatched generation-one input = %v, want conflict", err)
 	}
 
 	actor := mapRuntimeActor(t, ctx, pool)
@@ -159,14 +160,27 @@ func TestMapRuntimeGenesisMigrationPhasesPostgreSQL(t *testing.T) {
 	if got, want := phaseOrder, []string{"source", "map"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("post-successor phase order = %#v, want %#v", got, want)
 	}
-	setupReplay, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileDisabled})
-	if err != nil || setupReplay.ActivationGeneration != 2 || setupReplay.Document.DocumentID != successor.DocumentID {
-		t.Fatalf("post-successor setup replay = %#v, %v", setupReplay, err)
+	profileReplay, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileDisabled})
+	if err != nil || profileReplay.ActivationGeneration != 2 || profileReplay.Document.DocumentID != successor.DocumentID {
+		t.Fatalf("post-successor replay = %#v, %v", profileReplay, err)
 	}
 	public, err = repository.CurrentPublic(ctx)
 	if err != nil || !public.Enabled || !reflect.DeepEqual(public.OpenVector, successorInput.OpenVector) {
-		t.Fatalf("post-successor public authority = %#v, %v; installer input was adopted", public, err)
+		t.Fatalf("post-successor public authority = %#v, %v; initial input was adopted", public, err)
 	}
+}
+
+func synchronizeInitial(ctx context.Context, pool *pgxpool.Pool, input DocumentInput) (Snapshot, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer rollback(tx)
+	snapshot, err := SynchronizeInitialTx(ctx, tx, input)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return snapshot, tx.Commit(ctx)
 }
 
 func TestMapRuntimeAuthorityPostgreSQL(t *testing.T) {
@@ -205,15 +219,15 @@ func TestMapRuntimeAuthorityPostgreSQL(t *testing.T) {
 		Bounds: &[4]float64{math.Nextafter(10, 11), math.Nextafter(40, 41), math.Nextafter(21, 20), math.Nextafter(56, 55)}, MinZoom: &minZoom, MaxZoom: &maxZoom,
 	}})
 
-	genesis, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileDisabled})
+	genesis, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileDisabled})
 	if err != nil || genesis.ActivationGeneration != 1 || genesis.Document.Profile != ProfileDisabled {
-		t.Fatalf("SynchronizeInitial(disabled) = %#v, %v", genesis, err)
+		t.Fatalf("synchronizeInitial(disabled) = %#v, %v", genesis, err)
 	}
-	if replay, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileDisabled}); err != nil || replay.Document.DocumentID != genesis.Document.DocumentID {
-		t.Fatalf("SynchronizeInitial(replay) = %#v, %v", replay, err)
+	if replay, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileDisabled}); err != nil || replay.Document.DocumentID != genesis.Document.DocumentID {
+		t.Fatalf("synchronizeInitial(replay) = %#v, %v", replay, err)
 	}
-	if _, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileOpenVector, OpenVector: testOpenVector()}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("SynchronizeInitial(mismatched genesis) = %v, want conflict", err)
+	if _, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileOpenVector, OpenVector: testOpenVector()}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("synchronizeInitial(mismatched genesis) = %v, want conflict", err)
 	}
 	if genesis.Validation.ValidationID != 0 {
 		t.Fatalf("genesis invented ordinary validation %#v", genesis.Validation)
@@ -406,8 +420,8 @@ func TestMapRuntimeAuthorityPostgreSQL(t *testing.T) {
 			actor.UserID, actor.SessionID, document.DocumentID, valid.ValidationID, document.DocumentDigest, valid.ValidatorScopeDigest, valid.ObservationDigest)
 		return err
 	})
-	if replay, err := repository.SynchronizeInitial(ctx, DocumentInput{Profile: ProfileDisabled}); err != nil || replay.ActivationGeneration != 2 || replay.Document.DocumentID != document.DocumentID {
-		t.Fatalf("SynchronizeInitial(after successor) = %#v, %v", replay, err)
+	if replay, err := synchronizeInitial(ctx, pool, DocumentInput{Profile: ProfileDisabled}); err != nil || replay.ActivationGeneration != 2 || replay.Document.DocumentID != document.DocumentID {
+		t.Fatalf("synchronizeInitial(after successor) = %#v, %v", replay, err)
 	}
 
 	start := make(chan struct{})

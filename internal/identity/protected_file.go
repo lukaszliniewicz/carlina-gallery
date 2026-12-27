@@ -24,8 +24,8 @@ var (
 )
 
 // readProtectedCredentialReference opens a bounded, service-private file
-// without returning its host path or operating-system error text. Linux and
-// WSL2 use a no-follow, nonblocking descriptor opener; other platforms use a
+// without returning its host path or operating-system error text. Linux
+// uses a no-follow, nonblocking descriptor opener; other platforms use a
 // conservative pre/post identity check implemented in the platform file.
 func readProtectedCredentialReference(reference string, maximum int64) ([]byte, error) {
 	return readProtectedCredentialReferenceWithReader(reference, maximum, readBoundedProtectedCredentialReference)
@@ -141,7 +141,7 @@ func validProtectedCredentialReference(info os.FileInfo, maximum int64) bool {
 	}
 	// Windows does not expose a portable ACL privacy bit through FileMode. The
 	// non-Linux opener remains deliberately conservative (pre/post identity and
-	// type validation), but does not claim the Linux/WSL2 atomic no-follow,
+	// type validation), but does not claim the Linux atomic no-follow,
 	// nonblocking guarantee or Windows ACL qualification.
 	return runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0
 }

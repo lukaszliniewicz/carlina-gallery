@@ -4,7 +4,6 @@ package sourceconfig
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -13,12 +12,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testpg"
 )
 
-func TestInitialNextcloudRuntimeAuthorityAgainstPostgreSQL(t *testing.T) {
+func TestExistingNextcloudSelectionAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testpg.Empty(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		// The setup phase keeps the advisory lock and its transaction on one
+		// The migration phase keeps the advisory lock and its transaction on one
 		// pinned connection. Exercise that path with the smallest possible pool
 		// so an accidental callback pool reacquisition deadlocks deterministically.
 		MaxConnections: 1, MinConnections: 0, ConnectTimeout: 5 * time.Second,
@@ -27,25 +26,30 @@ func TestInitialNextcloudRuntimeAuthorityAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	origins := []string{"https://cloud.example.test"}
-	if _, err := database.ApplyMigrationsWithPhase(ctx, pool, 16, func(phaseCtx context.Context, tx pgx.Tx) error {
-		return SynchronizeInitialTx(phaseCtx, tx, origins)
-	}); err != nil {
+	const origin = "https://cloud.example.test"
+	selected := false
+	phase := database.MigrationPhase{Version: 16, Apply: func(phaseCtx context.Context, tx pgx.Tx) error {
+		if !selected {
+			if err := selectOrigin(phaseCtx, tx, origin); err != nil {
+				return err
+			}
+			selected = true
+		}
+		return InitializeEmptyIfFreshTx(phaseCtx, tx)
+	}}
+	if _, err := database.ApplyMigrationsWithPhases(ctx, pool, []database.MigrationPhase{phase}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := ReadActive(ctx, pool)
-	if err != nil || !first.Active || first.Generation < 1 || first.Origin != origins[0] {
+	if err != nil || !first.Active || first.Generation < 1 || first.Origin != origin {
 		t.Fatalf("first active snapshot = %#v, %v", first, err)
 	}
-	if err := SynchronizeInitial(ctx, pool, origins); err != nil {
-		t.Fatalf("exact rerun error = %v", err)
+	if _, err := database.ApplyMigrationsWithPhases(ctx, pool, []database.MigrationPhase{phase}); err != nil {
+		t.Fatalf("rerun error = %v", err)
 	}
 	second, err := ReadActive(ctx, pool)
 	if err != nil || second != first {
 		t.Fatalf("rerun snapshot = %#v, %v, want %#v", second, err, first)
-	}
-	if err := SynchronizeInitial(ctx, pool, []string{"https://other.example.test"}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("mismatched rerun error = %v", err)
 	}
 	var allowedCount, revisionCount int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.nextcloud_allowed_origins`).Scan(&allowedCount); err != nil {
@@ -69,6 +73,26 @@ func TestInitialNextcloudRuntimeAuthorityAgainstPostgreSQL(t *testing.T) {
 	}
 }
 
+// selectOrigin writes a selection as schema 16 stored it, before origins had
+// revisions of their own.
+func selectOrigin(ctx context.Context, tx pgx.Tx, origin string) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.nextcloud_allowed_origins (origin, ordinal) VALUES ($1, 1)`, origin); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		WITH revision AS (
+			INSERT INTO carlina.nextcloud_runtime_revisions (origin) VALUES ($1) RETURNING revision_id, generation
+		)
+		UPDATE carlina.installation
+		SET nextcloud_authority_initialized = true,
+		    nextcloud_runtime_revision_id = revision.revision_id,
+		    nextcloud_runtime_generation = revision.generation,
+		    nextcloud_runtime_origin = $1
+		FROM revision
+		WHERE singleton AND NOT nextcloud_authority_initialized`, origin)
+	return err
+}
+
 func TestInitializeEmptyIfFreshAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testpg.Empty(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -78,7 +102,7 @@ func TestInitializeEmptyIfFreshAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := database.ApplyMigrationsWithPhase(ctx, pool, 16, InitializeEmptyIfFreshTx); err != nil {
+	if _, err := database.ApplyMigrationsWithPhases(ctx, pool, []database.MigrationPhase{{Version: 16, Apply: InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("phased empty migration: %v", err)
 	}
 	snapshot, err := ReadActive(ctx, pool)

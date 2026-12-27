@@ -9,14 +9,13 @@ import (
 const validUUID = "018f0c6e-6e55-7c68-91cc-9f50c5f09ba8"
 
 var (
-	_ func(string, int64) (string, error)                 = RuntimeMaterial
-	_ func(string) (string, error)                        = NextcloudFlow
-	_ func(string) (string, error)                        = NextcloudOriginValidationFlow
-	_ func(string) (string, error)                        = NextcloudConnector
-	_ func(string) (string, error)                        = NextcloudCleanup
-	_ func(string, int64, string) (string, error)         = GenerationAttestation
-	_ func(string, int64, string) (string, error)         = RestoreProof
-	_ func(string, string, int64, string) (string, error) = BackupManifest
+	_ func(string, int64) (string, error)         = RuntimeMaterial
+	_ func(string) (string, error)                = NextcloudFlow
+	_ func(string) (string, error)                = NextcloudOriginValidationFlow
+	_ func(string) (string, error)                = NextcloudConnector
+	_ func(string) (string, error)                = NextcloudCleanup
+	_ func(string, int64, string) (string, error) = GenerationAttestation
+	_ func(string, int64, string) (string, error) = RestoreProof
 )
 
 func TestConstructorsReturnExactPurposes(t *testing.T) {

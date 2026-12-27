@@ -105,7 +105,7 @@ linux-amd64: web-build
 clean:
 	rm -rf bin dist web/build web/.svelte-kit
 
-# Disposable current-version development, separate from release qualification.
+# Disposable development environment.
 .PHONY: dev-up dev-status dev-stop dev-reset dev-seed dev-smoke dev-test dev-web
 dev-up:
 	python3 scripts/dev.py up

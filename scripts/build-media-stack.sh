@@ -6,8 +6,7 @@ set -euo pipefail
 
 # A direct operator invocation is still deterministic: do not inherit a
 # developer PATH, language/build flags, or proxy configuration into downloads
-# and compiler resolution. The protected Go wrapper will eventually invoke this
-# through a signed release payload; until then it deliberately remains disabled.
+# and compiler resolution.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 export LANG=C
@@ -592,8 +591,7 @@ cleanup_abandoned_stages_in_parent() {
   local -a stages
 
   # This helper accepts a non-fixed parent only for the internal layout test.
-  # Production reaches it exclusively through cleanup_abandoned_stages(), with
-  # the initial coordinator's common setup lock already held.
+  # Production reaches it exclusively through cleanup_abandoned_stages().
   is_canonical_absolute_path "${parent}" && directory_is_secure_for_invoker "${parent}" || return 1
   [[ "${parent}" == "${EXEC_PARENT}" || "${CARLINA_MEDIA_STACK_LAYOUT_SELF_TEST:-0}" == "1" ]] || return 1
   if ! shopt -q nullglob; then
@@ -1296,7 +1294,7 @@ run_layout_self_test() {
   final="${parent}/final"
   mkdir --mode 0755 -- "${parent}"
   trap 'rm -rf --one-file-system -- "${test_root}"' EXIT
-  # Exercise the same source-boundary predicate used before production setup
+  # Exercise the same source-boundary predicate used in production
   # without requiring real sudo or ownership changes in the offline fixture.
   source_fixture="${test_root}/source-fixture"
   source_fixture_link="${test_root}/source-fixture-link"

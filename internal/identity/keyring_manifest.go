@@ -15,39 +15,6 @@ type previousCredentialKeyReference struct {
 	file  string
 }
 
-// CredentialKeyReference is a host-local protected-file reference used by the
-// setup backup boundary. It is never an API projection or log value.
-type CredentialKeyReference struct {
-	KeyID string
-	File  string
-}
-
-// LoadCredentialKeyReferences validates the complete keyring and returns its
-// active-plus-previous protected file references in stable manifest order.
-// Callers must keep the returned paths within a root-only control plane.
-func LoadCredentialKeyReferences(activeFile, activeID, previousManifestFile string) ([]CredentialKeyReference, error) {
-	if _, err := LoadCredentialKeyring(activeFile, activeID, previousManifestFile); err != nil {
-		return nil, err
-	}
-	result := []CredentialKeyReference{{KeyID: activeID, File: activeFile}}
-	if strings.TrimSpace(previousManifestFile) == "" {
-		return result, nil
-	}
-	document, err := readProtectedCredentialReference(previousManifestFile, maximumPreviousKeyManifestBytes)
-	if err != nil {
-		return nil, fmt.Errorf("previous credential key manifest cannot be loaded: %w", err)
-	}
-	defer wipeSecretBytes(document)
-	entries, err := decodePreviousCredentialKeyManifest(document, activeID)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		result = append(result, CredentialKeyReference{KeyID: entry.keyID, File: entry.file})
-	}
-	return result, nil
-}
-
 // LoadCredentialKeyring loads the compatibility active key and the bounded
 // protected previous-key manifest. An empty previousManifestFile deliberately
 // preserves active-only installations. Key paths and bytes never leave this

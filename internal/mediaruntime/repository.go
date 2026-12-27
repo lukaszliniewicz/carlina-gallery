@@ -285,7 +285,7 @@ func (repository *Repository) ResolveActive(ctx context.Context) (Snapshot, erro
 }
 
 // ProfileForValidation returns one immutable current-version profile only to a
-// current administrator. Setup uses it to bind the native probe to the exact
+// current administrator. Validation uses it to bind the native probe to the exact
 // staged resource contract before recording any validation fact.
 func (repository *Repository) ProfileForValidation(ctx context.Context, actor Actor, profileID string) (Profile, error) {
 	if repository == nil || repository.pool == nil || !validUUID(profileID) {

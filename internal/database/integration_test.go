@@ -17,6 +17,15 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
+// failedMigration returns the version of the migration that err comes from.
+func failedMigration(err error) int64 {
+	var failed *migrationApplyError
+	if !errors.As(err, &failed) {
+		return 0
+	}
+	return failed.version
+}
+
 func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	databaseURL := testpg.Empty(t)
 
@@ -224,9 +233,8 @@ func TestApplyMigrationsAttributesMigration46FailureAndRetries(t *testing.T) {
 	if _, err := ApplyMigrations(ctx, pool); err == nil {
 		t.Fatal("ApplyMigrations() error = nil, want migration-46 collision")
 	} else {
-		version, ok := MigrationApplyVersion(err)
-		if !ok || version != 46 {
-			t.Fatalf("MigrationApplyVersion() = %d, %v for error %v", version, ok, err)
+		if version := failedMigration(err); version != 46 {
+			t.Fatalf("failed migration = %d for error %v", version, err)
 		}
 		if strings.Contains(err.Error(), collisionTable) || strings.Contains(err.Error(), "collision_marker") {
 			t.Fatalf("migration failure leaked raw collision detail: %q", err)
@@ -977,8 +985,7 @@ func TestMigration15RejectsRefreshTokenUpgrade(t *testing.T) {
 
 	err = applyMigrationsThrough(ctx, pool, 15)
 	var postgresError *pgconn.PgError
-	version, versionKnown := MigrationApplyVersion(err)
-	if !versionKnown || version != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot upgrade connector refresh_token credentials") {
+	if failedMigration(err) != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot upgrade connector refresh_token credentials") {
 		t.Fatalf("ApplyMigrations(refresh-token upgrade) error = %v, want explicit safe rejection", err)
 	}
 	plan := inspectMigrationsThrough(t, ctx, pool, 15)
@@ -1016,8 +1023,7 @@ func TestMigration15RejectsMixedRetainedKeyUpgrade(t *testing.T) {
 
 	err = applyMigrationsThrough(ctx, pool, 15)
 	var postgresError *pgconn.PgError
-	version, versionKnown := MigrationApplyVersion(err)
-	if !versionKnown || version != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot infer credential key authority") {
+	if failedMigration(err) != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot infer credential key authority") {
 		t.Fatalf("ApplyMigrations(mixed retained keys) error = %v, want explicit authority-inference rejection", err)
 	}
 	plan := inspectMigrationsThrough(t, ctx, pool, 15)

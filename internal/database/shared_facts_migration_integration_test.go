@@ -48,8 +48,8 @@ func TestMigration95RefusesPopulated94(t *testing.T) {
 	if !errors.As(err, &postgres) || postgres.Code != "55000" || !strings.Contains(postgres.Message, "current-version rebuild") {
 		t.Fatalf("migration95 refusal=%v", err)
 	}
-	if version, ok := MigrationApplyVersion(err); !ok || version != 95 {
-		t.Fatalf("refusal version=%d known=%t", version, ok)
+	if version := failedMigration(err); version != 95 {
+		t.Fatalf("refusal version=%d", version)
 	}
 	var factTable, runPreserved bool
 	var version int64

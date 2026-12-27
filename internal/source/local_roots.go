@@ -19,7 +19,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/setup"
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
 )
@@ -162,51 +161,6 @@ func LoadLocalRootsWithOptions(manifestPath string, options LocalRootOptions, ma
 		return nil, fmt.Errorf("local source root manifest exceeds 128 roots")
 	}
 	return loadLocalRootEntries(manifest.Roots, options, managedPaths, openLocalRoot)
-}
-
-// LoadLocalRootsFromSetupDocument opens the canonical, sealed setup authority
-// as local_readonly roots. It never parses legacy JSON or attempts fallback:
-// a stale or malformed setup document is an authority failure, not a request
-// to interpret a different file format.
-func LoadLocalRootsFromSetupDocument(document setup.LocalRootManifestDocument, managedPaths ...string) (*LocalRoots, error) {
-	return LoadLocalRootsFromSetupDocumentWithOptions(document, LocalRootOptions{MaximumFileBytes: defaultOriginalMaxBytes}, managedPaths...)
-}
-
-// LoadLocalRootsFromSetupDocumentWithOptions is the explicit-bounds form of
-// LoadLocalRootsFromSetupDocument. The returned LocalRoots retains only
-// confined root descriptors; HostPath stays internal to this loading step.
-func LoadLocalRootsFromSetupDocumentWithOptions(document setup.LocalRootManifestDocument, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {
-	encoded, err := setup.MarshalLocalRootManifestDocument(document)
-	if err != nil {
-		return nil, fmt.Errorf("validate setup local source authority: %w", err)
-	}
-	// Reparse the canonical bytes so the root slice used below is owned by this
-	// call. A caller cannot validate one sealed slice then mutate that shared
-	// backing array before descriptors are opened.
-	document, err = setup.ParseLocalRootManifestDocument(encoded)
-	if err != nil {
-		return nil, fmt.Errorf("reparse setup local source authority: %w", err)
-	}
-	options, err = normalizeLocalRootOptions(options)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]LocalRootManifestEntry, len(document.Roots))
-	for index, root := range document.Roots {
-		entries[index] = LocalRootManifestEntry{ID: root.ID, Label: root.Label, HostPath: root.HostPath}
-	}
-	return loadLocalRootEntries(entries, options, managedPaths, openLocalRoot)
-}
-
-// ValidateLocalRootsFromSetupDocument performs the same confined descriptor
-// proof as the runtime loader and closes the descriptors before returning. It
-// is intentionally a validation helper, not a host-path listing or browser.
-func ValidateLocalRootsFromSetupDocument(document setup.LocalRootManifestDocument, managedPaths ...string) error {
-	roots, err := LoadLocalRootsFromSetupDocument(document, managedPaths...)
-	if err != nil {
-		return err
-	}
-	return roots.Close()
 }
 
 func normalizeLocalRootOptions(options LocalRootOptions) (LocalRootOptions, error) {

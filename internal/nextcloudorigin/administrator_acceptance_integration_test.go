@@ -326,9 +326,7 @@ func openSchema68AdministratorTest(t *testing.T, maxConnections int32) (context.
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := database.ApplyMigrationsWithPhase(ctx, pool, 16, func(phaseCtx context.Context, tx pgx.Tx) error {
-		return sourceconfig.SynchronizeInitialTx(phaseCtx, tx, []string{})
-	}); err != nil {
+	if _, err := database.ApplyMigrationsWithPhases(ctx, pool, []database.MigrationPhase{{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	return ctx, pool
