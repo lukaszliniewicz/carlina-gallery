@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 )
 
 func TestAFailedRestoreLeavesThePhotoInTheTrash(t *testing.T) {
@@ -34,6 +35,16 @@ func TestAFailedRestoreLeavesThePhotoInTheTrash(t *testing.T) {
 	page, err := repository.Trash(ctx, photo.Actor, TrashOptions{Limit: 10})
 	if err != nil || len(page.Items) != 1 || page.Items[0].AssetID != photo.AssetID {
 		t.Fatalf("Trash() after a failed restore = %+v, %v", page, err)
+	}
+	keeper, err := retention.NewRepository(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := retention.Actor{UserID: photo.Actor.UserID, SessionID: photo.Actor.SessionID, CSRFHash: photo.Actor.CSRFHash, RequestID: "failed-restore"}
+	if held, err := keeper.ApplyHold(ctx, actor, retention.HoldInput{
+		AssetID: photo.AssetID, ExpectedRevisionID: photo.RevisionID, Operation: retention.ApplyHold, IdempotencyKey: "failed-restore",
+	}); err != nil || !held.Held {
+		t.Fatalf("ApplyHold() after a failed restore = %+v, %v", held, err)
 	}
 	operations.run(operations.request(Restore, 4), holdTerminalAdapter{})
 	if state := directLifecycleState(t, ctx, pool, photo.AssetID); state.state != string(Active) {
