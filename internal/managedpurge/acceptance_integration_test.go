@@ -65,6 +65,13 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 	// A 64-blob immutable history proves the worker's one-marker continuation
 	// does not shortcut the frozen whole-plan fence or leave later originals.
 	f := newPurgeFixture(t, ctx, pool, 64)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with)
+		SELECT gen_random_uuid(), asset.library_id, asset.asset_id, asset.current_revision_id, library.original_store_id, size, 24, 16, 100, repeat('a', 64), 1
+		FROM carlina.assets AS asset JOIN carlina.libraries AS library USING (library_id), unnest(ARRAY['small', 'medium']) AS size
+		WHERE asset.asset_id = $1::uuid`, f.asset); err != nil {
+		t.Fatal(err)
+	}
 	confirm, err := svc.CreateConfirmation(ctx, f.actor, ConfirmationInput{AssetID: f.asset, ExpectedRevisionID: f.revision, ExpectedLifecycleGeneration: 2, ExpectedPolicyGeneration: 0, ExpectedHoldGeneration: 0})
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +125,10 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 		if _, err = f.store.Stat(ctx, key); !errors.Is(err, storage.ErrObjectNotFound) {
 			t.Fatalf("purged store object stat=%v", err)
 		}
+	}
+	var previews, files int
+	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.previews), (SELECT count(*) FROM carlina.preview_files_to_delete)`).Scan(&previews, &files); err != nil || previews != 0 || files != 2 {
+		t.Fatalf("after the purge %d previews are left and %d files are to be deleted, want 0 and 2: %v", previews, files, err)
 	}
 	if _, err = svc.Apply(ctx, f.actor, CommandInput{AssetID: f.asset, ConfirmationToken: confirm.Token, Acknowledgement: "PURGE", IdempotencyKey: "purge-history"}); err != nil {
 		t.Fatalf("exact replay=%v", err)

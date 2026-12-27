@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -416,6 +417,9 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, in purgeIntent) err
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE carlina.assets SET state='purged',purged_at=clock_timestamp(),lifecycle_generation=lifecycle_generation+1,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND lifecycle_purge_id=$2::uuid AND state='purge_pending'`, in.asset, in.id); err != nil {
+		return err
+	}
+	if err := previews.Forget(ctx, tx, []string{in.asset}); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.managed_purge_events(purge_id,asset_id,library_id,transition,generation) VALUES($1::uuid,$2::uuid,$3::uuid,'completed',$4)`, in.id, in.asset, in.library, in.generation+1); err != nil {
