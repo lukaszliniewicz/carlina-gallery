@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -358,7 +359,7 @@ func probeCodecs(
 		return report
 	}
 	report.Tool.Status = "ok"
-	report.LibRaw = probeLibRaw(probeContext, runner, command, options.LibRawCapabilitiesCommand)
+	report.LibRaw = probeLibRaw(probeContext, runner, command, cmp.Or(options.LibRawCapabilitiesCommand, "carlina-libraw-capabilities"))
 	if suite == DoctorSuiteRelease && report.LibRaw.CaptureMetadataContract != RawCaptureMetadataContract {
 		report.LibRaw.Status = "error"
 		report.LibRaw.Message = "LibRaw capture metadata contract is unavailable"
@@ -430,7 +431,7 @@ func probeLibRaw(
 	ctx context.Context,
 	runner commandRunner,
 	vipsCommand string,
-	configuredHelperCommand string,
+	helperCommand string,
 ) LibRawProbe {
 	probe := LibRawProbe{Status: "error"}
 	issues := make([]string, 0, 3)
@@ -449,29 +450,24 @@ func probeLibRaw(
 		issues = append(issues, "vips dcrawload loader is not registered")
 	}
 
-	helperCommand, ok := libRawCapabilitiesCommand(vipsCommand, configuredHelperCommand)
-	if !ok {
-		issues = append(issues, "LibRaw capabilities command must be explicit unless --vips-command names carlina-vips")
+	helperOutput, helperErr := runner.Run(ctx, helperCommand)
+	if helperErr != nil {
+		issues = append(issues, boundedProbeError(ctx, "LibRaw capabilities helper failed"))
 	} else {
-		helperOutput, helperErr := runner.Run(ctx, helperCommand)
-		if helperErr != nil {
-			issues = append(issues, boundedProbeError(ctx, "LibRaw capabilities helper failed"))
+		payload, parseErr := parseLibRawCapabilities(helperOutput)
+		if parseErr != nil {
+			issues = append(issues, "LibRaw capabilities helper output is invalid")
 		} else {
-			payload, parseErr := parseLibRawCapabilities(helperOutput)
-			if parseErr != nil {
-				issues = append(issues, "LibRaw capabilities helper output is invalid")
-			} else {
-				probe.CaptureMetadataContract = payload.CaptureMetadataContract
-				probe.Version = payload.Version
-				probe.VersionNumber = payload.VersionNumber
-				probe.Capabilities = payload.Capabilities
-				probe.ZLIB = payload.ZLIB
-				probe.JPEG = payload.JPEG
-				probe.DNGSDK = payload.DNGSDK
-				probe.RAWSPEED = payload.RAWSPEED
-				probe.X3FTOOLS = payload.X3FTOOLS
-				probe.CompressedDNGSupported = payload.DNGSDK
-			}
+			probe.CaptureMetadataContract = payload.CaptureMetadataContract
+			probe.Version = payload.Version
+			probe.VersionNumber = payload.VersionNumber
+			probe.Capabilities = payload.Capabilities
+			probe.ZLIB = payload.ZLIB
+			probe.JPEG = payload.JPEG
+			probe.DNGSDK = payload.DNGSDK
+			probe.RAWSPEED = payload.RAWSPEED
+			probe.X3FTOOLS = payload.X3FTOOLS
+			probe.CompressedDNGSupported = payload.DNGSDK
 		}
 	}
 
@@ -481,18 +477,6 @@ func probeLibRaw(
 	}
 	probe.Message = strings.Join(issues, "; ")
 	return probe
-}
-
-func libRawCapabilitiesCommand(vipsCommand string, configuredCommand string) (string, bool) {
-	configuredCommand = strings.TrimSpace(configuredCommand)
-	if configuredCommand != "" {
-		return configuredCommand, true
-	}
-	vipsCommand = strings.TrimSpace(vipsCommand)
-	if filepath.Base(filepath.Clean(vipsCommand)) != "carlina-vips" {
-		return "", false
-	}
-	return filepath.Join(filepath.Dir(vipsCommand), "carlina-libraw-capabilities"), true
 }
 
 func rawConfigEnabled(output []byte) bool {

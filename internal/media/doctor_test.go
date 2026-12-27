@@ -215,32 +215,6 @@ func TestBoundedOutputTruncatesWithoutShortWrite(t *testing.T) {
 	}
 }
 
-func TestLibRawCapabilitiesCommandOnlyDerivesForPrivateWrapper(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		vips       string
-		configured string
-		want       string
-		ok         bool
-	}{
-		{name: "private wrapper", vips: "/var/tmp/stack/bin/carlina-vips", want: "/var/tmp/stack/bin/carlina-libraw-capabilities", ok: true},
-		{name: "wrapper on PATH", vips: "carlina-vips", want: "carlina-libraw-capabilities", ok: true},
-		{name: "system vips", vips: "/usr/bin/vips", ok: false},
-		{name: "explicit command", vips: "/usr/bin/vips", configured: "/opt/private/caps", want: "/opt/private/caps", ok: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			got, ok := libRawCapabilitiesCommand(test.vips, test.configured)
-			if got != test.want || ok != test.ok {
-				t.Fatalf("libRawCapabilitiesCommand(%q, %q) = %q, %t; want %q, %t", test.vips, test.configured, got, ok, test.want, test.ok)
-			}
-		})
-	}
-}
-
 func TestParseLibRawCapabilitiesRequiresExactBoundedPayload(t *testing.T) {
 	t.Parallel()
 
@@ -292,11 +266,6 @@ func TestProbeCodecsFailsClosedForRawGates(t *testing.T) {
 		want     string
 		toolWant bool
 	}{
-		{
-			name:    "missing explicit helper for non-private vips",
-			options: DoctorOptions{VIPSCommand: "test-vips"},
-			want:    "must be explicit",
-		},
 		{
 			name:    "malformed helper version",
 			options: DoctorOptions{VIPSCommand: "test-vips", LibRawCapabilitiesCommand: "test-libraw-capabilities"},

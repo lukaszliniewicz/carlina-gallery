@@ -42,7 +42,7 @@ services:
   api:
     build:
       context: ..
-      dockerfile: dev/media.Dockerfile
+      target: runtime
     image: ${COMPOSE_PROJECT_NAME}-media:local
     cpus: 1
     mem_limit: 1g
@@ -82,13 +82,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test:
-        - CMD
-        - python3
-        - -c
-        - >-
-          import urllib.request;
-          urllib.request.urlopen('http://127.0.0.1:${CARLINA_DEV_PORT:-8088}/api/v1/health/ready', timeout=2).read()
+      test: ["CMD", "/usr/local/bin/galleryd", "health"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -149,12 +143,6 @@ services:
       - --watch
       - --max-jobs
       - "64"
-      - --vips-command
-      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-vips
-      - --vipsheader-command
-      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-vipsheader
-      - --libraw-capabilities-command
-      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-libraw-capabilities
     environment:
       CARLINA_ENVIRONMENT: development
       CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
