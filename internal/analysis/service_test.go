@@ -61,7 +61,6 @@ func TestReadImageVerifiesExactBytesAndReauthorizes(t *testing.T) {
 	}
 }
 func TestReadImageRejectsWhatHasChanged(t *testing.T) {
-	unavailable := errors.New("the disk is gone")
 	for name, test := range map[string]struct {
 		change func(*inputAuthorityStub, *pictureStoreStub)
 		want   error
@@ -69,7 +68,9 @@ func TestReadImageRejectsWhatHasChanged(t *testing.T) {
 		"other bytes":  {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.body[0] ^= 1 }, nil},
 		"more bytes":   {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.body = append(pictures.body, 1) }, nil},
 		"missing file": {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.err = storage.ErrObjectNotFound }, ErrInputNotReady},
-		"unavailable":  {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.err = unavailable }, unavailable},
+		"unavailable": {func(_ *inputAuthorityStub, pictures *pictureStoreStub) {
+			pictures.err = errors.New("open /private/file")
+		}, ErrInputNotReady},
 		"another picture": {func(authority *inputAuthorityStub, _ *pictureStoreStub) {
 			authority.after = func(ticket *InputTicket) error { ticket.Picture.ID = "another"; return nil }
 		}, ErrConflict},
