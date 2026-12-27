@@ -43,29 +43,27 @@ type Config struct {
 	LocalSourceRootsFile        string
 	// PhotoDirectory holds the folders that administrators may add as sources,
 	// one mount each. LocalSourceRootsFile lists them explicitly instead.
-	PhotoDirectory             string
-	NextcloudConcurrency       int32
-	NextcloudCleanupInterval   time.Duration
-	NextcloudSchedulerInterval time.Duration
-	NextcloudScheduleBatch     int32
-	CredentialKeyFile          string
-	AuthCookieSecure           bool
-	AuthSessionIdle            time.Duration
-	AuthSessionAbsolute        time.Duration
-	AuthMapFilterTTL           time.Duration
-	AuthPasswordConcurrency    int32
-	AuthLoginFailureLimit      int32
-	AuthLoginLockDuration      time.Duration
-	DatabaseConnect            time.Duration
-	DatabaseHealth             time.Duration
-	LogFormat                  string
-	ObservabilityAddress       string
-	ObservabilityProfiling     bool
-	ReadHeaderTimeout          time.Duration
-	ReadTimeout                time.Duration
-	WriteTimeout               time.Duration
-	IdleTimeout                time.Duration
-	ShutdownTimeout            time.Duration
+	PhotoDirectory           string
+	NextcloudConcurrency     int32
+	NextcloudCleanupInterval time.Duration
+	CredentialKeyFile        string
+	AuthCookieSecure         bool
+	AuthSessionIdle          time.Duration
+	AuthSessionAbsolute      time.Duration
+	AuthMapFilterTTL         time.Duration
+	AuthPasswordConcurrency  int32
+	AuthLoginFailureLimit    int32
+	AuthLoginLockDuration    time.Duration
+	DatabaseConnect          time.Duration
+	DatabaseHealth           time.Duration
+	LogFormat                string
+	ObservabilityAddress     string
+	ObservabilityProfiling   bool
+	ReadHeaderTimeout        time.Duration
+	ReadTimeout              time.Duration
+	WriteTimeout             time.Duration
+	IdleTimeout              time.Duration
+	ShutdownTimeout          time.Duration
 }
 
 // LookupEnv matches os.LookupEnv and makes configuration loading deterministic
@@ -134,9 +132,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.BrowserUploadConcurrency, err = readInt32(lookup, "CARLINA_BROWSER_UPLOAD_CONCURRENCY", 2); err != nil {
 		return Config{}, err
 	}
-	if cfg.NextcloudScheduleBatch, err = readInt32(lookup, "CARLINA_NEXTCLOUD_SCHEDULE_BATCH", 20); err != nil {
-		return Config{}, err
-	}
 	// Browsers keep secure cookies only for https, and many home networks have none.
 	secureDefault := strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://")
 	if cfg.AuthCookieSecure, err = readBool(lookup, "CARLINA_AUTH_COOKIE_SECURE", secureDefault); err != nil {
@@ -164,9 +159,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.NextcloudCleanupInterval, err = readDuration(lookup, "CARLINA_NEXTCLOUD_CLEANUP_INTERVAL", 5*time.Minute); err != nil {
-		return Config{}, err
-	}
-	if cfg.NextcloudSchedulerInterval, err = readDuration(lookup, "CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL", 30*time.Second); err != nil {
 		return Config{}, err
 	}
 	if cfg.DatabaseConnect, err = readDuration(lookup, "CARLINA_DATABASE_CONNECT_TIMEOUT", 5*time.Second); err != nil {
@@ -302,9 +294,6 @@ func (cfg Config) Validate() error {
 	if cfg.BrowserUploadConcurrency < 1 || cfg.BrowserUploadConcurrency > 16 {
 		return fmt.Errorf("CARLINA_BROWSER_UPLOAD_CONCURRENCY must be between 1 and 16")
 	}
-	if cfg.NextcloudScheduleBatch < 1 || cfg.NextcloudScheduleBatch > 1000 {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_SCHEDULE_BATCH must be between 1 and 1000")
-	}
 	if cfg.AuthLoginLockDuration < time.Minute || cfg.AuthLoginLockDuration > 24*time.Hour {
 		return fmt.Errorf("CARLINA_AUTH_LOGIN_LOCK_DURATION must be between 1m and 24h")
 	}
@@ -359,10 +348,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.NextcloudCleanupInterval < time.Minute || cfg.NextcloudCleanupInterval > 24*time.Hour {
 		return fmt.Errorf("CARLINA_NEXTCLOUD_CLEANUP_INTERVAL must be between 1m and 24h")
-	}
-	if cfg.NextcloudSchedulerInterval < time.Second || cfg.NextcloudSchedulerInterval > 15*time.Minute ||
-		cfg.NextcloudSchedulerInterval%time.Second != 0 {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL must be a whole-second duration between 1s and 15m")
 	}
 
 	return nil

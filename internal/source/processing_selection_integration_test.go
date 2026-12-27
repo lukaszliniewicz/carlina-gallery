@@ -60,17 +60,11 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("no-op created head count=%d err=%v", heads, err)
 	}
 
-	var scanID string
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_binding_id,authority_revision,selection_policy_id,selection_generation,selection_digest,state,pending_paths,started_by,completed_at)
-		SELECT binding.source_binding_id,binding.authority_revision,policy.policy_id,binding.selection_generation,policy.definition_digest,'completed',ARRAY[]::text[],$2::uuid,clock_timestamp()
-		FROM carlina.source_bindings binding JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE binding.source_binding_id=$1::uuid RETURNING scan_id::text`, bindingID, session.User.ID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
 	assets := map[string]string{}
 	for _, path := range []string{"/Trips/a.jpg", "/Trips/a.raw", "/Private/secret.jpg"} {
 		var objectID, assetID string
-		if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,state,seen_scan_id)
-			VALUES($1::uuid,$2::uuid,$3,'local_statx',$4,$5,FALSE,'image/jpeg','test-etag',1,'active',$6::uuid) RETURNING source_object_id::text`, bindingID, fixture.LibraryID, "processing:"+path, "/chosen"+path, path[strings.LastIndex(path, "/")+1:], scanID).Scan(&objectID); err != nil {
+		if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length)
+			VALUES($1::uuid,$2::uuid,$3,'local_statx',$4,$5,'image/jpeg','test-etag',1) RETURNING source_object_id::text`, bindingID, fixture.LibraryID, "processing:"+path, "/chosen"+path, path[strings.LastIndex(path, "/")+1:]).Scan(&objectID); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, fixture.LibraryID).Scan(&assetID); err != nil {
@@ -208,9 +202,9 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		t.Fatal("processing activation changed general source authority")
 	}
 	// Preview evaluates one bounded subset and reports the full current total.
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,state,seen_scan_id)
-		SELECT $1::uuid,$2::uuid,'processing-bulk:'||n::text,'local_statx','/chosen/Bulk/'||n::text||'.jpg',n::text||'.jpg',FALSE,'image/jpeg','test-bulk',1,'active',$3::uuid
-		FROM generate_series(1,$4) n`, bindingID, fixture.LibraryID, scanID, maximumPreviewSelectionObjects+1); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length)
+		SELECT $1::uuid,$2::uuid,'processing-bulk:'||n::text,'local_statx','/chosen/Bulk/'||n::text||'.jpg',n::text||'.jpg','image/jpeg','test-bulk',1
+		FROM generate_series(1,$3) n`, bindingID, fixture.LibraryID, maximumPreviewSelectionObjects+1); err != nil {
 		t.Fatal(err)
 	}
 	bounded, err := coordinator.PreviewProcessingSelection(ctx, session, bindingID, ProcessingEmbedding, PreviewSelectionInput{PolicyID: created.Policy.ID})

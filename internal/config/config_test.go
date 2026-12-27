@@ -51,8 +51,6 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		cfg.SourceOriginalTimeout != 10*time.Minute ||
 		cfg.LocalSourceRootsFile != "" ||
 		cfg.NextcloudConcurrency != 8 || cfg.NextcloudCleanupInterval != 5*time.Minute ||
-		cfg.NextcloudSchedulerInterval != 30*time.Second ||
-		cfg.NextcloudScheduleBatch != 20 ||
 		cfg.CredentialKeyFile != "" {
 		t.Errorf("unexpected external service defaults: %+v", cfg)
 	}
@@ -90,8 +88,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_LOCAL_SOURCE_ROOTS_FILE":        "config/source-roots.json",
 		"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY":   "6",
 		"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL":     "7m",
-		"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL":   "45s",
-		"CARLINA_NEXTCLOUD_SCHEDULE_BATCH":       "31",
 		"CARLINA_AUTH_COOKIE_SECURE":             "true",
 		"CARLINA_AUTH_SESSION_IDLE_TIMEOUT":      "45m",
 		"CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT":  "12h",
@@ -120,8 +116,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		cfg.NextcloudRequestTimeout != 20*time.Second || cfg.SourceOriginalTimeout != 13*time.Minute ||
 		cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
 		cfg.NextcloudConcurrency != 6 || cfg.NextcloudCleanupInterval != 7*time.Minute ||
-		cfg.NextcloudSchedulerInterval != 45*time.Second ||
-		cfg.NextcloudScheduleBatch != 31 ||
 		!cfg.AuthCookieSecure || cfg.AuthSessionIdle != 45*time.Minute || cfg.AuthSessionAbsolute != 12*time.Hour ||
 		cfg.AuthMapFilterTTL != 4*time.Minute || cfg.AuthPasswordConcurrency != 3 || cfg.AuthLoginFailureLimit != 7 || cfg.AuthLoginLockDuration != 20*time.Minute {
 		t.Fatalf("unexpected identity/external overrides: %+v", cfg)
@@ -208,8 +202,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "local roots path", values: map[string]string{"CARLINA_LOCAL_SOURCE_ROOTS_FILE": ".", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CARLINA_LOCAL_SOURCE_ROOTS_FILE"},
 		{name: "nextcloud concurrency", values: map[string]string{"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY": "0"}, wantErr: "REMOTE_CONCURRENCY"},
 		{name: "nextcloud cleanup interval", values: map[string]string{"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL": "30s"}, wantErr: "CLEANUP_INTERVAL"},
-		{name: "nextcloud scheduler interval", values: map[string]string{"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL": "500ms"}, wantErr: "SCHEDULER_INTERVAL"},
-		{name: "nextcloud schedule batch", values: map[string]string{"CARLINA_NEXTCLOUD_SCHEDULE_BATCH": "0"}, wantErr: "SCHEDULE_BATCH"},
 		{name: "secure cookie over http", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost:8088", "CARLINA_AUTH_COOKIE_SECURE": "true"}, wantErr: "requires an https"},
 		{name: "cookie boolean", values: map[string]string{"CARLINA_AUTH_COOKIE_SECURE": "sometimes"}, wantErr: "true or false"},
 		{name: "session idle", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "30s"}, wantErr: "IDLE_TIMEOUT"},

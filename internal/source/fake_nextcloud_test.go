@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -19,8 +20,11 @@ import (
 // a real server: an ID stays when something moves, and a change gives new ETags
 // to the file and to all folders above it. A folder that moves keeps its own.
 type FakeNextcloud struct {
-	// Fault, if set, is asked before every request: "list" or "open" and the path.
+	// Fault, if set, is asked before every request: "stat", "list" or "open", and
+	// the path. It may change the files.
 	Fault func(request, path string) error
+	// KeepETags is a server that does not notice changes.
+	KeepETags bool
 
 	mu       sync.Mutex
 	files    map[string]*fakeFile
@@ -32,6 +36,7 @@ type FakeNextcloud struct {
 type fakeFile struct {
 	id, etag   string
 	folder     bool
+	external   bool
 	content    []byte
 	modifiedAt time.Time
 }
@@ -47,6 +52,12 @@ func NewFakeNextcloud(folders ...string) *FakeNextcloud {
 }
 
 func (cloud *FakeNextcloud) touch(name string) {
+	if cloud.KeepETags {
+		if file := cloud.files[name]; file != nil && file.etag == "" {
+			file.etag = `"never"`
+		}
+		return
+	}
 	cloud.lastETag++
 	for {
 		if file, exists := cloud.files[name]; exists {
@@ -88,16 +99,35 @@ func (cloud *FakeNextcloud) Put(name string, content []byte, modifiedAt time.Tim
 	cloud.add(name, &fakeFile{content: content, modifiedAt: modifiedAt.UTC().Truncate(time.Second)})
 }
 
-func (cloud *FakeNextcloud) Remove(name string) {
+// Remove deletes something. The result takes it out of the trash again, and it is
+// the same as before.
+func (cloud *FakeNextcloud) Remove(name string) (restore func()) {
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
+	removed := make(map[string]*fakeFile)
 	for _, inside := range cloud.inside(name) {
+		removed[inside] = cloud.files[inside]
 		delete(cloud.files, inside)
 	}
 	cloud.touch(path.Dir(name))
+	return func() {
+		cloud.mu.Lock()
+		defer cloud.mu.Unlock()
+		maps.Copy(cloud.files, removed)
+		cloud.touch(name)
+	}
+}
+
+// Mount makes a folder the place of external storage.
+func (cloud *FakeNextcloud) Mount(name string) {
+	cloud.Mkdir(name)
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	cloud.files[name].external = true
 }
 
 func (cloud *FakeNextcloud) Move(from, to string) {
+	cloud.Mkdir(path.Dir(to))
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
 	moved := make(map[string]*fakeFile)
@@ -132,8 +162,11 @@ func (cloud *FakeNextcloud) Requests() []string {
 
 func (cloud *FakeNextcloud) find(request, name string) (*fakeFile, error) {
 	cloud.requests = append(cloud.requests, request+" "+name)
-	if cloud.Fault != nil {
-		if err := cloud.Fault(request, name); err != nil {
+	if fault := cloud.Fault; fault != nil {
+		cloud.mu.Unlock()
+		err := fault(request, name)
+		cloud.mu.Lock()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -144,13 +177,40 @@ func (cloud *FakeNextcloud) find(request, name string) (*fakeFile, error) {
 	return file, nil
 }
 
-func (file *fakeFile) entry(name string) nextcloud.DAVEntry {
+func (cloud *FakeNextcloud) entry(name string, file *fakeFile) nextcloud.DAVEntry {
 	entry := nextcloud.DAVEntry{Path: name, Name: path.Base(name), FileID: file.id, ETag: file.etag, IsCollection: file.folder}
+	for above := name; above != "/"; above = path.Dir(above) {
+		if folder := cloud.files[above]; folder != nil && folder.external {
+			entry.MountType = "external"
+		}
+	}
 	if !file.folder {
 		length, modifiedAt := int64(len(file.content)), file.modifiedAt
 		entry.ContentLength, entry.ModifiedAt = &length, &modifiedAt
 	}
 	return entry
+}
+
+func (cloud *FakeNextcloud) StatDAVDirectory(_ context.Context, _, _ string, _ []byte, directory string) (nextcloud.DAVEntry, error) {
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	folder, err := cloud.find("stat", directory)
+	if err != nil {
+		return nextcloud.DAVEntry{}, err
+	}
+	return cloud.entry(directory, folder), nil
+}
+
+func (cloud *FakeNextcloud) StatDAVObject(_ context.Context, _, _ string, _ []byte, request nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error) {
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	file, err := cloud.find("stat", request.Path)
+	if err != nil {
+		return nextcloud.DAVObjectStat{}, err
+	}
+	modifiedAt := file.modifiedAt
+	return nextcloud.DAVObjectStat{Path: request.Path, FileID: file.id, ETag: file.etag, Bytes: int64(len(file.content)),
+		MediaType: "image/jpeg", ModifiedAt: &modifiedAt}, nil
 }
 
 func (cloud *FakeNextcloud) ListDAVDirectory(_ context.Context, _, _ string, _ []byte, directory string) ([]nextcloud.DAVEntry, error) {
@@ -160,10 +220,10 @@ func (cloud *FakeNextcloud) ListDAVDirectory(_ context.Context, _, _ string, _ [
 	if err != nil {
 		return nil, err
 	}
-	entries := []nextcloud.DAVEntry{folder.entry(directory)}
+	entries := []nextcloud.DAVEntry{cloud.entry(directory, folder)}
 	for name, file := range cloud.files {
 		if name != "/" && path.Dir(name) == directory {
-			entries = append(entries, file.entry(name))
+			entries = append(entries, cloud.entry(name, file))
 		}
 	}
 	slices.SortFunc(entries[1:], func(a, b nextcloud.DAVEntry) int { return strings.Compare(a.Path, b.Path) })
@@ -181,6 +241,13 @@ func (cloud *FakeNextcloud) OpenDAVFile(_ context.Context, _, _ string, _ []byte
 		return nextcloud.DAVFileResponse{}, nextcloud.ErrDAVPrecondition
 	}
 	length, modifiedAt := int64(len(file.content)), file.modifiedAt
-	return nextcloud.DAVFileResponse{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(file.content)),
-		ContentLength: length, TotalLength: length, ETag: file.etag, LastModified: &modifiedAt}, nil
+	response := nextcloud.DAVFileResponse{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(file.content)),
+		ContentLength: length, TotalLength: length, ETag: file.etag, LastModified: &modifiedAt}
+	var first, last int64
+	if _, err := fmt.Sscanf(request.Range, "bytes=%d-%d", &first, &last); err == nil {
+		response.StatusCode, response.ContentLength = http.StatusPartialContent, last-first+1
+		response.ContentRange = fmt.Sprintf("bytes %d-%d/%d", first, last, length)
+		response.Body = io.NopCloser(bytes.NewReader(file.content[first : last+1]))
+	}
+	return response, nil
 }

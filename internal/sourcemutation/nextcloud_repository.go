@@ -76,7 +76,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		WHERE a.asset_id=$1::uuid AND a.library_id=$2::uuid AND a.current_revision_id=$3::uuid
 		  AND sa.source_binding_id=sb.source_binding_id AND sa.source_grant_id=sg.source_grant_id AND sa.connector_account_id=ca.connector_account_id
 		  AND so.identity_kind='fileid' AND left(so.external_id,7)='fileid:' AND length(so.external_id)>7
-		  AND so.state='active' AND NOT so.is_collection
+		  AND so.state='active'
 		  AND so.mutation_state=CASE WHEN $5='trash' THEN 'active' ELSE 'trashed' END
 		  AND ($5='trash' OR EXISTS (
 			SELECT 1 FROM carlina.source_mutation_intents prior

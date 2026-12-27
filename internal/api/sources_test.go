@@ -26,7 +26,6 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 		grants:       []source.Grant{{ID: authTestUUID(9), RootPath: "/Photos", State: "active"}},
 		objects:      []source.Object{{ID: authTestUUID(10), Path: "/Photos/carlina.jxl", MediaType: "image/jxl"}},
 		createResult: source.CreateGrantResult{Created: true, Grant: source.Grant{ID: authTestUUID(9), RootPath: "/Photos"}},
-		scan:         source.Scan{ID: authTestUUID(11), GrantID: authTestUUID(9), State: "completed"},
 	}
 	handler := sourceTestHandler(identityService, service)
 
@@ -59,7 +58,7 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 	scanned := httptest.NewRecorder()
 	handler.ServeHTTP(scanned, authenticatedRequest(http.MethodPost,
 		"/api/v1/sources/"+authTestUUID(9)+"/scan", "", true))
-	if scanned.Code != http.StatusOK || service.scanCalls != 1 || !strings.Contains(scanned.Body.String(), `"state":"completed"`) {
+	if scanned.Code != http.StatusNoContent || service.scanCalls != 1 {
 		t.Fatalf("scan status=%d calls=%d body=%s", scanned.Code, service.scanCalls, scanned.Body.String())
 	}
 
@@ -236,12 +235,13 @@ func TestSourceManagementRoutesRemainAvailableWithoutLiveProvider(t *testing.T) 
 	sourceID := authTestUUID(40)
 	service := &stubSourceService{grants: []source.Grant{{
 		ID: sourceID, SourceBindingID: sourceID, Kind: "local_readonly", RootReference: "photos",
-		LibraryID: authTestUUID(8), State: "active", RuntimeAvailable: false,
+		LibraryID: authTestUUID(8), State: "active",
+		Status: source.Status{Unavailable: &source.Unavailable{Since: authTestNow, Reason: "folder_empty"}},
 	}}}
 	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
 	listed := httptest.NewRecorder()
 	handler.ServeHTTP(listed, authenticatedRequest(http.MethodGet, "/api/v1/sources", "", false))
-	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"runtime_available":false`) ||
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"reason":"folder_empty"`) ||
 		strings.Contains(listed.Body.String(), "local_root_path") || strings.Contains(listed.Body.String(), "directory_fingerprint") {
 		t.Fatalf("management list with unavailable provider status=%d body=%s", listed.Code, listed.Body.String())
 	}
@@ -274,7 +274,6 @@ func TestSourceRoutesClassifyBusyAndRemoteErrors(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{source.ErrBusy, http.StatusConflict, "source_scan_busy"},
 		{fmtError(source.ErrRemote), http.StatusBadGateway, "source_remote_failed"},
 		{source.ErrForbidden, http.StatusForbidden, "source_forbidden"},
 		{source.ErrNotFound, http.StatusNotFound, "source_not_found"},
@@ -329,8 +328,13 @@ func TestSourceOriginalThatEndsEarlyIsCutOff(t *testing.T) {
 	service := &stubSourceService{originalBody: []byte("original"), originalEndsEarly: true}
 	server := httptest.NewServer(sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service))
 	defer server.Close()
-	response, err := server.Client().Do(httpScanRequest(t, server.URL, http.MethodGet,
-		"/api/v1/sources/"+authTestUUID(9)+"/objects/"+authTestUUID(10)+"/original"))
+	path := "/api/v1/sources/" + authTestUUID(9) + "/objects/" + authTestUUID(10) + "/original"
+	request, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = authenticatedRequest(http.MethodGet, path, "", false).Header
+	response, err := server.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +588,6 @@ type stubSourceService struct {
 	localBrowseRootID          string
 	localBrowsePath            string
 	localBrowseErr             error
-	scan                       source.Scan
 	createCalls                int
 	revokeCalls                int
 	scanCalls                  int
@@ -615,10 +618,6 @@ type stubSourceService struct {
 	activateSelectionGrantID   string
 	activateSelectionPolicyID  string
 	activateSelectionRequestID string
-}
-
-func (service *stubSourceService) ListGrants(context.Context, identity.Session) ([]source.Grant, error) {
-	return service.grants, nil
 }
 
 func (service *stubSourceService) CreateGrant(context.Context, identity.Session, source.CreateGrantInput,
@@ -722,9 +721,9 @@ func (service *stubSourceService) ActivateSelectionPolicy(_ context.Context, _ i
 	return service.activationResult, nil
 }
 
-func (service *stubSourceService) ReconcileBatch(context.Context, identity.Session, string, string) (source.Scan, error) {
+func (service *stubSourceService) LookNow(context.Context, identity.Session, string) error {
 	service.scanCalls++
-	return service.scan, service.scanErr
+	return service.scanErr
 }
 
 func (service *stubSourceService) ListObjects(_ context.Context, _ identity.Session, _ string, limit int) ([]source.Object, error) {

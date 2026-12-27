@@ -11,8 +11,7 @@ import (
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
-type selectionActivationMaterializerDouble struct {
-	sourceMaterializerTestDouble
+type selectionActivationDouble struct {
 	calls      int
 	state      string
 	processErr error
@@ -22,13 +21,17 @@ type selectionActivationMaterializerDouble struct {
 	payload    gallerysource.SelectionActivationJob
 }
 
-func (double *selectionActivationMaterializerDouble) ProcessSelectionActivationBatch(_ context.Context, lease jobs.Lease, payload gallerysource.SelectionActivationJob) (gallerysource.SelectionActivationBatch, error) {
+func (*selectionActivationDouble) RecoverSelectionActivations(context.Context, int) (int, error) {
+	return 0, nil
+}
+
+func (double *selectionActivationDouble) ProcessSelectionActivationBatch(_ context.Context, lease jobs.Lease, payload gallerysource.SelectionActivationJob) (gallerysource.SelectionActivationBatch, error) {
 	double.calls++
 	double.lease = lease
 	double.payload = payload
 	return gallerysource.SelectionActivationBatch{State: double.state}, double.processErr
 }
-func (double *selectionActivationMaterializerDouble) FailSelectionActivation(ctx context.Context, _ jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
+func (double *selectionActivationDouble) FailSelectionActivation(ctx context.Context, _ jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
 	double.failure = failure
 	double.cleanupErr = ctx.Err()
 	state := jobs.StateDead
@@ -66,8 +69,8 @@ func TestSourceSelectionActivationDispatch(t *testing.T) {
 		{name: "cancel request", processErr: jobs.ErrCancellationRequested, wantCode: "source.worker_stopped", retry: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			double := &selectionActivationMaterializerDouble{state: test.state, processErr: test.processErr}
-			worker := &SourceWorker{materializer: double, options: SourceOptions{JobTimeout: time.Second}}
+			double := &selectionActivationDouble{state: test.state, processErr: test.processErr}
+			worker := &SourceWorker{selections: double, options: SourceOptions{JobTimeout: time.Second}}
 			job := sourceWorkerTestJob("source.selection_activate")
 			job.Payload = json.RawMessage(`{"work_id":"00000000-0000-4000-8000-000000000008","sequence":3}`)
 			summary := SourceSummary{}

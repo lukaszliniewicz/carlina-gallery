@@ -439,11 +439,7 @@ func TestSeveralNextcloudPhotosGoToTheTrashTogether(t *testing.T) {
 		if _, err := tx.Exec(ctx, `UPDATE carlina.asset_revisions SET source_filename='b.jpg',source_modified_at=NULL WHERE revision_id=$1::uuid`, second.RevisionID); err != nil {
 			return err
 		}
-		var scanID string
-		if err := tx.QueryRow(ctx, `SELECT seen_scan_id::text FROM carlina.source_objects WHERE source_object_id=$1::uuid`, first.ObjectID).Scan(&scanID); err != nil {
-			return err
-		}
-		second.ObjectID = attachNextcloudFile(t, ctx, tx, second, scanID, "remote-file-18", "b.jpg")
+		second.ObjectID = attachNextcloudFile(t, ctx, tx, second, "remote-file-18", "b.jpg")
 		// Another name since the import is no obstacle.
 		_, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET name='c.jpg',path='/Photos/c.jpg' WHERE source_object_id=$1::uuid`, second.ObjectID)
 		return err

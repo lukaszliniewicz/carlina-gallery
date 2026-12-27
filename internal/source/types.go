@@ -18,7 +18,6 @@ var (
 	ErrForbidden    = errors.New("source operation is forbidden")
 	ErrNotFound     = errors.New("source record was not found")
 	ErrConflict     = errors.New("source state conflicts with the requested operation")
-	ErrBusy         = errors.New("source scan is already being processed")
 	ErrRemote       = errors.New("external source is unavailable")
 	ErrChanged      = errors.New("source object changed since discovery")
 	ErrTooLarge     = errors.New("source object exceeds the configured byte limit")
@@ -57,15 +56,30 @@ type Binding struct {
 	RootReference        string    `json:"root_reference,omitempty"`
 	RootLabel            string    `json:"root_label,omitempty"`
 	State                string    `json:"state"`
-	RuntimeAvailable     bool      `json:"runtime_available"`
 	Revision             int64     `json:"revision"`
 	AuthorityRevision    int64     `json:"authority_revision"`
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
-	NextReconcileAt      time.Time `json:"next_reconcile_at"`
-	ReconcileGeneration  int64     `json:"reconcile_generation"`
-	ReconcileJobState    string    `json:"reconcile_job_state,omitempty"`
-	LatestScan           *Scan     `json:"latest_scan,omitempty"`
+	Status               Status    `json:"status"`
+}
+
+// Status says what is going on with a source.
+type Status struct {
+	// Checking is there while a scan runs.
+	Checking *Checking `json:"checking,omitempty"`
+	// CheckedAt is when the last scan ended that went through the whole source.
+	CheckedAt   *time.Time   `json:"checked_at,omitempty"`
+	Unavailable *Unavailable `json:"unavailable,omitempty"`
+}
+
+type Checking struct {
+	FoldersLeft int `json:"folders_left"`
+}
+
+// Unavailable says since when a source cannot be read, and why.
+type Unavailable struct {
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason"`
 }
 
 // Grant is kept as an alias for existing DAV callers. Its ID is also the
@@ -224,40 +238,6 @@ type SelectionActivationResult struct {
 	Activation       *SelectionActivationWork `json:"activation,omitempty"`
 }
 
-type Scan struct {
-	ID                   string     `json:"id"`
-	GrantID              string     `json:"grant_id,omitempty"`
-	SourceBindingID      string     `json:"source_binding_id"`
-	State                string     `json:"state"`
-	PendingDirectories   int        `json:"pending_directories"`
-	DirectoriesProcessed int        `json:"directories_processed"`
-	ObjectsSeen          int        `json:"objects_seen"`
-	IgnoredSeen          int        `json:"ignored_seen"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-	CompletedAt          *time.Time `json:"completed_at,omitempty"`
-	FailureCode          string     `json:"failure_code,omitempty"`
-}
-
-// ReconcileScheduleResult reports only aggregate scheduler activity. Source
-// roots and object paths never leave the repository through this surface.
-type ReconcileScheduleResult struct {
-	Eligible int `json:"eligible"`
-	Created  int `json:"created"`
-}
-
-// ScheduledReconcile is the immutable, non-secret payload of one durable
-// source.reconcile job. Generation fences superseded schedules for a grant.
-type ScheduledReconcile struct {
-	SourceBindingID   string `json:"source_binding_id,omitempty"`
-	AuthorityRevision int64  `json:"authority_revision,omitempty"`
-	// GrantID and GrantRevision are accepted only for pre-13 queued DAV jobs.
-	GrantID         string `json:"source_grant_id,omitempty"`
-	GrantRevision   int64  `json:"grant_revision,omitempty"`
-	Generation      int64  `json:"generation"`
-	IntervalSeconds int64  `json:"interval_seconds"`
-}
-
 type Object struct {
 	ID              string           `json:"id"`
 	GrantID         string           `json:"grant_id,omitempty"`
@@ -267,15 +247,11 @@ type Object struct {
 	IdentityKind    string           `json:"identity_kind"`
 	Path            string           `json:"path"`
 	Name            string           `json:"name"`
-	IsCollection    bool             `json:"is_collection"`
 	MediaType       string           `json:"media_type,omitempty"`
 	ETag            string           `json:"etag,omitempty"`
 	ContentLength   *int64           `json:"content_length,omitempty"`
 	ModifiedAt      *time.Time       `json:"modified_at,omitempty"`
 	Permissions     string           `json:"permissions,omitempty"`
-	OwnerID         string           `json:"owner_id,omitempty"`
-	MountType       string           `json:"mount_type,omitempty"`
-	Encrypted       *bool            `json:"encrypted,omitempty"`
 	State           string           `json:"state"`
 	FirstSeenAt     time.Time        `json:"first_seen_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
@@ -512,7 +488,6 @@ type NextcloudUploadAuthority interface {
 
 // Service is the source contract consumed by the same-origin HTTP API.
 type Service interface {
-	ListGrants(context.Context, identity.Session) ([]Grant, error)
 	CreateGrant(context.Context, identity.Session, CreateGrantInput, string) (CreateGrantResult, error)
 	RevokeGrant(context.Context, identity.Session, string, string) error
 	ListBindings(context.Context, identity.Session) ([]Binding, error)
@@ -527,7 +502,7 @@ type Service interface {
 	CreateSelectionPolicy(context.Context, identity.Session, string, CreateSelectionPolicyInput, string) (CreateSelectionPolicyResult, error)
 	PreviewSelection(context.Context, identity.Session, string, PreviewSelectionInput) (PreviewSelectionResult, error)
 	ActivateSelectionPolicy(context.Context, identity.Session, string, string, string) (SelectionActivationResult, error)
-	ReconcileBatch(context.Context, identity.Session, string, string) (Scan, error)
+	LookNow(context.Context, identity.Session, string) error
 	ListObjects(context.Context, identity.Session, string, int) ([]Object, error)
 	OpenOriginal(context.Context, identity.Session, string, string, OriginalRequest) (Original, error)
 	RequestMaterialization(context.Context, identity.Session, string, string) (MaterializationResult, error)

@@ -379,6 +379,7 @@ func (l additionalMutationCredentialLoader) LoadNextcloudCredentialForPinnedMuta
 }
 
 type flexibleMutationDAV struct {
+	davClient
 	stat       nextcloud.DAVObjectStat
 	statErr    error
 	trash      []nextcloud.DAVTrashEntry

@@ -1245,7 +1245,7 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	suffix := fmt.Sprintf("%x", time.Now().UnixNano())
-	var connectorAccountID, sourceGrantID, sourceBindingID, scanID string
+	var connectorAccountID, sourceGrantID, sourceBindingID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name)
 		VALUES($1::uuid,'nextcloud','https://scale.example.test',$2,$2)
@@ -1263,12 +1263,6 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	if err := tx.QueryRow(ctx, `SELECT source_binding_id::text FROM carlina.source_bindings WHERE nextcloud_source_grant_id=$1::uuid`, sourceGrantID).Scan(&sourceBindingID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at)
-		VALUES($1::uuid,1,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp())
-		RETURNING scan_id::text`, sourceGrantID, userID).Scan(&scanID); err != nil {
 		t.Fatal(err)
 	}
 	statements := []struct {
@@ -1293,10 +1287,10 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 			FROM catalog_library_preference_source_rows`},
 		{sql: `INSERT INTO carlina.source_objects(
 			source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,
-			path,name,is_collection,media_type,etag,content_length,seen_scan_id)
-			SELECT source_object_id,$1::uuid,$1::uuid,$2::uuid,$3::uuid,$5 || asset_id,
-			'fileid','/Photos/' || source_filename,source_filename,false,'image/jpeg','"catalog-library-preference-scale"',128,$4::uuid
-			FROM catalog_library_preference_source_rows`, args: []any{sourceGrantID, connectorAccountID, libraryID, scanID, subjectPrefix}},
+			path,name,media_type,etag,content_length)
+			SELECT source_object_id,$1::uuid,$1::uuid,$2::uuid,$3::uuid,$4 || asset_id,
+			'fileid','/Photos/' || source_filename,source_filename,'image/jpeg','"catalog-library-preference-scale"',128
+			FROM catalog_library_preference_source_rows`, args: []any{sourceGrantID, connectorAccountID, libraryID, subjectPrefix}},
 		{sql: `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id)
 			SELECT source_object_id,$1::uuid,$1::uuid,$2::uuid,$3::uuid,asset_id
 			FROM catalog_library_preference_source_rows`, args: []any{sourceGrantID, connectorAccountID, libraryID}},

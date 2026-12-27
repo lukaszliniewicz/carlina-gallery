@@ -2,14 +2,10 @@ package source
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,20 +15,16 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 const (
-	scanLeaseDuration             = nextcloud.DAVListingTimeout + 2*time.Minute
 	grantAdvisorySeed       int64 = 0x4361726c536f75
 	selectionAdvisorySeed   int64 = 0x4361726c53656c
-	maximumScanPaths              = 100000
 	selectionActivationPage       = 500
 )
 
 var (
-	uuidPattern        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	failureCodePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
+	uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
 type Repository struct {
@@ -52,44 +44,6 @@ func NewRepository(pool *pgxpool.Pool) (*Repository, error) {
 	return &Repository{pool: pool, jobs: jobRepository, now: time.Now}, nil
 }
 
-func (repository *Repository) listGrants(ctx context.Context, session identity.Session) ([]Grant, error) {
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("begin source grant listing: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.validateSession(ctx, transaction, session); err != nil {
-		return nil, err
-	}
-	rows, err := transaction.Query(ctx, grantSelect+`
-		WHERE c.user_id = $1::uuid AND g.state IN ('active', 'inaccessible') AND c.state = 'active'
-		  AND EXISTS (
-			SELECT 1 FROM carlina.library_memberships AS m
-			WHERE m.library_id = g.library_id AND m.user_id = $1::uuid AND m.state = 'active'
-		  )
-		ORDER BY l.name, g.root_path, g.source_grant_id`, session.User.ID)
-	if err != nil {
-		return nil, fmt.Errorf("list source grants: %w", err)
-	}
-	defer rows.Close()
-	grants := make([]Grant, 0)
-	for rows.Next() {
-		grant, scanErr := scanGrant(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan source grant: %w", scanErr)
-		}
-		grants = append(grants, grant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list source grants: %w", err)
-	}
-	rows.Close()
-	if err := transaction.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit source grant listing: %w", err)
-	}
-	return grants, nil
-}
-
 func (repository *Repository) listBindings(ctx context.Context, session identity.Session) ([]Binding, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -99,54 +53,20 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 	if err := repository.validateSession(ctx, transaction, session); err != nil {
 		return nil, err
 	}
-	rows, err := transaction.Query(ctx, `
-		SELECT binding.source_binding_id::text, binding.kind,
-			COALESCE(source_grant.connector_account_id::text, ''),
-			COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
-			binding.library_id::text, library.library_key, library.name,
-			binding.root_reference, binding.state, binding.runtime_available, binding.authority_revision,
-			binding.created_at, binding.updated_at, binding.next_reconcile_at,
-			binding.reconcile_generation, COALESCE(job.state, ''),
-			scan.scan_id::text, scan.source_grant_id::text, scan.state, cardinality(scan.pending_paths),
-			scan.directories_processed, scan.objects_seen, scan.ignored_seen, scan.created_at,
-			scan.updated_at, scan.completed_at, scan.failure_code
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.libraries AS library ON library.library_id = binding.library_id
+	// A Nextcloud account whose password was refused keeps its sources, so that its
+	// owner can see what is wrong.
+	rows, err := transaction.Query(ctx, bindingSelect+`
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = binding.library_id
 		 AND membership.user_id = $1::uuid AND membership.state = 'active'
-		LEFT JOIN carlina.source_grants AS source_grant
-		  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
-		LEFT JOIN carlina.connector_accounts AS connector
-		  ON connector.connector_account_id = source_grant.connector_account_id
-		LEFT JOIN carlina.library_memberships AS owner_membership
-		  ON owner_membership.library_id = binding.library_id
-		 AND owner_membership.user_id = connector.user_id AND owner_membership.state = 'active'
-		LEFT JOIN carlina.users AS binding_creator ON binding_creator.user_id = binding.created_by
-		LEFT JOIN carlina.library_memberships AS creator_membership
+		JOIN carlina.users AS binding_creator ON binding_creator.user_id = binding.created_by
+		JOIN carlina.library_memberships AS creator_membership
 		  ON creator_membership.library_id = binding.library_id
 		 AND creator_membership.user_id = binding.created_by AND creator_membership.state = 'active'
-		LEFT JOIN carlina.jobs AS job ON job.job_id = binding.reconcile_job_id
-		LEFT JOIN LATERAL (
-			SELECT scan_id, source_grant_id, state, pending_paths, directories_processed,
-				objects_seen, ignored_seen, created_at, updated_at, completed_at, failure_code
-			FROM carlina.source_scans
-			WHERE source_binding_id = binding.source_binding_id
-			ORDER BY created_at DESC, scan_id DESC
-			LIMIT 1
-		) AS scan ON true
-		WHERE ((binding.kind = 'local_readonly' AND binding.state = 'active' AND binding_creator.state = 'active'
-			AND creator_membership.role IN ('owner', 'manager', 'contributor')) OR (
-			binding.kind = 'nextcloud_dav' AND binding.state IN ('active', 'inaccessible')
-			AND source_grant.state IN ('active', 'inaccessible')
-			AND connector.state = 'active' AND connector.user_id = $1::uuid
-			AND owner_membership.role IN ('owner', 'manager', 'contributor')
-			AND EXISTS (
-				SELECT 1 FROM carlina.connector_credentials AS credential
-				WHERE credential.connector_account_id = connector.connector_account_id
-				  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-			)
-		  ))
+		WHERE binding.state = 'active' AND binding_creator.state = 'active'
+		  AND creator_membership.role IN ('owner', 'manager', 'contributor')
+		  AND (binding.kind = 'local_readonly' OR (
+			binding.created_by = $1::uuid AND source_grant.state = 'active' AND connector.state <> 'revoked'))
 		ORDER BY library.name, binding.kind, binding.root_reference, binding.source_binding_id
 	`, session.User.ID)
 	if err != nil {
@@ -168,72 +88,6 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		return nil, fmt.Errorf("commit source binding listing: %w", err)
 	}
 	return bindings, nil
-}
-
-// SyncLocalRootRuntime records which chosen folders the operator still offers.
-// It runs when the API and the worker start, so that nothing is read from the
-// others. Their photos stay visible.
-func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *LocalRoots) error {
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin local root runtime synchronization: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	type bindingRuntime struct {
-		id, rootID string
-		available  bool
-		jobID      *string
-	}
-	rows, err := transaction.Query(ctx, `
-		SELECT source_binding_id::text, root_reference, runtime_available, reconcile_job_id::text
-		FROM carlina.source_bindings
-		WHERE kind = 'local_readonly'
-		FOR UPDATE`)
-	if err != nil {
-		return fmt.Errorf("lock local source bindings for runtime synchronization: %w", err)
-	}
-	bindings := make([]bindingRuntime, 0)
-	for rows.Next() {
-		var binding bindingRuntime
-		if err := rows.Scan(&binding.id, &binding.rootID, &binding.available, &binding.jobID); err != nil {
-			return fmt.Errorf("scan local source binding runtime: %w", err)
-		}
-		bindings = append(bindings, binding)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate local source binding runtime: %w", err)
-	}
-	rows.Close()
-	now := repository.now().UTC()
-	for _, binding := range bindings {
-		_, expected := roots.Root(binding.rootID)
-		if binding.available == expected {
-			continue
-		}
-		if binding.jobID != nil && *binding.jobID != "" {
-			if err := cancelSourceJob(ctx, transaction, *binding.jobID, now); err != nil {
-				return fmt.Errorf("cancel unavailable local source reconciliation: %w", err)
-			}
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_bindings
-			SET runtime_available = $2, authority_revision = authority_revision + 1,
-				reconcile_generation = reconcile_generation + 1, reconcile_job_id = NULL,
-				next_reconcile_at = $3, updated_at = $3
-			WHERE source_binding_id = $1::uuid`, binding.id, expected, now); err != nil {
-			return fmt.Errorf("update local source runtime availability: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_scans SET state = 'cancelled', completed_at = $2, updated_at = $2,
-				lease_token = NULL, lease_expires_at = NULL
-			WHERE source_binding_id = $1::uuid AND state = 'running'`, binding.id, now); err != nil {
-			return fmt.Errorf("cancel unavailable local source scans: %w", err)
-		}
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit local root runtime synchronization: %w", err)
-	}
-	return nil
 }
 
 func (repository *Repository) createLocalBinding(ctx context.Context, session identity.Session,
@@ -361,10 +215,8 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		return err
 	}
 	var kind, libraryID, systemRole, membershipRole string
-	var reconcileJobID *string
 	err = transaction.QueryRow(ctx, `
-		SELECT binding.kind, binding.library_id::text, user_record.system_role, membership.role,
-			binding.reconcile_job_id::text
+		SELECT binding.kind, binding.library_id::text, user_record.system_role, membership.role
 		FROM carlina.source_bindings AS binding
 		JOIN carlina.users AS user_record ON user_record.user_id = $2::uuid
 		JOIN carlina.library_memberships AS membership
@@ -373,7 +225,7 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		  AND user_record.state = 'active' AND membership.state = 'active'
 		FOR UPDATE OF binding, membership
 		FOR SHARE OF user_record
-	`, bindingID, session.User.ID).Scan(&kind, &libraryID, &systemRole, &membershipRole, &reconcileJobID)
+	`, bindingID, session.User.ID).Scan(&kind, &libraryID, &systemRole, &membershipRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -393,23 +245,9 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_bindings
-		SET state = 'revoked', authority_revision = authority_revision + 1,
-			reconcile_generation = reconcile_generation + 1, reconcile_job_id = NULL,
-			next_reconcile_at = $2, updated_at = $2
+		SET state = 'revoked', authority_revision = authority_revision + 1, updated_at = $2
 		WHERE source_binding_id = $1::uuid`, bindingID, now); err != nil {
 		return fmt.Errorf("revoke local source binding: %w", err)
-	}
-	if reconcileJobID != nil && *reconcileJobID != "" {
-		if err := cancelSourceJob(ctx, transaction, *reconcileJobID, now); err != nil {
-			return fmt.Errorf("cancel revoked local source reconciliation: %w", err)
-		}
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans SET state = 'cancelled', completed_at = $2, updated_at = $2,
-			lease_token = NULL, lease_expires_at = NULL
-		WHERE source_binding_id = $1::uuid AND state = 'running'
-	`, bindingID, now); err != nil {
-		return fmt.Errorf("cancel revoked local source scans: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects SET state = 'missing', missing_at = $2, updated_at = $2
@@ -529,10 +367,8 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 		}
 		if command, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_bindings AS binding
-			SET state = 'active', authority_revision = source_grant.grant_revision,
-				next_reconcile_at = source_grant.next_reconcile_at,
-				reconcile_generation = source_grant.reconcile_generation,
-				reconcile_job_id = source_grant.reconcile_job_id, updated_at = source_grant.updated_at
+			SET state = 'active', authority_revision = source_grant.grant_revision, updated_at = source_grant.updated_at,
+				next_scan_at = clock_timestamp(), full_check_at = NULL, unavailable_since = NULL, unavailable_reason = NULL
 			FROM carlina.source_grants AS source_grant
 			WHERE binding.nextcloud_source_grant_id = source_grant.source_grant_id
 			  AND binding.source_binding_id = source_grant.source_grant_id
@@ -550,7 +386,7 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 			return CreateGrantResult{}, err
 		}
 	}
-	grant, err := queryGrant(ctx, transaction, grantID)
+	grant, err := queryBinding(ctx, transaction, grantID)
 	if err != nil {
 		return CreateGrantResult{}, err
 	}
@@ -624,24 +460,21 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		return ErrConflict
 	}
 	var libraryID string
-	var reconcileJobID *string
 	if err := transaction.QueryRow(ctx, `
-		SELECT g.library_id::text, g.reconcile_job_id::text
+		SELECT g.library_id::text
 		FROM carlina.source_grants AS g
 		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
 		WHERE g.source_grant_id = $1::uuid AND c.user_id = $2::uuid
 		  AND g.state IN ('active', 'inaccessible')
 		FOR UPDATE OF g, c
-	`, grantID, session.User.ID).Scan(&libraryID, &reconcileJobID); errors.Is(err, pgx.ErrNoRows) {
+	`, grantID, session.User.ID).Scan(&libraryID); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("authorize source grant revocation: %w", err)
 	}
 	if command, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_grants
-		SET state = 'revoked', grant_revision = grant_revision + 1,
-			reconcile_generation = reconcile_generation + 1, reconcile_job_id = NULL,
-			next_reconcile_at = $2, updated_at = $2, revoked_at = $2
+		SET state = 'revoked', grant_revision = grant_revision + 1, updated_at = $2, revoked_at = $2
 		WHERE source_grant_id = $1::uuid AND state IN ('active', 'inaccessible')
 	`, grantID, now); err != nil {
 		return fmt.Errorf("revoke source grant: %w", err)
@@ -650,10 +483,7 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 	}
 	if command, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_bindings AS binding
-		SET state = 'revoked', authority_revision = source_grant.grant_revision,
-			next_reconcile_at = source_grant.next_reconcile_at,
-			reconcile_generation = source_grant.reconcile_generation,
-			reconcile_job_id = source_grant.reconcile_job_id, updated_at = source_grant.updated_at
+		SET state = 'revoked', authority_revision = source_grant.grant_revision, updated_at = source_grant.updated_at
 		FROM carlina.source_grants AS source_grant
 		WHERE binding.nextcloud_source_grant_id = source_grant.source_grant_id
 		  AND binding.source_binding_id = source_grant.source_grant_id
@@ -662,18 +492,6 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		return fmt.Errorf("revoke DAV source binding: %w", err)
 	} else if command.RowsAffected() != 1 {
 		return ErrConflict
-	}
-	if reconcileJobID != nil && *reconcileJobID != "" {
-		if err := cancelSourceJob(ctx, transaction, *reconcileJobID, now); err != nil {
-			return fmt.Errorf("cancel revoked DAV source reconciliation: %w", err)
-		}
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans
-		SET state = 'cancelled', completed_at = $2, updated_at = $2,
-			lease_token = NULL, lease_expires_at = NULL
-		WHERE source_grant_id = $1::uuid AND state = 'running'`, grantID, now); err != nil {
-		return fmt.Errorf("cancel revoked source scans: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects
@@ -1377,7 +1195,7 @@ func selectionState(authorization selectionAuthorization, policy SelectionPolicy
 
 func selectionRelativePath(authorization selectionAuthorization, path string) (string, error) {
 	if authorization.Kind == "local_readonly" {
-		return localSelectionPath(authorization.LocalRootPath, path)
+		return RootRelativeSelectionPath(authorization.LocalRootPath, path)
 	}
 	return RootRelativeSelectionPath(authorization.RootPath, path)
 }
@@ -1515,34 +1333,6 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	now := repository.now().UTC()
 	newGeneration := authorization.SelectionGeneration + 1
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans
-		SET state = 'cancelled', completed_at = $2, updated_at = $2,
-			lease_token = NULL, lease_expires_at = NULL
-		WHERE source_binding_id = $1::uuid AND state = 'running'
-	`, authorization.SourceBindingID, now); err != nil {
-		return selectionAuthorization{}, fmt.Errorf("cancel superseded source scans: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET state = 'cancelled', cancel_requested_at = $2, finished_at = $2, updated_at = $2
-		WHERE job.job_id IN (
-			SELECT reconcile_job_id FROM carlina.source_bindings WHERE source_binding_id = $1::uuid
-		) AND job.queue = 'source' AND job.kind = 'source.reconcile'
-		  AND job.state IN ('queued', 'waiting')
-	`, authorization.SourceBindingID, now); err != nil {
-		return selectionAuthorization{}, fmt.Errorf("cancel queued superseded source reconciliations: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET cancel_requested_at = COALESCE(cancel_requested_at, $2), updated_at = $2
-		WHERE job.job_id IN (
-			SELECT reconcile_job_id FROM carlina.source_bindings WHERE source_binding_id = $1::uuid
-		) AND job.queue = 'source' AND job.kind = 'source.reconcile'
-		  AND job.state = 'running'
-	`, authorization.SourceBindingID, now); err != nil {
-		return selectionAuthorization{}, fmt.Errorf("request cancellation of running source reconciliation: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.source_selection_activations (
 			source_binding_id, previous_policy_id, new_policy_id, generation, activated_by, request_id
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6)
@@ -1565,20 +1355,18 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_bindings
-		SET authority_revision = authority_revision + 1, reconcile_generation = reconcile_generation + 1,
-			reconcile_job_id = NULL, next_reconcile_at = $2, updated_at = $2
+		SET authority_revision = authority_revision + 1, updated_at = $2
 		WHERE source_binding_id = $1::uuid AND state IN ('active', 'inaccessible')
 	`, authorization.SourceBindingID, now); err != nil {
-		return selectionAuthorization{}, fmt.Errorf("fence source reconciliation after selection activation: %w", err)
+		return selectionAuthorization{}, fmt.Errorf("advance source authority after selection activation: %w", err)
 	}
 	if authorization.Kind == "nextcloud_dav" {
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_grants
-			SET grant_revision = grant_revision + 1, reconcile_generation = reconcile_generation + 1,
-				reconcile_job_id = NULL, next_reconcile_at = $2, updated_at = $2
+			SET grant_revision = grant_revision + 1, updated_at = $2
 			WHERE source_grant_id = $1::uuid AND state IN ('active', 'inaccessible')
 		`, authorization.GrantID, now); err != nil {
-			return selectionAuthorization{}, fmt.Errorf("fence DAV source reconciliation after selection activation: %w", err)
+			return selectionAuthorization{}, fmt.Errorf("advance DAV source authority after selection activation: %w", err)
 		}
 	}
 	if err := insertAudit(ctx, transaction, session, authorization.LibraryID, "source.selection_activated",
@@ -1591,986 +1379,6 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	authorization.ActivePolicyID, authorization.ActiveDigest = policy.ID, policy.Digest
 	authorization.SelectionGeneration, authorization.ActivatedAt = newGeneration, now
 	return authorization, nil
-}
-
-type scanStep struct {
-	ScanID              string
-	GrantID             string
-	GrantRevision       int64
-	SourceBindingID     string
-	SelectionPolicyID   string
-	SelectionGeneration int64
-	SelectionDigest     string
-	Selection           *CompiledSelection
-	ConnectorID         string
-	ConnectorUpdatedAt  time.Time
-	LibraryID           string
-	RootPath            string
-	Directory           string
-	CanonicalUserID     string
-	LeaseToken          string
-	ActorUserID         string
-	ActorSessionID      string
-	RequestID           string
-	PendingPaths        []string
-	ProcessedPaths      []string
-	Directories         int
-	Objects             int
-	Ignored             int
-	ScanCreatedAt       time.Time
-	ScanUpdatedAt       time.Time
-	Scheduled           bool
-	ScheduledJobID      string
-	ScheduledWorker     string
-	ScheduledLease      string
-	Generation          int64
-	Interval            time.Duration
-	CompletedScan       *Scan
-}
-
-// lockDAVScanBinding preserves the repository-wide source-binding-first lock
-// order before a DAV scan locks its grant, selection, connector, membership,
-// or job witnesses. Preview publication takes the same binding first and
-// only then locks those source-authority rows; relying on a joined FOR UPDATE
-// query to choose that order permits a reconcile/publication deadlock.
-func lockDAVScanBinding(ctx context.Context, transaction pgx.Tx, bindingID string) error {
-	var lockedID string
-	err := transaction.QueryRow(ctx, `
-		SELECT binding.source_binding_id::text
-		FROM carlina.source_bindings AS binding
-		WHERE binding.source_binding_id = $1::uuid
-		  AND binding.kind = 'nextcloud_dav'
-		/* carlina:lock-dav-binding-for-reconcile */
-		FOR UPDATE OF binding
-	`, bindingID).Scan(&lockedID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("lock DAV source binding for scan: %w", err)
-	}
-	if lockedID != bindingID {
-		return ErrConflict
-	}
-	return nil
-}
-
-func (repository *Repository) acquireStep(ctx context.Context, session identity.Session, grantID, requestID string) (scanStep, error) {
-	if !uuidPattern.MatchString(grantID) {
-		return scanStep{}, ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return scanStep{}, fmt.Errorf("begin source scan step: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.validateSession(ctx, transaction, session); err != nil {
-		return scanStep{}, err
-	}
-	if err := lockDAVScanBinding(ctx, transaction, grantID); errors.Is(err, ErrNotFound) {
-		return scanStep{}, ErrForbidden
-	} else if err != nil {
-		return scanStep{}, err
-	}
-	var step scanStep
-	step.GrantID, step.ActorUserID, step.ActorSessionID, step.RequestID = grantID, session.User.ID, session.ID, requestID
-	var role, grantState, connectorState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT g.grant_revision, g.connector_account_id::text, g.library_id::text, g.root_path, g.state,
-			binding.source_binding_id::text, binding.selection_generation,
-			policy.policy_id::text, policy.definition_digest,
-			c.external_subject, c.state, c.updated_at, m.role
-		FROM carlina.source_grants AS g
-		JOIN carlina.source_bindings AS binding
-		  ON binding.nextcloud_source_grant_id = g.source_grant_id
-		 AND binding.source_binding_id = g.source_grant_id
-		 AND binding.kind = 'nextcloud_dav'
-		 AND binding.authority_revision = g.grant_revision
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		JOIN carlina.library_memberships AS m ON m.library_id = g.library_id AND m.user_id = c.user_id
-		WHERE g.source_grant_id = $1::uuid AND c.user_id = $2::uuid AND c.provider = 'nextcloud'
-		  AND binding.state IN ('active', 'inaccessible')
-		  AND m.state = 'active'
-		  AND EXISTS (
-			SELECT 1 FROM carlina.connector_credentials AS k
-			WHERE k.connector_account_id = c.connector_account_id
-			  AND k.secret_kind = 'app_password' AND k.state = 'active'
-		  )
-		FOR UPDATE OF g, binding, policy
-		FOR SHARE OF c, m`, grantID, session.User.ID).Scan(
-		&step.GrantRevision, &step.ConnectorID, &step.LibraryID, &step.RootPath, &grantState,
-		&step.SourceBindingID, &step.SelectionGeneration, &step.SelectionPolicyID, &step.SelectionDigest,
-		&step.CanonicalUserID, &connectorState, &step.ConnectorUpdatedAt, &role); errors.Is(err, pgx.ErrNoRows) {
-		return scanStep{}, ErrForbidden
-	} else if err != nil {
-		return scanStep{}, fmt.Errorf("authorize source scan: %w", err)
-	}
-	if (grantState != "active" && grantState != "inaccessible") || connectorState != "active" {
-		return scanStep{}, ErrConflict
-	}
-	if !roleMayContribute(role) {
-		return scanStep{}, ErrForbidden
-	}
-	if err := repository.loadStepSelection(ctx, transaction, &step); err != nil {
-		return scanStep{}, err
-	}
-	return repository.acquireScanLease(ctx, transaction, step, "")
-}
-
-func (repository *Repository) acquireScheduledStep(ctx context.Context, lease jobs.Lease,
-	target ScheduledReconcile) (scanStep, error) {
-	if !validScheduledReconcile(lease, target) {
-		return scanStep{}, ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return scanStep{}, fmt.Errorf("begin scheduled source scan step: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := lockDAVScanBinding(ctx, transaction, target.GrantID); err != nil {
-		return scanStep{}, err
-	}
-
-	step := scanStep{
-		GrantID: target.GrantID, ActorSessionID: "", RequestID: "source-reconcile:" + lease.JobID,
-		Scheduled: true, ScheduledJobID: lease.JobID, ScheduledWorker: lease.WorkerID,
-		ScheduledLease: lease.Token, Generation: target.Generation,
-		Interval: time.Duration(target.IntervalSeconds) * time.Second,
-	}
-	var role string
-	if err := transaction.QueryRow(ctx, `
-		SELECT g.grant_revision, g.connector_account_id::text, g.library_id::text, g.root_path,
-			binding.source_binding_id::text, binding.selection_generation,
-			policy.policy_id::text, policy.definition_digest,
-			c.external_subject, c.updated_at, c.user_id::text, m.role
-		FROM carlina.source_grants AS g
-		JOIN carlina.source_bindings AS binding
-		  ON binding.nextcloud_source_grant_id = g.source_grant_id
-		 AND binding.source_binding_id = g.source_grant_id
-		 AND binding.kind = 'nextcloud_dav'
-		 AND binding.authority_revision = g.grant_revision
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		JOIN carlina.users AS u ON u.user_id = c.user_id
-		JOIN carlina.library_memberships AS m
-		  ON m.library_id = g.library_id AND m.user_id = c.user_id
-		JOIN carlina.jobs AS job ON job.job_id = g.reconcile_job_id
-		WHERE g.source_grant_id = $1::uuid AND g.grant_revision = $2
-		  AND g.reconcile_generation = $3 AND g.reconcile_job_id = $4::uuid
-		  AND g.state IN ('active', 'inaccessible') AND binding.state IN ('active', 'inaccessible')
-		  AND c.provider = 'nextcloud' AND c.state = 'active'
-		  AND u.state = 'active' AND m.state = 'active'
-		  AND job.queue = 'source' AND job.kind = 'source.reconcile' AND job.state = 'running'
-		  AND job.job_id = $4::uuid AND job.lease_owner = $5 AND job.lease_token = $6::uuid
-		  AND job.lease_expires_at > clock_timestamp() AND job.cancel_requested_at IS NULL
-		  AND EXISTS (
-			SELECT 1 FROM carlina.connector_credentials AS credential
-			WHERE credential.connector_account_id = c.connector_account_id
-			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-		  )
-		FOR UPDATE OF g, binding, policy, job
-		FOR SHARE OF c, u, m`, target.GrantID, target.GrantRevision,
-		target.Generation, lease.JobID, lease.WorkerID, lease.Token).Scan(
-		&step.GrantRevision, &step.ConnectorID, &step.LibraryID, &step.RootPath,
-		&step.SourceBindingID, &step.SelectionGeneration, &step.SelectionPolicyID, &step.SelectionDigest,
-		&step.CanonicalUserID, &step.ConnectorUpdatedAt, &step.ActorUserID, &role); errors.Is(err, pgx.ErrNoRows) {
-		return scanStep{}, ErrNotFound
-	} else if err != nil {
-		return scanStep{}, fmt.Errorf("authorize scheduled source scan: %w", err)
-	}
-	if !roleMayContribute(role) {
-		return scanStep{}, ErrNotFound
-	}
-	if err := repository.loadStepSelection(ctx, transaction, &step); err != nil {
-		return scanStep{}, err
-	}
-
-	var existing Scan
-	var completedAt sql.NullTime
-	var failureCode sql.NullString
-	var existingBindingID, existingPolicyID, existingDigest string
-	var existingGeneration int64
-	err = transaction.QueryRow(ctx, `
-		SELECT scan_id::text, state, cardinality(pending_paths), directories_processed,
-			objects_seen, ignored_seen, created_at, updated_at, completed_at, failure_code,
-			source_binding_id::text, selection_policy_id::text, selection_generation, selection_digest
-		FROM carlina.source_scans
-		WHERE source_grant_id = $1::uuid AND reconcile_job_id = $2::uuid
-		FOR UPDATE`, target.GrantID, lease.JobID).Scan(
-		&existing.ID, &existing.State, &existing.PendingDirectories,
-		&existing.DirectoriesProcessed, &existing.ObjectsSeen, &existing.IgnoredSeen,
-		&existing.CreatedAt, &existing.UpdatedAt, &completedAt, &failureCode,
-		&existingBindingID, &existingPolicyID, &existingGeneration, &existingDigest)
-	if err == nil {
-		if existingBindingID != step.SourceBindingID || existingPolicyID != step.SelectionPolicyID ||
-			existingGeneration != step.SelectionGeneration || existingDigest != step.SelectionDigest {
-			return scanStep{}, ErrConflict
-		}
-		existing.GrantID = target.GrantID
-		existing.FailureCode = failureCode.String
-		if completedAt.Valid {
-			existing.CompletedAt = &completedAt.Time
-		}
-		switch existing.State {
-		case "completed":
-			step.CompletedScan = &existing
-			if err := transaction.Commit(ctx); err != nil {
-				return scanStep{}, fmt.Errorf("commit completed scheduled source scan lookup: %w", err)
-			}
-			return step, nil
-		case "running":
-			// acquireScanLease resumes this exact scan below.
-		default:
-			return scanStep{}, ErrConflict
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return scanStep{}, fmt.Errorf("load scheduled source scan: %w", err)
-	}
-	return repository.acquireScanLease(ctx, transaction, step, lease.JobID)
-}
-
-func (repository *Repository) loadStepSelection(ctx context.Context, transaction pgx.Tx, step *scanStep) error {
-	if step == nil || step.SourceBindingID == "" || step.SelectionPolicyID == "" ||
-		step.SelectionGeneration < 1 || step.SelectionDigest == "" {
-		return ErrConflict
-	}
-	policy, err := loadSelectionPolicy(ctx, transaction, step.SourceBindingID, step.SelectionPolicyID)
-	if err != nil {
-		return err
-	}
-	compiled, err := compileStoredSelection(policy)
-	if err != nil {
-		return err
-	}
-	if compiled.Digest() != step.SelectionDigest {
-		return ErrConflict
-	}
-	step.Selection = compiled
-	return nil
-}
-
-func (repository *Repository) acquireScanLease(ctx context.Context, transaction pgx.Tx, step scanStep,
-	scheduledJobID string) (scanStep, error) {
-	now := repository.now().UTC()
-	var leaseToken sql.NullString
-	var leaseExpires, scanConnectorUpdated sql.NullTime
-	var scanBindingID, scanPolicyID, scanDigest string
-	var scanGeneration int64
-	err := transaction.QueryRow(ctx, `
-		SELECT scan_id::text, pending_paths, processed_paths, directories_processed,
-			objects_seen, ignored_seen, lease_token::text, lease_expires_at, created_at, updated_at,
-			source_binding_id::text, selection_policy_id::text, selection_generation, selection_digest,
-			connector_updated_at
-		FROM carlina.source_scans
-		WHERE source_grant_id = $1::uuid AND state = 'running'
-		FOR UPDATE`, step.GrantID).Scan(&step.ScanID, &step.PendingPaths, &step.ProcessedPaths,
-		&step.Directories, &step.Objects, &step.Ignored, &leaseToken, &leaseExpires,
-		&step.ScanCreatedAt, &step.ScanUpdatedAt, &scanBindingID,
-		&scanPolicyID, &scanGeneration, &scanDigest, &scanConnectorUpdated)
-	createScan := errors.Is(err, pgx.ErrNoRows)
-	if err != nil && !createScan {
-		return scanStep{}, fmt.Errorf("resume source scan: %w", err)
-	}
-	if !createScan {
-		if leaseToken.Valid && leaseExpires.Valid && leaseExpires.Time.After(now) {
-			return scanStep{}, ErrBusy
-		}
-		if scanBindingID != step.SourceBindingID || scanPolicyID != step.SelectionPolicyID ||
-			scanGeneration != step.SelectionGeneration || scanDigest != step.SelectionDigest {
-			return scanStep{}, ErrConflict
-		}
-		if !scanConnectorUpdated.Valid || !scanConnectorUpdated.Time.Equal(step.ConnectorUpdatedAt) {
-			if err := repository.lockCurrentScheduledDAVStep(ctx, transaction, step); err != nil {
-				return scanStep{}, err
-			}
-			if err := repository.retireDAVCredentialStep(ctx, transaction, step, now); err != nil {
-				return scanStep{}, err
-			}
-			if step.Scheduled {
-				if err := transaction.Commit(ctx); err != nil {
-					return scanStep{}, err
-				}
-				return scanStep{}, ErrConflict
-			}
-			createScan = true
-		}
-	}
-	if step.SourceBindingID == "" || step.SelectionPolicyID == "" || step.SelectionGeneration < 1 ||
-		step.SelectionDigest == "" || step.Selection == nil || step.ConnectorUpdatedAt.IsZero() {
-		return scanStep{}, ErrConflict
-	}
-	if createScan {
-		step.PendingPaths, step.ProcessedPaths = []string{step.RootPath}, []string{}
-		step.Directories, step.Objects, step.Ignored = 0, 0, 0
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.source_scans
-				(source_grant_id, grant_revision, source_binding_id, authority_revision, selection_policy_id,
-				 selection_generation, selection_digest, pending_paths, processed_paths, started_by, reconcile_job_id, connector_updated_at)
-			VALUES ($1::uuid, $2, $3::uuid, $2, $4::uuid, $5, $6, $7::text[], ARRAY[]::text[], $8::uuid, NULLIF($9, '')::uuid, $10)
-			RETURNING scan_id::text, created_at, updated_at`, step.GrantID, step.GrantRevision,
-			step.SourceBindingID, step.SelectionPolicyID, step.SelectionGeneration, step.SelectionDigest,
-			step.PendingPaths, step.ActorUserID, scheduledJobID, step.ConnectorUpdatedAt).Scan(
-			&step.ScanID, &step.ScanCreatedAt, &step.ScanUpdatedAt); err != nil {
-			return scanStep{}, fmt.Errorf("start source scan: %w", err)
-		}
-	}
-	if len(step.PendingPaths) == 0 {
-		return scanStep{}, fmt.Errorf("%w: running source scan has no pending path", ErrConflict)
-	}
-	step.Directory = step.PendingPaths[0]
-	if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&step.LeaseToken); err != nil {
-		return scanStep{}, err
-	}
-	command, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans SET lease_token=$2::uuid, lease_expires_at=$3, updated_at=$4,
-		 reconcile_job_id=CASE WHEN NULLIF($5,'')::uuid IS NULL THEN reconcile_job_id ELSE NULLIF($5,'')::uuid END
-		WHERE scan_id=$1::uuid`, step.ScanID, step.LeaseToken, now.Add(scanLeaseDuration), now, scheduledJobID)
-	if err != nil {
-		return scanStep{}, err
-	}
-	if command.RowsAffected() != 1 {
-		return scanStep{}, ErrBusy
-	}
-	step.ScanUpdatedAt = now
-	if err := transaction.Commit(ctx); err != nil {
-		return scanStep{}, fmt.Errorf("commit source scan lease: %w", err)
-	}
-	return step, nil
-}
-
-// lockCurrentScheduledDAVStep is the publication fence for an acquired DAV
-// directory. Binding and current source authority locks must already be held.
-func (repository *Repository) lockCurrentScheduledDAVStep(ctx context.Context, transaction pgx.Tx, step scanStep) error {
-	if !step.Scheduled {
-		return nil
-	}
-	var expires time.Time
-	err := transaction.QueryRow(ctx, `
-		SELECT job.lease_expires_at FROM carlina.jobs job
-		JOIN carlina.source_grants g ON g.reconcile_job_id=job.job_id
-		JOIN carlina.source_bindings b ON b.source_binding_id=g.source_grant_id
-		 AND b.nextcloud_source_grant_id=g.source_grant_id AND b.kind='nextcloud_dav'
-		WHERE g.source_grant_id=$1::uuid AND b.source_binding_id=$2::uuid
-		 AND g.reconcile_generation=$3 AND b.reconcile_generation=$3
-		 AND g.grant_revision=$4 AND b.authority_revision=$4
-		 AND job.job_id=$5::uuid AND b.reconcile_job_id=job.job_id
-		 AND job.queue='source' AND job.kind='source.reconcile' AND job.state='running'
-		 AND job.lease_owner=$6 AND job.lease_token=$7::uuid
-		 AND job.cancel_requested_at IS NULL
-		FOR UPDATE OF job`, step.GrantID, step.SourceBindingID, step.Generation, step.GrantRevision,
-		step.ScheduledJobID, step.ScheduledWorker, step.ScheduledLease).Scan(&expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrConflict
-	}
-	if err != nil {
-		return fmt.Errorf("lock current scheduled DAV publication: %w", err)
-	}
-	var now time.Time
-	if err := transaction.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-		return fmt.Errorf("read locked scheduled DAV publication clock: %w", err)
-	}
-	if !expires.After(now) {
-		return ErrConflict
-	}
-	return nil
-}
-
-// retireDAVCredentialStep retires only the locked old scan and its exact current
-// scheduled job. Its caller holds the binding, source authority and job fences.
-func (repository *Repository) retireDAVCredentialStep(ctx context.Context, transaction pgx.Tx, step scanStep, now time.Time) error {
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans SET state='failed', failure_code='connector_credential_changed',
-		 completed_at=$2, updated_at=$2, lease_token=NULL, lease_expires_at=NULL
-		WHERE scan_id=$1::uuid`, step.ScanID, now); err != nil {
-		return err
-	}
-	if !step.Scheduled {
-		return nil
-	}
-	if err := cancelSourceJob(ctx, transaction, step.ScheduledJobID, now); err != nil {
-		return err
-	}
-	command, err := transaction.Exec(ctx, `UPDATE carlina.source_grants
-	 SET reconcile_generation=reconcile_generation+1,reconcile_job_id=NULL,next_reconcile_at=$4,updated_at=$4
-	 WHERE source_grant_id=$1::uuid AND reconcile_job_id=$2::uuid AND reconcile_generation=$3`, step.GrantID, step.ScheduledJobID, step.Generation, now)
-	if err != nil {
-		return err
-	}
-	if command.RowsAffected() != 1 {
-		return ErrConflict
-	}
-	command, err = transaction.Exec(ctx, `UPDATE carlina.source_bindings
-	 SET reconcile_generation=reconcile_generation+1,reconcile_job_id=NULL,next_reconcile_at=$4,updated_at=$4
-	 WHERE source_binding_id=$1::uuid AND reconcile_job_id=$2::uuid AND reconcile_generation=$3`, step.SourceBindingID, step.ScheduledJobID, step.Generation, now)
-	if err != nil {
-		return err
-	}
-	if command.RowsAffected() != 1 {
-		return ErrConflict
-	}
-	return nil
-}
-
-type discoveredObject struct {
-	ExternalID    string
-	IdentityKind  string
-	Path          string
-	Name          string
-	IsCollection  bool
-	MediaType     string
-	ETag          string
-	ContentLength *int64
-	ModifiedAt    *time.Time
-	Permissions   string
-	OwnerID       string
-	MountType     string
-	Encrypted     *bool
-	// TooLarge is set for a local file over the size limit. It was not read.
-	TooLarge bool
-}
-
-func (repository *Repository) applyStep(ctx context.Context, step scanStep, objects []discoveredObject,
-	ignored int, binding nextcloudBinding) (Scan, error) {
-	if !validStep(step) || step.Selection == nil || ignored < 0 || len(objects) == 0 {
-		return Scan{}, ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return Scan{}, fmt.Errorf("begin source scan reconciliation: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := publish(ctx, transaction, binding); err != nil {
-		return Scan{}, err
-	}
-	if err := lockDAVScanBinding(ctx, transaction, step.SourceBindingID); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Scan{}, ErrConflict
-		}
-		return Scan{}, err
-	}
-	var pending, processed []string
-	var state string
-	var authorityRevision, grantRevision int64
-	var directories, objectsSeen, ignoredSeen int
-	var connectorUpdated time.Time
-	if err := transaction.QueryRow(ctx, `
-		SELECT s.state, s.authority_revision, s.grant_revision, s.pending_paths, s.processed_paths,
-			s.directories_processed, s.objects_seen, s.ignored_seen, c.updated_at
-		FROM carlina.source_scans AS s
-		JOIN carlina.source_grants AS g ON g.source_grant_id = s.source_grant_id
-		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		JOIN carlina.source_bindings AS binding
-		  ON binding.nextcloud_source_grant_id = g.source_grant_id
-		 AND binding.source_binding_id = g.source_grant_id
-		 AND binding.kind = 'nextcloud_dav'
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		WHERE s.scan_id = $1::uuid AND s.source_grant_id = $2::uuid
-		  AND s.lease_token = $3::uuid AND s.lease_expires_at > $9
-		  AND s.connector_updated_at = $8 AND g.state IN ('active', 'inaccessible')
-		  AND binding.state IN ('active', 'inaccessible')
-		  AND c.state = 'active'
-		  AND EXISTS (SELECT 1 FROM carlina.connector_credentials credential
-		    WHERE credential.connector_account_id = c.connector_account_id
-		      AND credential.secret_kind = 'app_password' AND credential.state = 'active')
-		  AND s.source_binding_id = binding.source_binding_id
-		  AND s.authority_revision = binding.authority_revision
-		  AND g.grant_revision = s.grant_revision
-		  AND binding.authority_revision = g.grant_revision
-		  AND s.selection_policy_id = policy.policy_id
-		  AND s.selection_generation = binding.selection_generation
-		  AND s.selection_digest = policy.definition_digest
-		  AND s.source_binding_id = $4::uuid
-		  AND s.selection_policy_id = $5::uuid
-		  AND s.selection_generation = $6
-		  AND s.selection_digest = $7
-		FOR UPDATE OF s, g, binding, policy
-		FOR SHARE OF c`, step.ScanID, step.GrantID, step.LeaseToken,
-		step.SourceBindingID, step.SelectionPolicyID, step.SelectionGeneration, step.SelectionDigest, step.ConnectorUpdatedAt, repository.now().UTC()).Scan(
-		&state, &authorityRevision, &grantRevision, &pending, &processed, &directories, &objectsSeen, &ignoredSeen, &connectorUpdated); errors.Is(err, pgx.ErrNoRows) {
-		return Scan{}, ErrConflict
-	} else if err != nil {
-		return Scan{}, fmt.Errorf("lock source scan reconciliation: %w", err)
-	}
-	if state != "running" || grantRevision != step.GrantRevision || len(pending) == 0 || pending[0] != step.Directory {
-		return Scan{}, ErrConflict
-	}
-	if err := repository.lockCurrentScheduledDAVStep(ctx, transaction, step); err != nil {
-		return Scan{}, err
-	}
-
-	if !connectorUpdated.Equal(step.ConnectorUpdatedAt) {
-		if err := repository.retireDAVCredentialStep(ctx, transaction, step, repository.now().UTC()); err != nil {
-			return Scan{}, err
-		}
-		if err := transaction.Commit(ctx); err != nil {
-			return Scan{}, fmt.Errorf("commit changed DAV credential retirement: %w", err)
-		}
-		return Scan{}, ErrConflict
-	}
-	type selectedObject struct {
-		discoveredObject
-		decision SelectionDecision
-	}
-	selected := make([]selectedObject, 0, len(objects))
-	paths := make([]string, 0, len(objects))
-	externalIDs := make(map[string]struct{}, len(objects))
-	directoryPresent := false
-	for _, object := range objects {
-		if err := validateDiscoveredObject(object, step); err != nil {
-			return Scan{}, err
-		}
-		if _, duplicate := externalIDs[object.ExternalID]; duplicate {
-			return Scan{}, fmt.Errorf("%w: duplicate external object identity", ErrInvalidInput)
-		}
-		externalIDs[object.ExternalID] = struct{}{}
-		relativePath, err := RootRelativeSelectionPath(step.RootPath, object.Path)
-		if err != nil {
-			return Scan{}, err
-		}
-		decision, err := step.Selection.Decide(relativePath)
-		if err != nil {
-			return Scan{}, err
-		}
-		selected = append(selected, selectedObject{discoveredObject: object, decision: decision})
-		paths = append(paths, object.Path)
-		if object.Path == step.Directory && object.IsCollection {
-			directoryPresent = true
-		}
-	}
-	if !directoryPresent {
-		return Scan{}, fmt.Errorf("%w: DAV listing omitted its requested collection", ErrInvalidInput)
-	}
-	if err := sourcemutation.ReturnFoundPhotos(ctx, transaction, step.GrantID, slices.Collect(maps.Keys(externalIDs))); err != nil {
-		return Scan{}, err
-	}
-	now := repository.now().UTC()
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET state = 'missing', missing_at = $3, updated_at = $3
-		WHERE source_grant_id = $1::uuid AND path = ANY($2::text[]) AND state = 'active' AND mutation_state = 'active'`,
-		step.GrantID, paths, now); err != nil {
-		return Scan{}, fmt.Errorf("prepare source path reconciliation: %w", err)
-	}
-	// Bound each statement while retaining the entire directory's transaction.
-	// Statement-level invalidation callbacks then run once per page, rather than
-	// once for every discovered object.
-	const reconciliationPageSize = 512
-	objectIDs := make([]string, len(selected))
-	for start := 0; start < len(selected); start += reconciliationPageSize {
-		end := min(start+reconciliationPageSize, len(selected))
-		var statement strings.Builder
-		statement.WriteString(`
-			INSERT INTO carlina.source_objects (
-				source_binding_id, source_grant_id, connector_account_id, library_id, external_id, identity_kind,
-				path, name, is_collection, media_type, etag, content_length, modified_at,
-				permissions, owner_id, mount_type, encrypted, state, seen_scan_id,
-				first_seen_at, updated_at, missing_at
-			) VALUES `)
-		arguments := make([]any, 0, 6+13*(end-start))
-		arguments = append(arguments, step.SourceBindingID, step.GrantID, step.ConnectorID,
-			step.LibraryID, step.ScanID, now)
-		pageIndexes := make(map[string]int, end-start)
-		for index := start; index < end; index++ {
-			object := selected[index]
-			if index > start {
-				statement.WriteByte(',')
-			}
-			parameter := len(arguments) + 1
-			fmt.Fprintf(&statement, `($1::uuid, $2::uuid, $3::uuid, $4::uuid, $%d, $%d, $%d, $%d, $%d,
-				NULLIF($%d, ''), NULLIF($%d, ''), $%d, $%d, NULLIF($%d, ''),
-				NULLIF($%d, ''), NULLIF($%d, ''), $%d, 'active', $5::uuid, $6, $6, NULL)`,
-				parameter, parameter+1, parameter+2, parameter+3, parameter+4,
-				parameter+5, parameter+6, parameter+7, parameter+8, parameter+9,
-				parameter+10, parameter+11, parameter+12)
-			arguments = append(arguments, object.ExternalID, object.IdentityKind, object.Path, object.Name,
-				object.IsCollection, object.MediaType, object.ETag, object.ContentLength, object.ModifiedAt,
-				object.Permissions, object.OwnerID, object.MountType, object.Encrypted)
-			pageIndexes[object.ExternalID] = index
-		}
-		statement.WriteString(`
-			ON CONFLICT (source_grant_id, external_id) DO UPDATE SET
-				source_binding_id = EXCLUDED.source_binding_id,
-				connector_account_id = EXCLUDED.connector_account_id,
-				library_id = EXCLUDED.library_id,
-				identity_kind = EXCLUDED.identity_kind,
-				path = EXCLUDED.path,
-				name = EXCLUDED.name,
-				is_collection = EXCLUDED.is_collection,
-				media_type = EXCLUDED.media_type,
-				etag = EXCLUDED.etag,
-				content_length = EXCLUDED.content_length,
-				modified_at = EXCLUDED.modified_at,
-				permissions = EXCLUDED.permissions,
-				owner_id = EXCLUDED.owner_id,
-				mount_type = EXCLUDED.mount_type,
-				encrypted = EXCLUDED.encrypted,
-				state = 'active',
-				seen_scan_id = EXCLUDED.seen_scan_id,
-				updated_at = EXCLUDED.updated_at,
-				missing_at = NULL
-			RETURNING external_id, source_object_id::text`)
-		rows, err := transaction.Query(ctx, statement.String(), arguments...)
-		if err != nil {
-			return Scan{}, fmt.Errorf("reconcile source object page: %w", err)
-		}
-		returned := 0
-		for rows.Next() {
-			var externalID, objectID string
-			if err := rows.Scan(&externalID, &objectID); err != nil {
-				rows.Close()
-				return Scan{}, fmt.Errorf("read reconciled source object identity: %w", err)
-			}
-			index, expected := pageIndexes[externalID]
-			if !expected || objectIDs[index] != "" || objectID == "" {
-				rows.Close()
-				return Scan{}, fmt.Errorf("%w: invalid reconciled source object identity", ErrConflict)
-			}
-			objectIDs[index] = objectID
-			returned++
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return Scan{}, fmt.Errorf("finish source object reconciliation page: %w", err)
-		}
-		if returned != end-start {
-			return Scan{}, fmt.Errorf("%w: incomplete reconciled source object identities", ErrConflict)
-		}
-	}
-	if err := followRenames(ctx, transaction, objectIDs); err != nil {
-		return Scan{}, err
-	}
-	for start := 0; start < len(selected); start += reconciliationPageSize {
-		end := min(start+reconciliationPageSize, len(selected))
-		var statement strings.Builder
-		statement.WriteString(`
-			INSERT INTO carlina.source_selection_decisions (
-				source_object_id, policy_id, source_binding_id, normalized_path,
-				action, winning_rule_ordinal, evaluated_at
-			) VALUES `)
-		arguments := make([]any, 0, 3+4*(end-start))
-		arguments = append(arguments, step.SelectionPolicyID, step.SourceBindingID, now)
-		for index := start; index < end; index++ {
-			object := selected[index]
-			var winningOrdinal any
-			if object.decision.WinningRule != nil {
-				winningOrdinal = object.decision.WinningRule.Ordinal
-			}
-			if index > start {
-				statement.WriteByte(',')
-			}
-			parameter := len(arguments) + 1
-			fmt.Fprintf(&statement, "($%d::uuid, $1::uuid, $2::uuid, $%d, $%d, $%d, $3)",
-				parameter, parameter+1, parameter+2, parameter+3)
-			arguments = append(arguments, objectIDs[index], object.decision.Path,
-				object.decision.Action, winningOrdinal)
-		}
-		statement.WriteString(`
-			ON CONFLICT (source_object_id, policy_id) DO UPDATE
-			SET source_binding_id = EXCLUDED.source_binding_id,
-				normalized_path = EXCLUDED.normalized_path, action = EXCLUDED.action,
-				winning_rule_ordinal = EXCLUDED.winning_rule_ordinal,
-				evaluated_at = EXCLUDED.evaluated_at`)
-		if _, err := transaction.Exec(ctx, statement.String(), arguments...); err != nil {
-			return Scan{}, fmt.Errorf("persist source scan selection decision page: %w", err)
-		}
-	}
-	pending = append([]string(nil), pending[1:]...)
-	if pending == nil {
-		pending = []string{}
-	}
-	processed = append(processed, step.Directory)
-	known := make(map[string]struct{}, len(pending)+len(processed))
-	for _, value := range pending {
-		known[value] = struct{}{}
-	}
-	for _, value := range processed {
-		known[value] = struct{}{}
-	}
-	children := make([]string, 0)
-	for _, object := range objects {
-		if !object.IsCollection || object.Path == step.Directory {
-			continue
-		}
-		if _, exists := known[object.Path]; !exists {
-			known[object.Path] = struct{}{}
-			children = append(children, object.Path)
-		}
-	}
-	sort.Strings(children)
-	pending = append(pending, children...)
-	if len(pending)+len(processed) > maximumScanPaths {
-		return Scan{}, fmt.Errorf("%w: source scan exceeds %d directories", ErrConflict, maximumScanPaths)
-	}
-	directories++
-	objectsSeen += len(objects)
-	ignoredSeen += ignored
-	completed := len(pending) == 0
-	if completed {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_objects
-			SET state = 'missing', missing_at = $3, updated_at = $3
-			WHERE source_grant_id = $1::uuid AND seen_scan_id <> $2::uuid AND state = 'active'`,
-			step.GrantID, step.ScanID, now); err != nil {
-			return Scan{}, fmt.Errorf("reconcile missing source objects: %w", err)
-		}
-		// Only this complete, current scan may restore DAV authority. The
-		// acquired revision remains unchanged so its completion snapshot stays exact.
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_grants SET state = 'active', updated_at = $3
-			WHERE source_grant_id = $1::uuid AND grant_revision = $2 AND state = 'inaccessible'`,
-			step.GrantID, step.GrantRevision, now); err != nil {
-			return Scan{}, fmt.Errorf("restore completed DAV source authority: %w", err)
-		}
-		if step.Scheduled {
-			command, err := transaction.Exec(ctx, `
-				UPDATE carlina.source_grants
-				SET next_reconcile_at = $5
-				WHERE source_grant_id = $1::uuid AND grant_revision = $2
-				  AND reconcile_generation = $3 AND reconcile_job_id = $4::uuid
-				  AND state = 'active'`, step.GrantID, step.GrantRevision,
-				step.Generation, step.ScheduledJobID, now.Add(step.Interval))
-			if err != nil {
-				return Scan{}, fmt.Errorf("advance completed source reconciliation schedule: %w", err)
-			}
-			if command.RowsAffected() != 1 {
-				return Scan{}, ErrConflict
-			}
-		}
-	}
-	result := Scan{
-		ID: step.ScanID, GrantID: step.GrantID, SourceBindingID: step.SourceBindingID,
-		State: "running", PendingDirectories: len(pending),
-		DirectoriesProcessed: directories, ObjectsSeen: objectsSeen, IgnoredSeen: ignoredSeen,
-		CreatedAt: step.ScanCreatedAt, UpdatedAt: now,
-	}
-	if completed {
-		result.State = "completed"
-		result.CompletedAt = &now
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans
-		SET state = $2::text, pending_paths = $3::text[], processed_paths = $4::text[],
-			directories_processed = $5, objects_seen = $6, ignored_seen = $7,
-			lease_token = NULL, lease_expires_at = NULL, updated_at = $8::timestamptz,
-			completed_at = CASE WHEN $2::text = 'completed' THEN $8::timestamptz ELSE NULL END
-		WHERE scan_id = $1::uuid`, step.ScanID, result.State, pending, processed,
-		directories, objectsSeen, ignoredSeen, now); err != nil {
-		return Scan{}, fmt.Errorf("advance source scan: %w", err)
-	}
-	if completed {
-		if err := insertAudit(ctx, transaction, identity.Session{ID: step.ActorSessionID, User: identity.User{ID: step.ActorUserID}},
-			step.LibraryID, "source.scan_completed", "source_scan", step.ScanID, step.RequestID,
-			map[string]any{"directories": directories, "objects": objectsSeen, "ignored": ignoredSeen}); err != nil {
-			return Scan{}, err
-		}
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return Scan{}, fmt.Errorf("commit source scan reconciliation: %w", err)
-	}
-	return result, nil
-}
-
-type stepFailure struct {
-	Code                 string
-	Terminal             bool
-	InvalidateGrant      bool
-	ReauthorizeConnector bool
-}
-
-// lockDAVDenialScope follows the binding-before-authority order used by publication.
-func lockDAVDenialScope(ctx context.Context, transaction pgx.Tx, grantID, connectorID string, connectorWide bool) error {
-	if connectorWide {
-		if err := identity.LockNextcloudConnectorMutation(ctx, transaction, connectorID); err != nil {
-			return err
-		}
-		return lockNextcloudConnectorBindings(ctx, transaction, connectorID)
-	}
-	return lockDAVScanBinding(ctx, transaction, grantID)
-}
-
-// denyDAVAuthority changes only authority and aggregate work. Inventory and
-// materializations remain intact; their readers require active authority.
-// The caller holds every affected canonical binding before authority rows.
-func (repository *Repository) denyDAVAuthority(ctx context.Context, transaction pgx.Tx,
-	grantID, connectorID string, connectorWide bool, now time.Time,
-) error {
-	rows, err := transaction.Query(ctx, `
-		SELECT source_grant_id::text, reconcile_job_id::text
-		FROM carlina.source_grants
-		WHERE connector_account_id = $1::uuid AND state = 'active'
-		  AND ($2 OR source_grant_id = $3::uuid)
-		ORDER BY source_grant_id FOR UPDATE`, connectorID, connectorWide, grantID)
-	if err != nil {
-		return fmt.Errorf("lock DAV source denial grants: %w", err)
-	}
-	type deniedGrant struct {
-		id    string
-		jobID *string
-	}
-	var grants []deniedGrant
-	for rows.Next() {
-		var grant deniedGrant
-		if err := rows.Scan(&grant.id, &grant.jobID); err != nil {
-			rows.Close()
-			return err
-		}
-		grants = append(grants, grant)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, grant := range grants {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_grants
-			SET state = 'inaccessible', grant_revision = grant_revision + 1,
-			    reconcile_generation = reconcile_generation + 1,
-			    reconcile_job_id = NULL, next_reconcile_at = $2, updated_at = $2
-			WHERE source_grant_id = $1::uuid AND state = 'active'`, grant.id, now); err != nil {
-			return fmt.Errorf("deny DAV source grant: %w", err)
-		}
-		command, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_bindings binding
-			SET authority_revision = source_grant.grant_revision,
-			    reconcile_generation = source_grant.reconcile_generation,
-			    reconcile_job_id = NULL, next_reconcile_at = $2, updated_at = $2
-			FROM carlina.source_grants source_grant
-			WHERE source_grant.source_grant_id = $1::uuid
-			  AND binding.source_binding_id = source_grant.source_grant_id
-			  AND binding.nextcloud_source_grant_id = source_grant.source_grant_id
-			  AND binding.kind = 'nextcloud_dav' AND binding.state = source_grant.state`, grant.id, now)
-		if err != nil {
-			return fmt.Errorf("fence denied DAV source binding: %w", err)
-		}
-		if command.RowsAffected() != 1 {
-			return ErrConflict
-		}
-		if grant.jobID != nil {
-			if err := cancelSourceJob(ctx, transaction, *grant.jobID, now); err != nil {
-				return err
-			}
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_scans SET state = 'failed', failure_code = 'source_inaccessible',
-			    completed_at = $2, updated_at = $2, lease_token = NULL, lease_expires_at = NULL
-			WHERE source_grant_id = $1::uuid AND state = 'running'`, grant.id, now); err != nil {
-			return fmt.Errorf("fence denied DAV source scans: %w", err)
-		}
-	}
-	if connectorWide {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.connector_accounts SET state = 'reauthorization_required', updated_at = $2
-			WHERE connector_account_id = $1::uuid AND state = 'active'`, connectorID, now); err != nil {
-			return fmt.Errorf("require DAV connector reauthorization: %w", err)
-		}
-	}
-	return nil
-}
-
-func (repository *Repository) recordStepFailure(ctx context.Context, step scanStep, failure stepFailure, binding nextcloudBinding) error {
-	if !validStep(step) || !failureCodePattern.MatchString(failure.Code) || step.ConnectorUpdatedAt.IsZero() {
-		return ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin source scan failure: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	// Without a binding nothing has been read from Nextcloud.
-	if binding != nil {
-		if err := publish(ctx, transaction, binding); err != nil {
-			return err
-		}
-	}
-	if err := lockDAVDenialScope(ctx, transaction, step.GrantID, step.ConnectorID, failure.ReauthorizeConnector); err != nil {
-		return err
-	}
-	var connectorState string
-	var connectorUpdated time.Time
-	connectorLock := " FOR SHARE OF c"
-	if failure.ReauthorizeConnector {
-		connectorLock = " FOR UPDATE OF c"
-	}
-	if err := transaction.QueryRow(ctx, `
-		SELECT c.state, c.updated_at
-		FROM carlina.source_scans scan
-		JOIN carlina.source_grants g ON g.source_grant_id = scan.source_grant_id
-		JOIN carlina.source_bindings b ON b.source_binding_id = g.source_grant_id
-		 AND b.nextcloud_source_grant_id = g.source_grant_id AND b.kind = 'nextcloud_dav'
-		JOIN carlina.source_selection_policies policy ON policy.policy_id = b.active_policy_id
-		 AND policy.source_binding_id = b.source_binding_id
-		JOIN carlina.connector_accounts c ON c.connector_account_id = g.connector_account_id
-		WHERE scan.scan_id = $1::uuid AND g.source_grant_id = $2::uuid
-		 AND scan.lease_token = $3::uuid AND scan.state = 'running'
-		 AND scan.lease_expires_at > $11 AND scan.connector_updated_at = $10
-		 AND g.connector_account_id = $4::uuid AND g.grant_revision = $5
-		 AND scan.grant_revision = g.grant_revision AND scan.authority_revision = b.authority_revision
-		 AND b.authority_revision = g.grant_revision AND scan.source_binding_id = $6::uuid
-		 AND b.source_binding_id = $6::uuid AND g.state IN ('active','inaccessible') AND b.state = g.state
-		 AND scan.selection_policy_id = policy.policy_id AND scan.selection_policy_id = $7::uuid
-		 AND scan.selection_generation = b.selection_generation AND scan.selection_generation = $8
-		 AND scan.selection_digest = policy.definition_digest AND scan.selection_digest = $9
-		FOR UPDATE OF scan, g, policy`+connectorLock, step.ScanID, step.GrantID, step.LeaseToken,
-		step.ConnectorID, step.GrantRevision, step.SourceBindingID, step.SelectionPolicyID,
-		step.SelectionGeneration, step.SelectionDigest, step.ConnectorUpdatedAt, repository.now().UTC()).Scan(&connectorState, &connectorUpdated); errors.Is(err, pgx.ErrNoRows) {
-		return ErrConflict
-	} else if err != nil {
-		return fmt.Errorf("lock current DAV failure witnesses: %w", err)
-	}
-	if err := repository.lockCurrentScheduledDAVStep(ctx, transaction, step); err != nil {
-		return err
-	}
-	now := repository.now().UTC()
-	if !connectorUpdated.Equal(step.ConnectorUpdatedAt) {
-		if err := repository.retireDAVCredentialStep(ctx, transaction, step, now); err != nil {
-			return err
-		}
-		if err := transaction.Commit(ctx); err != nil {
-			return fmt.Errorf("commit changed DAV failure credential retirement: %w", err)
-		}
-		return nil
-	}
-	if failure.Terminal {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_scans SET state = 'failed', failure_code = $2,
-			 completed_at = $3, updated_at = $3, lease_token = NULL, lease_expires_at = NULL
-			WHERE scan_id = $1::uuid`, step.ScanID, failure.Code, now); err != nil {
-			return err
-		}
-	} else {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_scans SET lease_token = NULL, lease_expires_at = NULL, updated_at = $2
-			WHERE scan_id = $1::uuid`, step.ScanID, now); err != nil {
-			return err
-		}
-	}
-	// A replaced credential may close its exact old scan, but cannot deny
-	// authority belonging to the newly verified connector.
-	currentCredential := connectorState == "active" && connectorUpdated.Equal(step.ConnectorUpdatedAt)
-	if currentCredential && (failure.InvalidateGrant || failure.ReauthorizeConnector) {
-		if err := repository.denyDAVAuthority(ctx, transaction, step.GrantID, step.ConnectorID, failure.ReauthorizeConnector, now); err != nil {
-			return err
-		}
-	}
-	if failure.Terminal {
-		if err := insertAudit(ctx, transaction, identity.Session{ID: step.ActorSessionID, User: identity.User{ID: step.ActorUserID}},
-			step.LibraryID, "source.scan_failed", "source_scan", step.ScanID, step.RequestID,
-			map[string]any{"failure_code": failure.Code}); err != nil {
-			return err
-		}
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit source scan failure: %w", err)
-	}
-	return nil
 }
 
 // listObjects lists the photos of a source. A folder on the server belongs to the
@@ -2588,10 +1396,9 @@ func (repository *Repository) listObjects(ctx context.Context, session identity.
 		}
 		rows, err := transaction.Query(ctx, `
 			SELECT file.source_object_id::text, COALESCE(file.source_grant_id::text, ''), file.source_binding_id::text, file.library_id::text,
-				file.external_id, file.identity_kind, file.path, file.name, file.is_collection,
+				file.external_id, file.identity_kind, file.path, file.name,
 				COALESCE(file.media_type, ''), COALESCE(file.etag, ''), file.content_length, file.modified_at,
-				COALESCE(file.permissions, ''), COALESCE(file.owner_id, ''), COALESCE(file.mount_type, ''),
-				file.encrypted, file.state, file.first_seen_at, file.updated_at,
+				COALESCE(file.permissions, ''), file.state, file.first_seen_at, file.updated_at,
 				(
 					SELECT jsonb_strip_nulls(jsonb_build_object(
 						'id', import.materialization_id, 'source_object_id', import.source_object_id,
@@ -2611,7 +1418,7 @@ func (repository *Repository) listObjects(ctx context.Context, session identity.
 			JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid
 			WHERE source.source_binding_id = $1::uuid AND member.state = 'active'
 			  AND (source.kind = 'local_readonly' OR source.created_by = member.user_id) AND `+readableSource+`
-			  AND file.state = 'active' AND file.mutation_state = 'active' AND NOT file.is_collection AND `+selectedFile+`
+			  AND file.state = 'active' AND file.mutation_state = 'active' AND `+selectedFile+`
 			ORDER BY file.path, file.source_object_id
 			LIMIT $3`, sourceID, session.User.ID, limit)
 		if err != nil {
@@ -2629,26 +1436,22 @@ func (repository *Repository) listObjects(ctx context.Context, session identity.
 func scanObject(row pgx.CollectableRow) (Object, error) {
 	var object Object
 	err := row.Scan(&object.ID, &object.GrantID, &object.SourceBindingID, &object.LibraryID, &object.ExternalID,
-		&object.IdentityKind, &object.Path, &object.Name, &object.IsCollection, &object.MediaType,
-		&object.ETag, &object.ContentLength, &object.ModifiedAt, &object.Permissions, &object.OwnerID,
-		&object.MountType, &object.Encrypted, &object.State, &object.FirstSeenAt, &object.UpdatedAt,
-		&object.Materialization)
+		&object.IdentityKind, &object.Path, &object.Name, &object.MediaType,
+		&object.ETag, &object.ContentLength, &object.ModifiedAt, &object.Permissions,
+		&object.State, &object.FirstSeenAt, &object.UpdatedAt, &object.Materialization)
 	return object, err
 }
 
 type originalTarget struct {
-	ObjectID           string
-	GrantID            string
-	GrantRevision      int64
-	ConnectorID        string
-	ConnectorUpdatedAt time.Time
-	CanonicalUserID    string
-	Path               string
-	Name               string
-	MediaType          string
-	ETag               string
-	Bytes              int64
-	ModifiedAt         *time.Time
+	ObjectID        string
+	ConnectorID     string
+	CanonicalUserID string
+	Path            string
+	Name            string
+	MediaType       string
+	ETag            string
+	Bytes           int64
+	ModifiedAt      *time.Time
 }
 
 func (repository *Repository) resolveOriginal(ctx context.Context, session identity.Session, grantID,
@@ -2666,7 +1469,7 @@ func (repository *Repository) resolveOriginal(ctx context.Context, session ident
 	}
 	var target originalTarget
 	err = transaction.QueryRow(ctx, `
-		SELECT o.source_object_id::text, o.source_grant_id::text, o.connector_account_id::text, g.grant_revision, c.external_subject,
+		SELECT o.source_object_id::text, o.connector_account_id::text, c.external_subject,
 			o.path, o.name, COALESCE(o.media_type, ''), COALESCE(o.etag, ''),
 			COALESCE(o.content_length, -1), o.modified_at
 		FROM carlina.source_objects AS o
@@ -2687,14 +1490,14 @@ func (repository *Repository) resolveOriginal(ctx context.Context, session ident
 		  ON m.library_id = g.library_id AND m.user_id = c.user_id
 		WHERE g.source_grant_id = $1::uuid AND o.source_object_id = $2::uuid
 		  AND c.user_id = $3::uuid AND g.state = 'active' AND binding.state = 'active' AND c.state = 'active'
-		  AND m.state = 'active' AND o.state = 'active' AND o.mutation_state = 'active' AND o.is_collection = false
+		  AND m.state = 'active' AND o.state = 'active' AND o.mutation_state = 'active'
 		  AND decision.action = 'include'
 		  AND EXISTS (
 			SELECT 1 FROM carlina.connector_credentials AS credential
 			WHERE credential.connector_account_id = c.connector_account_id
 			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
 		  )`, grantID, objectID, session.User.ID).Scan(
-		&target.ObjectID, &target.GrantID, &target.ConnectorID, &target.GrantRevision, &target.CanonicalUserID, &target.Path, &target.Name,
+		&target.ObjectID, &target.ConnectorID, &target.CanonicalUserID, &target.Path, &target.Name,
 		&target.MediaType, &target.ETag, &target.Bytes, &target.ModifiedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return originalTarget{}, ErrNotFound
@@ -2706,51 +1509,6 @@ func (repository *Repository) resolveOriginal(ctx context.Context, session ident
 		return originalTarget{}, fmt.Errorf("commit source original resolution: %w", err)
 	}
 	return target, nil
-}
-
-// rejectOriginalPassword records that Nextcloud refused the app password while
-// an original was read. It does nothing if the account has another one by now.
-func (repository *Repository) rejectOriginalPassword(ctx context.Context, target originalTarget, binding nextcloudBinding) error {
-	if !uuidPattern.MatchString(target.GrantID) || !uuidPattern.MatchString(target.ConnectorID) ||
-		target.GrantRevision < 1 || target.ConnectorUpdatedAt.IsZero() {
-		return ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin original access denial: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := publish(ctx, transaction, binding); err != nil {
-		return err
-	}
-	if err := lockDAVDenialScope(ctx, transaction, target.GrantID, target.ConnectorID, true); err != nil {
-		return err
-	}
-	var current bool
-	err = transaction.QueryRow(ctx, `
-		SELECT TRUE FROM carlina.source_grants g
-		JOIN carlina.source_bindings b ON b.source_binding_id = g.source_grant_id
-		 AND b.nextcloud_source_grant_id = g.source_grant_id AND b.kind = 'nextcloud_dav'
-		JOIN carlina.connector_accounts c ON c.connector_account_id = g.connector_account_id
-		WHERE g.source_grant_id = $1::uuid AND g.connector_account_id = $2::uuid
-		 AND g.grant_revision = $3 AND b.authority_revision = g.grant_revision
-		 AND g.state IN ('active','inaccessible') AND b.state = g.state
-		 AND c.state = 'active' AND c.updated_at = $4
-		 AND EXISTS (SELECT 1 FROM carlina.connector_credentials credential
-		  WHERE credential.connector_account_id = c.connector_account_id
-		   AND credential.secret_kind = 'app_password' AND credential.state = 'active')
-		FOR UPDATE OF g, c`, target.GrantID, target.ConnectorID, target.GrantRevision,
-		target.ConnectorUpdatedAt).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return transaction.Commit(ctx)
-	}
-	if err != nil {
-		return fmt.Errorf("check current original access-denial witnesses: %w", err)
-	}
-	if err := repository.denyDAVAuthority(ctx, transaction, target.GrantID, target.ConnectorID, true, repository.now().UTC()); err != nil {
-		return err
-	}
-	return transaction.Commit(ctx)
 }
 
 func (repository *Repository) validateSession(ctx context.Context, querier interface {
@@ -2777,109 +1535,29 @@ func (repository *Repository) validateSession(ctx context.Context, querier inter
 	return nil
 }
 
-const grantSelect = `
-	SELECT g.source_grant_id::text, g.connector_account_id::text,
-		COALESCE(NULLIF(c.display_name, ''), c.login_name), c.login_name,
-		g.library_id::text, l.library_key, l.name, g.root_path, g.state,
-		g.grant_revision, g.created_at, g.updated_at,
-		g.next_reconcile_at, g.reconcile_generation, current_job.state,
-		s.scan_id::text, s.state, cardinality(s.pending_paths), s.directories_processed,
-		s.objects_seen, s.ignored_seen, s.created_at, s.updated_at, s.completed_at,
-		s.failure_code
-	FROM carlina.source_grants AS g
-	JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-	JOIN carlina.libraries AS l ON l.library_id = g.library_id
-	LEFT JOIN carlina.jobs AS current_job ON current_job.job_id = g.reconcile_job_id
-	LEFT JOIN LATERAL (
-		SELECT scan_id, state, pending_paths, directories_processed, objects_seen,
-			ignored_seen, created_at, updated_at, completed_at, failure_code
-		FROM carlina.source_scans
-		WHERE source_grant_id = g.source_grant_id
-		ORDER BY created_at DESC, scan_id DESC
-		LIMIT 1
-	) AS s ON true
-`
-
-func queryGrant(ctx context.Context, querier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, grantID string) (Grant, error) {
-	grant, err := scanGrant(querier.QueryRow(ctx, grantSelect+` WHERE g.source_grant_id = $1::uuid`, grantID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Grant{}, ErrNotFound
-	}
-	if err != nil {
-		return Grant{}, fmt.Errorf("load source grant: %w", err)
-	}
-	return grant, nil
-}
-
 type rowScanner interface {
 	Scan(...any) error
 }
 
-func scanGrant(row rowScanner) (Grant, error) {
-	var grant Grant
-	var reconcileJobState, scanID, scanState, failureCode sql.NullString
-	var pending, directories, objects, ignored sql.NullInt64
-	var scanCreated, scanUpdated, scanCompleted sql.NullTime
-	if err := row.Scan(&grant.ID, &grant.ConnectorAccountID, &grant.ConnectorDisplayName,
-		&grant.ConnectorLoginName, &grant.LibraryID, &grant.LibraryKey, &grant.LibraryName,
-		&grant.RootPath, &grant.State, &grant.Revision, &grant.CreatedAt, &grant.UpdatedAt,
-		&grant.NextReconcileAt, &grant.ReconcileGeneration, &reconcileJobState,
-		&scanID, &scanState, &pending, &directories, &objects, &ignored,
-		&scanCreated, &scanUpdated, &scanCompleted, &failureCode); err != nil {
-		return Grant{}, err
-	}
-	grant.SourceBindingID = grant.ID
-	grant.Kind = "nextcloud_dav"
-	grant.RootReference = grant.RootPath
-	grant.AuthorityRevision = grant.Revision
-	grant.ReconcileJobState = reconcileJobState.String
-	if scanID.Valid {
-		grant.LatestScan = &Scan{
-			ID: scanID.String, GrantID: grant.ID, SourceBindingID: grant.ID, State: scanState.String,
-			PendingDirectories: int(pending.Int64), DirectoriesProcessed: int(directories.Int64),
-			ObjectsSeen: int(objects.Int64), IgnoredSeen: int(ignored.Int64),
-			CreatedAt: scanCreated.Time, UpdatedAt: scanUpdated.Time, FailureCode: failureCode.String,
-		}
-		if scanCompleted.Valid {
-			grant.LatestScan.CompletedAt = &scanCompleted.Time
-		}
-	}
-	return grant, nil
-}
+const bindingSelect = `
+	SELECT binding.source_binding_id::text, binding.kind,
+		COALESCE(source_grant.connector_account_id::text, ''),
+		COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
+		binding.library_id::text, library.library_key, library.name,
+		binding.root_reference, binding.state, binding.authority_revision,
+		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
+		binding.unavailable_since, COALESCE(binding.unavailable_reason, '')
+	FROM carlina.source_bindings AS binding
+	JOIN carlina.libraries AS library ON library.library_id = binding.library_id
+	LEFT JOIN carlina.source_grants AS source_grant
+	  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
+	LEFT JOIN carlina.connector_accounts AS connector
+	  ON connector.connector_account_id = source_grant.connector_account_id`
 
 func queryBinding(ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, bindingID string) (Binding, error) {
-	binding, err := scanBinding(querier.QueryRow(ctx, `
-		SELECT binding.source_binding_id::text, binding.kind,
-			COALESCE(source_grant.connector_account_id::text, ''),
-			COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
-			binding.library_id::text, library.library_key, library.name,
-			binding.root_reference, binding.state, binding.runtime_available, binding.authority_revision,
-			binding.created_at, binding.updated_at, binding.next_reconcile_at,
-			binding.reconcile_generation, COALESCE(job.state, ''),
-			scan.scan_id::text, scan.source_grant_id::text, scan.state, cardinality(scan.pending_paths),
-			scan.directories_processed, scan.objects_seen, scan.ignored_seen, scan.created_at,
-			scan.updated_at, scan.completed_at, scan.failure_code
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.libraries AS library ON library.library_id = binding.library_id
-		LEFT JOIN carlina.source_grants AS source_grant
-		  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
-		LEFT JOIN carlina.connector_accounts AS connector
-		  ON connector.connector_account_id = source_grant.connector_account_id
-		LEFT JOIN carlina.jobs AS job ON job.job_id = binding.reconcile_job_id
-		LEFT JOIN LATERAL (
-			SELECT scan_id, source_grant_id, state, pending_paths, directories_processed,
-				objects_seen, ignored_seen, created_at, updated_at, completed_at, failure_code
-			FROM carlina.source_scans
-			WHERE source_binding_id = binding.source_binding_id
-			ORDER BY created_at DESC, scan_id DESC
-			LIMIT 1
-		) AS scan ON true
-		WHERE binding.source_binding_id = $1::uuid
-	`, bindingID))
+	binding, err := scanBinding(querier.QueryRow(ctx, bindingSelect+` WHERE binding.source_binding_id = $1::uuid`, bindingID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Binding{}, ErrNotFound
 	}
@@ -2891,37 +1569,45 @@ func queryBinding(ctx context.Context, querier interface {
 
 func scanBinding(row rowScanner) (Binding, error) {
 	var binding Binding
-	var reconcileJobState, scanID, scanGrantID, scanState, failureCode sql.NullString
-	var pending, directories, objects, ignored sql.NullInt64
-	var scanCreated, scanUpdated, scanCompleted sql.NullTime
+	var foldersLeft *int
+	var unavailableSince *time.Time
+	var unavailableReason string
 	if err := row.Scan(&binding.ID, &binding.Kind, &binding.ConnectorAccountID,
 		&binding.ConnectorDisplayName, &binding.ConnectorLoginName,
 		&binding.LibraryID, &binding.LibraryKey, &binding.LibraryName,
-		&binding.RootReference, &binding.State, &binding.RuntimeAvailable, &binding.AuthorityRevision,
-		&binding.CreatedAt, &binding.UpdatedAt, &binding.NextReconcileAt,
-		&binding.ReconcileGeneration, &reconcileJobState,
-		&scanID, &scanGrantID, &scanState, &pending, &directories, &objects, &ignored,
-		&scanCreated, &scanUpdated, &scanCompleted, &failureCode); err != nil {
+		&binding.RootReference, &binding.State, &binding.AuthorityRevision,
+		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
+		&unavailableSince, &unavailableReason); err != nil {
 		return Binding{}, err
 	}
 	binding.SourceBindingID = binding.ID
 	binding.Revision = binding.AuthorityRevision
-	binding.ReconcileJobState = reconcileJobState.String
 	if binding.Kind == "nextcloud_dav" {
 		binding.RootPath = binding.RootReference
 	}
-	if scanID.Valid {
-		binding.LatestScan = &Scan{
-			ID: scanID.String, GrantID: scanGrantID.String, SourceBindingID: binding.ID, State: scanState.String,
-			PendingDirectories: int(pending.Int64), DirectoriesProcessed: int(directories.Int64),
-			ObjectsSeen: int(objects.Int64), IgnoredSeen: int(ignored.Int64),
-			CreatedAt: scanCreated.Time, UpdatedAt: scanUpdated.Time, FailureCode: failureCode.String,
-		}
-		if scanCompleted.Valid {
-			binding.LatestScan.CompletedAt = &scanCompleted.Time
-		}
+	if foldersLeft != nil {
+		binding.Status.Checking = &Checking{FoldersLeft: *foldersLeft}
+	}
+	if unavailableSince != nil {
+		binding.Status.Unavailable = &Unavailable{Since: *unavailableSince, Reason: unavailableReason}
 	}
 	return binding, nil
+}
+
+// sourceKind is where a source has its files.
+func (repository *Repository) sourceKind(ctx context.Context, sourceID string) (kind string, err error) {
+	if !uuidPattern.MatchString(sourceID) {
+		return "", ErrInvalidInput
+	}
+	err = repository.pool.QueryRow(ctx, `
+		SELECT kind FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, sourceID).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the kind of a source: %w", err)
+	}
+	return kind, nil
 }
 
 func normalizeCreateGrant(input CreateGrantInput) (CreateGrantInput, error) {
@@ -2948,76 +1634,6 @@ func pathsOverlap(first, second string) bool {
 func roleMayContribute(role string) bool {
 	return role == identity.MembershipRoleOwner || role == identity.MembershipRoleManager ||
 		role == identity.MembershipRoleContributor
-}
-
-func validStep(step scanStep) bool {
-	validActor := uuidPattern.MatchString(step.ActorSessionID)
-	if step.Scheduled {
-		validActor = step.ActorSessionID == "" && uuidPattern.MatchString(step.ScheduledJobID) &&
-			strings.TrimSpace(step.ScheduledWorker) != "" && len(strings.TrimSpace(step.ScheduledWorker)) <= 200 &&
-			uuidPattern.MatchString(step.ScheduledLease) &&
-			step.Generation > 0 && step.Interval >= minimumReconcileInterval &&
-			step.Interval <= maximumReconcileInterval
-	}
-	return uuidPattern.MatchString(step.ScanID) && uuidPattern.MatchString(step.GrantID) &&
-		uuidPattern.MatchString(step.SourceBindingID) && uuidPattern.MatchString(step.SelectionPolicyID) &&
-		step.SelectionGeneration > 0 && len(step.SelectionDigest) == 64 && step.Selection != nil &&
-		step.Selection.Digest() == step.SelectionDigest &&
-		uuidPattern.MatchString(step.ConnectorID) && uuidPattern.MatchString(step.LibraryID) &&
-		uuidPattern.MatchString(step.LeaseToken) && uuidPattern.MatchString(step.ActorUserID) &&
-		validActor && step.Directory != "" && step.RootPath != ""
-}
-
-func validScheduledReconcile(lease jobs.Lease, target ScheduledReconcile) bool {
-	common := uuidPattern.MatchString(lease.JobID) && uuidPattern.MatchString(lease.Token) &&
-		strings.TrimSpace(lease.WorkerID) != "" && len(strings.TrimSpace(lease.WorkerID)) <= 200 &&
-		target.Generation > 0 &&
-		target.IntervalSeconds >= int64(minimumReconcileInterval/time.Second) &&
-		target.IntervalSeconds <= int64(maximumReconcileInterval/time.Second)
-	if !common {
-		return false
-	}
-	newTarget := strings.TrimSpace(target.SourceBindingID) != "" || target.AuthorityRevision != 0
-	legacyTarget := strings.TrimSpace(target.GrantID) != "" || target.GrantRevision != 0
-	if newTarget == legacyTarget {
-		return false
-	}
-	if newTarget {
-		return uuidPattern.MatchString(target.SourceBindingID) && target.AuthorityRevision > 0 &&
-			strings.TrimSpace(target.GrantID) == "" && target.GrantRevision == 0
-	}
-	return uuidPattern.MatchString(target.GrantID) && target.GrantRevision > 0 &&
-		strings.TrimSpace(target.SourceBindingID) == "" && target.AuthorityRevision == 0
-}
-
-func validateDiscoveredObject(object discoveredObject, step scanStep) error {
-	if object.ExternalID == "" || len(object.ExternalID) > 1024 ||
-		(object.IdentityKind != "fileid" && object.IdentityKind != "path") ||
-		object.Name == "" || len(object.Name) > 1024 {
-		return ErrInvalidInput
-	}
-	canonical, err := nextcloud.NormalizeDAVPath(object.Path)
-	if err != nil || canonical != object.Path || !pathWithin(step.RootPath, object.Path) {
-		return ErrInvalidInput
-	}
-	if object.Path != step.Directory {
-		prefix := step.Directory
-		if prefix != "/" {
-			prefix += "/"
-		}
-		child := strings.TrimPrefix(object.Path, prefix)
-		if child == object.Path || child == "" || strings.Contains(child, "/") {
-			return ErrInvalidInput
-		}
-	}
-	if object.ContentLength != nil && *object.ContentLength < 0 {
-		return ErrInvalidInput
-	}
-	return nil
-}
-
-func pathWithin(root, candidate string) bool {
-	return root == "/" || candidate == root || strings.HasPrefix(candidate, root+"/")
 }
 
 func insertAudit(ctx context.Context, transaction pgx.Tx, session identity.Session, libraryID, eventType,

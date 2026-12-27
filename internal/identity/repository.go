@@ -510,16 +510,6 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		return fmt.Errorf("revoke disabled user source grants: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans AS s
-		SET state = 'cancelled', completed_at = $2, updated_at = $2,
-			lease_token = NULL, lease_expires_at = NULL
-		FROM carlina.source_grants AS g, carlina.connector_accounts AS c
-		WHERE s.source_grant_id = g.source_grant_id
-		  AND g.connector_account_id = c.connector_account_id
-		  AND c.user_id = $1::uuid AND s.state = 'running'`, targetUserID, now); err != nil {
-		return fmt.Errorf("cancel disabled user source scans: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects AS o
 		SET state = 'missing', missing_at = $2, updated_at = $2
 		FROM carlina.connector_accounts AS c

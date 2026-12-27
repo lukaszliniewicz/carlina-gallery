@@ -654,7 +654,7 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var source sourcePreferenceAuthority
-	var connectorID, bindingID, scanID, sourceObjectID, sourceBlobID, inspectionJobID, materializationJobID string
+	var connectorID, bindingID, sourceObjectID, sourceBlobID, inspectionJobID, materializationJobID string
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://preferences.example.test',$2,$2) RETURNING connector_account_id::text`, fixture.Actor.UserID, "preferences-"+fixture.AssetID).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
@@ -667,10 +667,7 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 	if err = tx.QueryRow(ctx, `SELECT source_binding_id::text,active_policy_id::text FROM carlina.source_bindings WHERE nextcloud_source_grant_id=$1::uuid`, source.GrantID).Scan(&bindingID, &source.PolicyID); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES($1::uuid,1,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, source.GrantID, fixture.Actor.UserID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,is_collection,media_type,etag,content_length,seen_scan_id) SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid','/Photos/'||revision.source_filename,revision.source_filename,revision.source_modified_at,false,'image/jpeg','"preferences-v1"',1,$5::uuid FROM carlina.assets AS asset JOIN carlina.asset_revisions AS revision ON revision.revision_id=asset.current_revision_id WHERE asset.asset_id=$6::uuid RETURNING source_object_id::text`, source.GrantID, connectorID, fixture.LibraryID, "preferences-object-"+fixture.AssetID, scanID, fixture.AssetID).Scan(&sourceObjectID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,media_type,etag,content_length) SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid','/Photos/'||revision.source_filename,revision.source_filename,revision.source_modified_at,'image/jpeg','"preferences-v1"',1 FROM carlina.assets AS asset JOIN carlina.asset_revisions AS revision ON revision.revision_id=asset.current_revision_id WHERE asset.asset_id=$5::uuid RETURNING source_object_id::text`, source.GrantID, connectorID, fixture.LibraryID, "preferences-object-"+fixture.AssetID, fixture.AssetID).Scan(&sourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`, sourceObjectID, source.GrantID, connectorID, fixture.LibraryID, fixture.AssetID); err != nil {

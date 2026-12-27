@@ -1,0 +1,484 @@
+package source
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
+)
+
+type scanFolder struct {
+	ID   string
+	Path string
+	// External is true in external storage of Nextcloud, and Mount where such
+	// storage begins.
+	External, Mount bool
+}
+
+// knownFile is what the database knows about a file.
+type knownFile struct {
+	ID          string
+	ExternalID  string
+	Path        string
+	ETag        string
+	MediaType   string
+	Bytes       int64
+	ModifiedAt  *time.Time
+	Permissions string
+	Active      bool
+	// Ours is false while the photo is in the trash of the gallery or on its way.
+	// Then only the gallery decides about it.
+	Ours        bool
+	AbsentSince *time.Time
+	Handled     bool
+}
+
+const knownFileColumns = `file.source_object_id::text, file.external_id, file.path, COALESCE(file.etag, ''),
+	COALESCE(file.media_type, ''), COALESCE(file.content_length, 0), file.modified_at, COALESCE(file.permissions, ''),
+	file.state = 'active', file.mutation_state = 'active', file.absent_since, file.handled_version IS NOT DISTINCT FROM file.version`
+
+func (known knownFile) is(file found) bool {
+	return known.Active && known.Ours && known.AbsentSince == nil && known.Path == file.Path && known.ETag == file.ETag &&
+		known.MediaType == file.MediaType && known.Permissions == file.Permissions && known.sameContent(file)
+}
+
+func (known knownFile) sameContent(file found) bool {
+	return known.Bytes == file.Bytes && sameModified(known.ModifiedAt, file.ModifiedAt)
+}
+
+type knownFolder struct {
+	ID          string
+	ExternalID  string
+	Path        string
+	ETag        string
+	External    bool
+	AbsentSince *time.Time
+}
+
+func (known knownFolder) is(folder found) bool {
+	return known.AbsentSince == nil && known.Path == folder.Path && known.ETag == folder.ETag && known.External == folder.External
+}
+
+// contents is what the database knows of one folder.
+type contents struct {
+	files   map[string]knownFile   // by identity
+	folders map[string]knownFolder // by identity
+	skipped skippedList
+	// listed: the folder has been compared at its present ETag.
+	listed bool
+	readAt time.Time
+}
+
+func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error) {
+	known := contents{files: make(map[string]knownFile), folders: make(map[string]knownFolder)}
+	err := scan.connection.QueryRow(ctx, `
+		SELECT skipped, listed_etag IS NOT DISTINCT FROM etag, clock_timestamp()
+		FROM carlina.source_folders WHERE folder_id = $1::uuid`, folder.ID).Scan(&known.skipped, &known.listed, &known.readAt)
+	if err != nil {
+		return contents{}, fmt.Errorf("read what is known of a folder: %w", err)
+	}
+	rows, err := scan.connection.Query(ctx, `
+		SELECT `+knownFileColumns+` FROM carlina.source_objects AS file WHERE file.folder_id = $1::uuid`, folder.ID)
+	if err == nil {
+		var files []knownFile
+		files, err = pgx.CollectRows(rows, pgx.RowToStructByPos[knownFile])
+		for _, file := range files {
+			known.files[file.ExternalID] = file
+		}
+	}
+	if err != nil {
+		return contents{}, fmt.Errorf("read the known files of a folder: %w", err)
+	}
+	rows, err = scan.connection.Query(ctx, `
+		SELECT folder_id::text, external_id, path, etag, external_storage, absent_since
+		FROM carlina.source_folders WHERE parent_id = $1::uuid`, folder.ID)
+	if err == nil {
+		var folders []knownFolder
+		folders, err = pgx.CollectRows(rows, pgx.RowToStructByPos[knownFolder])
+		for _, inside := range folders {
+			known.folders[inside.ExternalID] = inside
+		}
+	}
+	if err != nil {
+		return contents{}, fmt.Errorf("read the known folders in a folder: %w", err)
+	}
+	return known, nil
+}
+
+// compare brings the database up to date with one folder. What is known is read
+// before the source is asked, because then it must be in the answer, or it is not
+// there any more. A photo that is uploaded meanwhile was not known, so nobody can
+// think that it is missing.
+//
+// It reports true if it left out a file that may have replaced another one. This
+// can be decided when the rest of the source has been looked at, with last set.
+func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (held bool, err error) {
+	known, err := scan.known(ctx, folder)
+	if err != nil {
+		return false, err
+	}
+	listing, err := scan.tree.List(ctx, folder.Path)
+	if err != nil {
+		return false, scan.skip(ctx, folder, err)
+	}
+	if folder.Mount && len(listing.files)+len(listing.folders) == 0 && len(known.files)+len(known.folders) > 0 {
+		return false, scan.leave(ctx, folder, skippedAway)
+	}
+
+	changed := make([]found, 0)
+	listed := make(map[string]bool, len(listing.files))
+	for _, file := range listing.files {
+		listed[file.ExternalID] = true
+		if known, exists := known.files[file.ExternalID]; !exists || !known.is(file) {
+			changed = append(changed, file)
+		}
+	}
+	for files := range slices.Chunk(changed, scanWrites) {
+		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			some, err := scan.writeFiles(ctx, tx, folder, files, listed, known.readAt, last)
+			held = held || some
+			return err
+		}); err != nil {
+			return false, fmt.Errorf("record files: %w", err)
+		}
+	}
+
+	ids, places := make(map[string]string, len(listing.folders)), make(map[string]bool, len(listing.folders))
+	changed = changed[:0]
+	for _, inside := range listing.folders {
+		places[inside.Path] = true
+		if known, exists := known.folders[inside.ExternalID]; exists && known.is(inside) {
+			ids[inside.ExternalID] = known.ID
+		} else {
+			ids[inside.ExternalID] = ""
+			changed = append(changed, inside)
+		}
+	}
+	for folders := range slices.Chunk(changed, scanWrites) {
+		if err := scan.write(ctx, func(tx pgx.Tx) error { return scan.writeFolders(ctx, tx, folder, folders, ids) }); err != nil {
+			return false, fmt.Errorf("record folders: %w", err)
+		}
+	}
+
+	var gone, goneFolders []string
+	for _, id := range slices.Sorted(maps.Keys(known.files)) {
+		file := known.files[id]
+		if file.Active && file.Ours && file.AbsentSince == nil && !listed[id] && !listing.unread[file.Path] {
+			gone = append(gone, file.ID)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(known.folders)) {
+		inside := known.folders[id]
+		if _, there := ids[id]; there || listing.unread[inside.Path] {
+			continue
+		}
+		if inside.External && !folder.External && !places[inside.Path] {
+			// Nextcloud does not list external storage that is out of reach.
+			listing.skipped.add(skippedAway, inside.Path[strings.LastIndex(inside.Path, "/")+1:])
+		} else if inside.AbsentSince == nil {
+			goneFolders = append(goneFolders, inside.ID)
+		}
+	}
+	for files := range slices.Chunk(gone, scanWrites) {
+		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				UPDATE carlina.source_objects SET absent_since = clock_timestamp()
+				WHERE source_object_id = ANY($1::uuid[]) AND folder_id = $2::uuid
+				  AND state = 'active' AND mutation_state = 'active' AND absent_since IS NULL`, files, folder.ID)
+			return err
+		}); err != nil {
+			return false, fmt.Errorf("mark files that are not there: %w", err)
+		}
+	}
+
+	if !known.listed || held || len(goneFolders) > 0 || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
+		scan.source.Kind != "local_readonly" {
+		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
+				UPDATE carlina.source_folders SET absent_since = clock_timestamp()
+				WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid AND absent_since IS NULL`, goneFolders, folder.ID); err != nil {
+				return err
+			}
+			// The ETag of the listing counts, not the one that was reported before:
+			// something can have happened in between.
+			_, err := tx.Exec(ctx, `
+				UPDATE carlina.source_folders
+				SET etag = $2, listed_etag = CASE WHEN $3 THEN NULL ELSE $2 END,
+					tried_at = CASE WHEN $3 THEN clock_timestamp() ELSE tried_at END, skipped = $4
+				WHERE folder_id = $1::uuid`, folder.ID, listing.folder.ETag, held, listing.skipped)
+			return err
+		}); err != nil {
+			return false, fmt.Errorf("record that a folder was compared: %w", err)
+		}
+	}
+	if scan.source.Kind == "local_readonly" && !last {
+		for _, inside := range slices.Backward(listing.folders) {
+			scan.waiting = append(scan.waiting, scanFolder{ID: ids[inside.ExternalID], Path: inside.Path})
+		}
+	}
+	return held, nil
+}
+
+func sameSkipped(first, second skippedEntry) bool {
+	return first.Reason == second.Reason && first.Count == second.Count && slices.Equal(first.Examples, second.Examples)
+}
+
+// skip leaves out a folder that cannot be read, if the source as a whole can.
+func (scan *scan) skip(ctx context.Context, folder scanFolder, problem error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if _, err := scan.coordinator.reach(ctx, scan.connection, scan.sourceID, scan.source, scan.tree); err != nil {
+		return err
+	}
+	reason := skippedUnreadable
+	switch {
+	case errors.Is(problem, nextcloud.ErrDAVForbidden), errors.Is(problem, ErrLocalUnsafe):
+		reason = skippedForbidden
+	case errors.Is(problem, nextcloud.ErrDAVNotFound), errors.Is(problem, ErrNotFound):
+		reason = skippedMissing
+	}
+	return scan.leave(ctx, folder, reason)
+}
+
+// leave ends the look at a folder until the next scan. What is known of it stays.
+// An empty name stands for the folder itself.
+func (scan *scan) leave(ctx context.Context, folder scanFolder, reason string) error {
+	var skipped skippedList
+	skipped.add(reason, "")
+	if err := scan.write(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.source_folders SET tried_at = clock_timestamp(), listed_etag = NULL, skipped = $2
+			WHERE folder_id = $1::uuid`, folder.ID, skipped)
+		return err
+	}); err != nil {
+		return fmt.Errorf("leave out a folder: %w", err)
+	}
+	return nil
+}
+
+func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder, folders []found, ids map[string]string) error {
+	var identities, paths, etags []string
+	var external []bool
+	for _, folder := range folders {
+		identities, paths = append(identities, folder.ExternalID), append(paths, folder.Path)
+		etags, external = append(etags, folder.ETag), append(external, folder.External)
+	}
+	// Nextcloud changes the ETag of what a folder was moved out of and into, but
+	// not its own. Everything below it has another path now.
+	rows, err := tx.Query(ctx, `
+		INSERT INTO carlina.source_folders AS folder (source_binding_id, parent_id, external_id, path, etag, external_storage)
+		SELECT $1::uuid, $2::uuid, found.* FROM unnest($3::text[], $4::text[], $5::text[], $6::boolean[]) AS found
+		ON CONFLICT (source_binding_id, external_id) DO UPDATE
+		SET parent_id = EXCLUDED.parent_id, path = EXCLUDED.path, etag = EXCLUDED.etag,
+			external_storage = EXCLUDED.external_storage, absent_since = NULL,
+			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END
+		RETURNING folder.external_id, folder.folder_id::text`, scan.sourceID, parent.ID, identities, paths, etags, external)
+	if err != nil {
+		return err
+	}
+	var identity, id string
+	_, err = pgx.ForEachRow(rows, []any{&identity, &id}, func() error {
+		ids[identity] = id
+		return nil
+	})
+	return err
+}
+
+// writeFiles stores files that are new, or not as the database knows them. In
+// this order a file is:
+//   - the photo with the same identity, wherever that was;
+//   - the photo that was at this path with the same size and time, for example on
+//     a new disk or after a backup was restored;
+//   - the photo that was at this path, with new content, if its own file is gone:
+//     many programs save by writing another file;
+//   - a new photo.
+func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, files []found, listed map[string]bool,
+	listedAt time.Time, last bool) (held bool, err error) {
+	var identities, paths []string
+	for _, file := range files {
+		identities, paths = append(identities, file.ExternalID), append(paths, file.Path)
+	}
+	if scan.source.Kind != "local_readonly" {
+		if err := sourcemutation.ReturnFoundPhotos(ctx, tx, scan.source.GrantID, identities, listedAt); err != nil {
+			return false, err
+		}
+	}
+	// A first scan begins with empty tables. A plan from then, or one that relies on
+	// statistics, would soon read all files of the source each time. So this is
+	// planned anew each time, and OFFSET 0 makes it one look-up per file.
+	rows, err := tx.Query(ctx, `
+		SELECT `+knownFileColumns+`
+		FROM (
+			SELECT known.* FROM unnest($2::text[]) AS found(external_id) CROSS JOIN LATERAL (
+				SELECT * FROM carlina.source_objects
+				WHERE source_binding_id = $1::uuid AND external_id = found.external_id OFFSET 0) AS known
+			UNION ALL
+			SELECT known.* FROM unnest($3::text[]) AS found(path) CROSS JOIN LATERAL (
+				SELECT * FROM carlina.source_objects
+				WHERE source_binding_id = $1::uuid AND path = found.path OFFSET 0) AS known
+		) AS file
+		ORDER BY file.state = 'active' DESC, file.missing_at DESC, file.source_object_id`, pgx.QueryExecModeCacheDescribe, scan.sourceID, identities, paths)
+	if err != nil {
+		return false, err
+	}
+	known, err := pgx.CollectRows(rows, pgx.RowToStructByPos[knownFile])
+	if err != nil {
+		return false, err
+	}
+	byIdentity, byPath := make(map[string]knownFile, len(known)), make(map[string][]knownFile)
+	for _, file := range known {
+		if _, twice := byIdentity[file.ExternalID]; twice {
+			continue
+		}
+		byIdentity[file.ExternalID] = file
+		// A file that is listed under another name now has left its old one.
+		if file.Ours && !listed[file.ExternalID] {
+			byPath[file.Path] = append(byPath[file.Path], file)
+		}
+	}
+
+	var created, updated []found
+	var updatedIDs, unchangedIDs, displaced []string
+	for _, file := range files {
+		photo, exists := byIdentity[file.ExternalID]
+		if !exists {
+			others := byPath[file.Path]
+			index := slices.IndexFunc(others, func(other knownFile) bool { return other.sameContent(file) })
+			switch {
+			case index >= 0:
+				if photo, exists = others[index], true; photo.Handled {
+					unchangedIDs = append(unchangedIDs, photo.ID)
+				}
+			case len(others) > 0 && others[0].Active:
+				photo, exists = others[0], true
+				if !last || photo.AbsentSince == nil || !photo.AbsentSince.Before(scan.startedAt) {
+					held, displaced = true, append(displaced, photo.ID)
+					continue
+				}
+			}
+		}
+		switch {
+		case !exists:
+			created = append(created, file)
+		case photo.Ours:
+			updated, updatedIDs = append(updated, file), append(updatedIDs, photo.ID)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE carlina.source_objects SET absent_since = clock_timestamp()
+		WHERE source_object_id = ANY($1::uuid[]) AND absent_since IS NULL`, displaced); err != nil {
+		return false, err
+	}
+	values := columnsOf(updated)
+	if _, err := tx.Exec(ctx, `
+		UPDATE carlina.source_objects AS file
+		SET folder_id = $1::uuid, external_id = found.external_id, identity_kind = found.kind, path = found.path, name = found.name,
+			etag = NULLIF(found.etag, ''), media_type = found.media_type, content_length = found.bytes,
+			modified_at = found.modified_at, permissions = NULLIF(found.permissions, ''),
+			state = 'active', missing_at = NULL, absent_since = NULL, updated_at = clock_timestamp(),
+			failed_etag = CASE WHEN file.path = found.path THEN file.failed_etag END,
+			failure = CASE WHEN file.path = found.path THEN file.failure END,
+			failed_at = CASE WHEN file.path = found.path THEN file.failed_at END
+		FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::timestamptz[], $11::text[])
+			AS found(id, external_id, kind, path, name, etag, media_type, bytes, modified_at, permissions)
+		WHERE file.source_object_id = found.id`, append([]any{folder.ID, updatedIDs}, values...)...); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = ANY($1::uuid[])`, unchangedIDs); err != nil {
+		return false, err
+	}
+	if err := followRenames(ctx, tx, updatedIDs); err != nil {
+		return false, err
+	}
+	rows, err = tx.Query(ctx, `
+		INSERT INTO carlina.source_objects (
+			source_binding_id, source_grant_id, connector_account_id, library_id, folder_id,
+			external_id, identity_kind, path, name, etag, media_type, content_length, modified_at, permissions
+		)
+		SELECT $1::uuid, NULLIF($2, '')::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid,
+			found.external_id, found.kind, found.path, found.name, NULLIF(found.etag, ''), found.media_type, found.bytes,
+			found.modified_at, NULLIF(found.permissions, '')
+		FROM unnest($6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::bigint[], $13::timestamptz[], $14::text[])
+			AS found(external_id, kind, path, name, etag, media_type, bytes, modified_at, permissions)
+		RETURNING source_object_id::text, path`,
+		append([]any{scan.sourceID, scan.source.GrantID, scan.source.ConnectorID, scan.libraryID, folder.ID}, columnsOf(created)...)...)
+	if err != nil {
+		return false, err
+	}
+	ids, stored := updatedIDs, make([]string, 0, len(updated)+len(created))
+	for _, file := range updated {
+		stored = append(stored, file.Path)
+	}
+	var id, path string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &path}, func() error {
+		ids, stored = append(ids, id), append(stored, path)
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	return held, scan.decide(ctx, tx, ids, stored)
+}
+
+// columnsOf turns files into one array per column.
+func columnsOf(files []found) []any {
+	var identities, kinds, paths, names, etags, mediaTypes, permissions []string
+	var bytes []int64
+	var times []*time.Time
+	for _, file := range files {
+		kind, _, _ := strings.Cut(file.ExternalID, ":")
+		if strings.HasPrefix(kind, "local-") {
+			kind = "local_statx"
+		}
+		identities, kinds = append(identities, file.ExternalID), append(kinds, kind)
+		paths, names = append(paths, file.Path), append(names, file.Name)
+		etags, mediaTypes = append(etags, file.ETag), append(mediaTypes, file.MediaType)
+		bytes, times = append(bytes, file.Bytes), append(times, file.ModifiedAt)
+		permissions = append(permissions, file.Permissions)
+	}
+	return []any{identities, kinds, paths, names, etags, mediaTypes, bytes, times, permissions}
+}
+
+// decide records whether the chosen folders of the source include some files.
+func (scan *scan) decide(ctx context.Context, tx pgx.Tx, ids, paths []string) error {
+	chosen := cmp.Or(scan.source.FolderPath, scan.source.RootReference)
+	var normalized, actions []string
+	var rules []*int
+	for _, path := range paths {
+		relative, err := RootRelativeSelectionPath(chosen, path)
+		if err != nil {
+			return err
+		}
+		decision, err := scan.selection.Decide(relative)
+		if err != nil {
+			return err
+		}
+		var rule *int
+		if decision.WinningRule != nil {
+			rule = &decision.WinningRule.Ordinal
+		}
+		normalized, actions, rules = append(normalized, decision.Path), append(actions, string(decision.Action)), append(rules, rule)
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO carlina.source_selection_decisions AS decision (
+			source_object_id, policy_id, source_binding_id, normalized_path, action, winning_rule_ordinal, evaluated_at)
+		SELECT found.id, $1::uuid, $2::uuid, found.path, found.action, found.rule, clock_timestamp()
+		FROM unnest($3::uuid[], $4::text[], $5::text[], $6::integer[]) AS found(id, path, action, rule)
+		ON CONFLICT (source_object_id, policy_id) DO UPDATE
+		SET normalized_path = EXCLUDED.normalized_path, action = EXCLUDED.action,
+			winning_rule_ordinal = EXCLUDED.winning_rule_ordinal, evaluated_at = EXCLUDED.evaluated_at
+		WHERE (decision.normalized_path, decision.action, decision.winning_rule_ordinal)
+			IS DISTINCT FROM (EXCLUDED.normalized_path, EXCLUDED.action, EXCLUDED.winning_rule_ordinal)`,
+		scan.policyID, scan.sourceID, ids, normalized, actions, rules)
+	return err
+}

@@ -577,8 +577,8 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID string) error {
 	for _, statement := range []string{
 		`UPDATE carlina.source_objects AS object SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND object.source_object_id=target.source_object_id`,
-		`UPDATE carlina.source_grants AS source_grant SET next_reconcile_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND source_grant.source_grant_id=target.source_grant_id`,
-		`UPDATE carlina.source_bindings AS binding SET next_reconcile_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND binding.source_binding_id=target.source_binding_id`,
+		`UPDATE carlina.source_folders AS folder SET listed_etag=NULL FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
+		`UPDATE carlina.source_bindings AS binding SET next_scan_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND binding.source_binding_id=target.source_binding_id`,
 	} {
 		if _, err := tx.Exec(ctx, statement, mutationID); err != nil {
 			return err

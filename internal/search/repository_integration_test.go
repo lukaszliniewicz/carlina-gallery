@@ -1612,26 +1612,16 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	`, result.ConnectorAccountID, fixture.LibraryID).Scan(&result.SourceGrantID); err != nil {
 		t.Fatal(err)
 	}
-	var scanID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.source_scans (
-			source_grant_id, grant_revision, source_binding_id, authority_revision,
-			pending_paths, started_by, state, completed_at
-		) VALUES ($1::uuid, 1, $1::uuid, 1, ARRAY[]::text[], $2::uuid, 'completed', clock_timestamp())
-		RETURNING scan_id::text
-	`, result.SourceGrantID, fixture.UserID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.source_objects (
 			source_grant_id, source_binding_id, connector_account_id, library_id, external_id, identity_kind,
-			path, name, is_collection, media_type, etag, content_length, seen_scan_id
+			path, name, media_type, etag, content_length
 		) VALUES (
 			$1::uuid, $1::uuid, $2::uuid, $3::uuid, $4, 'fileid', '/Photos/photo.jpg', 'photo.jpg',
-			false, 'image/jpeg', '"search-v1"', 128, $5::uuid
+			'image/jpeg', '"search-v1"', 128
 		) RETURNING source_object_id::text
 	`, result.SourceGrantID, result.ConnectorAccountID, fixture.LibraryID,
-		"search-source-"+suffix, scanID).Scan(&result.SourceObjectID); err != nil {
+		"search-source-"+suffix).Scan(&result.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := transaction.Exec(ctx, `

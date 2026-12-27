@@ -4,8 +4,10 @@ package sourcemutation_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
@@ -13,27 +15,29 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
-// folder is what Nextcloud lists for the folder of the photo. Every folder in it
-// is empty.
+// folder is what Nextcloud lists for the folder of the photo.
 type folder struct {
-	files     []nextcloud.DAVEntry
-	listChild func()
+	files []nextcloud.DAVEntry
+	scans int
+	// listing, if set, is called while the folder is listed.
+	listing func()
 }
 
-func (folder *folder) ListDAVDirectory(_ context.Context, _, _ string, _ []byte, path string) ([]nextcloud.DAVEntry, error) {
-	if path != "/Photos" {
-		folder.listChild()
-		return []nextcloud.DAVEntry{directory(path)}, nil
+func (folder *folder) StatDAVDirectory(context.Context, string, string, []byte, string) (nextcloud.DAVEntry, error) {
+	return nextcloud.DAVEntry{Path: "/Photos", Name: "Photos", FileID: "1", ETag: fmt.Sprintf(`"%d"`, folder.scans), IsCollection: true}, nil
+}
+
+func (folder *folder) ListDAVDirectory(ctx context.Context, _, _ string, _ []byte, _ string) ([]nextcloud.DAVEntry, error) {
+	if folder.listing != nil {
+		folder.listing()
+		folder.listing = nil
 	}
-	return append([]nextcloud.DAVEntry{{Path: "/Photos", Name: "Photos", FileID: "1", ETag: `"folder"`, IsCollection: true}}, folder.files...), nil
+	self, err := folder.StatDAVDirectory(ctx, "", "", nil, "")
+	return append([]nextcloud.DAVEntry{self}, folder.files...), err
 }
 
 func (*folder) OpenDAVFile(context.Context, string, string, []byte, nextcloud.DAVFileRequest) (nextcloud.DAVFileResponse, error) {
 	return nextcloud.DAVFileResponse{}, nextcloud.ErrDAVNotFound
-}
-
-func directory(path string) nextcloud.DAVEntry {
-	return nextcloud.DAVEntry{Path: path, Name: strings.TrimPrefix(path, "/Photos/"), FileID: path, ETag: `"folder"`, IsCollection: true}
 }
 
 func file(id, path, name string, length int64) nextcloud.DAVEntry {
@@ -75,10 +79,13 @@ func (photo scannedPhoto) LoadNextcloudCredentialForWorker(ctx context.Context, 
 func (photo scannedPhoto) scan(t *testing.T, files ...nextcloud.DAVEntry) {
 	t.Helper()
 	photo.folder.files = files
-	session := identity.Session{ID: photo.Session, User: identity.User{ID: photo.UserID}}
-	scan, err := photo.coordinator.ReconcileBatch(t.Context(), session, photo.GrantID, "scan-again")
-	if err != nil || scan.State != "completed" {
-		t.Fatalf("scan the folder = %+v, %v", scan, err)
+	photo.folder.scans++
+	if _, err := photo.Pool.Exec(t.Context(), `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()`); err != nil {
+		t.Fatal(err)
+	}
+	var complaints strings.Builder
+	if err := photo.coordinator.RunScans(t.Context(), time.Millisecond, true, &complaints); err != nil || complaints.Len() > 0 {
+		t.Fatalf("scan the folder: %v %s", err, &complaints)
 	}
 }
 
@@ -141,10 +148,15 @@ func TestAScanFindsANewFileInThePlaceOfATrashedOne(t *testing.T) {
 	photo.assert(t, "the photo in the trash", "trashed active trashed /Photos/a.jpg 11 completed")
 }
 
-// Moving a photo to or from the trash concerns that photo only. A scan that is
-// under way goes on.
-func TestARestoreDuringAScanDoesNotStopIt(t *testing.T) {
+// The photo is given up while a scan reads the folder. What it reads can be from
+// before the photo went to the trash, so only the next scan counts.
+func TestAListingFromBeforeProvesNothing(t *testing.T) {
 	photo := openScannedPhoto(t)
-	photo.folder.listChild = photo.AskForRestore
-	photo.scan(t, directory("/Photos/2024"))
+	found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
+	photo.scan(t, found)
+	photo.folder.listing = func() { photo.GiveUpRestore(t.Context(), t) }
+	photo.scan(t, found)
+	photo.assert(t, "a scan from before", "trashed active trashed /Photos/a.jpg 11 rolled_back")
+	photo.scan(t, found)
+	photo.assert(t, "the next scan", "active active active /Photos/lake.jpg 12 found")
 }

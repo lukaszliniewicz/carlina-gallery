@@ -320,21 +320,6 @@ describe('source API client', () => {
       canMaterialize: true
     });
 
-    const unavailableLocalAdmin = sourcePermissions({
-      kind: 'local_readonly',
-      systemRole: 'admin',
-      membershipRole: 'owner',
-      runtimeAvailable: false
-    });
-    expect(unavailableLocalAdmin).toMatchObject({
-      canBrowse: false,
-      canCreate: true,
-      canManageSelection: false,
-      canMaterialize: false,
-      canRevoke: true,
-      canScan: false
-    });
-
     const davContributor = sourcePermissions({
       kind: 'nextcloud_dav',
       systemRole: 'user',
@@ -363,23 +348,6 @@ describe('source API client', () => {
       canMaterialize: false,
       canRevoke: false,
       canScan: false
-    });
-  });
-
-  it('keeps discovery and source management available while inaccessible photographs stay hidden', () => {
-    const actions = sourcePermissions({
-      kind: 'nextcloud_dav',
-      systemRole: 'user',
-      membershipRole: 'owner',
-      connectorOwned: true,
-      state: 'inaccessible'
-    });
-    expect(actions).toMatchObject({
-      canBrowse: false,
-      canMaterialize: false,
-      canManageSelection: true,
-      canScan: true,
-      canRevoke: true
     });
   });
 

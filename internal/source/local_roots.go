@@ -29,6 +29,8 @@ var (
 	ErrLocalUnsupported = errors.New("local read-only sources are unsupported on this platform")
 	ErrLocalPath        = errors.New("local source path is invalid")
 	ErrLocalUnsafe      = errors.New("local source entry is unsafe")
+
+	errLocalRootWithdrawn = fmt.Errorf("%w: the operator does not offer this folder", ErrNotFound)
 )
 
 var localRootIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -76,24 +78,9 @@ type LocalEntry struct {
 	ETag       string
 	Size       int64
 	ModifiedAt time.Time
-}
-
-// localPin is what the database knows about a file.
-type localPin struct {
-	ETag       string
-	Size       int64
-	ModifiedAt *time.Time
-}
-
-// oldLocalETag begins the ETags from the time when a scan read every file. The
-// next scan replaces them.
-const oldLocalETag = `"local-v1-`
-
-func (pin localPin) matches(entry LocalEntry) bool {
-	if strings.HasPrefix(pin.ETag, oldLocalETag) {
-		return pin.Size == entry.Size && pin.ModifiedAt != nil && pin.ModifiedAt.Equal(entry.ModifiedAt)
-	}
-	return pin.ETag == entry.ETag
+	// Skipped says why the gallery leaves the entry out. It then has a name, and
+	// a path if that can be one.
+	Skipped string
 }
 
 // OpenServerFolders finds the folders on this server which administrators may
@@ -203,11 +190,11 @@ func rejectManagedOverlap(path string, managedPaths []string) error {
 // openFolder opens a folder that somebody chose. The caller closes it.
 func (roots *LocalRoots) openFolder(rootID, path string) (*localFolder, error) {
 	if roots == nil {
-		return nil, ErrNotFound
+		return nil, errLocalRootWithdrawn
 	}
 	root, ok := roots.roots[rootID]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, errLocalRootWithdrawn
 	}
 	if _, err := NormalizeLocalSourcePath(path); err != nil {
 		return nil, err
@@ -215,9 +202,9 @@ func (roots *LocalRoots) openFolder(rootID, path string) (*localFolder, error) {
 	return openLocalFolder(root.path, path)
 }
 
-// openFile opens a file in a chosen folder if it is still the one that the
+// openFile opens a file in a chosen folder if it still has the ETag that the
 // database knows.
-func (roots *LocalRoots) openFile(rootID, folderPath, path string, pin localPin) (*localFile, error) {
+func (roots *LocalRoots) openFile(rootID, folderPath, path, etag string) (*localFile, error) {
 	folder, err := roots.openFolder(rootID, folderPath)
 	if err != nil {
 		return nil, err
@@ -227,7 +214,7 @@ func (roots *LocalRoots) openFile(rootID, folderPath, path string, pin localPin)
 	if err != nil {
 		return nil, err
 	}
-	if !pin.matches(file.entry) {
+	if file.entry.ETag != etag {
 		_ = file.Close()
 		return nil, ErrChanged
 	}
@@ -242,7 +229,7 @@ func (roots *LocalRoots) ListDirectories(rootID, path string) ([]LocalDirectory,
 		return nil, err
 	}
 	defer folder.Close()
-	entries, _, err := folder.list(path, true)
+	entries, err := folder.list(path, true)
 	if err != nil {
 		return nil, err
 	}
