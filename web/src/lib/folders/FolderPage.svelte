@@ -54,7 +54,7 @@
       {/if}
       {#if folder.folders.length}
         <FolderList folders={folder.folders} />
-        <a class="all" href="/photos?folder={id}">{t.folders.all(all)}</a>
+        <a class="all" href="/?folder={id}">{t.folders.all(all)}</a>
       {/if}
     </div>
   {/if}

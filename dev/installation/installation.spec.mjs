@@ -4,7 +4,6 @@ import { crc32, deflateSync } from 'node:zlib';
 // The two tests belong together: the second one runs after the containers were
 // replaced, and expects to find what the first one left behind.
 const account = { name: 'Test Person', username: 'test.person', password: 'only for this empty gallery' };
-const filename = 'first-photo.png';
 
 function pngChunk(type, data) {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
@@ -38,10 +37,10 @@ function photo(width, height) {
 }
 
 async function expectPhoto(page) {
-  const open = page.getByRole('button', { name: `Open ${filename}`, exact: true });
-  await expect(open).toBeVisible();
+  const photos = page.locator('.tile a');
+  await expect(photos).toHaveCount(1);
   await expect
-    .poll(() => open.locator('img').evaluateAll(images => images.some(image => image.complete && image.naturalWidth > 0)), { timeout: 90_000 })
+    .poll(() => photos.locator('img').evaluateAll(images => images.some(image => image.complete && image.naturalWidth > 0)), { timeout: 90_000 })
     .toBe(true);
 }
 
@@ -58,11 +57,9 @@ test('a new gallery takes an account, a library and a first photo', async ({ pag
   await page.getByLabel('Name of the library').fill('Family photos');
   await page.getByRole('button', { name: 'Create library' }).click();
 
-  await page.getByRole('button', { name: 'Upload photos', exact: true }).click();
-  const upload = page.getByRole('dialog', { name: 'Upload photographs', exact: true });
-  await upload.getByLabel('Choose photographs to upload').setInputFiles({ name: filename, mimeType: 'image/png', buffer: photo(1600, 1067) });
-  await expect(upload.getByRole('listitem').filter({ hasText: filename })).toContainText('Ready', { timeout: 90_000 });
-  await upload.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Upload', exact: true }).first().click();
+  await page.getByRole('dialog').locator('input[type=file]').setInputFiles({ name: 'first-photo.png', mimeType: 'image/png', buffer: photo(1600, 1067) });
+  await expect(page.getByRole('status').filter({ hasText: '1 photo uploaded' })).toBeVisible({ timeout: 90_000 });
   await expectPhoto(page);
 });
 

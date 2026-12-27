@@ -1,17 +1,25 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import App from '../test/App.svelte';
 import { fakeServer, status } from '../test/fake-server';
-import { appRoutes, library, photo, session } from '../test/fixtures';
+import { appRoutes, library, session } from '../test/fixtures';
+
+const size = HTMLElement.prototype as { clientWidth?: number };
+
+beforeEach(() => {
+  // There is no layout here, so the wall gets its width from this.
+  Object.defineProperty(size, 'clientWidth', { configurable: true, get: () => 1100 });
+  return () => delete size.clientWidth;
+});
 
 function open(options: Parameters<typeof appRoutes>[0] = {}, extra: Record<string, unknown> = {}) {
-  const server = fakeServer({ ...appRoutes({ photos: [photo(1, 'meadow.jpg')], ...options }), ...extra });
+  const server = fakeServer({ ...appRoutes(options), ...extra });
   render(App);
   return { server, user: userEvent.setup() };
 }
 
-const photos = () => screen.findByRole('button', { name: 'Open meadow.jpg' });
+const photos = async () => (await screen.findAllByRole('link', { name: 'Photo, 28 July 2024 at 12:00' }))[0];
 const nobody = { 'GET /api/v1/auth/session': { authenticated: false } };
 
 describe('opening the gallery', () => {
@@ -126,15 +134,15 @@ describe('a session that has ended', () => {
   const expired = status(401, { error: { code: 'authentication_required', message: 'Expired.' } });
 
   it('leads to the sign-in page, with a reason, from the list of photos', async () => {
-    open({}, { 'GET /api/v1/photos': expired });
+    open({}, { 'GET /api/v1/photos/months': expired });
     expect(await screen.findByText(/^You have been signed out\./)).toBeTruthy();
     expect(screen.queryByRole('navigation')).toBeNull();
   });
 
   it('is noticed by any other request, too', async () => {
-    const { user } = open({}, { 'GET /api/v1/folders': expired });
+    const { user } = open({}, { 'GET /api/v1/photos/suggestions': expired });
     await photos();
-    await user.click(screen.getByRole('button', { name: 'Folders' }));
+    await user.type(screen.getByRole('combobox'), 'sea');
     expect(await screen.findByText(/^You have been signed out\./)).toBeTruthy();
   });
 });

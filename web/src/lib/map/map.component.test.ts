@@ -45,7 +45,7 @@ describe('places', () => {
   it('have names without a map, and an owner can choose one', async () => {
     session.signedIn(signedIn());
     render(Places);
-    expect((await screen.findByRole('link', { name: /^Hel/ })).getAttribute('href')).toBe('/photos?place=7');
+    expect((await screen.findByRole('link', { name: /^Hel/ })).getAttribute('href')).toBe('/?place=7');
     expect(await screen.findByRole('link', { name: 'Choose a map' })).toBeTruthy();
   });
 

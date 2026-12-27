@@ -1,16 +1,17 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { APIError, type AuthenticatedSession } from './auth';
-  import { getTimeline, type TimelineItem } from './gallery';
-  import PhotoPicture from './PhotoPicture.svelte';
+  import { newestOf, type Photo } from './photos/api';
   import { previewStore } from './previews.svelte';
+  import Picture from './ui/Picture.svelte';
+  import { previewed } from './ui/picture';
   import { analysisLandmarks, analysisOCRStatus, analysisTags, analysisText, cancelAnalysisRun, createAnalysisRun, getAnalysisEligibility, getAnalysisManifest, getAnalysisOptions, getAnalysisResults, getAnalysisRun, listAnalysisRuns, searchAnalysisRun, type AnalysisManifest, type AnalysisOptions, type AnalysisPicture, type AnalysisResult, type AnalysisRun, type AnalysisSearch, type MediaResolution } from './visual-analysis';
 
   let { auth, refreshKey = 0 }: { auth: AuthenticatedSession; refreshKey?: number } = $props();
   const libraries = $derived(auth.memberships.filter((m) => m.role === 'owner' || m.role === 'manager'));
   let libraryID = $state('');
   let options = $state<AnalysisOptions | null>(null);
-  let photos = $state<TimelineItem[]>([]);
+  let photos = $state<Photo[]>([]);
   let photoCursor = $state('');
   let selected = $state<string[]>([]);
   let eligibleIDs = $state<string[]>([]);
@@ -53,7 +54,7 @@
   let createIntent: { signature: string; requestKey: string } | undefined;
   const active = $derived(current?.run.state === 'active');
   const eligibleSet = $derived(new Set(eligibleIDs));
-  const selectablePhotos = $derived(photos.filter((photo) => eligibleSet.has(photo.asset_id) && !previewStore.of(photo).failed));
+  const selectablePhotos = $derived(photos.filter((photo) => eligibleSet.has(photo.id) && !previewStore.of(previewed(photo)).failed));
 
   $effect(() => { if (!libraries.some((value) => value.library_id === libraryID)) libraryID = libraries[0]?.library_id ?? ''; });
   $effect(() => {
@@ -65,7 +66,7 @@
     });
   });
   $effect(() => {
-    const id = libraryID; const ids = photos.map((photo) => photo.asset_id); const sources = [...permittedSources]; const managed = allowManaged; const ready = Boolean(options); const csrf = auth.csrf_token;
+    const id = libraryID; const ids = photos.map((photo) => photo.id); const sources = [...permittedSources]; const managed = allowManaged; const ready = Boolean(options); const csrf = auth.csrf_token;
     untrack(() => { void refreshEligibility(id, ready ? ids : [], sources, managed, csrf); });
   });
   $effect(() => {
@@ -110,7 +111,7 @@
     resultGeneration++;
     searchPage = null; searchQuery = ''; searchedQuery = '';
     try {
-      const [nextOptions, page, history] = await Promise.allSettled([getAnalysisOptions(id, fetch, controller.signal), getTimeline({ libraryIDs: [id], limit: 100 }, fetch, controller.signal), listAnalysisRuns(id, fetch, controller.signal)]);
+      const [nextOptions, page, history] = await Promise.allSettled([getAnalysisOptions(id, fetch, controller.signal), newestOf(id, '', controller.signal), listAnalysisRuns(id, fetch, controller.signal)]);
       if (destroyed || token !== generation) return;
       const errors: string[] = [];
       if (nextOptions.status === 'fulfilled') {
@@ -120,7 +121,7 @@
         modelChoice = models.some((model) => model.id === defaultModel) ? defaultModel : 'custom';
         customModelID = defaultModel;
       } else { options = null; errors.push(describe(nextOptions.reason)); }
-      if (page.status === 'fulfilled') { photos = page.value.items; photoCursor = page.value.next_cursor ?? ''; }
+      if (page.status === 'fulfilled') { photos = page.value.photos; photoCursor = page.value.next ?? ''; }
       else { photos = []; photoCursor = ''; errors.push(describe(page.reason)); }
       if (history.status === 'fulfilled') runs = history.value;
       else { runs = []; errors.push(describe(history.reason)); }
@@ -132,11 +133,11 @@
     if (!photoCursor || pending) return;
     const id = libraryID; const token = generation; pending = 'photos'; errorMessage = '';
     try {
-      const page = await getTimeline({ libraryIDs: [id], limit: 100, cursor: photoCursor }, fetch, controller?.signal);
+      const page = await newestOf(id, photoCursor, controller?.signal);
       if (!isCurrent(token, id)) return;
-      const seen = new Set(photos.map((p) => p.asset_id));
-      photos = [...photos, ...page.items.filter((p) => !seen.has(p.asset_id))];
-      photoCursor = page.next_cursor ?? '';
+      const seen = new Set(photos.map((p) => p.id));
+      photos = [...photos, ...page.photos.filter((p) => !seen.has(p.id))];
+      photoCursor = page.next ?? '';
     } catch (error) { if (isCurrent(token, id)) errorMessage = describe(error); }
     finally { if (isCurrent(token, id)) pending = ''; }
   }
@@ -245,8 +246,8 @@
         </div></details>
         <fieldset class="analysis-sources" disabled={Boolean(pending)}><legend>Photo sources</legend><label class="analysis-check"><input type="checkbox" bind:checked={allowManaged} onchange={() => { approved = false; }} />Include photos uploaded directly to Carlina</label>{#each options.sources as source (source.source_binding_id)}<label class="analysis-check"><input type="checkbox" bind:group={permittedSources} value={source.source_binding_id} onchange={() => { approved = false; }} />Include {source.display_name}</label>{/each}<p>These permissions apply to this run. Each source’s AI description folder rules further narrow the selection. The scope check reads metadata; no photos are sent.</p></fieldset>
         {#if eligibilityState === 'loading'}<p role="status" class="analysis-scope-note">Checking selected sources and AI folder rules…</p>{:else if eligibilityState === 'unavailable'}<p role="status" class="analysis-scope-note">Photo eligibility could not be checked. Refresh this section before starting analysis.</p>{:else}<p class="analysis-scope-note">{selectablePhotos.length.toLocaleString()} of {photos.length.toLocaleString()} shown photos are eligible. Excluded photos remain browsable.</p>{/if}
-        <div class="analysis-selection-heading"><h3>Choose photos</h3><button type="button" class="secondary-action" onclick={() => { selected = selected.length ? [] : selectablePhotos.slice(0, options?.max_run_items ?? 1000).map((p) => p.asset_id); approved = false; }} disabled={Boolean(pending) || eligibilityState !== 'ready'}>{selected.length ? 'Clear selection' : 'Select eligible shown photos'}</button></div>
-        <div class="analysis-photos">{#each photos as photo, index (photo.asset_id)}<label class:chosen={selected.includes(photo.asset_id)} class:outside-scope={eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)}><input type="checkbox" checked={selected.includes(photo.asset_id)} disabled={Boolean(pending) || eligibilityState !== 'ready' || !eligibleSet.has(photo.asset_id) || (!selected.includes(photo.asset_id) && selected.length >= (options.max_run_items ?? 1000))} onchange={(event) => toggle(photo.asset_id, event.currentTarget.checked)} /><span class="analysis-photo"><PhotoPicture {photo} sizes="auto, 180px" fit="contain" /></span><span>Photo {index + 1}{#if eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)} · outside processing scope{/if}</span></label>{/each}</div>
+        <div class="analysis-selection-heading"><h3>Choose photos</h3><button type="button" class="secondary-action" onclick={() => { selected = selected.length ? [] : selectablePhotos.slice(0, options?.max_run_items ?? 1000).map((p) => p.id); approved = false; }} disabled={Boolean(pending) || eligibilityState !== 'ready'}>{selected.length ? 'Clear selection' : 'Select eligible shown photos'}</button></div>
+        <div class="analysis-photos">{#each photos as photo, index (photo.id)}<label class:chosen={selected.includes(photo.id)} class:outside-scope={eligibilityState === 'ready' && !eligibleSet.has(photo.id)}><input type="checkbox" checked={selected.includes(photo.id)} disabled={Boolean(pending) || eligibilityState !== 'ready' || !eligibleSet.has(photo.id) || (!selected.includes(photo.id) && selected.length >= (options.max_run_items ?? 1000))} onchange={(event) => toggle(photo.id, event.currentTarget.checked)} /><span class="analysis-photo"><Picture {photo} width={180} alt="" /></span><span>Photo {index + 1}{#if eligibilityState === 'ready' && !eligibleSet.has(photo.id)} · outside processing scope{/if}</span></label>{/each}</div>
         {#if photoCursor}<button type="button" class="secondary-action" onclick={morePhotos} disabled={Boolean(pending)}>More photos</button>{/if}
         <p class="analysis-selection-count">{selected.length} selected</p>
         <label class="analysis-consent"><input type="checkbox" bind:checked={approved} disabled={Boolean(pending) || eligibilityState !== 'ready' || !selected.length} /><span>Send these selected previews to Google Cloud for analysis. Google charges may apply. Originals and photo locations are excluded.</span></label>
@@ -261,8 +262,8 @@
       {#if current.usage.observed_calls}<p class="analysis-usage">{current.usage.known_responses} responses reported token usage · {current.usage.total_tokens.toLocaleString()} reported tokens. Usage from an interrupted request may be unknown.</p>{/if}
       <form class="analysis-run-search" onsubmit={search}><label>Search this run<input type="search" bind:value={searchQuery} maxlength="256" placeholder="A tag, description or visible text" disabled={Boolean(pending)} /></label><button type="submit" class="secondary-action" disabled={Boolean(pending) || !searchQuery.trim()}>Search</button>{#if searchPage}<button type="button" class="secondary-action" onclick={() => { searchPage = null; searchedQuery = ''; searchQuery = ''; }} disabled={Boolean(pending)}>Clear search</button>{/if}</form>
       {#if searchPage}<div class="analysis-search-results"><p>{searchPage.hits.length ? `Matches for “${searchedQuery}”` : `No published matches for “${searchedQuery}”.`}</p>{#each searchPage.hits as hit (hit.item_id)}<p class="analysis-search-snippet">{hit.snippet}</p>{/each}{#if searchPage.next_cursor}<button type="button" class="secondary-action" onclick={() => void search(undefined, searchPage?.next_cursor)} disabled={Boolean(pending)}>More matches</button>{/if}</div>{/if}
-      <div class="analysis-results">{#each results as result, index (result.item_id)}{@const tags = analysisTags(result, manifest)}{@const landmarks = analysisLandmarks(result)}{@const photo = photos.find((p) => p.asset_id === result.asset_id)}<article>
-        <div class="analysis-result-heading">{#if photo}<span class="analysis-result-picture"><PhotoPicture {photo} sizes="auto, 88px" fit="contain" /></span>{/if}<div><h4>Result {index + 1}</h4><p class="analysis-provenance">{Object.values(result.components).some((c) => c.source === 'user') ? 'Includes human corrections' : 'Generated result'} · {current.model_id}</p></div></div>
+      <div class="analysis-results">{#each results as result, index (result.item_id)}{@const tags = analysisTags(result, manifest)}{@const landmarks = analysisLandmarks(result)}{@const photo = photos.find((p) => p.id === result.asset_id)}<article>
+        <div class="analysis-result-heading">{#if photo}<span class="analysis-result-picture"><Picture {photo} width={88} alt="" /></span>{/if}<div><h4>Result {index + 1}</h4><p class="analysis-provenance">{Object.values(result.components).some((c) => c.source === 'user') ? 'Includes human corrections' : 'Generated result'} · {current.model_id}</p></div></div>
         {#if tags.length}<p class="analysis-tags">{tags.join(' · ')}</p>{/if}
         {#if analysisText(result, 'caption')}<p class="analysis-caption">{analysisText(result, 'caption')}</p>{/if}
         {#if analysisOCRStatus(result)}<details><summary>Visible text · {analysisOCRStatus(result)}</summary>{#if analysisText(result, 'ocr')}<p class="analysis-transcription">{analysisText(result, 'ocr')}</p>{/if}</details>{/if}

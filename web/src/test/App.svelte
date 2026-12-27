@@ -1,10 +1,11 @@
-<!-- The gallery as a person opens it: signing in first, then the old photo pages. -->
+<!-- The gallery as a person opens it: signing in first, then the photos. -->
 <script lang="ts">
   import { page } from '$app/state';
+  import Gallery from '../routes/(gallery)/+layout.svelte';
+  import Photos from '../routes/(gallery)/+page.svelte';
   import Layout from '../routes/+layout.svelte';
-  import Page from '../routes/+page.svelte';
 </script>
 
 <Layout>
-  {#if page.url.pathname === '/'}<Page />{:else}<p>A settings page</p>{/if}
+  <Gallery>{#if page.url.pathname === '/'}<Photos />{:else}<p>A settings page</p>{/if}</Gallery>
 </Layout>

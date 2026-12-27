@@ -23,7 +23,7 @@
   let problem = $state(false);
   const details = $derived(answer?.photo.id === photo.id ? answer : undefined);
   /** All photos that have this in common with the one on the stage. */
-  const alike = (...condition: Condition) => addressOf('/photos', [condition]);
+  const alike = (...condition: Condition) => addressOf('/', [condition]);
   const may = $derived(readonly ? undefined : details?.may);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
 

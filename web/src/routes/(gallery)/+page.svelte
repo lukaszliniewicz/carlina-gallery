@@ -1,4 +1,4 @@
-<!-- The new timeline. It moves to / as soon as it can do all that the old page can. -->
+<!-- All photos, or those that fit a search. -->
 <script lang="ts">
   import { page } from '$app/state';
   import Collect from '#lib/albums/Collect.svelte';

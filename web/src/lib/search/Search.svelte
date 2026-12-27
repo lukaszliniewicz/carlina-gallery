@@ -20,7 +20,7 @@
 
   const wanted = $derived(text.trim());
   // Labels are added to the photos that are on the page. From any other page, the search is in all photos.
-  const here = $derived(['/photos', '/favourites'].includes(page.url.pathname) ? page.url.pathname : '/photos');
+  const here = $derived(['/', '/favourites'].includes(page.url.pathname) ? page.url.pathname : '/');
   const present = $derived(here === page.url.pathname ? conditionsIn(page.url.search) : []);
   const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition]);
 

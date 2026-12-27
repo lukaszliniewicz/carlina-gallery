@@ -34,7 +34,7 @@
 {#snippet back()}<Back href="/albums" label={t.albums.back} />{/snippet}
 {#snippet end()}
   {#if album?.may.change}
-    {#if !album.smart}<a class="quiet-action" href="/photos?for={id}" title={t.albums.addPhotos}><Icon name="plus" /><span class="words">{t.albums.addPhotos}</span></a>{/if}
+    {#if !album.smart}<a class="quiet-action" href="/?for={id}" title={t.albums.addPhotos}><Icon name="plus" /><span class="words">{t.albums.addPhotos}</span></a>{/if}
     <button class="quiet-action" type="button" aria-label={t.albums.edit} title={t.albums.edit} onclick={() => (editing = true)}><Icon name="pencil" /></button>
   {/if}
 {/snippet}

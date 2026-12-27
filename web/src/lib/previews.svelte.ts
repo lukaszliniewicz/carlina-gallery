@@ -1,5 +1,4 @@
 import { SvelteMap } from 'svelte/reactivity';
-import type { ThumbnailSize } from './GalleryDisplayControls.svelte';
 
 /** A finished picture of a photo: always the whole photo, as a JPEG. */
 export type Preview = { id: string; width: number; height: number };
@@ -159,13 +158,3 @@ export class PreviewStore {
 }
 
 export const previewStore = new PreviewStore();
-
-/** How wide a card is, by layout and chosen size, for the browser's choice between the pictures. */
-export function cardSizes(layout: 'mosaic' | 'grid', thumbnailSize: ThumbnailSize): string {
-  const columns =
-    layout === 'grid'
-      ? { compact: [3, 4, 5, 6], comfortable: [3, 3, 4, 5], spacious: [2, 2, 3, 4] }
-      : { compact: [3, 3, 4, 5], comfortable: [2, 2, 3, 4], spacious: [2, 2, 3, 3] };
-  const [narrow, medium, wide, desktop] = columns[thumbnailSize].map((count) => `${Math.round(100 / count)}vw`);
-  return `auto, (max-width: 620px) ${narrow}, (max-width: 850px) ${medium}, (max-width: 1180px) ${wide}, ${desktop}`;
-}

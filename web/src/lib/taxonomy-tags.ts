@@ -114,20 +114,6 @@ export class TaxonomyTagError extends Error {
   }
 }
 
-export function taxonomyTagErrorMessage(error: unknown): string {
-  if (!(error instanceof TaxonomyTagError)) {
-    return 'The taxonomy or tags could not be updated. Please try again.';
-  }
-  if (error.status === 401) return 'Your session has expired. Sign in again, then try again.';
-  if (error.status === 403) return 'Your current library role cannot perform this action.';
-  if (error.status === 404) return 'This library or photograph is no longer available.';
-  if (error.status === 409 || error.code === 'taxonomy_conflict' || error.code === 'user_tags_conflict') {
-    return 'This changed elsewhere. Reload the authoritative state before saving again.';
-  }
-  if (error.status === 400) return 'The submitted taxonomy or tag selection is not valid.';
-  return 'The taxonomy or tags could not be updated. Please try again.';
-}
-
 export function isTaxonomyStatus(value: unknown, expectedLibraryID?: string): value is TaxonomyStatus {
   if (!hasExactKeys(value, ['library_id', 'generation', 'version_id', 'nodes', 'history'], ['replayed'])) return false;
   if (
