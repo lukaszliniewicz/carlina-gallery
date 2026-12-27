@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
@@ -26,8 +27,8 @@ func TestUploadRoutesListAndStreamOneBoundedFile(t *testing.T) {
 		}},
 		created: upload.Status{UploadID: authTestUUID(8), State: upload.StateInspecting, Filename: "Łąka.nef"},
 	}
-	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, config.Config{
-		BrowserUploadMaxBytes: 1024, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 2,
+	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, 1024, config.Config{
+		BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 2,
 	})
 
 	unauthorized := httptest.NewRecorder()
@@ -59,7 +60,7 @@ func TestUploadRoutesListAndStreamOneBoundedFile(t *testing.T) {
 		service.request.DestinationID != service.destinations[0].ID || service.request.Filename != "Łąka.nef" ||
 		service.request.DeclaredMedia != "application/octet-stream" || service.request.RelativeChild != "" ||
 		service.request.IdempotencyKey != "browser-upload-1" || service.request.ContentLength != int64(len("raw-nef")) ||
-		service.request.RequestID == "" ||
+		service.request.RequestID == "" || service.request.MaximumBytes != 1024 ||
 		!strings.Contains(response.Body.String(), authTestUUID(8)) {
 		t.Fatalf("create status=%d calls=%d request=%+v body=%q response=%s",
 			response.Code, service.createCalls, service.request, service.body, response.Body.String())
@@ -76,8 +77,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 	} {
 		service := &stubUploadService{}
 		response := httptest.NewRecorder()
-		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, config.Config{
-			BrowserUploadMaxBytes: 4, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
+		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, 4, config.Config{
+			BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 		}).ServeHTTP(response, uploadRequest(path, "12345", true))
 		if response.Code != http.StatusBadRequest || service.createCalls != 0 {
 			t.Errorf("strict path %q status=%d calls=%d body=%s", path, response.Code, service.createCalls, response.Body.String())
@@ -85,8 +86,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 	}
 
 	service := &stubUploadService{}
-	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, config.Config{
-		BrowserUploadMaxBytes: 4, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
+	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, 4, config.Config{
+		BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 	})
 	tooLarge := httptest.NewRecorder()
 	handler.ServeHTTP(tooLarge, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "12345", true))
@@ -106,8 +107,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 			return upload.Status{}, ctx.Err()
 		}
 	}}
-	busyHandler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), busyService, config.Config{
-		BrowserUploadMaxBytes: 16, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
+	busyHandler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), busyService, 16, config.Config{
+		BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 	})
 	firstDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -131,8 +132,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 		<-ctx.Done()
 		return upload.Status{}, ctx.Err()
 	}}
-	timeoutHandler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), timeoutService, config.Config{
-		BrowserUploadMaxBytes: 16, BrowserUploadTimeout: time.Millisecond, BrowserUploadConcurrency: 1,
+	timeoutHandler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), timeoutService, 16, config.Config{
+		BrowserUploadTimeout: time.Millisecond, BrowserUploadConcurrency: 1,
 	})
 	timedOut := httptest.NewRecorder()
 	timeoutHandler.ServeHTTP(timedOut, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "one", true))
@@ -153,8 +154,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 	} {
 		failedService := &stubUploadService{createErr: test.err}
 		response := httptest.NewRecorder()
-		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), failedService, config.Config{
-			BrowserUploadMaxBytes: 16, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
+		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), failedService, 16, config.Config{
+			BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 		}).ServeHTTP(response, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "one", true))
 		if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.wantCode) {
 			t.Errorf("error %v status=%d body=%s", test.err, response.Code, response.Body.String())
@@ -168,8 +169,8 @@ func TestUploadStatusAndCancelAreScopedAndCSRFProtected(t *testing.T) {
 	service := &stubUploadService{status: upload.Status{
 		UploadID: authTestUUID(8), State: upload.StateReady, Filename: "ready.jpg",
 	}}
-	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, config.Config{
-		BrowserUploadMaxBytes: 16, BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
+	handler := uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, 16, config.Config{
+		BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 	})
 	statusPath := "/api/v1/uploads/" + authTestUUID(8)
 	response := httptest.NewRecorder()
@@ -211,8 +212,11 @@ func uploadRequest(path, body string, withCSRF bool) *http.Request {
 	return request
 }
 
-func uploadTestHandler(identityService identity.Service, service upload.Service, cfg config.Config) http.Handler {
-	return New(Dependencies{Config: cfg, Identity: identityService, Uploads: service})
+func uploadTestHandler(identityService identity.Service, service upload.Service, largestFile int64,
+	cfg config.Config,
+) http.Handler {
+	return New(Dependencies{Config: cfg, Identity: identityService, Uploads: service,
+		ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: largestFile}}})
 }
 
 type stubUploadService struct {

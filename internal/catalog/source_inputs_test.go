@@ -42,12 +42,7 @@ func TestSourceInputMethodsRejectMalformedRequestsWithoutDatabase(t *testing.T) 
 		name string
 		err  error
 	}{
-		{"invalid backend key", repository.ConfigureSourceInputBudget(ctx, "../private", 1, 1, 1)},
-		{"zero byte limit", repository.ConfigureSourceInputBudget(ctx, "input.test", 0, 1, 1)},
-		{"zero object limit", repository.ConfigureSourceInputBudget(ctx, "input.test", 1, 0, 1)},
-		{"object limit too high", repository.ConfigureSourceInputBudget(ctx, "input.test", 1, 257, 1)},
-		{"idle limit too low", repository.ConfigureSourceInputBudget(ctx, "input.test", 1, 1, 0)},
-		{"idle limit too high", repository.ConfigureSourceInputBudget(ctx, "input.test", 1, 1, 601)},
+		{"invalid backend key", repository.RegisterSourceInputBudget(ctx, "../private")},
 		{"invalid reservation byte count", func() error {
 			_, err := repository.ReserveSourceInput(ctx, jobs.Lease{}, "input.test", 0)
 			return err

@@ -1358,13 +1358,13 @@ func exerciseLocalActorProvenance(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	spool := t.TempDir()
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 1 << 20}, spool)
+	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, OriginalMaxBytes: 1 << 20, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1659,13 +1659,13 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	spool := t.TempDir()
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 1 << 20}, spool)
+	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, OriginalMaxBytes: 1 << 20, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1884,7 +1884,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		created.Binding.ID).Scan(&unavailableBeforeRestart); err != nil || unavailableBeforeRestart {
 		t.Fatalf("closed-root failure availability = %t, %v; want false", unavailableBeforeRestart, err)
 	}
-	restartedRoots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 1 << 20}, spool)
+	restartedRoots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1907,7 +1907,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("matching restart availability = %t, %v; want true", availableAfterRestart, err)
 	}
 	restarted, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: restartedRoots, OriginalMaxBytes: 1 << 20, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: restartedRoots, LocalOriginalSpoolDirectory: spool,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2052,7 +2052,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := os.WriteFile(mismatchedManifestPath, mismatchedManifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mismatchedRoots, err := LoadLocalRootsWithOptions(mismatchedManifestPath, LocalRootOptions{MaximumFileBytes: 1 << 20}, spool)
+	mismatchedRoots, err := LoadLocalRootsWithOptions(mismatchedManifestPath, LocalRootOptions{}, spool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2320,7 +2320,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := restartedRoots.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.SyncLocalRootRuntime(ctx, &LocalRoots{roots: map[string]*localRoot{}, maximumFileBytes: 1 << 20}); err != nil {
+	if err := repository.SyncLocalRootRuntime(ctx, &LocalRoots{roots: map[string]*localRoot{}}); err != nil {
 		t.Fatal(err)
 	}
 	var runtimeAvailable bool

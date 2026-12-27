@@ -2120,6 +2120,8 @@ type discoveredObject struct {
 	OwnerID       string
 	MountType     string
 	Encrypted     *bool
+	// TooLarge is set for a local file over the size limit. It was not read.
+	TooLarge bool
 }
 
 func (repository *Repository) applyStep(ctx context.Context, step scanStep, objects []discoveredObject,

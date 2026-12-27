@@ -78,20 +78,14 @@ func TestLocalRangeBounds(t *testing.T) {
 func TestCoordinatorConfiguresBoundedLocalOriginalSpooling(t *testing.T) {
 	t.Parallel()
 	coordinator, err := NewCoordinatorWithOptions(&Repository{}, nil, nil, CoordinatorOptions{
-		OriginalMaxBytes: 64, OriginalTimeout: 30 * time.Second,
-		LocalOriginalSpoolConcurrency: 3, LocalOriginalSpoolBytes: 96,
+		OriginalTimeout: 30 * time.Second, LocalOriginalSpoolConcurrency: 3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if coordinator.localOriginalSpools == nil || coordinator.localOriginalSpools.maximum != 3 ||
-		coordinator.localOriginalSpools.bytes != 96 || coordinator.originalTimeout != 30*time.Second {
+		coordinator.originalTimeout != 30*time.Second {
 		t.Fatalf("local spool configuration = %+v timeout=%s", coordinator.localOriginalSpools, coordinator.originalTimeout)
-	}
-	if _, err := NewCoordinatorWithOptions(&Repository{}, nil, nil, CoordinatorOptions{
-		OriginalMaxBytes: 64, OriginalTimeout: 30 * time.Second, LocalOriginalSpoolBytes: -1,
-	}); err == nil {
-		t.Fatal("negative local spool byte cap error = nil")
 	}
 }
 

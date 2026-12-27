@@ -87,6 +87,8 @@ type CreateRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 	RequestID      string `json:"request_id,omitempty"`
 	ContentLength  int64  `json:"-"`
+	// MaximumBytes is the largest file that was allowed when the upload began.
+	MaximumBytes int64 `json:"-"`
 }
 
 // CreateManagedRequest is retained for the explicit managed-original

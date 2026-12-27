@@ -79,7 +79,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.NewLocalStore(derivatives) error = %v", err)
 	}
-	ingestor, err := catalog.NewIngestor(catalogRepository, localStore, 1<<20)
+	ingestor, err := catalog.NewIngestor(catalogRepository, localStore)
 	if err != nil {
 		t.Fatalf("catalog.NewIngestor() error = %v", err)
 	}
@@ -88,7 +88,8 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 		t.Fatalf("testmedia.InspectionJPEG() error = %v", err)
 	}
 	ingest, err := ingestor.Ingest(ctx, catalog.UploadRequest{
-		LibraryID: bootstrap.Library.ID, IdempotencyKey: "worker:" + suffix + ":success",
+		MaximumBytes: 1 << 20,
+		LibraryID:    bootstrap.Library.ID, IdempotencyKey: "worker:" + suffix + ":success",
 		Filename: "inspection.jpg", MediaType: "image/jpeg",
 	}, bytes.NewReader(fixture))
 	if err != nil {
@@ -331,7 +332,8 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	}
 
 	failureIngest, err := ingestor.Ingest(ctx, catalog.UploadRequest{
-		LibraryID: bootstrap.Library.ID, IdempotencyKey: "worker:" + suffix + ":failure",
+		MaximumBytes: 1 << 20,
+		LibraryID:    bootstrap.Library.ID, IdempotencyKey: "worker:" + suffix + ":failure",
 		Filename: "failure.jpg", MediaType: "image/jpeg",
 	}, bytes.NewReader(fixture))
 	if err != nil {
@@ -411,7 +413,7 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(repository, originalStore, 1<<20)
+	ingestor, err := catalog.NewIngestor(repository, originalStore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +422,8 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	ingest, err := ingestor.Ingest(ctx, catalog.UploadRequest{
-		LibraryID: bootstrap.Library.ID, IdempotencyKey: "worker-authority-" + suffix,
+		MaximumBytes: 1 << 20,
+		LibraryID:    bootstrap.Library.ID, IdempotencyKey: "worker-authority-" + suffix,
 		Filename: "authority.jpg", MediaType: "image/jpeg",
 	}, bytes.NewReader(fixture))
 	if err != nil {

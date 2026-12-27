@@ -35,7 +35,7 @@ func TestBindingReaderContractDAVAndLocal(t *testing.T) {
 	}
 	roots := localRootsForTest(t, root)
 	defer roots.Close()
-	localReader := localBindingReader{roots: roots, rootID: "photos"}
+	localReader := localBindingReader{roots: roots, rootID: "photos", maximumFileBytes: 1 << 20}
 	assertBindingReaderExact(t, localReader, "/photo.jpg", content)
 
 	entries, _, err := localReader.List(context.Background(), "/")
@@ -87,7 +87,7 @@ func TestDiscoveryFormatContractDAVAndLocal(t *testing.T) {
 	}
 	roots := localRootsForTest(t, root)
 	defer roots.Close()
-	localDiscovered, localIgnored, err := (localBindingReader{roots: roots, rootID: "photos"}).List(t.Context(), "/")
+	localDiscovered, localIgnored, err := (localBindingReader{roots: roots, rootID: "photos", maximumFileBytes: 1 << 20}).List(t.Context(), "/")
 	if err != nil || localIgnored != 1 {
 		t.Fatalf("local List() = %+v ignored=%d error=%v", localDiscovered, localIgnored, err)
 	}
@@ -122,7 +122,7 @@ func TestLocalRenameChangesCanonicalFormatEvidence(t *testing.T) {
 	}
 	roots := localRootsForTest(t, root)
 	defer roots.Close()
-	reader := localBindingReader{roots: roots, rootID: "photos"}
+	reader := localBindingReader{roots: roots, rootID: "photos", maximumFileBytes: 1 << 20}
 	before, _, err := reader.List(t.Context(), "/")
 	if err != nil || len(before) != 1 || before[0].MediaType != "image/jpeg" {
 		t.Fatalf("List(before rename) = %+v, %v", before, err)

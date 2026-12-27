@@ -17,6 +17,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -97,10 +99,6 @@ func runCatalogIngest(args []string, stdout io.Writer, stderr io.Writer) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("source image must be a regular file")
 	}
-	if info.Size() > cfg.ManagedOriginalMaxBytes {
-		return fmt.Errorf("source image exceeds configured managed-original byte limit")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	operationContext, cancel := context.WithTimeout(ctx, *timeout)
@@ -110,6 +108,13 @@ func runCatalogIngest(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	defer pool.Close()
+	limits, err := importsettings.New(settings.NewRecords(pool)).Limits(operationContext)
+	if err != nil {
+		return err
+	}
+	if info.Size() > limits.LargestFileBytes {
+		return fmt.Errorf("source image is larger than the largest file that the settings for importing allow")
+	}
 	library, err := repository.GetLibraryByKey(operationContext, *libraryKey)
 	if err != nil {
 		return err
@@ -117,12 +122,13 @@ func runCatalogIngest(args []string, stdout io.Writer, stderr io.Writer) error {
 	if library.OriginalStoreKey != localStore.BackendKey() {
 		return catalog.ErrStoreMismatch
 	}
-	ingestor, err := catalog.NewIngestor(repository, localStore, cfg.ManagedOriginalMaxBytes)
+	ingestor, err := catalog.NewIngestor(repository, localStore)
 	if err != nil {
 		return err
 	}
 	result, err := ingestor.Ingest(operationContext, catalog.UploadRequest{
 		IdempotencyKey: *idempotencyKey,
+		MaximumBytes:   limits.LargestFileBytes,
 		LibraryID:      library.ID,
 		MediaType:      *mediaType,
 		Filename:       *filename,

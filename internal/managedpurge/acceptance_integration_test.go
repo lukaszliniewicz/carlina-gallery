@@ -837,7 +837,7 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 	if err != nil {
 		t.Fatal(err)
 	}
-	ing, err := catalog.NewIngestor(cr, store, 1<<20)
+	ing, err := catalog.NewIngestor(cr, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -845,7 +845,7 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := ing.Ingest(ctx, catalog.UploadRequest{LibraryID: libraryID, IdempotencyKey: "purge:" + suffix, Filename: "first.jpg", MediaType: "image/jpeg"}, bytes.NewReader(media))
+	first, err := ing.Ingest(ctx, catalog.UploadRequest{MaximumBytes: 1 << 20, LibraryID: libraryID, IdempotencyKey: "purge:" + suffix, Filename: "first.jpg", MediaType: "image/jpeg"}, bytes.NewReader(media))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -277,7 +277,10 @@ func TestPreviewWorkerWaitsOutAnOutage(t *testing.T) {
 func TestPreviewWorkerWaitsForAnOriginalFromAFolder(t *testing.T) {
 	f := newPreviewFixture(t)
 	photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: hex.EncodeToString(make([]byte, 32)), Bytes: 11, Width: 3, Height: 2})
-	if err := f.catalog.ConfigureSourceInputBudget(t.Context(), "photos", 1<<20, 8, 10); err != nil {
+	if err := testsupport.SaveImportLimits(t.Context(), f.pool, 1<<20, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.catalog.RegisterSourceInputBudget(t.Context(), "photos"); err != nil {
 		t.Fatal(err)
 	}
 	for range 7 {

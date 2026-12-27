@@ -39,10 +39,15 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeUploadError(writer, request, dependencies, "list upload destinations", err)
 			return
 		}
+		limits, err := dependencies.ImportSettings.Limits(request.Context())
+		if err != nil {
+			writeImportSettingsError(writer, request, dependencies, err)
+			return
+		}
 		writeJSON(writer, http.StatusOK, map[string]any{
 			"destinations": destinations,
 			"limits": map[string]any{
-				"max_bytes":       dependencies.Config.BrowserUploadMaxBytes,
+				"max_bytes":       limits.LargestFileBytes,
 				"max_concurrency": concurrency,
 			},
 		})
@@ -61,11 +66,12 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		if !ok {
 			return
 		}
-		maximumBytes := dependencies.Config.BrowserUploadMaxBytes
-		if maximumBytes < 1 {
-			writeError(writer, request, http.StatusServiceUnavailable, "uploads_unavailable", "browser uploads are not configured")
+		limits, err := dependencies.ImportSettings.Limits(request.Context())
+		if err != nil {
+			writeImportSettingsError(writer, request, dependencies, err)
 			return
 		}
+		maximumBytes := limits.LargestFileBytes
 		if request.ContentLength > maximumBytes {
 			writeError(writer, request, http.StatusRequestEntityTooLarge, "upload_too_large", "the file exceeds the configured upload limit")
 			return
@@ -97,7 +103,7 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			DestinationID: metadata.destinationID, RelativeChild: metadata.relativeChild,
 			Filename: metadata.filename, DeclaredMedia: metadata.mediaType,
 			IdempotencyKey: metadata.idempotencyKey, RequestID: requestID(request),
-			ContentLength: request.ContentLength,
+			ContentLength: request.ContentLength, MaximumBytes: maximumBytes,
 		}, request.Body)
 		if err != nil {
 			writeUploadError(writer, request, dependencies, "create browser upload", err)

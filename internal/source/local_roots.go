@@ -61,7 +61,6 @@ type localRootOpener func(string) (localRootHandle, string, error)
 // discovery. A local file is hashed before it becomes inventory, so this
 // limit must be finite even when local roots are loaded outside galleryd.
 type LocalRootOptions struct {
-	MaximumFileBytes      int64
 	MaximumDiscoveryBytes int64
 }
 
@@ -79,7 +78,6 @@ type LocalRoot struct {
 // during shutdown. Root definitions are immutable for the process lifetime.
 type LocalRoots struct {
 	roots                 map[string]*localRoot
-	maximumFileBytes      int64
 	maximumDiscoveryBytes int64
 	// afterSelectedDirectoryOpen is a package-private deterministic test seam.
 	// It runs only after the selected descriptor has been verified and retained,
@@ -104,6 +102,9 @@ type LocalEntry struct {
 	ETag         string
 	Size         int64
 	ModifiedUnix int64
+	// TooLarge marks a file over the size limit. It was not read, so it has no
+	// ETag.
+	TooLarge bool
 }
 
 // LocalFilePin is persisted as external identity plus a digest-backed version
@@ -135,9 +136,7 @@ func OpenServerFolders(photoDirectory, manifestPath string, options LocalRootOpt
 // LoadLocalRootsWithOptions parses an operator manifest once, canonicalizes and
 // opens roots, and rejects overlap with every Carlina-managed directory supplied
 // by the caller. The error text deliberately does not include host paths. The
-// options bound discovery hashing. galleryd and the source worker pass the common
-// SourceOriginalMaxBytes value so discovery and delivery reject the same
-// oversize files.
+// options bound discovery hashing.
 func LoadLocalRootsWithOptions(manifestPath string, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {
 	var err error
 	options, err = normalizeLocalRootOptions(options)
@@ -174,27 +173,24 @@ func LoadLocalRootsWithOptions(manifestPath string, options LocalRootOptions, ma
 }
 
 func normalizeLocalRootOptions(options LocalRootOptions) (LocalRootOptions, error) {
-	if options.MaximumFileBytes == 0 {
-		options.MaximumFileBytes = defaultOriginalMaxBytes
-	}
-	if options.MaximumFileBytes < 1 || options.MaximumFileBytes > 1<<40 {
-		return LocalRootOptions{}, fmt.Errorf("local source maximum file bytes must be between 1 and %d", int64(1<<40))
-	}
-	if options.MaximumDiscoveryBytes == 0 {
-		// A scan step is one bounded directory. Its aggregate content hashing
-		// budget defaults to one permitted source file, so it remains finite
-		// without adding a second operator setting.
-		options.MaximumDiscoveryBytes = options.MaximumFileBytes
-	}
-	if options.MaximumDiscoveryBytes < 1 || options.MaximumDiscoveryBytes > 1<<40 {
-		return LocalRootOptions{}, fmt.Errorf("local source discovery byte budget must be between 1 and %d", int64(1<<40))
+	if options.MaximumDiscoveryBytes < 0 || options.MaximumDiscoveryBytes > 1<<40 {
+		return LocalRootOptions{}, fmt.Errorf("local source discovery byte budget must be between 0 and %d", int64(1<<40))
 	}
 	return options, nil
 }
 
+// discoveryBytes is how much one scan step, which is one directory, may hash.
+// Unless set, it covers at least one permitted file, and a small file limit
+// does not shrink it.
+func (roots *LocalRoots) discoveryBytes(maximumFileBytes int64) int64 {
+	if roots.maximumDiscoveryBytes > 0 {
+		return roots.maximumDiscoveryBytes
+	}
+	return max(maximumFileBytes, defaultOriginalMaxBytes)
+}
+
 func emptyLocalRoots(options LocalRootOptions) *LocalRoots {
-	return &LocalRoots{roots: map[string]*localRoot{}, maximumFileBytes: options.MaximumFileBytes,
-		maximumDiscoveryBytes: options.MaximumDiscoveryBytes}
+	return &LocalRoots{roots: map[string]*localRoot{}, maximumDiscoveryBytes: options.MaximumDiscoveryBytes}
 }
 
 func loadLocalRootEntries(entries []LocalRootManifestEntry, options LocalRootOptions, managedPaths []string, opener localRootOpener) (*LocalRoots, error) {
@@ -202,7 +198,7 @@ func loadLocalRootEntries(entries []LocalRootManifestEntry, options LocalRootOpt
 		return nil, fmt.Errorf("open local source root: unavailable")
 	}
 
-	roots := &LocalRoots{roots: make(map[string]*localRoot, len(entries)), maximumFileBytes: options.MaximumFileBytes,
+	roots := &LocalRoots{roots: make(map[string]*localRoot, len(entries)),
 		maximumDiscoveryBytes: options.MaximumDiscoveryBytes}
 	closeOnFailure := func(err error) (*LocalRoots, error) {
 		_ = roots.Close()
@@ -291,7 +287,7 @@ func (roots *LocalRoots) Close() error {
 // List exposes a bounded directory enumeration through the retained root
 // descriptor. It validates path syntax before any filesystem operation.
 func (roots *LocalRoots) List(rootID, canonicalPath string) ([]LocalEntry, error) {
-	return roots.ListContext(context.Background(), rootID, canonicalPath)
+	return roots.ListContext(context.Background(), rootID, canonicalPath, defaultOriginalMaxBytes)
 }
 
 // ListDirectories lists only immediate verified child directories. Unlike
@@ -352,7 +348,9 @@ func NormalizeLocalSourcePath(value string) (string, error) {
 // ListContext is the cancellable form of List used by reconciliation. The
 // retained descriptor remains confined beneath the configured root while the
 // bounded discovery hash periodically observes cancellation.
-func (roots *LocalRoots) ListContext(ctx context.Context, rootID, canonicalPath string) ([]LocalEntry, error) {
+func (roots *LocalRoots) ListContext(ctx context.Context, rootID, canonicalPath string,
+	maximumFileBytes int64,
+) ([]LocalEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -368,9 +366,9 @@ func (roots *LocalRoots) ListContext(ctx context.Context, rootID, canonicalPath 
 		return nil, err
 	}
 	seenExternalIDs := make(map[string]string, len(entries))
-	remainingDiscoveryBytes := roots.maximumDiscoveryBytes
+	remainingDiscoveryBytes := roots.discoveryBytes(maximumFileBytes)
 	for index := range entries {
-		entry, consumed, err := root.hashAndPinEntry(ctx, entries[index], roots.maximumFileBytes, remainingDiscoveryBytes)
+		entry, consumed, err := root.hashAndPinEntry(ctx, entries[index], maximumFileBytes, remainingDiscoveryBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -392,7 +390,7 @@ func (roots *LocalRoots) ListContext(ctx context.Context, rootID, canonicalPath 
 // hashing happens below the retained descriptor. Returned paths are remapped
 // back to the configured-root-relative inventory namespace.
 func (roots *LocalRoots) ListSelectedContext(ctx context.Context, rootID, selectedPath,
-	expectedDirectoryFingerprint, configuredDirectory string,
+	expectedDirectoryFingerprint, configuredDirectory string, maximumFileBytes int64,
 ) ([]LocalEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -430,9 +428,9 @@ func (roots *LocalRoots) ListSelectedContext(ctx context.Context, rootID, select
 		return nil, err
 	}
 	seenExternalIDs := make(map[string]string, len(entries))
-	remainingDiscoveryBytes := roots.maximumDiscoveryBytes
+	remainingDiscoveryBytes := roots.discoveryBytes(maximumFileBytes)
 	for index := range entries {
-		entry, consumed, hashErr := root.hashAndPinEntryWithHandle(ctx, selected, entries[index], roots.maximumFileBytes, remainingDiscoveryBytes)
+		entry, consumed, hashErr := root.hashAndPinEntryWithHandle(ctx, selected, entries[index], maximumFileBytes, remainingDiscoveryBytes)
 		if hashErr != nil {
 			return nil, hashErr
 		}
@@ -527,7 +525,7 @@ func (roots *LocalRoots) OpenContext(ctx context.Context, rootID, canonicalPath 
 	if err != nil {
 		return nil, LocalEntry{}, err
 	}
-	contentDigest, bytesRead, hashErr := hashBoundedLocalReader(ctx, body, roots.maximumFileBytes, ErrTooLarge)
+	contentDigest, bytesRead, hashErr := hashBoundedLocalReader(ctx, body, entry.Size, ErrChanged)
 	if hashErr != nil || bytesRead != entry.Size {
 		_ = body.Close()
 		if hashErr != nil {
@@ -566,8 +564,12 @@ func (root *localRoot) hashAndPinEntryWithHandle(ctx context.Context, handle loc
 	if entry.IsCollection {
 		return root.pinEntry(entry, ""), 0, nil
 	}
-	if entry.Size < 0 || entry.Size > maximumBytes {
-		return LocalEntry{}, 0, ErrTooLarge
+	if entry.Size < 0 {
+		return LocalEntry{}, 0, ErrLocalUnsafe
+	}
+	if entry.Size > maximumBytes {
+		entry.ExternalID, entry.ETag, entry.TooLarge = root.opaqueExternalID(entry.ExternalID), "", true
+		return entry, 0, nil
 	}
 	if entry.Size > remainingBytes {
 		return LocalEntry{}, 0, ErrLocalDiscoveryBudget

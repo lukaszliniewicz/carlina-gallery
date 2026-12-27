@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
@@ -189,13 +190,20 @@ type davUploadPublisher interface {
 	UploadDAVFileChunkedV2(context.Context, string, string, []byte, nextcloud.DAVChunkedUploadRequest) (nextcloud.DAVChunkedUploadResult, error)
 }
 
+// ImportLimits gives the saved limits for importing.
+type ImportLimits interface {
+	Limits(context.Context) (importsettings.Limits, error)
+}
+
 // CoordinatorOptions independently bounds metadata crawl concurrency and one
 // authenticated original stream.
 type CoordinatorOptions struct {
 	RemoteConcurrency int
-	OriginalMaxBytes  int64
-	OriginalTimeout   time.Duration
-	LocalRoots        *LocalRoots
+	// ImportLimits is read when a scan or a transfer starts. Without it the
+	// default limits apply.
+	ImportLimits    ImportLimits
+	OriginalTimeout time.Duration
+	LocalRoots      *LocalRoots
 	// SourceInputAdmission reserves aggregate temporary-source capacity before
 	// an original-source descriptor or remote body is opened. It is optional for
 	// coordinators that do not run source acquisition workers.
@@ -203,11 +211,10 @@ type CoordinatorOptions struct {
 	// LocalOriginalSpoolDirectory is a Carlina-managed directory used to
 	// verify a local descriptor before the HTTP layer sends response headers.
 	LocalOriginalSpoolDirectory string
-	// LocalOriginalSpoolConcurrency and LocalOriginalSpoolBytes cap concurrent
+	// LocalOriginalSpoolConcurrency caps concurrent
 	// local staging and all reserved full-spool bytes. Zero values select safe
-	// defaults: two concurrent copies and one OriginalMaxBytes aggregate cap.
+	// default is two copies. Together they are no larger than one file may be.
 	LocalOriginalSpoolConcurrency int
-	LocalOriginalSpoolBytes       int64
 }
 
 // Coordinator combines authorization-pinned persistence with the pinned DAV
@@ -222,7 +229,7 @@ type Coordinator struct {
 	localOriginalSpoolDirectory string
 	localOriginalSpools         *localOriginalSpoolGovernor
 	slots                       chan struct{}
-	originalMaxBytes            int64
+	importLimits                ImportLimits
 	originalTimeout             time.Duration
 	browseDirectoryCache        *browseDirectoryCache
 	localBrowseDirectoryCache   *localBrowseDirectoryCache
@@ -244,12 +251,6 @@ func newCoordinatorWithBinder(repository *Repository, credentials credentialLoad
 	if options.RemoteConcurrency < 1 || options.RemoteConcurrency > 64 {
 		return nil, fmt.Errorf("source remote concurrency must be between 1 and 64")
 	}
-	if options.OriginalMaxBytes == 0 {
-		options.OriginalMaxBytes = defaultOriginalMaxBytes
-	}
-	if options.OriginalMaxBytes < 1 || options.OriginalMaxBytes > 1<<40 {
-		return nil, fmt.Errorf("source original byte limit must be between 1 and %d", int64(1<<40))
-	}
 	if options.OriginalTimeout == 0 {
 		options.OriginalTimeout = defaultOriginalTimeout
 	}
@@ -261,12 +262,6 @@ func newCoordinatorWithBinder(repository *Repository, credentials credentialLoad
 	}
 	if options.LocalOriginalSpoolConcurrency < 1 || options.LocalOriginalSpoolConcurrency > 64 {
 		return nil, fmt.Errorf("local source spool concurrency must be between 1 and 64")
-	}
-	if options.LocalOriginalSpoolBytes == 0 {
-		options.LocalOriginalSpoolBytes = options.OriginalMaxBytes
-	}
-	if options.LocalOriginalSpoolBytes < 1 || options.LocalOriginalSpoolBytes > 1<<40 {
-		return nil, fmt.Errorf("local source spool byte cap must be between 1 and %d", int64(1<<40))
 	}
 	if options.LocalRoots != nil && len(options.LocalRoots.roots) > 0 {
 		spool := strings.TrimSpace(options.LocalOriginalSpoolDirectory)
@@ -283,11 +278,20 @@ func newCoordinatorWithBinder(repository *Repository, credentials credentialLoad
 		repository: repository, credentials: credentials, nextcloud: binder, localRoots: options.LocalRoots,
 		sourceInputAdmission:        options.SourceInputAdmission,
 		localOriginalSpoolDirectory: options.LocalOriginalSpoolDirectory,
-		localOriginalSpools:         newLocalOriginalSpoolGovernor(options.LocalOriginalSpoolConcurrency, options.LocalOriginalSpoolBytes),
-		slots:                       make(chan struct{}, options.RemoteConcurrency), originalMaxBytes: options.OriginalMaxBytes,
+		localOriginalSpools:         newLocalOriginalSpoolGovernor(options.LocalOriginalSpoolConcurrency),
+		slots:                       make(chan struct{}, options.RemoteConcurrency), importLimits: options.ImportLimits,
 		originalTimeout:      options.OriginalTimeout,
 		browseDirectoryCache: newBrowseDirectoryCache(), localBrowseDirectoryCache: newLocalBrowseDirectoryCache(),
 	}, nil
+}
+
+// largestFile is the size a file may have to be read from a source now.
+func (coordinator *Coordinator) largestFile(ctx context.Context) (int64, error) {
+	if coordinator.importLimits == nil {
+		return importsettings.Default().LargestFileBytes, nil
+	}
+	limits, err := coordinator.importLimits.Limits(ctx)
+	return limits.LargestFileBytes, err
 }
 
 func (coordinator *Coordinator) ListGrants(ctx context.Context, session identity.Session) ([]Grant, error) {
@@ -1014,7 +1018,9 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if target.Bytes < 1 || strings.TrimSpace(target.ETag) == "" || !imageformat.IsCanonicalMediaType(target.MediaType) {
 		return Original{}, ErrConflict
 	}
-	if target.Bytes > coordinator.originalMaxBytes {
+	if largest, err := coordinator.largestFile(ctx); err != nil {
+		return Original{}, err
+	} else if target.Bytes > largest {
 		return Original{}, ErrTooLarge
 	}
 	normalizedRange, err := normalizeByteRange(input.Range, target.Bytes)
@@ -1129,7 +1135,9 @@ func (coordinator *Coordinator) OpenMaterialization(ctx context.Context, lease j
 func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context,
 	target materializationTarget,
 ) (MaterializationOriginal, error) {
-	if target.Bytes > coordinator.originalMaxBytes {
+	if largest, err := coordinator.largestFile(ctx); err != nil {
+		return MaterializationOriginal{}, err
+	} else if target.Bytes > largest {
 		return MaterializationOriginal{}, ErrTooLarge
 	}
 	if target.Bytes < 1 || !validMaterializationETag(target.ETag) || !materializableMediaType(target.MediaType) {
@@ -1357,6 +1365,10 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 		return Scan{}, ErrNotFound
 	}
 	scheduled := strings.TrimSpace(target.SourceBindingID) != ""
+	largest, err := coordinator.largestFile(ctx)
+	if err != nil {
+		return Scan{}, err
+	}
 	var result Scan
 	for index := 0; index < maximumDirectoriesPerBatch; index++ {
 		if err := ctx.Err(); err != nil {
@@ -1383,7 +1395,8 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 			return Scan{}, ErrNotFound
 		}
 		reader := localBindingReader{roots: coordinator.localRoots, rootID: step.RootID,
-			selectedPath: step.LocalRootPath, selectedDirectoryFingerprint: step.RootDirectoryFingerprint}
+			selectedPath: step.LocalRootPath, selectedDirectoryFingerprint: step.RootDirectoryFingerprint,
+			maximumFileBytes: largest}
 		entries, _, err := reader.List(ctx, step.Directory)
 		if err != nil {
 			code, terminal := "local_listing_unavailable", false
@@ -1411,7 +1424,7 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 			}
 			return Scan{}, err
 		}
-		result, err = coordinator.repository.applyLocalStep(ctx, step, entries, coordinator.originalMaxBytes)
+		result, err = coordinator.repository.applyLocalStep(ctx, step, entries)
 		if err != nil {
 			if errors.Is(err, ErrLocalPath) || errors.Is(err, ErrLocalUnsafe) || errors.Is(err, ErrTooLarge) ||
 				errors.Is(err, ErrChanged) {

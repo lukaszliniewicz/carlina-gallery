@@ -306,11 +306,11 @@ func newOperationPairFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(repository, original, 1<<20)
+	ingestor, err := catalog.NewIngestor(repository, original)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingest, err := ingestor.Ingest(ctx, catalog.UploadRequest{LibraryID: bootstrap.Library.ID, IdempotencyKey: "pair-ingest-" + suffix, Filename: "pair.jpg", MediaType: "image/jpeg"}, bytes.NewReader(fixtureBytes))
+	ingest, err := ingestor.Ingest(ctx, catalog.UploadRequest{MaximumBytes: 1 << 20, LibraryID: bootstrap.Library.ID, IdempotencyKey: "pair-ingest-" + suffix, Filename: "pair.jpg", MediaType: "image/jpeg"}, bytes.NewReader(fixtureBytes))
 	if err != nil {
 		t.Fatal(err)
 	}

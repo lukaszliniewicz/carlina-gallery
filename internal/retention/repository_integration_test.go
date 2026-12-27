@@ -156,7 +156,7 @@ func retentionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) ret
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(catalogRepo, store, 1<<20)
+	ingestor, err := catalog.NewIngestor(catalogRepo, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func retentionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) ret
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingested, err := ingestor.Ingest(ctx, catalog.UploadRequest{LibraryID: libraryID, IdempotencyKey: "retention:" + suffix, Filename: "retention.jpg", MediaType: "image/jpeg"}, bytes.NewReader(media))
+	ingested, err := ingestor.Ingest(ctx, catalog.UploadRequest{MaximumBytes: 1 << 20, LibraryID: libraryID, IdempotencyKey: "retention:" + suffix, Filename: "retention.jpg", MediaType: "image/jpeg"}, bytes.NewReader(media))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func newInspectionLeaseFixture(t *testing.T) inspectionLeaseFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(cat, store, 1<<20)
+	ingestor, err := catalog.NewIngestor(cat, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +79,7 @@ func newInspectionLeaseFixture(t *testing.T) inspectionLeaseFixture {
 		t.Fatal(err)
 	}
 	created, err := uploads.CreateManaged(ctx, actor, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: managedDestinationID(libraryID), Filename: "lease.png", DeclaredMedia: "image/png",
 		IdempotencyKey: "lease-upload-" + suffix, RequestID: "lease-test-" + suffix,
 	}, bytes.NewReader(uploadPNGFixture(t, color.NRGBA{R: 32, G: 96, B: 192, A: 255})))

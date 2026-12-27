@@ -75,7 +75,7 @@ func TestLoadLocalRootEntriesClosesOpenedDescriptorsOnFailure(t *testing.T) {
 	_, err := loadLocalRootEntries([]LocalRootManifestEntry{
 		{ID: "first", Label: "First", HostPath: firstPath},
 		{ID: "second", Label: "Second", HostPath: secondPath},
-	}, LocalRootOptions{MaximumFileBytes: 1024, MaximumDiscoveryBytes: 1024}, nil, func(path string) (localRootHandle, string, error) {
+	}, LocalRootOptions{MaximumDiscoveryBytes: 1024}, nil, func(path string) (localRootHandle, string, error) {
 		switch path {
 		case firstPath:
 			return firstHandle, "first", nil
@@ -108,7 +108,7 @@ func TestLoadLocalRootEntriesRejectsAncestorReplacementBeforeDescriptorOpen(t *t
 	oldParent := approvedParent + "-old"
 	_, err := loadLocalRootEntries([]LocalRootManifestEntry{{
 		ID: "photos", Label: "Photos", HostPath: approvedRoot,
-	}}, LocalRootOptions{MaximumFileBytes: 1024, MaximumDiscoveryBytes: 1024}, nil,
+	}}, LocalRootOptions{MaximumDiscoveryBytes: 1024}, nil,
 		func(path string) (localRootHandle, string, error) {
 			// This seam runs after canonicalLocalDirectory completed its
 			// component walk. Replace an ancestor, not the leaf, to prove the

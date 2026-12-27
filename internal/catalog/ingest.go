@@ -15,9 +15,8 @@ const stagedHeaderBytes = 4096
 // Ingestor streams managed originals through the storage boundary and then
 // attaches the committed immutable object to the catalog.
 type Ingestor struct {
-	repository   *Repository
-	store        storage.ObjectStore
-	maximumBytes int64
+	repository *Repository
+	store      storage.ObjectStore
 }
 
 // BackendKey returns the non-secret configured store identity used for every
@@ -30,21 +29,15 @@ func (ingestor *Ingestor) BackendKey() string {
 	return ingestor.store.BackendKey()
 }
 
-// NewIngestor validates dependencies and bounds each source stream.
-func NewIngestor(repository *Repository, store storage.ObjectStore, maximumBytes int64) (*Ingestor, error) {
+// NewIngestor validates its dependencies.
+func NewIngestor(repository *Repository, store storage.ObjectStore) (*Ingestor, error) {
 	if repository == nil {
 		return nil, fmt.Errorf("managed ingestor requires a catalog repository")
 	}
 	if store == nil {
 		return nil, fmt.Errorf("managed ingestor requires an object store")
 	}
-	if maximumBytes == 0 {
-		maximumBytes = DefaultMaximumOriginalBytes
-	}
-	if maximumBytes < 1 {
-		return nil, fmt.Errorf("managed ingest byte limit must be positive")
-	}
-	return &Ingestor{repository: repository, store: store, maximumBytes: maximumBytes}, nil
+	return &Ingestor{repository: repository, store: store}, nil
 }
 
 // Ingest validates caller metadata before writing, checks a bounded media
@@ -57,7 +50,7 @@ func (ingestor *Ingestor) Ingest(ctx context.Context, request UploadRequest, sou
 	if err != nil {
 		return IngestResult{}, err
 	}
-	staged, err := ingestor.store.Stage(ctx, source, ingestor.maximumBytes)
+	staged, err := ingestor.store.Stage(ctx, source, request.MaximumBytes)
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("stage managed original: %w", err)
 	}

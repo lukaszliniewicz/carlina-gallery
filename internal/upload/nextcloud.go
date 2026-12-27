@@ -53,7 +53,7 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 	if err != nil {
 		return Status{}, err
 	}
-	if normalized.ContentLength > repository.maximumBytes {
+	if normalized.ContentLength > normalized.MaximumBytes {
 		return Status{}, ErrTooLarge
 	}
 	target, err := repository.nextcloud.ResolveNextcloudUploadTarget(ctx, session, source.NextcloudUploadTargetInput{
@@ -68,7 +68,7 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 	if err != nil {
 		return Status{}, err
 	}
-	object, err := repository.spool.Receive(ctx, prepared.SpoolToken, content, repository.maximumBytes)
+	object, err := repository.spool.Receive(ctx, prepared.SpoolToken, content, normalized.MaximumBytes)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrTooLarge):

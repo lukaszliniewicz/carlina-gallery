@@ -64,7 +64,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(catalogRepository, store, 1<<20)
+	ingestor, err := catalog.NewIngestor(catalogRepository, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +111,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 
 	firstBytes := uploadPNGFixture(t, color.NRGBA{R: 40, G: 120, B: 210, A: 255})
 	request := CreateManagedRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: destination.ID, Filename: "upload.png", DeclaredMedia: "image/png",
 		IdempotencyKey: "upload-first", RequestID: "upload-integration-first",
 	}
@@ -169,6 +170,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 
 	if _, err := service.CreateManaged(ctx, viewer, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: destination.ID, Filename: "viewer.png", DeclaredMedia: "image/png", IdempotencyKey: "viewer-first",
 	}, bytes.NewReader(firstBytes)); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("CreateManaged(viewer) error = %v, want ErrForbidden", err)
@@ -191,6 +193,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("CreateManaged(revoked contributor) error = %v, want ErrForbidden", err)
 	}
 	if _, err := service.CreateManaged(ctx, expired, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: destination.ID, Filename: "expired.png", DeclaredMedia: "image/png", IdempotencyKey: "expired-first",
 	}, bytes.NewReader(firstBytes)); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("CreateManaged(expired) error = %v, want ErrForbidden", err)
@@ -271,12 +274,13 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteService, err := NewWithOptions(pool, ingestor, Options{
-		Nextcloud: remoteAuthority, Spool: spool, MaximumBytes: 1 << 20, ChunkThreshold: 5 << 20,
+		Nextcloud: remoteAuthority, Spool: spool, ChunkThreshold: 5 << 20,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	remoteRequest := CreateRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: remoteAuthority.target.DestinationID, RelativeChild: "/", Filename: "remote.png",
 		DeclaredMedia: "image/png", IdempotencyKey: "remote-upload", RequestID: "remote-upload-first",
 		ContentLength: int64(len(firstBytes)),

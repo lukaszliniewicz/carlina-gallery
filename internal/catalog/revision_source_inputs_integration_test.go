@@ -24,6 +24,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
@@ -493,19 +494,6 @@ func newRevisionSourceInputFixture(
 	withReadyInput bool,
 ) revisionSourceInputFixture {
 	t.Helper()
-	return newRevisionSourceInputFixtureWithIdle(t, ctx, pool, repository, suffix, withReadyInput, 10)
-}
-
-func newRevisionSourceInputFixtureWithIdle(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	repository *Repository,
-	suffix string,
-	withReadyInput bool,
-	idleSeconds int,
-) revisionSourceInputFixture {
-	t.Helper()
 	backendKey := "revision.input." + suffix
 	base := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, backendKey)
 	fixture := revisionSourceInputFixture{
@@ -538,7 +526,10 @@ func newRevisionSourceInputFixtureWithIdle(
 		t.Fatal(err)
 	}
 	fixture.WitnessKey = witnessKey
-	if err := repository.ConfigureSourceInputBudget(ctx, backendKey, 4096, 32, idleSeconds); err != nil {
+	if err := testsupport.SaveImportLimits(ctx, pool, 4096, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		t.Fatalf("configure source input fixture budget: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

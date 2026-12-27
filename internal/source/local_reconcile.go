@@ -318,9 +318,8 @@ func (repository *Repository) acquireLocalLease(ctx context.Context, transaction
 }
 
 func (repository *Repository) applyLocalStep(ctx context.Context, step localScanStep, entries []discoveredObject,
-	maximumBytes int64,
 ) (Scan, error) {
-	if step.Selection == nil || len(entries) > maximumLocalEntries || maximumBytes < 1 {
+	if step.Selection == nil || len(entries) > maximumLocalEntries {
 		return Scan{}, ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -380,8 +379,8 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 			return Scan{}, ErrLocalUnsafe
 		}
 		if !entry.IsCollection {
-			if entry.ContentLength == nil || *entry.ContentLength < 0 || *entry.ContentLength > maximumBytes ||
-				!validLocalOpaqueETag(entry.ETag) {
+			if entry.ContentLength == nil || *entry.ContentLength < 0 ||
+				(!entry.TooLarge && !validLocalOpaqueETag(entry.ETag)) {
 				return Scan{}, ErrLocalUnsafe
 			}
 		}
@@ -448,10 +447,8 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	// empty text[] rather than SQL NULL.
 	nextPending := append([]string{}, pending[1:]...)
 	batch := &pgx.Batch{}
+	tooLarge := 0
 	for _, entry := range entries {
-		if !entry.IsCollection && *entry.ContentLength > maximumBytes {
-			return Scan{}, ErrTooLarge
-		}
 		selectionPath, err := localSelectionPath(step.LocalRootPath, entry.Path)
 		if err != nil {
 			return Scan{}, err
@@ -468,6 +465,29 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 			return Scan{}, ErrLocalUnsafe
 		}
 		modified := entry.ModifiedAt.UTC()
+		if entry.TooLarge {
+			// A new file stays out until a scan with a higher limit. An unchanged
+			// file that is already listed stays as it is, so that lowering the
+			// limit does not hide an imported photo.
+			tooLarge++
+			batch.Queue(`
+				WITH kept AS (
+					UPDATE carlina.source_objects SET seen_scan_id = $3::uuid, updated_at = clock_timestamp()
+					WHERE source_binding_id = $1::uuid AND external_id = $2 AND path = $4
+					  AND content_length = $5 AND modified_at = $6
+					RETURNING source_object_id
+				)
+				INSERT INTO carlina.source_selection_decisions (
+					source_object_id, policy_id, source_binding_id, normalized_path, action, winning_rule_ordinal, evaluated_at
+				)
+				SELECT source_object_id, $7::uuid, $1::uuid, $8, $9, $10, clock_timestamp() FROM kept
+				ON CONFLICT (source_object_id, policy_id) DO UPDATE SET source_binding_id = EXCLUDED.source_binding_id,
+					normalized_path = EXCLUDED.normalized_path, action = EXCLUDED.action,
+					winning_rule_ordinal = EXCLUDED.winning_rule_ordinal, evaluated_at = EXCLUDED.evaluated_at
+			`, step.SourceBindingID, entry.ExternalID, step.ScanID, entry.Path, contentLength, modified,
+				step.SelectionPolicyID, selectionPath, decision.Action, winningOrdinal(decision))
+			continue
+		}
 		batch.Queue(`
 			INSERT INTO carlina.source_objects (
 				source_binding_id, library_id, external_id, identity_kind, path, name, is_collection,
@@ -502,7 +522,14 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 		}
 	}
 	results := transaction.SendBatch(ctx, batch)
-	for range entries {
+	for _, entry := range entries {
+		if entry.TooLarge {
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return Scan{}, fmt.Errorf("keep local source object over the size limit: %w", err)
+			}
+			continue
+		}
 		rows, err := results.Query()
 		if err != nil || !rows.Next() {
 			if err == nil {
@@ -526,7 +553,8 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	}
 	processed = append(processed, step.Directory)
 	directories++
-	objectsSeen += len(entries)
+	objectsSeen += len(entries) - tooLarge
+	ignoredSeen += tooLarge
 	if len(nextPending) > maximumScanPaths || len(processed) > maximumScanPaths {
 		return Scan{}, ErrTooLarge
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -150,9 +151,10 @@ func openEmbeddingStores(cfg config.Config) ([]storage.ObjectStore, error) {
 }
 
 // What one worker for images takes on. A photo beyond these limits is reported as
-// too large instead of filling the memory.
+// too large instead of filling the memory. How large a file may be is decided
+// when it comes in, so its bytes are only bound by the highest setting.
 const (
-	maximumImageBytes   int64 = 2 << 30
+	maximumImageBytes         = importsettings.LargestAllowedBytes
 	maximumImagePixels  int64 = 250_000_000
 	maximumImageSide          = 65_535
 	maximumPreviewBytes int64 = 512 << 20
@@ -344,7 +346,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	localRoots, err := gallerysource.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
-		gallerysource.LocalRootOptions{MaximumFileBytes: cfg.SourceOriginalMaxBytes},
+		gallerysource.LocalRootOptions{},
 		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
@@ -407,8 +409,10 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare source worker identity repository: %w", err)
 	}
+	settingRecords := settings.NewRecords(pool)
+	importSettings := importsettings.New(settingRecords)
 	nextcloudServers, err := nextcloud.NewServers(
-		nextcloudsettings.New(settings.NewRecords(pool), identityRepository), cfg.NextcloudRequestTimeout)
+		nextcloudsettings.New(settingRecords, identityRepository), cfg.NextcloudRequestTimeout)
 	if err != nil {
 		return fmt.Errorf("prepare source worker Nextcloud connection: %w", err)
 	}
@@ -424,15 +428,12 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cacher, err := catalog.NewSourceInputMaterializer(catalogRepository, cacheStore, catalog.SourceInputOptions{
-		MaximumBytes: cfg.SourceOriginalMaxBytes, BudgetBytes: cfg.SourceInputBudgetBytes,
-		ObjectLimit: int(cfg.SourceInputObjectLimit), IdleSeconds: int(cfg.SourceInputIdleSeconds),
-	})
+	cacher, err := catalog.NewSourceInputMaterializer(catalogRepository, cacheStore)
 	if err != nil {
 		return err
 	}
 	options := gallerysource.CoordinatorOptions{
-		RemoteConcurrency: int(cfg.NextcloudConcurrency), OriginalMaxBytes: cfg.SourceOriginalMaxBytes,
+		RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 		OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
 		LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
 		SourceInputAdmission:        cacher,
@@ -462,7 +463,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	worker.SetManagedPurgeProcessor(purgeProcessor)
 	finishStartup(observability.OK)
 	return runSourceWorkerBatches(ctx, worker, materializer, *maximumJobs, *watch, *pollInterval,
-		cfg.NextcloudSchedulerInterval, cfg.NextcloudReconcileInterval, int(cfg.NextcloudScheduleBatch),
+		cfg.NextcloudSchedulerInterval, importSettings, int(cfg.NextcloudScheduleBatch),
 		*jsonOutput, stdout)
 }
 
@@ -550,13 +551,17 @@ type sourceWorkerBatchRunner interface {
 }
 
 func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner, scheduler sourceReconcileScheduler,
-	maximumJobs int, watch bool, pollInterval, schedulerInterval, reconcileInterval time.Duration,
+	maximumJobs int, watch bool, pollInterval, schedulerInterval time.Duration, importLimits gallerysource.ImportLimits,
 	scheduleBatch int, jsonOutput bool, stdout io.Writer) error {
 	var nextSchedule time.Time
 	cleanupFailureNoted := false
 	for {
 		if watch && (nextSchedule.IsZero() || !time.Now().Before(nextSchedule)) {
-			scheduled, err := scheduler.ScheduleReconciliations(ctx, reconcileInterval, scheduleBatch)
+			limits, err := importLimits.Limits(ctx)
+			var scheduled gallerysource.ReconcileScheduleResult
+			if err == nil {
+				scheduled, err = scheduler.ScheduleReconciliations(ctx, limits.RescanInterval(), scheduleBatch)
+			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 					return nil

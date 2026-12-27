@@ -60,8 +60,8 @@ func TestSpoolVerifiedLocalOriginalRejectsMalformedOpaqueTag(t *testing.T) {
 
 func TestLocalOriginalSpoolGovernorBoundsCapacityAndReleasesOnce(t *testing.T) {
 	t.Parallel()
-	governor := newLocalOriginalSpoolGovernor(2, 10)
-	firstRelease, err := governor.reserve(context.Background(), 8)
+	governor := newLocalOriginalSpoolGovernor(2)
+	firstRelease, err := governor.reserve(context.Background(), 8, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestLocalOriginalSpoolGovernorBoundsCapacityAndReleasesOnce(t *testing.T) {
 	defer cancelBlocked()
 	blocked := make(chan error, 1)
 	go func() {
-		_, err := governor.reserve(blockedContext, 3)
+		_, err := governor.reserve(blockedContext, 3, 10)
 		blocked <- err
 	}()
 	if err := <-blocked; !errors.Is(err, context.DeadlineExceeded) {
@@ -90,20 +90,20 @@ func TestLocalOriginalSpoolGovernorBoundsCapacityAndReleasesOnce(t *testing.T) {
 	if err := spool.Close(); err != nil {
 		t.Fatalf("second spool close = %v", err)
 	}
-	maximumRelease, err := governor.reserve(context.Background(), 10)
+	maximumRelease, err := governor.reserve(context.Background(), 10, 10)
 	if err != nil {
 		t.Fatalf("reserve after release = %v", err)
 	}
 	maximumRelease()
 
-	concurrency := newLocalOriginalSpoolGovernor(1, 20)
-	release, err := concurrency.reserve(context.Background(), 5)
+	concurrency := newLocalOriginalSpoolGovernor(1)
+	release, err := concurrency.reserve(context.Background(), 5, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	timeout, cancelTimeout := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancelTimeout()
-	if _, err := concurrency.reserve(timeout, 5); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := concurrency.reserve(timeout, 5, 20); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("reserve beyond concurrent spool capacity = %v, want deadline exceeded", err)
 	}
 	release()

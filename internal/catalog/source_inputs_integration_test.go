@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestSourceInputReservationsIntegration(t *testing.T) {
@@ -46,16 +47,17 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 
 	// Budget-row serialization must protect both independent capacity limits.
-	byteStore := sourceInputIntStore(t, ctx, pool, repository, "bytes-"+suffix, 100, 8, 10)
+	byteStore := sourceInputIntStore(t, ctx, pool, repository, "bytes-"+suffix, 100)
 	sourceInputIntParallelReservations(t, ctx, pool, repository, jobRepository,
-		"byte-race-"+suffix, byteStore, 8, 60, 1)
-	objectStore := sourceInputIntStore(t, ctx, pool, repository, "objects-"+suffix, 1000, 2, 10)
+		"byte-race-"+suffix, byteStore, 20, 30, 3)
+	objectStore := sourceInputIntStore(t, ctx, pool, repository, "objects-"+suffix, 1000)
 	sourceInputIntParallelReservations(t, ctx, pool, repository, jobRepository,
-		"object-race-"+suffix, objectStore, 8, 1, 2)
+		"object-race-"+suffix, objectStore, sourceInputMaxObjects+4, 1, sourceInputMaxObjects)
+	sourceInputIntLoweredSpace(t, ctx, pool, repository, jobRepository, suffix)
 
 	// A rolled-back private reservation must not charge any capacity. A
 	// source.materialize producer is accepted by the same lease primitive.
-	rollbackStore := sourceInputIntStore(t, ctx, pool, repository, "rollback-"+suffix, 100, 2, 10)
+	rollbackStore := sourceInputIntStore(t, ctx, pool, repository, "rollback-"+suffix, 100)
 	rollbackLease := sourceInputIntLease(t, ctx, jobRepository, "rollback-"+suffix, "source.materialize", "rollback-worker")
 	rollbackTx, err := pool.Begin(ctx)
 	if err != nil {
@@ -94,13 +96,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 		t.Fatalf("complete rollback fixture reclamation: %v", err)
 	}
 
-	mainStore := sourceInputIntStore(t, ctx, pool, repository, "physical-"+suffix, 40, 4, 1)
-	if err := repository.ConfigureSourceInputBudget(ctx, mainStore, 40, 4, 1); err != nil {
-		t.Fatalf("replay exact source-input budget: %v", err)
-	}
-	if err := repository.ConfigureSourceInputBudget(ctx, mainStore, 41, 4, 1); !errors.Is(err, ErrConfigurationConflict) {
-		t.Fatalf("configuration drift error = %v, want ErrConfigurationConflict", err)
-	}
+	mainStore := sourceInputIntStore(t, ctx, pool, repository, "physical-"+suffix, 40)
 	physicalRoot := filepath.Join(t.TempDir(), "physical-objects")
 	localStore, err := storage.NewLocalStore(mainStore, physicalRoot)
 	if err != nil {
@@ -204,7 +200,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if err := repository.ReleaseSourceInput(ctx, holdA); err != nil {
 		t.Fatalf("release terminal consumer A hold: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '5 seconds' WHERE input_id=$1::uuid`, reservation.InputID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '31 seconds' WHERE input_id=$1::uuid`, reservation.InputID); err != nil {
 		t.Fatalf("age released producer input: %v", err)
 	}
 	if _, err := jobRepository.RequestCancellation(ctx, producer.JobID); err != nil {
@@ -285,7 +281,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 
 	// A second ready input exercises exact hold ownership, stale release, idle
 	// reclamation, and a heartbeat interleaving against every hold witness.
-	consumerStore := sourceInputIntStore(t, ctx, pool, repository, "consumers-"+suffix, 20, 4, 1)
+	consumerStore := sourceInputIntStore(t, ctx, pool, repository, "consumers-"+suffix, 20)
 	consumerStorage, err := storage.NewLocalStore(consumerStore, filepath.Join(t.TempDir(), "consumer-objects"))
 	if err != nil {
 		t.Fatalf("create consumer fixture object store: %v", err)
@@ -333,7 +329,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if remainingHolds != 1 || !lastUsedAfter.Equal(lastUsedBefore) {
 		t.Fatalf("stale release affected newer hold: holds=%d last-use changed=%t", remainingHolds, !lastUsedAfter.Equal(lastUsedBefore))
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '5 seconds' WHERE input_id=$1::uuid`, consumerReservation.InputID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '31 seconds' WHERE input_id=$1::uuid`, consumerReservation.InputID); err != nil {
 		t.Fatalf("age consumer input: %v", err)
 	}
 	if claims, err := repository.ClaimSourceInputReclamation(ctx, consumerStore, 1); err != nil || len(claims) != 0 {
@@ -390,7 +386,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 
 	// A cancelled or expired producer cannot reserve/publish, while its active
 	// cancellation lease remains a GC witness until acknowledgement.
-	producerStore := sourceInputIntStore(t, ctx, pool, repository, "producer-expiry-"+suffix, 10, 2, 1)
+	producerStore := sourceInputIntStore(t, ctx, pool, repository, "producer-expiry-"+suffix, 10)
 	producerStorage, err := storage.NewLocalStore(producerStore, filepath.Join(t.TempDir(), "producer-objects"))
 	if err != nil {
 		t.Fatalf("create producer fixture object store: %v", err)
@@ -485,7 +481,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create short-lease consumer catalog repository: %v", err)
 	}
-	expiredHoldStore := sourceInputIntStore(t, ctx, pool, repository, "expired-hold-"+suffix, 10, 2, 1)
+	expiredHoldStore := sourceInputIntStore(t, ctx, pool, repository, "expired-hold-"+suffix, 10)
 	expiredHoldProducer := sourceInputIntLease(t, ctx, jobRepository, "expired-hold-setup-"+suffix, "source.input", "expired-hold-producer")
 	expiredHoldReservation, err := repository.ReserveSourceInput(ctx, expiredHoldProducer, expiredHoldStore, 5)
 	if err != nil {
@@ -506,7 +502,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET lease_expires_at=clock_timestamp()+interval '200 milliseconds' WHERE job_id=$1::uuid`, expiredConsumer.JobID); err != nil {
 		t.Fatalf("set short consumer expiry for wait race: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '5 seconds' WHERE input_id=$1::uuid`, expiredHoldReservation.InputID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_input_reservations SET last_used_at=clock_timestamp()-interval '31 seconds' WHERE input_id=$1::uuid`, expiredHoldReservation.InputID); err != nil {
 		t.Fatalf("age expired-hold fixture: %v", err)
 	}
 	expiryBudgetTx, err := pool.Begin(ctx)
@@ -577,7 +573,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	// Hold rows are individually bounded even though the input byte/object
 	// budget is separate. A replay at capacity is idempotent; deleting one exact
 	// hold admits one new consumer without letting the ledger exceed 256 rows.
-	holdCapStore := sourceInputIntStore(t, ctx, pool, repository, "hold-cap-"+suffix, 10, 1, 10)
+	holdCapStore := sourceInputIntStore(t, ctx, pool, repository, "hold-cap-"+suffix, 10)
 	holdCapProducer := sourceInputIntLease(t, ctx, jobRepository, "hold-cap-setup-"+suffix, "source.input", "hold-cap-producer")
 	holdCapReservation, err := repository.ReserveSourceInput(ctx, holdCapProducer, holdCapStore, 5)
 	if err != nil {
@@ -632,25 +628,62 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	sourceInputIntBudgetWaitLeaseExpiry(t, ctx, pool, suffix)
 }
 
+// sourceInputIntStore adds a store and saves the temporary space, which is one
+// setting for all stores.
 func sourceInputIntStore(
 	t *testing.T,
 	ctx context.Context,
 	pool *pgxpool.Pool,
 	repository *Repository,
 	name string,
-	byteLimit int64,
-	objectLimit int,
-	idleSeconds int,
+	space int64,
 ) string {
 	t.Helper()
 	backendKey := "itest.source-input." + name
 	if _, err := pool.Exec(ctx, `INSERT INTO carlina.stores (backend_key, kind, state) VALUES ($1, 'local', 'active')`, backendKey); err != nil {
 		t.Fatalf("insert source-input fixture store: %v", err)
 	}
-	if err := repository.ConfigureSourceInputBudget(ctx, backendKey, byteLimit, objectLimit, idleSeconds); err != nil {
-		t.Fatalf("configure source-input fixture budget: %v", err)
+	if err := testsupport.SaveImportLimits(ctx, pool, space, space); err != nil {
+		t.Fatalf("save source-input fixture space: %v", err)
+	}
+	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
+		t.Fatalf("register source-input fixture budget: %v", err)
 	}
 	return backendKey
+}
+
+// A space smaller than what is in use reserves nothing new and keeps the rest.
+func sourceInputIntLoweredSpace(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository,
+	jobRepository *jobs.Repository, suffix string,
+) {
+	t.Helper()
+	store := sourceInputIntStore(t, ctx, pool, repository, "lowered-"+suffix, 100)
+	lease := func(worker string) jobs.Lease {
+		return sourceInputIntLease(t, ctx, jobRepository, "lowered-"+suffix, "source.input", worker)
+	}
+	first := lease("first")
+	if _, err := repository.ReserveSourceInput(ctx, first, store, 60); err != nil {
+		t.Fatalf("reserve in the first space: %v", err)
+	}
+	if err := testsupport.SaveImportLimits(ctx, pool, 10, 50); err != nil {
+		t.Fatal(err)
+	}
+	second := lease("second")
+	if _, err := repository.ReserveSourceInput(ctx, second, store, 1); !errors.Is(err, ErrSourceInputCapacity) {
+		t.Fatalf("reserve in a space below the use = %v, want ErrSourceInputCapacity", err)
+	}
+	if _, err := repository.ReserveSourceInput(ctx, first, store, 60); err != nil {
+		t.Fatalf("replay of the reservation that no longer fits = %v", err)
+	}
+	if objects, used := sourceInputIntUsage(t, ctx, pool, store); objects != 1 || used != 60 {
+		t.Fatalf("use after lowering the space = %d objects, %d bytes, want 1 and 60", objects, used)
+	}
+	if err := testsupport.SaveImportLimits(ctx, pool, 10, 61); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.ReserveSourceInput(ctx, second, store, 1); err != nil {
+		t.Fatalf("reserve after raising the space = %v", err)
+	}
 }
 
 func sourceInputIntLease(
@@ -818,7 +851,7 @@ func sourceInputIntBudgetWaitLeaseExpiry(t *testing.T, ctx context.Context, pool
 	if err != nil {
 		t.Fatalf("create short-lease catalog repository: %v", err)
 	}
-	backendKey := sourceInputIntStore(t, ctx, pool, shortCatalog, "wait-"+suffix, 100, 4, 1)
+	backendKey := sourceInputIntStore(t, ctx, pool, shortCatalog, "wait-"+suffix, 100)
 	lease := sourceInputIntLease(t, ctx, shortJobs, "wait-"+suffix, "source.input", "wait-worker")
 	job, err := shortJobs.Get(ctx, lease.JobID)
 	if err != nil || job.LeaseExpiresAt == nil {

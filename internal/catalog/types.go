@@ -16,10 +16,9 @@ import (
 )
 
 const (
-	DefaultMaximumOriginalBytes int64 = 2 << 30
-	maximumIdempotencyBytes           = 512
-	maximumFilenameRunes              = 255
-	maximumSourceFilenameRunes        = 1024
+	maximumIdempotencyBytes    = 512
+	maximumFilenameRunes       = 255
+	maximumSourceFilenameRunes = 1024
 )
 
 var (
@@ -71,6 +70,8 @@ type UploadRequest struct {
 	LibraryID      string
 	MediaType      string
 	Filename       string
+	// MaximumBytes is the largest file that is allowed now.
+	MaximumBytes int64
 }
 
 // IngestResult is the complete durable effect of one managed-original ingest.

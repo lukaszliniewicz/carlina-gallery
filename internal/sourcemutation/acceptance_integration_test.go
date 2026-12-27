@@ -772,7 +772,7 @@ func insertMutationFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(catalogRepository, localStore, 1<<20)
+	ingestor, err := catalog.NewIngestor(catalogRepository, localStore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +780,7 @@ func insertMutationFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingested, err := ingestor.Ingest(ctx, catalog.UploadRequest{LibraryID: libraryID, IdempotencyKey: "mutation:" + suffix, Filename: "acceptance.jpg", MediaType: "image/jpeg"}, bytes.NewReader(mediaBytes))
+	ingested, err := ingestor.Ingest(ctx, catalog.UploadRequest{MaximumBytes: 1 << 20, LibraryID: libraryID, IdempotencyKey: "mutation:" + suffix, Filename: "acceptance.jpg", MediaType: "image/jpeg"}, bytes.NewReader(mediaBytes))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func insertMutationAssetInLibrary(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingestor, err := catalog.NewIngestor(catalogRepository, base.Store, 1<<20)
+	ingestor, err := catalog.NewIngestor(catalogRepository, base.Store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +813,8 @@ func insertMutationAssetInLibrary(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	ingested, err := ingestor.Ingest(ctx, catalog.UploadRequest{
-		LibraryID: base.LibraryID, IdempotencyKey: "mutation-reassign:" + label + ":" + strconv.FormatInt(time.Now().UnixNano(), 36), Filename: "reassign.jpg", MediaType: "image/jpeg",
+		MaximumBytes: 1 << 20,
+		LibraryID:    base.LibraryID, IdempotencyKey: "mutation-reassign:" + label + ":" + strconv.FormatInt(time.Now().UnixNano(), 36), Filename: "reassign.jpg", MediaType: "image/jpeg",
 	}, bytes.NewReader(mediaBytes))
 	if err != nil {
 		t.Fatal(err)

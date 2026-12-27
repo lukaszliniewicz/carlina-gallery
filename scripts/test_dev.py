@@ -155,14 +155,6 @@ class DevelopmentScopeTests(unittest.TestCase):
         self.assertEqual(env["DOCKER_HOST"], "unix:///var/run/docker.sock")
         self.assertEqual(env["PATH"], "/bin")
 
-    def capture_compose_environment(self, scope: Scope) -> dict[str, str]:
-        with patch(
-            "dev.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 0, "", ""),
-        ) as run:
-            scope.compose("config", capture=True)
-        return dict(run.call_args.kwargs["env"])
-
     def test_run_keeps_piped_stdin_for_caller(self) -> None:
         wrapper = """\
 import sys
@@ -204,75 +196,6 @@ print("outer:" + sys.stdin.read(), end="")
                 self.assertIn(f"outer:{sentinel}", result.stdout)
                 child_output = result.stdout if capture else (logs / "stdin.log").read_text()
                 self.assertTrue(child_output.startswith("child-eof\n"))
-
-    def test_source_input_limits_reach_compose_and_apply_to_all_workers(self) -> None:
-        poison = {
-            "CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT": "poison",
-            "CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES": "poison",
-        }
-        with patch.dict(os.environ, poison):
-            explicit = self.capture_compose_environment(
-                Scope(self.root, input_object_limit=128, input_max_bytes=64 * 1024**2)
-            )
-            omitted = self.capture_compose_environment(Scope(self.root))
-        for key, value in {
-            "CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT": "128",
-            "CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES": "67108864",
-        }.items():
-            self.assertEqual(explicit[key], value)
-            self.assertNotIn(key, omitted)
-        compose = (Path(__file__).resolve().parents[1] / "dev" / "compose.yaml").read_text()
-        for mapping in (
-            "CARLINA_SOURCE_INPUT_OBJECT_LIMIT: ${CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT:-16}",
-            "CARLINA_SOURCE_ORIGINAL_MAX_BYTES: ${CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES:-2147483648}",
-        ):
-            self.assertEqual(compose.count(mapping), 3)
-
-    def test_source_input_limit_constructor_rejects_invalid_values_before_directories(self) -> None:
-        invalid_values: list[tuple[str, Any]] = [
-            ("input_object_limit", True),
-            ("input_object_limit", "128"),
-            ("input_object_limit", 0),
-            ("input_object_limit", 257),
-            ("input_max_bytes", False),
-            ("input_max_bytes", "67108864"),
-            ("input_max_bytes", 0),
-            ("input_max_bytes", 1024**4 + 1),
-        ]
-        for name, value in invalid_values:
-            with self.subTest(parameter=name, value=value):
-                with self.assertRaises(DevError):
-                    Scope(self.root, **{name: value})
-                self.assertFalse((self.root / "var").exists())
-
-    def assert_cli_rejected_before_scope_creation(self, arguments: list[str]) -> None:
-        with (
-            patch.object(sys, "argv", ["dev.py", *arguments]),
-            patch("sys.stderr", new_callable=io.StringIO),
-            patch("dev.Scope") as scope_class,
-            self.assertRaises(SystemExit) as raised,
-        ):
-            main()
-        self.assertEqual(raised.exception.code, 2)
-        scope_class.assert_not_called()
-
-    def test_source_input_limits_are_rejected_for_non_up_commands(self) -> None:
-        for arguments in (
-            ["status", "--input-object-limit", "128"],
-            ["reset", "--input-max-bytes", "67108864"],
-        ):
-            with self.subTest(arguments=arguments):
-                self.assert_cli_rejected_before_scope_creation(arguments)
-
-    def test_source_input_limit_cli_rejects_out_of_range_values_before_scope_creation(self) -> None:
-        for arguments in (
-            ["up", "--input-object-limit", "0"],
-            ["up", "--input-object-limit", "257"],
-            ["up", "--input-max-bytes", "0"],
-            ["up", "--input-max-bytes", str(1024**4 + 1)],
-        ):
-            with self.subTest(arguments=arguments):
-                self.assert_cli_rejected_before_scope_creation(arguments)
 
     def test_invalid_port_fails_before_resources(self) -> None:
         for port in [0, 80, -1, 65536]:
