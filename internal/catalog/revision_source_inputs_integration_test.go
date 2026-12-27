@@ -319,7 +319,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("reacquisition publication rejects stale lease head selection and hash", func(t *testing.T) {
+	t.Run("reacquisition publication rejects stale lease head and hash", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"f", false)
 		producer := newRevisionSourceInputProducerLease(t, ctx, pool, jobRepository, fixture, suffix+"-stale-publisher")
 		if _, err := pool.Exec(ctx, `
@@ -341,11 +341,6 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		if err := repository.PublishReacquiredSourceInput(ctx, staleLease, request, reservation); !errors.Is(err, ErrSourceAuthorityLost) {
 			t.Fatalf("PublishReacquiredSourceInput(stale lease) = %v, want ErrSourceAuthorityLost", err)
 		}
-		wrongSelection := request
-		wrongSelection.SelectionGeneration++
-		if err := repository.PublishReacquiredSourceInput(ctx, producer, wrongSelection, reservation); !errors.Is(err, ErrSourceAuthorityLost) {
-			t.Fatalf("PublishReacquiredSourceInput(stale selection) = %v, want ErrSourceAuthorityLost", err)
-		}
 		wrongHash := request
 		wrongHash.SHA256 = strings.Repeat("f", 64)
 		if err := repository.PublishReacquiredSourceInput(ctx, producer, wrongHash, reservation); !errors.Is(err, ErrSourceAuthorityLost) {
@@ -362,7 +357,7 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		if err := repository.PublishReacquiredSourceInput(ctx, producer, request, reservation); !errors.Is(err, ErrSourceAuthorityLost) {
 			t.Fatalf("PublishReacquiredSourceInput(stale head) = %v, want ErrSourceAuthorityLost", err)
 		}
-		if publication.calls != 4 {
+		if publication.calls != 3 {
 			t.Fatalf("opaque publication witness calls = %d, want call before locks on every attempt", publication.calls)
 		}
 	})
@@ -850,26 +845,18 @@ func revisionSourceInputRequestFromDB(
 	err := pool.QueryRow(ctx, `
 		SELECT materialization.materialization_id::text, materialization.source_object_id::text,
 			materialization.asset_id::text, materialization.library_id::text,
-			store.backend_key, source_object.version, materialization.source_byte_length,
-			materialization.source_media_type, materialization.source_name, revision.revision_id::text, revision.sha256,
-			binding.active_policy_id::text, binding.selection_generation, selection_policy.definition_digest
+			store.backend_key, source_object.version, revision.byte_length,
+			revision.media_type, revision.source_filename, revision.revision_id::text, revision.sha256
 		FROM carlina.source_materializations AS materialization
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id=materialization.revision_id
 		JOIN carlina.blobs AS blob ON blob.blob_id=revision.blob_id
 		JOIN carlina.stores AS store ON store.store_id=blob.store_id
 		JOIN carlina.source_objects AS source_object ON source_object.source_object_id=materialization.source_object_id
-		JOIN carlina.source_assets AS source_asset ON source_asset.source_object_id=materialization.source_object_id
-		 AND source_asset.asset_id=materialization.asset_id AND source_asset.library_id=materialization.library_id
-		JOIN carlina.source_bindings AS binding ON binding.source_binding_id=source_asset.source_binding_id
-		 AND binding.library_id=source_asset.library_id
-		JOIN carlina.source_selection_policies AS selection_policy ON selection_policy.policy_id=binding.active_policy_id
-		 AND selection_policy.source_binding_id=binding.source_binding_id
 		WHERE materialization.materialization_id=$1::uuid AND revision.revision_id=$2::uuid
 	`, fixture.SourceMaterializationID, fixture.RevisionID).Scan(
 		&request.MaterializationID, &request.SourceObjectID, &request.AssetID, &request.LibraryID,
 		&request.BackendKey, &request.Version, &request.Bytes, &request.MediaType, &request.Filename,
 		&request.RevisionID, &request.SHA256,
-		&request.SelectionPolicyID, &request.SelectionGeneration, &request.SelectionDigest,
 	)
 	if err != nil {
 		t.Fatalf("build exact current source input request: %v", err)

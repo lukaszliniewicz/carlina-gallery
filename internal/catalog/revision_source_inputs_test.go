@@ -22,23 +22,17 @@ func TestRevisionSourceInputRequestValidation(t *testing.T) {
 			MediaType:         "image/jpeg",
 			Filename:          "source.jpg",
 		},
-		RevisionID:          "123e4567-e89b-42d3-a456-426614174004",
-		SHA256:              strings.Repeat("a", 64),
-		SelectionPolicyID:   "123e4567-e89b-42d3-a456-426614174005",
-		SelectionGeneration: 1,
-		SelectionDigest:     strings.Repeat("b", 64),
+		RevisionID: "123e4567-e89b-42d3-a456-426614174004",
+		SHA256:     strings.Repeat("a", 64),
 	}
 	if !validRevisionSourceInputRequest(request) {
 		t.Fatal("valid source input request was rejected")
 	}
 	cases := map[string]func(*SourceInputRequest){
-		"invalid revision":       func(value *SourceInputRequest) { value.RevisionID = "private/path" },
-		"invalid backend":        func(value *SourceInputRequest) { value.BackendKey = "../store" },
-		"zero bytes":             func(value *SourceInputRequest) { value.Bytes = 0 },
-		"invalid source hash":    func(value *SourceInputRequest) { value.SHA256 = strings.Repeat("A", 64) },
-		"invalid policy":         func(value *SourceInputRequest) { value.SelectionPolicyID = "policy" },
-		"zero selection version": func(value *SourceInputRequest) { value.SelectionGeneration = 0 },
-		"invalid selection hash": func(value *SourceInputRequest) { value.SelectionDigest = "secret" },
+		"invalid revision":    func(value *SourceInputRequest) { value.RevisionID = "private/path" },
+		"invalid backend":     func(value *SourceInputRequest) { value.BackendKey = "../store" },
+		"zero bytes":          func(value *SourceInputRequest) { value.Bytes = 0 },
+		"invalid source hash": func(value *SourceInputRequest) { value.SHA256 = strings.Repeat("A", 64) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -1301,17 +1301,12 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 			SELECT source_object_id,$1::uuid,$1::uuid,$2::uuid,$3::uuid,asset_id
 			FROM catalog_library_preference_source_rows`, args: []any{sourceGrantID, connectorAccountID, libraryID}},
 		{sql: `INSERT INTO carlina.source_materializations(
-			source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,
-			source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,
-			selection_generation,selection_digest,source_name,source_modified_at,completed_at)
-			SELECT rows.source_object_id,rows.asset_id,$1::uuid,$2::uuid,rows.materialization_job_id,'"catalog-library-preference-scale"',128,
-			'image/jpeg','cached',rows.blob_id,rows.revision_id,rows.inspection_job_id,binding.source_binding_id,binding.active_policy_id,
-			binding.selection_generation,policy.definition_digest,rows.source_filename,revision.source_modified_at,clock_timestamp()
+			source_object_id,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,
+			inspection_job_id,source_binding_id,source_version,completed_at)
+			SELECT rows.source_object_id,rows.asset_id,$1::uuid,rows.materialization_job_id,'cached',rows.blob_id,rows.revision_id,
+			rows.inspection_job_id,object.source_binding_id,object.version,clock_timestamp()
 			FROM catalog_library_preference_source_rows AS rows
-			JOIN carlina.source_objects object ON object.source_object_id=rows.source_object_id
-			JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id
-			JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id
-			JOIN carlina.asset_revisions revision ON revision.revision_id=rows.revision_id`, args: []any{libraryID, userID}},
+			JOIN carlina.source_objects object ON object.source_object_id=rows.source_object_id`, args: []any{libraryID}},
 	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {

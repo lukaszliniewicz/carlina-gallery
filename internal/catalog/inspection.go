@@ -169,13 +169,17 @@ func (repository *Repository) CompleteInspection(
 	// previews after a logical source mutation has hidden the asset. Lock the
 	// asset before any append-only inspection side effect so a concurrent managed
 	// trash command either wins first (making this target stale) or waits until
-	// this bounded publication completes.
+	// this bounded publication completes. The revision is the current one
+	// already, or it takes the place of an older one.
 	var active bool
 	err = transaction.QueryRow(ctx, `
 		SELECT TRUE FROM carlina.assets AS asset
+		JOIN carlina.asset_revisions AS shown ON shown.revision_id=asset.current_revision_id
+		JOIN carlina.asset_revisions AS inspected
+		  ON inspected.revision_id=$3::uuid AND inspected.asset_id=asset.asset_id
 		WHERE asset.asset_id=$1::uuid AND asset.library_id=$2::uuid
-		  AND asset.current_revision_id=$3::uuid AND asset.state='active'
-		FOR SHARE OF asset
+		  AND inspected.revision_number>=shown.revision_number AND asset.state='active'
+		FOR NO KEY UPDATE OF asset
 	`, target.AssetID, target.LibraryID, target.RevisionID).Scan(&active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return jobs.Job{}, ErrTargetStale
@@ -189,15 +193,10 @@ func (repository *Repository) CompleteInspection(
 	if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
 		return jobs.Job{}, err
 	}
-	if err := access.LockCurrentInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind); errors.Is(err, access.ErrSourceAuthorityLost) {
+	if err := access.LockInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind); errors.Is(err, access.ErrSourceAuthorityLost) {
 		return jobs.Job{}, ErrSourceAuthorityLost
 	} else if err != nil {
 		return jobs.Job{}, fmt.Errorf("lock current inspection source authority: %w", err)
-	}
-	if err := access.RequireCurrentInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID); errors.Is(err, access.ErrSourceAuthorityLost) {
-		return jobs.Job{}, ErrSourceAuthorityLost
-	} else if err != nil {
-		return jobs.Job{}, fmt.Errorf("check current inspection source authority: %w", err)
 	}
 
 	if err := appendRevisionCaptureDateCandidates(ctx, transaction, lease, target); err != nil {
@@ -237,6 +236,16 @@ func (repository *Repository) CompleteInspection(
 	}
 	if command.RowsAffected() != 1 {
 		return jobs.Job{}, fmt.Errorf("publish media inspection facts: expected one pending revision, updated %d", command.RowsAffected())
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.assets SET current_revision_id = $2::uuid, updated_at = clock_timestamp()
+		WHERE asset_id = $1::uuid AND current_revision_id <> $2::uuid`, target.AssetID, target.RevisionID); err != nil {
+		return jobs.Job{}, fmt.Errorf("show inspected revision: %w", err)
+	}
+	if bindingKind != "" {
+		if err := showSourceVersion(ctx, transaction, target.RevisionID); err != nil {
+			return jobs.Job{}, err
+		}
 	}
 
 	var locationPoint *locationauthority.Point
@@ -371,6 +380,10 @@ func nullableInspectionCode(value string) any {
 	return value
 }
 
+// InspectionTargetInvalid is the failure of an inspection that is no longer
+// wanted: the photo is gone, its folder was left out, or its file has changed.
+const InspectionTargetInvalid = "media.target_invalid"
+
 // FailInspection fences a classified attempt failure. Only a terminal dead job
 // marks its linked revision failed; retry and cancellation leave it pending.
 func (repository *Repository) FailInspection(
@@ -388,6 +401,9 @@ func (repository *Repository) FailInspection(
 	}
 	defer rollback(transaction)
 
+	if err := lockInspectedSource(ctx, transaction, lease.JobID); err != nil {
+		return jobs.Job{}, err
+	}
 	if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
 		return jobs.Job{}, err
 	}
@@ -406,6 +422,21 @@ func (repository *Repository) FailInspection(
 	return job, nil
 }
 
+// lockInspectedSource locks the source of the photo that a job inspects, which
+// comes before the job in the order of locks.
+func lockInspectedSource(ctx context.Context, transaction pgx.Tx, jobID string) error {
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.source_bindings WHERE source_binding_id = (
+			SELECT source_asset.source_binding_id
+			FROM carlina.asset_revisions AS revision
+			JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = revision.asset_id
+			WHERE revision.inspection_job_id = $1::uuid
+		) FOR UPDATE`, jobID); err != nil {
+		return fmt.Errorf("lock source of a failed inspection: %w", err)
+	}
+	return nil
+}
+
 func markInspectionFailedTx(ctx context.Context, transaction pgx.Tx, jobID, inspectionVersion, errorCode string) error {
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.asset_revisions
@@ -414,6 +445,24 @@ func markInspectionFailedTx(ctx context.Context, transaction pgx.Tx, jobID, insp
 		WHERE inspection_job_id = $1::uuid AND state = 'pending_metadata'
 	`, jobID, inspectionVersion, errorCode); err != nil {
 		return fmt.Errorf("mark terminal media inspection failure: %w", err)
+	}
+	if errorCode == InspectionTargetInvalid {
+		return nil // The photo is imported again when it is wanted again.
+	}
+	reason := "broken"
+	switch errorCode {
+	case "media.dimensions_exceeded", "media.bands_exceeded":
+		reason = "too_many_pixels"
+	case "media.multiframe_unsupported":
+		reason = "unsupported"
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects AS file
+		SET failed_etag = COALESCE(file.etag, ''), failure = $2, failed_at = clock_timestamp()
+		FROM carlina.source_materializations AS import
+		WHERE import.inspection_job_id = $1::uuid AND import.source_object_id = file.source_object_id
+		  AND import.source_version = file.version`, jobID, reason); err != nil {
+		return fmt.Errorf("mark a file that cannot be imported: %w", err)
 	}
 	return nil
 }

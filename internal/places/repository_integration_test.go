@@ -378,17 +378,6 @@ func TestViewportRequiresLiveSourceAuthorityBeforeClustering(t *testing.T) {
 			},
 		},
 		{
-			name: "file edited since the import",
-			disable: func() {
-				mustMapAuthorityExec(t, ctx, pool, `UPDATE carlina.source_objects
-					SET handled_version = '' WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
-			},
-			restore: func() {
-				mustMapAuthorityExec(t, ctx, pool, `UPDATE carlina.source_objects
-					SET handled_version = version WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
-			},
-		},
-		{
 			name: "source grant revoked",
 			disable: func() {
 				mustMapAuthorityExec(t, ctx, pool, `UPDATE carlina.source_grants
@@ -542,25 +531,13 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.source_materializations (
-			source_object_id, asset_id, library_id, requested_by, materialization_job_id,
-			source_etag, source_byte_length, source_media_type, state,
-			cache_blob_id, revision_id, inspection_job_id, source_binding_id,
-			selection_policy_id, selection_generation, selection_digest,
-			source_name, source_modified_at, completed_at
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-			'"places-v1"', 128, 'image/jpeg', 'cached',
-			$6::uuid, $7::uuid, $5::uuid,
-			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$1::uuid),
-			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$1::uuid)),
-			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$1::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$1::uuid))),
-			(SELECT source_filename FROM carlina.asset_revisions WHERE revision_id=$7::uuid),
-			(SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id=$7::uuid),
-			clock_timestamp()
+			source_object_id, source_binding_id, source_version, asset_id, library_id, materialization_job_id,
+			state, cache_blob_id, revision_id, inspection_job_id, completed_at
 		)
-	`, result.SourceObjectID, assetID, libraryID, result.SourceOwnerID,
-		inspectionJobID, cacheBlobID, revisionID); err != nil {
+		SELECT source_object_id, source_binding_id, version, $2::uuid, $3::uuid, $4::uuid,
+			'cached', $5::uuid, $6::uuid, $7::uuid, clock_timestamp()
+		FROM carlina.source_objects WHERE source_object_id = $1::uuid
+	`, result.SourceObjectID, assetID, libraryID, inspectionJobID, cacheBlobID, revisionID, inspectionJobID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.Commit(ctx); err != nil {

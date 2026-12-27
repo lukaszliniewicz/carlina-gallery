@@ -68,8 +68,7 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 	return photo
 }
 
-// scan applies one listing of the folder. The next one does not wait for the
-// photos of this one.
+// scan applies one listing of the folder.
 func (photo *folderPhoto) scan(t *testing.T, files ...discoveredObject) {
 	t.Helper()
 	step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, "folder-photo-scan")
@@ -81,10 +80,6 @@ func (photo *folderPhoto) scan(t *testing.T, files ...discoveredObject) {
 	scan, err := photo.sources.applyStep(t.Context(), step, listing, 0, testDAVBinding{})
 	if err != nil || scan.State != "completed" {
 		t.Fatalf("scan the folder = %+v, %v", scan, err)
-	}
-	if _, err := photo.pool.Exec(t.Context(), `
-		UPDATE carlina.source_preparations SET state = 'cancelled', completed_at = clock_timestamp() WHERE state = 'queued'`); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -209,7 +204,7 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 	}
 }
 
-func TestAPhotoDependsOnTheContentOfItsFileOnly(t *testing.T) {
+func TestAPhotoFollowsItsFile(t *testing.T) {
 	photo := openFolderPhoto(t)
 
 	renamed := photo.file
@@ -227,9 +222,8 @@ func TestAPhotoDependsOnTheContentOfItsFileOnly(t *testing.T) {
 	edited, later := renamed, photo.file.ModifiedAt.Add(time.Hour)
 	edited.ModifiedAt = &later
 	photo.scan(t, edited)
-	photo.assertVisible(t, false, false)
-	photo.scan(t, renamed)
 	photo.assertVisible(t, true, true)
+	photo.scan(t, renamed)
 
 	photo.scan(t)
 	photo.assertVisible(t, false, false)

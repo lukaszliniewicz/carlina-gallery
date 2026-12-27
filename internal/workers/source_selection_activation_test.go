@@ -58,7 +58,7 @@ func TestSourceSelectionActivationDispatch(t *testing.T) {
 		wantCode    string
 		retry       bool
 	}{
-		{name: "page", state: "running"}, {name: "cleanup", state: "cleaning"}, {name: "complete", state: "completed"},
+		{name: "page", state: "running"}, {name: "complete", state: "completed"},
 		{name: "invalid result", state: "queued", wantCode: "source.selection_activation_invalid_state"},
 		{name: "authority drift", processErr: gallerysource.ErrConflict, wantCode: "source.selection_activation_stale"},
 		{name: "lost session", processErr: gallerysource.ErrForbidden, wantCode: "source.selection_activation_stale"},

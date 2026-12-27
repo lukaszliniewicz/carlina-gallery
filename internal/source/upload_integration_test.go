@@ -174,38 +174,12 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || replay.Created || replay.SourceObjectID != first.SourceObjectID || replay.Materialization.ID != first.Materialization.ID {
 		t.Fatalf("ReconcileUploadedNextcloudObject(replay) = %+v, %v", replay, err)
 	}
-	lake := dav.stat
 	dav.stat.ETag = `"upload-v2"`
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, VerifiedNextcloudUploadObject{
 		Path: target.FinalPath, FileID: "upload-file-1", ETag: `"upload-v2"`, Bytes: 42, MediaType: "image/jpeg",
 	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed verified facts error = %v", err)
 	}
-	// The target-specific reconciliation locks the concrete library and
-	// preview-store rows before it can create an asset or enqueue a job.
-	// An offline store must therefore reject the attempt without a partial
-	// observation, object, or materialization.
-	offlineTarget, err := coordinator.ResolveNextcloudUploadTarget(ctx, session, NextcloudUploadTargetInput{
-		DestinationID: destinations[0].ID, RelativeChild: "/", Filename: "Offline.jpg",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dav.stat = nextcloud.DAVObjectStat{
-		Path: "/Photos/Offline.jpg", FileID: "upload-file-offline", ETag: `"upload-offline-v1"`, Bytes: 42, MediaType: "image/jpeg",
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'offline' WHERE store_id = $1::uuid`, previewStoreID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, offlineTarget, VerifiedNextcloudUploadObject{
-		Path: offlineTarget.FinalPath, FileID: "upload-file-offline", ETag: `"upload-offline-v1"`, Bytes: 42, MediaType: "image/jpeg",
-	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("offline preview store reconciliation error = %v", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'active' WHERE store_id = $1::uuid`, previewStoreID); err != nil {
-		t.Fatal(err)
-	}
-	dav.stat = lake
 	var scans, objects int
 	if err := pool.QueryRow(ctx, `
 		SELECT

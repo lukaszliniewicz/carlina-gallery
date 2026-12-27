@@ -113,8 +113,8 @@ func (coordinator *Coordinator) PreflightAndExecuteNextcloudMutation(ctx context
 // processor owns the surrounding terminal transaction. The terminal writer
 // first quarantines the restored object. This method applies the current root
 // and immutable selection policy to that exact fresh DAV observation, then
-// atomically publishes a current included object and ordinary fenced cache
-// work. Revocation after a remote effect is a safe hidden no-op, never a
+// imports the photo again if its file is not the one that the gallery shows.
+// Revocation after a remote effect is a safe hidden no-op, never a
 // reason to lose already-proved remote truth.
 func (coordinator *Coordinator) PlanRestoredMaterialization(ctx context.Context, tx pgx.Tx, request sourcemutation.NextcloudMutationRequest, evidence sourcemutation.NextcloudMutationEvidence) error {
 	if coordinator.repository == nil || evidence.NotApplied || evidence.ObservedETag == "" || evidence.ObservedMediaType == "" || request.ActorUserID == "" {
@@ -129,65 +129,7 @@ func (coordinator *Coordinator) PlanRestoredMaterialization(ctx context.Context,
 	if !included || evidence.ObservedBytes < 1 || !materializableMediaType(evidence.ObservedMediaType) {
 		return nil
 	}
-	var sourceBindingID, sourceGrantID, connectorID, libraryID, policyID, selectionDigest string
-	var selectionGeneration int64
-	if err = tx.QueryRow(ctx, `
-		SELECT binding.source_binding_id::text, binding.nextcloud_source_grant_id::text,
-			source_grant.connector_account_id::text, binding.library_id::text,
-			binding.active_policy_id::text, binding.selection_generation,
-			policy.definition_digest
-		FROM carlina.source_objects AS object
-		JOIN carlina.source_bindings AS binding
-		  ON binding.source_binding_id=object.source_binding_id
-		 AND binding.library_id=object.library_id
-		JOIN carlina.source_grants AS source_grant
-		  ON source_grant.source_grant_id=binding.nextcloud_source_grant_id
-		 AND source_grant.connector_account_id=$3::uuid
-		 AND source_grant.source_grant_id=$4::uuid
-		 AND source_grant.state='active'
-		JOIN carlina.source_assets AS source_asset
-		  ON source_asset.source_object_id=object.source_object_id
-		 AND source_asset.source_binding_id=binding.source_binding_id
-		 AND source_asset.source_grant_id=source_grant.source_grant_id
-		 AND source_asset.connector_account_id=source_grant.connector_account_id
-		 AND source_asset.library_id=binding.library_id
-		JOIN carlina.source_mutation_intents AS intent
-		  ON intent.mutation_id=$5::uuid
-		 AND intent.asset_id=source_asset.asset_id
-		 AND intent.library_id=source_asset.library_id
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id=binding.active_policy_id
-		 AND policy.source_binding_id=binding.source_binding_id
-		WHERE object.source_object_id=$1::uuid
-		  AND binding.source_binding_id=$2::uuid
-		  AND binding.state='active'`, request.SourceObjectID, request.SourceBindingID, request.ConnectorID,
-		request.SourceGrantID, request.MutationID).
-		Scan(&sourceBindingID, &sourceGrantID, &connectorID, &libraryID, &policyID,
-			&selectionGeneration, &selectionDigest); err != nil {
-		return err
-	}
-	authority := nextcloudUploadAuthority{
-		sourceBindingID:     sourceBindingID,
-		grantID:             sourceGrantID,
-		connectorID:         connectorID,
-		libraryID:           libraryID,
-		selectionPolicyID:   policyID,
-		selectionGeneration: selectionGeneration,
-		selectionDigest:     selectionDigest,
-	}
-	object := normalizedVerifiedNextcloudUploadObject{
-		externalID:   nextcloudFileExternalID(evidence.RemoteFileID),
-		identityKind: "fileid",
-		path:         evidence.ObservedPath,
-		name:         evidence.ObservedName,
-		etag:         evidence.ObservedETag,
-		bytes:        evidence.ObservedBytes,
-		mediaType:    evidence.ObservedMediaType,
-		modifiedAt:   evidence.ObservedModifiedAt,
-		permissions:  evidence.ObservedPermissions,
-	}
-	_, _, _, err = coordinator.repository.requestTargetedMaterialization(ctx, tx, authority,
-		identity.Session{User: identity.User{ID: request.ActorUserID}}, request.SourceObjectID, object)
+	_, err = coordinator.repository.requestImport(ctx, tx, request.SourceObjectID, priorityWaited)
 	return err
 }
 

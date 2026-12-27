@@ -228,20 +228,6 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		t.Fatalf("dense discovery side effects materializations=%d source-assets=%d catalog-assets=%d native-jobs=%d",
 			materializations, sourceAssets, catalogAssets, nativeJobs)
 	}
-	preparation, err := coordinator.GetLatestPreparation(ctx, session, grant.Grant.ID)
-	if err != nil || preparation.State != "queued" || preparation.EligibleCount != 0 {
-		t.Fatalf("GetLatestPreparation(dense discovery) = %+v, %v; want queued with zero eligible", preparation, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, preparation.ID, 1)
-	jobID, _ := sourcePreparationJob(t, ctx, pool, preparation.ID)
-	var preparationJobState string
-	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.jobs WHERE job_id = $1::uuid`, jobID).
-		Scan(&preparationJobState); err != nil {
-		t.Fatal(err)
-	}
-	if preparationJobState != "queued" {
-		t.Fatalf("dense source.prepare job state = %q, want queued", preparationJobState)
-	}
 	unchangedObjectsBefore, err := denseRowWitness(ctx, pool, `
 		SELECT (to_jsonb(object) - 'seen_scan_id' - 'updated_at')::text
 		FROM carlina.source_objects AS object
@@ -257,9 +243,6 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Retain the prior preparation and its projection while rescanning populated
-	// objects. This exercises the statement-level invalidation callbacks.
-	cancelLatestPreparation(t, ctx, coordinator, session, grant.Grant.ID)
 	rescanContext, cancelRescan := context.WithTimeout(ctx, 60*time.Second)
 	rescanStarted := time.Now()
 	var rescan Scan
@@ -352,40 +335,6 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		t.Fatalf("dense rescan media side effects inputs=%d revision-inputs=%d materializations=%d source-assets=%d catalog-assets=%d native-jobs=%d file-opens=%d",
 			inputReservations, revisionInputs, materializations, sourceAssets, catalogAssets, nativeJobs, dav.openCount())
 	}
-	rescanPreparation, err := coordinator.GetLatestPreparation(ctx, session, grant.Grant.ID)
-	if err != nil || rescanPreparation.ID == preparation.ID || rescanPreparation.ScanID != rescan.ID ||
-		rescanPreparation.State != "queued" || rescanPreparation.EligibleCount != 0 {
-		t.Fatalf("GetLatestPreparation(dense populated rescan) = %+v, %v; want new queued rescan preparation with zero eligible",
-			rescanPreparation, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, rescanPreparation.ID, 1)
-	var oldPreparationState, oldPreparationScanID, oldJobState string
-	var oldJobCancelled bool
-	if err := pool.QueryRow(ctx, `
-		SELECT preparation.state, preparation.scan_id::text, job.state,
-			job.cancel_requested_at IS NOT NULL AND job.finished_at IS NOT NULL
-		FROM carlina.source_preparations AS preparation
-		JOIN carlina.jobs AS job ON job.job_id = preparation.prepare_job_id
-		WHERE preparation.preparation_id = $1::uuid AND job.job_id = $2::uuid
-	`, preparation.ID, jobID).Scan(&oldPreparationState, &oldPreparationScanID, &oldJobState, &oldJobCancelled); err != nil {
-		t.Fatal(err)
-	}
-	if oldPreparationState != "cancelled" || oldPreparationScanID != scan.ID || oldJobState != "cancelled" || !oldJobCancelled {
-		t.Fatalf("prior dense preparation/job authority state=%q scan=%q job=%q cancelled=%t; want cancelled authority tied to original scan",
-			oldPreparationState, oldPreparationScanID, oldJobState, oldJobCancelled)
-	}
-	var sourcePrepareJobsBeforeRollback int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.jobs WHERE queue = 'source' AND kind = 'source.prepare'
-	`).Scan(&sourcePrepareJobsBeforeRollback); err != nil {
-		t.Fatal(err)
-	}
-	if sourcePrepareJobsBeforeRollback != 2 {
-		t.Fatalf("dense source.prepare jobs before rollback test = %d, want 2", sourcePrepareJobsBeforeRollback)
-	}
-
-	// Cancel the new queued preparation before the independent running padding scan.
-	cancelLatestPreparation(t, ctx, coordinator, session, grant.Grant.ID)
 	exerciseSelectionActivation50000(t, ctx, pool, repository, coordinator, session, grant.Grant, libraryID)
 
 	objectsBefore, err := denseRowWitness(ctx, pool, `
@@ -453,24 +402,6 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		directories != 0 || objectsSeen != 0 || ignoredSeen != 0 || completedAt.Valid {
 		t.Fatalf("failed dense root step state=%q pending=%v processed=%v dirs=%d objects=%d ignored=%d completed=%v",
 			scanState, pending, processed, directories, objectsSeen, ignoredSeen, completedAt.Time)
-	}
-	var failedScanPreparations int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.source_preparations WHERE scan_id = $1::uuid`,
-		step.ScanID).Scan(&failedScanPreparations); err != nil {
-		t.Fatal(err)
-	}
-	if failedScanPreparations != 0 {
-		t.Fatalf("failed dense root step created %d preparation records, want zero", failedScanPreparations)
-	}
-	var sourcePrepareJobsAfterRollback int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.jobs WHERE queue = 'source' AND kind = 'source.prepare'
-	`).Scan(&sourcePrepareJobsAfterRollback); err != nil {
-		t.Fatal(err)
-	}
-	if sourcePrepareJobsAfterRollback != sourcePrepareJobsBeforeRollback {
-		t.Fatalf("failed dense root step changed source.prepare jobs: %d -> %d",
-			sourcePrepareJobsBeforeRollback, sourcePrepareJobsAfterRollback)
 	}
 }
 

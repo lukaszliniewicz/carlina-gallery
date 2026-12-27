@@ -32,6 +32,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
+	"golang.org/x/sync/errgroup"
 )
 
 func runWorker(args []string, stdout io.Writer, stderr io.Writer) error {
@@ -449,9 +450,12 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare nextcloud source mutation processor: %w", err)
 	}
-	worker, err := workers.NewSource(jobRepository, materializer, cacher, workers.SourceOptions{
-		WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
-	}, mutationProcessor)
+	workerOptions := workers.SourceOptions{WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout}
+	worker, err := workers.NewSource(jobRepository, materializer, workerOptions, mutationProcessor)
+	if err != nil {
+		return err
+	}
+	imports, err := workers.NewImports(jobRepository, materializer, cacher, workerOptions)
 	if err != nil {
 		return err
 	}
@@ -461,9 +465,18 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	worker.SetManagedPurgeProcessor(purgeProcessor)
 	finishStartup(observability.OK)
-	return runSourceWorkerBatches(ctx, worker, materializer, *maximumJobs, *watch, *pollInterval,
-		cfg.NextcloudSchedulerInterval, importSettings, int(cfg.NextcloudScheduleBatch),
-		*jsonOutput, stdout)
+	// Fetching photos and everything else that is done with sources do not wait
+	// for each other.
+	group, groupContext := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		return imports.Run(groupContext, *pollInterval, !*watch, stderr)
+	})
+	group.Go(func() error {
+		return runSourceWorkerBatches(groupContext, worker, materializer, *maximumJobs, *watch, *pollInterval,
+			cfg.NextcloudSchedulerInterval, importSettings, int(cfg.NextcloudScheduleBatch),
+			*jsonOutput, stdout)
+	})
+	return group.Wait()
 }
 
 type mediaWorkerBatchRunner interface {
@@ -557,7 +570,6 @@ func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner,
 	maximumJobs int, watch bool, pollInterval, schedulerInterval time.Duration, importLimits gallerysource.ImportLimits,
 	scheduleBatch int, jsonOutput bool, stdout io.Writer) error {
 	var nextSchedule time.Time
-	cleanupFailureNoted := false
 	for {
 		if watch && (nextSchedule.IsZero() || !time.Now().Before(nextSchedule)) {
 			limits, err := importLimits.Limits(ctx)
@@ -586,28 +598,19 @@ func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner,
 			}
 			return err
 		}
-		if !watch || summary.Claimed > 0 || summary.InputsReclaimed > 0 ||
-			(summary.InputCleanupFailed > 0 && !cleanupFailureNoted) {
+		if !watch || summary.Claimed > 0 {
 			if jsonOutput {
 				if err := writeJSON(stdout, summary); err != nil {
 					return fmt.Errorf("write source worker JSON: %w", err)
 				}
 			} else if _, err := fmt.Fprintf(stdout,
-				"Source worker: claimed %d, succeeded %d, retried %d, dead %d, cancelled %d, inputs reclaimed %d, cleanup failures %d\n",
-				summary.Claimed, summary.Succeeded, summary.Retried, summary.Dead, summary.Cancelled,
-				summary.InputsReclaimed, summary.InputCleanupFailed); err != nil {
+				"Source worker: claimed %d, succeeded %d, retried %d, dead %d, cancelled %d\n",
+				summary.Claimed, summary.Succeeded, summary.Retried, summary.Dead, summary.Cancelled); err != nil {
 				return err
 			}
 		}
-		cleanupFailureNoted = summary.InputCleanupFailed > 0
 		if !watch {
 			return nil
-		}
-		if summary.InputCapacityDeferred > 0 {
-			if !waitForWorkerPoll(ctx, pollInterval) {
-				return nil
-			}
-			continue
 		}
 		if summary.Claimed >= maximumJobs {
 			continue

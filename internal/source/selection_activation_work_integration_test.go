@@ -134,15 +134,6 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE carlina.source_scans SET state='completed',completed_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL WHERE scan_id=$1::uuid`, step.ScanID); err != nil {
 		t.Fatal(err)
 	}
-	staleMaterializations := seedSelectionActivationMaterializations(t, ctx, fixture, 501, false)
-	// Keep one owner running to verify that cleanup only requests cancellation.
-	if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET state='running',lease_owner='stale-materialization-owner',lease_token=gen_random_uuid(),lease_expires_at=clock_timestamp()+interval '10 minutes',attempt_count=1 WHERE job_id=$1::uuid`, staleMaterializations[0].JobID); err != nil {
-		t.Fatal(err)
-	}
-	oldPreparation, err := fixture.sources.startPreparation(ctx, fixture.session, fixture.bindingID, StartPreparationInput{ScanID: step.ScanID}, "activation-old-preparation")
-	if err != nil {
-		t.Fatal(err)
-	}
 	policy, err := coordinator.CreateSelectionPolicy(ctx, fixture.session, fixture.bindingID, CreateSelectionPolicyInput{Definition: SelectionDefinition{Name: "Async exclude", DefaultAction: SelectionExclude, CaseMode: SelectionCaseSensitive, Rules: []SelectionRule{{Action: SelectionInclude, Matcher: SelectionMatchExact, Pattern: "/photo-50001.jpg"}}}}, "selection-activation-policy")
 	if err != nil {
 		t.Fatal(err)
@@ -225,77 +216,9 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stop at the committed flip so new-generation requests can race bounded
-	// cleanup. They must survive while all 501 stale requests are handled.
-	for iteration := 0; iteration < 1000; iteration++ {
-		lease, payload := claimSelectionActivationJob(t, ctx, pool, result.Activation.ID)
-		batch, err := fixture.sources.ProcessSelectionActivationBatch(ctx, lease, payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if batch.ChecksCompleted-result.Activation.ChecksCompleted > 500 {
-			t.Fatal("activation page exceeded bound")
-		}
-		result.Activation.ChecksCompleted = batch.ChecksCompleted
-		if batch.State == "cleaning" {
-			break
-		}
-		if iteration == 999 {
-			t.Fatal("activation did not reach cleanup")
-		}
-	}
+	result = driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, result)
 	if _, err := coordinator.CancelSelectionActivation(ctx, fixture.session, fixture.bindingID, result.Activation.ID, "cancel-after-flip"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("cancel after flip=%v", err)
-	}
-	newMaterialization := seedSelectionActivationMaterializations(t, ctx, fixture, 1, true)[0]
-	if _, err := fixture.sources.acquireStep(ctx, fixture.session, fixture.bindingID, "activation-old-preparation-scan-fence"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("scan with stale preparation before cleanup=%v, want ErrBusy", err)
-	}
-	// The old preparation intentionally blocks scans until bounded cleanup.
-	// Finish one cleanup page before creating the new scan/preparation, then
-	// verify the remaining cleanup page preserves both current-generation jobs.
-	lease, payload = claimSelectionActivationJob(t, ctx, pool, result.Activation.ID)
-	cleanupBatch, err := fixture.sources.ProcessSelectionActivationBatch(ctx, lease, payload)
-	if err != nil || cleanupBatch.State != "cleaning" {
-		t.Fatalf("first cleanup=%+v error=%v", cleanupBatch, err)
-	}
-	newStep, err := fixture.sources.acquireStep(ctx, fixture.session, fixture.bindingID, "activation-new-preparation-scan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET seen_scan_id=$2::uuid WHERE source_binding_id=$1::uuid`, fixture.bindingID, newStep.ScanID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_scans SET state='completed',completed_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL WHERE scan_id=$1::uuid`, newStep.ScanID); err != nil {
-		t.Fatal(err)
-	}
-	currentPreparation, err := fixture.sources.startPreparation(ctx, fixture.session, fixture.bindingID, StartPreparationInput{ScanID: newStep.ScanID}, "activation-new-preparation")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result = driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, result)
-	var currentPreparationJobID string
-	if err := pool.QueryRow(ctx, `SELECT prepare_job_id::text FROM carlina.source_preparations WHERE preparation_id=$1::uuid`, currentPreparation.Preparation.ID).Scan(&currentPreparationJobID); err != nil {
-		t.Fatal(err)
-	}
-	var preservedJobs, staleQueued, staleRunning int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.jobs WHERE job_id=ANY($1::uuid[]) AND state='queued' AND cancel_requested_at IS NULL`, []string{newMaterialization.JobID, currentPreparationJobID}).Scan(&preservedJobs); err != nil {
-		t.Fatal(err)
-	}
-	if preservedJobs != 2 {
-		t.Fatalf("cleanup cancelled new-generation jobs: preserved=%d", preservedJobs)
-	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE job.state='cancelled' AND materialization.state='failed'),count(*) FILTER(WHERE job.state='running' AND job.cancel_requested_at IS NOT NULL AND materialization.state='requested')
- FROM carlina.source_materializations materialization JOIN carlina.jobs job ON job.job_id=materialization.materialization_job_id
- WHERE materialization.source_binding_id=$1::uuid AND materialization.selection_generation=$2`, fixture.bindingID, before.SelectionGeneration).Scan(&staleQueued, &staleRunning); err != nil {
-		t.Fatal(err)
-	}
-	if staleQueued != 500 || staleRunning != 1 {
-		t.Fatalf("cleanup stale queued=%d running=%d", staleQueued, staleRunning)
-	}
-	var oldPreparationState string
-	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.source_preparations WHERE preparation_id=$1::uuid`, oldPreparation.Preparation.ID).Scan(&oldPreparationState); err != nil || oldPreparationState != "cancelled" {
-		t.Fatalf("stale preparation=%s error=%v", oldPreparationState, err)
 	}
 
 	if result.State.ActivePolicy.ID != policy.Policy.ID || result.State.SelectionGeneration != before.SelectionGeneration+1 || result.Activation.Passes < 2 {
@@ -390,71 +313,6 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 		}
 	})
 	t.Logf("selection activation qualified %d objects over %d passes", result.Evaluation.Evaluated, result.Activation.Passes)
-}
-
-// Seed schema-valid requested rows without performing media reads or requiring
-// a live cache store. Their production generation/decision insertion triggers
-// and publication fences remain enabled.
-func seedSelectionActivationMaterializations(t *testing.T, ctx context.Context, fixture createGrantBindingLockFixture, count int, current bool) []Materialization {
-	t.Helper()
-	tx, err := fixture.sources.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, `SELECT source_binding_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR UPDATE`, fixture.bindingID); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := tx.Query(ctx, `SELECT source_object_id::text,name FROM carlina.source_objects WHERE source_binding_id=$1::uuid
- AND CASE WHEN $2 THEN path='/Existing/photo-50001.jpg' ELSE path<>'/Existing/photo-50001.jpg' END ORDER BY source_object_id LIMIT $3`, fixture.bindingID, current, count)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type object struct{ id, name string }
-	objects := make([]object, 0, count)
-	for rows.Next() {
-		var row object
-		if err := rows.Scan(&row.id, &row.name); err != nil {
-			t.Fatal(err)
-		}
-		objects = append(objects, row)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(objects) != count {
-		t.Fatalf("seed materialization objects=%d want=%d", len(objects), count)
-	}
-	result := make([]Materialization, 0, count)
-	for _, object := range objects {
-		assetID, err := ensureSourceAsset(ctx, tx, object.id, fixture.bindingID, fixture.bindingID, fixture.connectorID, fixture.libraryID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var id string
-		if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		payload, err := json.Marshal(map[string]string{"materialization_id": id})
-		if err != nil {
-			t.Fatal(err)
-		}
-		job, err := fixture.sources.jobs.EnqueueTx(ctx, tx, jobs.EnqueueRequest{Queue: "source", Kind: "source.materialize", Payload: payload, MaxAttempts: 5})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_materializations(materialization_id,source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name)
-  VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,'v1',1,'image/jpeg',$7)`, id, object.id, assetID, fixture.libraryID, fixture.targetUserID, job.Job.ID, object.name); err != nil {
-			t.Fatal(err)
-		}
-		result = append(result, Materialization{ID: id, JobID: job.Job.ID})
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return result
 }
 
 func assertSelectionActivationIntentImmutable(t *testing.T, ctx context.Context, pool *pgxpool.Pool, workID string) {

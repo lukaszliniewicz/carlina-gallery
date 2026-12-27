@@ -69,10 +69,6 @@ func (photos *serverPhotos) scan(t *testing.T) {
 	if err != nil || scan.State != "completed" {
 		t.Fatalf("scan the folder = %+v, %v", scan, err)
 	}
-	if _, err := photos.pool.Exec(t.Context(), `
-		UPDATE carlina.source_preparations SET state = 'cancelled', completed_at = clock_timestamp() WHERE state = 'queued'`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (photos *serverPhotos) assert(t *testing.T, when, name, path string, visible bool) {
@@ -106,8 +102,7 @@ func (photos *serverPhotos) open(t *testing.T, name string) (string, error) {
 	return string(content), err
 }
 
-// Scans used to recognise files in another way. The photos stay the same ones,
-// visible and without being read again, unless a file was edited meanwhile.
+// Scans used to recognise files in another way. The photos stay the same ones.
 func TestPhotosOfTheServerSurviveTheUpdate(t *testing.T) {
 	photos := openServerPhotos(t, "same.jpg", "edited.jpg")
 	if _, err := photos.pool.Exec(t.Context(), `
@@ -126,7 +121,7 @@ func TestPhotosOfTheServerSurviveTheUpdate(t *testing.T) {
 	}
 	photos.scan(t)
 	photos.assert(t, "after the update", "same.jpg", "/same.jpg", true)
-	photos.assert(t, "after the update", "edited.jpg", "/edited.jpg", false)
+	photos.assert(t, "after the update", "edited.jpg", "/edited.jpg", true)
 	photos.scan(t)
 	photos.assert(t, "after another scan", "same.jpg", "/same.jpg", true)
 }
@@ -151,7 +146,7 @@ func TestPhotosFollowTheirFilesOnTheServer(t *testing.T) {
 	photos.assert(t, "a file with a second name", "a.jpg", "/a.jpg", true)
 	photos.assert(t, "swapped names", "b.jpg", "/c.jpg", true)
 	photos.assert(t, "swapped names", "c.jpg", "/b.jpg", true)
-	photos.assert(t, "a replaced file", "d.jpg", "/d.jpg", false)
+	photos.assert(t, "a replaced file", "d.jpg", "/d.jpg", true)
 
 	// Another file at the place of a deleted one is another photo, unless it is
 	// the same again.

@@ -67,7 +67,7 @@ Early milestone overview (1–28; migration files are the authoritative full set
     snapshots.
 21. resumable, staged Nextcloud DAV browser-upload facts and source links.
 22. bounded source-preparation activities that retain a selected scan frontier
-    without claiming gallery readiness.
+    without claiming gallery readiness (removed in 127).
 23. immutable typed source-aware derivative-policy v2 sidecars. They preserve
     all v1 policy rows and bind a canonical definition/digest to each v2 root
     (removed in 121).

@@ -192,7 +192,7 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 		fixture.trackHold(*ready.Hold)
 	})
 
-	t.Run("stale producer selection hash and head never wake", func(t *testing.T) {
+	t.Run("stale producer hash and head never wake", func(t *testing.T) {
 		fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+"stale")
 		consumer := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+"stale", "inspection")
 		assertRevisionInputPriorityDeferred(t, ctx, repository, consumer, fixture.RevisionID)
@@ -200,14 +200,12 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 		before := snapshotRevisionInputWakeJob(t, ctx, pool, queue, consumer.JobID)
 		staleProducer := producer
 		staleProducer.Token = "123e4567-e89b-42d3-a456-426614174099"
-		selection := request
-		selection.SelectionGeneration++
 		hash := request
 		hash.SHA256 = strings.Repeat("f", 64)
 		for _, attempt := range []struct {
 			lease   jobs.Lease
 			request SourceInputRequest
-		}{{staleProducer, request}, {producer, selection}, {producer, hash}} {
+		}{{staleProducer, request}, {producer, hash}} {
 			if err := repository.PublishReacquiredSourceInput(ctx, attempt.lease, attempt.request, reservation); !errors.Is(err, ErrSourceAuthorityLost) {
 				t.Fatalf("stale publication error=%v, want ErrSourceAuthorityLost", err)
 			}

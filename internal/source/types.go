@@ -239,95 +239,6 @@ type Scan struct {
 	FailureCode          string     `json:"failure_code,omitempty"`
 }
 
-// StartPreparationInput accepts exactly one completed scan snapshot.  The
-// server derives the selection and authority facts; callers cannot supply
-// paths, object identities, provider settings, or batch sizes.
-type StartPreparationInput struct {
-	ScanID string `json:"scan_id"`
-}
-
-// Preparation is the safe aggregate progress projection for one bounded
-// source-preparation frontier. It deliberately excludes the internal cursor,
-// job ID, source-object IDs, paths, and all connector facts.
-type Preparation struct {
-	ID             string     `json:"id"`
-	ScanID         string     `json:"scan_id"`
-	State          string     `json:"state"`
-	EligibleCount  int64      `json:"eligible_count"`
-	ProcessedCount int64      `json:"processed_count"`
-	EnqueuedCount  int64      `json:"enqueued_count"`
-	ReplayedCount  int64      `json:"replayed_count"`
-	SkippedCount   int64      `json:"skipped_count"`
-	RunRevision    int64      `json:"run_revision"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-	FailureCode    string     `json:"failure_code,omitempty"`
-}
-
-type PreparationResult struct {
-	Preparation Preparation `json:"preparation"`
-	Created     bool        `json:"created"`
-}
-
-// PreparationStages is an aggregate-only, revision-fenced view of the exact
-// observation scope pinned by one preparation. The counters are independent
-// evidence facts, not a progress partition: a cached item can also have a
-// failed inspection, for example. While ProjectionState is refreshing every
-// dynamic counter is zero so callers cannot mistake stale evidence for a
-// current result.
-type PreparationStages struct {
-	Preparation     Preparation `json:"preparation"`
-	ProjectionState string      `json:"projection_state"`
-	Queued          int64       `json:"queued"`
-	Cached          int64       `json:"cached"`
-	Inspecting      int64       `json:"inspecting"`
-	CatalogueReady  int64       `json:"catalogue_ready"`
-	Failed          int64       `json:"failed"`
-}
-
-// IntakeActivityState is the deliberately small, library-scoped projection
-// used by Timeline while source intake is in flight. It is not a readiness,
-// byte, count, or scheduling authority: each value says only what can safely
-// be concluded from the caller's current source visibility.
-type IntakeActivityState string
-
-const (
-	IntakeActivityNoSource                IntakeActivityState = "no_source"
-	IntakeActivityDiscovery               IntakeActivityState = "discovery"
-	IntakeActivityDiscoveredNotStarted    IntakeActivityState = "discovered_not_started"
-	IntakeActivityCaching                 IntakeActivityState = "caching"
-	IntakeActivityInspecting              IntakeActivityState = "inspecting"
-	IntakeActivityPartialReady            IntakeActivityState = "partial_ready"
-	IntakeActivityComplete                IntakeActivityState = "complete"
-	IntakeActivityFailed                  IntakeActivityState = "failed"
-	IntakeActivityReauthorizationRequired IntakeActivityState = "reauthorization_required"
-	IntakeActivityLimited                 IntakeActivityState = "limited"
-)
-
-// IntakeActivity contains no source, binding, path, object, count, failure,
-// or preview data. In particular, limited never tells a caller whether a
-// collaborator has a DAV source which the caller cannot inspect.
-type IntakeActivity struct {
-	State IntakeActivityState `json:"state"`
-}
-
-// PreparationJob is the closed, non-secret durable source.prepare payload.
-// The revision and sequence fence stale worker retries after a successor has
-// committed.
-type PreparationJob struct {
-	PreparationID string `json:"preparation_id"`
-	RunRevision   int64  `json:"run_revision"`
-	Sequence      int64  `json:"sequence"`
-}
-
-// PreparationBatch is returned only to the source worker. It has no source
-// object, path, credential, or provider facts.
-type PreparationBatch struct {
-	State string
-}
-
 // ReconcileScheduleResult reports only aggregate scheduler activity. Source
 // roots and object paths never leave the repository through this surface.
 type ReconcileScheduleResult struct {
@@ -394,17 +305,13 @@ type Original struct {
 	Body          io.ReadCloser
 }
 
-// Materialization is one immutable source version's durable cache/catalog
-// lifecycle. It deliberately excludes source paths and connector credentials.
+// Materialization is the import of one version of a file.
 type Materialization struct {
 	ID              string     `json:"id"`
 	SourceObjectID  string     `json:"source_object_id"`
 	AssetID         string     `json:"asset_id"`
 	LibraryID       string     `json:"library_id"`
 	JobID           string     `json:"job_id"`
-	RequestRevision int64      `json:"request_revision"`
-	Bytes           int64      `json:"bytes"`
-	MediaType       string     `json:"media_type"`
 	State           string     `json:"state"`
 	BlobID          string     `json:"blob_id,omitempty"`
 	RevisionID      string     `json:"revision_id,omitempty"`
@@ -434,7 +341,9 @@ type MaterializationOriginal struct {
 	MediaType         string
 	// Version is carlina.source_objects.version of the opened file.
 	Version string
-	Bytes   int64
+	// ETag is what the file had when it was opened, or could not be opened.
+	ETag  string
+	Bytes int64
 	// Publication has to be published before anything that was read from Body is
 	// stored. Local sources carry its zero value.
 	Publication NextcloudPublication
@@ -621,13 +530,5 @@ type Service interface {
 	ReconcileBatch(context.Context, identity.Session, string, string) (Scan, error)
 	ListObjects(context.Context, identity.Session, string, int) ([]Object, error)
 	OpenOriginal(context.Context, identity.Session, string, string, OriginalRequest) (Original, error)
-	RequestMaterialization(context.Context, identity.Session, string, string, string) (MaterializationResult, error)
-	ListMaterializations(context.Context, identity.Session, string, string, int) ([]Materialization, error)
-	StartPreparation(context.Context, identity.Session, string, StartPreparationInput, string) (PreparationResult, error)
-	GetLatestPreparation(context.Context, identity.Session, string) (Preparation, error)
-	GetPreparation(context.Context, identity.Session, string, string) (Preparation, error)
-	GetPreparationStages(context.Context, identity.Session, string, string) (PreparationStages, error)
-	GetIntakeActivity(context.Context, identity.Session) (IntakeActivity, error)
-	CancelPreparation(context.Context, identity.Session, string, string, string) (Preparation, error)
-	RetryPreparation(context.Context, identity.Session, string, string, string) (Preparation, error)
+	RequestMaterialization(context.Context, identity.Session, string, string) (MaterializationResult, error)
 }

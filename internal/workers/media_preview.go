@@ -18,6 +18,9 @@ const (
 	// outageDelay is how long a job waits when a disk is full or a source does not
 	// answer. For previews, a page that shows the photo ends the wait.
 	outageDelay = time.Minute
+	// codeWorkerStopped is the failure of a job whose worker stops. Another one can
+	// take it at once.
+	codeWorkerStopped = "media.worker_stopped"
 	// maximumPreviewBytes is far above the largest JPEG of 2,560 pixels.
 	maximumPreviewBytes = 64 << 20
 )
@@ -86,7 +89,7 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 	ended, err := worker.makePreviews(jobContext, job)
 	if err != nil {
 		if ctx.Err() != nil {
-			err = previewOutage("media.worker_stopped", "media worker stopped before completion")
+			err = previewOutage(codeWorkerStopped, "media worker stopped before completion")
 		}
 		// The result is written down even when the worker is stopping.
 		endContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -259,11 +262,14 @@ func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, 
 func (worker *MediaWorker) postpone(ctx context.Context, lease jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
 	var job jobs.Job
 	var err error
-	if failure.Code == media.CodeToolResources {
+	switch failure.Code {
+	case media.CodeToolResources:
 		// The photo may be too much for this machine, so the job waits longer
 		// every time.
 		job, err = worker.jobs.Defer(ctx, lease, failure)
-	} else {
+	case codeWorkerStopped:
+		job, err = worker.jobs.DeferFor(ctx, lease, failure, time.Second)
+	default:
 		job, err = worker.jobs.DeferFor(ctx, lease, failure, outageDelay)
 	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {

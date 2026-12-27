@@ -89,7 +89,7 @@ func (repository *Repository) startSelectionActivationIfNeeded(ctx context.Conte
 	var existingID, existingPolicy, previous string
 	var generation, revision int64
 	err := tx.QueryRow(ctx, `SELECT work_id::text,policy_id::text,previous_policy_id::text,expected_selection_generation,expected_authority_revision
- FROM carlina.source_selection_activation_work WHERE source_binding_id=$1::uuid AND state IN ('queued','running','cleaning')`, authorization.SourceBindingID).Scan(&existingID, &existingPolicy, &previous, &generation, &revision)
+ FROM carlina.source_selection_activation_work WHERE source_binding_id=$1::uuid AND state IN ('queued','running')`, authorization.SourceBindingID).Scan(&existingID, &existingPolicy, &previous, &generation, &revision)
 	if err == nil {
 		if existingPolicy != policy.ID || previous != authorization.ActivePolicyID || generation != authorization.SelectionGeneration || revision != authority {
 			return nil, ErrConflict
@@ -151,7 +151,7 @@ func (repository *Repository) lockSelectionActivation(ctx context.Context, tx pg
 	if err != nil {
 		return work, err
 	}
-	if work.JobID != lease.JobID || work.Sequence != payload.Sequence || (work.State != "queued" && work.State != "running" && work.State != "cleaning") {
+	if work.JobID != lease.JobID || work.Sequence != payload.Sequence || (work.State != "queued" && work.State != "running") {
 		return work, ErrConflict
 	}
 	return work, nil
@@ -174,72 +174,62 @@ func (repository *Repository) ProcessSelectionActivationBatch(ctx context.Contex
 	if err != nil {
 		return SelectionActivationBatch{}, err
 	}
-	if work.State == "cleaning" {
-		more, err := repository.cleanupSelectionActivation(ctx, tx, work)
+	if repository.now().UTC().Sub(work.CreatedAt) > selectionActivationDeadline {
+		return SelectionActivationBatch{}, fmt.Errorf("%w: source selection activation deadline", ErrConflict)
+	}
+	session := selectionActivationSession(work)
+	authorization, err := repository.lockProcessingSelection(ctx, tx, session, work.BindingID)
+	if err != nil {
+		return SelectionActivationBatch{}, err
+	}
+	var authority int64
+	if err := tx.QueryRow(ctx, `SELECT authority_revision FROM carlina.source_bindings WHERE source_binding_id=$1::uuid`, work.BindingID).Scan(&authority); err != nil {
+		return SelectionActivationBatch{}, err
+	}
+	if authority != work.AuthorityRevision || authorization.ActivePolicyID != work.PreviousPolicyID || authorization.SelectionGeneration != work.Generation {
+		return SelectionActivationBatch{}, ErrConflict
+	}
+	policy, err := loadSelectionPolicy(ctx, tx, work.BindingID, work.PolicyID)
+	if err != nil {
+		return SelectionActivationBatch{}, err
+	}
+	compiled, err := compileStoredSelection(policy)
+	if err != nil {
+		return SelectionActivationBatch{}, err
+	}
+	var evaluation SelectionEvaluation
+	next, count, err := repository.activateSelectionDecisionPage(ctx, tx, authorization, policy, compiled, &evaluation, work.Cursor)
+	if err != nil {
+		return SelectionActivationBatch{}, err
+	}
+	work.State = "running"
+	work.Cursor = next
+	work.ChecksCompleted += int64(count)
+	if count < selectionActivationPage {
+		complete, err := selectionActivationCoverage(ctx, tx, work)
 		if err != nil {
 			return SelectionActivationBatch{}, err
 		}
-		if !more {
-			work.State = "completed"
-		}
-	} else {
-		if repository.now().UTC().Sub(work.CreatedAt) > selectionActivationDeadline {
-			return SelectionActivationBatch{}, fmt.Errorf("%w: source selection activation deadline", ErrConflict)
-		}
-		session := selectionActivationSession(work)
-		authorization, err := repository.lockProcessingSelection(ctx, tx, session, work.BindingID)
-		if err != nil {
-			return SelectionActivationBatch{}, err
-		}
-		var authority int64
-		if err := tx.QueryRow(ctx, `SELECT authority_revision FROM carlina.source_bindings WHERE source_binding_id=$1::uuid`, work.BindingID).Scan(&authority); err != nil {
-			return SelectionActivationBatch{}, err
-		}
-		if authority != work.AuthorityRevision || authorization.ActivePolicyID != work.PreviousPolicyID || authorization.SelectionGeneration != work.Generation {
-			return SelectionActivationBatch{}, ErrConflict
-		}
-		policy, err := loadSelectionPolicy(ctx, tx, work.BindingID, work.PolicyID)
-		if err != nil {
-			return SelectionActivationBatch{}, err
-		}
-		compiled, err := compileStoredSelection(policy)
-		if err != nil {
-			return SelectionActivationBatch{}, err
-		}
-		var evaluation SelectionEvaluation
-		next, count, err := repository.activateSelectionDecisionPage(ctx, tx, authorization, policy, compiled, &evaluation, work.Cursor)
-		if err != nil {
-			return SelectionActivationBatch{}, err
-		}
-		work.State = "running"
-		work.Cursor = next
-		work.ChecksCompleted += int64(count)
-		if count < selectionActivationPage {
-			complete, err := selectionActivationCoverage(ctx, tx, work)
+		if !complete {
+			work.Cursor = ""
+			work.Passes++
+		} else {
+			evaluation, err = selectionActivationEvaluation(ctx, tx, work)
 			if err != nil {
 				return SelectionActivationBatch{}, err
 			}
-			if !complete {
-				work.Cursor = ""
-				work.Passes++
-			} else {
-				evaluation, err = selectionActivationEvaluation(ctx, tx, work)
-				if err != nil {
-					return SelectionActivationBatch{}, err
-				}
-				if _, err = repository.flipSelectionAuthority(ctx, tx, session, authorization, policy, work.RequestID, evaluation, false); err != nil {
-					return SelectionActivationBatch{}, err
-				}
-				document, err := json.Marshal(evaluation)
-				if err != nil {
-					return SelectionActivationBatch{}, err
-				}
-				if _, err = tx.Exec(ctx, `UPDATE carlina.source_selection_activation_work SET evaluation=$2::jsonb WHERE work_id=$1::uuid`, work.ID, document); err != nil {
-					return SelectionActivationBatch{}, err
-				}
-				work.State = "cleaning"
-				work.Cursor = ""
+			if _, err = repository.flipSelectionAuthority(ctx, tx, session, authorization, policy, work.RequestID, evaluation); err != nil {
+				return SelectionActivationBatch{}, err
 			}
+			document, err := json.Marshal(evaluation)
+			if err != nil {
+				return SelectionActivationBatch{}, err
+			}
+			if _, err = tx.Exec(ctx, `UPDATE carlina.source_selection_activation_work SET evaluation=$2::jsonb WHERE work_id=$1::uuid`, work.ID, document); err != nil {
+				return SelectionActivationBatch{}, err
+			}
+			work.State = "completed"
+			work.Cursor = ""
 		}
 	}
 	if err := repository.finishSelectionActivationBatch(ctx, tx, lease, &work); err != nil {
@@ -304,84 +294,6 @@ func selectionActivationEvaluation(ctx context.Context, tx pgx.Tx, work lockedSe
 	return result, err
 }
 
-// cleanupSelectionActivation requests cancellation once for running owners and
-// immediately terminates queued work. Current and newer generations are never
-// eligible, including when another activation has subsequently been requested.
-func (repository *Repository) cleanupSelectionActivation(ctx context.Context, tx pgx.Tx, work lockedSelectionActivation) (bool, error) {
-	materializations, err := repository.cleanupSelectionActivationRows(ctx, tx, work, false)
-	if err != nil {
-		return false, err
-	}
-	preparations, err := repository.cleanupSelectionActivationRows(ctx, tx, work, true)
-	if err != nil {
-		return false, err
-	}
-	// A full page may have exhausted its table, but one cheap continuation avoids
-	// an unbounded additional scan while keeping every mutation page <=500.
-	return materializations == selectionActivationPage || preparations == selectionActivationPage, nil
-}
-
-func (repository *Repository) cleanupSelectionActivationRows(ctx context.Context, tx pgx.Tx, work lockedSelectionActivation, preparations bool) (int, error) {
-	table, idColumn, jobColumn, kind, predicate := "source_materializations", "materialization_id", "materialization_job_id", "source.materialize", "domain.state='requested'"
-	if preparations {
-		table, idColumn, jobColumn, kind, predicate = "source_preparations", "preparation_id", "prepare_job_id", "source.prepare", "domain.state IN ('queued','running')"
-	}
-	// Table and column names above are fixed internal constants, never input.
-	rows, err := tx.Query(ctx, `SELECT domain.`+idColumn+`::text,job.job_id::text,job.state
- FROM carlina.`+table+` domain JOIN carlina.jobs job ON job.job_id=domain.`+jobColumn+`
- WHERE domain.source_binding_id=$1::uuid
- AND (domain.selection_generation<$2 OR (domain.selection_generation=$2 AND domain.selection_policy_id=$3::uuid))
- AND `+predicate+` AND job.queue='source' AND job.kind=$4
- AND (job.state IN ('queued','waiting') OR (job.state='running' AND job.cancel_requested_at IS NULL))
- ORDER BY job.job_id LIMIT $5 FOR UPDATE OF job`, work.BindingID, work.Generation, work.PreviousPolicyID, kind, selectionActivationPage)
-	if err != nil {
-		return 0, err
-	}
-	type cleanupRow struct{ id, jobID, state string }
-	page := make([]cleanupRow, 0, selectionActivationPage)
-	for rows.Next() {
-		var row cleanupRow
-		if err := rows.Scan(&row.id, &row.jobID, &row.state); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		page = append(page, row)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, err
-	}
-	queued := make([]string, 0, len(page))
-	allJobs := make([]string, 0, len(page))
-	for _, row := range page {
-		allJobs = append(allJobs, row.jobID)
-		if row.state != "running" {
-			queued = append(queued, row.id)
-		}
-	}
-	if len(page) == 0 {
-		return 0, nil
-	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.jobs SET cancel_requested_at=COALESCE(cancel_requested_at,clock_timestamp()),
- state=CASE WHEN state IN ('queued','waiting') THEN 'cancelled' ELSE state END,
- finished_at=CASE WHEN state IN ('queued','waiting') THEN clock_timestamp() ELSE finished_at END,updated_at=clock_timestamp()
- WHERE job_id=ANY($1::uuid[])`, allJobs); err != nil {
-		return 0, err
-	}
-	if len(queued) > 0 {
-		updates := "state='failed',failure_code='source.cancelled'"
-		if preparations {
-			updates = "state='cancelled'"
-		}
-		if _, err := tx.Exec(ctx, `UPDATE carlina.`+table+` SET `+updates+`,completed_at=clock_timestamp(),updated_at=clock_timestamp()
-  WHERE `+idColumn+`=ANY($1::uuid[])`, queued); err != nil {
-			return 0, err
-		}
-	}
-	return len(page), nil
-}
-
 func (repository *Repository) FailSelectionActivation(ctx context.Context, lease jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
 	tx, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -400,13 +312,11 @@ func (repository *Repository) FailSelectionActivation(ctx context.Context, lease
 		return jobs.Job{}, err
 	}
 	if job.State == jobs.StateDead || job.State == jobs.StateCancelled {
-		// A cleaning failure records incomplete cleanup; the active policy/history
-		// remains authoritative and is never represented as rolled back.
 		if _, err := tx.Exec(ctx, `UPDATE carlina.source_selection_activation_work
-  SET state=CASE WHEN state='cleaning' OR $2<>'cancelled' THEN 'failed' ELSE 'cancelled' END,
-  failure_code=CASE WHEN state='cleaning' OR $2<>'cancelled' THEN $3 ELSE NULL END,
+  SET state=CASE WHEN $2<>'cancelled' THEN 'failed' ELSE 'cancelled' END,
+  failure_code=CASE WHEN $2<>'cancelled' THEN $3 ELSE NULL END,
   completed_at=clock_timestamp(),updated_at=clock_timestamp()
-  WHERE job_id=$1::uuid AND state IN ('queued','running','cleaning')`, lease.JobID, string(job.State), failure.Code); err != nil {
+  WHERE job_id=$1::uuid AND state IN ('queued','running')`, lease.JobID, string(job.State), failure.Code); err != nil {
 			return jobs.Job{}, err
 		}
 	}
@@ -424,7 +334,7 @@ func (repository *Repository) RecoverSelectionActivations(ctx context.Context, l
 	}
 	rows, err := repository.pool.Query(ctx, `SELECT work.work_id::text,work.source_binding_id::text
  FROM carlina.source_selection_activation_work work JOIN carlina.jobs job ON job.job_id=work.job_id
- WHERE work.state IN ('queued','running','cleaning') AND job.state IN ('dead','cancelled')
+ WHERE work.state IN ('queued','running') AND job.state IN ('dead','cancelled')
  ORDER BY work.created_at,work.work_id LIMIT $1`, limit)
 	if err != nil {
 		return 0, err
@@ -465,11 +375,11 @@ func (repository *Repository) recoverSelectionActivation(ctx context.Context, id
 		return 0, err
 	}
 	command, err := tx.Exec(ctx, `UPDATE carlina.source_selection_activation_work work
- SET state=CASE WHEN job.state='cancelled' AND work.state<>'cleaning' THEN 'cancelled' ELSE 'failed' END,
- failure_code=CASE WHEN job.state='cancelled' AND work.state<>'cleaning' THEN NULL ELSE COALESCE(NULLIF(job.last_error_code,''),'source.selection_activation_exhausted') END,
+ SET state=CASE WHEN job.state='cancelled' THEN 'cancelled' ELSE 'failed' END,
+ failure_code=CASE WHEN job.state='cancelled' THEN NULL ELSE COALESCE(NULLIF(job.last_error_code,''),'source.selection_activation_exhausted') END,
  completed_at=clock_timestamp(),updated_at=clock_timestamp()
  FROM carlina.jobs job WHERE work.work_id=$1::uuid AND work.job_id=job.job_id
- AND work.state IN ('queued','running','cleaning') AND job.state IN ('dead','cancelled')`, id)
+ AND work.state IN ('queued','running') AND job.state IN ('dead','cancelled')`, id)
 	if err != nil {
 		return 0, err
 	}

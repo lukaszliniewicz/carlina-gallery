@@ -24,27 +24,6 @@ type browseNextcloudDirectoryRequest struct {
 }
 
 func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
-	mux.HandleFunc("GET /api/v1/source-intake-activity", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		if request.URL.RawQuery != "" || request.ContentLength != 0 || len(request.TransferEncoding) != 0 {
-			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "source intake activity must be bodyless and does not accept query parameters")
-			return
-		}
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		activity, err := dependencies.Sources.GetIntakeActivity(request.Context(), session)
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "get source intake activity", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, activity)
-	})
-
 	mux.HandleFunc("POST /api/v1/connectors/nextcloud/{connectorID}/directories", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireSourceService(writer, request, dependencies) {
@@ -294,137 +273,6 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 
 	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies, nextcloud.DAVListingTimeout+time.Minute))
 
-	mux.HandleFunc("POST /api/v1/sources/{sourceID}/preparations", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		var body source.StartPreparationInput
-		if !decodeIdentityJSON(writer, request, &body) {
-			return
-		}
-		result, err := dependencies.Sources.StartPreparation(request.Context(), session, request.PathValue("sourceID"), body,
-			requestID(request))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "start source preparation", err)
-			return
-		}
-		status := http.StatusOK
-		if result.Created {
-			status = http.StatusAccepted
-		}
-		writeJSON(writer, status, result)
-	})
-
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/preparations/latest", func(writer http.ResponseWriter,
-		request *http.Request,
-	) {
-		noStore(writer)
-		if request.URL.RawQuery != "" {
-			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "latest source preparation status does not accept query parameters")
-			return
-		}
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		status, err := dependencies.Sources.GetLatestPreparation(request.Context(), session,
-			request.PathValue("sourceID"))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "get latest source preparation", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, status)
-	})
-
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/preparations/{preparationID}", func(writer http.ResponseWriter,
-		request *http.Request,
-	) {
-		noStore(writer)
-		if request.URL.RawQuery != "" {
-			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "source preparation status does not accept query parameters")
-			return
-		}
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		status, err := dependencies.Sources.GetPreparation(request.Context(), session, request.PathValue("sourceID"),
-			request.PathValue("preparationID"))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "get source preparation", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, status)
-	})
-
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/preparations/{preparationID}/stages", func(writer http.ResponseWriter,
-		request *http.Request,
-	) {
-		noStore(writer)
-		if request.URL.RawQuery != "" || request.ContentLength != 0 || len(request.TransferEncoding) != 0 {
-			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "source preparation stages must be bodyless and do not accept query parameters")
-			return
-		}
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		stages, err := dependencies.Sources.GetPreparationStages(request.Context(), session, request.PathValue("sourceID"),
-			request.PathValue("preparationID"))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "get source preparation stages", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, stages)
-	})
-
-	for _, action := range []string{"cancel", "retry"} {
-		action := action
-		mux.HandleFunc("POST /api/v1/sources/{sourceID}/preparations/{preparationID}/"+action,
-			func(writer http.ResponseWriter, request *http.Request) {
-				noStore(writer)
-				if request.URL.RawQuery != "" || request.ContentLength != 0 || len(request.TransferEncoding) != 0 {
-					writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "the source preparation action must be bodyless")
-					return
-				}
-				if !requireSourceService(writer, request, dependencies) {
-					return
-				}
-				session, ok := requireSession(writer, request, dependencies)
-				if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-					return
-				}
-				var status source.Preparation
-				var err error
-				if action == "cancel" {
-					status, err = dependencies.Sources.CancelPreparation(request.Context(), session, request.PathValue("sourceID"),
-						request.PathValue("preparationID"), requestID(request))
-				} else {
-					status, err = dependencies.Sources.RetryPreparation(request.Context(), session, request.PathValue("sourceID"),
-						request.PathValue("preparationID"), requestID(request))
-				}
-				if err != nil {
-					writeSourceError(writer, request, dependencies, action+" source preparation", err)
-					return
-				}
-				writeJSON(writer, http.StatusOK, status)
-			})
-	}
-
 	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireSourceService(writer, request, dependencies) {
@@ -452,35 +300,6 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, http.StatusOK, map[string]any{"objects": objects})
 	})
 
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects/{objectID}/materializations", func(writer http.ResponseWriter,
-		request *http.Request) {
-		noStore(writer)
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		limit := 20
-		if raw := strings.TrimSpace(request.URL.Query().Get("limit")); raw != "" {
-			parsed, err := strconv.Atoi(raw)
-			if err != nil || parsed < 1 || parsed > 100 {
-				writeError(writer, request, http.StatusBadRequest, "invalid_materialization_limit",
-					"limit must be between 1 and 100")
-				return
-			}
-			limit = parsed
-		}
-		materializations, err := dependencies.Sources.ListMaterializations(request.Context(), session,
-			request.PathValue("sourceID"), request.PathValue("objectID"), limit)
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "list source materializations", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, map[string]any{"materializations": materializations})
-	})
-
 	mux.HandleFunc("POST /api/v1/sources/{sourceID}/objects/{objectID}/materializations", func(writer http.ResponseWriter,
 		request *http.Request) {
 		noStore(writer)
@@ -492,7 +311,7 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			return
 		}
 		result, err := dependencies.Sources.RequestMaterialization(request.Context(), session,
-			request.PathValue("sourceID"), request.PathValue("objectID"), requestID(request))
+			request.PathValue("sourceID"), request.PathValue("objectID"))
 		if err != nil {
 			writeSourceError(writer, request, dependencies, "request source materialization", err)
 			return

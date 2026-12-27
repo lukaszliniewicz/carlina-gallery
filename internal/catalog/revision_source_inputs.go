@@ -17,16 +17,11 @@ import (
 )
 
 // SourceInputRequest is the worker-revalidated snapshot used to publish a
-// reacquired physical input for an immutable source revision. The selection
-// fields describe the current policy observed by this source-owned open; they
-// are not copied from an older materialization snapshot.
+// reacquired physical input for an immutable source revision.
 type SourceInputRequest struct {
 	SourceCacheRequest
-	RevisionID          string
-	SHA256              string
-	SelectionPolicyID   string
-	SelectionGeneration int64
-	SelectionDigest     string
+	RevisionID string
+	SHA256     string
 }
 
 // RevisionSourceInput returns a safe physical input for one owned media job.
@@ -73,9 +68,6 @@ type revisionSourceInputHead struct {
 	BindingKind          string
 	Version              string
 	Unchanged            bool
-	SelectionPolicyID    string
-	SelectionGeneration  int64
-	SelectionDigest      string
 	MaterializationState string
 }
 
@@ -423,9 +415,7 @@ func validRevisionSourceInputRequest(request SourceInputRequest) bool {
 		uuidPattern.MatchString(request.LibraryID) &&
 		validSourceInputBackendKey(request.BackendKey) && request.Bytes > 0 &&
 		request.Version != "" &&
-		strings.TrimSpace(request.MediaType) != "" && digestPattern.MatchString(request.SHA256) &&
-		uuidPattern.MatchString(request.SelectionPolicyID) && request.SelectionGeneration > 0 &&
-		digestPattern.MatchString(request.SelectionDigest)
+		strings.TrimSpace(request.MediaType) != "" && digestPattern.MatchString(request.SHA256)
 }
 
 func discoverRevisionSourceIdentity(ctx context.Context, transaction pgx.Tx, revisionID string) (string, string, error) {
@@ -472,9 +462,10 @@ func lockCurrentRevisionSourceTarget(
 		  ON blob.blob_id = revision.blob_id AND blob.library_id = revision.library_id
 		JOIN carlina.stores AS store ON store.store_id = blob.store_id
 		WHERE revision.revision_id = $1::uuid AND revision.asset_id = $2::uuid
-		  AND revision.library_id = $3::uuid
-		  AND asset.current_revision_id = revision.revision_id AND asset.state = 'active'
-		  AND revision.state IN ('pending_metadata', 'ready')
+		  AND revision.library_id = $3::uuid AND asset.state = 'active'
+		  -- A new revision becomes the current one after its inspection.
+		  AND (revision.state = 'pending_metadata'
+			OR (revision.state = 'ready' AND asset.current_revision_id = revision.revision_id))
 		  AND blob.state = 'available' AND store.state IN ('active', 'read_only')
 		FOR SHARE OF asset, revision, blob, store
 	`, revisionID, assetID, libraryID).Scan(
@@ -547,10 +538,7 @@ func lockAndRequireRevisionSourceAuthority(
 ) error {
 	var err error
 	if target.State == "pending_metadata" {
-		err = access.LockCurrentInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind)
-		if err == nil {
-			err = access.RequireCurrentInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID)
-		}
+		err = access.LockInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind)
 	} else {
 		err = access.LockCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind)
 		if err == nil {
@@ -579,9 +567,9 @@ func lockRevisionSourceInputHead(
 			head.acquisition_generation, head.input_id::text,
 			materialization.source_object_id::text, materialization.source_binding_id::text,
 			binding.kind, source_object.version,
-			(source_object.handled_version <> source_object.version) IS NOT TRUE,
-			binding.active_policy_id::text, binding.selection_generation,
-			selection_policy.definition_digest, materialization.state
+			COALESCE(source_object.version = materialization.source_version, FALSE)
+				OR source_object.version IS NOT DISTINCT FROM source_object.handled_version,
+			materialization.state
 		FROM carlina.source_revision_inputs AS head
 		JOIN carlina.source_materializations AS materialization
 		  ON materialization.materialization_id = head.materialization_id
@@ -597,9 +585,6 @@ func lockRevisionSourceInputHead(
 		JOIN carlina.source_bindings AS binding
 		  ON binding.source_binding_id = source_asset.source_binding_id
 		 AND binding.library_id = source_asset.library_id
-		JOIN carlina.source_selection_policies AS selection_policy
-		  ON selection_policy.policy_id = binding.active_policy_id
-		 AND selection_policy.source_binding_id = binding.source_binding_id
 		WHERE head.revision_id = $1::uuid AND head.library_id = $2::uuid
 		  AND head.materialization_id = materialization.materialization_id
 		  AND materialization.state = 'cached' AND materialization.revision_id = $1::uuid
@@ -610,8 +595,7 @@ func lockRevisionSourceInputHead(
 	`, target.RevisionID, target.LibraryID, target.AssetID).Scan(
 		&head.MaterializationID, &head.AcquisitionJobID, &head.AcquisitionGen, &head.InputID,
 		&head.SourceObjectID, &head.SourceBindingID, &head.BindingKind,
-		&head.Version, &head.Unchanged, &head.SelectionPolicyID,
-		&head.SelectionGeneration, &head.SelectionDigest, &head.MaterializationState,
+		&head.Version, &head.Unchanged, &head.MaterializationState,
 	)
 	return head, err
 }
@@ -671,7 +655,7 @@ func enqueueRevisionSourceInput(
 		return RevisionSourceInput{}, ErrSourceInputUnavailable
 	}
 	generation := head.AcquisitionGen + 1
-	payload, err := json.Marshal(map[string]string{"revision_id": target.RevisionID})
+	payload, err := json.Marshal(map[string]string{"source_id": head.SourceBindingID, "revision_id": target.RevisionID})
 	if err != nil {
 		return RevisionSourceInput{}, fmt.Errorf("encode source input acquisition job: %w", err)
 	}
@@ -717,7 +701,5 @@ func revisionSourceInputRequestMatches(
 		request.SourceObjectID == head.SourceObjectID && request.AssetID == target.AssetID &&
 		request.LibraryID == target.LibraryID && request.BackendKey == target.BackendKey &&
 		request.Bytes == target.Bytes && request.SHA256 == target.SHA256 &&
-		request.Version == head.Version && request.MediaType == target.MediaType &&
-		request.SelectionPolicyID == head.SelectionPolicyID &&
-		request.SelectionGeneration == head.SelectionGeneration && request.SelectionDigest == head.SelectionDigest
+		request.Version == head.Version && request.MediaType == target.MediaType
 }

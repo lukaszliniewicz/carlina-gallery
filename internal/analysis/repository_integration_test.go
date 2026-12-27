@@ -413,8 +413,8 @@ func (f *analysisFixture) localBinding(t *testing.T, attach bool) string {
 			if e != nil {
 				t.Fatal(e)
 			}
-			_, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at)
-    SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"analysis-v1"',128,'image/jpeg','cached',v.blob_id,v.revision_id,v.inspection_job_id,$6::uuid,$7::uuid,1,repeat('a',64),v.source_filename,v.source_modified_at,clock_timestamp() FROM carlina.asset_revisions v WHERE v.revision_id=$8::uuid`, object, asset, f.fx.LibraryID, f.fx.Actor.UserID, job, binding, policy, f.revisions[index])
+			_, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,completed_at)
+    SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,'cached',v.blob_id,v.revision_id,v.inspection_job_id,$5::uuid,clock_timestamp() FROM carlina.asset_revisions v WHERE v.revision_id=$6::uuid`, object, asset, f.fx.LibraryID, job, binding, f.revisions[index])
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -1006,8 +1006,8 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 		if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('source','source.materialize','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&job); e != nil {
 			t.Fatal(e)
 		}
-		if _, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at)
-   SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"analysis-v1"',128,'image/jpeg','cached',v.blob_id,v.revision_id,v.inspection_job_id,b.source_binding_id,b.active_policy_id,b.selection_generation,p.definition_digest,v.source_filename,v.source_modified_at,clock_timestamp() FROM carlina.asset_revisions v JOIN carlina.source_bindings b ON b.source_binding_id=$6::uuid JOIN carlina.source_selection_policies p ON p.policy_id=b.active_policy_id WHERE v.revision_id=$7::uuid`, object, asset, f.fx.LibraryID, f.fx.Actor.UserID, job, binding, f.revisions[index]); e != nil {
+		if _, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,completed_at)
+   SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,'cached',v.blob_id,v.revision_id,v.inspection_job_id,$5::uuid,clock_timestamp() FROM carlina.asset_revisions v WHERE v.revision_id=$6::uuid`, object, asset, f.fx.LibraryID, job, binding, f.revisions[index]); e != nil {
 			t.Fatal(e)
 		}
 	}

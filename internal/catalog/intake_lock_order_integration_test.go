@@ -313,21 +313,11 @@ func newCatalogSourceCacheLockFixture(t *testing.T, ctx context.Context, pool *p
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.source_materializations (
-			materialization_id, source_object_id, asset_id, library_id, requested_by,
-			materialization_job_id, source_etag, source_byte_length, source_media_type,
-			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest, source_version
-		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '"catalog-share-v2"', 128, 'image/jpeg',
-			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
-			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
-			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
-			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
-			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
+			materialization_id, source_object_id, source_binding_id, asset_id, library_id, materialization_job_id, source_version
 		)
-	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
-		fixture.SourceOwnerID, queued.Job.ID); err != nil {
+		SELECT $1::uuid, source_object_id, source_binding_id, $3::uuid, $4::uuid, $5::uuid, version
+		FROM carlina.source_objects WHERE source_object_id = $2::uuid
+	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID, queued.Job.ID); err != nil {
 		t.Fatal(err)
 	}
 	cleanupSourceVisibilityJob(t, jobRepository, queued.Job.ID)

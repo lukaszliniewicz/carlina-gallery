@@ -35,7 +35,6 @@ func TestBulkGrantFailurePersistenceSurvivesObservedContention(t *testing.T) {
 		if applyErr != nil || scan.State != "completed" {
 			t.Fatalf("contention root reconciliation = %q, %v", scan.State, applyErr)
 		}
-		cancelLatestPreparation(t, ctx, coordinator, fixture.session, fixture.bindingID)
 	}
 	seed()
 	var objectID string

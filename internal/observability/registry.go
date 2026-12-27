@@ -138,8 +138,6 @@ func kindLabel(kind string) string {
 		return "materialize"
 	case "source.input":
 		return "source_input"
-	case "source.prepare", "source.preparation_stage_projection":
-		return "prepare"
 	case "source.reconcile":
 		return "reconcile"
 	default:

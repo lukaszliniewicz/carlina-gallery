@@ -5,7 +5,8 @@ package access
 // A photo from a folder on the server or from Nextcloud is joined to everything
 // that decides whether it may be seen. Whether the folder can be read at the
 // moment is not part of it: the photo stays visible during an outage, for the
-// same people, until somebody disconnects its source.
+// same people, until somebody disconnects its source. Neither is whether the
+// file was edited: the old picture stays until the new one is ready.
 //
 // carlina.asset_source_permitted says the same inside the database.
 const (
@@ -23,8 +24,6 @@ const (
 		  ON source_owner_membership.library_id = source_binding.library_id
 		 AND source_owner_membership.user_id = source_binding.created_by`
 
-	// The last line hides a photo whose file was edited until the new content
-	// has been imported.
 	permittedSourceWhere = `source_asset.asset_id = asset.asset_id
 		AND source_asset.library_id = asset.library_id
 		AND source_object.state = 'active' AND source_object.mutation_state = 'active'
@@ -33,8 +32,7 @@ const (
 		AND source_owner.state = 'active'
 		AND source_owner_membership.state = 'active'
 		AND (source_binding.kind = 'nextcloud_dav'
-			OR source_owner_membership.role IN ('owner', 'manager', 'contributor'))
-		AND (source_object.handled_version <> source_object.version) IS NOT TRUE`
+			OR source_owner_membership.role IN ('owner', 'manager', 'contributor'))`
 )
 
 // CurrentAssetSourceVisibilitySQL authorizes the outer asset row against the
