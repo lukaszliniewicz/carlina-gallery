@@ -299,6 +299,35 @@ export const en = {
     }
   },
 
+  uploads: {
+    button: 'Upload',
+    title: 'Upload photos',
+    some: (files: number) => `Upload ${files === 1 ? '1 file' : `${files} files`}`,
+    where: 'Where to',
+    whereHelp: 'To put them into another folder, open it under Folders and upload them there.',
+    destination: (folder: string | undefined, library: string | undefined) =>
+      `${folder ? `${folder}, in Nextcloud` : 'The gallery’s own storage'}${library ? ` (${library})` : ''}`,
+    goesTo: (destination: string) => `They go to: ${destination}`,
+    nowhere: 'There is no place yet to which you can upload photos.',
+    choose: 'Choose photos',
+    drop: 'You can also drop them on any page of the gallery.',
+    start: 'Upload',
+    letGo: 'Let go to upload',
+    progress: 'Uploads',
+    under: (done: number, all: number) => `${done} of ${count(all)} uploaded`,
+    partly: (done: number, all: number) => `${done} of ${count(all)} uploaded, and the rest was not`,
+    finished: (done: number) => `${count(done)} uploaded`,
+    stop: 'Stop',
+    problems: {
+      exists: 'The folder already has a file with this name.',
+      no_photo: 'The gallery cannot read this kind of file.',
+      too_large: 'This file is larger than the gallery allows.',
+      not_allowed: 'You cannot upload to this folder any more.',
+      signed_out: 'Sign in again to upload it.',
+      unknown: 'Something went wrong on the way.'
+    }
+  },
+
   search: {
     title: 'Search',
     placeholder: 'Places, tags, dates, folders',

@@ -9,6 +9,7 @@ export type Subfolder = FolderName & { photos: number };
 export type SourceFolder = Subfolder & { library: string; kind: 'nextcloud' | 'server' };
 
 export type Folder = FolderName & {
+  library: string;
   /** The folders above, beginning with that of the source. */
   path: FolderName[];
   folders: Subfolder[];

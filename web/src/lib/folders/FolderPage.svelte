@@ -6,6 +6,9 @@
   import { questionIn } from '../photos/question';
   import { t } from '../text';
   import Toast from '../ui/Toast.svelte';
+  import { session } from '../session.svelte';
+  import { destinations } from '../uploads/api';
+  import UploadButton from '../uploads/UploadButton.svelte';
   import { folderOf, sourceFolders, type Folder } from './api';
   import FolderList from './FolderList.svelte';
 
@@ -13,6 +16,8 @@
 
   let folder = $state.raw<Folder>();
   let gone = $state(false);
+  /** Somebody can upload to the folders of their own Nextcloud account. */
+  let own = $state(false);
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
 
@@ -20,6 +25,8 @@
     const under = new AbortController();
     folderOf(id, under.signal).then(async (found) => {
       folder = found;
+      const source = found.path[0]?.id ?? found.id;
+      own = session.config?.browser_upload_enabled === true && (await destinations(under.signal)).destinations.some(({ folder }) => folder === source);
       if (!found.path.length) several = (await sourceFolders(under.signal)).length > 1;
     }).catch(() => (gone = !under.signal.aborted && !folder));
     return () => under.abort();
@@ -33,6 +40,9 @@
 {#snippet back()}
   {#if above}<Back href="/folders/{above.id}" label={t.folders.backTo(above.name)} />
   {:else if several || gone}<Back href="/folders" label={t.folders.back} />{/if}
+{/snippet}
+{#snippet end()}
+  {#if folder && own}<UploadButton destination={{ library: folder.library, folder: folder.id, name: folder.name }} />{/if}
 {/snippet}
 {#snippet inside()}
   {#if folder && (folder.path.length > 1 || folder.folders.length)}
@@ -51,9 +61,9 @@
 {/snippet}
 
 {#if folder?.photos}
-  <Photos question={questionIn(within)} {within} title={folder.name} above={inside} before={back} />
+  <Photos question={questionIn(within)} {within} title={folder.name} above={inside} before={back} {end} />
 {:else if folder}
-  <Bar title={folder.name} before={back} />
+  <Bar title={folder.name} before={back} children={end} />
   <main>{@render inside()}</main>
   <Toast />
 {:else}

@@ -1,11 +1,13 @@
 <script lang="ts">
   import Navigation from '#lib/frame/Navigation.svelte';
+  import UploadPanel from '#lib/uploads/UploadPanel.svelte';
 
   let { children } = $props();
 </script>
 
 <Navigation />
 <div class="page">{@render children()}</div>
+<UploadPanel />
 
 <style>
   .page {

@@ -48,6 +48,7 @@ describe('folders', () => {
   it('list only their own photos', async () => {
     const photos = monthOfPhotos('2026-07', 3);
     const server = fakeServer({
+      'GET /api/v1/uploads/destinations': { destinations: [{ library: 'l', folder: 'a', name: 'Photos' }], limits: { max_bytes: 1, max_concurrency: 1 } },
       'GET /api/v1/folders/d': { id: 'd', name: 'Hel', path: [{ id: 'a', name: 'Photos' }, { id: 'c', name: '2024' }], folders: [], photos: 3 },
       'GET /api/v1/photos/months': { months: [summary('2026-07', photos)], undated: { photos: 0, width: 0 } },
       'GET /api/v1/photos': { photos, next: null }
