@@ -58,8 +58,7 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		cfg.NextcloudConcurrency != 8 || cfg.NextcloudCleanupInterval != 5*time.Minute ||
 		cfg.NextcloudReconcileInterval != 15*time.Minute || cfg.NextcloudSchedulerInterval != 30*time.Second ||
 		cfg.NextcloudScheduleBatch != 20 ||
-		cfg.CredentialKeyFile != "" || cfg.CredentialKeyID != "primary" ||
-		cfg.CredentialPreviousKeysFile != "" || cfg.CredentialAuthorityTimeout != 15*time.Second {
+		cfg.CredentialKeyFile != "" {
 		t.Errorf("unexpected external service defaults: %+v", cfg)
 	}
 	if cfg.ShutdownTimeout != 15*time.Second {
@@ -100,9 +99,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_PUBLIC_URL":                                   "https://gallery.example.com/",
 		"CARLINA_NEXTCLOUD_URL":                                "https://cloud.example.com/nextcloud/",
 		"CARLINA_CREDENTIAL_KEY_FILE":                          "secrets/credential.key",
-		"CARLINA_CREDENTIAL_KEY_ID":                            "primary-2026",
-		"CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE":                "secrets/previous-keys.json",
-		"CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT":                 "20s",
 		"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT":                    "20s",
 		"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT":                   "12m",
 		"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES":                 "2097152",
@@ -138,9 +134,7 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		t.Fatalf("unexpected database overrides: %+v", cfg)
 	}
 	if cfg.PublicURL != "https://gallery.example.com" || cfg.NextcloudURL != "https://cloud.example.com/nextcloud" ||
-		cfg.CredentialKeyFile != filepath.Clean("secrets/credential.key") || cfg.CredentialKeyID != "primary-2026" ||
-		cfg.CredentialPreviousKeysFile != filepath.Clean("secrets/previous-keys.json") ||
-		cfg.CredentialAuthorityTimeout != 20*time.Second ||
+		cfg.CredentialKeyFile != filepath.Clean("secrets/credential.key") ||
 		cfg.NextcloudRequestTimeout != 20*time.Second || cfg.NextcloudOriginalTimeout != 12*time.Minute ||
 		cfg.NextcloudOriginalMaxBytes != 2097152 || cfg.SourceOriginalTimeout != 13*time.Minute ||
 		cfg.SourceOriginalMaxBytes != 3145728 || cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
@@ -200,30 +194,6 @@ func TestLoadWithLookupSourceDeliveryUsesLegacyDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadWithLookupCredentialAuthorityTimeoutAcceptsClosedBounds(t *testing.T) {
-	t.Parallel()
-
-	for name, want := range map[string]time.Duration{
-		"minimum": time.Second,
-		"maximum": 2 * time.Minute,
-	} {
-		name, want := name, want
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := LoadWithLookup(mapLookup(map[string]string{
-				"CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT": want.String(),
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.CredentialAuthorityTimeout != want {
-				t.Fatalf("CredentialAuthorityTimeout = %s, want %s", cfg.CredentialAuthorityTimeout, want)
-			}
-		})
-	}
-}
-
 func TestLoadWithLookupIgnoresRetiredEmbeddingManifestEnvironment(t *testing.T) {
 	t.Parallel()
 
@@ -264,8 +234,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "address", values: map[string]string{"CARLINA_HTTP_ADDRESS": "localhost"}, wantErr: "host:port"},
 		{name: "port", values: map[string]string{"CARLINA_HTTP_ADDRESS": "localhost:70000"}, wantErr: "port"},
 		{name: "duration", values: map[string]string{"CARLINA_HTTP_READ_TIMEOUT": "soon"}, wantErr: "Go duration"},
-		{name: "credential authority timeout too short", values: map[string]string{"CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT": "999ms"}, wantErr: "CREDENTIAL_AUTHORITY_TIMEOUT"},
-		{name: "credential authority timeout too long", values: map[string]string{"CARLINA_CREDENTIAL_AUTHORITY_TIMEOUT": "121s"}, wantErr: "CREDENTIAL_AUTHORITY_TIMEOUT"},
 		{name: "log format", values: map[string]string{"CARLINA_LOG_FORMAT": "pretty"}, wantErr: "CARLINA_LOG_FORMAT"},
 		{name: "staging database", values: map[string]string{"CARLINA_ENVIRONMENT": "staging"}, wantErr: "CARLINA_DATABASE_URL"},
 		{name: "database max", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "0"}, wantErr: "MAX_CONNECTIONS"},
@@ -322,11 +290,7 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "login failures", values: map[string]string{"CARLINA_AUTH_LOGIN_FAILURE_LIMIT": "1"}, wantErr: "FAILURE_LIMIT"},
 		{name: "password concurrency", values: map[string]string{"CARLINA_AUTH_PASSWORD_CONCURRENCY": "0"}, wantErr: "PASSWORD_CONCURRENCY"},
 		{name: "login lock", values: map[string]string{"CARLINA_AUTH_LOGIN_LOCK_DURATION": "10s"}, wantErr: "LOCK_DURATION"},
-		{name: "credential key ID", values: map[string]string{"CARLINA_CREDENTIAL_KEY_FILE": "key", "CARLINA_CREDENTIAL_KEY_ID": "Bad Key"}, wantErr: "CREDENTIAL_KEY_ID"},
-		{name: "previous credential manifest needs active key", values: map[string]string{"CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE": "keys.json"}, wantErr: "PREVIOUS_KEYS_FILE requires"},
-		{name: "previous credential manifest path", values: map[string]string{"CARLINA_CREDENTIAL_KEY_FILE": "key", "CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE": "."}, wantErr: "PREVIOUS_KEYS_FILE"},
 		{name: "production active credential key reference", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_PUBLIC_URL": "https://gallery.example.com", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CREDENTIAL_KEY_FILE must be an absolute"},
-		{name: "production previous credential manifest reference", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_PUBLIC_URL": "https://gallery.example.com", "CARLINA_CREDENTIAL_KEY_FILE": "/var/lib/carlina/key", "CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE": "keys.json"}, wantErr: "PREVIOUS_KEYS_FILE must be an absolute"},
 		{name: "production upload spool reference", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_PUBLIC_URL": "https://gallery.example.com", "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "upload-spool"}, wantErr: "BROWSER_UPLOAD_SPOOL_DIRECTORY must be an absolute"},
 	}
 

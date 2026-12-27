@@ -1244,7 +1244,6 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	ensureCatalogVisibilityCredentialAuthority(t, ctx, tx)
 	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://scale.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -1258,8 +1257,8 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version)
-		VALUES($1::uuid,'app_password',$2,repeat('n',12)::bytea,repeat('c',17)::bytea,1)`, connectorAccountID, catalogVisibilityCredentialKeyID); err != nil {
+		INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext)
+		VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.QueryRow(ctx, `

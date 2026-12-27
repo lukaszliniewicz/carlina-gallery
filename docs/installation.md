@@ -114,6 +114,27 @@ scripts/restore.sh /mnt/backup/gallery
 
 It refuses to touch a gallery that already has an account.
 
+## If the encryption key is lost
+
+The gallery encrypts the app passwords of connected Nextcloud accounts and the API
+keys of AI services. The key is the file `credential.key` in the gallery's data. It
+is created at the first start and is part of every backup.
+
+Without this file, or with one from another gallery, the gallery does not start and
+says so in its log. If you have a backup, put the file back from there, where it is
+`data/credential.key`. If not, let the gallery forget what it can no longer read:
+
+```sh
+docker compose stop gallery
+docker compose run --rm gallery forget-secrets --yes
+docker compose up --detach
+```
+
+Photos, albums, tags, folders and accounts stay. Afterwards everybody connects their
+Nextcloud account again in the settings, and you enter the API keys again. The old app
+passwords stay valid until you delete them in Nextcloud, under **Security** in the
+personal settings. Without `--yes` the command only tells you what it would do.
+
 ## When something is wrong
 
 `docker compose ps` shows whether both containers are healthy, and

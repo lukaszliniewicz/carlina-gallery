@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -887,11 +886,7 @@ func insertRuntimeConfigSession(t *testing.T, ctx context.Context, pool *pgxpool
 
 func newRuntimeConfigIntegrationService(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (*Service, *settings.Repository) {
 	t.Helper()
-	cipher, err := identity.NewCredentialCipher("runtimeconfig-test-key", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -899,14 +894,7 @@ func newRuntimeConfigIntegrationService(t *testing.T, ctx context.Context, pool 
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialKeyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := credentialKeyService.Synchronize(ctx); err != nil {
-		t.Fatal(err)
-	}
-	settingsRepository, err := settings.NewRepository(pool, keyring)
+	settingsRepository, err := settings.NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}

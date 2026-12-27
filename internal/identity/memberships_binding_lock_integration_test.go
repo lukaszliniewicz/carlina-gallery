@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -140,38 +139,17 @@ func newBindingLockIdentityFixture(t *testing.T, ctx context.Context, pool *pgxp
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := NewCredentialCipher("binding-lock", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := NewCredentialKeyring(cipher)
+	cipher, err := NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	repository, err := NewWithOptions(pool, hasher, SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{CredentialKeyring: keyring})
+	}, RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var previousCredentialKeyID pgtype.Text
-	var previousCredentialGeneration int64
-	if err := pool.QueryRow(ctx, `
-		SELECT credential_active_key_id, credential_key_generation
-		FROM carlina.installation
-		WHERE singleton
-	`).Scan(&previousCredentialKeyID, &previousCredentialGeneration); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.installation
-		SET credential_active_key_id = $1, credential_key_generation = 1
-		WHERE singleton
-	`, cipher.KeyID()); err != nil {
-		t.Fatal(err)
-	}
-
 	var storeID, libraryID, adminID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
@@ -203,11 +181,6 @@ func newBindingLockIdentityFixture(t *testing.T, ctx context.Context, pool *pgxp
 		t.Helper()
 		cleanupContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = pool.Exec(cleanupContext, `
-			UPDATE carlina.installation
-			SET credential_active_key_id = $1, credential_key_generation = $2
-			WHERE singleton
-		`, previousCredentialKeyID, previousCredentialGeneration)
 		_, _ = pool.Exec(cleanupContext, `
 			DELETE FROM carlina.audit_events
 			WHERE actor_user_id = $1::uuid OR subject_id = $1

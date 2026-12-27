@@ -456,7 +456,7 @@ func TestSchema57ProjectionVisibilityMutationMatrixPostgreSQL(t *testing.T) {
 	}
 	mutate("source_object_observation", `UPDATE carlina.source_objects SET etag=etag||'-v2' WHERE source_object_id=$1::uuid`, fixture.SourceObjectID)
 	credentialID := fixture.CredentialID
-	mutate("credential_update", `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=envelope_version+1 WHERE credential_id=$1::uuid`, credentialID)
+	mutate("credential_update", `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, credentialID)
 	mutate("credential_delete", `DELETE FROM carlina.connector_credentials WHERE credential_id=$1::uuid`, credentialID)
 	mutate("source_asset_delete", `DELETE FROM carlina.source_assets WHERE source_object_id=$1::uuid`, fixture.SourceObjectID)
 	mutate("source_asset_insert", `

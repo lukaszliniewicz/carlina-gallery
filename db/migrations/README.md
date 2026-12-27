@@ -51,7 +51,7 @@ Early milestone overview (1–28; migration files are the authoritative full set
     generation; optimistic envelope versions and terminal clearing across
     runtime, connector, Login Flow, and cleanup secrets; generation
     attestations; restore-gated append-only retirement; and database triggers
-    that fence stale or out-of-order key writers.
+    that fence stale or out-of-order key writers (replaced by one key in 104).
 16. immutable setup-seeded Nextcloud allowed origins plus a versioned active
     server revision and installation pointer. API and source workers resolve
     this database authority; the process environment is no longer an active

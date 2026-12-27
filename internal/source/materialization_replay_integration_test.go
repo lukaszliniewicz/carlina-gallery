@@ -10,10 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -111,25 +109,6 @@ func TestPlanRestoredMaterializationReplaysHistoricalCachedRevisionAgainstPostgr
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	var mutationID string
 	if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&mutationID); err != nil {
-		t.Fatal(err)
-	}
-	jobRepository, err := jobs.New(pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cipher, err := identity.NewCredentialCipher("materialization-replay", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keyService.Synchronize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	fixture := createMaterializationReplayFixtureWithMutation(t, ctx, transaction, true, mutationID)
@@ -481,19 +460,12 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 			VALUES ($1::uuid, $2::uuid, 'owner')`, fixture.libraryID, fixture.userID); err != nil {
 			t.Fatal(err)
 		}
-		var activeCredentialKeyID string
-		if err := transaction.QueryRow(ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton`).Scan(&activeCredentialKeyID); err != nil {
-			t.Fatal(err)
-		}
-		if activeCredentialKeyID == "" {
-			t.Fatal("credential key authority did not expose an active key")
-		}
 		if err := transaction.QueryRow(ctx, `
 			INSERT INTO carlina.connector_credentials (
-				connector_account_id, secret_kind, key_id, nonce, ciphertext
+				connector_account_id, secret_kind, nonce, ciphertext
 			)
-			VALUES ($1::uuid, 'app_password', $2, decode(repeat('a', 24), 'hex'), decode(repeat('b', 36), 'hex'))
-			RETURNING credential_id::text`, fixture.connectorID, activeCredentialKeyID).Scan(&fixture.credentialID); err != nil {
+			VALUES ($1::uuid, 'app_password', decode(repeat('a', 24), 'hex'), decode(repeat('b', 36), 'hex'))
+			RETURNING credential_id::text`, fixture.connectorID).Scan(&fixture.credentialID); err != nil {
 			t.Fatal(err)
 		}
 		if err := transaction.QueryRow(ctx, `

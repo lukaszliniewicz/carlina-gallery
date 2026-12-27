@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 )
@@ -101,7 +102,7 @@ type PendingNextcloudCredentialCleanup struct {
 
 func (repository *Repository) CreateNextcloudFlow(ctx context.Context, session *Session, fence nextcloudorigin.Fence, expectedServerURL,
 	loginURL, pollURL string, pollToken []byte, requestID string) (NextcloudFlow, string, error) {
-	if repository.credentialKeys == nil {
+	if repository.credentialCipher == nil {
 		return NextcloudFlow{}, "", fmt.Errorf("Nextcloud credential encryption is not configured")
 	}
 	if err := validateExternalURL(expectedServerURL, 2048); err != nil {
@@ -146,13 +147,9 @@ func (repository *Repository) CreateNextcloudFlow(ctx context.Context, session *
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(112835336358537091)`); err != nil {
 		return NextcloudFlow{}, "", fmt.Errorf("lock Nextcloud flow start limiter: %w", err)
 	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return NextcloudFlow{}, "", err
-	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_login_flows
-		SET state = 'expired', completed_at = $1, key_id = NULL, nonce = NULL,
-			poll_token_ciphertext = NULL, envelope_version = envelope_version + 1
+		SET state = 'expired', completed_at = $1, nonce = NULL, poll_token_ciphertext = NULL
 		WHERE state = 'pending' AND expires_at <= $1`, now); err != nil {
 		return NextcloudFlow{}, "", fmt.Errorf("expire old Nextcloud flows: %w", err)
 	}
@@ -199,19 +196,18 @@ func (repository *Repository) CreateNextcloudFlow(ctx context.Context, session *
 	if err != nil {
 		return NextcloudFlow{}, "", err
 	}
-	envelope, err := repository.credentialKeys.Seal(nextcloudFlowPurpose(flowID), pollToken)
+	nonce, ciphertext, err := repository.credentialCipher.Seal(nextcloudFlowPurpose(flowID), pollToken)
 	if err != nil {
 		return NextcloudFlow{}, "", fmt.Errorf("encrypt Nextcloud poll token: %w", err)
 	}
-	defer envelope.Wipe()
 	expiresAt := now.Add(nextcloudFlowTTL)
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.nextcloud_login_flows
-			(flow_id, origin_revision_id, browser_secret_hash, expected_server_url, login_url, poll_url, key_id,
-			 nonce, poll_token_ciphertext, envelope_version, initiated_by_session, created_at, expires_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, 1, NULLIF($10, '')::uuid, $11, $12)`,
-		flowID, fence.OriginRevisionID, browserHash, expectedServerURL, loginURL, pollURL, envelope.KeyID, envelope.Nonce,
-		envelope.Ciphertext, actorSessionID, now, expiresAt); err != nil {
+			(flow_id, origin_revision_id, browser_secret_hash, expected_server_url, login_url, poll_url,
+			 nonce, poll_token_ciphertext, initiated_by_session, created_at, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, $10, $11)`,
+		flowID, fence.OriginRevisionID, browserHash, expectedServerURL, loginURL, pollURL, nonce, ciphertext,
+		actorSessionID, now, expiresAt); err != nil {
 		return NextcloudFlow{}, "", fmt.Errorf("store Nextcloud login flow: %w", err)
 	}
 	if err := insertAudit(ctx, transaction, actorUserID, actorSessionID, "connector.nextcloud_flow_started",
@@ -237,9 +233,6 @@ func (repository *Repository) CancelNextcloudFlow(ctx context.Context, current *
 		return fmt.Errorf("begin Nextcloud flow cancellation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 
 	var initiated pgtype.Text
 	var state string
@@ -293,8 +286,7 @@ func (repository *Repository) CancelNextcloudFlow(ctx context.Context, current *
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_login_flows
 		SET state = 'cancelled', completed_at = $2, failure_code = NULL,
-			key_id = NULL, nonce = NULL, poll_token_ciphertext = NULL,
-			envelope_version = envelope_version + 1
+			nonce = NULL, poll_token_ciphertext = NULL
 		WHERE flow_id = $1::uuid AND state = 'pending'`, flowID, now)
 	if err != nil {
 		return fmt.Errorf("cancel Nextcloud login flow: %w", err)
@@ -315,7 +307,7 @@ func (repository *Repository) CancelNextcloudFlow(ctx context.Context, current *
 
 func (repository *Repository) AcquireNextcloudFlow(ctx context.Context, current *Session, flowID,
 	browserSecret string) (NextcloudPoll, error) {
-	if repository.credentialKeys == nil || !uuidPattern.MatchString(flowID) || !validOpaqueSecret(browserSecret) {
+	if repository.credentialCipher == nil || !uuidPattern.MatchString(flowID) || !validOpaqueSecret(browserSecret) {
 		return NextcloudPoll{}, ErrUnauthenticated
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -323,22 +315,18 @@ func (repository *Repository) AcquireNextcloudFlow(ctx context.Context, current 
 		return NextcloudPoll{}, fmt.Errorf("begin Nextcloud poll: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return NextcloudPoll{}, err
-	}
 	var poll NextcloudPoll
-	var keyID pgtype.Text
 	var state string
 	var nonce, ciphertext []byte
 	var initiated pgtype.Text
 	var attemptCount int
 	err = transaction.QueryRow(ctx, `
-		SELECT origin_revision_id::text, expected_server_url, poll_url, key_id, nonce, poll_token_ciphertext,
+		SELECT origin_revision_id::text, expected_server_url, poll_url, nonce, poll_token_ciphertext,
 			initiated_by_session::text, state, attempt_count, expires_at
 		FROM carlina.nextcloud_login_flows
 		WHERE flow_id = $1::uuid AND browser_secret_hash = $2
 		FOR UPDATE`, flowID, hashSecret(browserSecret)).Scan(
-		&poll.OriginRevisionID, &poll.ExpectedServerURL, &poll.PollURL, &keyID, &nonce, &ciphertext,
+		&poll.OriginRevisionID, &poll.ExpectedServerURL, &poll.PollURL, &nonce, &ciphertext,
 		&initiated, &state, &attemptCount, &poll.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NextcloudPoll{}, ErrUnauthenticated
@@ -356,8 +344,7 @@ func (repository *Repository) AcquireNextcloudFlow(ctx context.Context, current 
 	if !poll.ExpiresAt.After(now) {
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.nextcloud_login_flows
-			SET state = 'expired', completed_at = $2, key_id = NULL, nonce = NULL,
-				poll_token_ciphertext = NULL, envelope_version = envelope_version + 1
+			SET state = 'expired', completed_at = $2, nonce = NULL, poll_token_ciphertext = NULL
 			WHERE flow_id = $1::uuid AND state = 'pending'`, flowID, now); err != nil {
 			return NextcloudPoll{}, fmt.Errorf("expire Nextcloud login flow: %w", err)
 		}
@@ -404,7 +391,7 @@ func (repository *Repository) AcquireNextcloudFlow(ctx context.Context, current 
 	if err := transaction.Commit(ctx); err != nil {
 		return NextcloudPoll{}, fmt.Errorf("commit Nextcloud poll attempt: %w", err)
 	}
-	poll.PollToken, err = repository.credentialKeys.Open(nextcloudFlowPurpose(flowID), keyID.String, nonce, ciphertext)
+	poll.PollToken, err = repository.credentialCipher.Open(nextcloudFlowPurpose(flowID), nonce, ciphertext)
 	if err != nil {
 		return NextcloudPoll{}, fmt.Errorf("decrypt Nextcloud poll token: %w", err)
 	}
@@ -424,14 +411,11 @@ func (repository *Repository) FailNextcloudFlow(ctx context.Context, fence nextc
 	if err := nextcloudorigin.Revalidate(ctx, transaction, fence); err != nil {
 		return ErrConflict
 	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	now := repository.now().UTC()
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_login_flows
-		SET state = 'failed', completed_at = $2, failure_code = $3, key_id = NULL, nonce = NULL,
-			poll_token_ciphertext = NULL, envelope_version = envelope_version + 1
+		SET state = 'failed', completed_at = $2, failure_code = $3, nonce = NULL,
+			poll_token_ciphertext = NULL
 		WHERE flow_id = $1::uuid AND state = 'pending'`, poll.FlowID, now, code)
 	if err != nil {
 		return fmt.Errorf("fail Nextcloud login flow: %w", err)
@@ -465,7 +449,7 @@ func (repository *Repository) CompleteNextcloudFlow(ctx context.Context, fence n
 
 func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fence nextcloudorigin.Fence, poll NextcloudPoll,
 	accountInput NextcloudAccountInput, appPassword []byte, clientLabel, requestID string) (ConnectorAccount, *IssuedSession, error) {
-	if repository.credentialKeys == nil || !uuidPattern.MatchString(poll.FlowID) ||
+	if repository.credentialCipher == nil || !uuidPattern.MatchString(poll.FlowID) ||
 		(poll.Intent != NextcloudFlowIntentLink && poll.Intent != NextcloudFlowIntentLogin) ||
 		poll.OriginRevisionID == "" || poll.OriginRevisionID != fence.OriginRevisionID ||
 		accountInput.ServerURL != fence.CanonicalOrigin {
@@ -498,9 +482,6 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fen
 			return ConnectorAccount{}, nil, err
 		}
 		return ConnectorAccount{}, nil, ErrConflict
-	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return ConnectorAccount{}, nil, err
 	}
 	now := repository.now().UTC()
 	var state, flowOriginRevisionID, expectedServer string
@@ -622,16 +603,15 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fen
 	}
 
 	credentialUnchanged := false
-	var activeKeyID string
 	var activeNonce, activeCiphertext []byte
 	activeErr := transaction.QueryRow(ctx, `
-		SELECT key_id, nonce, ciphertext
+		SELECT nonce, ciphertext
 		FROM carlina.connector_credentials
 		WHERE connector_account_id = $1::uuid AND secret_kind = 'app_password' AND state = 'active'
-		FOR UPDATE`, connector.ID).Scan(&activeKeyID, &activeNonce, &activeCiphertext)
+		FOR UPDATE`, connector.ID).Scan(&activeNonce, &activeCiphertext)
 	if activeErr == nil {
-		activePassword, openErr := repository.credentialKeys.Open(
-			nextcloudCredentialPurpose(connector.ID), activeKeyID, activeNonce, activeCiphertext)
+		activePassword, openErr := repository.credentialCipher.Open(
+			nextcloudCredentialPurpose(connector.ID), activeNonce, activeCiphertext)
 		wipeSecretBytes(activeNonce)
 		wipeSecretBytes(activeCiphertext)
 		if openErr != nil {
@@ -655,11 +635,10 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fen
 			return ConnectorAccount{}, nil, fmt.Errorf("refresh unchanged Nextcloud credential: %w", err)
 		}
 	} else {
-		envelope, err := repository.credentialKeys.Seal(nextcloudCredentialPurpose(connector.ID), appPassword)
+		nonce, ciphertext, err := repository.credentialCipher.Seal(nextcloudCredentialPurpose(connector.ID), appPassword)
 		if err != nil {
 			return ConnectorAccount{}, nil, fmt.Errorf("encrypt Nextcloud app password: %w", err)
 		}
-		defer envelope.Wipe()
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.connector_credentials
 			SET state = 'superseded', revoked_at = $2
@@ -669,9 +648,9 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fen
 		}
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.connector_credentials
-				(connector_account_id, secret_kind, key_id, nonce, ciphertext, envelope_version, state, created_at)
-			VALUES ($1::uuid, 'app_password', $2, $3, $4, 1, 'active', $5)`, connector.ID,
-			envelope.KeyID, envelope.Nonce, envelope.Ciphertext, now); err != nil {
+				(connector_account_id, secret_kind, nonce, ciphertext, state, created_at)
+			VALUES ($1::uuid, 'app_password', $2, $3, 'active', $4)`, connector.ID,
+			nonce, ciphertext, now); err != nil {
 			if isNextcloudDuplicate(err) {
 				return ConnectorAccount{}, nil, ErrConflict
 			}
@@ -680,8 +659,8 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, fen
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_login_flows
-		SET state = 'completed', completed_at = $2, failure_code = NULL, key_id = NULL, nonce = NULL,
-			poll_token_ciphertext = NULL, envelope_version = envelope_version + 1
+		SET state = 'completed', completed_at = $2, failure_code = NULL, nonce = NULL,
+			poll_token_ciphertext = NULL
 		WHERE flow_id = $1::uuid AND state = 'pending'`, poll.FlowID, now); err != nil {
 		return ConnectorAccount{}, nil, fmt.Errorf("complete Nextcloud flow: %w", err)
 	}
@@ -752,7 +731,7 @@ func (repository *Repository) ListConnectorAccounts(ctx context.Context, userID 
 
 func (repository *Repository) LoadNextcloudCredential(ctx context.Context, session Session,
 	connectorID string) (ConnectorCredential, error) {
-	if repository.credentialKeys == nil || !uuidPattern.MatchString(session.ID) || !uuidPattern.MatchString(session.User.ID) ||
+	if repository.credentialCipher == nil || !uuidPattern.MatchString(session.ID) || !uuidPattern.MatchString(session.User.ID) ||
 		!uuidPattern.MatchString(connectorID) {
 		return ConnectorCredential{}, ErrUnauthenticated
 	}
@@ -761,7 +740,7 @@ func (repository *Repository) LoadNextcloudCredential(ctx context.Context, sessi
 		SELECT c.connector_account_id::text, c.provider, c.origin_revision_id::text, c.server_url, c.external_subject,
 			c.login_name, COALESCE(c.display_name, ''), c.capabilities, c.state,
 			c.created_at, c.verified_at, c.updated_at,
-			c.login_name, k.key_id, k.nonce, k.ciphertext
+			c.login_name, k.nonce, k.ciphertext
 		FROM carlina.connector_accounts AS c
 		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
 		JOIN carlina.sessions AS s ON s.user_id = c.user_id
@@ -780,7 +759,7 @@ func (repository *Repository) LoadNextcloudCredential(ctx context.Context, sessi
 // credential to remain active at the instant the envelope is opened.
 func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Context,
 	connectorID string) (ConnectorCredential, error) {
-	if repository.credentialKeys == nil || !uuidPattern.MatchString(connectorID) {
+	if repository.credentialCipher == nil || !uuidPattern.MatchString(connectorID) {
 		return ConnectorCredential{}, ErrForbidden
 	}
 	now := repository.now().UTC()
@@ -788,7 +767,7 @@ func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Conte
 		SELECT c.connector_account_id::text, c.provider, c.origin_revision_id::text, c.server_url, c.external_subject,
 			c.login_name, COALESCE(c.display_name, ''), c.capabilities, c.state,
 			c.created_at, c.verified_at, c.updated_at,
-			c.login_name, k.key_id, k.nonce, k.ciphertext
+			c.login_name, k.nonce, k.ciphertext
 		FROM carlina.connector_accounts AS c
 		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
 		JOIN carlina.users AS u ON u.user_id = c.user_id
@@ -802,24 +781,23 @@ func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Conte
 // by a durable source-mutation hold. Superseded is allowed only here: ordinary
 // worker loading remains active-only.
 func (repository *Repository) LoadNextcloudCredentialForPinnedMutation(ctx context.Context, connectorID, credentialID string) (ConnectorCredential, error) {
-	if repository.credentialKeys == nil || !uuidPattern.MatchString(connectorID) || !uuidPattern.MatchString(credentialID) {
+	if repository.credentialCipher == nil || !uuidPattern.MatchString(connectorID) || !uuidPattern.MatchString(credentialID) {
 		return ConnectorCredential{}, ErrForbidden
 	}
-	row := repository.pool.QueryRow(ctx, `SELECT c.connector_account_id::text,c.provider,c.origin_revision_id::text,c.server_url,c.external_subject,c.login_name,COALESCE(c.display_name,''),c.capabilities,c.state,c.created_at,c.verified_at,c.updated_at,c.login_name,k.key_id,k.nonce,k.ciphertext FROM carlina.connector_accounts c JOIN carlina.connector_credentials k ON k.connector_account_id=c.connector_account_id WHERE c.connector_account_id=$1::uuid AND c.provider='nextcloud' AND c.state='active' AND k.credential_id=$2::uuid AND k.secret_kind='app_password' AND k.state IN ('active','superseded') AND k.key_id IS NOT NULL AND k.nonce IS NOT NULL AND k.ciphertext IS NOT NULL`, connectorID, credentialID)
+	row := repository.pool.QueryRow(ctx, `SELECT c.connector_account_id::text,c.provider,c.origin_revision_id::text,c.server_url,c.external_subject,c.login_name,COALESCE(c.display_name,''),c.capabilities,c.state,c.created_at,c.verified_at,c.updated_at,c.login_name,k.nonce,k.ciphertext FROM carlina.connector_accounts c JOIN carlina.connector_credentials k ON k.connector_account_id=c.connector_account_id WHERE c.connector_account_id=$1::uuid AND c.provider='nextcloud' AND c.state='active' AND k.credential_id=$2::uuid AND k.secret_kind='app_password' AND k.state IN ('active','superseded')`, connectorID, credentialID)
 	return repository.openNextcloudCredential(ctx, row, connectorID, repository.now().UTC())
 }
 
 func (repository *Repository) openNextcloudCredential(ctx context.Context, row pgx.Row, connectorID string,
 	now time.Time) (ConnectorCredential, error) {
 	var credential ConnectorCredential
-	var keyID string
 	var nonce, ciphertext []byte
 	var capabilityDocument []byte
 	err := row.Scan(&credential.Account.ID, &credential.Account.Provider, &credential.Account.OriginRevisionID, &credential.Account.ServerURL,
 		&credential.Account.ExternalSubject, &credential.Account.LoginName, &credential.Account.DisplayName,
 		&capabilityDocument, &credential.Account.State, &credential.Account.CreatedAt,
 		&credential.Account.VerifiedAt, &credential.Account.UpdatedAt,
-		&credential.LoginName, &keyID, &nonce, &ciphertext)
+		&credential.LoginName, &nonce, &ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ConnectorCredential{}, ErrForbidden
 	}
@@ -831,7 +809,7 @@ func (repository *Repository) openNextcloudCredential(ctx context.Context, row p
 	if err := json.Unmarshal(capabilityDocument, &credential.Account.Capabilities); err != nil {
 		return ConnectorCredential{}, fmt.Errorf("decode connector capabilities: %w", err)
 	}
-	credential.AppPassword, err = repository.credentialKeys.Open(nextcloudCredentialPurpose(connectorID), keyID, nonce, ciphertext)
+	credential.AppPassword, err = repository.credentialCipher.Open(nextcloudCredentialPurpose(connectorID), nonce, ciphertext)
 	if err != nil {
 		return ConnectorCredential{}, fmt.Errorf("decrypt Nextcloud app password: %w", err)
 	}
@@ -839,25 +817,12 @@ func (repository *Repository) openNextcloudCredential(ctx context.Context, row p
 	return credential, nil
 }
 
-// touchNextcloudCredentialLastUsed retains the existing best-effort behavior:
-// a read remains successful when the timestamp cannot be persisted. It still
-// takes installation before the protected credential row, because migration
-// triggers take the same lock for every credential update.
+// touchNextcloudCredentialLastUsed records when a password was last used. A
+// read stays successful when the time cannot be stored.
 func (repository *Repository) touchNextcloudCredentialLastUsed(ctx context.Context, connectorID string, now time.Time) {
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if repository.lockCredentialKeyAuthority(ctx, transaction) != nil {
-		return
-	}
-	if _, err := transaction.Exec(ctx, `
+	_, _ = repository.pool.Exec(ctx, `
 		UPDATE carlina.connector_credentials SET last_used_at = $2
-		WHERE connector_account_id = $1::uuid AND secret_kind = 'app_password' AND state = 'active'`, connectorID, now); err != nil {
-		return
-	}
-	_ = transaction.Commit(ctx)
+		WHERE connector_account_id = $1::uuid AND secret_kind = 'app_password' AND state = 'active'`, connectorID, now)
 }
 
 func (repository *Repository) RevokeNextcloudConnector(ctx context.Context, session Session,
@@ -882,9 +847,6 @@ func (repository *Repository) revokeNextcloudConnectorOnce(ctx context.Context, 
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	if err := LockNextcloudConnectorMutation(ctx, transaction, connectorID); err != nil {
-		return err
-	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
 		return err
 	}
 	now := repository.now().UTC()
@@ -1003,7 +965,7 @@ func lockNextcloudConnectorSourceBindings(ctx context.Context, transaction pgx.T
 // internal service operation, not a user-facing authorization surface.
 func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Context, connectorID string,
 	limit int) ([]RetiredConnectorCredential, error) {
-	if repository.credentialKeys == nil {
+	if repository.credentialCipher == nil {
 		return nil, fmt.Errorf("Nextcloud credential encryption is not configured")
 	}
 	if (connectorID != "" && !uuidPattern.MatchString(connectorID)) || limit < 1 || limit > 100 {
@@ -1011,7 +973,7 @@ func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Contex
 	}
 	rows, err := repository.pool.Query(ctx, `
 		SELECT k.credential_id::text, k.connector_account_id::text, c.origin_revision_id::text, c.server_url, c.login_name,
-			k.key_id, k.nonce, k.ciphertext
+			k.nonce, k.ciphertext
 		FROM carlina.connector_credentials AS k
 		JOIN carlina.connector_accounts AS c ON c.connector_account_id = k.connector_account_id
 		WHERE c.provider = 'nextcloud' AND k.secret_kind = 'app_password' AND k.state = 'superseded'
@@ -1026,15 +988,14 @@ func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Contex
 	credentials := make([]RetiredConnectorCredential, 0)
 	for rows.Next() {
 		var credential RetiredConnectorCredential
-		var keyID string
 		var nonce, ciphertext []byte
 		if err := rows.Scan(&credential.CredentialID, &credential.ConnectorID, &credential.OriginRevisionID, &credential.ServerURL,
-			&credential.LoginName, &keyID, &nonce, &ciphertext); err != nil {
+			&credential.LoginName, &nonce, &ciphertext); err != nil {
 			clearRetiredCredentials(credentials)
 			return nil, fmt.Errorf("scan retired Nextcloud credential: %w", err)
 		}
-		credential.AppPassword, err = repository.credentialKeys.Open(
-			nextcloudCredentialPurpose(credential.ConnectorID), keyID, nonce, ciphertext)
+		credential.AppPassword, err = repository.credentialCipher.Open(
+			nextcloudCredentialPurpose(credential.ConnectorID), nonce, ciphertext)
 		wipeSecretBytes(nonce)
 		wipeSecretBytes(ciphertext)
 		if err != nil {
@@ -1062,34 +1023,23 @@ func (repository *Repository) MarkRetiredNextcloudCredentialRevoked(ctx context.
 	if err := nextcloudorigin.Revalidate(ctx, transaction, fence); err != nil {
 		return ErrConflict
 	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 
 	var state string
-	var envelopeVersion int64
-	var keyID pgtype.Text
-	var nonce, ciphertext []byte
 	err = transaction.QueryRow(ctx, `
-		SELECT credential.state, credential.envelope_version, credential.key_id, credential.nonce, credential.ciphertext
+		SELECT credential.state
 		FROM carlina.connector_credentials AS credential
 		JOIN carlina.connector_accounts AS account ON account.connector_account_id=credential.connector_account_id
 		WHERE credential.credential_id = $1::uuid AND credential.secret_kind = 'app_password'
 		  AND account.provider='nextcloud' AND account.origin_revision_id=$2::uuid
-		FOR UPDATE OF credential, account`, credentialID, fence.OriginRevisionID).Scan(&state, &envelopeVersion, &keyID, &nonce, &ciphertext)
+		FOR UPDATE OF credential, account`, credentialID, fence.OriginRevisionID).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	}
 	if err != nil {
 		return fmt.Errorf("lock retired Nextcloud credential: %w", err)
 	}
-	defer wipeSecretBytes(nonce)
-	defer wipeSecretBytes(ciphertext)
 	if state == "revoked" {
-		if !keyID.Valid && nonce == nil && ciphertext == nil {
-			return nil
-		}
-		return ErrConflict
+		return nil
 	}
 	if state != "superseded" {
 		return ErrConflict
@@ -1100,10 +1050,8 @@ func (repository *Repository) MarkRetiredNextcloudCredentialRevoked(ctx context.
 	}
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.connector_credentials
-		SET state = 'revoked', key_id = NULL, nonce = NULL, ciphertext = NULL,
-			envelope_version = envelope_version + 1, revoked_at = clock_timestamp()
-		WHERE credential_id = $1::uuid AND secret_kind = 'app_password' AND state = 'superseded'
-			AND envelope_version = $2`, credentialID, envelopeVersion)
+		SET state = 'revoked', nonce = NULL, ciphertext = NULL, revoked_at = clock_timestamp()
+		WHERE credential_id = $1::uuid AND secret_kind = 'app_password' AND state = 'superseded'`, credentialID)
 	if err != nil {
 		return fmt.Errorf("mark retired Nextcloud credential revoked: %w", err)
 	}
@@ -1126,7 +1074,7 @@ func clearRetiredCredentials(credentials []RetiredConnectorCredential) {
 
 func (repository *Repository) EnqueueNextcloudCredentialCleanup(ctx context.Context, originRevisionID, serverURL, loginName string,
 	appPassword []byte, reason string) error {
-	if repository.credentialKeys == nil {
+	if repository.credentialCipher == nil {
 		return fmt.Errorf("Nextcloud credential encryption is not configured")
 	}
 	if err := validateExternalURL(serverURL, 2048); err != nil {
@@ -1145,24 +1093,20 @@ func (repository *Repository) EnqueueNextcloudCredentialCleanup(ctx context.Cont
 		return fmt.Errorf("begin Nextcloud credential cleanup enqueue: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	var cleanupID string
 	if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&cleanupID); err != nil {
 		return fmt.Errorf("allocate Nextcloud cleanup identity: %w", err)
 	}
-	envelope, err := repository.credentialKeys.Seal(nextcloudCleanupPurpose(cleanupID), appPassword)
+	nonce, ciphertext, err := repository.credentialCipher.Seal(nextcloudCleanupPurpose(cleanupID), appPassword)
 	if err != nil {
 		return fmt.Errorf("encrypt Nextcloud cleanup credential: %w", err)
 	}
-	defer envelope.Wipe()
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.nextcloud_credential_cleanups
-			(cleanup_id, origin_revision_id, server_url, login_name, secret_hash, reason, key_id, nonce, ciphertext, envelope_version)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, 1)
+			(cleanup_id, origin_revision_id, server_url, login_name, secret_hash, reason, nonce, ciphertext)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (secret_hash) DO NOTHING`, cleanupID, originRevisionID, serverURL, loginName, hashSecretBytes(appPassword), reason,
-		envelope.KeyID, envelope.Nonce, envelope.Ciphertext); err != nil {
+		nonce, ciphertext); err != nil {
 		return fmt.Errorf("enqueue Nextcloud credential cleanup: %w", err)
 	}
 	if err := transaction.Commit(ctx); err != nil {
@@ -1173,7 +1117,7 @@ func (repository *Repository) EnqueueNextcloudCredentialCleanup(ctx context.Cont
 
 func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context.Context,
 	limit int) ([]PendingNextcloudCredentialCleanup, error) {
-	if repository.credentialKeys == nil {
+	if repository.credentialCipher == nil {
 		return nil, fmt.Errorf("Nextcloud credential encryption is not configured")
 	}
 	if limit < 1 || limit > 100 {
@@ -1181,7 +1125,7 @@ func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context
 	}
 	rows, err := repository.pool.Query(ctx, `
 		SELECT cleanup_id::text, origin_revision_id::text, server_url, login_name, cleanup_scope,
-		       COALESCE(origin_validation_attempt_id::text,''), secret_hash, key_id, nonce, ciphertext
+		       COALESCE(origin_validation_attempt_id::text,''), secret_hash, nonce, ciphertext
 		FROM carlina.nextcloud_credential_cleanups
 		WHERE state = 'pending' AND next_attempt_at <= clock_timestamp()
 		  AND (cleanup_scope='connector' OR (cleanup_scope='origin_validation'
@@ -1195,11 +1139,10 @@ func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context
 	cleanups := make([]PendingNextcloudCredentialCleanup, 0)
 	for rows.Next() {
 		var cleanup PendingNextcloudCredentialCleanup
-		var keyID string
 		var expectedHash string
 		var nonce, ciphertext []byte
 		if err := rows.Scan(&cleanup.CleanupID, &cleanup.OriginRevisionID, &cleanup.ServerURL, &cleanup.LoginName,
-			&cleanup.CleanupScope, &cleanup.OriginValidationAttemptID, &expectedHash, &keyID, &nonce, &ciphertext); err != nil {
+			&cleanup.CleanupScope, &cleanup.OriginValidationAttemptID, &expectedHash, &nonce, &ciphertext); err != nil {
 			clearPendingCleanups(cleanups)
 			return nil, fmt.Errorf("scan pending Nextcloud credential cleanup: %w", err)
 		}
@@ -1211,7 +1154,7 @@ func (repository *Repository) LoadPendingNextcloudCredentialCleanups(ctx context
 			clearPendingCleanups(cleanups)
 			return nil, ErrConflict
 		}
-		cleanup.AppPassword, err = repository.credentialKeys.Open(nextcloudCleanupPurpose(cleanup.CleanupID), keyID, nonce, ciphertext)
+		cleanup.AppPassword, err = repository.credentialCipher.Open(nextcloudCleanupPurpose(cleanup.CleanupID), nonce, ciphertext)
 		wipeSecretBytes(nonce)
 		wipeSecretBytes(ciphertext)
 		if err != nil || subtle.ConstantTimeCompare([]byte(hashSecretBytes(cleanup.AppPassword)), []byte(expectedHash)) != 1 {
@@ -1240,41 +1183,29 @@ func (repository *Repository) MarkNextcloudCredentialCleanupComplete(ctx context
 	if err := nextcloudorigin.Revalidate(ctx, transaction, fence); err != nil {
 		return ErrConflict
 	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	var state string
-	var envelopeVersion int64
-	var keyID pgtype.Text
-	var nonce, ciphertext []byte
 	err = transaction.QueryRow(ctx, `
-		SELECT state, envelope_version, key_id, nonce, ciphertext
+		SELECT state
 		FROM carlina.nextcloud_credential_cleanups
 		WHERE cleanup_id = $1::uuid AND origin_revision_id=$2::uuid AND cleanup_scope='connector'
-		FOR UPDATE`, cleanupID, fence.OriginRevisionID).Scan(&state, &envelopeVersion, &keyID, &nonce, &ciphertext)
+		FOR UPDATE`, cleanupID, fence.OriginRevisionID).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	}
 	if err != nil {
 		return fmt.Errorf("lock Nextcloud credential cleanup: %w", err)
 	}
-	defer wipeSecretBytes(nonce)
-	defer wipeSecretBytes(ciphertext)
 	if state == "deleted" {
-		if !keyID.Valid && nonce == nil && ciphertext == nil {
-			return nil
-		}
-		return ErrConflict
+		return nil
 	}
 	if state != "pending" {
 		return ErrConflict
 	}
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_credential_cleanups
-		SET state = 'deleted', key_id = NULL, nonce = NULL, ciphertext = NULL,
-			envelope_version = envelope_version + 1, completed_at = clock_timestamp(),
+		SET state = 'deleted', nonce = NULL, ciphertext = NULL, completed_at = clock_timestamp(),
 			last_attempt_at = clock_timestamp(), last_error_code = NULL
-		WHERE cleanup_id = $1::uuid AND cleanup_scope='connector' AND state = 'pending' AND envelope_version = $2`, cleanupID, envelopeVersion)
+		WHERE cleanup_id = $1::uuid AND cleanup_scope='connector' AND state = 'pending'`, cleanupID)
 	if err != nil {
 		return fmt.Errorf("complete Nextcloud credential cleanup: %w", err)
 	}
@@ -1299,9 +1230,6 @@ func (repository *Repository) RecordNextcloudCredentialCleanupFailure(ctx contex
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	if err := nextcloudorigin.Revalidate(ctx, transaction, fence); err != nil {
 		return ErrConflict
-	}
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
 	}
 	result, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_credential_cleanups
@@ -1429,16 +1357,22 @@ func normalizeExternalProfile(displayName, email string) (string, string) {
 	return displayName, email
 }
 
+// The purposes below are empty for an ID that is not valid. The cipher refuses
+// an empty purpose.
+
 func nextcloudFlowPurpose(flowID string) string {
-	return "nextcloud:flow:" + flowID + ":poll_token"
+	purpose, _ := credentialpurpose.NextcloudFlow(flowID)
+	return purpose
 }
 
 func nextcloudCredentialPurpose(connectorID string) string {
-	return "nextcloud:connector:" + connectorID + ":app_password"
+	purpose, _ := credentialpurpose.NextcloudConnector(connectorID)
+	return purpose
 }
 
 func nextcloudCleanupPurpose(cleanupID string) string {
-	return "nextcloud:cleanup:" + cleanupID + ":app_password"
+	purpose, _ := credentialpurpose.NextcloudCleanup(cleanupID)
+	return purpose
 }
 
 func isNextcloudDuplicate(err error) bool {

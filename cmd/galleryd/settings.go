@@ -16,9 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
@@ -54,9 +53,9 @@ func (dependencies *runtimeDependencies) Close() {
 	}
 }
 
-// openRuntimeDependencies opens one current-schema database, then one
-// installation keyring. Runtime-settings consumers require the host key even
-// though keyless migration, bootstrap, and database diagnostics share Config.
+// openRuntimeDependencies opens one current-schema database, then the
+// encryption key. Runtime-settings consumers require the key file even though
+// keyless migration, bootstrap, and database diagnostics share Config.
 func openRuntimeDependencies(ctx context.Context, cfg config.Config, jobOptions jobs.Options) (*runtimeDependencies, error) {
 	pool, err := database.Open(ctx, cfg.DatabaseURL, database.PoolSettings{
 		MaxConnections: cfg.DatabaseMaxConns,
@@ -75,8 +74,7 @@ func openRuntimeDependencies(ctx context.Context, cfg config.Config, jobOptions 
 		dependencies.Close()
 		return nil, errors.New("installation credential key is required for runtime settings")
 	}
-	keyring, err := identity.LoadCredentialKeyring(
-		cfg.CredentialKeyFile, cfg.CredentialKeyID, cfg.CredentialPreviousKeysFile)
+	cipher, err := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
 	if err != nil {
 		dependencies.Close()
 		return nil, err
@@ -86,27 +84,12 @@ func openRuntimeDependencies(ctx context.Context, cfg config.Config, jobOptions 
 		dependencies.Close()
 		return nil, err
 	}
-	credentialKeyAuthority, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		dependencies.Close()
-		return nil, err
-	}
-	// This process-assembly check is intentionally not a rotation path. A
-	// future protected rotation command must use the dedicated authority
-	// mutation flow rather than trying to synchronize a changed active key here.
-	synchronizeContext, synchronizeCancel := context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)
-	authorityErr := credentialKeyAuthority.Synchronize(synchronizeContext)
-	synchronizeCancel()
-	if authorityErr != nil {
-		dependencies.Close()
-		return nil, authorityErr
-	}
 	searchRepository, err := search.NewRepository(pool, jobRepository)
 	if err != nil {
 		dependencies.Close()
 		return nil, err
 	}
-	settingsRepository, err := settings.NewRepository(pool, keyring)
+	settingsRepository, err := settings.NewRepository(pool, cipher)
 	if err != nil {
 		dependencies.Close()
 		return nil, err

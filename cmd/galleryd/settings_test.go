@@ -88,34 +88,15 @@ func TestRuntimeCommandProjectionsLeaveSecretsOut(t *testing.T) {
 	}
 }
 
-func TestProductionCommandFilesUseTheCredentialAuthority(t *testing.T) {
+func TestCommandsCheckTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"main.go", "settings.go", "worker.go", "doctor_embeddings.go"} {
 		contents, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{
-			"identity.LoadCredentialCipher(", "identity.NewCredentialKeyring(",
-		} {
-			if strings.Contains(string(contents), forbidden) {
-				t.Fatalf("%s retains active-only credential construction %q", name, forbidden)
-			}
-		}
-	}
-	for _, name := range []string{"settings.go"} {
-		contents, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if count := strings.Count(string(contents), "identity.LoadCredentialKeyring("); count != 1 {
-			t.Fatalf("%s credential keyring load count = %d, want exactly one", name, count)
-		}
-		if !strings.Contains(string(contents), "cfg.CredentialPreviousKeysFile") {
-			t.Fatalf("%s does not propagate the configured previous-key manifest", name)
-		}
-		if count := strings.Count(string(contents), "credentialkeys.NewService("); count != 1 {
-			t.Fatalf("%s credential authority construction count = %d, want exactly one", name, count)
+		if strings.Contains(string(contents), "identity.LoadCredentialCipher(") {
+			t.Fatalf("%s loads the encryption key without checking it", name)
 		}
 	}
 
@@ -124,20 +105,16 @@ func TestProductionCommandFilesUseTheCredentialAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, call := range []string{
+		"encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)",
 		"jobs.New(pool, jobOptions)",
-		"context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 	} {
 		if count := strings.Count(string(settingsSource), call); count != 1 {
 			t.Fatalf("settings runtime %s count = %d, want exactly one", call, count)
 		}
 	}
 	assertGallerydSourceOrder(t, string(settingsSource),
-		"identity.LoadCredentialKeyring(",
+		"encryptionkey.Load(",
 		"jobs.New(pool, jobOptions)",
-		"credentialkeys.NewService(",
-		"context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 		"search.NewRepository(",
 		"settings.NewRepository(",
 		"runtimeconfig.NewResolver(",
@@ -149,11 +126,8 @@ func TestProductionCommandFilesUseTheCredentialAuthority(t *testing.T) {
 	}
 	sourceWorker := gallerydFunctionSource(t, string(workerSource), "func runSourceWorker(", "func runMediaWorkerBatches(")
 	for _, call := range []string{
-		"identity.LoadCredentialKeyring(",
+		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})",
-		"credentialkeys.NewService(",
-		"context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 	} {
 		if count := strings.Count(sourceWorker, call); count != 1 {
 			t.Fatalf("source worker %s count = %d, want exactly one", call, count)
@@ -166,21 +140,16 @@ func TestProductionCommandFilesUseTheCredentialAuthority(t *testing.T) {
 		t.Fatalf("source worker nextcloud.NewOriginGate count = %d, want exactly one", count)
 	}
 	assertGallerydSourceOrder(t, sourceWorker,
-		"identity.LoadCredentialKeyring(",
+		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})",
-		"credentialkeys.NewService(",
-		"context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)",
-		"credentialKeyAuthority.Synchronize(synchronizeContext)",
 		"identity.NewWithOptions(",
 		"nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, nextcloudRuntime.OriginRevisionID)",
 		"gallerysource.NewRepository(",
 		"gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)",
 	)
 	mediaWorker := gallerydFunctionSource(t, string(workerSource), "func runMediaWorker(", "func runSourceWorker(")
-	for _, forbidden := range []string{"identity.LoadCredentialKeyring(", "credentialkeys.NewService(", ".Synchronize(ctx)"} {
-		if strings.Contains(mediaWorker, forbidden) {
-			t.Fatalf("media worker unexpectedly depends on credential authority through %q", forbidden)
-		}
+	if strings.Contains(mediaWorker, "encryptionkey.Load(") {
+		t.Fatal("the media worker needs no encryption key")
 	}
 }
 

@@ -655,17 +655,6 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var source sourcePreferenceAuthority
 	var connectorID, bindingID, scanID, sourceObjectID, sourceBlobID, inspectionJobID, materializationJobID string
-	var activeKey *string
-	if err = tx.QueryRow(ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton FOR UPDATE`).Scan(&activeKey); err != nil {
-		t.Fatal(err)
-	}
-	if activeKey == nil {
-		key := "preferences-source-test-key"
-		if _, err = tx.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, key); err != nil {
-			t.Fatal(err)
-		}
-		activeKey = &key
-	}
 	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://preferences.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +662,7 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://preferences.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, fixture.Actor.UserID, originRevisionID, "preferences-"+fixture.AssetID).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version) VALUES($1::uuid,'app_password',$2,repeat('n',12)::bytea,repeat('c',17)::bytea,1)`, connectorID, *activeKey); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connectorID); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_grants(connector_account_id,library_id,root_path) VALUES($1::uuid,$2::uuid,'/Photos') RETURNING source_grant_id::text`, connectorID, fixture.LibraryID).Scan(&source.GrantID); err != nil {

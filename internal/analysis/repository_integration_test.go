@@ -1028,19 +1028,13 @@ func TestAnalysisLiveReleaseImmediatelyReclaimsWithoutExpiry(t *testing.T) {
 
 // nextcloudBinding constructs only synthetic, database-owned source witnesses.
 // The credential envelope is inert test data and is never decrypted or sent.
-func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, credential, keyID string) {
+func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, credential string) {
 	t.Helper()
 	tx, e := f.pool.Begin(f.ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer tx.Rollback(f.ctx) //nolint:errcheck
-	if _, e = tx.Exec(f.ctx, `UPDATE carlina.installation SET credential_active_key_id='analysis-test-key',credential_key_generation=1 WHERE singleton AND credential_key_generation=0 AND credential_active_key_id IS NULL`); e != nil {
-		t.Fatal(e)
-	}
-	if e = tx.QueryRow(f.ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton AND credential_key_generation>0`).Scan(&keyID); e != nil {
-		t.Fatal(e)
-	}
 	origin, e := testsupport.EnsureNextcloudOriginPin(f.ctx, tx, "https://analysis-source.example.test")
 	if e != nil {
 		t.Fatal(e)
@@ -1048,7 +1042,7 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://analysis-source.example.test',$2::uuid,$1::uuid::text,$1::uuid::text) RETURNING connector_account_id::text`, f.fx.Actor.UserID, origin).Scan(&connector); e != nil {
 		t.Fatal(e)
 	}
-	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version) VALUES($1::uuid,'app_password',$2,repeat('n',12)::bytea,repeat('c',17)::bytea,1) RETURNING credential_id::text`, connector, keyID).Scan(&credential); e != nil {
+	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea) RETURNING credential_id::text`, connector).Scan(&credential); e != nil {
 		t.Fatal(e)
 	}
 	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_grants(connector_account_id,library_id,root_path) VALUES($1::uuid,$2::uuid,'/Synthetic') RETURNING source_grant_id::text`, connector, f.fx.LibraryID).Scan(&binding); e != nil {
@@ -1077,11 +1071,11 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)
 	}
-	return binding, connector, credential, keyID
+	return binding, connector, credential
 }
 func TestAnalysisNextcloudCredentialRotationAndGrantFences(t *testing.T) {
 	f := newAnalysisFixture(t, 1)
-	binding, connector, credential, keyID := f.nextcloudBinding(t)
+	binding, connector, credential := f.nextcloudBinding(t)
 	f.actor = f.sourceGrant(t, binding)
 	run := f.run(t, "nextcloud-fences", Caption)
 	batch := f.claim(t, run, "nextcloud-claim")
@@ -1120,7 +1114,7 @@ func TestAnalysisNextcloudCredentialRotationAndGrantFences(t *testing.T) {
 	if _, e = rotation.Exec(f.ctx, `UPDATE carlina.connector_credentials SET state='superseded',revoked_at=clock_timestamp() WHERE credential_id=$1::uuid`, credential); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = rotation.Exec(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version) VALUES($1::uuid,'app_password',$2,repeat('m',12)::bytea,repeat('d',17)::bytea,1)`, connector, keyID); e != nil {
+	if _, e = rotation.Exec(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('m',12)::bytea,repeat('d',17)::bytea)`, connector); e != nil {
 		t.Fatal(e)
 	}
 	if e = rotation.Commit(f.ctx); e != nil {

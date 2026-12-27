@@ -9,11 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strings"
 )
-
-var keyIDPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 
 func newOpaqueSecret() (string, string, error) {
 	buffer := make([]byte, 32)
@@ -42,23 +39,17 @@ func validOpaqueSecret(secret string) bool {
 	return err == nil && len(decoded) == 32
 }
 
-// CredentialCipher encrypts connector secrets with AES-256-GCM. The key is a
-// deployment secret loaded from a protected file and is never stored in the
-// database.
+// CredentialCipher encrypts stored passwords, tokens and API keys with
+// AES-256-GCM. A gallery has one key. It comes from a protected file and is
+// never stored in the database.
 type CredentialCipher struct {
-	keyID               string
-	aead                cipher.AEAD
-	materialFingerprint [sha256.Size]byte
+	aead cipher.AEAD
 }
 
-func NewCredentialCipher(keyID string, key []byte) (*CredentialCipher, error) {
-	if !keyIDPattern.MatchString(keyID) {
-		return nil, fmt.Errorf("credential key ID must match %s", keyIDPattern.String())
-	}
+func NewCredentialCipher(key []byte) (*CredentialCipher, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("credential key must contain exactly 32 bytes")
 	}
-	materialFingerprint := sha256.Sum256(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("initialize credential cipher: %w", err)
@@ -67,37 +58,23 @@ func NewCredentialCipher(keyID string, key []byte) (*CredentialCipher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize credential AEAD: %w", err)
 	}
-	return &CredentialCipher{
-		keyID:               keyID,
-		aead:                aead,
-		materialFingerprint: materialFingerprint,
-	}, nil
+	return &CredentialCipher{aead: aead}, nil
 }
 
-// LoadCredentialCipher accepts a raw 32-byte protected file or a
-// base64/base64url representation. It remains the active-key compatibility
-// API; LoadCredentialKeyring extends it with bounded previous keys.
-func LoadCredentialCipher(filePath, keyID string) (*CredentialCipher, error) {
+// LoadCredentialCipher accepts a protected file with the 32 bytes of the key,
+// or with their base64 or base64url representation.
+func LoadCredentialCipher(filePath string) (*CredentialCipher, error) {
 	data, err := readProtectedCredentialReference(filePath, maximumCredentialKeyFileBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer wipeSecretBytes(data)
-	return NewCredentialCipherFromEncoded(keyID, data)
-}
-
-// NewCredentialCipherFromEncoded constructs a credential cipher from an
-// already protected raw or base64-encoded 32-byte key. It does not retain or
-// modify encoded; callers remain responsible for wiping their buffer. This is
-// the descriptor-reader counterpart to LoadCredentialCipher for boundaries
-// that must not reopen a path after safely opening a file themselves.
-func NewCredentialCipherFromEncoded(keyID string, encoded []byte) (*CredentialCipher, error) {
-	key, err := decodeCredentialKey(encoded)
+	key, err := decodeCredentialKey(data)
 	if err != nil {
 		return nil, err
 	}
 	defer wipeSecretBytes(key)
-	return NewCredentialCipher(keyID, key)
+	return NewCredentialCipher(key)
 }
 
 func decodeCredentialKey(data []byte) ([]byte, error) {
@@ -127,15 +104,7 @@ func wipeSecretBytes(value []byte) {
 	}
 }
 
-func (credentialCipher *CredentialCipher) KeyID() string {
-	if credentialCipher == nil {
-		return ""
-	}
-	return credentialCipher.keyID
-}
-
-// String and GoString intentionally suppress the key identifier and the
-// process-private key-material comparison token from logs and diagnostics.
+// String and GoString keep the key out of logs and diagnostics.
 func (credentialCipher CredentialCipher) String() string {
 	return "CredentialCipher(redacted)"
 }
@@ -158,7 +127,7 @@ func (credentialCipher *CredentialCipher) Seal(purpose string, plaintext []byte)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, nil, fmt.Errorf("generate credential nonce: %w", err)
 	}
-	ciphertext := credentialCipher.aead.Seal(nil, nonce, plaintext, credentialCipher.additionalData(purpose))
+	ciphertext := credentialCipher.aead.Seal(nil, nonce, plaintext, additionalData(purpose))
 	return nonce, ciphertext, nil
 }
 
@@ -172,15 +141,16 @@ func (credentialCipher *CredentialCipher) Open(purpose string, nonce, ciphertext
 	if len(nonce) != credentialCipher.aead.NonceSize() || len(ciphertext) < credentialCipher.aead.Overhead() {
 		return nil, fmt.Errorf("credential envelope is invalid")
 	}
-	plaintext, err := credentialCipher.aead.Open(nil, nonce, ciphertext, credentialCipher.additionalData(purpose))
+	plaintext, err := credentialCipher.aead.Open(nil, nonce, ciphertext, additionalData(purpose))
 	if err != nil {
 		return nil, fmt.Errorf("credential envelope authentication failed")
 	}
 	return plaintext, nil
 }
 
-func (credentialCipher *CredentialCipher) additionalData(purpose string) []byte {
-	return []byte("carlina-gallery:credential:v1:" + credentialCipher.keyID + ":" + purpose)
+// additionalData binds a ciphertext to its purpose, which names its row.
+func additionalData(purpose string) []byte {
+	return []byte("carlina-gallery:credential:v1:" + purpose)
 }
 
 func validateCipherPurpose(purpose string) error {

@@ -59,19 +59,12 @@ func TestStagedOriginCredentialCleanupRetryPostgreSQL(t *testing.T) {
 	}()
 
 	keyMaterial := []byte("0123456789abcdef0123456789abcdef")
-	cipher, err := identity.NewCredentialCipher("cleanup-test-key", keyMaterial)
+	cipher, err := identity.NewCredentialCipher(keyMaterial)
 	if err != nil {
 		t.Fatal("prepare synthetic cleanup key")
 	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal("prepare synthetic cleanup keyring")
-	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, cipher.KeyID()); err != nil {
-		t.Fatal("activate synthetic cleanup key")
-	}
 	identityRepository, err := identity.NewWithOptions(pool, cleanupTestPasswordHasher{}, sessionpolicy.Default(),
-		identity.RepositoryOptions{CredentialKeyring: keyring})
+		identity.RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal("prepare identity repository")
 	}
@@ -201,7 +194,7 @@ func TestStagedOriginCredentialCleanupRetryPostgreSQL(t *testing.T) {
 	}
 	defer clearBytes(originalEnvelope.nonce)
 	defer clearBytes(originalEnvelope.ciphertext)
-	if err = tamperCleanupEnvelope(ctx, pool, keyring, cleanupID); err != nil {
+	if err = tamperCleanupEnvelope(ctx, pool, cipher, cleanupID); err != nil {
 		t.Fatal("prepare synthetic substituted cleanup ciphertext")
 	}
 	pending, err = identityRepository.LoadPendingNextcloudCredentialCleanups(ctx, 100)
@@ -291,7 +284,7 @@ func TestStagedOriginCredentialCleanupRetryPostgreSQL(t *testing.T) {
 	var failureAttemptCount int
 	var ciphertextRetained bool
 	var backoffActive bool
-	if err = pool.QueryRow(ctx, `SELECT attempt_count,key_id IS NOT NULL AND nonce IS NOT NULL AND ciphertext IS NOT NULL,
+	if err = pool.QueryRow(ctx, `SELECT attempt_count,nonce IS NOT NULL AND ciphertext IS NOT NULL,
 		next_attempt_at>clock_timestamp() FROM carlina.nextcloud_credential_cleanups WHERE cleanup_id=$1::uuid`, cleanupID).
 		Scan(&failureAttemptCount, &ciphertextRetained, &backoffActive); err != nil {
 		t.Fatal("read remote failure state")
@@ -328,7 +321,7 @@ func TestStagedOriginCredentialCleanupRetryPostgreSQL(t *testing.T) {
 	}
 	var envelopeCleared, claimCleared, sessionRevoked bool
 	if err = pool.QueryRow(ctx, `SELECT state,attempt_count,
-		key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL,
+		nonce IS NULL AND ciphertext IS NULL,
 		cleanup_claim_id IS NULL AND cleanup_claimed_at IS NULL AND cleanup_claim_expires_at IS NULL
 		FROM carlina.nextcloud_credential_cleanups WHERE cleanup_id=$1::uuid`, cleanupID).
 		Scan(&observation.FinalCleanupState, &observation.RemoteFailureAttemptCount, &envelopeCleared, &claimCleared); err != nil {
@@ -452,40 +445,38 @@ func rejectAuthorityRewrite(ctx context.Context, pool *pgxpool.Pool, cleanupID s
 }
 
 type cleanupEnvelopeSnapshot struct {
-	keyID      string
 	nonce      []byte
 	ciphertext []byte
 }
 
 func readCleanupEnvelope(ctx context.Context, pool *pgxpool.Pool, cleanupID string) (cleanupEnvelopeSnapshot, error) {
 	var envelope cleanupEnvelopeSnapshot
-	err := pool.QueryRow(ctx, `SELECT key_id,nonce,ciphertext FROM carlina.nextcloud_credential_cleanups WHERE cleanup_id=$1::uuid`, cleanupID).
-		Scan(&envelope.keyID, &envelope.nonce, &envelope.ciphertext)
+	err := pool.QueryRow(ctx, `SELECT nonce,ciphertext FROM carlina.nextcloud_credential_cleanups WHERE cleanup_id=$1::uuid`, cleanupID).
+		Scan(&envelope.nonce, &envelope.ciphertext)
 	return envelope, err
 }
 
-func tamperCleanupEnvelope(ctx context.Context, pool *pgxpool.Pool, keyring *identity.CredentialKeyring, cleanupID string) error {
+func tamperCleanupEnvelope(ctx context.Context, pool *pgxpool.Pool, cipher *identity.CredentialCipher, cleanupID string) error {
 	purpose, err := credentialpurpose.NextcloudCleanup(cleanupID)
 	if err != nil {
 		return err
 	}
 	substituted := []byte("synthetic-substituted-password")
 	defer clearBytes(substituted)
-	envelope, err := keyring.Seal(purpose, substituted)
+	nonce, ciphertext, err := cipher.Seal(purpose, substituted)
 	if err != nil {
 		return err
 	}
-	defer envelope.Wipe()
 	_, err = pool.Exec(ctx, `UPDATE carlina.nextcloud_credential_cleanups
-		SET key_id=$2,nonce=$3,ciphertext=$4,envelope_version=envelope_version+1 WHERE cleanup_id=$1::uuid`,
-		cleanupID, envelope.KeyID, envelope.Nonce, envelope.Ciphertext)
+		SET nonce=$2,ciphertext=$3 WHERE cleanup_id=$1::uuid`,
+		cleanupID, nonce, ciphertext)
 	return err
 }
 
 func restoreCleanupEnvelope(ctx context.Context, pool *pgxpool.Pool, cleanupID string, envelope cleanupEnvelopeSnapshot) error {
 	_, err := pool.Exec(ctx, `UPDATE carlina.nextcloud_credential_cleanups
-		SET key_id=$2,nonce=$3,ciphertext=$4,envelope_version=envelope_version+1 WHERE cleanup_id=$1::uuid`,
-		cleanupID, envelope.keyID, envelope.nonce, envelope.ciphertext)
+		SET nonce=$2,ciphertext=$3 WHERE cleanup_id=$1::uuid`,
+		cleanupID, envelope.nonce, envelope.ciphertext)
 	return err
 }
 

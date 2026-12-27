@@ -38,7 +38,7 @@ type Repository struct {
 	policy                  SessionPolicy
 	now                     func() time.Time
 	passwordSlots           chan struct{}
-	credentialKeys          *CredentialKeyring
+	credentialCipher        *CredentialCipher
 	managedOriginalStoreKey string
 	derivativeStoreKey      string
 }
@@ -46,7 +46,7 @@ type Repository struct {
 var _ places.ResultMapAccessResolver = (*Repository)(nil)
 
 type RepositoryOptions struct {
-	CredentialKeyring *CredentialKeyring
+	CredentialCipher *CredentialCipher
 	// ManagedOriginalStoreKey and DerivativeStoreKey are trusted process
 	// configuration for the fixed initial Photos library. They are never
 	// browser inputs or API response fields.
@@ -76,38 +76,10 @@ func NewWithOptions(pool *pgxpool.Pool, passwords PasswordHasher, policy Session
 	}
 	return &Repository{
 		pool: pool, passwords: passwords, dummyHash: dummyHash, policy: policy, now: time.Now,
-		passwordSlots: make(chan struct{}, policy.PasswordConcurrency), credentialKeys: options.CredentialKeyring,
+		passwordSlots: make(chan struct{}, policy.PasswordConcurrency), credentialCipher: options.CredentialCipher,
 		managedOriginalStoreKey: strings.TrimSpace(options.ManagedOriginalStoreKey),
 		derivativeStoreKey:      strings.TrimSpace(options.DerivativeStoreKey),
 	}, nil
-}
-
-// lockCredentialKeyAuthority serializes an envelope mutation with a credential
-// authority change.  Callers must take this lock before any authorization or
-// domain row lock, and only in the transaction that performs the mutation.
-// It intentionally does not expose a configured or persisted key identifier.
-func (repository *Repository) lockCredentialKeyAuthority(ctx context.Context, transaction pgx.Tx) error {
-	if repository.credentialKeys == nil || repository.credentialKeys.ActiveKeyID() == "" {
-		return fmt.Errorf("credential key authority is not configured")
-	}
-
-	var activeKeyID pgtype.Text
-	var generation int64
-	err := transaction.QueryRow(ctx, `
-		SELECT credential_active_key_id, credential_key_generation
-		FROM carlina.installation
-		WHERE singleton
-		FOR SHARE`).Scan(&activeKeyID, &generation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("credential key authority is unavailable")
-	}
-	if err != nil {
-		return fmt.Errorf("lock credential key authority: %w", err)
-	}
-	if !activeKeyID.Valid || generation < 1 || activeKeyID.String != repository.credentialKeys.ActiveKeyID() {
-		return fmt.Errorf("credential key authority does not match configured active key")
-	}
-	return nil
 }
 
 func validateSessionPolicy(policy SessionPolicy) error {
@@ -479,9 +451,6 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		return fmt.Errorf("begin user disable: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	if err := lockCanonicalNextcloudSourceBindings(ctx, transaction, targetUserID, nil); err != nil {
 		return err
 	}

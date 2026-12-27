@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -57,29 +55,14 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher("source-upload-test", []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: 30 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyService, err := credentialkeys.NewService(pool, jobRepository, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keyService.Synchronize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	identities, err := identity.NewWithOptions(pool, hasher, identity.SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, identity.RepositoryOptions{CredentialKeyring: keyring})
+	}, identity.RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {
 		t.Fatal(err)
 	}

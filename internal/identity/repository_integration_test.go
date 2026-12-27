@@ -4,7 +4,6 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
@@ -85,69 +83,14 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousCredentialCipher, err := NewCredentialCipher("integration-previous", []byte("abcdefghijklmnopqrstuvwxyz012345"))
+	credentialCipher, err := NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialCipher, err := NewCredentialCipher("integration-active", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialKeyring, err := NewCredentialKeyring(credentialCipher, previousCredentialCipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.installation
-		SET credential_active_key_id = $1, credential_key_generation = 1
-		WHERE singleton`, previousCredentialCipher.KeyID()); err != nil {
-		t.Fatal(err)
-	}
-	var installationID string
-	if err := pool.QueryRow(ctx, `
-		SELECT installation_id::text
-		FROM carlina.installation
-		WHERE singleton`).Scan(&installationID); err != nil {
-		t.Fatal(err)
-	}
-	previousEnvelope, err := NewCredentialKeyring(previousCredentialCipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attestationPurpose, err := credentialpurpose.GenerationAttestation(installationID, 1, previousCredentialCipher.KeyID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	attestationPlaintext, err := json.Marshal(struct {
-		SchemaVersion  int64  `json:"schema_version"`
-		InstallationID string `json:"installation_id"`
-		KeyGeneration  int64  `json:"key_generation"`
-		ActiveKeyID    string `json:"active_key_id"`
-	}{
-		SchemaVersion: 1, InstallationID: installationID, KeyGeneration: 1, ActiveKeyID: previousCredentialCipher.KeyID(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clearBytesForTest(attestationPlaintext)
-	attestationEnvelope, err := previousEnvelope.Seal(attestationPurpose, attestationPlaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.credential_key_attestations
-			(installation_id, key_generation, active_key_id, key_id, nonce, ciphertext, envelope_version)
-		VALUES ($1::uuid, 1, $2, $3, $4, $5, 1)`,
-		installationID, previousCredentialCipher.KeyID(), attestationEnvelope.KeyID, attestationEnvelope.Nonce,
-		attestationEnvelope.Ciphertext); err != nil {
-		attestationEnvelope.Wipe()
-		t.Fatal(err)
-	}
-	attestationEnvelope.Wipe()
 	repository, err := NewWithOptions(pool, hasher, SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{CredentialKeyring: credentialKeyring})
+	}, RepositoryOptions{CredentialCipher: credentialCipher})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,164 +111,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve active Nextcloud origin fixture: %v", err)
 	}
-	var previousCleanupID string
-	if err := pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&previousCleanupID); err != nil {
-		t.Fatal(err)
-	}
-	envelope, err := previousEnvelope.Seal(nextcloudCleanupPurpose(previousCleanupID), []byte("nextcloud previous cleanup password"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.nextcloud_credential_cleanups
-			(cleanup_id, origin_revision_id, server_url, login_name, secret_hash, reason, key_id, nonce, ciphertext, envelope_version)
-		VALUES ($1::uuid, $2::uuid, $3, 'previous-cleanup', $4, 'integration_cleanup', $5, $6, $7, 1)`,
-		previousCleanupID, remoteRevisionID, remoteServer, hashSecretBytes([]byte("nextcloud previous cleanup password")), envelope.KeyID, envelope.Nonce, envelope.Ciphertext); err != nil {
-		envelope.Wipe()
-		t.Fatal(err)
-	}
-	envelope.Wipe()
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.installation
-		SET credential_active_key_id = $1, credential_key_generation = 2
-		WHERE singleton`, credentialCipher.KeyID()); err != nil {
-		t.Fatal(err)
-	}
-	testCleanupIDs = append(testCleanupIDs, previousCleanupID)
-	previousCleanups, err := repository.LoadPendingNextcloudCredentialCleanups(ctx, 10)
-	if err != nil || len(previousCleanups) != 1 || previousCleanups[0].CleanupID != previousCleanupID ||
-		string(previousCleanups[0].AppPassword) != "nextcloud previous cleanup password" {
-		t.Fatalf("previous-key pending Nextcloud cleanup = %+v, %v", previousCleanups, err)
-	}
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, previousCleanupID); err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, previousCleanupID); err != nil {
-		t.Fatalf("idempotent previous cleanup completion = %v", err)
-	}
-	clearPendingCleanups(previousCleanups)
-	var previousTerminalKey, previousTerminalNonce, previousTerminalCipher bool
-	var previousTerminalVersion int64
-	if err := pool.QueryRow(ctx, `
-		SELECT key_id IS NULL, nonce IS NULL, ciphertext IS NULL, envelope_version
-		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid`, previousCleanupID).Scan(
-		&previousTerminalKey, &previousTerminalNonce, &previousTerminalCipher, &previousTerminalVersion); err != nil ||
-		!previousTerminalKey || !previousTerminalNonce || !previousTerminalCipher || previousTerminalVersion != 2 {
-		t.Fatalf("previous cleanup terminal envelope key=%t nonce=%t ciphertext=%t version=%d error=%v",
-			previousTerminalKey, previousTerminalNonce, previousTerminalCipher, previousTerminalVersion, err)
-	}
-	// An authority change obtains FOR UPDATE. A writer must be blocked by that
-	// installation lock before it can touch a cleanup row, preserving the ADR's
-	// installation-before-domain lock order under concurrency.
-	authorityTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer authorityTransaction.Rollback(ctx) //nolint:errcheck
-	var lockedAuthorityKey string
-	var lockedAuthorityGeneration int64
-	if err := authorityTransaction.QueryRow(ctx, `
-		SELECT credential_active_key_id, credential_key_generation
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&lockedAuthorityKey, &lockedAuthorityGeneration); err != nil {
-		t.Fatal(err)
-	}
-	blockedPassword := []byte("nextcloud authority-lock cleanup password")
-	blockedResult := make(chan error, 1)
-	go func() {
-		blockedResult <- repository.EnqueueNextcloudCredentialCleanup(ctx, remoteRevisionID, remoteServer, "authority-lock",
-			blockedPassword, "integration_cleanup")
-	}()
-	select {
-	case result := <-blockedResult:
-		t.Fatalf("cleanup writer completed while authority lock was held: %v", result)
-	case <-time.After(150 * time.Millisecond):
-	}
-	if err := authorityTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-blockedResult; err != nil {
-		t.Fatalf("cleanup writer after authority lock = %v", err)
-	}
-	clearBytesForTest(blockedPassword)
-	lockedCleanups, err := repository.LoadPendingNextcloudCredentialCleanups(ctx, 10)
-	if err != nil || len(lockedCleanups) != 1 || string(lockedCleanups[0].AppPassword) != "nextcloud authority-lock cleanup password" {
-		t.Fatalf("authority-lock cleanup = %+v, %v", lockedCleanups, err)
-	}
-	testCleanupIDs = append(testCleanupIDs, lockedCleanups[0].CleanupID)
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, lockedCleanups[0].CleanupID); err != nil {
-		t.Fatal(err)
-	}
-	clearPendingCleanups(lockedCleanups)
-	failureBarrierPassword := []byte("nextcloud cleanup-failure barrier password")
-	if err := repository.EnqueueNextcloudCredentialCleanup(ctx, remoteRevisionID, remoteServer, "failure-barrier",
-		failureBarrierPassword, "integration_cleanup"); err != nil {
-		t.Fatal(err)
-	}
-	clearBytesForTest(failureBarrierPassword)
-	failureBarrierCleanups, err := repository.LoadPendingNextcloudCredentialCleanups(ctx, 10)
-	if err != nil || len(failureBarrierCleanups) != 1 {
-		clearPendingCleanups(failureBarrierCleanups)
-		t.Fatalf("cleanup-failure barrier setup = %+v, %v", failureBarrierCleanups, err)
-	}
-	failureBarrierCleanupID := failureBarrierCleanups[0].CleanupID
-	clearPendingCleanups(failureBarrierCleanups)
-	testCleanupIDs = append(testCleanupIDs, failureBarrierCleanupID)
-	failureAuthorityTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer failureAuthorityTransaction.Rollback(ctx) //nolint:errcheck
-	if _, err := failureAuthorityTransaction.Exec(ctx, `
-		SELECT installation_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`); err != nil {
-		t.Fatal(err)
-	}
-	failureResult := make(chan error, 1)
-	go func() {
-		failureResult <- repository.RecordNextcloudCredentialCleanupFailure(ctx, remoteFence, failureBarrierCleanupID, "remote_delete_failed")
-	}()
-	select {
-	case result := <-failureResult:
-		t.Fatalf("cleanup-failure writer completed while authority lock was held: %v", result)
-	case <-time.After(150 * time.Millisecond):
-	}
-	failureProbe, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var failureProbeID string
-	failureProbeErr := failureProbe.QueryRow(ctx, `
-		SELECT cleanup_id::text
-		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid
-		FOR UPDATE NOWAIT`, failureBarrierCleanupID).Scan(&failureProbeID)
-	_ = failureProbe.Rollback(ctx)
-	if failureProbeErr != nil {
-		t.Fatalf("cleanup-failure path locked cleanup before installation authority: %v", failureProbeErr)
-	}
-	if err := failureAuthorityTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-failureResult; err != nil {
-		t.Fatalf("authority-ordered cleanup failure = %v", err)
-	}
-	var failureBarrierAttempts int
-	var failureBarrierVersion int64
-	if err := pool.QueryRow(ctx, `
-		SELECT attempt_count, envelope_version
-		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid`, failureBarrierCleanupID).Scan(
-		&failureBarrierAttempts, &failureBarrierVersion); err != nil || failureBarrierAttempts != 1 || failureBarrierVersion != 1 {
-		t.Fatalf("cleanup-failure metadata attempts=%d version=%d error=%v", failureBarrierAttempts, failureBarrierVersion, err)
-	}
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, failureBarrierCleanupID); err != nil {
-		t.Fatal(err)
-	}
 	pendingPassword := []byte("nextcloud pending cleanup password")
 	if err := repository.EnqueueNextcloudCredentialCleanup(ctx, remoteRevisionID, remoteServer, "cleanup-user",
 		pendingPassword, "integration_cleanup"); err != nil {
@@ -336,39 +121,30 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("pending Nextcloud cleanup = %+v, %v", cleanups, err)
 	}
 	testCleanupIDs = append(testCleanupIDs, cleanups[0].CleanupID)
-	var pendingCleanupKeyID string
-	var pendingCleanupVersion int64
-	if err := pool.QueryRow(ctx, `
-		SELECT key_id, envelope_version
-		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid AND state = 'pending'`, cleanups[0].CleanupID).Scan(
-		&pendingCleanupKeyID, &pendingCleanupVersion); err != nil ||
-		pendingCleanupKeyID != credentialCipher.KeyID() || pendingCleanupVersion != 1 {
-		t.Fatalf("pending cleanup active envelope key=%q version=%d error=%v",
-			pendingCleanupKeyID, pendingCleanupVersion, err)
-	}
 	if err := repository.RecordNextcloudCredentialCleanupFailure(ctx, remoteFence, cleanups[0].CleanupID, "remote_delete_failed"); err != nil {
 		t.Fatal(err)
 	}
+	var cleanupAttempts int
+	var cleanupRetained bool
 	if err := pool.QueryRow(ctx, `
-		SELECT envelope_version
+		SELECT attempt_count, nonce IS NOT NULL AND ciphertext IS NOT NULL
 		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid`, cleanups[0].CleanupID).Scan(&pendingCleanupVersion); err != nil || pendingCleanupVersion != 1 {
-		t.Fatalf("cleanup failure envelope version=%d error=%v, want unchanged version one", pendingCleanupVersion, err)
+		WHERE cleanup_id = $1::uuid`, cleanups[0].CleanupID).Scan(&cleanupAttempts, &cleanupRetained); err != nil ||
+		cleanupAttempts != 1 || !cleanupRetained {
+		t.Fatalf("cleanup after a failure attempts=%d retained=%t error=%v", cleanupAttempts, cleanupRetained, err)
 	}
 	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, cleanups[0].CleanupID); err != nil {
 		t.Fatal(err)
 	}
-	var cleanupTerminalKey, cleanupTerminalNonce, cleanupTerminalCipher bool
-	var cleanupTerminalVersion int64
+	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, cleanups[0].CleanupID); err != nil {
+		t.Fatalf("idempotent cleanup completion = %v", err)
+	}
+	var cleanupCleared bool
 	if err := pool.QueryRow(ctx, `
-		SELECT key_id IS NULL, nonce IS NULL, ciphertext IS NULL, envelope_version
+		SELECT nonce IS NULL AND ciphertext IS NULL
 		FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid`, cleanups[0].CleanupID).Scan(
-		&cleanupTerminalKey, &cleanupTerminalNonce, &cleanupTerminalCipher, &cleanupTerminalVersion); err != nil ||
-		!cleanupTerminalKey || !cleanupTerminalNonce || !cleanupTerminalCipher || cleanupTerminalVersion != 2 {
-		t.Fatalf("cleanup terminal envelope key=%t nonce=%t ciphertext=%t version=%d error=%v",
-			cleanupTerminalKey, cleanupTerminalNonce, cleanupTerminalCipher, cleanupTerminalVersion, err)
+		WHERE cleanup_id = $1::uuid`, cleanups[0].CleanupID).Scan(&cleanupCleared); err != nil || !cleanupCleared {
+		t.Fatalf("completed cleanup cleared=%t error=%v", cleanupCleared, err)
 	}
 	clearPendingCleanups(cleanups)
 	clearBytesForTest(pendingPassword)
@@ -469,25 +245,20 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		"integration-"+suffix); err != nil {
 		t.Fatalf("idempotent CancelNextcloudFlow(login) = %v", err)
 	}
-	// Terminal migration-15 rows intentionally clear every envelope column. Acquiring
-	// one must return ErrConflict, rather than fail while scanning NULL key material.
+	// A finished flow has no encrypted value left. Acquiring it is a conflict and
+	// not a failed scan of NULL.
 	if _, err := repository.AcquireNextcloudFlow(ctx, nil, cancelLoginFlow.ID, cancelLoginSecret); !errors.Is(err, ErrConflict) {
 		t.Fatalf("acquire cancelled login flow = %v", err)
 	}
 	var cancelledState string
-	var cancelledCompleted, cancelledKeyCleared, cancelledNonceCleared, cancelledSecretCleared bool
-	var cancelledEnvelopeVersion int64
+	var cancelledCompleted, cancelledCleared bool
 	if err := pool.QueryRow(ctx, `
-		SELECT state, completed_at IS NOT NULL, key_id IS NULL, nonce IS NULL,
-			poll_token_ciphertext IS NULL, envelope_version
+		SELECT state, completed_at IS NOT NULL, nonce IS NULL AND poll_token_ciphertext IS NULL
 		FROM carlina.nextcloud_login_flows WHERE flow_id = $1::uuid`, cancelLoginFlow.ID).
-		Scan(&cancelledState, &cancelledCompleted, &cancelledKeyCleared, &cancelledNonceCleared,
-			&cancelledSecretCleared, &cancelledEnvelopeVersion); err != nil ||
-		cancelledState != "cancelled" || !cancelledCompleted || !cancelledKeyCleared || !cancelledNonceCleared ||
-		!cancelledSecretCleared || cancelledEnvelopeVersion != 2 {
-		t.Fatalf("cancelled login flow state=%q completed=%t key=%t nonce=%t ciphertext=%t version=%d error=%v",
-			cancelledState, cancelledCompleted, cancelledKeyCleared, cancelledNonceCleared, cancelledSecretCleared,
-			cancelledEnvelopeVersion, err)
+		Scan(&cancelledState, &cancelledCompleted, &cancelledCleared); err != nil ||
+		cancelledState != "cancelled" || !cancelledCompleted || !cancelledCleared {
+		t.Fatalf("cancelled login flow state=%q completed=%t cleared=%t error=%v",
+			cancelledState, cancelledCompleted, cancelledCleared, err)
 	}
 
 	cancelLinkFlow, cancelLinkSecret, err := repository.CreateNextcloudFlow(ctx, &resolved, remoteFence, remoteServer,
@@ -543,58 +314,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("LoadNextcloudCredential() account=%+v error=%v", storedCredential.Account, err)
 	}
 	clearBytesForTest(storedCredential.AppPassword)
-	lastUsedAuthorityTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lastUsedAuthorityTransaction.Rollback(ctx) //nolint:errcheck
-	if _, err := lastUsedAuthorityTransaction.Exec(ctx, `
-		SELECT installation_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`); err != nil {
-		t.Fatal(err)
-	}
-	lastUsedResult := make(chan struct {
-		credential ConnectorCredential
-		err        error
-	}, 1)
-	go func() {
-		credential, loadErr := repository.LoadNextcloudCredential(ctx, resolved, connector.ID)
-		lastUsedResult <- struct {
-			credential ConnectorCredential
-			err        error
-		}{credential: credential, err: loadErr}
-	}()
-	select {
-	case result := <-lastUsedResult:
-		clearBytesForTest(result.credential.AppPassword)
-		t.Fatalf("last-used writer completed while authority lock was held: %v", result.err)
-	case <-time.After(150 * time.Millisecond):
-	}
-	lastUsedProbe, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lastUsedCredentialID string
-	lastUsedProbeErr := lastUsedProbe.QueryRow(ctx, `
-		SELECT credential_id::text
-		FROM carlina.connector_credentials
-		WHERE connector_account_id = $1::uuid AND secret_kind = 'app_password' AND state = 'active'
-		FOR UPDATE NOWAIT`, connector.ID).Scan(&lastUsedCredentialID)
-	_ = lastUsedProbe.Rollback(ctx)
-	if lastUsedProbeErr != nil {
-		t.Fatalf("last-used path locked credential before installation authority: %v", lastUsedProbeErr)
-	}
-	if err := lastUsedAuthorityTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	lastUsed := <-lastUsedResult
-	if lastUsed.err != nil || string(lastUsed.credential.AppPassword) != "nextcloud integration app password one" {
-		clearBytesForTest(lastUsed.credential.AppPassword)
-		t.Fatalf("authority-ordered LoadNextcloudCredential() = %+v, %v", lastUsed.credential.Account, lastUsed.err)
-	}
-	clearBytesForTest(lastUsed.credential.AppPassword)
 
 	// Login Flow v2's app-password alternative can transfer the same remote
 	// token again. It must authenticate without retiring that still-active token
@@ -673,16 +392,13 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, remoteFence, retiredCredentials[0].CredentialID); err != nil {
 		t.Fatalf("idempotent retired credential revocation = %v", err)
 	}
-	var revokedCredentialKey, revokedCredentialNonce, revokedCredentialCipher bool
-	var revokedCredentialVersion int64
+	var revokedCredentialCleared bool
 	if err := pool.QueryRow(ctx, `
-		SELECT key_id IS NULL, nonce IS NULL, ciphertext IS NULL, envelope_version
+		SELECT nonce IS NULL AND ciphertext IS NULL
 		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid`, retiredCredentials[0].CredentialID).Scan(
-		&revokedCredentialKey, &revokedCredentialNonce, &revokedCredentialCipher, &revokedCredentialVersion); err != nil ||
-		!revokedCredentialKey || !revokedCredentialNonce || !revokedCredentialCipher || revokedCredentialVersion != 2 {
-		t.Fatalf("revoked connector credential key=%t nonce=%t ciphertext=%t version=%d error=%v",
-			revokedCredentialKey, revokedCredentialNonce, revokedCredentialCipher, revokedCredentialVersion, err)
+		WHERE credential_id = $1::uuid`, retiredCredentials[0].CredentialID).Scan(&revokedCredentialCleared); err != nil ||
+		!revokedCredentialCleared {
+		t.Fatalf("revoked connector credential cleared=%t error=%v", revokedCredentialCleared, err)
 	}
 	clearRetiredCredentials(retiredCredentials)
 	if err := repository.RevokeSession(ctx, issuedExternal.Session, "test_cleanup", "integration-"+suffix); err != nil {
@@ -892,45 +608,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if _, err := repository.ListUsers(ctx, viewer.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer ListUsers() = %v", err)
 	}
-	disableAuthorityTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer disableAuthorityTransaction.Rollback(ctx) //nolint:errcheck
-	if _, err := disableAuthorityTransaction.Exec(ctx, `
-		SELECT installation_id
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`); err != nil {
-		t.Fatal(err)
-	}
-	disableResult := make(chan error, 1)
-	go func() {
-		disableResult <- repository.DisableUser(ctx, admin.ID, viewer.ID, "integration-"+suffix)
-	}()
-	select {
-	case result := <-disableResult:
-		t.Fatalf("DisableUser completed while authority lock was held: %v", result)
-	case <-time.After(150 * time.Millisecond):
-	}
-	disableProbe, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var disableProbeID string
-	disableProbeErr := disableProbe.QueryRow(ctx, `
-		SELECT user_id::text
-		FROM carlina.users
-		WHERE user_id = $1::uuid
-		FOR UPDATE NOWAIT`, admin.ID).Scan(&disableProbeID)
-	_ = disableProbe.Rollback(ctx)
-	if disableProbeErr != nil {
-		t.Fatalf("DisableUser locked authorization rows before installation authority: %v", disableProbeErr)
-	}
-	if err := disableAuthorityTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-disableResult; err != nil {
+	if err := repository.DisableUser(ctx, admin.ID, viewer.ID, "integration-"+suffix); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repository.ResolveSession(ctx, viewerSession.Token); !errors.Is(err, ErrUnauthenticated) {
@@ -955,26 +633,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	}
 	if auditCount < 5 {
 		t.Fatalf("audit count = %d, want at least 5", auditCount)
-	}
-	mismatchedCipher, err := NewCredentialCipher("integration-mismatched", []byte("zyxwvutsrqponmlkjihgfedcba987654"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchedKeyring, err := NewCredentialKeyring(mismatchedCipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchedRepository, err := NewWithOptions(pool, hasher, SessionPolicy{
-		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
-		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{CredentialKeyring: mismatchedKeyring})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = mismatchedRepository.EnqueueNextcloudCredentialCleanup(ctx, remoteRevisionID, remoteServer, "mismatch-cleanup",
-		[]byte("nextcloud mismatched cleanup password"), "integration_cleanup")
-	if err == nil || strings.Contains(err.Error(), mismatchedCipher.KeyID()) || strings.Contains(err.Error(), credentialCipher.KeyID()) {
-		t.Fatalf("mismatched credential authority enqueue error = %v, want redacted rejection", err)
 	}
 	t.Logf("verified identity lifecycle for admin %s, viewer %s, library %s", admin.ID, viewer.ID, libraryID)
 }

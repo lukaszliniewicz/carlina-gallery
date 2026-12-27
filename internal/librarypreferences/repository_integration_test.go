@@ -786,17 +786,6 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	defer tx.Rollback(ctx)
 	var out fixtureSourceAuthority
 	var connector, binding, scan, object, blob, inspection, materialization string
-	var key *string
-	if err = tx.QueryRow(ctx, `SELECT credential_active_key_id FROM carlina.installation WHERE singleton FOR UPDATE`).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	if key == nil {
-		k := "library-preference-source-key"
-		if _, err = tx.Exec(ctx, `UPDATE carlina.installation SET credential_active_key_id=$1,credential_key_generation=1 WHERE singleton`, k); err != nil {
-			t.Fatal(err)
-		}
-		key = &k
-	}
 	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://library-preferences.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -804,7 +793,7 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://library-preferences.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, fx.contributor.UserID, originRevisionID, "lp-"+fx.asset).Scan(&connector); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,key_id,nonce,ciphertext,envelope_version) VALUES($1::uuid,'app_password',$2,repeat('n',12)::bytea,repeat('c',17)::bytea,1)`, connector, *key); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connector); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_grants(connector_account_id,library_id,root_path) VALUES($1::uuid,$2::uuid,'/Photos') RETURNING source_grant_id::text`, connector, fx.library).Scan(&out.grant); err != nil {

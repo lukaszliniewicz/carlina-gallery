@@ -38,7 +38,6 @@ import (
 const (
 	cliSettingsIntegrationBearer = "cli-settings-integration-bearer-material-0123456789"
 	cliSettingsProviderRawReply  = "provider-raw-response-must-not-leak"
-	cliSettingsKeyID             = "cli-settings-test-key"
 )
 
 // TestSettingsCLIImportActivationAndDatabaseBackedDoctor exercises the
@@ -111,7 +110,7 @@ func TestSettingsCLIImportActivationAndDatabaseBackedDoctor(t *testing.T) {
 		"intentionally-not-an-adapter-input", "false")
 	protected := []string{
 		manifestPath, bearerPath, keyPath, retiredEnvironmentPath,
-		cliSettingsIntegrationBearer, installationKey, cliSettingsKeyID,
+		cliSettingsIntegrationBearer, installationKey,
 		cliSettingsProviderRawReply, "ciphertext", "nonce", "material_version", "public_fingerprint",
 	}
 
@@ -367,7 +366,6 @@ func configureCLISettingsEnvironment(t *testing.T, databaseURL, keyPath, retired
 	t.Setenv("CARLINA_ENVIRONMENT", "test")
 	t.Setenv("CARLINA_DATABASE_URL", databaseURL)
 	t.Setenv("CARLINA_CREDENTIAL_KEY_FILE", keyPath)
-	t.Setenv("CARLINA_CREDENTIAL_KEY_ID", cliSettingsKeyID)
 	// This deliberately invalid, absent path must be inert after the authority
 	// cutover. No CLI/doctor flow is allowed to discover or read it.
 	t.Setenv("CARLINA_EMBEDDING_CONFIG_FILE", retiredManifestPath)

@@ -15,8 +15,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
@@ -35,7 +35,7 @@ import (
 
 func runWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("worker requires a target; supported targets: media, source, embedding, credential")
+		return fmt.Errorf("worker requires a target; supported targets: media, source, embedding")
 	}
 	switch args[0] {
 	case "media":
@@ -44,102 +44,9 @@ func runWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return runSourceWorker(args[1:], stdout, stderr)
 	case "embedding":
 		return runEmbeddingWorker(args[1:], stdout, stderr)
-	case "credential":
-		return runCredentialWorker(args[1:], stdout, stderr)
 	default:
-		return fmt.Errorf("unsupported worker target %q; supported targets: media, source, embedding, credential", args[0])
+		return fmt.Errorf("unsupported worker target %q; supported targets: media, source, embedding", args[0])
 	}
-}
-
-func runCredentialWorker(args []string, stdout io.Writer, stderr io.Writer) error {
-	flags := flag.NewFlagSet("galleryd worker credential", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
-	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
-	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one credential rewrap")
-	batchSize := flags.Int("batch-size", 100, "envelopes processed by each rewrap transaction")
-	watch := flags.Bool("watch", false, "continue polling for newly queued work")
-	pollInterval := flags.Duration("poll-interval", 2*time.Second, "idle poll interval in watch mode")
-	jsonOutput := flags.Bool("json", false, "write the summary as JSON")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected credential worker argument %q", flags.Arg(0))
-	}
-	if *maximumJobs < 1 || *maximumJobs > 10_000 {
-		return fmt.Errorf("--max-jobs must be between 1 and 10000")
-	}
-	if strings.TrimSpace(*workerID) == "" || len(strings.TrimSpace(*workerID)) > 200 {
-		return fmt.Errorf("--worker-id must contain between 1 and 200 bytes")
-	}
-	if *jobTimeout < time.Second || *jobTimeout > 23*time.Hour {
-		return fmt.Errorf("--job-timeout must be between 1s and 23h")
-	}
-	if *batchSize < 1 || *batchSize > 500 {
-		return fmt.Errorf("--batch-size must be between 1 and 500")
-	}
-	if *pollInterval < 100*time.Millisecond || *pollInterval > 5*time.Minute {
-		return fmt.Errorf("--poll-interval must be between 100ms and 5m")
-	}
-	if *watch && *jsonOutput {
-		return fmt.Errorf("--json cannot be combined with --watch")
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	credentialKeyring, err := loadCredentialWorkerKeyring(cfg)
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	pool, err := database.Open(ctx, cfg.DatabaseURL, database.PoolSettings{
-		MaxConnections: cfg.DatabaseMaxConns, MinConnections: 0, ConnectTimeout: cfg.DatabaseConnect,
-	})
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	if err := database.RequireCurrent(ctx, pool); err != nil {
-		return err
-	}
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})
-	if err != nil {
-		return fmt.Errorf("credential worker authority is unavailable: %w", err)
-	}
-	credentialKeyAuthority, err := credentialkeys.NewService(pool, jobRepository, credentialKeyring)
-	if err != nil {
-		return fmt.Errorf("credential worker authority is unavailable: %w", err)
-	}
-	synchronizeContext, synchronizeCancel := context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)
-	authorityErr := credentialKeyAuthority.Synchronize(synchronizeContext)
-	synchronizeCancel()
-	if authorityErr != nil {
-		return fmt.Errorf("credential worker authority is unavailable: %w", authorityErr)
-	}
-	worker, err := workers.NewCredential(credentialKeyAuthority, jobRepository, workers.CredentialOptions{
-		WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout, BatchSize: *batchSize,
-	})
-	if err != nil {
-		return fmt.Errorf("credential worker authority is unavailable: %w", err)
-	}
-	return runCredentialWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
-}
-
-func loadCredentialWorkerKeyring(cfg config.Config) (*identity.CredentialKeyring, error) {
-	if strings.TrimSpace(cfg.CredentialKeyFile) == "" {
-		return nil, errors.New("credential worker key material is unavailable")
-	}
-	keyring, err := identity.LoadCredentialKeyring(
-		cfg.CredentialKeyFile, cfg.CredentialKeyID, cfg.CredentialPreviousKeysFile)
-	if err != nil {
-		return nil, fmt.Errorf("credential worker key material is unavailable: %w", err)
-	}
-	return keyring, nil
 }
 
 func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error {
@@ -503,24 +410,13 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if strings.TrimSpace(cfg.CredentialKeyFile) == "" {
 		return errors.New("source worker credential key is unavailable")
 	}
-	credentialKeyring, err := identity.LoadCredentialKeyring(
-		cfg.CredentialKeyFile, cfg.CredentialKeyID, cfg.CredentialPreviousKeysFile)
+	credentialCipher, err := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
 	if err != nil {
-		return fmt.Errorf("source worker credential key is unavailable: %w", err)
+		return err
 	}
 	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})
 	if err != nil {
-		return fmt.Errorf("source worker credential authority is unavailable: %w", err)
-	}
-	credentialKeyAuthority, err := credentialkeys.NewService(pool, jobRepository, credentialKeyring)
-	if err != nil {
-		return fmt.Errorf("source worker credential authority is unavailable: %w", err)
-	}
-	synchronizeContext, synchronizeCancel := context.WithTimeout(ctx, cfg.CredentialAuthorityTimeout)
-	authorityErr := credentialKeyAuthority.Synchronize(synchronizeContext)
-	synchronizeCancel()
-	if authorityErr != nil {
-		return fmt.Errorf("source worker credential authority is unavailable: %w", authorityErr)
+		return err
 	}
 	passwordHasher, err := identity.NewArgon2idHasher(identity.DefaultArgon2Parameters())
 	if err != nil {
@@ -530,7 +426,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
 		MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
 		LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
-	}, identity.RepositoryOptions{CredentialKeyring: credentialKeyring})
+	}, identity.RepositoryOptions{CredentialCipher: credentialCipher})
 	if err != nil {
 		return fmt.Errorf("prepare source worker identity repository: %w", err)
 	}
@@ -598,42 +494,6 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	return runSourceWorkerBatches(ctx, worker, materializer, *maximumJobs, *watch, *pollInterval,
 		cfg.NextcloudSchedulerInterval, cfg.NextcloudReconcileInterval, int(cfg.NextcloudScheduleBatch),
 		*jsonOutput, stdout)
-}
-
-func runCredentialWorkerBatches(ctx context.Context, worker *workers.CredentialWorker, maximumJobs int,
-	watch bool, pollInterval time.Duration, jsonOutput bool, stdout io.Writer,
-) error {
-	for {
-		summary, err := worker.RunOnce(ctx, maximumJobs)
-		if err != nil {
-			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		if !watch || summary.Claimed > 0 {
-			if jsonOutput {
-				if err := writeJSON(stdout, summary); err != nil {
-					return fmt.Errorf("write credential worker JSON: %w", err)
-				}
-			} else if _, err := fmt.Fprintf(stdout,
-				"Credential worker: claimed %d, succeeded %d, retried %d, dead %d, cancelled %d, batches %d, envelopes %d\n",
-				summary.Claimed, summary.Succeeded, summary.Retried, summary.Dead, summary.Cancelled,
-				summary.Batches, summary.Envelopes,
-			); err != nil {
-				return err
-			}
-		}
-		if !watch {
-			return nil
-		}
-		if summary.Claimed >= maximumJobs {
-			continue
-		}
-		if !waitForWorkerPoll(ctx, pollInterval) {
-			return nil
-		}
-	}
 }
 
 type mediaWorkerBatchRunner interface {

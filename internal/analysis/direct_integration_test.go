@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialkeys"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -65,11 +64,7 @@ func (s directTestInput) Input(ctx context.Context, actor Actor, input InputRequ
 func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 	t.Helper()
 	f := newAnalysisFixture(t, n)
-	cipher, err := identity.NewCredentialCipher("direct-test-key", []byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := identity.NewCredentialKeyring(cipher)
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +72,7 @@ func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ks, err := credentialkeys.NewService(f.pool, jr, keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = ks.Synchronize(f.ctx); err != nil {
-		t.Fatalf("fixture synchronize: %v", err)
-	}
-	settingsRepo, err := settings.NewRepository(f.pool, keyring)
+	settingsRepo, err := settings.NewRepository(f.pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,15 +514,11 @@ func TestDirectEgressRechecksActivationAfterTokenDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher("direct-test-key", []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settingsRepo, err := settings.NewRepository(f.pool, ring)
+	settingsRepo, err := settings.NewRepository(f.pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,15 +584,11 @@ func TestDirectWorkerSingleConnectionRemainsAvailableDuringInference(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher("direct-test-key", []byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ring, err := identity.NewCredentialKeyring(cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settingsRepo, err := settings.NewRepository(pool, ring)
+	settingsRepo, err := settings.NewRepository(pool, cipher)
 	if err != nil {
 		t.Fatal(err)
 	}

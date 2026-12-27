@@ -11,11 +11,7 @@ import (
 	"strings"
 )
 
-const (
-	maximumCredentialKeyFileBytes     int64 = 4096
-	maximumPreviousKeyManifestBytes   int64 = 64 << 10
-	maximumPreviousKeyManifestEntries       = maximumPreviousCredentialKeys
-)
+const maximumCredentialKeyFileBytes int64 = 4096
 
 var (
 	errProtectedCredentialReferenceOpen       = errors.New("open protected credential reference")

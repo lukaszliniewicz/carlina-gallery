@@ -239,7 +239,7 @@ func (repository *Repository) ReadNextcloudOriginValidationAttempt(ctx context.C
 }
 
 func (repository *Repository) AttachNextcloudOriginValidationAttempt(ctx context.Context, actor nextcloudorigin.Actor, candidate nextcloudorigin.CandidateFence, attemptID string, envelope OriginValidationPollEnvelope) error {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !validOriginValidationCandidate(candidate) || !validOriginValidationEnvelope(envelope, candidate.CanonicalOrigin) {
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !validOriginValidationCandidate(candidate) || !validOriginValidationEnvelope(envelope, candidate.CanonicalOrigin) {
 		return ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -247,9 +247,6 @@ func (repository *Repository) AttachNextcloudOriginValidationAttempt(ctx context
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	if err := nextcloudorigin.RevalidateCandidate(ctx, transaction, candidate); err != nil {
 		return ErrConflict
 	}
@@ -265,12 +262,11 @@ func (repository *Repository) AttachNextcloudOriginValidationAttempt(ctx context
 		return ErrInvalidInput
 	}
 	defer wipeSecretBytes(document)
-	sealed, err := repository.credentialKeys.Seal(mustOriginValidationPurpose(attemptID), document)
+	nonce, ciphertext, err := repository.credentialCipher.Seal(originValidationPurpose(attemptID), document)
 	if err != nil {
 		return ErrConflict
 	}
-	defer sealed.Wipe()
-	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state='pending',key_id=$1,nonce=$2,ciphertext=$3,attached_at=clock_timestamp() WHERE attempt_id=$4::uuid AND state='starting'`, sealed.KeyID, sealed.Nonce, sealed.Ciphertext, attemptID)
+	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state='pending',nonce=$1,ciphertext=$2,attached_at=clock_timestamp() WHERE attempt_id=$3::uuid AND state='starting'`, nonce, ciphertext, attemptID)
 	if err != nil || result.RowsAffected() != 1 {
 		return ErrConflict
 	}
@@ -281,7 +277,7 @@ func (repository *Repository) AttachNextcloudOriginValidationAttempt(ctx context
 }
 
 func (repository *Repository) AcquireNextcloudOriginValidationAttempt(ctx context.Context, actor nextcloudorigin.Actor, candidate nextcloudorigin.CandidateFence, attemptID, browserSecret string) (AcquiredOriginValidationPoll, error) {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !validOpaqueSecret(browserSecret) || !validOriginValidationCandidate(candidate) {
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !validOpaqueSecret(browserSecret) || !validOriginValidationCandidate(candidate) {
 		return AcquiredOriginValidationPoll{}, ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -289,9 +285,6 @@ func (repository *Repository) AcquireNextcloudOriginValidationAttempt(ctx contex
 		return AcquiredOriginValidationPoll{}, ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return AcquiredOriginValidationPoll{}, err
-	}
 	if err := nextcloudorigin.RevalidateCandidate(ctx, transaction, candidate); err != nil {
 		return AcquiredOriginValidationPoll{}, ErrConflict
 	}
@@ -309,14 +302,13 @@ func (repository *Repository) AcquireNextcloudOriginValidationAttempt(ctx contex
 	if !attempt.ExpiresAt.After(repository.now().UTC()) {
 		return AcquiredOriginValidationPoll{}, ErrFlowExpired
 	}
-	var keyID string
 	var nonce, ciphertext []byte
-	if err := transaction.QueryRow(ctx, `SELECT key_id,nonce,ciphertext FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid`, attemptID).Scan(&keyID, &nonce, &ciphertext); err != nil {
+	if err := transaction.QueryRow(ctx, `SELECT nonce,ciphertext FROM carlina.nextcloud_origin_validation_attempts WHERE attempt_id=$1::uuid`, attemptID).Scan(&nonce, &ciphertext); err != nil {
 		return AcquiredOriginValidationPoll{}, ErrConflict
 	}
 	defer wipeSecretBytes(nonce)
 	defer wipeSecretBytes(ciphertext)
-	plain, err := repository.credentialKeys.Open(mustOriginValidationPurpose(attemptID), keyID, nonce, ciphertext)
+	plain, err := repository.credentialCipher.Open(originValidationPurpose(attemptID), nonce, ciphertext)
 	if err != nil {
 		return AcquiredOriginValidationPoll{}, ErrConflict
 	}
@@ -379,7 +371,7 @@ func (repository *Repository) ReleaseNextcloudOriginValidationAttempt(ctx contex
 // the frozen attempt pin rather than current candidate authority: cleanup must
 // remain possible even if an administrator pauses the candidate meanwhile.
 func (repository *Repository) PersistNextcloudOriginValidationCleanup(ctx context.Context, actor nextcloudorigin.Actor, attemptID, claimID string, input OriginValidationCleanupInput) (string, error) {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !uuidPattern.MatchString(claimID) || strings.TrimSpace(input.LoginName) != input.LoginName || len(input.LoginName) < 1 || len(input.LoginName) > 512 || !utf8.ValidString(input.LoginName) || strings.ContainsAny(input.LoginName, "\x00\r\n") || len(input.AppPassword) < 16 || len(input.AppPassword) > 4096 || !utf8.Valid(input.AppPassword) {
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil || !validOriginValidationActor(actor) || !uuidPattern.MatchString(attemptID) || !uuidPattern.MatchString(claimID) || strings.TrimSpace(input.LoginName) != input.LoginName || len(input.LoginName) < 1 || len(input.LoginName) > 512 || !utf8.ValidString(input.LoginName) || strings.ContainsAny(input.LoginName, "\x00\r\n") || len(input.AppPassword) < 16 || len(input.AppPassword) > 4096 || !utf8.Valid(input.AppPassword) {
 		return "", ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -387,9 +379,6 @@ func (repository *Repository) PersistNextcloudOriginValidationCleanup(ctx contex
 		return "", ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return "", err
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, attemptID)
 	if err != nil {
 		return "", ErrConflict
@@ -425,21 +414,20 @@ func (repository *Repository) PersistNextcloudOriginValidationCleanup(ctx contex
 	if err != nil {
 		return "", ErrConflict
 	}
-	sealed, err := repository.credentialKeys.Seal(nextcloudCleanupPurpose(cleanupID), input.AppPassword)
+	nonce, ciphertext, err := repository.credentialCipher.Seal(nextcloudCleanupPurpose(cleanupID), input.AppPassword)
 	if err != nil {
 		return "", ErrConflict
 	}
-	defer sealed.Wipe()
 	_, err = transaction.Exec(ctx, `WITH claim_clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
 		INSERT INTO carlina.nextcloud_credential_cleanups(
-			cleanup_id,origin_revision_id,server_url,login_name,secret_hash,reason,key_id,nonce,ciphertext,envelope_version,
+			cleanup_id,origin_revision_id,server_url,login_name,secret_hash,reason,nonce,ciphertext,
 			cleanup_scope,origin_validation_attempt_id,cleanup_claim_id,cleanup_claimed_at,cleanup_claim_expires_at)
-		SELECT $1::uuid,$2::uuid,$3,$4,$5,'origin_validation.cleanup',$6,$7,$8,1,'origin_validation',$9::uuid,
-			$10::uuid,claim_clock.now,claim_clock.now+interval '8 minutes'
+		SELECT $1::uuid,$2::uuid,$3,$4,$5,'origin_validation.cleanup',$6,$7,'origin_validation',$8::uuid,
+			$9::uuid,claim_clock.now,claim_clock.now+interval '8 minutes'
 		FROM claim_clock
 		ON CONFLICT(origin_validation_attempt_id) WHERE origin_validation_attempt_id IS NOT NULL DO NOTHING`,
 		cleanupID, attempt.Candidate.OriginRevisionID, attempt.Candidate.CanonicalOrigin, input.LoginName,
-		hashSecretBytes(input.AppPassword), sealed.KeyID, sealed.Nonce, sealed.Ciphertext, attemptID, claimID)
+		hashSecretBytes(input.AppPassword), nonce, ciphertext, attemptID, claimID)
 	if err != nil {
 		return "", ErrConflict
 	}
@@ -470,9 +458,6 @@ func (repository *Repository) FinishNextcloudOriginValidationAttempt(ctx context
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return err
-	}
 	if err = nextcloudorigin.RevalidateCandidate(ctx, transaction, candidate); err != nil {
 		return ErrConflict
 	}
@@ -488,7 +473,7 @@ func (repository *Repository) FinishNextcloudOriginValidationAttempt(ctx context
 		if err = transaction.QueryRow(ctx, `SELECT EXISTS(
 			SELECT 1 FROM carlina.nextcloud_credential_cleanups
 			WHERE origin_validation_attempt_id=$1::uuid AND cleanup_scope='origin_validation'
-			  AND state='deleted' AND key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL
+			  AND state='deleted'
 			  AND cleanup_claim_id IS NULL AND cleanup_claimed_at IS NULL AND cleanup_claim_expires_at IS NULL
 		)`, attemptID).Scan(&cleanupExists); err != nil || !cleanupExists {
 			return ErrConflict
@@ -498,7 +483,7 @@ func (repository *Repository) FinishNextcloudOriginValidationAttempt(ctx context
 	if succeeded {
 		state = "ready_succeeded"
 	}
-	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state=$1,key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=envelope_version+1,poll_claim_id=NULL,poll_claimed_at=NULL,poll_claim_expires_at=NULL,outcome_proof_digest=NULLIF($2,''),finished_at=clock_timestamp() WHERE attempt_id=$3::uuid AND state='pending' AND poll_claim_id=$4::uuid`, state, proofDigest, attemptID, claimID)
+	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state=$1,nonce=NULL,ciphertext=NULL,poll_claim_id=NULL,poll_claimed_at=NULL,poll_claim_expires_at=NULL,outcome_proof_digest=NULLIF($2,''),finished_at=clock_timestamp() WHERE attempt_id=$3::uuid AND state='pending' AND poll_claim_id=$4::uuid`, state, proofDigest, attemptID, claimID)
 	if err != nil || result.RowsAffected() != 1 {
 		return ErrConflict
 	}
@@ -569,7 +554,7 @@ func (repository *Repository) ExpireNextcloudOriginValidationAttempt(ctx context
 // one local transaction. In-flight poll rows are skipped and picked up by a
 // later pass; expiry never publishes a failed validation fact.
 func (repository *Repository) ExpireNextcloudOriginValidationAttempts(ctx context.Context, limit int) (int, error) {
-	if repository == nil || repository.pool == nil || repository.credentialKeys == nil || ctx == nil || limit < 1 || limit > 100 {
+	if repository == nil || repository.pool == nil || repository.credentialCipher == nil || ctx == nil || limit < 1 || limit > 100 {
 		return 0, ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -577,9 +562,6 @@ func (repository *Repository) ExpireNextcloudOriginValidationAttempts(ctx contex
 		return 0, ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-		return 0, err
-	}
 	result, err := transaction.Exec(ctx, `
 		WITH due AS (
 			SELECT attempt_id
@@ -592,8 +574,7 @@ func (repository *Repository) ExpireNextcloudOriginValidationAttempts(ctx contex
 			FOR UPDATE SKIP LOCKED
 		)
 		UPDATE carlina.nextcloud_origin_validation_attempts AS attempt
-		SET state='expired',key_id=NULL,nonce=NULL,ciphertext=NULL,
-		    envelope_version=CASE WHEN attempt.key_id IS NULL THEN attempt.envelope_version ELSE attempt.envelope_version+1 END,
+		SET state='expired',nonce=NULL,ciphertext=NULL,
 		    poll_claim_id=NULL,poll_claimed_at=NULL,poll_claim_expires_at=NULL,terminalized_at=clock_timestamp()
 		FROM due WHERE attempt.attempt_id=due.attempt_id`, limit)
 	if err != nil {
@@ -622,11 +603,6 @@ func (repository *Repository) terminalizeOriginValidationAttempt(ctx context.Con
 		return ErrConflict
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if repository.credentialKeys != nil {
-		if err = repository.lockCredentialKeyAuthority(ctx, transaction); err != nil {
-			return err
-		}
-	}
 	attempt, err := repository.lockOriginValidationAttempt(ctx, transaction, attemptID)
 	if err != nil {
 		return ErrConflict
@@ -655,7 +631,7 @@ func (repository *Repository) terminalizeOriginValidationAttempt(ctx context.Con
 	if state == "expired" && attempt.ExpiresAt.After(repository.now().UTC()) {
 		return ErrConflict
 	}
-	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state=$1,key_id=NULL,nonce=NULL,ciphertext=NULL,envelope_version=CASE WHEN key_id IS NULL THEN envelope_version ELSE envelope_version+1 END,poll_claim_id=NULL,poll_claimed_at=NULL,poll_claim_expires_at=NULL,outcome_proof_digest=NULL,finished_at=NULL,published_at=NULL,publication_command_id=NULL,terminalized_at=clock_timestamp() WHERE attempt_id=$2::uuid AND state IN ('starting','pending','ready_succeeded','ready_failed')`, state, attemptID)
+	result, err := transaction.Exec(ctx, `UPDATE carlina.nextcloud_origin_validation_attempts SET state=$1,nonce=NULL,ciphertext=NULL,poll_claim_id=NULL,poll_claimed_at=NULL,poll_claim_expires_at=NULL,outcome_proof_digest=NULL,finished_at=NULL,published_at=NULL,publication_command_id=NULL,terminalized_at=clock_timestamp() WHERE attempt_id=$2::uuid AND state IN ('starting','pending','ready_succeeded','ready_failed')`, state, attemptID)
 	if err != nil || result.RowsAffected() != 1 {
 		return ErrConflict
 	}
@@ -731,11 +707,8 @@ func validOriginValidationEnvelope(envelope OriginValidationPollEnvelope, canoni
 	return err == nil && normalized == canonicalOrigin
 }
 
-func mustOriginValidationPurpose(attemptID string) string {
-	purpose, err := credentialpurpose.NextcloudOriginValidationFlow(attemptID)
-	if err != nil {
-		return ""
-	}
+func originValidationPurpose(attemptID string) string {
+	purpose, _ := credentialpurpose.NextcloudOriginValidationFlow(attemptID)
 	return purpose
 }
 
