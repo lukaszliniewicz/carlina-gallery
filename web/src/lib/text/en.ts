@@ -1,3 +1,5 @@
+const count = (photos: number) => (photos === 1 ? '1 photo' : `${photos.toLocaleString('en-GB')} photos`);
+
 /**
  * The words of the interface. Another language is one more file of the same shape, so a missing text does not compile.
  * Texts with a number in them are functions, because every language counts differently.
@@ -34,7 +36,7 @@ export const en = {
     undatedShort: 'No date',
     alt: (when: string, place?: string) => (place ? `Photo, ${when}, ${place}` : `Photo, ${when}`),
     timeline: 'Place in the timeline',
-    count: (photos: number) => (photos === 1 ? '1 photo' : `${photos.toLocaleString('en-GB')} photos`),
+    count,
     none: 'There are no photos yet',
     noneHelp: 'Photos appear here as soon as the gallery knows a folder with some.',
     addFolder: 'Add a folder with photos',
@@ -270,6 +272,33 @@ export const en = {
     problem: 'The tags could not be changed. There may be one with this name already.'
   },
 
+  folders: {
+    kinds: { nextcloud: 'in Nextcloud', server: 'on the server' },
+    path: 'Folders above',
+    back: 'All folders',
+    backTo: (folder: string) => `Back to ${folder}`,
+    all: (photos: number) => `All in this folder and below it: ${count(photos)}`,
+    gone: 'This folder is not here',
+    goneHelp: 'It may have been moved or renamed, or there is no photo in it any more.'
+  },
+
+  places: {
+    show: (photos: number) => `Show ${count(photos)}`,
+    group: (place: string | undefined, photos: number) => (place ? `${place}, ${count(photos)}` : count(photos)),
+    none: 'There is no map yet',
+    noneHelp: 'Choose one to see where your photos were taken. There is a free one that needs no account.',
+    noneHelpOthers: 'The owner of the gallery can choose one in the settings.',
+    choose: 'Choose a map',
+    noServer: 'The map does not answer. Your photos are still at their places.',
+    notHere: 'This browser cannot show the map.',
+    map: {
+      'Map.Title': 'Map',
+      'NavigationControl.ZoomIn': 'Closer',
+      'NavigationControl.ZoomOut': 'Further away',
+      'AttributionControl.ToggleAttribution': 'Who made this map'
+    }
+  },
+
   search: {
     title: 'Search',
     placeholder: 'Places, tags, dates, folders',
@@ -277,6 +306,7 @@ export const en = {
     words: (text: string) => `Everything with “${text}”`,
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,
+    area: 'Part of the map',
     gone: 'No longer there',
     all: 'Choose all',
     keep: 'Keep as an album',

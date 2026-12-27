@@ -1,3 +1,4 @@
+import { boxOf, selectionIn } from '../map/api';
 import type { Selection } from '../photos/api';
 import type { Suggestion } from '../photos/changes';
 import { dayTitle, monthName } from '../photos/dates';
@@ -21,6 +22,7 @@ export const names = Object.keys(named) as Named[];
 
 const selections = {
   place: (value) => ({ place: Number(value) }),
+  area: (value) => selectionIn(boxOf(value)!),
   tag: (value) => ({ tag: value }),
   taken: (value) => ({ taken: value }),
   camera: (value) => ({ camera: value }),
@@ -35,12 +37,15 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', is: 'photos'
+  place: 'place', area: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', is: 'photos'
 };
+
+const valid = (kind: Kind, value: string) =>
+  kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : true;
 
 /** The conditions in an address, in its order. */
 export const conditionsIn = (search: string): Condition[] =>
-  [...new URLSearchParams(search)].filter((pair): pair is Condition => isKind(pair[0]) && (pair[0] !== 'is' || Object.hasOwn(named, pair[1])));
+  [...new URLSearchParams(search)].filter((pair): pair is Condition => isKind(pair[0]) && valid(pair[0], pair[1]));
 
 export const selectionOf = ([kind, value]: Condition): Selection => selections[kind](value);
 
@@ -67,6 +72,7 @@ export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'l
 /** What a label says, if that is known without asking. */
 export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'is') return t.search.named[value as Named];
+  if (kind === 'area') return t.search.area;
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
