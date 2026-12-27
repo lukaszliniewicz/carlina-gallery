@@ -86,10 +86,11 @@ type CreateGrantResult struct {
 }
 
 type CreateLocalBindingInput struct {
-	LibraryID                string `json:"library_id"`
-	RootID                   string `json:"root_id"`
-	RootPath                 string `json:"root_path"`
-	RootDirectoryFingerprint string `json:"-"`
+	LibraryID string `json:"library_id"`
+	RootID    string `json:"root_id"`
+	RootPath  string `json:"root_path"`
+	// folderIdentity is what the folder was when it was chosen.
+	folderIdentity string
 }
 
 type CreateBindingResult struct {

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -316,7 +317,7 @@ func TestSourceManagementRoutesRemainAvailableWithoutLiveProvider(t *testing.T) 
 func TestConfiguredLocalRootsExposeOnlyOpaqueIDAndLabel(t *testing.T) {
 	t.Parallel()
 	service := &stubSourceService{configuredRoots: []source.LocalRoot{{
-		ID: "parity", Label: "Parity corpus", Fingerprint: "private-runtime-fingerprint",
+		ID: "parity", Label: "Parity corpus",
 	}}}
 	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
 
@@ -325,10 +326,6 @@ func TestConfiguredLocalRootsExposeOnlyOpaqueIDAndLabel(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"id":"parity"`) ||
 		!strings.Contains(response.Body.String(), `"label":"Parity corpus"`) {
 		t.Fatalf("local roots status=%d body=%s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), "fingerprint") ||
-		strings.Contains(response.Body.String(), "private-runtime-fingerprint") {
-		t.Fatalf("local roots leaked runtime provenance: %s", response.Body.String())
 	}
 }
 
@@ -384,6 +381,24 @@ func TestSourceOriginalRouteStreamsAuthorizedRangesAndHead(t *testing.T) {
 	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "8" ||
 		service.originalRequest.Method != http.MethodHead {
 		t.Fatalf("HEAD status=%d headers=%v body=%v request=%+v", head.Code, head.Header(), head.Body.Bytes(), service.originalRequest)
+	}
+}
+
+// The file changed while it was sent. The browser has to notice that the download
+// is not complete.
+func TestSourceOriginalThatEndsEarlyIsCutOff(t *testing.T) {
+	t.Parallel()
+	service := &stubSourceService{originalBody: []byte("original"), originalEndsEarly: true}
+	server := httptest.NewServer(sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service))
+	defer server.Close()
+	response, err := server.Client().Do(httpScanRequest(t, server.URL, http.MethodGet,
+		"/api/v1/sources/"+authTestUUID(9)+"/objects/"+authTestUUID(10)+"/original"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if content, err := io.ReadAll(response.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("status %d, %q, %v, want an incomplete download", response.StatusCode, content, err)
 	}
 }
 
@@ -703,6 +718,7 @@ type stubSourceService struct {
 	objectLimit                int
 	scanErr                    error
 	originalBody               []byte
+	originalEndsEarly          bool
 	originalErr                error
 	originalRequest            source.OriginalRequest
 	originalCalls              int
@@ -875,10 +891,14 @@ func (service *stubSourceService) OpenOriginal(_ context.Context, _ identity.Ses
 		status = http.StatusPartialContent
 		contentRange = "bytes 2-4/8"
 	}
+	body := io.Reader(bytes.NewReader(content))
+	if service.originalEndsEarly {
+		body = io.MultiReader(bytes.NewReader(content[:len(content)-1]), iotest.ErrReader(source.ErrChanged))
+	}
 	return source.Original{
 		ObjectID: authTestUUID(10), Name: "carlina łąka.jxl", MediaType: "image/jxl", StatusCode: status,
 		ContentLength: int64(len(content)), TotalLength: int64(len(service.originalBody)), ContentRange: contentRange,
-		ETag: `"source-v1"`, Body: io.NopCloser(bytes.NewReader(content)),
+		ETag: `"source-v1"`, Body: io.NopCloser(body),
 	}, nil
 }
 

@@ -21,7 +21,7 @@ func TestLocalDirectoryBrowseSnapshotPagesAreStableBoundedAndExpire(t *testing.T
 	for index := 0; index <= maximumBrowseDirectoryPage; index++ {
 		directories = append(directories, LocalDirectory{Name: fmt.Sprintf("directory-%03d", index), Path: fmt.Sprintf("/directory-%03d", index)})
 	}
-	first, err := coordinator.storeLocalBrowseDirectorySnapshot(session, "photos", "fingerprint", "/", directories)
+	first, err := coordinator.storeLocalBrowseDirectorySnapshot(session, "photos", "/", directories)
 	if err != nil || len(first.Directories) != maximumBrowseDirectoryPage || first.NextCursor == "" || first.PreviousCursor != "" {
 		t.Fatalf("storeLocalBrowseDirectorySnapshot() = %+v, %v", first, err)
 	}

@@ -44,8 +44,7 @@ type materializationTarget struct {
 	Kind              string
 	SourceBindingID   string
 	RootID            string
-	RootFingerprint   string
-	ExternalID        string
+	FolderPath        string
 }
 
 func (repository *Repository) requestMaterialization(ctx context.Context, session identity.Session, grantID,

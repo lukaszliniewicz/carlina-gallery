@@ -1335,14 +1335,12 @@ func exerciseLocalActorProvenance(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spool := t.TempDir()
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
+	roots, err := LoadLocalRoots(manifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1636,14 +1634,12 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spool := t.TempDir()
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
+	roots, err := LoadLocalRoots(manifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1711,8 +1707,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || len(selectedObjects) != 1 || selectedObjects[0].Path != "/chosen/keep.jpg" {
 		t.Fatalf("ListObjects(selected descendant selected-relative policy) = %+v, %v", selectedObjects, err)
 	}
-	// Directory provenance deliberately ignores mutable directory metadata. A
-	// normal child arrival must leave the immutable selected descendant usable.
 	if err := os.WriteFile(filepath.Join(selectedRoot, "chosen", "later.jpg"), localIntegrationOriginalBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1726,51 +1720,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("ListObjects(selected descendant after child arrival) = %+v, %v", selectedObjects, err)
 	}
 
-	// Swap the spelling only after the selected descriptor is verified and
-	// retained. This must finish the original descriptor's step, never list or
-	// persist replacement.jpg, then reject the replacement on the next step.
-	swappedSelectedDirectory := false
-	roots.afterSelectedDirectoryOpen = func() {
-		if swappedSelectedDirectory {
-			return
-		}
-		swappedSelectedDirectory = true
-		if err := os.Rename(filepath.Join(selectedRoot, "chosen"), filepath.Join(selectedRoot, "chosen-previous")); err != nil {
-			t.Fatalf("rename selected descendant during retained-descriptor step: %v", err)
-		}
-		if err := os.Mkdir(filepath.Join(selectedRoot, "chosen"), 0o700); err != nil {
-			t.Fatalf("recreate selected descendant during retained-descriptor step: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(selectedRoot, "chosen", "replacement.jpg"), localIntegrationReplacementBytes, 0o600); err != nil {
-			t.Fatalf("write selected descendant replacement during retained-descriptor step: %v", err)
-		}
-	}
-	selectedScan, err = coordinator.ReconcileBatch(ctx, adminSession, selected.Binding.ID, "source-local-selected-descendant-retained-descriptor")
-	roots.afterSelectedDirectoryOpen = nil
-	if err != nil || !swappedSelectedDirectory || selectedScan.State != "completed" || selectedScan.ObjectsSeen != 3 {
-		t.Fatalf("ReconcileBatch(selected descendant retained descriptor) = %+v, swapped=%t, %v", selectedScan, swappedSelectedDirectory, err)
-	}
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, selected.Binding.ID)
-	selectedObjects, err = coordinator.ListObjects(ctx, adminSession, selected.Binding.ID, 20)
-	if err != nil || len(selectedObjects) != 2 || selectedObjects[0].Path != "/chosen/keep.jpg" || selectedObjects[1].Path != "/chosen/later.jpg" {
-		t.Fatalf("ListObjects(selected descendant retained descriptor) = %+v, %v", selectedObjects, err)
-	}
-	for _, object := range selectedObjects {
-		if object.Path == "/chosen/replacement.jpg" {
-			t.Fatalf("retained selected descriptor persisted replacement object: %+v", object)
-		}
-	}
-	if _, err := coordinator.ReconcileBatch(ctx, adminSession, selected.Binding.ID, "source-local-selected-descendant-replacement"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ReconcileBatch(selected descendant replacement) = %v, want ErrNotFound", err)
-	}
-	var selectedAvailable bool
-	if err := pool.QueryRow(ctx, `SELECT runtime_available FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, selected.Binding.ID).
-		Scan(&selectedAvailable); err != nil || selectedAvailable {
-		t.Fatalf("selected descendant replacement availability = %t, %v; want false", selectedAvailable, err)
-	}
-	if selectedObjects, err = coordinator.ListObjects(ctx, adminSession, selected.Binding.ID, 20); err != nil || len(selectedObjects) != 0 {
-		t.Fatalf("ListObjects(selected descendant replacement) = %+v, %v; want hidden", selectedObjects, err)
-	}
 	firstScan, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-integration")
 	if err != nil || firstScan.State != "completed" || firstScan.ObjectsSeen != 3 {
 		t.Fatalf("ReconcileBatch(local including empty directory) = %+v, %v", firstScan, err)
@@ -1851,94 +1800,65 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 
 	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
 
-	if err := roots.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-root-missing"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ReconcileBatch(local closed root) = %v, want ErrNotFound", err)
-	}
-	var unavailableBeforeRestart bool
-	if err := pool.QueryRow(ctx, `SELECT runtime_available FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`,
-		created.Binding.ID).Scan(&unavailableBeforeRestart); err != nil || unavailableBeforeRestart {
-		t.Fatalf("closed-root failure availability = %t, %v; want false", unavailableBeforeRestart, err)
-	}
-	restartedRoots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restartedRoots.Close() //nolint:errcheck
-	// This scan spans more than one batch, and a later directory is turned into
-	// an unsafe symlink after the first one. Whether it succeeds or not, nothing
-	// that was listed before disappears once the folder is back.
-	assertListed := func(when string, want int) {
+	assertListed := func(when string) {
 		t.Helper()
-		if objects, listErr := coordinator.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(objects) != want {
-			t.Fatalf("ListObjects(%s) = %+v, %v; want %d", when, objects, listErr, want)
+		if objects, listErr := coordinator.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(objects) != 2 {
+			t.Fatalf("ListObjects(%s) = %+v, %v; want both photos", when, objects, listErr)
 		}
 	}
-	assertListed("local folder away", 0)
+	// The drive goes away and comes back. Nobody restarts anything.
+	away := filepath.Join(t.TempDir(), "away")
+	if err := os.Rename(root, away); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-away"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReconcileBatch(no folder) = %v, want ErrNotFound", err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-away"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReconcileBatch(empty place of the drive) = %v, want ErrNotFound", err)
+	}
+	assertListed("drive away")
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, root); err != nil {
+		t.Fatal(err)
+	}
+	// The next scan spans more than one batch. Meanwhile somebody puts a symbolic
+	// link in the place of a folder.
 	for index := 0; index < maximumDirectoriesPerBatch+1; index++ {
 		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("verify-%02d", index)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := repository.SyncLocalRootRuntime(ctx, restartedRoots); err != nil {
-		t.Fatal(err)
-	}
-	var availableAfterRestart bool
-	if err := pool.QueryRow(ctx, `SELECT runtime_available FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`,
-		created.Binding.ID).Scan(&availableAfterRestart); err != nil || !availableAfterRestart {
-		t.Fatalf("matching restart availability = %t, %v; want true", availableAfterRestart, err)
-	}
-	restarted, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: restartedRoots, LocalOriginalSpoolDirectory: spool,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertListed("local folder back", 2)
-	partialScan, err := restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-partial")
+	partialScan, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-back")
 	if err != nil || partialScan.State != "running" || partialScan.PendingDirectories == 0 {
-		t.Fatalf("ReconcileBatch(local restart partial) = %+v, %v", partialScan, err)
+		t.Fatalf("ReconcileBatch(first part) = %+v, %v", partialScan, err)
 	}
-	assertListed("half a scan", 2)
+	assertListed("half a scan")
 	var pendingPaths []string
 	if err := pool.QueryRow(ctx, `SELECT pending_paths FROM carlina.source_scans WHERE scan_id = $1::uuid`, partialScan.ID).
 		Scan(&pendingPaths); err != nil || len(pendingPaths) == 0 {
-		t.Fatalf("restart verification pending paths = %+v, %v", pendingPaths, err)
+		t.Fatalf("pending paths = %+v, %v", pendingPaths, err)
 	}
-	faultPath := filepath.Join(root, strings.TrimPrefix(pendingPaths[0], "/"))
-	if err := os.Remove(faultPath); err != nil {
+	linkPath := filepath.Join(root, strings.TrimPrefix(pendingPaths[0], "/"))
+	if err := os.Remove(linkPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(root, faultPath); err != nil {
+	if err := os.Symlink(root, linkPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-terminal"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("ReconcileBatch(local restart terminal fault) = %v, want ErrConflict", err)
-	}
-	assertListed("local folder away after a failed scan", 0)
-	if err := os.Remove(faultPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(faultPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.SyncLocalRootRuntime(ctx, restartedRoots); err != nil {
-		t.Fatal(err)
-	}
-	assertListed("local folder back after a failed scan", 2)
-	var restartedScan Scan
-	for attempt := 0; attempt < 4; attempt++ {
-		restartedScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-reconcile")
-		if err != nil || restartedScan.State == "completed" {
-			break
+	for partialScan.State != "completed" {
+		if partialScan, err = coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-back"); err != nil {
+			t.Fatalf("ReconcileBatch(folder with a symbolic link) = %v", err)
 		}
 	}
-	if err != nil || restartedScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(local matching restart) = %+v, %v", restartedScan, err)
-	}
-	assertListed("a complete scan", 2)
+	assertListed("a whole scan")
+	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
+	restarted, restartedRoots := coordinator, roots
 	original, err := restarted.OpenOriginal(ctx, adminSession, created.Binding.ID, includeID, OriginalRequest{Method: http.MethodGet})
 	if err != nil {
 		t.Fatal(err)
@@ -2008,24 +1928,13 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || !pendingMaterialization.Created {
 		t.Fatalf("RequestMaterialization(local pending fence) = %+v, %v", pendingMaterialization, err)
 	}
-	mismatchedRoot := t.TempDir()
-	mismatchedManifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{
-		{ID: "photos", Label: "Replaced local photos", HostPath: mismatchedRoot},
+	otherRoots, err := localRootsWithManifest(t, []LocalRootManifestEntry{
 		{ID: "duplicates", Label: "Duplicate test", HostPath: duplicateRoot},
-	}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mismatchedManifestPath := filepath.Join(t.TempDir(), "mismatched-roots.json")
-	if err := os.WriteFile(mismatchedManifestPath, mismatchedManifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mismatchedRoots, err := LoadLocalRootsWithOptions(mismatchedManifestPath, LocalRootOptions{}, spool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mismatchedRoots.Close() //nolint:errcheck
-	if err := repository.SyncLocalRootRuntime(ctx, mismatchedRoots); err != nil {
+	if err := repository.SyncLocalRootRuntime(ctx, otherRoots); err != nil {
 		t.Fatal(err)
 	}
 	var mismatchedAvailable bool
@@ -2041,7 +1950,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		&mismatchedAvailable, &mismatchJobState, &mismatchCancellationRequested, &mismatchMaterializationState,
 	); err != nil || mismatchedAvailable || mismatchJobState != string(jobs.StateCancelled) ||
 		mismatchCancellationRequested == nil || mismatchMaterializationState != "failed" {
-		t.Fatalf("local fingerprint mismatch fence available=%t job=%s cancelled=%v materialization=%s error=%v",
+		t.Fatalf("local folder no longer offered: available=%t job=%s cancelled=%v materialization=%s error=%v",
 			mismatchedAvailable, mismatchJobState, mismatchCancellationRequested, mismatchMaterializationState, err)
 	}
 	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
@@ -2122,9 +2031,8 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("local B current revision = %q, %v; want %q", currentRevisionID, err, cacheB.RevisionID)
 	}
 
-	// An atomic same-path replacement gets a new descriptor identity. The root
-	// directory step must hide B before the full scan completes, otherwise the
-	// active-(binding,path) uniqueness would reject C or leak B's cached bytes.
+	// Programs save by writing another file and giving it the old name. It is the
+	// same photo, which waits for its new content.
 	replacement := filepath.Join(root, "replacement.jpg")
 	if err := os.WriteFile(replacement, localIntegrationReplacementBytes, 0o600); err != nil {
 		t.Fatal(err)
@@ -2132,29 +2040,11 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := os.Rename(replacement, filepath.Join(root, "renamed.jpg")); err != nil {
 		t.Fatal(err)
 	}
-	replacementPartial, err := restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-replacement-partial")
-	if err != nil || replacementPartial.State != "running" {
-		t.Fatalf("ReconcileBatch(local replacement partial) = %+v, %v", replacementPartial, err)
-	}
-	objects, err = restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, object := range objects {
-		if object.Path == "/renamed.jpg" {
-			t.Fatalf("same-path replacement left an active object in partial scan: %+v", object)
+	replacementScan := Scan{}
+	for replacementScan.State != "completed" {
+		if replacementScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-replacement"); err != nil {
+			t.Fatalf("ReconcileBatch(local replacement) = %v", err)
 		}
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheB.AssetID, nil, false)
-	var replacementScan Scan
-	for attempt := 0; attempt < 4; attempt++ {
-		replacementScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-replacement-complete")
-		if err != nil || replacementScan.State == "completed" {
-			break
-		}
-	}
-	if err != nil || replacementScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(local replacement complete) = %+v, %v", replacementScan, err)
 	}
 	objects, err = restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20)
 	if err != nil {
@@ -2166,9 +2056,10 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 			replaced = object
 		}
 	}
-	if replaced.ID == "" || replaced.ID == includeID || replaced.ExternalID == includeExternalID {
-		t.Fatalf("same-path replacement identity = %+v, want a new local object", replaced)
+	if replaced.ID != includeID || replaced.ExternalID == includeExternalID {
+		t.Fatalf("same-path replacement = %+v, want the photo %s", replaced, includeID)
 	}
+	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheB.AssetID, nil, false)
 
 	duplicated, err := restarted.CreateLocalBinding(ctx, adminSession,
 		CreateLocalBindingInput{LibraryID: libraryID, RootID: "duplicates", RootPath: "/"}, "source-local-duplicates")
@@ -2211,23 +2102,15 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := os.Link(firstDuplicate, filepath.Join(earlyDirectory, "alias.jpg")); err != nil {
 		t.Fatal(err)
 	}
-	duplicatePartial, err := restarted.ReconcileBatch(ctx, adminSession, duplicated.Binding.ID, "source-local-duplicates-partial")
-	if err != nil || duplicatePartial.State != "running" {
-		t.Fatalf("ReconcileBatch(duplicate alias partial) = %+v, %v", duplicatePartial, err)
-	}
-	for attempt := 0; attempt < 3; attempt++ {
-		_, err = restarted.ReconcileBatch(ctx, adminSession, duplicated.Binding.ID, "source-local-duplicates-terminal")
-		if err != nil {
-			break
+	for duplicateInitial.State = ""; duplicateInitial.State != "completed"; {
+		if duplicateInitial, err = restarted.ReconcileBatch(ctx, adminSession, duplicated.Binding.ID, "source-local-hard-link"); err != nil {
+			t.Fatalf("ReconcileBatch(file with two names) = %v", err)
 		}
 	}
-	if !errors.Is(err, ErrConflict) {
-		t.Fatalf("ReconcileBatch(cross-directory duplicate identity) = %v, want ErrConflict", err)
-	}
-	var duplicateAvailable bool
-	if err := pool.QueryRow(ctx, `SELECT runtime_available FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`,
-		duplicated.Binding.ID).Scan(&duplicateAvailable); err != nil || duplicateAvailable {
-		t.Fatalf("duplicate binding runtime availability = %t, %v; want false", duplicateAvailable, err)
+	firstID := duplicateObjects[0].ID
+	if duplicateObjects, err = restarted.ListObjects(ctx, adminSession, duplicated.Binding.ID, 20); err != nil || len(duplicateObjects) != 2 ||
+		(duplicateObjects[0].ID != firstID && duplicateObjects[1].ID != firstID) {
+		t.Fatalf("ListObjects(file with two names) = %+v, %v; want the photo %s and another", duplicateObjects, err, firstID)
 	}
 
 	revoked, err := restarted.CreateLocalBinding(ctx, adminSession,
@@ -2284,10 +2167,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	}
 	exercisePreparationFrontier(t, ctx, pool, repository, restarted, adminSession, revokedMemberSession, libraryID)
 
-	if err := restartedRoots.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.SyncLocalRootRuntime(ctx, &LocalRoots{roots: map[string]*localRoot{}}); err != nil {
+	if err := repository.SyncLocalRootRuntime(ctx, &LocalRoots{}); err != nil {
 		t.Fatal(err)
 	}
 	var runtimeAvailable bool

@@ -79,12 +79,10 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		browserStores = append(browserStores, originalStore)
 	}
 	localRoots, err := source.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
-		source.LocalRootOptions{},
 		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
 	}
-	defer localRoots.Close() //nolint:errcheck
 
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
@@ -332,15 +330,14 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if sourceErr != nil {
 			return fmt.Errorf("prepare source repository: %w", sourceErr)
 		}
-		// Synchronize even when this API instance has no configured roots. A
-		// restart after manifest removal must hide existing local cache entries.
+		// Also without any folder, because the operator may have taken the last
+		// one away.
 		if sourceErr := sourceRepository.SyncLocalRootRuntime(ctx, localRoots); sourceErr != nil {
 			return fmt.Errorf("synchronize local source root runtime: %w", sourceErr)
 		}
 		options := source.CoordinatorOptions{
 			RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 			OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
-			LocalOriginalSpoolDirectory: cfg.PreviewDirectory,
 		}
 		sourceCoordinator, sourceErr := source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)
 		if sourceErr != nil {

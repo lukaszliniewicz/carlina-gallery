@@ -39,7 +39,7 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 	session := identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}}
 	newBinding := func(rootID string) string {
 		t.Helper()
-		created, err := repository.createLocalBinding(ctx, session, CreateLocalBindingInput{LibraryID: fixture.LibraryID, RootID: rootID, RootPath: "/chosen", RootDirectoryFingerprint: strings.Repeat("2", 64)}, LocalRoot{ID: rootID, Fingerprint: strings.Repeat("1", 64)}, "processing-fixture")
+		created, err := repository.createLocalBinding(ctx, session, CreateLocalBindingInput{LibraryID: fixture.LibraryID, RootID: rootID, RootPath: "/chosen"}, LocalRoot{ID: rootID}, "processing-fixture")
 		if err != nil {
 			t.Fatal(err)
 		}

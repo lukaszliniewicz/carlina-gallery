@@ -3,7 +3,6 @@
 package source
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -98,30 +97,12 @@ func TestLoadLocalRootsRejectsPrivilegedBindAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle, _, err := openLocalRoot(canonicalSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.close() //nolint:errcheck
-	if overlaps, err := localMountBackedDirectoriesOverlap(canonicalSource, managed, handle); err != nil || !overlaps {
+	folder := openTestFolder(t, canonicalSource, "/")
+	if overlaps, err := localMountBackedDirectoriesOverlap(canonicalSource, managed, folder); err != nil || !overlaps {
 		t.Fatalf("mountinfo managed child alias overlap = %t, %v; want true", overlaps, err)
 	}
-	document, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{
-		ID: "photos", Label: "Photos", HostPath: source,
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(parent, "roots.json")
-	if err := os.WriteFile(manifestPath, document, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, managed); err == nil {
-		if roots != nil {
-			_ = roots.Close()
-		}
-		t.Fatal("LoadLocalRootsWithOptions(bind child alias overlap) error = nil")
-	} else if !strings.Contains(err.Error(), "overlaps a Carlina-managed directory") {
-		t.Fatalf("LoadLocalRootsWithOptions(bind child alias overlap) = %v", err)
+	_, err = localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: source}}, managed)
+	if err == nil || !strings.Contains(err.Error(), "overlaps a Carlina-managed directory") {
+		t.Fatalf("LoadLocalRoots(bind child alias overlap) = %v", err)
 	}
 }

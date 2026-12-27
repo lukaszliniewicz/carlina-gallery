@@ -37,32 +37,28 @@ type linuxMountBacking struct {
 // mountinfo cannot prove how either configured directory maps to its backing
 // filesystem; silently treating a bind alias as unrelated would expose
 // Carlina-managed bytes as a local source.
-func localMountBackedDirectoriesOverlap(first, second string, handle localRootHandle) (bool, error) {
+func localMountBackedDirectoriesOverlap(first, second string, folder *localFolder) (bool, error) {
 	entries, err := readLinuxMountInfo()
 	if err != nil {
 		return false, err
 	}
-	if err := linuxMountInfoMatchesOpenRoot(entries, first, handle); err != nil {
+	if err := linuxMountInfoMatchesOpenFolder(entries, first, folder); err != nil {
 		return false, err
 	}
 	return linuxMountBackedDirectoriesOverlapFromEntries(entries, first, second)
 }
 
-// linuxMountInfoMatchesOpenRoot binds the namespace evidence to the already
-// opened root descriptor. If a privileged process swaps a mount between the
+// linuxMountInfoMatchesOpenFolder binds the namespace evidence to the already
+// opened folder. If a privileged process swaps a mount between the
 // descriptor open and mountinfo read, accepting mountinfo for the new path
 // would validate the wrong backing tree.
-func linuxMountInfoMatchesOpenRoot(entries []linuxMountInfoEntry, path string, handle localRootHandle) error {
-	root, ok := handle.(*linuxRootHandle)
-	if !ok || root == nil || root.fd < 0 || root.identity.mountID == 0 {
-		return fmt.Errorf("opened local root lacks Linux mount identity")
-	}
+func linuxMountInfoMatchesOpenFolder(entries []linuxMountInfoEntry, path string, folder *localFolder) error {
 	entry, err := linuxMountEntryForPath(entries, path)
 	if err != nil {
 		return err
 	}
-	if entry.mountID != root.identity.mountID {
-		return fmt.Errorf("local root mount changed during backing validation (%d != %d)", root.identity.mountID, entry.mountID)
+	if entry.mountID != folder.mount {
+		return fmt.Errorf("local root mount changed during backing validation (%d != %d)", folder.mount, entry.mountID)
 	}
 	return nil
 }

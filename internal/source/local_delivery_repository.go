@@ -123,17 +123,15 @@ func (repository *Repository) listLocalObjects(ctx context.Context, session iden
 }
 
 type localOriginalTarget struct {
-	ObjectID        string
-	SourceBindingID string
-	RootID          string
-	RootFingerprint string
-	ExternalID      string
-	Path            string
-	Name            string
-	MediaType       string
-	ETag            string
-	Bytes           int64
-	ModifiedAt      *time.Time
+	ObjectID   string
+	RootID     string
+	FolderPath string
+	Path       string
+	Name       string
+	MediaType  string
+	ETag       string
+	Bytes      int64
+	ModifiedAt *time.Time
 }
 
 func (repository *Repository) resolveLocalOriginal(ctx context.Context, session identity.Session, bindingID,
@@ -152,8 +150,7 @@ func (repository *Repository) resolveLocalOriginal(ctx context.Context, session 
 	}
 	var target localOriginalTarget
 	err = transaction.QueryRow(ctx, `
-		SELECT o.source_object_id::text, binding.source_binding_id::text,
-			binding.root_reference, binding.root_fingerprint, o.external_id, o.path, o.name,
+		SELECT o.source_object_id::text, binding.root_reference, binding.local_root_path, o.path, o.name,
 			COALESCE(o.media_type, ''), COALESCE(o.etag, ''), COALESCE(o.content_length, -1), o.modified_at
 		FROM carlina.source_objects AS o
 		JOIN carlina.source_bindings AS binding
@@ -174,9 +171,8 @@ func (repository *Repository) resolveLocalOriginal(ctx context.Context, session 
 		  AND creator_membership.role IN ('owner', 'manager', 'contributor')
 		  AND o.state = 'active' AND o.mutation_state = 'active' AND o.is_collection = false AND decision.action = 'include'`,
 		bindingID, objectID, session.User.ID).Scan(
-		&target.ObjectID, &target.SourceBindingID, &target.RootID, &target.RootFingerprint,
-		&target.ExternalID, &target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Bytes,
-		&target.ModifiedAt)
+		&target.ObjectID, &target.RootID, &target.FolderPath, &target.Path, &target.Name, &target.MediaType,
+		&target.ETag, &target.Bytes, &target.ModifiedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return localOriginalTarget{}, ErrNotFound
 	}
@@ -315,8 +311,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 			sm.asset_id::text, sm.library_id::text, d.backend_key,
 			''::text, clock_timestamp(), ''::text,
 			o.path, o.name, o.media_type, o.etag, o.version, o.content_length, o.modified_at,
-			binding.kind, binding.source_binding_id::text, binding.root_reference, binding.root_fingerprint,
-			o.external_id
+			binding.kind, binding.source_binding_id::text, binding.root_reference, binding.local_root_path
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_assets AS sa
 		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
@@ -355,7 +350,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 		&target.AssetID, &target.LibraryID, &target.BackendKey,
 		&target.ConnectorID, &target.ConnectorUpdated, &target.CanonicalUserID,
 		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Version, &target.Bytes, &target.ModifiedAt,
-		&target.Kind, &target.SourceBindingID, &target.RootID, &target.RootFingerprint, &target.ExternalID)
+		&target.Kind, &target.SourceBindingID, &target.RootID, &target.FolderPath)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return materializationTarget{}, ErrNotFound
 	}

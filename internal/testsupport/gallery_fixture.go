@@ -276,9 +276,9 @@ func (gallery *Gallery) insertFolder(ctx context.Context, tx pgx.Tx) error {
 	var policyID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.source_bindings (
-			library_id, kind, root_reference, local_root_path, root_fingerprint, local_root_directory_fingerprint,
+			library_id, kind, root_reference, local_root_path,
 			active_policy_id, created_by, provenance, runtime_available
-		) VALUES ($1::uuid, 'local_readonly', 'photos', '/', repeat('a', 64), repeat('b', 64),
+		) VALUES ($1::uuid, 'local_readonly', 'photos', '/',
 			gen_random_uuid(), $2::uuid, 'test', true)
 		RETURNING source_binding_id::text, active_policy_id::text`,
 		gallery.LibraryID, gallery.UserID).Scan(&gallery.bindingID, &policyID); err != nil {

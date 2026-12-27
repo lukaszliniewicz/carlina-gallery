@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -29,11 +28,6 @@ import (
 const (
 	maximumDirectoriesPerBatch = 8
 	defaultRemoteConcurrency   = 8
-	// Local delivery stages one verified descriptor before sending headers. Keep
-	// the default deliberately small: the aggregate byte reservation, rather
-	// than this count, admits several small originals without admitting several
-	// maximum-sized private copies at once.
-	defaultLocalOriginalSpoolConcurrency = 2
 	// batchTime is after how long a batch starts no other folder.
 	batchTime                         = 25 * time.Second
 	directoryBrowseRemoteBudget       = 25 * time.Second
@@ -43,7 +37,6 @@ const (
 	// back its authority changes. Keep finite headroom without extending remote
 	// requests, single-object invalidation, or the caller's work budget.
 	bulkFailurePersistenceTimeout   = 15 * time.Second
-	defaultOriginalMaxBytes         = int64(2 << 30)
 	defaultOriginalTimeout          = 10 * time.Minute
 	browseDirectoryCapacityHint     = 1000
 	maximumBrowseDirectoryEntries   = 20000
@@ -209,31 +202,22 @@ type CoordinatorOptions struct {
 	// an original-source descriptor or remote body is opened. It is optional for
 	// coordinators that do not run source acquisition workers.
 	SourceInputAdmission SourceInputAdmission
-	// LocalOriginalSpoolDirectory is a Carlina-managed directory used to
-	// verify a local descriptor before the HTTP layer sends response headers.
-	LocalOriginalSpoolDirectory string
-	// LocalOriginalSpoolConcurrency caps concurrent
-	// local staging and all reserved full-spool bytes. Zero values select safe
-	// default is two copies. Together they are no larger than one file may be.
-	LocalOriginalSpoolConcurrency int
 }
 
 // Coordinator combines authorization-pinned persistence with the pinned DAV
 // client. A scan batch is deliberately bounded; its durable worklist is safe
 // to resume after a timeout or process interruption.
 type Coordinator struct {
-	repository                  *Repository
-	credentials                 credentialLoader
-	nextcloud                   nextcloudBinder
-	sourceInputAdmission        SourceInputAdmission
-	localRoots                  *LocalRoots
-	localOriginalSpoolDirectory string
-	localOriginalSpools         *localOriginalSpoolGovernor
-	slots                       chan struct{}
-	importLimits                ImportLimits
-	originalTimeout             time.Duration
-	browseDirectoryCache        *browseDirectoryCache
-	localBrowseDirectoryCache   *localBrowseDirectoryCache
+	repository                *Repository
+	credentials               credentialLoader
+	nextcloud                 nextcloudBinder
+	sourceInputAdmission      SourceInputAdmission
+	localRoots                *LocalRoots
+	slots                     chan struct{}
+	importLimits              ImportLimits
+	originalTimeout           time.Duration
+	browseDirectoryCache      *browseDirectoryCache
+	localBrowseDirectoryCache *localBrowseDirectoryCache
 }
 
 func NewCoordinatorWithOptions(repository *Repository, credentials credentialLoader, servers *nextcloud.Servers,
@@ -258,29 +242,10 @@ func newCoordinatorWithBinder(repository *Repository, credentials credentialLoad
 	if options.OriginalTimeout < 30*time.Second || options.OriginalTimeout > 24*time.Hour {
 		return nil, fmt.Errorf("source original timeout must be between 30s and 24h")
 	}
-	if options.LocalOriginalSpoolConcurrency == 0 {
-		options.LocalOriginalSpoolConcurrency = defaultLocalOriginalSpoolConcurrency
-	}
-	if options.LocalOriginalSpoolConcurrency < 1 || options.LocalOriginalSpoolConcurrency > 64 {
-		return nil, fmt.Errorf("local source spool concurrency must be between 1 and 64")
-	}
-	if options.LocalRoots != nil && len(options.LocalRoots.roots) > 0 {
-		spool := strings.TrimSpace(options.LocalOriginalSpoolDirectory)
-		if spool == "" {
-			return nil, fmt.Errorf("local source delivery requires a managed spool directory")
-		}
-		info, err := os.Stat(spool)
-		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("local source delivery spool directory is unavailable")
-		}
-		options.LocalOriginalSpoolDirectory = spool
-	}
 	return &Coordinator{
 		repository: repository, credentials: credentials, nextcloud: binder, localRoots: options.LocalRoots,
-		sourceInputAdmission:        options.SourceInputAdmission,
-		localOriginalSpoolDirectory: options.LocalOriginalSpoolDirectory,
-		localOriginalSpools:         newLocalOriginalSpoolGovernor(options.LocalOriginalSpoolConcurrency),
-		slots:                       make(chan struct{}, options.RemoteConcurrency), importLimits: options.ImportLimits,
+		sourceInputAdmission: options.SourceInputAdmission,
+		slots:                make(chan struct{}, options.RemoteConcurrency), importLimits: options.ImportLimits,
 		originalTimeout:      options.OriginalTimeout,
 		browseDirectoryCache: newBrowseDirectoryCache(), localBrowseDirectoryCache: newLocalBrowseDirectoryCache(),
 	}, nil
@@ -338,20 +303,15 @@ func (coordinator *Coordinator) CreateLocalBinding(ctx context.Context, session 
 	if err != nil {
 		return CreateBindingResult{}, fmt.Errorf("%w: local source root path is invalid", ErrInvalidInput)
 	}
-	// Open and prove the selected descendant through the retained descriptor
-	// before database locks are acquired. This deliberately does not enumerate
-	// children: typed-path creation remains usable when the bounded picker
-	// correctly rejects an oversized directory. A later filesystem change
-	// cannot retarget this immutable binding; reconciliation will hide it.
-	directoryFingerprint, err := coordinator.localRoots.ValidateDirectory(input.RootID, canonicalPath)
+	folder, err := coordinator.localRoots.openFolder(input.RootID, canonicalPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocalUnsafe) {
 			return CreateBindingResult{}, ErrNotFound
 		}
-		return CreateBindingResult{}, fmt.Errorf("verify selected local source directory: %w", err)
+		return CreateBindingResult{}, fmt.Errorf("open the chosen folder: %w", err)
 	}
-	input.RootPath = canonicalPath
-	input.RootDirectoryFingerprint = directoryFingerprint
+	folder.Close()
+	input.RootPath, input.folderIdentity = canonicalPath, folder.identity
 	return coordinator.repository.createLocalBinding(ctx, session, input, root, requestID)
 }
 
@@ -1377,52 +1337,18 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 		if step.CompletedScan != nil {
 			return *step.CompletedScan, nil
 		}
-		root, ok := coordinator.localRoots.Root(step.RootID)
-		if !ok || root.Fingerprint != step.RootFingerprint {
-			if persistErr := coordinator.repository.failLocalScan(ctx, step, "local_root_unavailable"); persistErr != nil {
-				return Scan{}, persistErr
+		listing, fault := readLocalFolder(coordinator.localRoots, step, largest)
+		if fault != "" {
+			if err := coordinator.repository.failLocalScan(ctx, step, fault); err != nil {
+				return Scan{}, err
 			}
 			return Scan{}, ErrNotFound
 		}
-		reader := localBindingReader{roots: coordinator.localRoots, rootID: step.RootID,
-			selectedPath: step.LocalRootPath, selectedDirectoryFingerprint: step.RootDirectoryFingerprint,
-			maximumFileBytes: largest}
-		entries, _, err := reader.List(ctx, step.Directory)
-		if err != nil {
-			code, terminal := "local_listing_unavailable", false
-			switch {
-			case errors.Is(err, errLocalSelectedDirectory):
-				code, terminal = "local_selected_directory_unavailable", true
-			case errors.Is(err, ErrNotFound):
-				code, terminal = "local_listing_not_found", true
-			case errors.Is(err, ErrLocalDiscoveryBudget):
-				code, terminal = "local_listing_hash_budget_exceeded", true
-			case errors.Is(err, ErrLocalPath), errors.Is(err, ErrLocalUnsafe), errors.Is(err, ErrTooLarge):
-				code, terminal = "local_listing_invalid", true
-			}
-			if terminal {
-				if persistErr := coordinator.repository.failLocalScan(ctx, step, code); persistErr != nil {
-					return Scan{}, persistErr
-				}
-				// A missing or identity-mismatched selected directory is one
-				// redacted unavailable-source outcome to a manual caller. The
-				// durable fence above has already hidden and cancelled it.
-				if errors.Is(err, ErrNotFound) || errors.Is(err, errLocalSelectedDirectory) {
-					return Scan{}, ErrNotFound
-				}
-				return Scan{}, ErrConflict
-			}
-			return Scan{}, err
+		result, err = coordinator.repository.applyLocalStep(ctx, step, listing)
+		if errors.Is(err, ErrTooLarge) {
+			err = errors.Join(err, coordinator.repository.failLocalScan(ctx, step, "too_many_folders"))
 		}
-		result, err = coordinator.repository.applyLocalStep(ctx, step, entries)
 		if err != nil {
-			if errors.Is(err, ErrLocalPath) || errors.Is(err, ErrLocalUnsafe) || errors.Is(err, ErrTooLarge) ||
-				errors.Is(err, ErrChanged) {
-				if persistErr := coordinator.repository.failLocalScan(ctx, step, "local_listing_invalid"); persistErr != nil {
-					return Scan{}, persistErr
-				}
-				return Scan{}, ErrConflict
-			}
 			return Scan{}, err
 		}
 		if result.State == "completed" {
@@ -1430,6 +1356,48 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 		}
 	}
 	return result, nil
+}
+
+// localListing is what one step of a scan found in a folder.
+type localListing struct {
+	objects []discoveredObject
+	ignored int
+	// unread: the folder is there but could not be read. What is known of it stays.
+	unread bool
+	// folder says which chosen folder it was.
+	folder string
+}
+
+// readLocalFolder reads one folder of a scan. The second result is a failure
+// code: something is wrong with the chosen folder as a whole, so that nothing can
+// be concluded from what is missing in it.
+func readLocalFolder(roots *LocalRoots, step localScanStep, largest int64) (localListing, string) {
+	folder, err := roots.openFolder(step.RootID, step.LocalRootPath)
+	if err != nil {
+		return localListing{}, "local_folder_unavailable"
+	}
+	defer folder.Close()
+	entries, skipped, err := folder.list(step.Directory, false)
+	listing := localListing{folder: folder.identity}
+	if step.Directory == step.LocalRootPath {
+		if err != nil {
+			return localListing{}, "local_folder_unavailable"
+		}
+		// The place of a drive that is not there is an empty folder too. It has
+		// another identity than the drive.
+		if len(entries)+skipped == 0 && (folder.identity == "" || folder.identity != step.FolderIdentity) {
+			return localListing{}, "local_folder_empty"
+		}
+	} else if folder.identity != step.FolderIdentity {
+		return localListing{}, "local_folder_changed"
+	}
+	if err != nil {
+		// A folder that was deleted since the scan came by is empty.
+		listing.unread = !errors.Is(err, ErrNotFound)
+	}
+	listing.objects, listing.ignored = localObjects(entries, largest)
+	listing.ignored += skipped
+	return listing, ""
 }
 
 func (coordinator *Coordinator) reconcileBatch(ctx context.Context, step scanStep,

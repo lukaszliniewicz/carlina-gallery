@@ -47,6 +47,11 @@ services:
 Run `docker compose up --detach` again. The folders now appear under **Sources** in
 the settings, where you choose what to add to a library.
 
+For drives that you plug in now and then, give the gallery the folder in which they
+appear, with `rslave` at the end, as in `- /media/me:/photos/Drives:ro,rslave`.
+Without that word the gallery notices a drive only after a restart. While a drive is
+away, its photos stay in the gallery, but their originals cannot be opened.
+
 The gallery reads them as user 1000. If it may not read a folder, add
 `user: "1001:1001"` with the owner's numbers to the same file, and give the
 gallery's own data to that user:

@@ -3,7 +3,6 @@ package source
 import (
 	"errors"
 	"testing"
-	"time"
 )
 
 func TestNormalizeByteRange(t *testing.T) {
@@ -72,20 +71,6 @@ func TestLocalRangeBounds(t *testing.T) {
 		if err != nil || start != test.wantStart || end != test.wantEnd {
 			t.Errorf("localRangeBounds(%q) = %d, %d, %v; want %d, %d", test.value, start, end, err, test.wantStart, test.wantEnd)
 		}
-	}
-}
-
-func TestCoordinatorConfiguresBoundedLocalOriginalSpooling(t *testing.T) {
-	t.Parallel()
-	coordinator, err := NewCoordinatorWithOptions(&Repository{}, nil, nil, CoordinatorOptions{
-		OriginalTimeout: 30 * time.Second, LocalOriginalSpoolConcurrency: 3,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if coordinator.localOriginalSpools == nil || coordinator.localOriginalSpools.maximum != 3 ||
-		coordinator.originalTimeout != 30*time.Second {
-		t.Fatalf("local spool configuration = %+v timeout=%s", coordinator.localOriginalSpools, coordinator.originalTimeout)
 	}
 }
 

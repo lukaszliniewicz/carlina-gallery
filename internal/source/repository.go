@@ -170,10 +170,9 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 	return bindings, nil
 }
 
-// SyncLocalRootRuntime records whether this process has the exact configured
-// local root identity for every persisted local binding. It runs at API and
-// worker startup, so that nothing is read from a removed or replaced folder.
-// The photos from it stay visible.
+// SyncLocalRootRuntime records which chosen folders the operator still offers.
+// It runs when the API and the worker start, so that nothing is read from the
+// others. Their photos stay visible.
 func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *LocalRoots) error {
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -181,13 +180,12 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	type bindingRuntime struct {
-		id, rootID, fingerprint, directoryFingerprint string
-		available                                     bool
-		jobID                                         *string
+		id, rootID string
+		available  bool
+		jobID      *string
 	}
 	rows, err := transaction.Query(ctx, `
-		SELECT source_binding_id::text, root_reference, root_fingerprint, local_root_directory_fingerprint,
-			runtime_available, reconcile_job_id::text
+		SELECT source_binding_id::text, root_reference, runtime_available, reconcile_job_id::text
 		FROM carlina.source_bindings
 		WHERE kind = 'local_readonly'
 		FOR UPDATE`)
@@ -197,7 +195,7 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 	bindings := make([]bindingRuntime, 0)
 	for rows.Next() {
 		var binding bindingRuntime
-		if err := rows.Scan(&binding.id, &binding.rootID, &binding.fingerprint, &binding.directoryFingerprint, &binding.available, &binding.jobID); err != nil {
+		if err := rows.Scan(&binding.id, &binding.rootID, &binding.available, &binding.jobID); err != nil {
 			return fmt.Errorf("scan local source binding runtime: %w", err)
 		}
 		bindings = append(bindings, binding)
@@ -206,11 +204,9 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 		return fmt.Errorf("iterate local source binding runtime: %w", err)
 	}
 	rows.Close()
-	configured := roots.runtimeFingerprints()
 	now := repository.now().UTC()
 	for _, binding := range bindings {
-		expected := qualifiedLocalDirectoryFingerprint(binding.directoryFingerprint) &&
-			configured[binding.rootID] != "" && configured[binding.rootID] == binding.fingerprint
+		_, expected := roots.Root(binding.rootID)
 		if binding.available == expected {
 			continue
 		}
@@ -251,10 +247,8 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 ) (CreateBindingResult, error) {
 	input.LibraryID = strings.ToLower(strings.TrimSpace(input.LibraryID))
 	input.RootID = strings.TrimSpace(input.RootID)
-	input.RootPath = strings.TrimSpace(input.RootPath)
-	input.RootDirectoryFingerprint = strings.TrimSpace(input.RootDirectoryFingerprint)
 	if !uuidPattern.MatchString(input.LibraryID) || input.RootID == "" || input.RootID != root.ID ||
-		!localRootIDPattern.MatchString(input.RootID) || len(root.Fingerprint) != 64 || !qualifiedLocalDirectoryFingerprint(input.RootDirectoryFingerprint) {
+		!localRootIDPattern.MatchString(input.RootID) {
 		return CreateBindingResult{}, ErrInvalidInput
 	}
 	canonicalRootPath, err := NormalizeLocalSourcePath(input.RootPath)
@@ -293,21 +287,20 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		input.LibraryID+":"+input.RootID, grantAdvisorySeed); err != nil {
 		return CreateBindingResult{}, fmt.Errorf("lock local source binding namespace: %w", err)
 	}
-	var existingID, existingFingerprint, existingRootPath, existingDirectoryFingerprint string
+	var existingID, existingRootPath string
 	err = transaction.QueryRow(ctx, `
-		SELECT source_binding_id::text, root_fingerprint, local_root_path, local_root_directory_fingerprint
+		SELECT source_binding_id::text, local_root_path
 		FROM carlina.source_bindings
 		WHERE library_id = $1::uuid AND kind = 'local_readonly' AND root_reference = $2 AND state = 'active'
 		FOR UPDATE
-	`, input.LibraryID, input.RootID).Scan(&existingID, &existingFingerprint, &existingRootPath, &existingDirectoryFingerprint)
+	`, input.LibraryID, input.RootID).Scan(&existingID, &existingRootPath)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return CreateBindingResult{}, fmt.Errorf("inspect local source binding: %w", err)
 	}
 	created := false
 	bindingID := existingID
 	if existingID != "" {
-		if existingFingerprint != root.Fingerprint || existingRootPath != canonicalRootPath ||
-			existingDirectoryFingerprint != input.RootDirectoryFingerprint {
+		if existingRootPath != canonicalRootPath {
 			return CreateBindingResult{}, ErrConflict
 		}
 	} else {
@@ -320,10 +313,10 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		}
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.source_bindings (
-				source_binding_id, library_id, kind, root_reference, local_root_path, root_fingerprint, local_root_directory_fingerprint,
+				source_binding_id, library_id, kind, root_reference, local_root_path, local_folder_identity,
 				state, active_policy_id, selection_generation, created_by, provenance, runtime_available
-			) VALUES ($1::uuid, $2::uuid, 'local_readonly', $3, $4, $5, $6, 'active', $7::uuid, 1, $8::uuid, 'operator-manifest', TRUE)
-		`, bindingID, input.LibraryID, input.RootID, canonicalRootPath, root.Fingerprint, input.RootDirectoryFingerprint, policyID, session.User.ID); err != nil {
+			) VALUES ($1::uuid, $2::uuid, 'local_readonly', $3, $4, $5, 'active', $6::uuid, 1, $7::uuid, 'operator-manifest', TRUE)
+		`, bindingID, input.LibraryID, input.RootID, canonicalRootPath, input.folderIdentity, policyID, session.User.ID); err != nil {
 			return CreateBindingResult{}, fmt.Errorf("create local source binding: %w", err)
 		}
 		if _, err := transaction.Exec(ctx, `
