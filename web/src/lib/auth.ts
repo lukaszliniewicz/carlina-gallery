@@ -29,34 +29,6 @@ export type CreateInitialLibraryResult = {
   created: boolean;
 };
 
-export type DerivativeOutputFormat = 'jxl' | 'avif' | 'jpeg';
-export type JPEGCompatibility = 'catalogue' | 'on_demand';
-export type DerivativeQuality = 'balanced' | 'maximum';
-
-export type RecommendedDerivativePolicySelection = {
-  mode: 'recommended';
-};
-
-export type AdvancedDerivativePolicySelection = {
-  mode: 'advanced';
-  preferred_format: DerivativeOutputFormat;
-  jpeg_compatibility: JPEGCompatibility;
-  fallback_formats: DerivativeOutputFormat[];
-  quality: DerivativeQuality;
-};
-
-export type DerivativePolicySelection =
-  | RecommendedDerivativePolicySelection
-  | AdvancedDerivativePolicySelection;
-
-export type OnboardingLibraryPreview = {
-  initial_automatic_outputs: 0;
-  initial_generated_storage_bytes: 0;
-  future_automatic_outputs_max: number;
-  future_storage_estimate: 'media_required';
-  future_duration_estimate: 'measurements_required';
-};
-
 export type OnboardingStatus = {
   ai_active: boolean;
   ai_skipped: boolean;
@@ -282,68 +254,13 @@ export function canCreateInitialLibrary(session: AuthenticatedSession): boolean 
 
 export async function createInitialLibrary(
   name: string,
-  derivativePolicy: DerivativePolicySelection,
   csrfToken: string,
   fetcher: Fetcher = fetch
 ): Promise<CreateInitialLibraryResult> {
   return requestJSON<CreateInitialLibraryResult>(fetcher, '/api/v1/onboarding/library', {
     ...mutation('POST', csrfToken),
-    body: JSON.stringify({ name, derivative_policy: derivativePolicy })
+    body: JSON.stringify({ name })
   });
-}
-
-export async function getOnboardingLibraryPreview(
-  derivativePolicy: DerivativePolicySelection,
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  signal?: AbortSignal
-): Promise<OnboardingLibraryPreview> {
-  const payload = await requestJSON<unknown>(fetcher, '/api/v1/onboarding/library/preview', {
-    method: 'POST',
-    cache: 'no-store',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken
-    },
-    body: JSON.stringify({ derivative_policy: derivativePolicy })
-  });
-  if (!isOnboardingLibraryPreview(payload)) {
-    throw new APIError('The onboarding preview is invalid.', 200, 'invalid_onboarding_library_preview');
-  }
-  return payload;
-}
-
-export function isOnboardingLibraryPreview(value: unknown): value is OnboardingLibraryPreview {
-  if (!isRecord(value)) return false;
-  const keys = [
-    'initial_automatic_outputs',
-    'initial_generated_storage_bytes',
-    'future_automatic_outputs_max',
-    'future_storage_estimate',
-    'future_duration_estimate'
-  ];
-  if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) {
-    return false;
-  }
-  return (
-    value.initial_automatic_outputs === 0 &&
-    value.initial_generated_storage_bytes === 0 &&
-    // V3 policy activation alone schedules nothing; background preparation
-    // and visible requests own their work independently.
-    value.future_automatic_outputs_max === 0 &&
-    value.future_storage_estimate === 'media_required' &&
-    value.future_duration_estimate === 'measurements_required'
-  );
-}
-
-export function onboardingLibraryPreviewErrorMessage(error: unknown): string {
-  if (error instanceof APIError) {
-    if (error.status === 401) return 'Your session has expired. Sign in again, then continue library setup.';
-    if (error.status === 403) return 'Your account cannot preview this library policy.';
-    if (error.status === 503) return 'Preview temporarily unavailable; you can still create the library.';
-  }
-  return 'Preview temporarily unavailable; you can still create the library.';
 }
 
 export async function getOnboardingStatus(fetcher: Fetcher = fetch): Promise<OnboardingStatus> {
@@ -556,10 +473,6 @@ function mutation(method: string, csrfToken: string): RequestInit {
       'X-CSRF-Token': csrfToken
     }
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export async function requestJSON<T = unknown>(

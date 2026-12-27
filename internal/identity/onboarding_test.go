@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 )
 
 func TestNormalizeInitialLibraryName(t *testing.T) {
@@ -61,45 +59,5 @@ func TestInitialLibraryStoreConfigurationValidation(t *testing.T) {
 	}
 	if (&Repository{managedOriginalStoreKey: "local", derivativeStoreKey: "local"}).initialLibraryStoresConfigured() != false {
 		t.Fatal("identical stores reported configured")
-	}
-}
-
-func TestInitialDerivativePolicySelectionUsesClosedBuilder(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		input   DerivativePolicySelection
-		wantKey string
-		wantErr error
-	}{
-		{name: "recommended", input: DerivativePolicySelection{Mode: derivativepolicy.SelectionRecommended}, wantKey: "v3-"},
-		{name: "advanced jxl", input: DerivativePolicySelection{
-			Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJXL,
-			JPEGCompatibility: derivativepolicy.JPEGOnDemand,
-			FallbackFormats:   []derivativepolicy.OutputFormat{derivativepolicy.FormatJPEG}, Quality: derivativepolicy.QualityMaximum,
-		}, wantKey: "v3-"},
-		{name: "missing", wantErr: ErrInvalidInput},
-		{name: "recommended has advanced state", input: DerivativePolicySelection{
-			Mode: derivativepolicy.SelectionRecommended, PreferredFormat: derivativepolicy.FormatAVIF,
-		}, wantErr: ErrInvalidInput},
-		{name: "advanced missing jpeg fallback", input: DerivativePolicySelection{
-			Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJXL,
-			JPEGCompatibility: derivativepolicy.JPEGOnDemand, FallbackFormats: []derivativepolicy.OutputFormat{derivativepolicy.FormatAVIF},
-			Quality: derivativepolicy.QualityBalanced,
-		}, wantErr: ErrInvalidInput},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			definition, err := derivativepolicy.Build(test.input)
-			if test.wantErr != nil {
-				if !errors.Is(err, derivativepolicy.ErrInvalidPlan) {
-					t.Fatalf("Build(%+v) error = %v, want invalid selection", test.input, err)
-				}
-				return
-			}
-			if err != nil || !strings.HasPrefix(definition.Key, test.wantKey) {
-				t.Fatalf("Build(%+v) = %+v, %v; want key prefix %q", test.input, definition, err, test.wantKey)
-			}
-		})
 	}
 }

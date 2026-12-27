@@ -84,9 +84,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-library")
+	created, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-library")
 	if err != nil || !created.Created {
 		t.Fatalf("CreateInitialLibrary() = %+v, %v", created, err)
 	}

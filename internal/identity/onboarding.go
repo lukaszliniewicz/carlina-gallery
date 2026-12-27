@@ -28,11 +28,8 @@ func (repository *Repository) CreateInitialLibrary(ctx context.Context, session 
 	if err != nil {
 		return OnboardingLibraryResult{}, err
 	}
-	definition, err := derivativepolicy.Build(input.DerivativePolicy)
+	definition, err := derivativepolicy.Build(derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
 	if err != nil {
-		if errors.Is(err, derivativepolicy.ErrInvalidPlan) {
-			return OnboardingLibraryResult{}, ErrInvalidInput
-		}
 		return OnboardingLibraryResult{}, err
 	}
 	if !repository.initialLibraryStoresConfigured() {

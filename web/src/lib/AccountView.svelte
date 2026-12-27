@@ -36,30 +36,12 @@
   import CaptureDateCandidateBackfill from './CaptureDateCandidateBackfill.svelte';
   import SourceConfigurationEditor from './SourceConfigurationEditor.svelte';
   import TaxonomyCard from './TaxonomyCard.svelte';
-  import {
-    getLibraryDerivativePolicy,
-    activateLibraryDerivativePolicy,
-    createDerivativePolicyIdempotencyKey,
-    summarizeLibraryDerivativePolicy,
-    type LibraryDerivativePolicyActivationInput,
-    type LibraryDerivativePolicyStatus
-  } from './library-derivative-policy';
-  import BackgroundPregeneration from './BackgroundPregeneration.svelte';
   import PreparationActivitySummary from './PreparationActivitySummary.svelte';
   import LibrarySemanticSearch from './LibrarySemanticSearch.svelte';
-  import type { BackgroundPregenerationStatus } from './background-pregeneration';
   import type {
-    PreparationStatusState,
     SourcePreparationActivityState,
     SourcePreparationStageState
   } from './preparation-activity';
-  import type {
-    DerivativeOutputFormat,
-    DerivativePolicySelection,
-    DerivativeQuality,
-    JPEGCompatibility
-  } from './auth';
-
   let {
     auth,
     nextcloudEnabled = false,
@@ -131,28 +113,8 @@
   let sourcePreparationStageMounted = $state(false);
   let sourcePreparationStageReloading = $state(false);
   let sourcePreparationStageMutationPending = $state<Record<string, boolean>>({});
-  let libraryPolicyStates = $state<Record<string, {
-    state: 'loading' | 'ready' | 'unavailable';
-    policy?: LibraryDerivativePolicyStatus;
-    activating?: boolean;
-    activationError?: string;
-  }>>({});
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const libraryPolicyControllers = new Map<string, AbortController>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const libraryPolicyActivationControllers = new Map<string, AbortController>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const libraryPolicyGenerations = new Map<string, number>();
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const libraryPolicyActivationGenerations = new Map<string, number>();
-  const libraryPolicyDrafts = $state<Record<string, DerivativePolicySelection>>({});
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
-  const libraryPolicyActivationKeys = new Map<string, string>();
-  let libraryPolicyDisposed = false;
-  let libraryPolicyMembershipKey = '';
   let sourcePreparationActivityStates = $state<Record<string, SourcePreparationActivityState>>({});
   let sourcePreparationStageStates = $state<Record<string, SourcePreparationStageState>>({});
-  let backgroundPreparationStates = $state<Record<string, PreparationStatusState<BackgroundPregenerationStatus>>>({});
 
   const materializableMediaTypes = new Set([
     'image/avif',
@@ -187,9 +149,6 @@
     localRoots.find((root) => root.id === sourceLocalRootID)?.label || 'Configured local root'
   );
   const sourceManagementMemberships = $derived(
-    auth.memberships.filter((membership) => membership.role === 'owner' || membership.role === 'manager')
-  );
-  const libraryPolicyMemberships = $derived(
     auth.memberships.filter((membership) => membership.role === 'owner' || membership.role === 'manager')
   );
   const ownerMemberships = $derived(auth.memberships.filter((membership) => membership.role === 'owner'));
@@ -246,22 +205,6 @@
   };
 
   const preparableSources = $derived(sources.filter((source) => permissionsFor(source).canMaterialize));
-  const activePreparationMemberships = $derived(
-    libraryPolicyMemberships.filter((membership) =>
-      libraryPolicyStates[membership.library_id]?.policy?.state === 'active'
-    )
-  );
-
-  function replaceBackgroundPreparationStatus(
-    libraryID: string,
-    nextStatus: PreparationStatusState<BackgroundPregenerationStatus> | null
-  ) {
-    if (nextStatus && !activePreparationMemberships.some((membership) => membership.library_id === libraryID)) return;
-    const next = { ...backgroundPreparationStates };
-    if (nextStatus) next[libraryID] = nextStatus;
-    else delete next[libraryID];
-    backgroundPreparationStates = next;
-  }
 
   function replaceSourcePreparationActivityState(
     sourceID: string,
@@ -787,7 +730,6 @@
     preparationPollingDisposed = false;
     sourcePreparationStagePollingDisposed = false;
     sourcePreparationStageMounted = true;
-    libraryPolicyDisposed = false;
     if (nextcloudEnabled) void loadConnectors();
     if (sourceEnabled) void loadSources();
     if (sourceEnabled && auth.user.system_role === 'admin') void loadLocalRoots();
@@ -798,11 +740,6 @@
       sourcePreparationStageMounted = false;
       sourcePreparationStagePollingDisposed = true;
       stopAllSourcePreparationStagePolling();
-      libraryPolicyDisposed = true;
-      for (const controller of libraryPolicyControllers.values()) controller.abort();
-      libraryPolicyControllers.clear();
-      for (const controller of libraryPolicyActivationControllers.values()) controller.abort();
-      libraryPolicyActivationControllers.clear();
     };
   });
 
@@ -814,200 +751,6 @@
     if (!visibleSources || !currentPreparations || !mutationPending) return;
     synchronizeSourcePreparationStageRequests(sessionID);
   });
-
-  $effect(() => {
-    const memberships = libraryPolicyMemberships;
-    const nextKey = memberships.map((membership) => `${membership.library_id}:${membership.role}`).sort().join(',');
-    if (nextKey === libraryPolicyMembershipKey) return;
-    libraryPolicyMembershipKey = nextKey;
-    synchronizeLibraryPolicyRequests(memberships);
-  });
-
-  function synchronizeLibraryPolicyRequests(
-    memberships: typeof libraryPolicyMemberships
-  ) {
-    const currentIDs = new Set(memberships.map((membership) => membership.library_id));
-    const knownIDs = new Set([
-      ...libraryPolicyControllers.keys(),
-      ...Object.keys(libraryPolicyStates)
-    ]);
-    for (const libraryID of knownIDs) {
-      if (currentIDs.has(libraryID)) continue;
-      libraryPolicyControllers.get(libraryID)?.abort();
-      libraryPolicyControllers.delete(libraryID);
-      libraryPolicyActivationControllers.get(libraryID)?.abort();
-      libraryPolicyActivationControllers.delete(libraryID);
-      libraryPolicyGenerations.delete(libraryID);
-      libraryPolicyActivationGenerations.delete(libraryID);
-      libraryPolicyActivationKeys.delete(libraryID);
-      delete libraryPolicyDrafts[libraryID];
-      const next = { ...libraryPolicyStates };
-      delete next[libraryID];
-      libraryPolicyStates = next;
-    }
-    for (const membership of memberships) {
-      if (libraryPolicyStates[membership.library_id]?.state === 'loading' ||
-          libraryPolicyStates[membership.library_id]?.state === 'ready') continue;
-      void loadLibraryDerivativePolicy(membership.library_id);
-    }
-  }
-
-  function libraryPolicyRequestIsCurrent(
-    libraryID: string,
-    controller: AbortController,
-    generation: number
-  ) {
-    return !libraryPolicyDisposed &&
-      !controller.signal.aborted &&
-      libraryPolicyControllers.get(libraryID) === controller &&
-      libraryPolicyGenerations.get(libraryID) === generation &&
-      libraryPolicyMemberships.some((membership) => membership.library_id === libraryID);
-  }
-
-  async function loadLibraryDerivativePolicy(libraryID: string) {
-    libraryPolicyControllers.get(libraryID)?.abort();
-    const controller = new AbortController();
-    libraryPolicyControllers.set(libraryID, controller);
-    const generation = (libraryPolicyGenerations.get(libraryID) ?? 0) + 1;
-    libraryPolicyGenerations.set(libraryID, generation);
-    libraryPolicyStates = {
-      ...libraryPolicyStates,
-      [libraryID]: { state: 'loading' }
-    };
-    try {
-      const policy = await getLibraryDerivativePolicy(libraryID, fetch, controller.signal);
-      if (!libraryPolicyRequestIsCurrent(libraryID, controller, generation)) return;
-      libraryPolicyStates = {
-        ...libraryPolicyStates,
-        [libraryID]: { state: 'ready', policy }
-      };
-      if (policy.state !== 'legacy') {
-        libraryPolicyDrafts[libraryID] = cloneDerivativePolicySelection(policy.selection);
-      }
-    } catch {
-      if (!libraryPolicyRequestIsCurrent(libraryID, controller, generation)) return;
-      libraryPolicyStates = {
-        ...libraryPolicyStates,
-        [libraryID]: { state: 'unavailable' }
-      };
-    } finally {
-      if (libraryPolicyControllers.get(libraryID) === controller) {
-        libraryPolicyControllers.delete(libraryID);
-      }
-    }
-  }
-
-  function cloneDerivativePolicySelection(selection: DerivativePolicySelection): DerivativePolicySelection {
-    return selection.mode === 'recommended'
-      ? { mode: 'recommended' }
-      : { ...selection, fallback_formats: [...selection.fallback_formats] };
-  }
-
-  function libraryPolicyDraft(libraryID: string, status?: LibraryDerivativePolicyStatus): DerivativePolicySelection {
-    const existing = libraryPolicyDrafts[libraryID];
-    if (existing) return existing;
-    if (status && status.state !== 'legacy') {
-      const draft = cloneDerivativePolicySelection(status.selection);
-      libraryPolicyDrafts[libraryID] = draft;
-      return draft;
-    }
-    return { mode: 'recommended' };
-  }
-
-  function setLibraryPolicyDraft(libraryID: string, selection: DerivativePolicySelection) {
-    libraryPolicyDrafts[libraryID] = selection;
-    libraryPolicyStates = {
-      ...libraryPolicyStates,
-      [libraryID]: { ...libraryPolicyStates[libraryID], activationError: undefined }
-    };
-  }
-
-  function setLibraryPolicyMode(libraryID: string, mode: 'recommended' | 'advanced', current: DerivativePolicySelection) {
-    if (mode === 'recommended') {
-      setLibraryPolicyDraft(libraryID, { mode: 'recommended' });
-      return;
-    }
-    if (current.mode === 'advanced') {
-      setLibraryPolicyDraft(libraryID, cloneDerivativePolicySelection(current));
-      return;
-    }
-    setLibraryPolicyDraft(libraryID, {
-      mode: 'advanced', preferred_format: 'jxl', jpeg_compatibility: 'on_demand',
-      fallback_formats: ['jpeg'], quality: 'balanced'
-    });
-  }
-
-  function updateAdvancedLibraryPolicy(libraryID: string, current: DerivativePolicySelection, change: Partial<Extract<DerivativePolicySelection, { mode: 'advanced' }>>) {
-    if (current.mode !== 'advanced') return;
-    setLibraryPolicyDraft(libraryID, { ...current, ...change, fallback_formats: change.fallback_formats ?? [...current.fallback_formats] });
-  }
-
-  function setLibraryPreferredFormat(libraryID: string, current: DerivativePolicySelection, preferredFormat: DerivativeOutputFormat) {
-    if (current.mode !== 'advanced') return;
-    const fallbackFormats = current.fallback_formats.filter((format) => format !== preferredFormat);
-    if (preferredFormat !== 'jpeg' && !fallbackFormats.includes('jpeg')) fallbackFormats.push('jpeg');
-    setLibraryPolicyDraft(libraryID, { ...current, preferred_format: preferredFormat, fallback_formats: fallbackFormats });
-  }
-
-  function setLibraryFallbackFormat(libraryID: string, current: DerivativePolicySelection, format: DerivativeOutputFormat, enabled: boolean) {
-    if (current.mode !== 'advanced' || format === current.preferred_format) return;
-    const fallbackFormats = current.fallback_formats.filter((item) => item !== format);
-    if (enabled) fallbackFormats.push(format);
-    if (current.preferred_format !== 'jpeg' && !fallbackFormats.includes('jpeg')) fallbackFormats.push('jpeg');
-    const ordered = (['jxl', 'avif', 'jpeg'] as DerivativeOutputFormat[]).filter((item) => fallbackFormats.includes(item));
-    setLibraryPolicyDraft(libraryID, { ...current, fallback_formats: ordered });
-  }
-
-  function libraryPolicyActivationIsCurrent(libraryID: string, controller: AbortController, generation: number) {
-    return !libraryPolicyDisposed && !controller.signal.aborted &&
-      libraryPolicyActivationControllers.get(libraryID) === controller &&
-      libraryPolicyActivationGenerations.get(libraryID) === generation &&
-      libraryPolicyMemberships.some((membership) => membership.library_id === libraryID);
-  }
-
-  async function activateLibraryPolicy(libraryID: string, expectedGeneration: number, selection: DerivativePolicySelection) {
-    const state = libraryPolicyStates[libraryID];
-    if (!state || state.state !== 'ready' || state.activating || !libraryPolicyMemberships.some((membership) => membership.library_id === libraryID)) return;
-    libraryPolicyActivationControllers.get(libraryID)?.abort();
-    const controller = new AbortController();
-    libraryPolicyActivationControllers.set(libraryID, controller);
-    const generation = (libraryPolicyActivationGenerations.get(libraryID) ?? 0) + 1;
-    libraryPolicyActivationGenerations.set(libraryID, generation);
-    const idempotencyKey = libraryPolicyActivationKeys.get(libraryID) ?? createDerivativePolicyIdempotencyKey();
-    libraryPolicyActivationKeys.set(libraryID, idempotencyKey);
-    libraryPolicyStates = { ...libraryPolicyStates, [libraryID]: { ...state, activating: true, activationError: undefined } };
-    const input: LibraryDerivativePolicyActivationInput = { expected_generation: expectedGeneration, derivative_policy: selection };
-    try {
-      const result = await activateLibraryDerivativePolicy(libraryID, input, auth.csrf_token, {
-        signal: controller.signal, idempotencyKey
-      });
-      if (!libraryPolicyActivationIsCurrent(libraryID, controller, generation)) return;
-      libraryPolicyActivationKeys.delete(libraryID);
-      libraryPolicyDrafts[libraryID] = result.state !== 'legacy'
-        ? cloneDerivativePolicySelection(result.selection) : { mode: 'recommended' };
-      libraryPolicyStates = { ...libraryPolicyStates, [libraryID]: { state: 'ready', policy: result } };
-    } catch (error) {
-      if (!libraryPolicyActivationIsCurrent(libraryID, controller, generation)) return;
-      if (error instanceof APIError && error.status === 409) {
-        // A concurrent or divergent replay is never guessed at. Re-read the
-        // authorization-bound status and let it become the new editor base.
-        libraryPolicyActivationKeys.delete(libraryID);
-        await loadLibraryDerivativePolicy(libraryID);
-        return;
-      }
-      libraryPolicyStates = {
-        ...libraryPolicyStates,
-        [libraryID]: { ...libraryPolicyStates[libraryID], activating: false, activationError: 'Activation could not be completed. Retry this explicit action.' }
-      };
-    } finally {
-      if (libraryPolicyActivationControllers.get(libraryID) === controller) {
-        libraryPolicyActivationControllers.delete(libraryID);
-      }
-      if (libraryPolicyActivationIsCurrent(libraryID, controller, generation)) {
-        libraryPolicyStates = { ...libraryPolicyStates, [libraryID]: { ...libraryPolicyStates[libraryID], activating: false } };
-      }
-    }
-  }
 
   async function loadConnectors() {
     loadingConnectors = true;
@@ -1405,101 +1148,12 @@
       </ul>
     {/if}
   </article>
-  {#if activePreparationMemberships.length > 0 || (sourceEnabled && preparableSources.length > 0)}
+  {#if sourceEnabled && preparableSources.length > 0}
     <PreparationActivitySummary
-      memberships={activePreparationMemberships}
       sources={preparableSources}
       sourcePreparationStates={sourcePreparationActivityStates}
       sourcePreparationStageStates={sourcePreparationStageStates}
-      backgroundStates={backgroundPreparationStates}
-      sourcesEnabled={sourceEnabled}
     />
-  {/if}
-  {#if libraryPolicyMemberships.length > 0}
-    {#each libraryPolicyMemberships as membership (membership.library_id)}
-      {@const policyState = libraryPolicyStates[membership.library_id]}
-      <article class="settings-card library-policy-card" aria-labelledby={`library-policy-${membership.library_id}`}>
-        <header class="library-policy-heading">
-          <div>
-            <span class="eyebrow">Image preparation</span>
-            <h2 id={`library-policy-${membership.library_id}`}>Library image preparation</h2>
-          </div>
-          <span class="role-chip">{membership.library_name} · {membership.role}</span>
-        </header>
-        {#if !policyState || policyState.state === 'loading'}
-          <p class="settings-note" role="status">Loading the current image-preparation policy…</p>
-        {:else if policyState.state === 'unavailable'}
-          <p class="settings-note" role="status">The current image-preparation policy is unavailable. Your account page remains available.</p>
-        {:else if policyState.policy?.state === 'legacy'}
-          <p class="settings-note">This library uses the legacy image-preparation policy. Its settings are shown as legacy and are not reinterpreted here.</p>
-        {:else if policyState.policy?.state === 'active'}
-          {@const currentPolicy = policyState.policy}
-          {@const draft = libraryPolicyDraft(membership.library_id, currentPolicy)}
-          <p class="library-policy-summary"><strong>Active choices</strong> {currentPolicy.selection.mode === 'recommended' ? 'JPEG initial previews · AVIF preferred browsing' : `${currentPolicy.selection.preferred_format === 'jxl' ? 'JPEG XL' : currentPolicy.selection.preferred_format.toUpperCase()} previews from the start`}</p>
-          <p class="settings-note">Controls the formats used when previews are prepared. Follow and refine adds preferred versions after initial previews are ready; coverage and custom outputs are configured below. This does not start a whole-library conversion.</p>
-          <details class="library-policy-details">
-            <summary>Format and size details</summary>
-            <p class="settings-note">{summarizeLibraryDerivativePolicy(currentPolicy)}</p>
-          <dl class="library-policy-facts">
-            <div><dt>Preview size presets</dt><dd>96 / 320 / 768 pixels for small previews; 1,440 / 2,560 pixels for larger images.</dd></div>
-            <div><dt>Storage and duration</dt><dd>Exact amounts require representative media and measurements.</dd></div>
-          </dl>
-          </details>
-          <details class="library-policy-editor">
-            <summary>Change image preparation</summary>
-            <div class="library-policy-editor-body">
-              <fieldset class="library-policy-mode" disabled={policyState.activating}>
-                <legend>Policy</legend>
-                <label>
-                  <input type="radio" name={`library-policy-mode-${membership.library_id}`} checked={draft.mode === 'recommended'} onchange={() => setLibraryPolicyMode(membership.library_id, 'recommended', draft)} />
-                  <span><strong>Quick JPEG previews</strong><small>Use JPEG for initial previews and AVIF as the preferred browsing format. Choose automatic coverage below.</small></span>
-                </label>
-                <label>
-                  <input type="radio" name={`library-policy-mode-${membership.library_id}`} checked={draft.mode === 'advanced'} onchange={() => setLibraryPolicyMode(membership.library_id, 'advanced', draft)} />
-                  <span><strong>Use chosen format immediately</strong><small>Choose the preview codec, quality and compatibility. Preparation may take longer.</small></span>
-                </label>
-              </fieldset>
-              {#if draft.mode === 'advanced'}
-                <div class="library-policy-advanced" aria-label="Advanced image preparation choices">
-                  <label>Preferred browsing format
-                    <select value={draft.preferred_format} onchange={(event) => setLibraryPreferredFormat(membership.library_id, draft, event.currentTarget.value as DerivativeOutputFormat)} disabled={policyState.activating}>
-                      <option value="jxl">JPEG XL</option><option value="avif">AVIF</option><option value="jpeg">JPEG</option>
-                    </select>
-                  </label>
-                  <label>JPEG compatibility
-                    <select value={draft.jpeg_compatibility} onchange={(event) => updateAdvancedLibraryPolicy(membership.library_id, draft, { jpeg_compatibility: event.currentTarget.value as JPEGCompatibility })} disabled={policyState.activating}>
-                      <option value="on_demand">On demand</option><option value="catalogue">Catalogue</option>
-                    </select>
-                  </label>
-                  <p class="settings-note">Preview sizes follow the fixed 96 / 320 / 768 / 1,440 / 2,560-pixel ladder. Follow image policy uses the chosen formats automatically; custom background settings below can override its output list. JPEG required by CPU embeddings or another feature is requested separately.</p>
-                  <fieldset class="library-policy-fallbacks">
-                    <legend>Fallback formats</legend>
-                    <label><input type="checkbox" checked={draft.fallback_formats.includes('jxl')} onchange={(event) => setLibraryFallbackFormat(membership.library_id, draft, 'jxl', event.currentTarget.checked)} disabled={policyState.activating || draft.preferred_format === 'jxl'} /> JPEG XL</label>
-                    <label><input type="checkbox" checked={draft.fallback_formats.includes('avif')} onchange={(event) => setLibraryFallbackFormat(membership.library_id, draft, 'avif', event.currentTarget.checked)} disabled={policyState.activating || draft.preferred_format === 'avif'} /> AVIF</label>
-                    <label><input type="checkbox" checked={draft.fallback_formats.includes('jpeg')} onchange={(event) => setLibraryFallbackFormat(membership.library_id, draft, 'jpeg', event.currentTarget.checked)} disabled={policyState.activating || draft.preferred_format !== 'jpeg'} /> JPEG</label>
-                  </fieldset>
-                  <label>Quality
-                    <select value={draft.quality} onchange={(event) => updateAdvancedLibraryPolicy(membership.library_id, draft, { quality: event.currentTarget.value as DerivativeQuality })} disabled={policyState.activating}>
-                      <option value="balanced">Balanced</option><option value="maximum">Maximum</option>
-                    </select>
-                  </label>
-                </div>
-              {/if}
-              {#if policyState.activationError}<p class="settings-note" role="alert">{policyState.activationError}</p>{/if}
-              <button class="primary-action" type="button" onclick={() => activateLibraryPolicy(membership.library_id, currentPolicy.generation, draft)} disabled={policyState.activating}>
-                {policyState.activating ? 'Saving…' : 'Save'}
-              </button>
-            </div>
-          </details>
-          <BackgroundPregeneration
-            membership={membership}
-            csrfToken={auth.csrf_token}
-            policy={currentPolicy}
-            onstatuschange={(nextStatus) => replaceBackgroundPreparationStatus(membership.library_id, nextStatus)}
-          />
-        {/if}
-      </article>
-    {/each}
   {/if}
   {#if semanticSearchEnabled}
     {#each auth.memberships as membership (membership.library_id)}
@@ -1507,7 +1161,6 @@
         {auth}
         {membership}
         enabled={semanticSearchEnabled}
-        policyState={libraryPolicyStates[membership.library_id]?.state === 'ready' ? libraryPolicyStates[membership.library_id]?.policy?.state === 'active' ? 'active' : 'inactive' : libraryPolicyStates[membership.library_id]?.state === 'unavailable' ? 'unavailable' : 'loading'}
         {onopenproviders}
       />
     {/each}
@@ -1835,177 +1488,6 @@
 </section>
 
 <style>
-  .library-policy-card {
-    display: grid;
-    gap: 22px;
-    padding: clamp(22px, 3vw, 36px);
-    box-shadow: none;
-  }
-
-  .library-policy-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px;
-  }
-
-  .library-policy-heading > div {
-    display: grid;
-    gap: 3px;
-  }
-
-  .library-policy-heading h2 {
-    margin: 0;
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: 25px;
-    font-weight: 400;
-    line-height: 1.3;
-  }
-
-  .library-policy-heading .role-chip {
-    flex-shrink: 0;
-  }
-
-  .library-policy-summary,
-  .library-policy-card .settings-note {
-    margin: 0;
-    max-width: 78ch;
-    color: var(--ink-soft);
-    font-size: 14px;
-    line-height: 1.75;
-  }
-
-  .library-policy-summary strong { display: block; margin-bottom: 5px; color: var(--ink); font-size: 12px; font-weight: 600; }
-  .library-policy-details { border-top: 1px solid var(--line); padding-top: 12px; }
-  .library-policy-details summary { box-sizing: border-box; min-height: 44px; padding: 8px 0; color: var(--ink); cursor: pointer; font-size: 14px; font-weight: 600; line-height: 1.6; }
-  .library-policy-details > p { margin: 12px 0 22px !important; }
-  .library-policy-details summary:focus-visible, .library-policy-editor summary:focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }
-
-  .library-policy-facts {
-    display: grid;
-    gap: 8px;
-    margin: 0;
-  }
-
-  .library-policy-facts > div {
-    display: grid;
-    grid-template-columns: minmax(150px, 0.7fr) minmax(0, 1fr);
-    gap: 12px;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-  }
-
-  .library-policy-facts dt {
-    color: var(--ink-faint);
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .library-policy-facts dd {
-    margin: 0;
-    color: var(--ink-soft);
-    font-size: 12px;
-  }
-
-  .library-policy-editor {
-    border-top: 1px solid var(--line);
-    padding-top: 12px;
-  }
-
-  .library-policy-editor summary {
-    box-sizing: border-box;
-    min-height: 44px;
-    padding: 8px 0;
-    color: var(--ink);
-    cursor: pointer;
-    font-size: 14px;
-    font-weight: 600;
-    line-height: 1.6;
-  }
-
-  .library-policy-editor-body,
-  .library-policy-mode,
-  .library-policy-advanced {
-    display: grid;
-    gap: 22px;
-  }
-
-  .library-policy-editor-body {
-    padding-top: 20px;
-  }
-
-  .library-policy-mode {
-    border: 0;
-    margin: 0;
-    padding: 0;
-  }
-
-  .library-policy-mode legend {
-    color: var(--ink-faint);
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .library-policy-mode label {
-    align-items: flex-start;
-    display: flex;
-    gap: 12px;
-    padding: 12px 0;
-    cursor: pointer;
-  }
-
-  .library-policy-mode label span {
-    display: grid;
-    gap: 2px;
-  }
-
-  .library-policy-mode small {
-    color: var(--ink-soft);
-    font-size: 13px;
-    line-height: 1.65;
-  }
-
-  .library-policy-advanced {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .library-policy-advanced label {
-    display: grid;
-    gap: 10px;
-    color: var(--ink-soft);
-    font-size: 13px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .library-policy-advanced select {
-    min-width: 0;
-  }
-
-  .library-policy-fallbacks {
-    border: 0;
-    display: grid;
-    gap: 5px;
-    grid-column: 1 / -1;
-    margin: 0;
-    padding: 0;
-  }
-
-  .library-policy-fallbacks legend {
-    color: var(--ink-faint);
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .library-policy-fallbacks label {
-    align-items: center;
-    display: flex;
-    gap: 7px;
-  }
-
   .source-local-form {
     display: grid;
     gap: 10px;
@@ -2146,15 +1628,6 @@
   }
 
   @media (max-width: 620px) {
-    .library-policy-heading {
-      flex-direction: column;
-    }
-
-    .library-policy-facts > div {
-      grid-template-columns: 1fr;
-      gap: 3px;
-    }
-
     .source-preparation-heading {
       align-items: flex-start;
       flex-direction: column;

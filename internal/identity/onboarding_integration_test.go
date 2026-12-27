@@ -28,7 +28,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	assertDerivativeOnboardingPresets(t, ctx, pool)
-	recommendedDefinition, err := derivativepolicy.Build(recommendedDerivativePolicySelection())
+	recommendedDefinition, err := derivativepolicy.Build(derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +99,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 's3')`, originalStoreKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-bad-store"); !errors.Is(err, ErrConflict) {
+	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-bad-store"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting store CreateInitialLibrary() = %v, want conflict", err)
 	}
 	var librariesAfterConflict, derivativesAfterConflict int
@@ -132,9 +130,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 		go func() {
 			defer calls.Done()
 			<-start
-			result, callErr := repository.CreateInitialLibrary(ctx, session, CreateInitialLibraryInput{
-				Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-			},
+			result, callErr := repository.CreateInitialLibrary(ctx, session, CreateInitialLibraryInput{Name: "Photos"},
 				requestPrefix+"-race-"+strconv.Itoa(index))
 			results <- callResult{result: result, err: callErr}
 		}()
@@ -183,21 +179,12 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 			selectedPolicyKey, selectedPolicyVersion, recommendedDefinition.Key, derivativepolicy.Version)
 	}
 
-	replay, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-replay")
+	replay, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-replay")
 	if err != nil || replay.Created || replay.Membership != created.Membership {
 		t.Fatalf("exact replay = %+v, %v; want unchanged %+v", replay, err, created.Membership)
 	}
-	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Changed Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-changed-name"); !errors.Is(err, ErrConflict) {
+	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Changed Photos"}, requestPrefix+"-changed-name"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed-name replay = %v, want conflict", err)
-	}
-	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: advancedJXLDerivativePolicySelection(),
-	}, requestPrefix+"-changed-policy"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("changed-policy replay = %v, want conflict", err)
 	}
 
 	if _, err := repository.CreateLocalUser(ctx, admin.ID, CreateLocalUserInput{
@@ -209,17 +196,13 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateInitialLibrary(ctx, viewerIssued.Session, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-viewer-create"); !errors.Is(err, ErrForbidden) {
+	if _, err := repository.CreateInitialLibrary(ctx, viewerIssued.Session, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-viewer-create"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("non-admin CreateInitialLibrary() = %v, want forbidden", err)
 	}
 
 	previousNow := repository.now
 	repository.now = func() time.Time { return time.Now().UTC().Add(2 * time.Hour) }
-	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-expired"); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-expired"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("expired session CreateInitialLibrary() = %v, want unauthenticated", err)
 	}
 	repository.now = previousNow
@@ -230,17 +213,13 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if err := repository.RevokeSession(ctx, revokedIssued.Session, "test_cleanup", requestPrefix+"-revoke"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateInitialLibrary(ctx, revokedIssued.Session, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-revoked"); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := repository.CreateInitialLibrary(ctx, revokedIssued.Session, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-revoked"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("revoked session CreateInitialLibrary() = %v, want unauthenticated", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE carlina.users SET auth_revision = auth_revision + 1 WHERE user_id = $1::uuid`, admin.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateInitialLibrary(ctx, sessionTwo, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-stale-revision"); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := repository.CreateInitialLibrary(ctx, sessionTwo, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-stale-revision"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("stale revision CreateInitialLibrary() = %v, want unauthenticated", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local')`, otherStoreKey); err != nil {
@@ -255,9 +234,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replayed, err := repository.CreateInitialLibrary(ctx, currentAfterRevision.Session, CreateInitialLibraryInput{
-		Name: "Photos", DerivativePolicy: recommendedDerivativePolicySelection(),
-	}, requestPrefix+"-post-guard-replay"); err != nil || replayed.Created {
+	if replayed, err := repository.CreateInitialLibrary(ctx, currentAfterRevision.Session, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-post-guard-replay"); err != nil || replayed.Created {
 		t.Fatalf("post-guard replay = (%+v, %v), want existing initial library", replayed, err)
 	}
 
@@ -279,18 +256,6 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if auditMode != string(derivativepolicy.SelectionRecommended) || auditDigest != recommendedDefinition.Digest || auditKey != recommendedDefinition.Key {
 		t.Fatalf("creation audit policy = (%q, %q, %q), want (%q, %q, %q)",
 			auditMode, auditDigest, auditKey, derivativepolicy.SelectionRecommended, recommendedDefinition.Digest, recommendedDefinition.Key)
-	}
-}
-
-func recommendedDerivativePolicySelection() DerivativePolicySelection {
-	return DerivativePolicySelection{Mode: derivativepolicy.SelectionRecommended}
-}
-
-func advancedJXLDerivativePolicySelection() DerivativePolicySelection {
-	return DerivativePolicySelection{
-		Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJXL,
-		JPEGCompatibility: derivativepolicy.JPEGOnDemand,
-		FallbackFormats:   []derivativepolicy.OutputFormat{derivativepolicy.FormatJPEG}, Quality: derivativepolicy.QualityMaximum,
 	}
 }
 

@@ -21,7 +21,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
@@ -121,7 +120,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
 	var candidateBackfillService catalog.CandidateBackfillService
-	var backgroundPregenerationService catalog.BackgroundPregenerationService
 	var tagsService tags.Service
 	var albumsService albums.Service
 	var smartAlbumsService smartalbums.Service
@@ -129,7 +127,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var libraryPreferencesService librarypreferences.Service
 	var photoSurfacePreferencesService photosurfacepreferences.Service
 	var retentionService retention.Service
-	var derivativePolicyService derivativepolicy.Service
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
 	var managedUploadIngestor *catalog.Ingestor
@@ -238,7 +235,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
 		}
 		candidateBackfillService = catalogRepository
-		backgroundPregenerationService = catalogRepository
 		if managedOriginalStore != nil {
 			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository, managedOriginalStore)
 			if ingestorErr != nil {
@@ -278,11 +274,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare retention repository: %w", retentionErr)
 		}
 		retentionService = retentionRepository
-		derivativePolicyRepository, derivativePolicyErr := derivativepolicy.NewRepository(pool)
-		if derivativePolicyErr != nil {
-			return fmt.Errorf("prepare derivative policy repository: %w", derivativePolicyErr)
-		}
-		derivativePolicyService = derivativePolicyRepository
 		managedPurgeRepository, managedPurgeErr := managedpurge.New(pool, jobRepository)
 		if managedPurgeErr != nil {
 			return fmt.Errorf("prepare managed purge repository: %w", managedPurgeErr)
@@ -483,8 +474,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			LocationAuthority: locationAuthorityService,
 			CandidateBackfill: candidateBackfillService,
 
-			BackgroundPregeneration: backgroundPregenerationService,
-
 			Tags:               tagsService,
 			Albums:             albumsService,
 			SmartAlbums:        smartAlbumsService,
@@ -493,7 +482,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 			PhotoSurfacePreferences: photoSurfacePreferencesService,
 			Retention:               retentionService,
-			DerivativePolicy:        derivativePolicyService,
 			ManagedPurge:            managedPurgeService,
 			SourceMutation:          sourceMutationService,
 		}),

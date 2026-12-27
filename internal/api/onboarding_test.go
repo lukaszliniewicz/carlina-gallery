@@ -15,123 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
-const recommendedOnboardingLibraryBody = `{"name":"Photos","derivative_policy":{"mode":"recommended"}}`
-const recommendedOnboardingPreviewBody = `{"derivative_policy":{"mode":"recommended"}}`
-
-func TestInitialLibraryOnboardingPreviewRouteReturnsExactSafeEnvelope(t *testing.T) {
-	t.Parallel()
-
-	// A nil onboarding service proves that preview is pure and does not invoke
-	// or persist through the create service.
-	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), nil)
-	recommended := httptest.NewRecorder()
-	handler.ServeHTTP(recommended, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, true))
-	wantRecommended := `{"initial_automatic_outputs":0,"initial_generated_storage_bytes":0,"future_automatic_outputs_max":0,"future_storage_estimate":"media_required","future_duration_estimate":"measurements_required"}
-`
-	if recommended.Code != http.StatusOK || recommended.Header().Get("Cache-Control") != "no-store" || recommended.Body.String() != wantRecommended {
-		t.Fatalf("recommended preview status=%d cache=%q body=%q", recommended.Code, recommended.Header().Get("Cache-Control"), recommended.Body.String())
-	}
-	for _, forbidden := range []string{"/", "policy_digest", "worker", "codec", "capacity", "eta"} {
-		if strings.Contains(strings.ToLower(recommended.Body.String()), forbidden) {
-			t.Fatalf("preview leaked %q: %s", forbidden, recommended.Body.String())
-		}
-	}
-
-	advancedBody := `{"derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"catalogue","fallback_formats":["avif","jpeg"],"quality":"maximum"}}`
-	advanced := httptest.NewRecorder()
-	handler.ServeHTTP(advanced, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", advancedBody, true))
-	wantAdvanced := `{"initial_automatic_outputs":0,"initial_generated_storage_bytes":0,"future_automatic_outputs_max":0,"future_storage_estimate":"media_required","future_duration_estimate":"measurements_required"}
-`
-	if advanced.Code != http.StatusOK || advanced.Header().Get("Cache-Control") != "no-store" || advanced.Body.String() != wantAdvanced {
-		t.Fatalf("advanced preview status=%d cache=%q body=%q", advanced.Code, advanced.Header().Get("Cache-Control"), advanced.Body.String())
-	}
-}
-
-func TestInitialLibraryOnboardingPreviewRouteRequiresCurrentAdminAndUnsafeAuthorization(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name       string
-		identity   *stubIdentityService
-		request    *http.Request
-		wantStatus int
-	}{
-		{
-			name:       "current administrator",
-			identity:   authenticatedStub(identity.SystemRoleAdmin),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, true),
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "expired or revoked session",
-			identity:   &stubIdentityService{resolveErr: identity.ErrUnauthenticated},
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, true),
-			wantStatus: http.StatusUnauthorized,
-		},
-		{
-			name:       "wrong administrator",
-			identity:   authenticatedStub(identity.SystemRoleUser),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, true),
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "missing csrf",
-			identity:   authenticatedStub(identity.SystemRoleAdmin),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, false),
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:     "cross origin",
-			identity: authenticatedStub(identity.SystemRoleAdmin),
-			request: func() *http.Request {
-				r := authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", recommendedOnboardingPreviewBody, true)
-				r.Header.Set("Origin", "https://attacker.example.test")
-				r.Header.Set("Sec-Fetch-Site", "cross-site")
-				return r
-			}(),
-			wantStatus: http.StatusForbidden,
-		},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			response := httptest.NewRecorder()
-			onboardingTestHandler(test.identity, nil).ServeHTTP(response, test.request)
-			if response.Code != test.wantStatus {
-				t.Fatalf("status=%d want=%d body=%s", response.Code, test.wantStatus, response.Body.String())
-			}
-		})
-	}
-}
-
-func TestInitialLibraryOnboardingPreviewRouteRejectsNonExactInput(t *testing.T) {
-	t.Parallel()
-	bodies := []string{
-		`{}`,
-		`{"name":"Photos"}`,
-		`{"derivative_policy":null}`,
-		`{"derivative_policy":42}`,
-		`{"derivative_policy":{"mode":"unsupported"}}`,
-		`{"derivative_policy":{"mode":"recommended","quality":"balanced"}}`,
-		`{"derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["jpeg"],"quality":"balanced","extra":true}}`,
-		`{"derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["jpeg"],"quality":"balanced","quality":"maximum"}}`,
-		`{"derivative_policy":{"mode":"recommended"},"derivative_policy":{"mode":"recommended"}}`,
-		recommendedOnboardingPreviewBody + ` trailing`,
-		`{"derivative_policy":{"mode":"recommended"},"extra":true}`,
-		recommendedOnboardingPreviewBody + strings.Repeat("x", maxOnboardingLibraryBodyBytes),
-	}
-	for _, body := range bodies {
-		body := body
-		t.Run(body, func(t *testing.T) {
-			t.Parallel()
-			response := httptest.NewRecorder()
-			onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), nil).ServeHTTP(response,
-				authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library/preview", body, true))
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"invalid_onboarding_input"`) {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-			}
-		})
-	}
-}
+const onboardingLibraryBody = `{"name":"Photos"}`
 
 func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *testing.T) {
 	t.Parallel()
@@ -145,8 +29,8 @@ func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *te
 	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
 
 	created := httptest.NewRecorder()
-	handler.ServeHTTP(created, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true))
-	if created.Code != http.StatusCreated || service.calls != 1 || service.input.Name != "Photos" || service.input.DerivativePolicy.Mode != "recommended" {
+	handler.ServeHTTP(created, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true))
+	if created.Code != http.StatusCreated || service.calls != 1 || service.input.Name != "Photos" {
 		t.Fatalf("create status=%d calls=%d input=%+v body=%s", created.Code, service.calls, service.input, created.Body.String())
 	}
 	if created.Header().Get("Cache-Control") != "no-store" || !strings.Contains(created.Body.String(), `"created":true`) ||
@@ -156,30 +40,12 @@ func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *te
 
 	service.result.Created = false
 	replayed := httptest.NewRecorder()
-	handler.ServeHTTP(replayed, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", `{"derivative_policy":{"mode":"recommended"},"name":"Photos"}`, true))
+	handler.ServeHTTP(replayed, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true))
 	if replayed.Code != http.StatusOK || service.calls != 2 || !strings.Contains(replayed.Body.String(), `"created":false`) {
 		t.Fatalf("replay status=%d calls=%d body=%s", replayed.Code, service.calls, replayed.Body.String())
 	}
 	if service.session.ID != authTestUUID(1) || service.requestID == "" {
 		t.Fatalf("service session=%+v requestID=%q", service.session, service.requestID)
-	}
-}
-
-func TestInitialLibraryOnboardingRouteAcceptsOnlyCanonicalAdvancedPolicy(t *testing.T) {
-	t.Parallel()
-	service := &stubOnboardingService{}
-	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
-	body := `{"name":"Photos","derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","fallback_formats":["avif","jpeg"],"quality":"maximum"}}`
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", body, true))
-	if response.Code != http.StatusOK || service.calls != 1 {
-		t.Fatalf("status=%d calls=%d body=%s", response.Code, service.calls, response.Body.String())
-	}
-	selection := service.input.DerivativePolicy
-	if selection.Mode != "advanced" || selection.PreferredFormat != "jxl" || selection.JPEGCompatibility != "on_demand" ||
-		selection.Quality != "maximum" ||
-		len(selection.FallbackFormats) != 2 || selection.FallbackFormats[0] != "avif" || selection.FallbackFormats[1] != "jpeg" {
-		t.Fatalf("advanced selection = %+v", selection)
 	}
 }
 
@@ -194,32 +60,32 @@ func TestInitialLibraryOnboardingRouteRequiresCurrentAdminAndUnsafeAuthorization
 		{
 			name:       "current administrator",
 			identity:   authenticatedStub(identity.SystemRoleAdmin),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true),
+			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true),
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "expired or revoked session",
 			identity:   &stubIdentityService{resolveErr: identity.ErrUnauthenticated},
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true),
+			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true),
 			wantStatus: http.StatusUnauthorized,
 		},
 		{
 			name:       "wrong administrator",
 			identity:   authenticatedStub(identity.SystemRoleUser),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true),
+			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true),
 			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:       "missing csrf",
 			identity:   authenticatedStub(identity.SystemRoleAdmin),
-			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, false),
+			request:    authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, false),
 			wantStatus: http.StatusForbidden,
 		},
 		{
 			name:     "cross origin",
 			identity: authenticatedStub(identity.SystemRoleAdmin),
 			request: func() *http.Request {
-				r := authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true)
+				r := authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true)
 				r.Header.Set("Origin", "https://attacker.example.test")
 				r.Header.Set("Sec-Fetch-Site", "cross-site")
 				return r
@@ -243,26 +109,17 @@ func TestInitialLibraryOnboardingRouteRequiresCurrentAdminAndUnsafeAuthorization
 	}
 }
 
-func TestInitialLibraryOnboardingRouteRejectsAnythingOtherThanExactNameAndTypedPolicy(t *testing.T) {
+func TestInitialLibraryOnboardingRouteAcceptsOnlyAName(t *testing.T) {
 	t.Parallel()
 	bodies := []string{
 		`{}`,
 		`{"title":"Photos"}`,
-		`{"name":"Photos"}`,
-		`{"derivative_policy":{"mode":"recommended"}}`,
 		`{"name":null}`,
-		`{"name":"Photos","derivative_policy":null}`,
 		`{"name":42}`,
-		`{"name":"Photos","derivative_policy":42}`,
-		`{"name":"Photos","derivative_policy":{"mode":"unsupported"}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"recommended","quality":"balanced"}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["jpeg"],"quality":"balanced","extra":true}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["jpeg"],"quality":"balanced","quality":"maximum"}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["jpeg","avif"],"quality":"balanced"}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"advanced","preferred_format":"jxl","jpeg_compatibility":"on_demand","prewarm_browsing":true,"prewarm_full_screen":false,"fallback_formats":["avif"],"quality":"balanced"}}`,
-		`{"name":"Photos","derivative_policy":{"mode":"recommended"},"name":"Other"}`,
-		recommendedOnboardingLibraryBody + ` trailing`,
-		`{"name":"` + strings.Repeat("x", maxOnboardingLibraryBodyBytes) + `","derivative_policy":{"mode":"recommended"}}`,
+		`{"name":"Photos","derivative_policy":{"mode":"recommended"}}`,
+		`{"name":"Photos","name":"Other"}`,
+		onboardingLibraryBody + ` trailing`,
+		`{"name":"` + strings.Repeat("x", maxOnboardingLibraryBodyBytes) + `"}`,
 	}
 	for _, body := range bodies {
 		body := body
@@ -297,7 +154,7 @@ func TestInitialLibraryOnboardingRouteMapsDomainFailures(t *testing.T) {
 			service := &stubOnboardingService{err: test.err}
 			handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true))
+			handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true))
 			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), `"`+test.wantCode+`"`) ||
 				response.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d body=%s cache=%q", response.Code, response.Body.String(), response.Header().Get("Cache-Control"))
@@ -310,7 +167,7 @@ func TestInitialLibraryOnboardingRouteReportsMissingServiceAsUnavailable(t *test
 	t.Parallel()
 	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), nil)
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", recommendedOnboardingLibraryBody, true))
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true))
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"onboarding_unavailable"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
@@ -96,17 +95,10 @@ type AdministrationService interface {
 	RevokeMembership(context.Context, string, string, string, string) error
 }
 
-// DerivativePolicySelection is the closed current first-library policy input. Its
-// JSON shape is enforced by the API; the policy builder derives the immutable
-// canonical definition, key, and digest without accepting arbitrary rows.
-type DerivativePolicySelection = derivativepolicy.Selection
-
-// CreateInitialLibraryInput is intentionally limited to the two user-facing
-// initial-library choices. Its key and storage bindings are fixed by trusted
-// process configuration, not by a browser request.
+// CreateInitialLibraryInput holds what the browser may choose. The key and the
+// stores come from the configuration.
 type CreateInitialLibraryInput struct {
-	Name             string
-	DerivativePolicy DerivativePolicySelection
+	Name string
 }
 
 // OnboardingLibraryResult returns the member-visible result of creating the

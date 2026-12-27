@@ -7,12 +7,10 @@ import {
   createInitialLibrary,
   createUser,
   disconnectNextcloud,
-  getOnboardingLibraryPreview,
   getOnboardingStatus,
   getPublicConfig,
   getSession,
   issueMapFilter,
-  isOnboardingLibraryPreview,
   login,
   logout,
   pollNextcloudFlow,
@@ -380,7 +378,7 @@ describe('identity API client', () => {
     ).toBe(false);
   });
 
-  it('creates the initial library with the exact name-and-typed-policy payload and CSRF token', async () => {
+  it('creates the initial library with its name and the CSRF token', async () => {
     const fetcher: Fetcher = vi.fn(async () =>
       new Response(JSON.stringify({ membership: membership(), created: true }), {
         status: 201,
@@ -388,74 +386,16 @@ describe('identity API client', () => {
       })
     );
 
-    await expect(createInitialLibrary('My photos', { mode: 'recommended' }, 'csrf-library', fetcher)).resolves.toEqual({
+    await expect(createInitialLibrary('My photos', 'csrf-library', fetcher)).resolves.toEqual({
       membership: membership(),
       created: true
     });
     const [url, init] = vi.mocked(fetcher).mock.calls[0];
     expect(url).toBe('/api/v1/onboarding/library');
     expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(JSON.stringify({ name: 'My photos', derivative_policy: { mode: 'recommended' } }));
+    expect(init?.body).toBe(JSON.stringify({ name: 'My photos' }));
     expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-library');
     expect(String(url)).not.toContain('csrf-library');
-  });
-
-  it('requests a strict no-store onboarding preview without changing the create payload', async () => {
-    const preview = {
-      initial_automatic_outputs: 0,
-      initial_generated_storage_bytes: 0,
-      future_automatic_outputs_max: 0,
-      future_storage_estimate: 'media_required',
-      future_duration_estimate: 'measurements_required'
-    } as const;
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify(preview), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' }
-    }));
-    const signal = new AbortController().signal;
-
-    await expect(getOnboardingLibraryPreview({ mode: 'recommended' }, 'csrf-preview', fetcher, signal)).resolves.toEqual(preview);
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(url).toBe('/api/v1/onboarding/library/preview');
-    expect(init).toMatchObject({
-      method: 'POST',
-      cache: 'no-store',
-      credentials: 'same-origin',
-      signal,
-      body: JSON.stringify({ derivative_policy: { mode: 'recommended' } })
-    });
-    expect(init?.headers).toMatchObject({
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': 'csrf-preview'
-    });
-  });
-
-  it('rejects malformed onboarding preview envelopes instead of exposing server details', async () => {
-    const valid = {
-      initial_automatic_outputs: 0,
-      initial_generated_storage_bytes: 0,
-      future_automatic_outputs_max: 0,
-      future_storage_estimate: 'media_required',
-      future_duration_estimate: 'measurements_required'
-    };
-    expect(isOnboardingLibraryPreview(valid)).toBe(true);
-    expect(isOnboardingLibraryPreview({ ...valid, extra: true })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, initial_automatic_outputs: 1 })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, future_automatic_outputs_max: 2 })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, future_automatic_outputs_max: 4 })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, future_automatic_outputs_max: 9 })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, future_automatic_outputs_max: -1 })).toBe(false);
-    expect(isOnboardingLibraryPreview({ ...valid, future_storage_estimate: 'unknown' })).toBe(false);
-
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...valid, extra: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' }
-    }));
-    await expect(getOnboardingLibraryPreview({ mode: 'recommended' }, 'csrf-preview', fetcher)).rejects.toMatchObject({
-      code: 'invalid_onboarding_library_preview',
-      status: 200
-    });
   });
 
   it('lets an authoritative active response win if optional-AI activation races an empty skip request', async () => {

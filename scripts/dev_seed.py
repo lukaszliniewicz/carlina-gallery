@@ -55,10 +55,7 @@ def seed(scope: Scope) -> None:
         if not session["memberships"]:
             created = client.request(
                 "/api/v1/onboarding/library",
-                {
-                    "name": "Development Photos",
-                    "derivative_policy": {"mode": "recommended"},
-                },
+                {"name": "Development Photos"},
             )
             library = created["membership"]["library_id"]
         else:

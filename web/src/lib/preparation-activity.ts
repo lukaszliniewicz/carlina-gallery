@@ -1,19 +1,12 @@
-import type { Membership } from './auth';
-import type { BackgroundPregenerationStatus } from './background-pregeneration';
 import type { SourceBinding, SourcePreparation, SourcePreparationStages } from './sources';
 
-export type PreparationActivityRow = {
+type PreparationActivityRow = {
   key: string;
   title: string;
   detail: string;
   targetID: string;
   targetLabel: string;
 };
-
-export type PreparationStatusState<T> =
-  | { state: 'loading' }
-  | { state: 'unavailable' }
-  | { state: 'ready'; status: T };
 
 export type SourcePreparationActivityState =
   | { state: 'loading' }
@@ -27,36 +20,7 @@ export type SourcePreparationStageState =
   | { state: 'refreshing'; stages: SourcePreparationStages }
   | { state: 'clean'; stages: SourcePreparationStages };
 
-export type PreparationActivityInput = {
-  memberships: Membership[];
-  sources: SourceBinding[];
-  sourcePreparationStates: Record<string, SourcePreparationActivityState>;
-  sourcePreparationStageStates?: Record<string, SourcePreparationStageState>;
-  backgroundStates: Record<string, PreparationStatusState<BackgroundPregenerationStatus>>;
-  sourcesEnabled: boolean;
-};
-
-export function buildPreparationActivityRows(input: PreparationActivityInput): PreparationActivityRow[] {
-  const rows: PreparationActivityRow[] = [];
-
-  if (input.sourcesEnabled) {
-    for (const source of input.sources) {
-      rows.push(sourceActivityRow(
-        source,
-        input.sourcePreparationStates[source.id],
-        input.sourcePreparationStageStates?.[source.id]
-      ));
-    }
-  }
-
-  for (const membership of input.memberships) {
-    rows.push(backgroundActivityRow(membership, input.backgroundStates[membership.library_id]));
-  }
-
-  return rows;
-}
-
-function sourceActivityRow(
+export function sourceActivityRow(
   source: SourceBinding,
   activity: SourcePreparationActivityState | undefined,
   stageActivity: SourcePreparationStageState | undefined
@@ -124,45 +88,4 @@ function sourcePreparationStageDetail(
   }
   const { queued, cached, inspecting, catalogue_ready: catalogueReady, failed } = stageActivity.stages;
   return `Current stage evidence: ${queued} queued, ${cached} cached, ${inspecting} being inspected, ${catalogueReady} Catalogue-ready, and ${failed} failed. These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not derivative readiness.`;
-}
-
-function backgroundActivityRow(
-  membership: Membership,
-  activity?: PreparationStatusState<BackgroundPregenerationStatus>
-): PreparationActivityRow {
-  const target = {
-    key: `background:${membership.library_id}`,
-    title: `${membership.library_name} · New photos`,
-    targetID: `background-pregeneration-panel-${membership.library_id}`,
-    targetLabel: 'View background preparation'
-  };
-  if (!activity || activity.state === 'loading') return { ...target, detail: 'New-photo background configuration is loading.' };
-  if (activity.state === 'unavailable') {
-    return { ...target, detail: 'New-photo background configuration is unavailable. View the detailed panel to retry.' };
-  }
-  const { status } = activity;
-  switch (status.mode) {
-    case 'off':
-      return { ...target, detail: 'Background preparation is configured Off. Visible previews still work on demand.' };
-    case 'policy_refinement':
-      return {
-        ...target,
-        detail: `Follow and refine is configured for up to ${status.recent_limit} recent photos, with initial previews before preferred versions and up to ${status.lightbox_recent_limit} larger previews. This is configuration, not a claim that photos are ready.`
-      };
-    case 'policy':
-      return {
-        ...target,
-        detail: `Background preparation is configured to follow the image policy for recent previews, including up to ${status.lightbox_recent_limit} larger previews. Other fallback formats stay on demand. This is configuration, not a claim that work is active or complete.`
-      };
-    case 'selected':
-      return {
-        ...target,
-        detail: `Background preparation is configured for selected recent preview recipes and formats${status.recipes.includes('lightbox') ? `, including up to ${status.lightbox_recent_limit} recent lightbox previews` : ''}. This is configuration, not a claim that work is active or complete.`
-      };
-    case 'all':
-      return {
-        ...target,
-        detail: `Background preparation is configured for all policy-authorized recent previews, including up to ${status.lightbox_recent_limit} recent lightbox previews. This is configuration, not a claim that work is active or complete.`
-      };
-  }
 }
