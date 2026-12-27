@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import PreviewSettings from './PreviewSettings.svelte';
 import { fakeServer, status } from '../test/fake-server';
 import { session } from '../test/fixtures';
@@ -36,6 +36,18 @@ describe('preview settings', () => {
     await user.click(advance);
     expect((await screen.findByRole('alert')).textContent).toContain('could not be saved');
     expect(advance.checked).toBe(false);
+  });
+
+  it('no longer asks to reload the page once the setting has arrived', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = fakeServer({ [`GET ${path}`]: status(503) });
+    render(PreviewSettings, { auth: session() });
+    expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
+    server.on(`GET ${path}`, { large_in_advance: false, waiting: 0, failed: 0 });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await screen.findByText('All previews are ready.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    vi.useRealTimers();
   });
 
   it('tries photos again that could not be read', async () => {

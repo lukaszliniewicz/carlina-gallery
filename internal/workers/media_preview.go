@@ -23,6 +23,9 @@ const (
 	codeWorkerStopped = "media.worker_stopped"
 	// maximumPreviewBytes is far above the largest JPEG of 2,560 pixels.
 	maximumPreviewBytes = 64 << 20
+	// cleanUpTime is how long the deletion of old files may keep the worker from
+	// looking for new jobs.
+	cleanUpTime = 2 * time.Second
 )
 
 // previewUpkeep says when the preview tasks without a job are due again.
@@ -46,8 +49,12 @@ func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
 		}
 	}
 	if now.After(worker.upkeep.cleanUp) {
-		worker.upkeep.cleanUp = now.Add(time.Hour)
-		cleanUpErr = worker.options.Previews.CleanUp(ctx, worker.deletePreviewFile)
+		var complete bool
+		complete, cleanUpErr = worker.options.Previews.CleanUp(ctx, now.Add(cleanUpTime), worker.deletePreviewFile)
+		worker.upkeep.cleanUp = now.Add(10 * time.Second)
+		if complete {
+			worker.upkeep.cleanUp = now.Add(time.Hour)
+		}
 	}
 	return errors.Join(topUpErr, cleanUpErr)
 }

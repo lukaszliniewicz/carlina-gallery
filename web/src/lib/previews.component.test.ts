@@ -89,6 +89,28 @@ describe('PreviewStore', () => {
     expect(store.of(lost).failed).toBe(true);
   });
 
+  it('shows pictures that were made after a failure', () => {
+    const damaged = photo('a', { failed: true });
+    store.broken(damaged, picture('other'));
+    expect(store.of(damaged).failed).toBe(true);
+    expect(store.of(photo('a', { small: picture('new') }))).toEqual({ small: picture('new') });
+  });
+
+  it('does not take a picture for a new one that could not be loaded', () => {
+    const lost = photo('a', { small: picture('s'), medium: picture('m', 768) });
+    for (let time = 0; time < 4; time += 1) store.broken(lost, lost.previews.medium!);
+    expect(store.of(lost)).toEqual({ small: picture('s'), failed: true });
+  });
+
+  it('gets to every photo, also when the server leaves out the first hundred', async () => {
+    for (let number = 0; number < 100; number += 1) store.want(photo(`trashed-${number}`), 'card');
+    const last = photo('last');
+    store.want(last, 'card');
+    answers = { last: { small: picture('l') } };
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(store.of(last).small?.id).toBe('l');
+  });
+
   it('forgets everything after signing out, even an answer that is still on its way', async () => {
     const waiting = photo('a');
     answers = { a: { small: picture('a1') } };

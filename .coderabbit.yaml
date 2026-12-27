@@ -28,8 +28,10 @@ reviews:
   path_instructions:
     - path: '**/*.go'
       instructions: |
-        Follow AGENTS.md. Check that reads and writes prove the current session,
-        library membership and source access in the same transaction as the work,
+        Follow AGENTS.md. Check that writes prove the current session, library
+        membership and source access in the same transaction as the work, that
+        queries for reading prove library membership and source access themselves
+        (the session is checked once per request),
         that errors and logs carry no paths of photos, secrets or provider replies
         (names of programs and of files of the installation are fine), and that
         a late or repeated job cannot overwrite a newer result.

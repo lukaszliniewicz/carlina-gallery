@@ -20,9 +20,10 @@ These rules are for whoever, or whatever, changes code or runs commands here.
   anything is called deleted.
 - Talk to Nextcloud only through Login Flow v2, OCS and WebDAV, never through its
   database or its data folder.
-- Every read and every write checks the person's current session, library
-  membership and access to the source. Results of old jobs must not overwrite newer
-  ones, which is what the generations, leases and revision checks are for.
+- Every request checks the person's current session, and every query their library
+  membership and access to the source. A write checks all three in its own
+  transaction. Results of old jobs must not overwrite newer ones, which is what the
+  generations, leases and revision checks are for.
 - Take locks in the same order as the existing code. A change to a transaction or
   to its order needs a test against PostgreSQL.
 - Error messages, logs and API answers contain no secrets, file paths, private

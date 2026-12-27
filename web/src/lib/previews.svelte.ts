@@ -20,6 +20,9 @@ export type PreviewedPhoto = { asset_id: string; revision_id: string; previews: 
 /** `card` needs any picture, `viewer` the large one, and `next` the large one after everybody else's. */
 export type PreviewNeed = 'card' | 'viewer' | 'next';
 
+const SIZES = ['small', 'medium', 'large'] as const;
+type Size = (typeof SIZES)[number];
+
 const PHOTOS_PER_REQUEST = 100;
 const FIRST_WAIT = 600;
 const LONGEST_WAIT = 5_000;
@@ -52,6 +55,7 @@ export class PreviewStore {
   /* eslint-disable svelte/prefer-svelte-reactivity */
   private wants = new Set<Want>();
   private replaced = new Map<string, number>();
+  private lost = new Set<string>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
   private csrfToken = '';
   private timer?: ReturnType<typeof setTimeout>;
@@ -67,11 +71,15 @@ export class PreviewStore {
       clearTimeout(this.timer);
       this.made.clear();
       this.replaced.clear();
+      this.lost.clear();
     }
   }
 
   of(photo: PreviewedPhoto): Previews {
-    return this.made.get(photo.revision_id) ?? photo.previews;
+    const known = this.made.get(photo.revision_id);
+    // A list that was loaded after a failure can have pictures that were made since then.
+    const isNew = (size: Size) => photo.previews[size] && photo.previews[size].id !== known?.[size]?.id && !this.lost.has(photo.previews[size].id);
+    return !known || (known.failed && SIZES.some(isNew)) ? photo.previews : known;
   }
 
   /** Asks for a photo until its picture is there. The returned function ends the interest. */
@@ -87,7 +95,8 @@ export class PreviewStore {
   broken(photo: PreviewedPhoto, preview: Preview) {
     const known = this.of(photo);
     const kept: Previews = { ...known };
-    for (const size of ['small', 'medium', 'large'] as const) if (known[size]?.id === preview.id) delete kept[size];
+    for (const size of SIZES) if (known[size]?.id === preview.id) delete kept[size];
+    this.lost.add(preview.id);
     const times = (this.replaced.get(photo.revision_id) ?? 0) + 1;
     this.replaced.set(photo.revision_id, times);
     if (times > REPLACEMENTS_PER_PHOTO) kept.failed = true;
@@ -118,8 +127,10 @@ export class PreviewStore {
       for (const need of ['card', 'viewer', 'next'] as const) {
         const wanted = open.filter((want) => want.need === need);
         // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Only removes repeated photos.
-        const photos = [...new Map(wanted.map(({ photo }) => [photo.asset_id, photo])).values()];
-        if (photos.length) await this.request(photos.slice(0, PHOTOS_PER_REQUEST), need, token);
+        const photos = [...new Map(wanted.map(({ photo }) => [photo.asset_id, photo])).values()].slice(0, PHOTOS_PER_REQUEST);
+        // The others are first next time, in case the server has no answer for some of these.
+        for (const want of wanted) if (photos.includes(want.photo) && this.wants.delete(want)) this.wants.add(want);
+        if (photos.length) await this.request(photos, need, token);
       }
     } catch {
       // The next round tries again, later each time.
