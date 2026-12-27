@@ -112,9 +112,9 @@ func TestCatalogExpressionSQLIsBoundedParameterizedAndKeepsORGrouped(t *testing.
 		}
 	}
 	if !strings.Contains(sql, "expression_clause_tag_matches AS MATERIALIZED") ||
-		!strings.Contains(sql, "expression_tag_match.revision_id = revision.revision_id") ||
+		!strings.Contains(sql, "expression_tag_match.library_id = asset.library_id") ||
 		!strings.Contains(sql, "expression_tag_current_taxonomy") {
-		t.Fatalf("expression tags lost current revision/library fencing: %s", sql)
+		t.Fatalf("expression tags lost their library fencing: %s", sql)
 	}
 	for _, forbidden := range []string{"WITH RECURSIVE expression_branch_nodes", "taxonomy.library_id = asset.library_id", "taxonomy.library_id = candidate.library_id"} {
 		if strings.Contains(sql, forbidden) {

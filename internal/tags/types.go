@@ -1,6 +1,6 @@
-// Package tags owns versioned library taxonomy snapshots and exact-revision,
-// user-authored tag snapshots. It deliberately does not own model suggestions,
-// aliases, catalog filtering, or any source metadata projection.
+// Package tags owns the versioned tags of a library and what people have tagged.
+// The tags of a photo stay when its file changes. It does not own the
+// suggestions of AI services or the filters of the lists.
 package tags
 
 import (

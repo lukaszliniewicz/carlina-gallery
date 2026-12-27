@@ -58,7 +58,7 @@ func CompileFilter(filter Filter, references FilterSQLReferences) (CompiledFilte
 	}
 	if normalized.HasTagPredicates() {
 		compiled.TagCTE = tagCTE(references.UserArgument, references.LibraryArgument, references.ExactTagArgument, references.BranchTagArgument)
-		compiled.TagJoin = tagJoin(references.Asset, references.Revision, references.Library)
+		compiled.TagJoin = tagJoin(references.Asset, references.Library)
 	}
 	if normalized.HasAlbumPredicate() {
 		compiled.AlbumCTE = albumCTE(references.UserArgument, references.LibraryArgument, references.AlbumArgument)
@@ -342,41 +342,38 @@ tag_filter_branch_nodes AS (
 tag_predicate_matches AS (
 	-- Start exact lookup at the reverse immutable-member index. The matching
 	-- state join then proves that member belongs to the active current head.
-	SELECT tag_state.asset_id, tag_state.revision_id, tag_state.library_id, predicate.ordinal
+	SELECT tag_state.asset_id, tag_state.library_id, predicate.ordinal
 	FROM tag_filter_predicates AS predicate
 	JOIN carlina.user_tag_revision_members AS member
 	  ON predicate.match_kind = 'exact' AND member.node_id = predicate.node_id
 	JOIN carlina.user_tag_states AS tag_state
 	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
 	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.revision_id = member.revision_id
 	 AND tag_state.library_id = member.library_id
 	JOIN tag_filter_scope AS scope ON scope.library_id = tag_state.library_id
 	UNION ALL
 	-- Branch lookup follows the same index from each bounded current descendant.
-	SELECT tag_state.asset_id, tag_state.revision_id, tag_state.library_id, branch.ordinal
+	SELECT tag_state.asset_id, tag_state.library_id, branch.ordinal
 	FROM tag_filter_branch_nodes AS branch
 	JOIN carlina.user_tag_revision_members AS member ON member.node_id = branch.node_id
 	JOIN carlina.user_tag_states AS tag_state
 	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
 	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.revision_id = member.revision_id
 	 AND tag_state.library_id = member.library_id
 	JOIN tag_filter_scope AS scope ON scope.library_id = tag_state.library_id
 ),
 current_tag_matches AS MATERIALIZED (
-	SELECT asset_id, revision_id, library_id
+	SELECT asset_id, library_id
 	FROM tag_predicate_matches
-	GROUP BY asset_id, revision_id, library_id
+	GROUP BY asset_id, library_id
 	HAVING count(DISTINCT ordinal) = (SELECT count(*) FROM tag_filter_predicates)
 )`, userArgument, libraryArgument, libraryArgument, exactArgument, exactArgument, branchArgument)
 }
-func tagJoin(asset, revision, library string) string {
+func tagJoin(asset, library string) string {
 	return fmt.Sprintf(`
 	JOIN current_tag_matches AS tag_match
 	  ON tag_match.asset_id = %s
-	 AND tag_match.revision_id = %s
-	 AND tag_match.library_id = %s`, asset, revision, library)
+	 AND tag_match.library_id = %s`, asset, library)
 }
 
 func albumCTE(userArgument, libraryArgument, albumArgument int) string {
@@ -448,6 +445,16 @@ text_predicate_matches AS (
 	  ON revision.revision_id = projection.revision_id AND revision.asset_id = projection.asset_id
 	 AND revision.library_id = projection.library_id AND revision.state = 'ready'
 	WHERE carlina.analysis_projection_current(projection)
+	UNION ALL
+	SELECT asset.asset_id, asset.current_revision_id, asset.library_id, term.ordinal
+	FROM text_filter_patterns AS term
+	JOIN carlina.analysis_review_states AS review
+	  ON review.search_text <> '' AND lower(review.search_text) LIKE term.pattern ESCAPE '\'
+	JOIN text_filter_scope AS scope ON scope.library_id = review.library_id
+	JOIN carlina.assets AS asset
+	  ON asset.asset_id = review.asset_id AND asset.library_id = review.library_id AND asset.state = 'active'
+	JOIN carlina.asset_revisions AS revision
+	  ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
 	UNION ALL
 	SELECT tag.asset_id, tag.revision_id, tag.library_id, term.ordinal
 	FROM text_filter_libraries AS scope

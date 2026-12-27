@@ -699,7 +699,7 @@ func (repository *Repository) applyUserTagsOnce(ctx context.Context, actor Actor
 	} else if err != nil {
 		return UserTagStatus{}, err
 	}
-	replay, err := readTagReplay(ctx, tx, input.AssetID, input.RevisionID, actor.UserID, input.IdempotencyKey)
+	replay, err := readTagReplay(ctx, tx, input.AssetID, actor.UserID, input.IdempotencyKey)
 	if err != nil {
 		return UserTagStatus{}, err
 	}
@@ -758,7 +758,7 @@ func (repository *Repository) applyUserTagsOnce(ctx context.Context, actor Actor
 	if err != nil {
 		return UserTagStatus{}, err
 	}
-	result, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=$3,head_user_tag_revision_id=$4::uuid,active_user_tag_revision_id=$4::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND generation=$5`, asset.assetID, asset.revisionID, state.generation+1, revisionID, state.generation)
+	result, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=$2,head_user_tag_revision_id=$3::uuid,active_user_tag_revision_id=$3::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND generation=$4`, asset.assetID, state.generation+1, revisionID, state.generation)
 	if err != nil {
 		return UserTagStatus{}, fmt.Errorf("advance user tag state: %w", err)
 	}
@@ -832,7 +832,7 @@ type tagState struct {
 }
 
 func lockTagState(ctx context.Context, tx pgx.Tx, asset assetRow) (tagState, error) {
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,revision_id,library_id,generation) VALUES($1::uuid,$2::uuid,$3::uuid,0) ON CONFLICT(asset_id,revision_id) DO NOTHING`, asset.assetID, asset.revisionID, asset.libraryID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,library_id,generation) VALUES($1::uuid,$2::uuid,0) ON CONFLICT(asset_id) DO NOTHING`, asset.assetID, asset.libraryID); err != nil {
 		return tagState{}, fmt.Errorf("ensure user tag state: %w", err)
 	}
 	state, found, err := lockExistingTagState(ctx, tx, asset)
@@ -851,7 +851,7 @@ func lockTagState(ctx context.Context, tx pgx.Tx, asset assetRow) (tagState, err
 func lockExistingTagState(ctx context.Context, tx pgx.Tx, asset assetRow) (tagState, bool, error) {
 	var state tagState
 	var head sql.NullString
-	err := tx.QueryRow(ctx, `SELECT generation,head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid FOR UPDATE`, asset.assetID, asset.revisionID).Scan(&state.generation, &head)
+	err := tx.QueryRow(ctx, `SELECT generation,head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid FOR UPDATE`, asset.assetID).Scan(&state.generation, &head)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tagState{}, false, nil
 	}
@@ -886,9 +886,9 @@ func lockCatalogTagProjectionEpoch(ctx context.Context, tx pgx.Tx, libraryID str
 	}
 	return generation, nil
 }
-func readTagReplay(ctx context.Context, tx pgx.Tx, assetID, revisionID, userID, key string) (replay, error) {
+func readTagReplay(ctx context.Context, tx pgx.Tx, assetID, userID, key string) (replay, error) {
 	var d string
-	err := tx.QueryRow(ctx, `SELECT command_sha256 FROM carlina.user_tag_revisions WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND created_by_user_id=$3::uuid AND idempotency_key=$4`, assetID, revisionID, userID, key).Scan(&d)
+	err := tx.QueryRow(ctx, `SELECT command_sha256 FROM carlina.user_tag_revisions WHERE asset_id=$1::uuid AND created_by_user_id=$2::uuid AND idempotency_key=$3`, assetID, userID, key).Scan(&d)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return replay{}, nil
 	}
@@ -901,7 +901,7 @@ func readTagRestore(ctx context.Context, tx pgx.Tx, restoreID string, asset asse
 	var version string
 	var generation int64
 	var operation string
-	err := tx.QueryRow(ctx, `SELECT taxonomy_version_id::text,taxonomy_generation,operation FROM carlina.user_tag_revisions WHERE user_tag_revision_id=$1::uuid AND asset_id=$2::uuid AND revision_id=$3::uuid AND library_id=$4::uuid`, restoreID, asset.assetID, asset.revisionID, asset.libraryID).Scan(&version, &generation, &operation)
+	err := tx.QueryRow(ctx, `SELECT taxonomy_version_id::text,taxonomy_generation,operation FROM carlina.user_tag_revisions WHERE user_tag_revision_id=$1::uuid AND asset_id=$2::uuid AND library_id=$3::uuid`, restoreID, asset.assetID, asset.libraryID).Scan(&version, &generation, &operation)
 	if errors.Is(err, pgx.ErrNoRows) || operation != "set" && operation != "restore" {
 		return nil, "", 0, ErrInvalidInput
 	}
@@ -979,7 +979,7 @@ func insertTagRevision(ctx context.Context, tx pgx.Tx, input UserTagInput, actor
 	if len(ids) > 0 {
 		batch := &pgx.Batch{}
 		for _, nodeID := range ids {
-			batch.Queue(`INSERT INTO carlina.user_tag_revision_members(user_tag_revision_id,asset_id,revision_id,library_id,node_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`, id, asset.assetID, asset.revisionID, asset.libraryID, nodeID)
+			batch.Queue(`INSERT INTO carlina.user_tag_revision_members(user_tag_revision_id,asset_id,library_id,node_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, id, asset.assetID, asset.libraryID, nodeID)
 		}
 		results := tx.SendBatch(ctx, batch)
 		for range ids {
@@ -992,7 +992,7 @@ func insertTagRevision(ctx context.Context, tx pgx.Tx, input UserTagInput, actor
 			return "", fmt.Errorf("finish user tag members: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_revisions(user_tag_revision_id,asset_id,revision_id,library_id,generation,operation,taxonomy_version_id,taxonomy_generation,supersedes_revision_id,restores_revision_id,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8,$9::uuid,$10::uuid,$11::uuid,$12::uuid,$13,$14,$15)`, id, asset.assetID, asset.revisionID, asset.libraryID, state.generation+1, input.Operation, version, taxonomyGeneration, nullableUUID(state.headID), restores, actor.UserID, actor.SessionID, actor.RequestID, input.IdempotencyKey, digest); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_revisions(user_tag_revision_id,asset_id,observed_revision_id,library_id,generation,operation,taxonomy_version_id,taxonomy_generation,supersedes_revision_id,restores_revision_id,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8,$9::uuid,$10::uuid,$11::uuid,$12::uuid,$13,$14,$15)`, id, asset.assetID, asset.revisionID, asset.libraryID, state.generation+1, input.Operation, version, taxonomyGeneration, nullableUUID(state.headID), restores, actor.UserID, actor.SessionID, actor.RequestID, input.IdempotencyKey, digest); err != nil {
 		return "", fmt.Errorf("append user tag revision: %w", err)
 	}
 	return id, nil
@@ -1006,7 +1006,7 @@ func nullableUUID(value string) any {
 func readTagStatus(ctx context.Context, tx pgx.Tx, asset assetRow) (UserTagStatus, error) {
 	status := UserTagStatus{AssetID: asset.assetID, RevisionID: asset.revisionID, LibraryID: asset.libraryID, Tags: []Tag{}, History: []UserTagHistory{}}
 	var active sql.NullString
-	if err := tx.QueryRow(ctx, `SELECT generation,head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, asset.assetID, asset.revisionID).Scan(&status.Generation, &active); errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT generation,head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, asset.assetID).Scan(&status.Generation, &active); errors.Is(err, pgx.ErrNoRows) {
 		status.Generation = 0
 	} else if err != nil {
 		return UserTagStatus{}, fmt.Errorf("read user tag state: %w", err)
@@ -1021,7 +1021,7 @@ func readTagStatus(ctx context.Context, tx pgx.Tx, asset assetRow) (UserTagStatu
 		}
 		status.Tags = tags
 	}
-	rows, err := tx.Query(ctx, `SELECT r.user_tag_revision_id::text,r.generation,r.operation,r.created_at,u.display_name,COALESCE(array_agg(m.node_id::text ORDER BY m.node_id) FILTER (WHERE m.node_id IS NOT NULL),'{}') FROM carlina.user_tag_revisions r JOIN carlina.users u ON u.user_id=r.created_by_user_id LEFT JOIN carlina.user_tag_revision_members m ON m.user_tag_revision_id=r.user_tag_revision_id WHERE r.asset_id=$1::uuid AND r.revision_id=$2::uuid GROUP BY r.user_tag_revision_id,u.display_name ORDER BY r.generation DESC LIMIT $3`, asset.assetID, asset.revisionID, maximumHistory)
+	rows, err := tx.Query(ctx, `SELECT r.user_tag_revision_id::text,r.generation,r.operation,r.created_at,u.display_name,COALESCE(array_agg(m.node_id::text ORDER BY m.node_id) FILTER (WHERE m.node_id IS NOT NULL),'{}') FROM carlina.user_tag_revisions r JOIN carlina.users u ON u.user_id=r.created_by_user_id LEFT JOIN carlina.user_tag_revision_members m ON m.user_tag_revision_id=r.user_tag_revision_id WHERE r.asset_id=$1::uuid GROUP BY r.user_tag_revision_id,u.display_name ORDER BY r.generation DESC LIMIT $2`, asset.assetID, maximumHistory)
 	if err != nil {
 		return UserTagStatus{}, fmt.Errorf("read user tag history: %w", err)
 	}
@@ -1212,7 +1212,7 @@ func (repository *Repository) recoverTagReplayOnce(ctx context.Context, actor Ac
 	} else if err != nil {
 		return UserTagStatus{}, false, err
 	}
-	replay, err := readTagReplay(ctx, tx, input.AssetID, input.RevisionID, actor.UserID, input.IdempotencyKey)
+	replay, err := readTagReplay(ctx, tx, input.AssetID, actor.UserID, input.IdempotencyKey)
 	if err != nil {
 		return UserTagStatus{}, false, err
 	}

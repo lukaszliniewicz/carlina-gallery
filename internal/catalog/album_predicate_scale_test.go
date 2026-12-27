@@ -73,13 +73,11 @@ func TestCatalogAlbumPredicateQueryPlan140k(t *testing.T) {
 		FROM carlina.album_member_states album_member
 		JOIN carlina.user_tag_states tag_state
 		  ON tag_state.asset_id=album_member.asset_id
-		 AND tag_state.revision_id=(SELECT current_revision_id FROM carlina.assets WHERE asset_id=album_member.asset_id)
 		 AND tag_state.library_id=album_member.library_id
 		 AND tag_state.active_user_tag_revision_id IS NOT NULL
 		JOIN carlina.user_tag_revision_members tag_member
 		  ON tag_member.user_tag_revision_id=tag_state.active_user_tag_revision_id
 		 AND tag_member.asset_id=tag_state.asset_id
-		 AND tag_member.revision_id=tag_state.revision_id
 		 AND tag_member.library_id=tag_state.library_id
 		WHERE album_member.album_id=$1::uuid AND album_member.included AND tag_member.node_id=$2::uuid`, albumID, tagLeafID).Scan(&intersection); err != nil {
 		t.Fatal(err)
