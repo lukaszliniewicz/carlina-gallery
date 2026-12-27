@@ -114,7 +114,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var placesResultPool api.PlacesResultTransactionPool
 	var placesResultCatalog api.PlacesResultTimelineCatalog
 	var identityService identity.Service
-	var bootstrapService identity.BootstrapService
+	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
 	var onboardingService identity.OnboardingService
 	var nextcloudService nextcloud.Service
@@ -352,7 +352,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare identity repository: %w", identityErr)
 		}
 		identityService = identityRepository
-		bootstrapService = identityRepository
+		firstAdministratorService = identityRepository
 		administrationService = identityRepository
 		onboardingService = identityRepository
 		candidateGate, candidateGateErr := nextcloud.NewCandidateGate(pool, cfg.NextcloudRequestTimeout)
@@ -641,7 +641,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesFilmstripPool: placesFilmstripPool, PlacesFilmstripCatalog: placesFilmstripCatalog, PlacesResults: placesResultService,
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
-			Identity: identityService, Bootstrap: bootstrapService, Admin: administrationService, Onboarding: onboardingService,
+			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
 			Nextcloud: nextcloudService, Logger: logger,
 			NextcloudOrigins:          nextcloudOriginService,
 			NextcloudOriginValidation: nextcloudOriginValidationService,

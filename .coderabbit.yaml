@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 #
-# Reviews are limited per hour, so a pull request is reviewed when it is opened
-# and again when somebody comments "@coderabbitai review".
+# Reviews are limited per hour, so each one is asked for with the comment
+# "@coderabbitai review", when the pull request is ready for it.
 language: en-GB
 
 tone_instructions: Keep reviews calm and concrete. Use short sentences and British English. Point at the code and the evidence, not the author. Skip style points that the repository's own linters enforce.

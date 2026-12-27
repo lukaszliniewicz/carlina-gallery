@@ -57,6 +57,70 @@ describe('signing in', () => {
     expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
   });
 
+  it('lets the first visitor of a new gallery create the administrator', async () => {
+    let attempts = 0;
+    const { server, user } = open(
+      {},
+      {
+        'GET /api/v1/auth/session': { authenticated: false },
+        'GET /api/v1/setup': { administrator_needed: true },
+        'POST /api/v1/setup/administrator': () =>
+          ++attempts === 1
+            ? status(400, { error: { code: 'invalid_identity_input', message: 'No.' } })
+            : session()
+      }
+    );
+
+    await user.type(await screen.findByLabelText('Your name'), 'Ada');
+    await user.type(screen.getByLabelText('Username'), 'Ada');
+    await user.type(screen.getByLabelText('Password, at least 12 characters'), 'long-test-password');
+    await user.type(screen.getByLabelText('Repeat the password'), 'another-password');
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(screen.getByRole('alert').textContent).toBe('The two passwords are different.');
+    expect(server.calls('POST /api/v1/setup/administrator')).toHaveLength(0);
+
+    await user.clear(screen.getByLabelText('Repeat the password'));
+    await user.type(screen.getByLabelText('Repeat the password'), 'long-test-password');
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toBe('Please check the name, the username and the password.')
+    );
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+
+    expect(await card('meadow.jpg')).toBeTruthy();
+    expect(server.calls('POST /api/v1/setup/administrator')[1].body).toEqual({
+      username: 'ada',
+      display_name: 'Ada',
+      password: 'long-test-password'
+    });
+    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
+  });
+
+  it('shows the sign-in screen when somebody else has just set up the gallery', async () => {
+    const { user } = open(
+      {},
+      {
+        'GET /api/v1/auth/session': { authenticated: false },
+        'GET /api/v1/setup': { administrator_needed: true },
+        'POST /api/v1/setup/administrator': status(409, { error: { code: 'setup_complete', message: 'No.' } })
+      }
+    );
+
+    await user.type(await screen.findByLabelText('Your name'), 'Eve');
+    await user.type(screen.getByLabelText('Username'), 'eve');
+    await user.type(screen.getByLabelText('Password, at least 12 characters'), 'long-test-password');
+    await user.type(screen.getByLabelText('Repeat the password'), 'long-test-password');
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+
+    expect(await screen.findByRole('heading', { name: 'Welcome to Carlina' })).toBeTruthy();
+  });
+
+  it('returns to the sign-in screen when the timeline finds the session expired', async () => {
+    open({}, { 'GET /api/v1/gallery/timeline': status(401, { error: { code: 'session_expired', message: 'Expired.' } }) });
+
+    expect(await screen.findByRole('heading', { name: 'Welcome to Carlina' })).toBeTruthy();
+  });
+
   it('returns to the sign-in screen when the session has expired', async () => {
     const { user } = open(
       { config: { albums_enabled: true } },

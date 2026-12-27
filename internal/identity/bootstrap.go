@@ -385,10 +385,7 @@ func (repository *Repository) CreateBootstrapAdmin(ctx context.Context, cookie s
 		}
 		return IssuedSession{}, inputErr
 	}
-	clientLabel = strings.TrimSpace(clientLabel)
-	if len(clientLabel) > 200 {
-		clientLabel = clientLabel[:200]
-	}
+	clientLabel = normalizeClientLabel(clientLabel)
 	if err := repository.precheckBootstrapAdmin(ctx, cookie, requestID); err != nil {
 		return IssuedSession{}, err
 	}

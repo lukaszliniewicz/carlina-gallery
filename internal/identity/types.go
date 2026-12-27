@@ -219,17 +219,6 @@ type BootstrapStatus struct {
 	ExpiresAt *time.Time
 }
 
-// BootstrapService is the narrow pre-authentication authority consumed by the
-// setup HTTP surface. The ordinary Service contract deliberately remains
-// post-authentication only.
-type BootstrapService interface {
-	IssueBootstrapProof(context.Context, string) (IssuedBootstrapProof, error)
-	RotateBootstrapProof(context.Context, string) (IssuedBootstrapProof, error)
-	ClaimBootstrapProof(context.Context, string, string) (BootstrapClaim, error)
-	BootstrapStatus(context.Context, string) (BootstrapStatus, error)
-	CreateBootstrapAdmin(context.Context, string, BootstrapInput, string, string) (IssuedSession, error)
-}
-
 type CreateLocalUserInput struct {
 	Username    string
 	DisplayName string

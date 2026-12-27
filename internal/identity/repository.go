@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
@@ -133,68 +132,6 @@ func validateSessionPolicy(policy SessionPolicy) error {
 	return nil
 }
 
-func (repository *Repository) BootstrapAdmin(ctx context.Context, input BootstrapInput, requestID string) (User, error) {
-	username, displayName, email, err := normalizeUserInput(input.Username, input.DisplayName, input.Email)
-	if err != nil {
-		return User{}, err
-	}
-	release, err := repository.acquirePasswordSlot(ctx)
-	if err != nil {
-		return User{}, err
-	}
-	passwordHash, err := repository.passwords.Hash(input.Password)
-	release()
-	if err != nil {
-		return User{}, err
-	}
-
-	// The advisory lock may have waited with an older Serializable snapshot.
-	// Running the authority transaction again, with the same password hash,
-	// lets the fresh users predicate classify a competing winner.
-	return database.Retry(ctx, func() (User, error) {
-		return repository.bootstrapAdminWithHash(ctx, username, displayName, email, passwordHash, requestID)
-	})
-}
-
-func (repository *Repository) bootstrapAdminWithHash(ctx context.Context, username, displayName, email, passwordHash, requestID string) (User, error) {
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return User{}, fmt.Errorf("begin administrator bootstrap: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('carlina.identity.bootstrap'))`); err != nil {
-		return User{}, fmt.Errorf("lock administrator bootstrap: %w", err)
-	}
-	var count int
-	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM carlina.users`).Scan(&count); err != nil {
-		return User{}, fmt.Errorf("inspect existing users: %w", err)
-	}
-	if count != 0 {
-		return User{}, ErrAlreadyBootstrapped
-	}
-
-	user, err := insertLocalUser(ctx, transaction, username, displayName, email, SystemRoleAdmin, passwordHash)
-	if err != nil {
-		return User{}, err
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.library_memberships
-			(library_id, user_id, role, state, location_precision, membership_revision, created_by)
-		SELECT library_id, $1::uuid, 'owner', 'active', 'exact', 1, $1::uuid
-		FROM carlina.libraries
-		ON CONFLICT (library_id, user_id) DO NOTHING`, user.ID); err != nil {
-		return User{}, fmt.Errorf("claim existing libraries for administrator: %w", err)
-	}
-	if err := insertAudit(ctx, transaction, user.ID, "", "identity.admin_bootstrapped", "user", user.ID,
-		"success", requestID, map[string]any{"username": username}); err != nil {
-		return User{}, err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return User{}, fmt.Errorf("commit administrator bootstrap: %w", err)
-	}
-	return user, nil
-}
-
 func (repository *Repository) AuthenticateLocal(ctx context.Context, rawUsername string, password []byte, clientLabel, requestID string) (IssuedSession, error) {
 	release, err := repository.acquirePasswordSlot(ctx)
 	if err != nil {
@@ -206,10 +143,7 @@ func (repository *Repository) AuthenticateLocal(ctx context.Context, rawUsername
 		_, _ = repository.passwords.Verify(password, repository.dummyHash)
 		return IssuedSession{}, ErrInvalidCredentials
 	}
-	clientLabel = strings.TrimSpace(clientLabel)
-	if len(clientLabel) > 200 {
-		clientLabel = clientLabel[:200]
-	}
+	clientLabel = normalizeClientLabel(clientLabel)
 
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
