@@ -79,6 +79,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos of a rare camera and four stars", 75000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"camera":"X-T4"},{"rating":{"min":4}}]}`)}), 200},
 		{"photos with a word", 26000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"garden"}`)}), 200},
+		{"photos that a model has described", 26000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"described":{"model":"example-large"}}`)}), 200},
 		{"photos with a rare name", 600, list(photolist.Query{Limit: 200, Selection: choose(t, `{"name":"dsc01234"}`)}), 5},
 		{"photos of an area", 21000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":{"west":15,"south":50,"east":16,"north":51}}`)}), 200},
 		{"photos in a region by its name", 32000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"mazowieckie"}`)}), 200},

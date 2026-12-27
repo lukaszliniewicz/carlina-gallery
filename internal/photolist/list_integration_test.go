@@ -258,6 +258,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"words":"\"red garden\""}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text = 'A red garden')`},
 		{`{"words":"garden cr2"}`, `(file.path LIKE '% Garden %/%' OR revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text LIKE '%garden')) AND ` + name + ` LIKE '%cr2'`},
 		{`{"words":"archive"}`, "file.path LIKE '%/Archive/%'"},
+		{`{"described":{"model":"example-large"}}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE model = 'example-large')`},
 		{`{"words":"\"tag 7\""}`, fmt.Sprintf(tags, "label LIKE 'Tag 7%'")},
 		{`{"photos":["` + testlibrary.ID("photo", 1) + `","` + testlibrary.ID("photo", 2999) + `"]}`, `asset.asset_id = '` + testlibrary.ID("photo", 1) + `'`},
 		{`{"any":[{"rating":{"min":5}},{"all":[{"album":"` + album + `"},{"not":{"type":"jpg"}}]}]}`,

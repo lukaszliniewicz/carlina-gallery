@@ -47,6 +47,7 @@ func (err InputError) Error() string { return string(err) }
 //	{"favourite": "mine" or "library"}
 //	{"rating": {"min": 4, "of": "mine" or "library"}}, without "of" as the lists show it
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
+//	{"described": {"model": name}} for what this model has seen in a photo, if it is still shown
 //	{"meaning": text, "best": 500}, the photos that a model finds nearest to a text
 //	{"like": ID of a photo, "best": 500}, those that are nearest to a photo, with itself
 //	{"photos": [IDs]}
@@ -233,6 +234,8 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		})
 	case "words":
 		return parser.withText(given, name, (*search).words)
+	case "described":
+		return described(given)
 	case "meaning", "like":
 		return byMeaning(given, name)
 	case "trashed":
@@ -461,6 +464,20 @@ func (parser *parser) rating(given fields) (condition, error) {
 			return library, nil
 		}
 		return search.mine("mine.rating"+stars) + " OR NOT " + search.mine("mine.rating IS NOT NULL") + " AND (" + library + ")", nil
+	}, nil
+}
+
+func described(given fields) (condition, error) {
+	var by struct{ Model string }
+	if err := given.take("described", &by); err != nil {
+		return nil, err
+	}
+	if by.Model == "" || strings.ContainsRune(by.Model, 0) {
+		return nil, wrongValue("described")
+	}
+	return func(_ context.Context, search *search) (string, error) {
+		return exists("photo_descriptions AS seen", "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND seen.shown AND seen.model = "+
+			search.argument(by.Model)), nil
 	}, nil
 }
 
