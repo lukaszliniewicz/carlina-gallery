@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
@@ -261,5 +262,22 @@ func revokeMemberSources(ctx context.Context, transaction pgx.Tx, libraryID, use
 		libraryID, userID, now); err != nil {
 		return fmt.Errorf("hide member source objects: %w", err)
 	}
-	return nil
+	return refreshNextcloudPhotos(ctx, transaction, userID)
+}
+
+// refreshNextcloudPhotos brings the list of photos up to date after the files of
+// a person's Nextcloud accounts were hidden.
+func refreshNextcloudPhotos(ctx context.Context, transaction pgx.Tx, userID string) error {
+	rows, err := transaction.Query(ctx, `
+		SELECT g.source_grant_id::text FROM carlina.source_grants AS g
+		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
+		WHERE c.user_id = $1::uuid`, userID)
+	if err != nil {
+		return fmt.Errorf("list the Nextcloud sources of a person: %w", err)
+	}
+	sources, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the Nextcloud sources of a person: %w", err)
+	}
+	return photos.RefreshSources(ctx, transaction, sources)
 }

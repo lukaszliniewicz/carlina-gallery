@@ -18,21 +18,33 @@ const (
 		JOIN carlina.source_selection_decisions AS source_selection_decision
 		  ON source_selection_decision.source_object_id = source_asset.source_object_id
 		 AND source_selection_decision.policy_id = source_binding.active_policy_id
-		JOIN carlina.users AS source_owner
-		  ON source_owner.user_id = source_binding.created_by
-		JOIN carlina.library_memberships AS source_owner_membership
-		  ON source_owner_membership.library_id = source_binding.library_id
-		 AND source_owner_membership.user_id = source_binding.created_by`
+		JOIN ` + SourceOwnerSQL
 
 	permittedSourceWhere = `source_asset.asset_id = asset.asset_id
 		AND source_asset.library_id = asset.library_id
-		AND source_object.state = 'active' AND source_object.mutation_state = 'active'
-		AND source_binding.state <> 'revoked'
-		AND source_selection_decision.action = 'include'
+		AND ` + PermittedFileSQL + `
+		AND ` + PermittedSourceSQL
+)
+
+// The rule has two halves. PermittedFileSQL is about one file and decides whether
+// its photo is in carlina.listed_photos. PermittedSourceSQL is about the whole
+// source, and is asked for every list.
+const (
+	PermittedFileSQL = `source_object.state = 'active' AND source_object.mutation_state = 'active'
+		AND source_selection_decision.action = 'include'`
+
+	PermittedSourceSQL = `source_binding.state <> 'revoked'
 		AND source_owner.state = 'active'
 		AND source_owner_membership.state = 'active'
 		AND (source_binding.kind = 'nextcloud_dav'
 			OR source_owner_membership.role IN ('owner', 'manager', 'contributor'))`
+
+	// SourceOwnerSQL joins the person whose source it is to source_binding.
+	SourceOwnerSQL = `carlina.users AS source_owner
+		  ON source_owner.user_id = source_binding.created_by
+		JOIN carlina.library_memberships AS source_owner_membership
+		  ON source_owner_membership.library_id = source_binding.library_id
+		 AND source_owner_membership.user_id = source_binding.created_by`
 )
 
 // CurrentAssetSourceVisibilitySQL authorizes the outer asset row against the

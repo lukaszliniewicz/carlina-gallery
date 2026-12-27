@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
@@ -246,6 +247,9 @@ func (repository *Repository) CompleteInspection(
 		if err := showSourceVersion(ctx, transaction, target.RevisionID); err != nil {
 			return jobs.Job{}, err
 		}
+	}
+	if err := photos.Refresh(ctx, transaction, []string{target.AssetID}); err != nil {
+		return jobs.Job{}, err
 	}
 
 	var locationPoint *locationauthority.Point

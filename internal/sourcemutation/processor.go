@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
 // NextcloudMutationRequest is source-private worker input. Its fields are
@@ -561,7 +562,7 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 		return err
 	}
 	if i.operation == Trash && !execution.InPlace {
-		if err = hideUntilNextScan(ctx, tx, id); err != nil {
+		if err = hideUntilNextScan(ctx, tx, id, a.assetID); err != nil {
 			return err
 		}
 	}
@@ -574,7 +575,7 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 	return tx.Commit(ctx)
 }
 
-func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID string) error {
+func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID, assetID string) error {
 	for _, statement := range []string{
 		`UPDATE carlina.source_objects AS object SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND object.source_object_id=target.source_object_id`,
 		`UPDATE carlina.source_folders AS folder SET listed_etag=NULL FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
@@ -584,7 +585,7 @@ func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID string) error 
 			return err
 		}
 	}
-	return nil
+	return photos.Refresh(ctx, tx, []string{assetID})
 }
 
 // lockNextcloudTerminalBinding resolves no mutable capability. It is solely
@@ -675,7 +676,7 @@ func (p *Processor) finishNextcloudLifecycle(ctx context.Context, tx pgx.Tx, i e
 	if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	if err = advanceTrashProjection(ctx, tx, a.libraryID); err != nil {
+	if err = showLifecycle(ctx, tx, a); err != nil {
 		return err
 	}
 	return nil
@@ -1014,7 +1015,7 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 	if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	if err = advanceTrashProjection(ctx, tx, a.libraryID); err != nil {
+	if err = showLifecycle(ctx, tx, a); err != nil {
 		return err
 	}
 	return nil

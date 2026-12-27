@@ -1,0 +1,114 @@
+// Package photos keeps the list of all photos that can be shown.
+package photos
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+)
+
+// listed says which photos belong into carlina.listed_photos, and with what. The
+// columns are in the order of the table. Whether a person may see the source is
+// not part of it.
+const listed = `
+	SELECT asset.asset_id, revision.revision_id, COALESCE(source_asset.source_binding_id, asset.library_id) AS origin_id,
+		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at
+	FROM carlina.assets AS asset
+	JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
+	JOIN carlina.blobs AS original ON original.blob_id = revision.blob_id AND original.state = 'available'
+	LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id
+	LEFT JOIN carlina.source_objects AS source_object ON source_object.source_object_id = source_asset.source_object_id
+	LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id
+	LEFT JOIN carlina.source_selection_decisions AS source_selection_decision
+	  ON source_selection_decision.source_object_id = source_asset.source_object_id
+	 AND source_selection_decision.policy_id = source_binding.active_policy_id
+	WHERE asset.state = 'active'
+	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.PermittedFileSQL + ` END`
+
+const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at`
+
+// refreshLimit is how many photos Repair puts right in one transaction.
+const refreshLimit = 1000
+
+// Refresh brings the list up to date with some photos. Whoever changes anything
+// that the list depends on calls it in the same transaction, after the change.
+func Refresh(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+	return refresh(ctx, transaction, `SELECT unnest($1::uuid[]) AS asset_id`, assetIDs)
+}
+
+// RefreshFiles is Refresh for the photos of some files.
+func RefreshFiles(ctx context.Context, transaction pgx.Tx, fileIDs []string) error {
+	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_object_id = ANY($1::uuid[])`, fileIDs)
+}
+
+// RefreshSources is Refresh for all photos of some sources.
+func RefreshSources(ctx context.Context, transaction pgx.Tx, sourceIDs []string) error {
+	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_binding_id = ANY($1::uuid[])`, sourceIDs)
+}
+
+func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	// Two transactions can change different things about one photo. With this lock
+	// the second one waits, and then sees what the first one has changed.
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.assets WHERE asset_id IN (`+chosen+`) ORDER BY asset_id FOR NO KEY UPDATE`, ids); err != nil {
+		return fmt.Errorf("lock photos for their list: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		WITH chosen AS MATERIALIZED (`+chosen+`), wanted AS MATERIALIZED (
+			`+listed+` AND asset.asset_id IN (SELECT asset_id FROM chosen)
+		), gone AS (
+			DELETE FROM carlina.listed_photos
+			WHERE asset_id IN (SELECT asset_id FROM chosen EXCEPT SELECT asset_id FROM wanted)
+		)
+		INSERT INTO carlina.listed_photos AS photo (`+columns+`)
+		SELECT * FROM wanted
+		ON CONFLICT (asset_id) DO UPDATE
+		SET (`+columns+`) = ROW (EXCLUDED.*)
+		WHERE photo IS DISTINCT FROM EXCLUDED`, ids); err != nil {
+		return fmt.Errorf("bring the list of photos up to date: %w", err)
+	}
+	return nil
+}
+
+// Differences returns photos for which the list is wrong. There are none, unless
+// somebody has forgotten to call Refresh.
+func Differences(ctx context.Context, database interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}) ([]string, error) {
+	rows, err := database.Query(ctx, `
+		SELECT asset_id::text FROM (`+listed+`) AS wanted
+		FULL JOIN carlina.listed_photos AS present USING (asset_id)
+		WHERE wanted IS DISTINCT FROM present ORDER BY asset_id`)
+	if err != nil {
+		return nil, fmt.Errorf("compare the list of photos: %w", err)
+	}
+	differences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("compare the list of photos: %w", err)
+	}
+	return differences, nil
+}
+
+// Repair corrects the list and returns how many photos were wrong.
+func Repair(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	differences, err := Differences(ctx, pool)
+	if err != nil {
+		return 0, err
+	}
+	for assetIDs := range slices.Chunk(differences, refreshLimit) {
+		if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+			return Refresh(ctx, transaction, assetIDs)
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(differences), nil
+}
