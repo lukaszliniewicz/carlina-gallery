@@ -2,9 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
+import { library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import type { Details, Photo } from '../photos/api';
 import { PhotoList } from '../photos/list.svelte';
+import { session } from '../session.svelte';
 import Viewer from './Viewer.svelte';
 
 const july = monthOfPhotos('2024-07', 3);
@@ -103,6 +105,18 @@ describe('viewer', () => {
     expect(position()).toBe(1);
     expect(document.querySelector('[role=status]')!.textContent).toContain('1 photo moved to the trash');
     expect(onclose).not.toHaveBeenCalled();
+  });
+
+  it('offers another place only to people who see exact ones', async () => {
+    const here = { ...library, library_id: july[1].library };
+    session.signedIn(signedIn({ memberships: [here] }));
+    const { user } = await open(july[1]);
+    await user.keyboard('i');
+    const place = () => screen.queryByRole('button', { name: 'Change the place', hidden: true });
+    await waitFor(() => expect(place()).toBeTruthy());
+    session.signedIn(signedIn({ memberships: [{ ...here, location_precision: 'coarse' }] }));
+    await waitFor(() => expect(place()).toBeNull());
+    expect(screen.getByRole('button', { name: 'Change the date', hidden: true })).toBeTruthy();
   });
 
   it('closes with Escape and says which photo was shown last', async () => {
