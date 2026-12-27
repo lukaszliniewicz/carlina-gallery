@@ -16,7 +16,7 @@ import (
 )
 
 func TestReclamationGuardAcquisitionPreservesCorrectInodeCTime(t *testing.T) {
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	name := filepath.Join(store.root, mutationGuardName)
 	if err := os.WriteFile(name, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -34,10 +34,6 @@ func TestReclamationGuardAcquisitionPreservesCorrectInodeCTime(t *testing.T) {
 		}
 		stage := stageBytes(t, store, []byte("ctime single commit"))
 		if _, err := store.Commit(context.Background(), stage, "ctime/single"); err != nil {
-			t.Fatal(err)
-		}
-		stages, keys := stagePairTestInputs(t, store)
-		if _, err := store.CommitPair(context.Background(), stages, keys); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,9 +61,8 @@ func TestMutationGuardLinuxLeakHelper(t *testing.T) {
 	if os.Getenv("CARLINA_GUARD_LEAK_HELPER") != "1" {
 		return
 	}
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	stage := stageBytes(t, store, []byte("cancelled waiter must retain this stage"))
-	stages, keys := stagePairTestInputs(t, store)
 	countFDs := func() int {
 		entries, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
@@ -87,13 +82,10 @@ func TestMutationGuardLinuxLeakHelper(t *testing.T) {
 		for i := range 60 {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Millisecond)
 			var err error
-			switch i % 3 {
-			case 0:
+			if i%2 == 0 {
 				err = store.WithReclamationGuard(ctx, func() error { t.Error("waiting callback executed"); return nil })
-			case 1:
+			} else {
 				_, err = store.Commit(ctx, stage, "cancelled/single")
-			case 2:
-				_, err = store.CommitPair(ctx, stages, keys)
 			}
 			cancel()
 			if !errors.Is(err, context.DeadlineExceeded) {
@@ -114,18 +106,11 @@ func TestMutationGuardLinuxLeakHelper(t *testing.T) {
 	if _, err := store.Stat(context.Background(), "cancelled/single"); !errors.Is(err, ErrObjectNotFound) {
 		t.Fatal("cancelled commit published bytes")
 	}
-	for _, key := range keys {
-		if _, err := store.Stat(context.Background(), key); !errors.Is(err, ErrObjectNotFound) {
-			t.Fatal("cancelled pair published bytes")
-		}
+	name, err := store.stagePath(stage)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, stage := range append(stages[:], stage) {
-		name, err := store.stagePath(stage)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stat(name); err != nil {
-			t.Fatal("cancelled commit consumed staged bytes")
-		}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatal("cancelled commit consumed staged bytes")
 	}
 }

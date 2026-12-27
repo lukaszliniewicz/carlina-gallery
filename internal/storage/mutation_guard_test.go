@@ -14,6 +14,17 @@ import (
 	"time"
 )
 
+const guardTestKey = "guard-test/one"
+
+func newGuardTestStore(t *testing.T) *LocalStore {
+	t.Helper()
+	store, err := NewLocalStore("guard.private", filepath.Join(t.TempDir(), "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func requireMutationGuard(t *testing.T) {
 	t.Helper()
 	if !mutationGuardSupported {
@@ -25,7 +36,7 @@ func TestReclamationGuardReleasesAndRetainsAfterCancellation(t *testing.T) {
 	requireMutationGuard(t)
 	for _, outcome := range []string{"return", "error", "panic"} {
 		t.Run(outcome, func(t *testing.T) {
-			store := newPairTestStore(t)
+			store := newGuardTestStore(t)
 			other, err := NewLocalStore(store.backendKey, store.root)
 			if err != nil {
 				t.Fatal(err)
@@ -87,34 +98,23 @@ func probeMutationGuardBusy(t *testing.T, store *LocalStore, exclusive bool) {
 
 func TestReclamationGuardIndependentProcessBlocksCommits(t *testing.T) {
 	requireMutationGuard(t)
-	for _, mode := range []string{"single", "pair"} {
-		t.Run(mode, func(t *testing.T) {
-			store := newPairTestStore(t)
-			var child *mutationGuardChild
-			if err := store.WithReclamationGuard(context.Background(), func() error {
-				child = startMutationGuardChild(t, store, mode)
-				child.expect(t, "BLOCKED")
-				for _, key := range []string{"guard-test/one", "guard-test/two"} {
-					if _, err := store.Stat(context.Background(), key); !errors.Is(err, ErrObjectNotFound) {
-						t.Fatalf("waiting commit mutated destination: %v", err)
-					}
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			child.send(t, "CONTINUE")
-			child.expect(t, "COMMITTED")
-			child.wait(t)
-			if _, err := store.Stat(context.Background(), "guard-test/one"); err != nil {
-				t.Fatal(err)
-			}
-			if mode == "pair" {
-				if _, err := store.Stat(context.Background(), "guard-test/two"); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
+	store := newGuardTestStore(t)
+	var child *mutationGuardChild
+	if err := store.WithReclamationGuard(context.Background(), func() error {
+		child = startMutationGuardChild(t, store, "commit")
+		child.expect(t, "BLOCKED")
+		if _, err := store.Stat(context.Background(), guardTestKey); !errors.Is(err, ErrObjectNotFound) {
+			t.Fatalf("waiting commit mutated destination: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	child.send(t, "CONTINUE")
+	child.expect(t, "COMMITTED")
+	child.wait(t)
+	if _, err := store.Stat(context.Background(), guardTestKey); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -122,19 +122,15 @@ func TestReclamationGuardSharedCommitsAndProcessTermination(t *testing.T) {
 	requireMutationGuard(t)
 	for _, mode := range []string{"shared", "exclusive"} {
 		t.Run(mode, func(t *testing.T) {
-			store := newPairTestStore(t)
+			store := newGuardTestStore(t)
 			child := startMutationGuardChild(t, store, mode)
 			child.expect(t, "HELD")
 			if mode == "shared" {
-				// An independent process's SH lock must allow both publication paths.
+				// An independent process's SH lock must allow a commit.
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				stage := stageBytes(t, store, []byte("single concurrent writer"))
 				if _, err := store.Commit(ctx, stage, "concurrent/one"); err != nil {
-					t.Fatal(err)
-				}
-				stages, keys := stagePairTestInputs(t, store)
-				if _, err := store.CommitPair(ctx, stages, keys); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -162,30 +158,9 @@ func TestReclamationGuardSharedCommitsAndProcessTermination(t *testing.T) {
 	}
 }
 
-func TestReclamationGuardPairRetainsThroughBarriersAndConsumption(t *testing.T) {
-	requireMutationGuard(t)
-	store := newPairTestStore(t)
-	stages, keys := stagePairTestInputs(t, store)
-	barriers := 0
-	_, err := store.commitPair(context.Background(), stages, keys, func(name string) error {
-		barriers++
-		probeMutationGuardBusy(t, store, true)
-		if name == store.staging {
-			assertPairStagesConsumed(t, store, stages)
-		}
-		return syncDirectory(name)
-	})
-	if err != nil || barriers != 3 {
-		t.Fatalf("pair barriers=%d error=%v", barriers, err)
-	}
-	if err := store.WithReclamationGuard(context.Background(), func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestReclamationGuardEffectCanReadAndDelete(t *testing.T) {
 	requireMutationGuard(t)
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	stage := stageBytes(t, store, []byte("guarded physical deletion"))
 	key := "reclaim/object"
 	if _, err := store.Commit(context.Background(), stage, key); err != nil {
@@ -217,7 +192,7 @@ func TestReclamationGuardEffectCanReadAndDelete(t *testing.T) {
 
 func TestReclamationGuardFixedFileAndReservedNamespace(t *testing.T) {
 	requireMutationGuard(t)
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	name := filepath.Join(store.root, mutationGuardName)
 	marker := []byte("stable inode contents")
 	if err := os.WriteFile(name, marker, 0o600); err != nil {
@@ -279,7 +254,7 @@ func TestReclamationGuardFixedFileAndReservedNamespace(t *testing.T) {
 }
 
 func TestReclamationGuardRefusalsDoNotWrite(t *testing.T) {
-	store := newPairTestStore(t)
+	store := newGuardTestStore(t)
 	readOnly, err := NewReadOnlyLocalStore(store.backendKey, store.root)
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +292,7 @@ func TestReclamationGuardRefusalsDoNotWrite(t *testing.T) {
 }
 
 // The process protocol makes every wait finite and driven by explicit state:
-// BLOCKED is emitted only after a real Commit/CommitPair timed out unchanged.
+// BLOCKED is emitted only after a real Commit timed out unchanged.
 type mutationGuardChild struct {
 	cmd    *exec.Cmd
 	input  io.WriteCloser
@@ -415,14 +390,9 @@ func TestMutationGuardProcessHelper(t *testing.T) {
 		wait()
 		return
 	}
-	stages, _ := stagePairTestInputs(t, store)
-	keys := [2]string{"guard-test/one", "guard-test/two"}
+	stage := stageBytes(t, store, []byte("waiting commit"))
 	commit := func(ctx context.Context) error {
-		if mode == "pair" {
-			_, err := store.CommitPair(ctx, stages, keys)
-			return err
-		}
-		_, err := store.Commit(ctx, stages[0], keys[0])
+		_, err := store.Commit(ctx, stage, guardTestKey)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -431,14 +401,12 @@ func TestMutationGuardProcessHelper(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("held guard did not cancel commit: %v", err)
 	}
-	for _, stage := range stages {
-		name, err := store.stagePath(stage)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stat(name); err != nil {
-			t.Fatal("waiting commit consumed stage")
-		}
+	name, err := store.stagePath(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatal("waiting commit consumed stage")
 	}
 	fmt.Fprintln(os.Stdout, "BLOCKED")
 	wait()
