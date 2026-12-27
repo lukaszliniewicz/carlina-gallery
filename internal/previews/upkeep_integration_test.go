@@ -199,7 +199,7 @@ func TestTopUpWaitsForAFolderThatIsOutOfReach(t *testing.T) {
 	}
 }
 
-func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
+func TestCleanUpDeletesFinishedJobsAfterAWeek(t *testing.T) {
 	f := newFixture(t)
 	finished, failed, forgotten, waiting := f.photo(t), f.photo(t), f.photo(t), f.photo(t)
 	f.request(t, finished, false, PriorityOpen)
@@ -216,6 +216,19 @@ func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Jobs of other kinds go too, with their attempts. Those of the revisions of
+	// the four photos stay, because the revisions point to them.
+	f.exec(t, `WITH job AS (
+			INSERT INTO carlina.jobs (queue, kind, state, finished_at, idempotency_key)
+			VALUES ('test', 'test.done', 'succeeded', now(), 'done') RETURNING job_id
+		)
+		INSERT INTO carlina.job_attempts (job_id, attempt_number, lease_token, worker_id, status, finished_at)
+		SELECT job_id, 1, gen_random_uuid(), 'test', 'succeeded', now() FROM job`)
+	others := func() int {
+		t.Helper()
+		return f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind <> 'media.preview'`)
+	}
+	before := others()
 	left := func() int {
 		t.Helper()
 		if complete, err := f.previews.CleanUp(t.Context(), time.Now().Add(time.Minute), nil); err != nil || !complete {
@@ -226,9 +239,12 @@ func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	if got := left(); got != 4 {
 		t.Fatalf("%d jobs on the same day, want 4", got)
 	}
-	f.exec(t, `UPDATE carlina.jobs SET updated_at = updated_at - interval '25 hours'`)
+	f.exec(t, `UPDATE carlina.jobs SET updated_at = updated_at - interval '8 days'`)
 	if got := left(); got != 2 {
-		t.Fatalf("%d jobs after a day, want the failed and the waiting one", got)
+		t.Fatalf("%d jobs after a week, want the failed and the waiting one", got)
+	}
+	if after := others(); after != before-1 {
+		t.Fatalf("%d other jobs, want %d", after, before-1)
 	}
 }
 
