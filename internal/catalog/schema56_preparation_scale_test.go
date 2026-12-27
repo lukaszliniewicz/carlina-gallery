@@ -36,9 +36,6 @@ func TestDerivativePreparationFreezeQueryPlan140k(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	libraryID, userID := seedCaptureCorrectionScale(t, ctx, pool)
-	if _, err := testsupport.EnsureSchema54Runtime(ctx, pool, "schema56-scale"); err != nil {
-		t.Fatal(err)
-	}
 	policyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
 	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, libraryID, policyID); err != nil {
 		t.Fatal(err)

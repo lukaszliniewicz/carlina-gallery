@@ -30,7 +30,6 @@ type Repository struct {
 	pool                                  *pgxpool.Pool
 	jobs                                  *jobs.Repository
 	captureTimezonePublisher              capturetime.ActiveFactPublisher
-	mediaRuntimeFence                     MediaRuntimeFence
 	derivativePreparationMeasurementsGate *derivativePreparationMeasurementsGate
 	// Background reconciliation is intentionally process-local.  The durable
 	// coordinator remains the authority; this cursor merely prevents a small
@@ -46,13 +45,6 @@ type Repository struct {
 // that have no capture-timezone policy service configured.
 func (repository *Repository) SetCaptureTimezonePublisher(publisher capturetime.ActiveFactPublisher) {
 	repository.captureTimezonePublisher = publisher
-}
-
-// SetMediaRuntimeFence installs the worker-owned installation-runtime witness
-// used only by native-media publication transactions. It must be configured
-// before a worker starts. A nil fence leaves non-media catalog users unchanged.
-func (repository *Repository) SetMediaRuntimeFence(fence MediaRuntimeFence) {
-	repository.mediaRuntimeFence = fence
 }
 
 // New returns a catalog repository using the durable job implementation.

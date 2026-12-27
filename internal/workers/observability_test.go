@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"golang.org/x/sync/semaphore"
 )
@@ -42,7 +41,7 @@ func TestInspectionAdmissionCancellationBalancesMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	capacity := mediaruntime.InspectionDecodeReservationBytes
+	capacity := inspectionDecodeReservationBytes
 	inspectionBudget := semaphore.NewWeighted(capacity)
 	if err := inspectionBudget.Acquire(context.Background(), capacity); err != nil {
 		t.Fatalf("occupy inspection decode budget: %v", err)

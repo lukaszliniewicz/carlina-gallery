@@ -20,8 +20,8 @@ func TestVIPSCropRenderBounds(t *testing.T) {
 	defer cancel()
 	ctx, cancelBounds := context.WithTimeout(ctx, 45*time.Second)
 	defer cancelBounds()
-	if !VIPSHeaderHealthyIsolated(ctx, runner.header) {
-		t.Fatal("private native runtime did not pass the current header and crop/render handshake")
+	if err := checkVIPSHeader(ctx, runner.header); err != nil {
+		t.Fatal(err)
 	}
 
 	fixtureRoot := t.TempDir()

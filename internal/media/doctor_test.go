@@ -152,6 +152,7 @@ func TestValidateSignature(t *testing.T) {
 		}},
 		{name: "jpeg", codec: "jpeg", data: signatureFor("jpeg")},
 		{name: "webp", codec: "webp", data: signatureFor("webp")},
+		{name: "tiff", codec: "tiff", data: signatureFor("tiff")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -210,75 +211,6 @@ func TestBoundedOutputTruncatesWithoutShortWrite(t *testing.T) {
 	if got := string(output.Bytes()); got != "abcd\n[command output truncated]" {
 		t.Fatalf("Bytes() = %q", got)
 	}
-}
-
-func TestIsolatedExecCommandRunnerUsesFixedChildContract(t *testing.T) {
-	runner := isolatedExecCommandRunner{}
-	if _, err := runner.Run(context.Background(), "/bin/sh", "-c", `test "$PWD" = / && test "$LC_ALL" = C && test "$LANG" = C && test "$PATH" = /usr/bin:/bin`); err != nil {
-		t.Fatalf("isolated runner contract error = %v", err)
-	}
-}
-
-func TestVIPSHeaderHealthyIsolatedRequiresPinnedVersionAndInspectionContract(t *testing.T) {
-	good := writeVIPSHeaderProbeScript(t, `case "$1" in
---version) printf 'vips-8.18.5\n' ;;
---inspection-contract) printf 'libvips-inspection-header-v1\n' ;;
---image-facts-contract) printf 'libvips-image-facts-v1\n' ;;
---jpeg-crop-render-contract) printf 'libvips-jpeg-crop-render-v1\n' ;;
-*) exit 17 ;;
-esac`)
-	if !VIPSHeaderHealthyIsolated(context.Background(), good) {
-		t.Fatal("pinned vipsheader wrapper contract was rejected")
-	}
-	for _, test := range []struct {
-		name    string
-		command string
-		ctx     context.Context
-	}{
-		{name: "missing", command: filepath.Join(t.TempDir(), "carlina-vipsheader"), ctx: context.Background()},
-		{name: "broken", command: writeVIPSHeaderProbeScript(t, "exit 1"), ctx: context.Background()},
-		{name: "other spelling", command: writeVIPSHeaderProbeScript(t, "printf 'vipsheader 8.18.5\\n'"), ctx: context.Background()},
-		{name: "wrong version", command: writeVIPSHeaderProbeScript(t, "printf 'vips-8.18.4\\n'"), ctx: context.Background()},
-		{name: "repeated", command: writeVIPSHeaderProbeScript(t, "printf 'vips-8.18.5\\nvips-8.18.5\\n'"), ctx: context.Background()},
-		{name: "trailing data", command: writeVIPSHeaderProbeScript(t, "printf 'vips-8.18.5\\nunexpected'"), ctx: context.Background()},
-		{name: "double newline", command: writeVIPSHeaderProbeScript(t, "printf 'vips-8.18.5\\n\\n'"), ctx: context.Background()},
-		{name: "missing inspection contract", command: writeVIPSHeaderProbeScript(t, `if [ "$1" = --version ]; then printf 'vips-8.18.5\n'; else exit 1; fi`), ctx: context.Background()},
-		{name: "wrong inspection contract", command: writeVIPSHeaderProbeScript(t, `if [ "$1" = --version ]; then printf 'vips-8.18.5\n'; else printf 'libvips-inspection-header-v0\n'; fi`), ctx: context.Background()},
-		{name: "extra inspection contract data", command: writeVIPSHeaderProbeScript(t, `if [ "$1" = --version ]; then printf 'vips-8.18.5\n'; else printf 'libvips-inspection-header-v1\nextra'; fi`), ctx: context.Background()},
-		{name: "missing image facts contract", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; *) exit 1;; esac`), ctx: context.Background()},
-		{name: "wrong image facts contract", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; *) printf 'libvips-image-facts-v0\n';; esac`), ctx: context.Background()},
-		{name: "extra image facts contract data", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; *) printf 'libvips-image-facts-v1\nextra';; esac`), ctx: context.Background()},
-		{name: "missing JPEG render contract", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; --image-facts-contract) printf 'libvips-image-facts-v1\n';; *) exit 1;; esac`), ctx: context.Background()},
-		{name: "wrong JPEG render contract", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; --image-facts-contract) printf 'libvips-image-facts-v1\n';; *) printf 'libvips-jpeg-crop-render-v0\n';; esac`), ctx: context.Background()},
-		{name: "trailing JPEG render contract data", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; --image-facts-contract) printf 'libvips-image-facts-v1\n';; *) printf 'libvips-jpeg-crop-render-v1\nextra';; esac`), ctx: context.Background()},
-		{name: "duplicate JPEG render contract", command: writeVIPSHeaderProbeScript(t, `case "$1" in --version) printf 'vips-8.18.5\n';; --inspection-contract) printf 'libvips-inspection-header-v1\n';; --image-facts-contract) printf 'libvips-image-facts-v1\n';; *) printf 'libvips-jpeg-crop-render-v1\nlibvips-jpeg-crop-render-v1\n';; esac`), ctx: context.Background()},
-		{name: "not wrapper", command: writeNamedVIPSHeaderProbeScript(t, "other", "printf 'vips-8.18.5\\n'"), ctx: context.Background()},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if VIPSHeaderHealthyIsolated(test.ctx, test.command) {
-				t.Fatal("unhealthy vipsheader wrapper was accepted")
-			}
-		})
-	}
-	timeout, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	if VIPSHeaderHealthyIsolated(timeout, writeVIPSHeaderProbeScript(t, "exec sleep 1")) {
-		t.Fatal("timed-out vipsheader wrapper was accepted")
-	}
-}
-
-func writeVIPSHeaderProbeScript(t *testing.T, body string) string {
-	t.Helper()
-	return writeNamedVIPSHeaderProbeScript(t, "carlina-vipsheader", body)
-}
-
-func writeNamedVIPSHeaderProbeScript(t *testing.T, name, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestLibRawCapabilitiesCommandOnlyDerivesForPrivateWrapper(t *testing.T) {
@@ -554,6 +486,8 @@ func signatureFor(codec string) []byte {
 		return []byte{0xff, 0xd8, 0xff, 0xd9}
 	case "webp":
 		return []byte{'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}
+	case "tiff":
+		return []byte{'I', 'I', 42, 0, 8, 0, 0, 0}
 	default:
 		return nil
 	}

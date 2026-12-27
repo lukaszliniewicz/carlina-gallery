@@ -31,7 +31,7 @@ func TestExplicitTypedPlannerUsesExecutableV3Selection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := inspectionTargetForRuntimeAcceptance(t, ctx, pool, fixture.SourceRevisionID)
+	target := inspectionTargetFixture(t, ctx, pool, fixture.SourceRevisionID)
 
 	before := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID)
 	if err := scheduleExplicitTypedDerivativePlan(ctx, repository, pool, target); err != nil {

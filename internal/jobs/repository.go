@@ -27,13 +27,6 @@ type Repository struct {
 	options Options
 }
 
-// ClaimFence runs inside the same transaction as a durable claim, before the
-// candidate query can observe or mutate a queued row.  It is deliberately a
-// narrow callback instead of a dependency on a particular authority domain:
-// queue users may bind their own transactional admission witness without
-// coupling jobs to catalog, media, or authorization packages.
-type ClaimFence func(context.Context, pgx.Tx) error
-
 // New validates queue limits and returns a repository. Migrations must already
 // be current before the repository is used.
 func New(pool *pgxpool.Pool, options Options) (*Repository, error) {
@@ -152,15 +145,7 @@ func (repository *Repository) Get(ctx context.Context, jobID string) (Job, error
 // the highest-priority available row using SKIP LOCKED. The bool is false when
 // no work is currently available.
 func (repository *Repository) Claim(ctx context.Context, queue, workerID string) (Job, bool, error) {
-	return repository.ClaimWithFence(ctx, queue, workerID, nil)
-}
-
-// ClaimWithFence has Claim's exact lease and recovery semantics, but calls
-// fence in its claim transaction before it selects a candidate. A fence error
-// rolls the transaction back, so it cannot leave a recovered or claimed row
-// behind.
-func (repository *Repository) ClaimWithFence(ctx context.Context, queue, workerID string, fence ClaimFence) (Job, bool, error) {
-	return repository.claim(ctx, queue, "", "", workerID, fence)
+	return repository.claim(ctx, queue, "", "", workerID)
 }
 
 // ClaimQueueTx claims the next eligible job in queue using the caller-owned
@@ -189,30 +174,24 @@ func (repository *Repository) ClaimQueueTx(ctx context.Context, transaction pgx.
 // the same lease and attempt semantics as Claim, while allowing workers to
 // reserve capacity for latency-sensitive work without taking unrelated jobs.
 func (repository *Repository) ClaimKind(ctx context.Context, queue, kind, workerID string) (Job, bool, error) {
-	return repository.ClaimKindWithFence(ctx, queue, kind, workerID, nil)
-}
-
-// ClaimKindWithFence has ClaimKind's exact lease and recovery semantics while
-// admitting a caller-owned transactional fence before it selects a candidate.
-func (repository *Repository) ClaimKindWithFence(ctx context.Context, queue, kind, workerID string, fence ClaimFence) (Job, bool, error) {
 	if err := validateIdentifier("kind", kind); err != nil {
 		return Job{}, false, err
 	}
-	return repository.claim(ctx, queue, kind, "", workerID, fence)
+	return repository.claim(ctx, queue, kind, "", workerID)
 }
 
-// ClaimExcludingKindWithFence has Claim's exact priority, lease, recovery, and
-// transactional-fence semantics while excluding one kind. It lets a worker
-// give a reserved kind its own lane without allowing that kind's global
-// priority to starve the remaining work classes.
-func (repository *Repository) ClaimExcludingKindWithFence(ctx context.Context, queue, excludedKind, workerID string, fence ClaimFence) (Job, bool, error) {
+// ClaimExcludingKind has Claim's exact priority, lease, and recovery semantics
+// while excluding one kind. It lets a worker give a reserved kind its own lane
+// without allowing that kind's global priority to starve the remaining work
+// classes.
+func (repository *Repository) ClaimExcludingKind(ctx context.Context, queue, excludedKind, workerID string) (Job, bool, error) {
 	if err := validateIdentifier("kind", excludedKind); err != nil {
 		return Job{}, false, err
 	}
-	return repository.claim(ctx, queue, "", excludedKind, workerID, fence)
+	return repository.claim(ctx, queue, "", excludedKind, workerID)
 }
 
-func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKind, workerID string, fence ClaimFence) (Job, bool, error) {
+func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKind, workerID string) (Job, bool, error) {
 	if err := validateIdentifier("queue", queue); err != nil {
 		return Job{}, false, err
 	}
@@ -226,12 +205,6 @@ func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKi
 		return Job{}, false, fmt.Errorf("begin claim transaction: %w", err)
 	}
 	defer rollback(transaction)
-	if fence != nil {
-		if err := fence(ctx, transaction); err != nil {
-			return Job{}, false, err
-		}
-	}
-
 	job, found, err := repository.claimNextTx(ctx, transaction, queue, kind, excludedKind, workerID)
 	if err != nil {
 		return Job{}, false, err

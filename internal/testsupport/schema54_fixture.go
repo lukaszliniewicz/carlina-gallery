@@ -9,12 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 )
-
-// SyntheticMediaRuntimeArtifactDigest is a clearly synthetic proof placeholder
-// for fixtures. It is not derived from or associated with a native artifact.
-const SyntheticMediaRuntimeArtifactDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // Schema54Actor is the private identity/session tuple used by schema-54
 // integration tests. It intentionally contains only synthetic test values.
@@ -27,17 +22,13 @@ type Schema54Actor struct {
 	RequestID string
 }
 
-// Schema54Fixture is a fresh library in the schema-52 migration shape whose
-// owner is also an administrator and whose installation media-runtime head
-// has been staged, validated and activated through the schema-53 repository.
-// The library remains at generation one until the caller invokes the public
-// schema-54 activation command.
+// Schema54Fixture is a new library whose owner is also an administrator. Its
+// image policy stays at generation one until the caller activates another one.
 type Schema54Fixture struct {
 	LibraryID         string
 	OriginalStoreID   string
 	DerivativeStoreID string
 	Actor             Schema54Actor
-	RuntimeGeneration int64
 }
 
 // NewSchema54Fixture creates the exact starting state shared by policy and
@@ -102,52 +93,9 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 		return Schema54Fixture{}, fmt.Errorf("commit schema54 identity fixture: %w", err)
 	}
 
-	actor := mediaruntime.Actor{UserID: userID, SessionID: sessionID, RequestID: "schema54.runtime." + suffix}
-	runtimeRepository, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		return Schema54Fixture{}, fmt.Errorf("create schema54 runtime repository: %w", err)
-	}
-	var expectedRuntimeGeneration int64
-	if err := pool.QueryRow(ctx, `SELECT media_runtime_activation_generation FROM carlina.installation WHERE singleton`).Scan(&expectedRuntimeGeneration); err != nil {
-		return Schema54Fixture{}, fmt.Errorf("read schema54 runtime generation: %w", err)
-	}
-	profile, err := runtimeRepository.StageProfile(ctx, actor, mediaruntime.ProfileInput{
-		MediaStackIdentity: "galleryd.schema54.test-v1",
-		Limits: mediaruntime.Limits{
-			MaximumInspectionSourceBytes: mediaruntime.DefaultMaximumInspectionSourceBytes,
-			MaximumSourcePixels:          mediaruntime.DefaultMaximumSourcePixels,
-			MaximumSourceDimension:       mediaruntime.DefaultMaximumSourceDimension,
-			MaximumDerivativeBytes:       mediaruntime.DefaultMaximumDerivativeBytes,
-			MaximumDecodeBytes:           mediaruntime.DefaultMaximumDecodeBytes,
-			MaximumActiveMediaJobs:       mediaruntime.DefaultMaximumActiveMediaJobs,
-			MaximumNativeThreadsPerJob:   mediaruntime.DefaultMaximumNativeThreadsPerJob,
-		},
-	})
-	if err != nil {
-		return Schema54Fixture{}, fmt.Errorf("stage schema54 media runtime: %w", err)
-	}
-	facts := mediaruntime.CapabilityFacts{
-		ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true,
-		AVIFQualified: true, JPEGXLQualified: true, ICCQualified: true, RAWQualified: true,
-	}
-	validation, err := runtimeRepository.RecordValidation(ctx, actor, mediaruntime.ValidationInput{
-		ProfileID: profile.ProfileID, ExpectedMediaStackIdentity: profile.MediaStackIdentity,
-		Status: "ok", ArtifactDigest: SyntheticMediaRuntimeArtifactDigest, Facts: facts,
-	})
-	if err != nil {
-		return Schema54Fixture{}, fmt.Errorf("validate schema54 media runtime: %w", err)
-	}
-	snapshot, err := runtimeRepository.Activate(ctx, actor, mediaruntime.ActivateInput{
-		ExpectedGeneration: expectedRuntimeGeneration, ProfileID: profile.ProfileID, ValidationID: validation.ValidationID,
-		Reason: "schema54 integration fixture",
-	})
-	if err != nil {
-		return Schema54Fixture{}, fmt.Errorf("activate schema54 media runtime: %w", err)
-	}
 	return Schema54Fixture{
 		LibraryID: libraryID, OriginalStoreID: originalStoreID, DerivativeStoreID: derivativeStoreID,
-		Actor:             Schema54Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrfHash, RequestID: "schema54.policy." + suffix},
-		RuntimeGeneration: snapshot.ActivationGeneration,
+		Actor: Schema54Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrfHash, RequestID: "schema54.policy." + suffix},
 	}, nil
 }
 

@@ -14,13 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -37,9 +35,6 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	// Current repositories require the complete current schema. Historical
-	// runtime migration preservation is tested with explicit historical facts
-	// in the dedicated media-runtime migration suite.
 	baseline := newDerivativeReclaimFixture(t, ctx, pool)
 
 	for _, scenario := range []string{"visible_reclaims", "revoked_excludes_preview", "revoked_pending_retains"} {
@@ -498,7 +493,7 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			f := newDerivativeReclaimFixture(t, ctx, pool)
 			mustDerivativeReclaimExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, f.asset)
 			if group {
-				f.producer.target = inspectionTargetForRuntimeAcceptance(t, ctx, pool, f.producer.target.RevisionID)
+				f.producer.target = inspectionTargetFixture(t, ctx, pool, f.producer.target.RevisionID)
 				if _, e := f.producer.scheduleGroup(); e != nil {
 					t.Fatal(e)
 				}
@@ -804,7 +799,7 @@ type derivativeReclaimFixture struct {
 func newDerivativeReclaimFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *derivativeReclaimFixture {
 	t.Helper()
 	base := newFinitePreparationFixture(t, ctx, pool, 1, derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
-	target := inspectionTargetForRuntimeAcceptance(t, ctx, pool, base.assets[0].RevisionID)
+	target := inspectionTargetFixture(t, ctx, pool, base.assets[0].RevisionID)
 	store, e := storage.NewLocalStore(base.backend, t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -1067,7 +1062,7 @@ func (f *derivativeReclaimFixture) syntheticNextRevision(t *testing.T) {
 	if _, e = f.producer.repository.CompleteInspection(f.ctx, claim.CurrentLease(), target, media.Inspection{Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24, Width: 32, Height: 24, Orientation: 1, Warnings: []string{}}); e != nil {
 		t.Fatal(e)
 	}
-	f.producer.target = inspectionTargetForRuntimeAcceptance(t, f.ctx, f.pool, revisionID)
+	f.producer.target = inspectionTargetFixture(t, f.ctx, f.pool, revisionID)
 }
 
 func (f *derivativeReclaimFixture) missingVariant(t *testing.T) derivativeVariant {
@@ -1175,7 +1170,7 @@ func newDerivativeReclaimSourceFixture(t *testing.T, ctx context.Context, pool *
 	if e != nil {
 		t.Fatal(e)
 	}
-	target := inspectionTargetForRuntimeAcceptance(t, ctx, pool, authority.SourceRevisionID)
+	target := inspectionTargetFixture(t, ctx, pool, authority.SourceRevisionID)
 	scope, e := loadExecutableDerivativePolicyScope(ctx, pool, authority.LibraryID)
 	if e != nil {
 		t.Fatal(e)
@@ -1207,16 +1202,7 @@ func newDerivativeReclaimSourceFixture(t *testing.T, ctx context.Context, pool *
 	variant.Priority = 600
 	variant.ServiceLevel = "browsing"
 	variant.Ordinal = 0
-	runtime, e := mediaruntime.NewRepository(pool)
-	if e != nil {
-		t.Fatal(e)
-	}
-	snapshot, e := runtime.ResolveActive(ctx)
-	if e != nil {
-		t.Fatal(e)
-	}
-	repository.SetMediaRuntimeFence(func(ctx context.Context, tx pgx.Tx) error { return runtime.CheckActiveInTransaction(ctx, tx, snapshot) })
-	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, fixture: authority, target: target, scope: scope, plan: []derivativeVariant{variant}, runtime: runtime, snapshot: snapshot}
+	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, fixture: authority, target: target, scope: scope, plan: []derivativeVariant{variant}}
 	service, e := NewDerivativeReclaimer(repository, store)
 	if e != nil {
 		t.Fatal(e)

@@ -29,7 +29,6 @@ const maxLibRawCapabilitiesOutput = 1024
 
 const expectedVIPSVersion = "vips-8.18.5"
 const expectedLibRawVersion = "0.22.2"
-const expectedVIPSHeaderVersion = expectedVIPSVersion
 
 var safeVIPSVersion = regexp.MustCompile(`^vips-[0-9]+(\.[0-9]+)+$`)
 var safeLibRawVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
@@ -60,6 +59,12 @@ var codecProbes = []codecSpec{
 		Name: "webp", Extension: ".webp", SaveOperation: "webpsave",
 		SaveOptions:   []string{"--Q", "82", "--effort", "4", "--alpha-q", "100", "--keep", "icc"},
 		LoadOperation: "webpload", SupportsAlpha: true,
+	},
+	{
+		// Nothing is saved as TIFF, but people have photos in it.
+		Name: "tiff", Extension: ".tif", SaveOperation: "tiffsave",
+		SaveOptions:   []string{"--compression", "deflate", "--keep", "icc"},
+		LoadOperation: "tiffload", SupportsAlpha: true,
 	},
 }
 
@@ -203,29 +208,13 @@ type libRawCapabilitiesPayload struct {
 
 type execCommandRunner struct{}
 
-func (execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, name, args...)
-	command.Dir = "/"
-	command.Env = nativeRuntimeEnvironment()
-	outputLimit := maxDoctorCommandOutput
-	if len(args) > 0 && args[0] == "--capture-metadata" {
-		outputLimit = maximumRawCaptureOutput
-	}
-	output := newBoundedOutput(outputLimit)
-	command.Stdout = output
-	command.Stderr = output
-	started := time.Now()
-	err := command.Run()
-	observeNativeCommand(ctx, command, started, err)
-	return output.Bytes(), err
+// nativeRuntimeEnvironment keeps the settings of the gallery, among them its
+// secrets, away from the image tools.
+func nativeRuntimeEnvironment() []string {
+	return []string{"LC_ALL=C", "LANG=C", "PATH=/usr/bin:/bin"}
 }
 
-// isolatedExecCommandRunner is deliberately private and fixed: media
-// qualification must not inherit the caller's shell environment or working
-// directory. It is not a caller-configurable process framework.
-type isolatedExecCommandRunner struct{}
-
-func (isolatedExecCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir = "/"
 	command.Env = nativeRuntimeEnvironment()
@@ -314,30 +303,6 @@ func ProbeCodecs(ctx context.Context, options DoctorOptions) DoctorReport {
 	return probeCodecsWithCohortRunner(ctx, options, runner, newMeasuredCommandRunner(measured), time.Now)
 }
 
-// ProbeCodecsIsolated runs the same bounded codec probe through the fixed C
-// locale, PATH, and working directory. The supplied command paths remain caller
-// data.
-func ProbeCodecsIsolated(ctx context.Context, options DoctorOptions) DoctorReport {
-	if strings.TrimSpace(options.Suite) == DoctorSuiteCohort {
-		if reason := cohortTargetProfileProblem(options); reason != "" {
-			return invalidCohortOptionsReport(options, time.Now, reason)
-		}
-	}
-	if options.VIPSConcurrency == 0 {
-		options.VIPSConcurrency = defaultVIPSConcurrency
-	}
-	command := strings.TrimSpace(options.VIPSCommand)
-	if command == "" {
-		command = "vips"
-	}
-	base := isolatedExecCommandRunner{}
-	runner, err := bindVIPSConcurrency(base, command, options.VIPSConcurrency)
-	if err != nil {
-		return invalidVIPSConcurrencyReport(options, time.Now)
-	}
-	return probeCodecsWithCohortRunner(ctx, options, runner, newMeasuredCommandRunner(runner), time.Now)
-}
-
 func invalidCohortOptionsReport(options DoctorOptions, now func() time.Time, reason string) DoctorReport {
 	cohort := invalidCohortReport(options, reason)
 	return DoctorReport{
@@ -346,36 +311,6 @@ func invalidCohortOptionsReport(options DoctorOptions, now func() time.Time, rea
 		LibRaw: LibRawProbe{Status: "not_run", Message: "cohort qualification was not run"},
 		Codecs: []CodecProbe{}, Cohort: &cohort,
 	}
-}
-
-// VIPSHeaderHealthyIsolated verifies the exact private vipsheader wrapper
-// used by the media worker. It accepts only an absolute carlina-vipsheader
-// path, executes its fixed version, inspection, image-facts and JPEG crop/render
-// contracts through the same isolated child contract as ProbeCodecsIsolated, and
-// returns no process diagnostic.
-func VIPSHeaderHealthyIsolated(ctx context.Context, command string) bool {
-	if ctx == nil || ctx.Err() != nil || !filepath.IsAbs(command) || filepath.Clean(command) != command || filepath.Base(command) != "carlina-vipsheader" {
-		return false
-	}
-	runner := isolatedExecCommandRunner{}
-	output, err := runner.Run(ctx, command, "--version")
-	if err != nil || ctx.Err() != nil {
-		return false
-	}
-	version := strings.TrimSuffix(string(output), "\n")
-	if strings.ContainsAny(version, "\r\n") || !safeVIPSVersion.MatchString(version) || version != expectedVIPSHeaderVersion {
-		return false
-	}
-	contract, err := runner.Run(ctx, command, "--inspection-contract")
-	if err != nil || ctx.Err() != nil || string(contract) != vipsInspectionHeaderContract+"\n" {
-		return false
-	}
-	factsContract, err := runner.Run(ctx, command, "--image-facts-contract")
-	if err != nil || ctx.Err() != nil || string(factsContract) != imageFactsContract+"\n" {
-		return false
-	}
-	renderContract, err := runner.Run(ctx, command, "--jpeg-crop-render-contract")
-	return err == nil && ctx.Err() == nil && string(renderContract) == jpegCropRenderContract+"\n"
 }
 
 func probeCodecs(
@@ -858,6 +793,8 @@ func validateSignature(codec string, data []byte) error {
 		valid = len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8
 	case "webp":
 		valid = len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
+	case "tiff":
+		valid = bytes.HasPrefix(data, []byte{'I', 'I', 42, 0}) || bytes.HasPrefix(data, []byte{'M', 'M', 0, 42})
 	}
 	if !valid {
 		return fmt.Errorf("encoded output does not have a valid %s signature", codec)

@@ -102,16 +102,6 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	if nextcloudInitialized || nextcloudGeneration != 0 || nextcloudOrigin != nil {
 		t.Fatalf("fresh Nextcloud authority = (%t, %d, %v), want uninitialized", nextcloudInitialized, nextcloudGeneration, nextcloudOrigin)
 	}
-	var mediaRuntimeGeneration int64
-	var mediaRuntimeProfileID, mediaRuntimeProfileDigest *string
-	if err := pool.QueryRow(ctx, `
-		SELECT media_runtime_activation_generation, media_runtime_profile_id::text, media_runtime_profile_digest
-		FROM carlina.installation WHERE singleton`).Scan(&mediaRuntimeGeneration, &mediaRuntimeProfileID, &mediaRuntimeProfileDigest); err != nil {
-		t.Fatalf("query fresh media runtime authority: %v", err)
-	}
-	if mediaRuntimeGeneration != 0 || mediaRuntimeProfileID != nil || mediaRuntimeProfileDigest != nil {
-		t.Fatalf("fresh media runtime authority = (%d, %v, %v), want inactive", mediaRuntimeGeneration, mediaRuntimeProfileID, mediaRuntimeProfileDigest)
-	}
 	freshSuffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	rejectedTransaction, err := pool.Begin(ctx)
 	if err != nil {

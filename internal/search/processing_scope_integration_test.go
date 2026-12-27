@@ -345,8 +345,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		}
 	})
 	t.Run("cross-library sources and source enrollment are exact", func(t *testing.T) {
-		// Each complete fixture activates a new installation media-runtime
-		// generation and replaces the provider definition set. Create the
+		// Each complete fixture replaces the provider definition set. Create the
 		// foreign binding first; the target library and provider must both be
 		// from the final, currently executable fixture.
 		other := makeWork(t, "cross-other")

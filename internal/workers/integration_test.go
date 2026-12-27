@@ -549,9 +549,6 @@ type workerSourceAuthority struct {
 
 func activateCurrentWorkerPolicy(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, suffix string) {
 	t.Helper()
-	if _, err := testsupport.EnsureSchema54Runtime(ctx, pool, "worker-policy-"+suffix); err != nil {
-		t.Fatalf("ensure executable media runtime: %v", err)
-	}
 	var userID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.users (username, display_name, system_role)

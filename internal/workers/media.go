@@ -12,12 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"golang.org/x/sync/semaphore"
@@ -91,12 +89,6 @@ type MediaOptions struct {
 	MaximumSourcePixels        int64
 	MaximumSourceDimension     int
 	CaptureTimezoneReprocessor capturetime.MediaReprocessor
-	// RuntimeSnapshot and RuntimeCheck are installed only by the production
-	// media command after it has resolved one active installation authority.
-	// Their closure is also injected into catalog publication transactions.
-	// Focused pre-runtime worker tests deliberately leave both unset.
-	RuntimeSnapshot mediaruntime.Snapshot
-	RuntimeCheck    func(context.Context, pgx.Tx, mediaruntime.Snapshot) error
 }
 
 // MediaSummary reports only aggregate outcomes; it contains no media names,
@@ -124,8 +116,6 @@ type MediaWorker struct {
 	captureTimezone              capturetime.MediaReprocessor
 	captureDateCandidateBackfill captureDateCandidateBackfillProcessor
 	derivativePreparation        derivativePreparationProcessor
-	runtimeSnapshot              mediaruntime.Snapshot
-	runtimeCheck                 func(context.Context, pgx.Tx, mediaruntime.Snapshot) error
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -177,7 +167,7 @@ func NewMedia(
 		return nil, fmt.Errorf("maximum media source dimensions are invalid")
 	}
 	if options.MaximumConcurrentJobs >= 2 &&
-		options.MaximumDecodeBytes < mediaruntime.InspectionDecodeReservationBytes+(512<<20) {
+		options.MaximumDecodeBytes < inspectionDecodeReservationBytes+(512<<20) {
 		return nil, fmt.Errorf("concurrent media decode budget must leave inspection headroom plus one derivative reservation")
 	}
 	if options.DerivativeBatchTransformer == nil {
@@ -206,8 +196,8 @@ func NewMedia(
 	decodeBudget := semaphore.NewWeighted(options.MaximumDecodeBytes)
 	inspectionBudget := decodeBudget
 	if options.MaximumConcurrentJobs >= 2 {
-		decodeBudget = semaphore.NewWeighted(options.MaximumDecodeBytes - mediaruntime.InspectionDecodeReservationBytes)
-		inspectionBudget = semaphore.NewWeighted(mediaruntime.InspectionDecodeReservationBytes)
+		decodeBudget = semaphore.NewWeighted(options.MaximumDecodeBytes - inspectionDecodeReservationBytes)
+		inspectionBudget = semaphore.NewWeighted(inspectionDecodeReservationBytes)
 	}
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
@@ -217,20 +207,8 @@ func NewMedia(
 		captureTimezone:              options.CaptureTimezoneReprocessor,
 		captureDateCandidateBackfill: catalogRepository,
 		derivativePreparation:        catalogRepository,
-		runtimeSnapshot:              options.RuntimeSnapshot,
-		runtimeCheck:                 options.RuntimeCheck,
-	}
-	if worker.runtimeCheck != nil {
-		catalogRepository.SetMediaRuntimeFence(worker.runtimeFence)
 	}
 	return worker, nil
-}
-
-func (worker *MediaWorker) runtimeFence(ctx context.Context, transaction pgx.Tx) error {
-	if worker.runtimeCheck == nil {
-		return nil
-	}
-	return worker.runtimeCheck(ctx, transaction, worker.runtimeSnapshot)
 }
 
 type mediaJobResult struct {
@@ -274,7 +252,7 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			defer func() { finish(observability.OutcomeForError(resultErr)) }()
 
 			if inspectionOnly {
-				job, found, err := worker.jobs.ClaimKindWithFence(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID, worker.runtimeFence)
+				job, found, err := worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 				if err != nil {
 					return jobs.Job{}, false, fmt.Errorf("claim interactive media job: %w", err)
 				}
@@ -284,14 +262,14 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			// available they borrow inspection work, keeping ingestion throughput
 			// work-conserving without letting a large priority-1000 inspection
 			// backlog starve visible or first-paint derivatives.
-			job, found, err := worker.jobs.ClaimExcludingKindWithFence(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID, worker.runtimeFence)
+			job, found, err := worker.jobs.ClaimExcludingKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 			if err != nil {
 				return jobs.Job{}, false, fmt.Errorf("claim media job: %w", err)
 			}
 			if found {
 				return job, true, nil
 			}
-			job, found, err = worker.jobs.ClaimKindWithFence(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID, worker.runtimeFence)
+			job, found, err = worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 			if err != nil {
 				return jobs.Job{}, false, fmt.Errorf("borrow media inspection job: %w", err)
 			}
@@ -909,9 +887,6 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
 	completed, err := worker.catalog.CompleteInspection(publishContext, lease, target, inspection)
 	finishPublish(observability.OutcomeForError(err))
-	if isMediaRuntimeStale(err) {
-		return worker.recordInspectionFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		cancelled, cancelErr := worker.jobs.AcknowledgeCancellation(ctx, lease)
 		if cancelErr != nil {
@@ -1098,12 +1073,6 @@ func (worker *MediaWorker) processDerivative(ctx context.Context, job jobs.Job, 
 		EncoderVersion: output.EncoderVersion, ProfileSHA256: output.ProfileSHA256,
 	})
 	finishPublish(observability.OutcomeForError(err))
-	if isMediaRuntimeStale(err) {
-		// The immutable object was committed before the installation authority
-		// rejected catalog publication. It remains unreferenced GC work.
-		summary.UnreferencedDerivativeArtifacts++
-		return worker.recordDerivativeFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-	}
 	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
 		// The object is immutable and was committed before the catalog rejected
 		// publication. It has no blob reference and is therefore residual GC
@@ -1138,16 +1107,6 @@ func (worker *MediaWorker) processDerivative(ctx context.Context, job jobs.Job, 
 	}
 	summary.Succeeded++
 	return nil
-}
-
-func isMediaRuntimeStale(err error) bool {
-	return errors.Is(err, mediaruntime.ErrInactive) || errors.Is(err, mediaruntime.ErrStale)
-}
-
-func mediaRuntimeStaleFailure() jobs.Failure {
-	return jobs.Failure{
-		Code: "media.runtime_stale", Message: "media runtime changed before catalog publication", Retryable: true,
-	}
 }
 
 func (worker *MediaWorker) cancelDerivativeForLostSourceAuthority(

@@ -26,7 +26,7 @@ func TestProjectDerivativeStatusV3HistoricalV2AndLegacyAreClosed(t *testing.T) {
 		SidecarCount:        1,
 	}
 	status, err := projectDerivativeStatus(v3Row)
-	if err != nil || status.State != StatePendingActivation || status.Selection == nil || status.Selection.Mode != SelectionRecommended || status.FutureAutomaticOutputsMax != 0 {
+	if err != nil || status.State != StateActive || status.Selection == nil || status.Selection.Mode != SelectionRecommended || status.FutureAutomaticOutputsMax != 0 {
 		t.Fatalf("recommended v3 status = %+v, %v", status, err)
 	}
 	if status.Selection.PreferredFormat != "" || status.Selection.FallbackFormats != nil {
@@ -55,7 +55,7 @@ func TestProjectDerivativeStatusV3HistoricalV2AndLegacyAreClosed(t *testing.T) {
 		SidecarCount:        1,
 	}
 	historicalStatus, err := projectDerivativeStatus(v2Row)
-	if err != nil || historicalStatus.State != StatePendingActivation || historicalStatus.Selection == nil || historicalStatus.Selection.Mode != SelectionRecommended || historicalStatus.FutureAutomaticOutputsMax != 4 {
+	if err != nil || historicalStatus.State != StateActive || historicalStatus.Selection == nil || historicalStatus.Selection.Mode != SelectionRecommended || historicalStatus.FutureAutomaticOutputsMax != 4 {
 		t.Fatalf("historical v2 status = %+v, %v", historicalStatus, err)
 	}
 

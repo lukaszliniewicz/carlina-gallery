@@ -7,16 +7,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"golang.org/x/sync/semaphore"
 )
 
 func newMediaAdmissionTestWorker(maximumDecodeBytes int64, maximumConcurrentJobs int) *MediaWorker {
 	var decodeBudget, inspectionBudget *semaphore.Weighted
 	if maximumConcurrentJobs >= 2 {
-		decodeBudgetBytes := maximumDecodeBytes - mediaruntime.InspectionDecodeReservationBytes
+		decodeBudgetBytes := maximumDecodeBytes - inspectionDecodeReservationBytes
 		decodeBudget = semaphore.NewWeighted(decodeBudgetBytes)
-		inspectionBudget = semaphore.NewWeighted(mediaruntime.InspectionDecodeReservationBytes)
+		inspectionBudget = semaphore.NewWeighted(inspectionDecodeReservationBytes)
 	} else {
 		decodeBudget = semaphore.NewWeighted(maximumDecodeBytes)
 		inspectionBudget = decodeBudget
@@ -61,7 +60,7 @@ func (ctx *inspectionAdmissionWaitContext) Done() <-chan struct{} {
 func TestDecodeAdmissionPreservesInspectionHeadroom(t *testing.T) {
 	worker := &MediaWorker{
 		decodeBudget:     semaphore.NewWeighted(2560 << 20),
-		inspectionBudget: semaphore.NewWeighted(mediaruntime.InspectionDecodeReservationBytes),
+		inspectionBudget: semaphore.NewWeighted(inspectionDecodeReservationBytes),
 		options: MediaOptions{
 			MaximumConcurrentJobs: 2,
 			MaximumDecodeBytes:    4 << 30,
@@ -89,7 +88,7 @@ func TestDecodeAdmissionPreservesInspectionHeadroom(t *testing.T) {
 func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing.T) {
 	worker := &MediaWorker{
 		decodeBudget:     semaphore.NewWeighted(2560 << 20),
-		inspectionBudget: semaphore.NewWeighted(mediaruntime.InspectionDecodeReservationBytes),
+		inspectionBudget: semaphore.NewWeighted(inspectionDecodeReservationBytes),
 		options: MediaOptions{
 			MaximumConcurrentJobs: 3,
 			MaximumDecodeBytes:    4 << 30,
@@ -135,7 +134,7 @@ func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing
 
 func TestInspectionDecodeAdmissionBorrowsOneReservationAndCapsAtFourGiB(t *testing.T) {
 	worker := newMediaAdmissionTestWorker(4<<30, 4)
-	inspectionBytes := mediaruntime.InspectionDecodeReservationBytes
+	inspectionBytes := inspectionDecodeReservationBytes
 	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
 
 	dedicatedRelease, err := worker.reserveInspectionDecode(context.Background())
@@ -174,7 +173,7 @@ func TestInspectionDecodeAdmissionBorrowsOneReservationAndCapsAtFourGiB(t *testi
 
 func TestInspectionDecodeAdmissionFiveGiBCapsAtThreeReservations(t *testing.T) {
 	worker := newMediaAdmissionTestWorker(5<<30, 4)
-	inspectionBytes := mediaruntime.InspectionDecodeReservationBytes
+	inspectionBytes := inspectionDecodeReservationBytes
 	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
 	releases := make([]func(), 0, 3)
 	for i := 0; i < 3; i++ {
@@ -202,7 +201,7 @@ func TestInspectionDecodeAdmissionFiveGiBCapsAtThreeReservations(t *testing.T) {
 
 func TestInspectionDecodeAdmissionSmallGeneralPartitionWaitsCancellably(t *testing.T) {
 	worker := newMediaAdmissionTestWorker((5<<30)/2, 2)
-	inspectionBytes := mediaruntime.InspectionDecodeReservationBytes
+	inspectionBytes := inspectionDecodeReservationBytes
 	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
 	dedicatedRelease, err := worker.reserveInspectionDecode(context.Background())
 	if err != nil {
@@ -231,7 +230,7 @@ func TestInspectionDecodeAdmissionSmallGeneralPartitionWaitsCancellably(t *testi
 
 func TestInspectionDecodeAdmissionWakesOnDedicatedReleaseWithGeneralHeld(t *testing.T) {
 	worker := newMediaAdmissionTestWorker(4<<30, 3)
-	decodeBytes := worker.options.MaximumDecodeBytes - mediaruntime.InspectionDecodeReservationBytes
+	decodeBytes := worker.options.MaximumDecodeBytes - inspectionDecodeReservationBytes
 	if err := worker.decodeBudget.Acquire(context.Background(), decodeBytes); err != nil {
 		t.Fatalf("occupy general decode partition = %v", err)
 	}
@@ -284,7 +283,7 @@ func TestInspectionDecodeAdmissionWakesOnDedicatedReleaseWithGeneralHeld(t *test
 	}
 	generalRelease()
 	assertAdmissionBudgetAvailable(t, worker.decodeBudget, decodeBytes)
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, mediaruntime.InspectionDecodeReservationBytes)
+	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionDecodeReservationBytes)
 }
 
 func TestInspectionDecodeAdmissionCancelledContextTakesNoCapacity(t *testing.T) {
@@ -297,8 +296,8 @@ func TestInspectionDecodeAdmissionCancelledContextTakesNoCapacity(t *testing.T) 
 		}
 		t.Fatalf("cancelled inspection reservation = (%v, %v), want context cancellation", release != nil, err)
 	}
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, mediaruntime.InspectionDecodeReservationBytes)
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, worker.options.MaximumDecodeBytes-mediaruntime.InspectionDecodeReservationBytes)
+	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionDecodeReservationBytes)
+	assertAdmissionBudgetAvailable(t, worker.decodeBudget, worker.options.MaximumDecodeBytes-inspectionDecodeReservationBytes)
 }
 
 func TestInspectionDecodeAdmissionSerializesConcurrencyOne(t *testing.T) {

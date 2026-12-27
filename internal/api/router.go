@@ -31,7 +31,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
@@ -102,7 +101,6 @@ type Dependencies struct {
 	DerivativePolicy          derivativepolicy.Service
 	ManagedPurge              managedpurge.Service
 	SourceMutation            sourcemutation.Service
-	MediaRuntime              MediaRuntimeStatusService
 	DeliveryTelemetry         *deliverytelemetry.Registry
 	DerivativeCache           *derivativecache.Cache
 	Logger                    *slog.Logger
@@ -262,7 +260,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerRetentionRoutes(mux, dependencies)
 	registerDerivativePolicyRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
-	registerMediaRuntimeRoutes(mux, dependencies)
 	registerDeliveryTelemetryRoutes(mux, dependencies)
 	registerSourceMutationRoutes(mux, dependencies)
 	registerPlacesResultRoutes(mux, dependencies)
@@ -275,13 +272,6 @@ func New(dependencies Dependencies) http.Handler {
 	handler = recoverPanics(dependencies.Logger, handler)
 	handler = requestIDs(handler)
 	return handler
-}
-
-// MediaRuntimeStatusService is the deliberately narrow, safe browser-facing
-// media-runtime contract. It keeps profile identities, digests, stack
-// identities, and validation evidence behind the repository boundary.
-type MediaRuntimeStatusService interface {
-	Status(context.Context) (mediaruntime.Status, error)
 }
 
 // RuntimeSettingsService is the deliberately narrow browser-facing runtime

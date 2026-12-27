@@ -243,10 +243,6 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			BackendKey: destinationStore.BackendKey(), ObjectKey: committed.Key, SHA256: staged.SHA256, Bytes: staged.Bytes,
 			MediaType: "image/jpeg", Width: mediaTile.Width, Height: mediaTile.Height,
 		})
-		if isMediaRuntimeStale(publishErr) {
-			summary.UnreferencedDerivativeArtifacts++
-			return worker.recordDeepZoomPyramidFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-		}
 		if errors.Is(publishErr, jobs.ErrCancellationRequested) {
 			summary.UnreferencedDerivativeArtifacts++
 			return worker.acknowledgeDeepZoomPyramidCancellation(ctx, lease, summary)
@@ -464,9 +460,6 @@ func (worker *MediaWorker) acknowledgeDeepZoomPyramidCancellation(ctx context.Co
 
 func (worker *MediaWorker) completeDeepZoomPyramid(ctx context.Context, lease jobs.Lease, target catalog.DeepZoomPyramidTarget, summary *MediaSummary) error {
 	completed, err := worker.catalog.CompleteDeepZoomPyramid(ctx, lease, target)
-	if isMediaRuntimeStale(err) {
-		return worker.recordDeepZoomPyramidFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		return worker.acknowledgeDeepZoomPyramidCancellation(ctx, lease, summary)
 	}

@@ -90,7 +90,13 @@ func readICCProfile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := openRuntimeArtifactFile(canonical)
+	// Opening a pipe would wait for its writer, so look before opening.
+	if information, err := os.Stat(canonical); err != nil {
+		return nil, err
+	} else if !information.Mode().IsRegular() {
+		return nil, errors.New("ICC profile is not a regular file")
+	}
+	file, err := os.Open(canonical)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +437,7 @@ func probeCorruptInputs(
 			malformed[1] ^= 0xff
 		case "avif":
 			copy(malformed[4:12], []byte("bad!xxxx"))
-		case "webp":
+		case "webp", "tiff":
 			copy(malformed[:4], []byte("NOPE"))
 		}
 		malformedPath := filepath.Join(probeDirectory, "malformed"+codec.Extension)

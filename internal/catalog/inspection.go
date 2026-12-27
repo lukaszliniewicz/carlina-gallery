@@ -152,9 +152,6 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("begin media inspection completion: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return jobs.Job{}, err
-	}
 	bindingKind, err := access.LockInspectionSourceBinding(ctx, transaction, target.AssetID, target.LibraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return jobs.Job{}, ErrSourceAuthorityLost

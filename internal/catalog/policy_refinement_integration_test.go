@@ -242,8 +242,8 @@ func TestPolicyRefinementPostgreSQL(t *testing.T) {
 		})
 	}
 
-	t.Run("profile policy and runtime drift fence captured coordinators", func(t *testing.T) {
-		for _, drift := range []string{"profile", "policy", "runtime"} {
+	t.Run("profile and policy drift fence captured coordinators", func(t *testing.T) {
+		for _, drift := range []string{"profile", "policy"} {
 			t.Run(drift, func(t *testing.T) {
 				fixture, repository := setupSchema59V3Fixture(t, ctx, pool, testsupport.Schema54Suffix("refinement-drift"))
 				_ = insertSchema54ReadyAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID, testsupport.Schema54Suffix("refinement-drift-photo"))
@@ -253,11 +253,6 @@ func TestPolicyRefinementPostgreSQL(t *testing.T) {
 					refinementReplaceProfile(t, ctx, repository, fixture, func(profile *BackgroundPregenerationProfile) { profile.Mode = "off" })
 				case "policy":
 					refinementActivate(t, ctx, pool, fixture, derivativepolicy.Selection{Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJXL, JPEGCompatibility: derivativepolicy.JPEGOnDemand, Quality: derivativepolicy.QualityBalanced})
-				case "runtime":
-					_, err := testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("refinement-new-runtime"))
-					if err != nil {
-						t.Fatal(err)
-					}
 				}
 				refinementProcessJob(t, ctx, pool, repository, jobID)
 				var state string

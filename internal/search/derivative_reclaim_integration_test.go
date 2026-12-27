@@ -13,13 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -164,15 +162,6 @@ func newDerivativeReclaimConsumerMedia(t *testing.T) *derivativeReclaimConsumerM
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := runtime.ResolveActive(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo.SetMediaRuntimeFence(func(ctx context.Context, tx pgx.Tx) error { return runtime.CheckActiveInTransaction(ctx, tx, snapshot) })
 	queue, err := jobs.New(pool, jobs.Options{LeaseDuration: 5 * time.Minute})
 	if err != nil {
 		t.Fatal(err)

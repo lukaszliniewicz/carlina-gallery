@@ -51,9 +51,6 @@ func TestSchema58DerivativePreparationMeasurementsPlan140k(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready' WHERE library_id=$1::uuid`, libraryID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = testsupport.EnsureSchema54Runtime(ctx, pool, "schema58-scale"); err != nil {
-		t.Fatal(err)
-	}
 	policyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
 	if err = testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, libraryID, policyID); err != nil {
 		t.Fatal(err)
@@ -136,8 +133,8 @@ func TestSchema58DerivativePreparationMeasurementsPlan140k(t *testing.T) {
 		// Give unrelated operations a complete, FK-valid prior preparation run.
 		// Replica mode is restricted to this disposable history corpus: normal
 		// application paths cannot manufacture sealed work or terminal attempts.
-		`INSERT INTO carlina.library_derivative_preparation_runs(run_id,library_id,state,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,runtime_activation_generation,runtime_profile_id,runtime_profile_version,runtime_profile_digest,runtime_validation_id,runtime_capability_digest,plan_digest,schedule_cursor_ordinal,freeze_closed_at,examined_count,frozen_count,processed_count,scheduled_count,run_revision,root_job_id,current_job_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,request_id,completed_at,updated_at)
-			 SELECT '` + historyRunID + `'::uuid,library_id,'completed',derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,runtime_activation_generation,runtime_profile_id,runtime_profile_version,runtime_profile_digest,runtime_validation_id,runtime_capability_digest,repeat('c',64),139999,clock_timestamp(),140000,140000,140000,140000,1,root_job_id,current_job_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,'schema58-scale-history',clock_timestamp(),clock_timestamp()
+		`INSERT INTO carlina.library_derivative_preparation_runs(run_id,library_id,state,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,plan_digest,schedule_cursor_ordinal,freeze_closed_at,examined_count,frozen_count,processed_count,scheduled_count,run_revision,root_job_id,current_job_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,request_id,completed_at,updated_at)
+			 SELECT '` + historyRunID + `'::uuid,library_id,'completed',derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,repeat('c',64),139999,clock_timestamp(),140000,140000,140000,140000,1,root_job_id,current_job_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,'schema58-scale-history',clock_timestamp(),clock_timestamp()
 			 FROM carlina.library_derivative_preparation_runs WHERE run_id='` + runID + `'::uuid`,
 		`INSERT INTO carlina.derivatives(revision_id,asset_id,library_id,variant_id,generation,source_focal_revision,operation_id,ordinal,service_level,blob_id,output_width,output_height,encoder,encoder_version,color_profile_sha256,completed_at,derivative_policy_binding_id,derivative_policy_binding_generation)
 		 SELECT ids.revision_id,ids.asset_id,'` + libraryID + `'::uuid,'` + variantID + `'::uuid,1,ids.focal_revision,ids.operation_id,0,'browsing',output.blob_id,1,1,'schema58','schema58-v1',repeat('b',64),clock_timestamp(),'` + bindingID + `'::uuid,` + fmt.Sprint(bindingGeneration) + ` FROM schema58_measurements_scale_ids ids CROSS JOIN (SELECT blob_id FROM carlina.blobs WHERE library_id='` + libraryID + `'::uuid AND purpose='derivative' LIMIT 1) output`,

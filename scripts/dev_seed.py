@@ -64,17 +64,6 @@ def seed(scope: Scope) -> None:
         else:
             library = session["memberships"][0]["library_id"]
         client.request("/api/v1/onboarding/ai/skip", {})
-        policy_path = f"/api/v1/libraries/{library}/derivative-policy"
-        policy = client.request(policy_path)
-        if policy["state"] != "active":
-            client.request(
-                policy_path + "/activations",
-                {
-                    "expected_generation": policy["generation"],
-                    "derivative_policy": policy.get("selection", {"mode": "recommended"}),
-                },
-                {"Idempotency-Key": f"dev-policy-{policy['generation']}"},
-            )
         destinations = client.request("/api/v1/uploads/destinations")["destinations"]
         destination = next(
             (

@@ -31,7 +31,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -155,7 +154,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var derivativePolicyService derivativepolicy.Service
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
-	var mediaRuntimeService api.MediaRuntimeStatusService
 	var managedUploadIngestor *catalog.Ingestor
 	var derivativeWarming *derivativewarming.Service
 	var nextcloudOriginGate *nextcloud.OriginGate
@@ -381,11 +379,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare derivative policy repository: %w", derivativePolicyErr)
 		}
 		derivativePolicyService = derivativePolicyRepository
-		mediaRuntimeRepository, mediaRuntimeErr := mediaruntime.NewRepository(pool)
-		if mediaRuntimeErr != nil {
-			return fmt.Errorf("prepare media runtime repository: %w", mediaRuntimeErr)
-		}
-		mediaRuntimeService = mediaRuntimeRepository
 		managedPurgeRepository, managedPurgeErr := managedpurge.New(pool, jobRepository)
 		if managedPurgeErr != nil {
 			return fmt.Errorf("prepare managed purge repository: %w", managedPurgeErr)
@@ -675,7 +668,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			DerivativePolicy:        derivativePolicyService,
 			ManagedPurge:            managedPurgeService,
 			SourceMutation:          sourceMutationService,
-			MediaRuntime:            mediaRuntimeService,
 			DeliveryTelemetry:       deliveryTelemetryRegistry,
 			DerivativeCache:         derivativeRAMCache,
 		}),

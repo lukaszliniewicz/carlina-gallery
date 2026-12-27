@@ -46,10 +46,11 @@ describe('library derivative policy client', () => {
     expect(isLibraryDerivativePolicyStatus({ state: 'legacy', generation: 1 })).toBe(true);
     expect(isLibraryDerivativePolicyStatus({ state: 'legacy', policy_id: 'private' })).toBe(false);
     expect(isLibraryDerivativePolicyStatus(v2)).toBe(true);
-    const pendingWithoutSelection = { ...v2, state: 'pending_activation' as const };
-    delete (pendingWithoutSelection as { selection?: unknown }).selection;
-    expect(isLibraryDerivativePolicyStatus(pendingWithoutSelection)).toBe(false);
-    expect(isLibraryDerivativePolicyStatus({ ...v2, state: 'pending_activation', selection: recommended, future_automatic_outputs_max: 0 })).toBe(true);
+    const withoutSelection = { ...v2 };
+    delete (withoutSelection as { selection?: unknown }).selection;
+    expect(isLibraryDerivativePolicyStatus(withoutSelection)).toBe(false);
+    expect(isLibraryDerivativePolicyStatus({ ...v2, selection: recommended, future_automatic_outputs_max: 0 })).toBe(true);
+    expect(isLibraryDerivativePolicyStatus({ ...v2, state: 'waiting' })).toBe(false);
     expect(isLibraryDerivativePolicyStatus({ ...v2, future_automatic_outputs_max: -1 })).toBe(false);
     expect(isLibraryDerivativePolicyStatus({ ...v2, future_automatic_outputs_max: 9 })).toBe(false);
     expect(isLibraryDerivativePolicyStatus({ ...v2, future_duration_estimate: '12 minutes' })).toBe(false);

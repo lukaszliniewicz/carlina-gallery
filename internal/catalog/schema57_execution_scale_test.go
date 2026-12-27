@@ -47,9 +47,6 @@ func TestDerivativePreparationExecutionStatusPlan140k(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready' WHERE library_id=$1::uuid`, libraryID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testsupport.EnsureSchema54Runtime(ctx, pool, "schema57-scale"); err != nil {
-		t.Fatal(err)
-	}
 	policyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
 	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, libraryID, policyID); err != nil {
 		t.Fatal(err)

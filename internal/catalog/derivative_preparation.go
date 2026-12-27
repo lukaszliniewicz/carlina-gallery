@@ -559,12 +559,6 @@ func (repository *Repository) controlDerivativePreparationOnce(ctx context.Conte
 			if input.PreparationMode != "policy" && scope.PolicyVersion != derivativepolicy.Version {
 				return DerivativePreparationStatus{}, ErrDerivativePreparationInvalidInput
 			}
-			var profile, profileDigest, capability string
-			var ra, pv, validation int64
-			err = tx.QueryRow(ctx, `SELECT runtime_activation_generation,runtime_profile_id::text,runtime_profile_version,runtime_profile_digest,runtime_validation_id,runtime_capability_digest FROM carlina.library_derivative_policy_bindings WHERE binding_id=$1::uuid AND library_id=$2::uuid AND generation=$3`, scope.BindingID, libraryID, scope.Generation).Scan(&ra, &profile, &pv, &profileDigest, &validation, &capability)
-			if err != nil {
-				return DerivativePreparationStatus{}, err
-			}
 			var cutoffCreated *time.Time
 			var cutoffRevision sql.NullString
 			err = tx.QueryRow(ctx, `SELECT created_at,revision_id::text FROM carlina.asset_revisions WHERE library_id=$1::uuid ORDER BY created_at DESC,revision_id DESC LIMIT 1`, libraryID).Scan(&cutoffCreated, &cutoffRevision)
@@ -575,12 +569,12 @@ func (repository *Repository) controlDerivativePreparationOnce(ctx context.Conte
 			if err != nil {
 				return DerivativePreparationStatus{}, err
 			}
-			plan := derivativePreparationRunDigest(scope, fmt.Sprint(ra), profile, fmt.Sprint(pv), profileDigest, fmt.Sprint(validation), capability)
+			plan := derivativePreparationRunDigest(scope)
 			var cutoff any
 			if cutoffRevision.Valid {
 				cutoff = cutoffRevision.String
 			}
-			err = tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_preparation_runs(library_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,runtime_activation_generation,runtime_profile_id,runtime_profile_version,runtime_profile_digest,runtime_validation_id,runtime_capability_digest,plan_digest,cutoff_created_at,cutoff_revision_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,request_id) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7::uuid,$8,$9,$10,$11,$12,$13,$14::uuid,$15::uuid,$16::uuid,$17,$18) RETURNING run_id::text`, libraryID, scope.BindingID, scope.Generation, scope.PolicyID, scope.DefinitionDigest, ra, profile, pv, profileDigest, validation, capability, plan, cutoffCreated, cutoff, actor.UserID, actor.SessionID, actor.CSRFHash, actor.RequestID).Scan(&runID)
+			err = tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_preparation_runs(library_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_id,derivative_policy_definition_digest,plan_digest,cutoff_created_at,cutoff_revision_id,created_by_user_id,created_by_session_id,created_by_csrf_hash,request_id) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7,$8::uuid,$9::uuid,$10::uuid,$11,$12) RETURNING run_id::text`, libraryID, scope.BindingID, scope.Generation, scope.PolicyID, scope.DefinitionDigest, plan, cutoffCreated, cutoff, actor.UserID, actor.SessionID, actor.CSRFHash, actor.RequestID).Scan(&runID)
 			if err != nil {
 				return DerivativePreparationStatus{}, err
 			}

@@ -21,7 +21,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
@@ -262,16 +261,32 @@ func openEmbeddingStores(cfg config.Config) ([]storage.ObjectStore, error) {
 	return stores, nil
 }
 
+// What one worker for images takes on. A photo beyond these limits is reported as
+// too large instead of filling the memory.
+const (
+	maximumImageBytes   int64 = 2 << 30
+	maximumImagePixels  int64 = 250_000_000
+	maximumImageSide          = 65_535
+	maximumPreviewBytes int64 = 512 << 20
+
+	parallelImageJobs       = 2
+	imageToolThreads        = 1
+	imageMemoryBytes  int64 = 4 << 30
+
+	imageToolCheckTimeout = 30 * time.Second
+)
+
 func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("galleryd worker media", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
 	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
 	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one inspection or derivative operation")
-	vipsCommand := flags.String("vips-command", "", "qualified libvips command path")
-	vipsHeaderCommand := flags.String("vipsheader-command", "", "qualified libvips header command path")
-	libRawCapabilitiesCommand := flags.String("libraw-capabilities-command", "", "private LibRaw capabilities command path")
-	iccProfile := flags.String("icc-profile", "", "bounded sRGB ICC profile path; auto-discovers common system profiles when omitted")
+	var tools media.Tools
+	flags.StringVar(&tools.VIPS, "vips-command", "vips", "name or path of libvips")
+	flags.StringVar(&tools.VIPSHeader, "vipsheader-command", "carlina-vipsheader-fields", "name or path of the helper that describes images")
+	flags.StringVar(&tools.LibRaw, "libraw-capabilities-command", "carlina-libraw-capabilities", "name or path of the helper that describes RAW photos")
+	flags.StringVar(&tools.ICCProfile, "icc-profile", "", "path of an sRGB profile; without it, the profile of the system is used")
 	watch := flags.Bool("watch", false, "continue polling for newly queued work")
 	pollInterval := flags.Duration("poll-interval", 2*time.Second, "idle poll interval in watch mode")
 	jsonOutput := flags.Bool("json", false, "write the summary as JSON")
@@ -296,10 +311,6 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	if *watch && *jsonOutput {
 		return fmt.Errorf("--json cannot be combined with --watch")
-	}
-	commands := normalizeMediaWorkerCommands(*vipsCommand, *vipsHeaderCommand, *libRawCapabilitiesCommand, *iccProfile)
-	if !commands.valid() {
-		return fmt.Errorf("libvips command paths must not be empty")
 	}
 	cfg, err := loadWorkerConfiguration(*observabilityAddress)
 	if err != nil {
@@ -326,29 +337,15 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err := database.RequireCurrent(ctx, pool); err != nil {
 		return err
 	}
-	runtimeRepository, err := mediaruntime.NewRepository(pool)
+	toolsContext, finishTools := observability.Start(startupContext, observability.StartupTools)
+	tools, err = media.FindTools(tools)
+	if err == nil {
+		err = tools.Check(toolsContext, imageToolThreads, imageToolCheckTimeout)
+	}
+	finishTools(observability.OutcomeForError(err))
 	if err != nil {
-		return fmt.Errorf("media worker runtime authority is unavailable: %w", err)
+		return fmt.Errorf("the image tools do not work: %w", err)
 	}
-	snapshot, err := runtimeRepository.ResolveActive(startupContext)
-	if errors.Is(err, mediaruntime.ErrInactive) {
-		return writeMediaWorkerRuntimeState(stdout, *jsonOutput, "inactive")
-	}
-	if err != nil {
-		return fmt.Errorf("media worker runtime authority is unavailable: %w", err)
-	}
-	commands, commandsResolved := resolveMediaRuntimeCommands(commands)
-	if !commandsResolved {
-		return errors.New("media worker runtime commands are unavailable")
-	}
-	if !qualifyMediaWorkerRuntime(startupContext, snapshot, media.DoctorOptions{
-		VIPSCommand: commands.VIPS, LibRawCapabilitiesCommand: commands.LibRawCapabilities,
-		VIPSConcurrency: snapshot.Profile.Limits.MaximumNativeThreadsPerJob,
-		ICCProfile:      commands.ICCProfile, Suite: media.DoctorSuiteQuick, Timeout: mediaWorkerStartupTimeout,
-	}, commands.VIPSHeader, nativeMediaRuntimeChecks()) {
-		return errors.New("media worker runtime qualification is unavailable")
-	}
-	limits := snapshot.Profile.Limits
 
 	stores := make([]storage.ObjectStore, 0, 2)
 	if cfg.ManagedOriginalDirectory != "" {
@@ -364,21 +361,21 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	stores = append(stores, derivativeStore)
 	inspector, err := media.NewVIPSInspector(media.InspectionOptions{
-		VIPSCommand:               commands.VIPS,
-		RawCaptureMetadataCommand: commands.LibRawCapabilities,
-		VIPSHeaderCommand:         commands.VIPSHeader,
-		VIPSConcurrency:           limits.MaximumNativeThreadsPerJob,
-		MaximumBytes:              limits.MaximumInspectionSourceBytes,
-		MaximumPixels:             limits.MaximumSourcePixels,
-		MaximumDimension:          limits.MaximumSourceDimension,
+		VIPSCommand:               tools.VIPS,
+		RawCaptureMetadataCommand: tools.LibRaw,
+		VIPSHeaderCommand:         tools.VIPSHeader,
+		VIPSConcurrency:           imageToolThreads,
+		MaximumBytes:              maximumImageBytes,
+		MaximumPixels:             maximumImagePixels,
+		MaximumDimension:          maximumImageSide,
 	})
 	if err != nil {
 		return err
 	}
 	transformer, err := media.NewVIPSDerivativeTransformer(media.DerivativeOptions{
-		VIPSCommand: commands.VIPS, VIPSHeaderCommand: commands.VIPSHeader, ICCProfile: commands.ICCProfile,
-		VIPSConcurrency:    limits.MaximumNativeThreadsPerJob,
-		MaximumSourceBytes: limits.MaximumInspectionSourceBytes, MaximumOutputBytes: limits.MaximumDerivativeBytes,
+		VIPSCommand: tools.VIPS, VIPSHeaderCommand: tools.VIPSHeader, ICCProfile: tools.ICCProfile,
+		VIPSConcurrency:    imageToolThreads,
+		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
 	})
 	if err != nil {
 		return err
@@ -408,14 +405,12 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		inspector,
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
-			MaximumConcurrentJobs: limits.MaximumActiveMediaJobs,
-			DerivativeTransformer: transformer, MaximumDerivativeBytes: limits.MaximumDerivativeBytes,
-			MaximumDecodeBytes:         limits.MaximumDecodeBytes,
-			MaximumSourcePixels:        limits.MaximumSourcePixels,
-			MaximumSourceDimension:     limits.MaximumSourceDimension,
+			MaximumConcurrentJobs: parallelImageJobs,
+			DerivativeTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
+			MaximumDecodeBytes:         imageMemoryBytes,
+			MaximumSourcePixels:        maximumImagePixels,
+			MaximumSourceDimension:     maximumImageSide,
 			CaptureTimezoneReprocessor: captureTimezoneRepository,
-			RuntimeSnapshot:            snapshot,
-			RuntimeCheck:               runtimeRepository.CheckActiveInTransaction,
 		},
 	)
 	if err != nil {
@@ -423,92 +418,6 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	finishStartup(observability.OK)
 	return runMediaWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
-}
-
-type mediaWorkerCommands struct {
-	VIPS, VIPSHeader, LibRawCapabilities, ICCProfile string
-}
-
-func normalizeMediaWorkerCommands(vips, vipsHeader, libRawCapabilities, iccProfile string) mediaWorkerCommands {
-	return mediaWorkerCommands{
-		VIPS: strings.TrimSpace(vips), VIPSHeader: strings.TrimSpace(vipsHeader),
-		LibRawCapabilities: strings.TrimSpace(libRawCapabilities), ICCProfile: strings.TrimSpace(iccProfile),
-	}
-}
-
-func (commands mediaWorkerCommands) valid() bool {
-	return commands.VIPS != "" && commands.VIPSHeader != "" && commands.LibRawCapabilities != ""
-}
-
-func qualifyMediaWorkerRuntime(
-	ctx context.Context,
-	snapshot mediaruntime.Snapshot,
-	options media.DoctorOptions,
-	vipsHeaderCommand string,
-	checks mediaRuntimeChecks,
-) bool {
-	qualifiedFacts := mediaruntime.CapabilityFacts{
-		ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true, AVIFQualified: true,
-		JPEGXLQualified: true, ICCQualified: true, RAWQualified: true,
-	}
-	if snapshot.Profile.MediaStackIdentity != mediaruntime.MediaStackIdentity ||
-		snapshot.ActivationGeneration < 1 || snapshot.ValidationID < 1 ||
-		snapshot.Profile.ProfileVersion != mediaruntime.ProfileVersion ||
-		snapshot.ValidationContract != mediaruntime.ValidationContract ||
-		!validMediaRuntimeArtifactDigest(snapshot.ArtifactDigest) || snapshot.Facts != qualifiedFacts ||
-		options.VIPSConcurrency != snapshot.Profile.Limits.MaximumNativeThreadsPerJob ||
-		!checks.valid() || ctx == nil || ctx.Err() != nil {
-		return false
-	}
-	profileDigest, err := mediaruntime.ProfileDigest(mediaruntime.ProfileInput{
-		MediaStackIdentity: snapshot.Profile.MediaStackIdentity, Limits: snapshot.Profile.Limits,
-	})
-	if err != nil || profileDigest != snapshot.Profile.ProfileDigest {
-		return false
-	}
-	capabilityDigest, err := mediaruntime.CapabilityDigest(profileDigest, snapshot.Profile.MediaStackIdentity, snapshot.ArtifactDigest, snapshot.Facts)
-	if err != nil || capabilityDigest != snapshot.CapabilityDigest {
-		return false
-	}
-	qualificationContext, cancel := context.WithTimeout(ctx, mediaWorkerStartupTimeout)
-	defer cancel()
-	commands := mediaWorkerCommands{VIPS: options.VIPSCommand, VIPSHeader: vipsHeaderCommand,
-		LibRawCapabilities: options.LibRawCapabilitiesCommand, ICCProfile: options.ICCProfile}
-	before, ok := captureMediaRuntimeProof(qualificationContext, commands, checks)
-	if !ok || before != snapshot.ArtifactDigest {
-		return false
-	}
-	headerContext, finishHeader := observability.Start(qualificationContext, observability.StartupHeader)
-	headerHealthy := checks.header(headerContext, vipsHeaderCommand)
-	if !headerHealthy {
-		finishHeader(observability.Failed)
-		return false
-	}
-	finishHeader(observability.OK)
-	codecContext, finishCodecs := observability.Start(qualificationContext, observability.StartupCodecs)
-	options.Suite = media.DoctorSuiteQuick
-	options.Timeout = mediaWorkerStartupTimeout
-	qualified := healthyQuickMediaRuntime(checks.probe(codecContext, options)) && qualificationContext.Err() == nil
-	if qualified {
-		finishCodecs(observability.OK)
-	} else {
-		finishCodecs(observability.Failed)
-	}
-	if !qualified {
-		return false
-	}
-	after, ok := captureMediaRuntimeProof(qualificationContext, commands, checks)
-	return ok && after == before && after == snapshot.ArtifactDigest
-}
-
-func writeMediaWorkerRuntimeState(stdout io.Writer, jsonOutput bool, state string) error {
-	if jsonOutput {
-		return writeJSON(stdout, struct {
-			State string `json:"state"`
-		}{State: state})
-	}
-	_, err := fmt.Fprintf(stdout, "Media worker: runtime %s; restart required after activation\n", state)
-	return err
 }
 
 func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
@@ -741,12 +650,6 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 			}
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 				return nil
-			}
-			// A changed/inactive head is a deliberate clean stop. The worker
-			// cannot hot-adopt new native limits; the operator must restart it
-			// after activation, so a restart-on-failure policy must not loop.
-			if errors.Is(err, mediaruntime.ErrInactive) || errors.Is(err, mediaruntime.ErrStale) {
-				return writeMediaWorkerRuntimeState(stdout, jsonOutput, "stale")
 			}
 			return err
 		}

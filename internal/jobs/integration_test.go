@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
@@ -74,9 +73,9 @@ func TestDurableQueueAndOutboxAgainstPostgreSQL(t *testing.T) {
 			t.Fatalf("complete high inspection: %v", err)
 		}
 
-		background, found, err := repository.ClaimExcludingKindWithFence(ctx, claimQueue, "media.inspect", "worker-general", nil)
+		background, found, err := repository.ClaimExcludingKind(ctx, claimQueue, "media.inspect", "worker-general")
 		if err != nil || !found || background.Kind != "media.derivative_operation" || background.Priority != 1 {
-			t.Fatalf("ClaimExcludingKindWithFence(background) = %+v, %t, %v", background, found, err)
+			t.Fatalf("ClaimExcludingKind(background) = %+v, %t, %v", background, found, err)
 		}
 		if _, err := repository.Complete(ctx, background.CurrentLease(), Completion{}); err != nil {
 			t.Fatalf("complete background: %v", err)
@@ -89,37 +88,14 @@ func TestDurableQueueAndOutboxAgainstPostgreSQL(t *testing.T) {
 		if _, err := repository.Complete(ctx, inspection.CurrentLease(), Completion{}); err != nil {
 			t.Fatalf("complete low inspection: %v", err)
 		}
-		fenced, err := repository.Enqueue(ctx, EnqueueRequest{
-			Queue: claimQueue, Kind: "media.inspect", IdempotencyKey: key("claim-kind-fenced"),
-		})
-		if err != nil {
-			t.Fatalf("enqueue fenced claim fixture: %v", err)
-		}
-		fenceErr := errors.New("claim admission denied")
-		if _, found, err := repository.ClaimWithFence(ctx, claimQueue, "worker-fenced", func(context.Context, pgx.Tx) error {
-			return fenceErr
-		}); found || !errors.Is(err, fenceErr) {
-			t.Fatalf("ClaimWithFence() found=%t, error=%v", found, err)
-		}
-		stillQueued, err := repository.Get(ctx, fenced.Job.ID)
-		if err != nil || stillQueued.State != StateQueued || stillQueued.AttemptCount != 0 {
-			t.Fatalf("fenced claim left job mutated: %+v, %v", stillQueued, err)
-		}
-		reclaimed, found, err := repository.ClaimKind(ctx, claimQueue, "media.inspect", "worker-inspection")
-		if err != nil || !found || reclaimed.ID != fenced.Job.ID || reclaimed.AttemptCount != 1 {
-			t.Fatalf("fenced job normal claim = %+v, %t, %v", reclaimed, found, err)
-		}
-		if _, err := repository.Complete(ctx, reclaimed.CurrentLease(), Completion{}); err != nil {
-			t.Fatalf("complete normally reclaimed fenced job: %v", err)
-		}
 		if _, found, err := repository.ClaimKind(ctx, claimQueue, "media.inspect", "worker-inspection"); err != nil || found {
 			t.Fatalf("ClaimKind(empty) found=%t, error=%v", found, err)
 		}
 		if _, _, err := repository.ClaimKind(ctx, claimQueue, "invalid kind", "worker-inspection"); err == nil {
 			t.Fatal("ClaimKind(invalid kind) error = nil")
 		}
-		if _, _, err := repository.ClaimExcludingKindWithFence(ctx, claimQueue, "invalid kind", "worker-general", nil); err == nil {
-			t.Fatal("ClaimExcludingKindWithFence(invalid kind) error = nil")
+		if _, _, err := repository.ClaimExcludingKind(ctx, claimQueue, "invalid kind", "worker-general"); err == nil {
+			t.Fatal("ClaimExcludingKind(invalid kind) error = nil")
 		}
 	})
 

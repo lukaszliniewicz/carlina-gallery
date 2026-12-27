@@ -328,9 +328,6 @@ func (repository *Repository) PublishDeepZoomTile(ctx context.Context, lease job
 		return DeepZoomTilePublication{}, fmt.Errorf("begin deep zoom tile publication: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return DeepZoomTilePublication{}, err
-	}
 	destinationStoreID, err := repository.validateDeepZoomPyramidCurrentness(ctx, transaction, lease, target, true)
 	if err != nil {
 		return DeepZoomTilePublication{}, err
@@ -506,9 +503,6 @@ func (repository *Repository) CompleteDeepZoomPyramid(ctx context.Context, lease
 		return jobs.Job{}, fmt.Errorf("begin deep zoom pyramid completion: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return jobs.Job{}, err
-	}
 	if _, err := repository.validateDeepZoomPyramidCurrentness(ctx, transaction, lease, target, true); err != nil {
 		return jobs.Job{}, err
 	}

@@ -37,9 +37,8 @@ type Actor struct {
 type State string
 
 const (
-	StateLegacy            State = "legacy"
-	StatePendingActivation State = "pending_activation"
-	StateActive            State = "active"
+	StateLegacy State = "legacy"
+	StateActive State = "active"
 )
 
 // Status is the closed browser projection. A legacy v1 root intentionally has
@@ -142,9 +141,7 @@ func (repository *Repository) Status(ctx context.Context, actor Actor, libraryID
 	// proved the current member owns/manages this exact library.
 	row := derivativeStatusRow{}
 	err = transaction.QueryRow(ctx, `
-	SELECT library.library_id::text, binding.generation, binding.origin,
-		EXISTS (SELECT 1 FROM carlina.library_derivative_policy_executable_current executable
-			WHERE executable.library_id=library.library_id AND executable.binding_id=binding.binding_id),
+	SELECT library.library_id::text, binding.generation,
 		policy.policy_id::text, policy.version, policy.definition_digest,
 			CASE WHEN definition_v3.policy_id IS NOT NULL THEN 3 WHEN definition_v2.policy_id IS NOT NULL THEN 2 END,
 			COALESCE(definition_v3.policy_id::text, definition_v2.policy_id::text),
@@ -171,7 +168,7 @@ func (repository *Repository) Status(ctx context.Context, actor Actor, libraryID
 		WHERE library.library_id = $1::uuid
 		FOR SHARE OF library, policy
 	`, authorizedLibraryID).Scan(
-		&row.LibraryID, &row.Generation, &row.Origin, &row.RuntimeCurrent, &row.RootPolicyID, &row.PolicyVersion, &row.RootDigest,
+		&row.LibraryID, &row.Generation, &row.RootPolicyID, &row.PolicyVersion, &row.RootDigest,
 		&row.SidecarVersion, &row.SidecarPolicyID, &row.SelectionMode, &row.PreferredFormat,
 		&row.CatalogueFormat, &row.JPEGCompatibility, &row.PrewarmBrowsing,
 		&row.PrewarmFullScreen, &row.FallbackFormats, &row.Quality,
@@ -193,8 +190,6 @@ func (repository *Repository) Status(ctx context.Context, actor Actor, libraryID
 type derivativeStatusRow struct {
 	LibraryID           string
 	Generation          int64
-	Origin              string
-	RuntimeCurrent      bool
 	RootPolicyID        string
 	PolicyVersion       int
 	RootDigest          string
@@ -268,12 +263,8 @@ func projectDerivativeStatus(row derivativeStatusRow) (Status, error) {
 		return Status{}, ErrUnavailable
 	}
 	selection := definitionSelection(definition)
-	state := StatePendingActivation
-	if row.Origin == string(BindingOriginActivation) && row.RuntimeCurrent {
-		state = StateActive
-	}
 	return Status{
-		State: state, Generation: row.Generation, Selection: &selection, FutureAutomaticOutputsMax: maximum,
+		State: StateActive, Generation: row.Generation, Selection: &selection, FutureAutomaticOutputsMax: maximum,
 		FutureStorageEstimate:  PreviewStorageEstimateMediaRequired,
 		FutureDurationEstimate: PreviewDurationEstimateMeasurementsRequired,
 	}, nil

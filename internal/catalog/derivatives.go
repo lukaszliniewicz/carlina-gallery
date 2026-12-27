@@ -113,8 +113,8 @@ type derivativeVariant struct {
 
 // DerivativeDependencyRequest identifies the exact policy variant an
 // embedding space requires for one revision. The immutable binding tuple is
-// pinned so a later library-policy or media-runtime change cannot silently
-// alter model preprocessing or revive an earlier derivative attempt.
+// pinned so a later library-policy change cannot silently alter model
+// preprocessing or revive an earlier derivative attempt.
 type DerivativeDependencyRequest struct {
 	RevisionID              string
 	AssetID                 string
@@ -326,9 +326,6 @@ func (repository *Repository) CompleteDerivative(ctx context.Context, lease jobs
 		return jobs.Job{}, fmt.Errorf("begin media derivative completion: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return jobs.Job{}, err
-	}
 	// Serialize publication with embedding jobs deciding whether to wait for
 	// this revision. This closes the event/check race even when the derivative
 	// target row was created concurrently.

@@ -62,8 +62,8 @@ func InsertLibraryWithMigrationBindingTx(ctx context.Context, tx pgx.Tx,
 	var bindingID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.library_derivative_policy_bindings
-			(library_id, generation, policy_id, policy_definition_digest, origin, activation_validation_state)
-		VALUES ($1::uuid, 1, $2::uuid, $3, 'migration', 'unvalidated')
+			(library_id, generation, policy_id, policy_definition_digest, origin)
+		VALUES ($1::uuid, 1, $2::uuid, $3, 'migration')
 		RETURNING binding_id::text`, libraryID, policyID, digest).Scan(&bindingID); err != nil {
 		return "", fmt.Errorf("insert library fixture binding: %w", err)
 	}

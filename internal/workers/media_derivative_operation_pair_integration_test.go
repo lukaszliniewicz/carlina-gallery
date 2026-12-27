@@ -23,11 +23,9 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // Embedding only ObjectStore deliberately hides the concrete store's optional
@@ -94,7 +92,7 @@ type operationPairFixture struct {
 	derivativeRoot string
 }
 
-// This is SQL-only runtime/inspection metadata qualification. All original and
+// This is SQL-only inspection metadata qualification. All original and
 // output bytes still travel through real LocalStore and catalog publication.
 func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 	dsn := testdb.URL(t)
@@ -113,29 +111,11 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtimeRepository, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []string{"success", "unsupported_pair", "last_transform_fails", "cancel_during_last_transform", "runtime_changes_during_last_transform"} {
+	for _, kind := range []string{"success", "unsupported_pair", "last_transform_fails", "cancel_during_last_transform"} {
 		t.Run(kind, func(t *testing.T) {
 			suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-			if _, err := testsupport.EnsureSchema54Runtime(ctx, pool, "pair-worker-"+suffix); err != nil {
-				t.Fatal(err)
-			}
-			var actor mediaruntime.Actor
-			var replacementProfile mediaruntime.Profile
-			var replacementValidation mediaruntime.Validation
-			if kind == "runtime_changes_during_last_transform" {
-				actor = mediaRuntimeWorkerAcceptanceActor(t, ctx, pool)
-				_, replacementProfile, replacementValidation = stageMediaRuntimeWorkerSnapshots(t, ctx, runtimeRepository, actor)
-			}
-			snapshot, err := runtimeRepository.ResolveActive(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
 			sentinel := enqueueMediaSentinel(t, ctx, pool, queue, "pair-"+suffix)
-			fixture := newOperationPairFixture(t, ctx, pool, repository, queue, runtimeRepository, snapshot, suffix)
+			fixture := newOperationPairFixture(t, ctx, pool, repository, queue, suffix)
 			cleanupOperationPairJob(t, queue, fixture.jobID)
 			assertOperationPairOriginal(t, ctx, fixture)
 			single := &operationSingleCountingStore{ObjectStore: fixture.derivative}
@@ -212,15 +192,6 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 						if requested.State != jobs.StateRunning || requested.CancelRequestedAt == nil {
 							return fmt.Errorf("real running cancellation was not recorded")
 						}
-					case "runtime_changes_during_last_transform":
-						status, err := runtimeRepository.Status(ctx)
-						if err != nil {
-							return err
-						}
-						_, err = runtimeRepository.Activate(ctx, actor, mediaruntime.ActivateInput{ExpectedGeneration: status.ActivationGeneration, ProfileID: replacementProfile.ProfileID, ValidationID: replacementValidation.ValidationID, Reason: "pair-worker-publication-interleave"})
-						if err != nil {
-							return err
-						}
 					}
 					return nil
 				}
@@ -233,7 +204,7 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 				}
 				return nil
 			}
-			worker, err := NewMedia(repository, queue, []storage.ObjectStore{fixture.original, destination}, fixedInspector{}, MediaOptions{WorkerID: "pair-operation-" + suffix, JobTimeout: 15 * time.Minute, MaximumConcurrentJobs: 1, DerivativeTransformer: transformer, DerivativeBatchTransformer: transformer, RuntimeSnapshot: snapshot, RuntimeCheck: runtimeRepository.CheckActiveInTransaction})
+			worker, err := NewMedia(repository, queue, []storage.ObjectStore{fixture.original, destination}, fixedInspector{}, MediaOptions{WorkerID: "pair-operation-" + suffix, JobTimeout: 15 * time.Minute, MaximumConcurrentJobs: 1, DerivativeTransformer: transformer, DerivativeBatchTransformer: transformer})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,11 +249,6 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 				if job.State != jobs.StateCancelled || summary.Cancelled != 1 || summary.UnreferencedDerivativeArtifacts != 2 {
 					t.Fatalf("cancellation job=%s summary=%+v", job.State, summary)
 				}
-			case "runtime_changes_during_last_transform":
-				wantPublications = 1
-				if job.State != jobs.StateQueued || summary.Retried != 1 || job.LastErrorCode != "media.runtime_stale" || summary.UnreferencedDerivativeArtifacts != 2 {
-					t.Fatalf("runtime drift job=%s code=%s summary=%+v", job.State, job.LastErrorCode, summary)
-				}
 			}
 			if single.singles.Load() != wantSingles || pair.pairs.Load() != wantPairs {
 				t.Fatalf("commit counts singles=%d pairs=%d want %d/%d", single.singles.Load(), pair.pairs.Load(), wantSingles, wantPairs)
@@ -303,7 +269,7 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 					t.Fatal("unexpected unreferenced artifact count")
 				}
 			}
-			if kind == "cancel_during_last_transform" || kind == "runtime_changes_during_last_transform" {
+			if kind == "cancel_during_last_transform" {
 				for _, recipe := range []string{"catalogue", "micro"} {
 					if err := operationPairRead(ctx, fixture.derivative, fixture.libraryID, recipe); err != nil {
 						t.Fatalf("fenced physical tail artifact: %v", err)
@@ -319,7 +285,7 @@ func TestMediaWorkerDerivativeOperationPairPostgreSQL(t *testing.T) {
 	}
 }
 
-func newOperationPairFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *catalog.Repository, queue *jobs.Repository, runtimeRepository *mediaruntime.Repository, snapshot mediaruntime.Snapshot, suffix string) operationPairFixture {
+func newOperationPairFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *catalog.Repository, queue *jobs.Repository, suffix string) operationPairFixture {
 	t.Helper()
 	originalKey := "pair.originals." + suffix
 	derivativeKey := "pair.derivatives." + suffix
@@ -352,7 +318,7 @@ func newOperationPairFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	cleanupOperationPairJob(t, queue, ingest.JobID)
 	prioritizeFixtureMediaJob(t, ctx, pool, ingest.JobID)
 	inspector := fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{Version: media.InspectionVersion, SourceWidth: 24, SourceHeight: 16, Width: 24, Height: 16, Orientation: 1}}
-	inspectionWorker, err := NewMedia(repository, queue, []storage.ObjectStore{original, derivative}, inspector, MediaOptions{WorkerID: "pair-inspection-" + suffix, JobTimeout: 15 * time.Minute, MaximumConcurrentJobs: 1, RuntimeSnapshot: snapshot, RuntimeCheck: runtimeRepository.CheckActiveInTransaction})
+	inspectionWorker, err := NewMedia(repository, queue, []storage.ObjectStore{original, derivative}, inspector, MediaOptions{WorkerID: "pair-inspection-" + suffix, JobTimeout: 15 * time.Minute, MaximumConcurrentJobs: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

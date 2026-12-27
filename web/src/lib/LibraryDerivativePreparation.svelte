@@ -30,12 +30,10 @@
   let {
     membership,
     csrfToken,
-    policyState,
     onstatuschange
   }: {
     membership: Membership;
     csrfToken: string;
-    policyState: 'pending_activation' | 'active';
     onstatuschange?: (status: PreparationStatusState<LibraryDerivativePreparationStatus> | null) => void;
   } = $props();
 
@@ -58,18 +56,15 @@
   let measurementsController: AbortController | undefined;
   let measurementsRequestGeneration = 0;
   let observedLibraryID: string | undefined;
-  let observedPolicyState: 'pending_activation' | 'active' | undefined;
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Non-reactive request/timer/DOM bookkeeping; visible state is published separately.
   const commandKeys = new Map<'start' | 'cancel' | 'retry', string>();
 
   const run = $derived(status?.run);
   const readiness = $derived(run?.readiness);
   const isBusy = $derived(loading || actionPending !== '');
-  const policyIsActive = $derived(policyState === 'active');
   const canStart = $derived(
     Boolean(
-      policyIsActive &&
-        status &&
+      status &&
         (!run || run.state === 'completed' || run.state === 'cancelled' || run.state === 'superseded') &&
         !isLibraryDerivativePreparationReadinessActive(readiness) &&
         !isBusy
@@ -77,14 +72,13 @@
   );
   const canCancel = $derived(
     Boolean(
-      policyIsActive &&
-        run &&
+      run &&
         (isLibraryDerivativePreparationActive(run) || readiness?.phase === 'capturing' || readiness?.phase === 'preparing') &&
         run.state !== 'cancel_requested' &&
         !isBusy
     )
   );
-  const canRetry = $derived(Boolean(policyIsActive && (run?.state === 'dead' || readiness?.phase === 'dead') && !isBusy));
+  const canRetry = $derived(Boolean((run?.state === 'dead' || readiness?.phase === 'dead') && !isBusy));
   const shownPreparationMode = $derived(canStart ? preparationMode : run?.preparation?.mode ?? 'policy');
 
   function publishStatus(nextStatus: PreparationStatusState<LibraryDerivativePreparationStatus> | null) {
@@ -93,7 +87,7 @@
 
   onMount(() => {
     disposed = false;
-    if (policyState === 'active') void loadStatus();
+    void loadStatus();
     return () => {
       disposed = true;
       requestGeneration += 1;
@@ -105,30 +99,6 @@
       preparationMode = 'policy';
       publishStatus(null);
     };
-  });
-
-  $effect(() => {
-    const nextPolicyState = policyState;
-    if (nextPolicyState !== 'active') {
-      observedPolicyState = nextPolicyState;
-      requestGeneration += 1;
-      stopPolling();
-      activeController?.abort();
-      activeController = undefined;
-      status = null;
-      loading = false;
-      actionPending = '';
-      message = '';
-      errorMessage = '';
-      unavailable = false;
-      resetMeasurements();
-      commandKeys.clear();
-      publishStatus(null);
-      return;
-    }
-    const policyWasInactive = observedPolicyState !== undefined && observedPolicyState !== 'active';
-    observedPolicyState = 'active';
-    if (policyWasInactive && !disposed) void loadStatus();
   });
 
   $effect(() => {
@@ -152,7 +122,7 @@
       preparationMode = 'policy';
       commandKeys.clear();
       publishStatus(null);
-      if (!disposed && policyIsActive) void loadStatus();
+      if (!disposed) void loadStatus();
       resetMeasurements();
     }
   });
@@ -163,7 +133,7 @@
   }
 
   function requestIsCurrent(generation: number) {
-    return !disposed && policyIsActive && requestGeneration === generation;
+    return !disposed && requestGeneration === generation;
   }
 
   function beginRequest() {
@@ -196,12 +166,12 @@
   }
 
   function measurementsRequestIsCurrent(generation: number, libraryID: string) {
-    return !disposed && policyIsActive && measurementsExpanded &&
+    return !disposed && measurementsExpanded &&
       membership.library_id === libraryID && measurementsRequestGeneration === generation;
   }
 
   async function loadMeasurements() {
-    if (!policyIsActive || disposed || !measurementsExpanded || measurementsLoading) return;
+    if (disposed || !measurementsExpanded || measurementsLoading) return;
     const request = beginMeasurementsRequest();
     measurementsLoading = true;
     measurementsError = '';
@@ -223,7 +193,7 @@
   }
 
   function toggleMeasurements() {
-    if (!policyIsActive || disposed) return;
+    if (disposed) return;
     measurementsExpanded = !measurementsExpanded;
     if (measurementsExpanded) {
       if (!measurements && !measurementsError) void loadMeasurements();
@@ -237,8 +207,7 @@
 
   function canPoll(nextStatus: LibraryDerivativePreparationStatus | null) {
     return Boolean(
-      policyIsActive &&
-        shouldPollLibraryDerivativePreparation(nextStatus) &&
+      shouldPollLibraryDerivativePreparation(nextStatus) &&
         !actionPending &&
         !disposed
     );
@@ -268,7 +237,7 @@
   }
 
   async function loadStatus() {
-    if (!policyIsActive || disposed) return;
+    if (disposed) return;
     const request = beginRequest();
     publishStatus({ state: 'loading' });
     loading = true;
@@ -293,7 +262,7 @@
   }
 
   async function refreshStatus(scheduledGeneration: number) {
-    if (!requestIsCurrent(scheduledGeneration) || actionPending || !policyIsActive) return;
+    if (!requestIsCurrent(scheduledGeneration) || actionPending) return;
     const request = beginRequest();
     try {
       const nextStatus = await getLibraryDerivativePreparation(membership.library_id, fetch, request.signal);
@@ -316,7 +285,7 @@
   }
 
   async function action(kind: 'start' | 'cancel' | 'retry') {
-    if (!status || actionPending || !policyIsActive) return;
+    if (!status || actionPending) return;
     if (kind === 'start' && !canStart) return;
     if (kind === 'cancel' && !canCancel) return;
     if (kind === 'retry' && !canRetry) return;
@@ -361,7 +330,7 @@
         commandKeys.delete(kind);
         actionPending = '';
         await loadStatus();
-        if (!disposed && policyIsActive) message = 'The current server state was reloaded.';
+        if (!disposed) message = 'The current server state was reloaded.';
       }
     } finally {
       if (requestIsCurrent(request.generation)) {
@@ -486,7 +455,7 @@
   {#if errorMessage}
     <div class="library-derivative-preparation-error">
       <p class="form-message error" role="alert">{errorMessage}</p>
-      <button class="quiet-action" type="button" onclick={() => void loadStatus()} disabled={isBusy || !policyIsActive}>Reload preparation status</button>
+      <button class="quiet-action" type="button" onclick={() => void loadStatus()} disabled={isBusy}>Reload preparation status</button>
     </div>
   {/if}
 
@@ -570,7 +539,6 @@
       aria-expanded={measurementsExpanded}
       aria-controls={`library-derivative-preparation-measurements-panel-${membership.library_id}`}
       onclick={toggleMeasurements}
-      disabled={!policyIsActive}
     >
       {measurementsExpanded ? 'Hide observed rendering measurements' : 'Show observed rendering measurements'}
     </button>
@@ -586,7 +554,7 @@
             <span class="eyebrow" id={`library-derivative-preparation-measurements-heading-${membership.library_id}`}>Observed rendering measurements</span>
             <strong>Evidence from completed historical rendering work</strong>
           </div>
-          <button class="quiet-action" type="button" onclick={() => void loadMeasurements()} disabled={measurementsLoading || !policyIsActive}>
+          <button class="quiet-action" type="button" onclick={() => void loadMeasurements()} disabled={measurementsLoading}>
             {measurementsLoading ? 'Loading measurements…' : 'Refresh measurements'}
           </button>
         </div>
@@ -596,7 +564,7 @@
         {:else if measurementsError}
           <div class="library-derivative-preparation-measurements-error">
             <p class="form-message error" role="alert">{measurementsError}</p>
-            <button class="quiet-action" type="button" onclick={() => void loadMeasurements()} disabled={measurementsLoading || !policyIsActive}>Retry measurements</button>
+            <button class="quiet-action" type="button" onclick={() => void loadMeasurements()} disabled={measurementsLoading}>Retry measurements</button>
           </div>
         {:else if measurements?.state === 'unavailable'}
           <p class="settings-note" role="status">No eligible completed rendering measurements are available yet; this is not an estimate.</p>

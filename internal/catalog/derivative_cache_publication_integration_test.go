@@ -105,7 +105,7 @@ func TestDerivativePublicationWakeupCoversBothPublicationPathsPostgreSQL(t *test
 	// A current typed operation uses the grouped member path. Replaying the
 	// same member and rejecting a later member after source-authority loss must
 	// not publish another wakeup.
-	inspectionTarget := inspectionTargetForRuntimeAcceptance(t, ctx, p, fixture.SourceRevisionID)
+	inspectionTarget := inspectionTargetFixture(t, ctx, p, fixture.SourceRevisionID)
 	tx, err := p.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

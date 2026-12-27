@@ -494,63 +494,6 @@ class Scope:
             label="api-up",
             timeout=120,
         )
-        client = Client(self)
-        session = client.login()
-        actor = str(session["user"]["id"])
-        status = json.loads(self.cli("media-runtime", "status", "--json"))
-        if status["state"] != "active":
-            print(
-                "Validating the actual pinned media runtime before activation…",
-                flush=True,
-            )
-            validation_started = time.monotonic()
-            profile = json.loads(
-                self.cli(
-                    "media-runtime",
-                    "stage",
-                    "--actor-user-id",
-                    actor,
-                    "--maximum-active-media-jobs",
-                    "4",
-                    "--maximum-native-threads-per-job",
-                    "1",
-                    "--json",
-                )
-            )
-            validation = json.loads(
-                self.cli(
-                    "media-runtime",
-                    "validate",
-                    "--actor-user-id",
-                    actor,
-                    "--profile-id",
-                    profile["profile_id"],
-                    "--vips-command",
-                    MEDIA_BIN + "carlina-vips",
-                    "--libraw-capabilities-command",
-                    MEDIA_BIN + "carlina-libraw-capabilities",
-                    "--json",
-                )
-            )
-            if validation["status"] != "ok":
-                raise DevError("Actual media release validation did not succeed.")
-            print(
-                f"media-release-validation: {time.monotonic() - validation_started:.1f}s, qualified",
-                flush=True,
-            )
-            self.cli(
-                "media-runtime",
-                "activate",
-                "--actor-user-id",
-                actor,
-                "--profile-id",
-                profile["profile_id"],
-                "--validation-id",
-                str(validation["validation_id"]),
-                "--expected-generation",
-                str(status.get("activation_generation", 0)),
-                capture=False,
-            )
         self.compose(
             "--profile",
             "media",
@@ -562,7 +505,6 @@ class Scope:
             "source",
             label="media-up",
         )
-        client.logout()
         print(
             f"Development application: http://127.0.0.1:{self.port}\n"
             f"Test username: {USERNAME}; password stays in var/dev/secrets/admin.password."

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -339,7 +340,7 @@ func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repository.enqueueAutomaticDerivatives(ctx, transaction,
-		inspectionTargetForRuntimeAcceptance(t, ctx, pool, fixture.SourceRevisionID)); err != nil {
+		inspectionTargetFixture(t, ctx, pool, fixture.SourceRevisionID)); err != nil {
 		_ = transaction.Rollback(ctx)
 		t.Fatal(err)
 	}
@@ -487,7 +488,7 @@ func TestExplicitDerivativePlanRecoversCancelledSourceAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, "micro", "jpeg")
-	target := inspectionTargetForRuntimeAcceptance(t, ctx, pool, fixture.SourceRevisionID)
+	target := inspectionTargetFixture(t, ctx, pool, fixture.SourceRevisionID)
 	if err := scheduleExplicitTypedDerivativePlan(ctx, repository, pool, target); err != nil {
 		t.Fatal(err)
 	}
@@ -774,9 +775,6 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		sourceFilename = sourceFilenames[0]
 	} else if len(sourceFilenames) > 1 {
 		t.Fatal("catalog source visibility fixture accepts at most one source filename")
-	}
-	if _, err := testsupport.EnsureSchema54Runtime(ctx, pool, suffix); err != nil {
-		t.Fatal(err)
 	}
 	v2PolicyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
 	transaction, err := pool.Begin(ctx)
@@ -1147,4 +1145,14 @@ func insertCatalogVisibilityDerivative(t *testing.T, ctx context.Context, transa
 		t.Fatal(err)
 	}
 	return derivativeID
+}
+
+func inspectionTargetFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) InspectionTarget {
+	t.Helper()
+	var target InspectionTarget
+	if err := pool.QueryRow(ctx, `SELECT revision_id::text,asset_id::text,library_id::text,blob_id::text,sha256,byte_length,source_width,source_height,width,height,orientation FROM carlina.asset_revisions WHERE revision_id=$1::uuid`, revisionID).Scan(&target.RevisionID, &target.AssetID, &target.LibraryID, &target.BlobID, &target.SHA256, &target.Bytes, &target.SourceWidth, &target.SourceHeight, &target.Width, &target.Height, &target.Orientation); err != nil {
+		t.Fatal(err)
+	}
+	target.SourceFormat = imageformat.FormatJPEG
+	return target
 }

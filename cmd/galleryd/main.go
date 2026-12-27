@@ -62,9 +62,6 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 	if len(args) > 0 && args[0] == "settings" {
 		return runSettings(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "media-runtime" {
-		return runMediaRuntime(args[1:], stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "credentials" {
 		return runCredentials(args[1:], stdout, stderr)
 	}
@@ -84,7 +81,7 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd migrate [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd catalog ingest --library-key KEY --file PATH --idempotency-key KEY [--media-type TYPE] [--json]")
 		fmt.Fprintln(stderr, "       galleryd catalog reclaim-derivatives --library-key KEY [--limit N] [--cursor TOKEN] [--confirm DIGEST] [--json]")
-		fmt.Fprintln(stderr, "       galleryd worker media [--max-jobs N] [--worker-id ID] [--watch] [--poll-interval DURATION] --vips-command PATH --vipsheader-command PATH --libraw-capabilities-command PATH [--icc-profile PATH] [--json]")
+		fmt.Fprintln(stderr, "       galleryd worker media [--max-jobs N] [--worker-id ID] [--watch] [--poll-interval DURATION] [--vips-command PATH] [--vipsheader-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker source [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--watch] [--poll-interval DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker embedding [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--expansion-size N] [--purge-size N] [--watch] [--poll-interval DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd worker credential [--max-jobs N] [--worker-id ID] [--job-timeout DURATION] [--batch-size N] [--watch] [--poll-interval DURATION] [--json]")
@@ -93,11 +90,6 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd settings validate --actor-user-id UUID --revision-id UUID [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings activate --actor-user-id UUID --revision-id UUID --validation-id N --expected-generation N [--reason TEXT] [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd settings status [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd media-runtime stage --actor-user-id UUID [--maximum-inspection-source-bytes BYTES] [--maximum-source-pixels N] [--maximum-source-dimension N] [--maximum-derivative-bytes BYTES] [--maximum-decode-bytes BYTES] [--maximum-active-media-jobs N] [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "         media-runtime stage byte flags are integer bytes and default to the authority's bounded defaults")
-		fmt.Fprintln(stderr, "       galleryd media-runtime validate --actor-user-id UUID --profile-id UUID [--vips-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd media-runtime activate --actor-user-id UUID --profile-id UUID --validation-id N --expected-generation N [--reason TEXT] [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd media-runtime status [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd credentials status [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd mcp serve --connection-file ABSOLUTE_FILE")
 		fmt.Fprintln(stderr, "       galleryd mcp issue --actor-user-id UUID --library-id UUID --destination LABEL --approve-external-processing --endpoint ORIGIN --connection-file ABSOLUTE_FILE [--allow-managed] [--source-binding-id UUID] [--recipe catalogue|screen] [--expires-in DURATION]")

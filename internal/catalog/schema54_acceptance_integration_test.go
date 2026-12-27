@@ -223,7 +223,9 @@ func waitForSchema54CatalogWaiter(ctx context.Context, pool *pgxpool.Pool, minim
 	}
 }
 
-func TestSchema54PendingLibraryDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T) {
+// Previews cannot be prepared for a version 1 policy, so nothing is scheduled
+// or offered before a newer one is chosen.
+func TestSchema54LegacyPolicyDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -236,8 +238,7 @@ func TestSchema54PendingLibraryDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	initialPolicyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
-	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, fixture.LibraryID, initialPolicyID); err != nil {
+	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, fixture.LibraryID, ""); err != nil {
 		t.Fatal(err)
 	}
 	asset := insertSchema54PendingAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID, testsupport.Schema54Suffix("inspection"))
@@ -272,7 +273,7 @@ func TestSchema54PendingLibraryDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T
 		t.Fatal(err)
 	}
 	if derivativeCount != 0 || operationCount != 0 {
-		t.Fatalf("pending-library inspection scheduled derivatives=%d operations=%d; want zero", derivativeCount, operationCount)
+		t.Fatalf("inspection under a version 1 policy scheduled derivatives=%d operations=%d; want zero", derivativeCount, operationCount)
 	}
 
 	backendKey := "schema54.browser." + testsupport.Schema54Suffix("store")
@@ -287,13 +288,13 @@ func TestSchema54PendingLibraryDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T
 	if _, err := browser.RequestDerivatives(ctx, fixture.Actor.UserID, asset.AssetID, DerivativeRequest{
 		Recipe: "screen", Formats: []string{"avif"}, ClientNegotiationVersion: derivativepolicy.Version,
 	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("pending-library browser request = %v, want opaque not-found", err)
+		t.Fatalf("browser request under a version 1 policy = %v, want opaque not-found", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid`, asset.RevisionID).Scan(&derivativeCount); err != nil {
 		t.Fatal(err)
 	}
 	if derivativeCount != 0 {
-		t.Fatalf("pending-library browser request queued %d derivatives", derivativeCount)
+		t.Fatalf("browser request under a version 1 policy queued %d derivatives", derivativeCount)
 	}
 
 	policyRepository, err := derivativepolicy.NewRepository(pool)
