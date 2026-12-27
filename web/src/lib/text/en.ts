@@ -216,6 +216,8 @@ export const en = {
   myAccount: {
     username: 'Username',
     administrator: 'Administrator of this gallery',
+    language: 'Language',
+    languageHelp: 'For this browser.',
     nextcloud: 'Nextcloud',
     nextcloudHelp: 'With a connected account you can sign in through Nextcloud and add folders from it.',
     connect: 'Connect Nextcloud',
@@ -249,6 +251,7 @@ export const en = {
     unknown: 'Unknown device',
     current: 'This device',
     lastSeen: (time: string) => `Last used ${time}`,
+    signOut: 'Sign out',
     signOutOf: (device: string) => `Sign out ${device}`,
     signOutOthers: 'Sign out everywhere else',
     problem: 'The device could not be signed out. Try again.'
@@ -497,7 +500,7 @@ export const en = {
     leave: (photos: number | null) =>
       `${photos === null ? 'The photos in folders without a tick' : count(photos)} will leave the gallery, for everybody. The files stay as they are. If you choose the folder again, the photos come back with their tags and albums.`,
     takeOut: 'Take them out',
-    working: 'Carlina is going through the photos. Until it is done, everything stays as it was.',
+    working: 'The gallery is going through the photos. Until it is done, everything stays as it was.',
     stop: 'Stop',
     stopped: 'Nothing was changed.',
     failed: 'The last change did not go through, so everything is as it was. Save it again.',
@@ -566,6 +569,7 @@ export const en = {
     showing: (text: string) => `Photos that show “${text}”`,
     addedBy: (person: string) => `Added by ${person}`,
     addedOn: (day: string) => `Added on ${day}`,
+    season: (season: 'spring' | 'summer' | 'autumn' | 'winter', year: string) => `${{ spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' }[season]} ${year}`,
     similar: 'Similar photos',
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,

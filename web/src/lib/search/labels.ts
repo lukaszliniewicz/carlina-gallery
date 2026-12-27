@@ -111,6 +111,9 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
   }
+  const [, year, season] = (kind === 'taken' && /^(\d{4})-(spring|summer|autumn|winter)$/.exec(value)) || [];
+  // Winter goes on into the next year.
+  if (year) return t.search.season(season as 'winter', season === 'winter' ? `${year}/${String(Number(year) + 1).slice(-2)}` : year);
   const name = known.get(key([kind, value]));
   return name && kind === 'uploader' ? t.search.addedBy(name) : name;
 }

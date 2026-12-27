@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AuthenticatedSession, PublicConfig } from '../auth';
-  import { t } from '../text';
+  import { language, languages, setLanguage, t, type Language } from '../text';
   import Devices from './Devices.svelte';
   import NextcloudAccounts from './NextcloudAccounts.svelte';
   import Password from './Password.svelte';
@@ -20,6 +20,15 @@
         <div><dt>{library_name}</dt><dd>{t.roles[role]}</dd></div>
       {/each}
     </dl>
+    <div class="settings-form">
+      <div class="field">
+        <label for="language">{t.myAccount.language}</label>
+        <select id="language" value={language} aria-describedby="language-help" onchange={(event) => setLanguage(event.currentTarget.value as Language)}>
+          {#each Object.entries(languages) as [code, name] (code)}<option value={code} lang={code}>{name}</option>{/each}
+        </select>
+        <small id="language-help">{t.myAccount.languageHelp}</small>
+      </div>
+    </div>
   </section>
   {#if config.nextcloud_linking_enabled}<NextcloudAccounts {auth} />{/if}
   <Password username={auth.user.username} onchanged={() => devices?.load()} />
