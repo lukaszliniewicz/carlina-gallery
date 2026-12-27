@@ -6,9 +6,12 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
+
+// inspectionDecodeReservationBytes is the memory that a worker with two or more
+// parallel jobs keeps free for reading new photos.
+const inspectionDecodeReservationBytes int64 = 1536 << 20
 
 func (worker *MediaWorker) reserveDecode(ctx context.Context, bytes int64) (release func(), resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.MediaAdmission)
@@ -44,7 +47,7 @@ func (worker *MediaWorker) reserveInspectionDecode(ctx context.Context) (release
 
 	bytes := worker.options.MaximumDecodeBytes
 	if worker.options.MaximumConcurrentJobs >= 2 {
-		bytes = mediaruntime.InspectionDecodeReservationBytes
+		bytes = inspectionDecodeReservationBytes
 	}
 	if worker.inspectionBudget == nil {
 		return nil, fmt.Errorf("media inspection decode budget is not configured")
@@ -83,13 +86,12 @@ func (worker *MediaWorker) derivativeDecodeLimit() int64 {
 	if worker.options.MaximumConcurrentJobs < 2 {
 		return worker.options.MaximumDecodeBytes
 	}
-	return worker.options.MaximumDecodeBytes - mediaruntime.InspectionDecodeReservationBytes
+	return worker.options.MaximumDecodeBytes - inspectionDecodeReservationBytes
 }
 
-// sourceWithinActiveRuntimeLimits gates sources inspected under an older
-// runtime before any derivative-oriented native decode. Zero limits are used
-// only by focused legacy unit fixtures; production MediaOptions always carry
-// the resolved immutable runtime profile values.
+// sourceWithinActiveRuntimeLimits stops photos that were read under other limits
+// before they are decoded for previews. Only small unit tests leave the limits
+// at zero.
 func (worker *MediaWorker) sourceWithinActiveRuntimeLimits(width, height int) bool {
 	if worker.options.MaximumSourcePixels == 0 && worker.options.MaximumSourceDimension == 0 {
 		return true

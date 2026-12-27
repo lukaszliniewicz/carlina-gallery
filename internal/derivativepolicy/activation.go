@@ -22,15 +22,6 @@ type ActivationInput struct {
 	IdempotencyKey     string
 }
 
-type runtimeTuple struct {
-	generation       int64
-	profileID        string
-	profileVersion   int
-	profileDigest    string
-	validationID     int64
-	capabilityDigest string
-}
-
 func (repository *Repository) Activate(ctx context.Context, actor Actor, input ActivationInput) (Status, error) {
 	actor = normalizeStatusActor(actor)
 	input.LibraryID = strings.ToLower(strings.TrimSpace(input.LibraryID))
@@ -49,16 +40,6 @@ func (repository *Repository) Activate(ctx context.Context, actor Actor, input A
 		return Status{}, fmt.Errorf("begin derivative policy activation: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-
-	// Installation authority deliberately comes first. Its share lock excludes a
-	// concurrent runtime-head rewrite until this binding is atomically published.
-	tuple, err := loadActiveRuntime(ctx, tx)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Status{}, ErrUnavailable
-	}
-	if err != nil {
-		return Status{}, fmt.Errorf("lock active media runtime: %w", err)
-	}
 
 	var library string
 	err = tx.QueryRow(ctx, `SELECT library_id::text FROM carlina.libraries WHERE library_id=$1::uuid FOR UPDATE`, input.LibraryID).Scan(&library)
@@ -113,13 +94,11 @@ func (repository *Repository) Activate(ctx context.Context, actor Actor, input A
 	}
 	var bindingID string
 	err = tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings
-		(library_id,generation,policy_id,policy_definition_digest,predecessor_binding_id,origin,activation_validation_state,
-		 runtime_activation_generation,runtime_profile_id,runtime_profile_version,runtime_profile_digest,runtime_validation_id,runtime_capability_digest,
+		(library_id,generation,policy_id,policy_definition_digest,predecessor_binding_id,origin,
 		 actor_user_id,actor_session_id,audit_event_id,request_id,idempotency_key,command_sha256)
-		VALUES($1::uuid,$2,$3::uuid,$4,$5::uuid,'activation','validated',$6,$7::uuid,$8,$9,$10,$11,
-		 $12::uuid,$13::uuid,$14,$15,$16,$17) RETURNING binding_id::text`,
+		VALUES($1::uuid,$2,$3::uuid,$4,$5::uuid,'activation',
+		 $6::uuid,$7::uuid,$8,$9,$10,$11) RETURNING binding_id::text`,
 		library, currentGeneration+1, policyID, definition.Digest, currentBinding,
-		tuple.generation, tuple.profileID, tuple.profileVersion, tuple.profileDigest, tuple.validationID, tuple.capabilityDigest,
 		actor.UserID, actor.SessionID, auditID, actor.RequestID, input.IdempotencyKey, command).Scan(&bindingID)
 	if err != nil {
 		return Status{}, mapActivationDBError(err)
@@ -136,26 +115,6 @@ func (repository *Repository) Activate(ctx context.Context, actor Actor, input A
 		return Status{}, mapActivationDBError(err)
 	}
 	return repository.Status(ctx, actor, library)
-}
-
-func loadActiveRuntime(ctx context.Context, tx pgx.Tx) (runtimeTuple, error) {
-	var value runtimeTuple
-	err := tx.QueryRow(ctx, `SELECT installation.media_runtime_activation_generation,installation.media_runtime_profile_id::text,installation.media_runtime_profile_version,
-		installation.media_runtime_profile_digest,installation.media_runtime_validation_id,installation.media_runtime_capability_digest
-		FROM carlina.installation AS installation
-		JOIN carlina.media_runtime_activations AS activation ON activation.activation_generation=installation.media_runtime_activation_generation
-		 AND activation.profile_id=installation.media_runtime_profile_id AND activation.profile_version=installation.media_runtime_profile_version
-		 AND activation.profile_digest=installation.media_runtime_profile_digest AND activation.validation_id=installation.media_runtime_validation_id
-		 AND activation.capability_digest=installation.media_runtime_capability_digest
-		JOIN carlina.media_runtime_validations AS validation ON validation.validation_id=activation.validation_id
-		 AND validation.profile_id=activation.profile_id AND validation.profile_version=activation.profile_version
-		 AND validation.profile_digest=activation.profile_digest AND validation.capability_digest=activation.capability_digest AND validation.status='ok'
-		JOIN carlina.media_runtime_profiles AS profile ON profile.profile_id=activation.profile_id
-		 AND profile.profile_version=activation.profile_version AND profile.profile_digest=activation.profile_digest
-		WHERE installation.singleton AND installation.media_runtime_activation_generation>0
-		FOR SHARE OF installation,activation,validation,profile`).Scan(
-		&value.generation, &value.profileID, &value.profileVersion, &value.profileDigest, &value.validationID, &value.capabilityDigest)
-	return value, err
 }
 
 func requireActivationActor(ctx context.Context, tx pgx.Tx, actor Actor, libraryID string) error {

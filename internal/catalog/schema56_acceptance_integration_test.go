@@ -51,9 +51,7 @@ func TestDerivativePreparationAuthorizationReplayAndTerminalPostgreSQL(t *testin
 	if _, err := pool.Exec(ctx, `UPDATE carlina.library_memberships SET state='revoked',revoked_at=clock_timestamp() WHERE library_id=$1::uuid AND user_id=$2::uuid`, fixture.LibraryID, revoked.UserID); err != nil {
 		t.Fatal(err)
 	}
-	// Use a real active session without a membership.  Creating a second
-	// Schema54Fixture would reactivate the singleton media runtime and make the
-	// primary library's already-bound executable scope intentionally stale.
+	// A real active session without a membership.
 	foreign := insertSchema56UnattachedActor(t, ctx, pool, suffix+"-foreign")
 	unknown := DerivativePreparationActor{UserID: foreign.UserID, SessionID: foreign.SessionID, CSRFHash: foreign.CSRFHash, RequestID: "schema56.unknown." + suffix}
 	var unknownLibrary string
@@ -121,7 +119,7 @@ func TestDerivativePreparationAuthorizationReplayAndTerminalPostgreSQL(t *testin
 // TestDerivativePreparationDeadRetrySealedWorksetPostgreSQL forces the
 // coordinator job through its bounded retry budget using a millisecond retry
 // schedule.  Retry is then accepted only for that dead, sealed run and keeps
-// its immutable policy/runtime/frontier witnesses unchanged.
+// its immutable policy/frontier witnesses unchanged.
 func TestDerivativePreparationDeadRetrySealedWorksetPostgreSQL(t *testing.T) {
 	ctx, pool := openSchema56AcceptanceDatabase(t)
 	suffix := testsupport.Schema54Suffix("schema56-retry")
@@ -136,9 +134,9 @@ func TestDerivativePreparationDeadRetrySealedWorksetPostgreSQL(t *testing.T) {
 	if err != nil || started.Run == nil {
 		t.Fatalf("start retry fixture = %+v err=%v", started, err)
 	}
-	var binding, plan, runtimeProfile string
-	var bindingGeneration, runtimeGeneration int64
-	if err := pool.QueryRow(ctx, `SELECT derivative_policy_binding_id::text,derivative_policy_binding_generation,plan_digest,runtime_profile_id::text,runtime_activation_generation FROM carlina.library_derivative_preparation_runs WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(&binding, &bindingGeneration, &plan, &runtimeProfile, &runtimeGeneration); err != nil {
+	var binding, plan string
+	var bindingGeneration int64
+	if err := pool.QueryRow(ctx, `SELECT derivative_policy_binding_id::text,derivative_policy_binding_generation,plan_digest FROM carlina.library_derivative_preparation_runs WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(&binding, &bindingGeneration, &plan); err != nil {
 		t.Fatal(err)
 	}
 	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute, RetryBase: time.Millisecond, RetryMax: time.Millisecond})
@@ -193,13 +191,13 @@ func TestDerivativePreparationDeadRetrySealedWorksetPostgreSQL(t *testing.T) {
 	if retried.Generation != 2 || retried.Run == nil || retried.Run.State != "scheduling" && retried.Run.State != "queued" {
 		t.Fatalf("retry status = %+v", retried)
 	}
-	var gotBinding, gotPlan, gotProfile string
-	var gotBindingGeneration, gotRuntimeGeneration int64
-	if err := pool.QueryRow(ctx, `SELECT derivative_policy_binding_id::text,derivative_policy_binding_generation,plan_digest,runtime_profile_id::text,runtime_activation_generation FROM carlina.library_derivative_preparation_runs WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(&gotBinding, &gotBindingGeneration, &gotPlan, &gotProfile, &gotRuntimeGeneration); err != nil {
+	var gotBinding, gotPlan string
+	var gotBindingGeneration int64
+	if err := pool.QueryRow(ctx, `SELECT derivative_policy_binding_id::text,derivative_policy_binding_generation,plan_digest FROM carlina.library_derivative_preparation_runs WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(&gotBinding, &gotBindingGeneration, &gotPlan); err != nil {
 		t.Fatal(err)
 	}
-	if gotBinding != binding || gotBindingGeneration != bindingGeneration || gotPlan != plan || gotProfile != runtimeProfile || gotRuntimeGeneration != runtimeGeneration {
-		t.Fatalf("retry retargeted sealed scope: before=%s/%d/%s/%s/%d after=%s/%d/%s/%s/%d", binding, bindingGeneration, plan, runtimeProfile, runtimeGeneration, gotBinding, gotBindingGeneration, gotPlan, gotProfile, gotRuntimeGeneration)
+	if gotBinding != binding || gotBindingGeneration != bindingGeneration || gotPlan != plan {
+		t.Fatalf("retry retargeted sealed scope: before=%s/%d/%s after=%s/%d/%s", binding, bindingGeneration, plan, gotBinding, gotBindingGeneration, gotPlan)
 	}
 	if _, err := repository.CancelDerivativePreparation(ctx, actor, fixture.LibraryID, DerivativePreparationInput{ExpectedGeneration: 2, IdempotencyKey: "schema56-retry-cancel." + suffix}); err != nil {
 		t.Fatalf("retry cleanup: %v", err)

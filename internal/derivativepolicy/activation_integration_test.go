@@ -12,12 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
-func TestLibraryDerivativePolicyActivationPinsRuntimePostgreSQL(t *testing.T) {
+func TestLibraryDerivativePolicyActivationPostgreSQL(t *testing.T) {
 	url := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -36,43 +34,7 @@ func TestLibraryDerivativePolicyActivationPinsRuntimePostgreSQL(t *testing.T) {
 	}
 	actor := fx.owner
 	actor.RequestID = "derivative-policy-activation"
-	var runtimeGeneration int64
-	if err = pool.QueryRow(ctx, `SELECT media_runtime_activation_generation FROM carlina.installation WHERE singleton`).Scan(&runtimeGeneration); err != nil {
-		t.Fatal(err)
-	}
-	if runtimeGeneration == 0 {
-		if _, err = repository.Activate(ctx, actor, ActivationInput{LibraryID: fx.currentLibrary, ExpectedGeneration: 1, Selection: Selection{Mode: SelectionRecommended}, IdempotencyKey: "activate-inactive"}); !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("inactive Activate error = %v, want unavailable", err)
-		}
-	}
-	var before int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.library_derivative_policy_bindings WHERE library_id=$1::uuid`, fx.currentLibrary).Scan(&before); err != nil || before != 1 {
-		t.Fatalf("inactive binding count = %d, %v", before, err)
-	}
-
-	runtime, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeActor := mediaruntime.Actor{UserID: actor.UserID, SessionID: actor.SessionID, RequestID: actor.RequestID}
-	profile, err := runtime.StageProfile(ctx, runtimeActor, mediaruntime.ProfileInput{MediaStackIdentity: "policy54.integration", Limits: mediaruntime.Limits{
-		MaximumInspectionSourceBytes: mediaruntime.DefaultMaximumInspectionSourceBytes, MaximumSourcePixels: mediaruntime.DefaultMaximumSourcePixels,
-		MaximumSourceDimension: mediaruntime.DefaultMaximumSourceDimension, MaximumDerivativeBytes: mediaruntime.DefaultMaximumDerivativeBytes,
-		MaximumDecodeBytes: mediaruntime.DefaultMaximumDecodeBytes, MaximumActiveMediaJobs: mediaruntime.DefaultMaximumActiveMediaJobs, MaximumNativeThreadsPerJob: mediaruntime.DefaultMaximumNativeThreadsPerJob,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	facts := mediaruntime.CapabilityFacts{ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true, AVIFQualified: true, JPEGXLQualified: true, ICCQualified: true, RAWQualified: true}
-	validation, err := runtime.RecordValidation(ctx, runtimeActor, mediaruntime.ValidationInput{ProfileID: profile.ProfileID, ExpectedMediaStackIdentity: profile.MediaStackIdentity, Status: "ok", ArtifactDigest: testsupport.SyntheticMediaRuntimeArtifactDigest, Facts: facts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = runtime.Activate(ctx, runtimeActor, mediaruntime.ActivateInput{ExpectedGeneration: runtimeGeneration, ProfileID: profile.ProfileID, ValidationID: validation.ValidationID, Reason: "policy activation test"}); err != nil {
-		t.Fatal(err)
-	}
-
-	input := ActivationInput{LibraryID: fx.currentLibrary, ExpectedGeneration: 1, Selection: Selection{Mode: SelectionRecommended}, IdempotencyKey: "activate-runtime"}
+	input := ActivationInput{LibraryID: fx.currentLibrary, ExpectedGeneration: 1, Selection: Selection{Mode: SelectionRecommended}, IdempotencyKey: "activate-recommended"}
 	status, err := repository.Activate(ctx, actor, input)
 	if err != nil || status.State != StateActive || status.Generation != 2 || status.Selection == nil {
 		t.Fatalf("Activate = %#v, %v", status, err)
@@ -92,18 +54,14 @@ func TestLibraryDerivativePolicyActivationPinsRuntimePostgreSQL(t *testing.T) {
 	if err = insertUnscopedDerivativeOperation(ctx, pool, fx.currentLibrary, "unscoped-"+strconv.FormatInt(time.Now().UnixNano(), 36)); err == nil {
 		t.Fatal("unscoped automatic derivative operation was accepted")
 	}
-	if _, err = runtime.Activate(ctx, runtimeActor, mediaruntime.ActivateInput{ExpectedGeneration: runtimeGeneration + 1, ProfileID: profile.ProfileID, ValidationID: validation.ValidationID, Reason: "runtime changed"}); err != nil {
+	if _, err = repository.Activate(ctx, actor, ActivationInput{LibraryID: fx.currentLibrary, ExpectedGeneration: 2, Selection: Selection{Mode: SelectionAdvanced, PreferredFormat: FormatAVIF, JPEGCompatibility: JPEGCatalogue, FallbackFormats: []OutputFormat{FormatJPEG}, Quality: QualityBalanced}, IdempotencyKey: "activate-advanced"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET state='succeeded',finished_at=clock_timestamp() WHERE job_id=$1::uuid`, operationJob); err == nil {
-		t.Fatal("stale scoped derivative operation completed after runtime change")
+		t.Fatal("stale scoped derivative operation completed after the policy changed")
 	}
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET state='dead',finished_at=clock_timestamp() WHERE job_id=$1::uuid`, operationJob); err != nil {
 		t.Fatalf("stale scoped derivative operation could not be safely terminated: %v", err)
-	}
-	pending, err := repository.Status(ctx, actor, fx.currentLibrary)
-	if err != nil || pending.State != StatePendingActivation || pending.Generation != 2 {
-		t.Fatalf("status after runtime change = %#v, %v", pending, err)
 	}
 }
 

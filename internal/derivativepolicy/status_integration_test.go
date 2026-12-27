@@ -38,7 +38,7 @@ func TestLibraryDerivativePolicyStatusAuthorizationAndShapesPostgreSQL(t *testin
 
 	for _, actor := range []Actor{fixture.owner, fixture.manager} {
 		status, err := repository.Status(ctx, actor, fixture.currentLibrary)
-		if err != nil || status.State != StatePendingActivation || status.Selection == nil || status.Selection.Mode != SelectionRecommended || status.FutureAutomaticOutputsMax != 0 {
+		if err != nil || status.State != StateActive || status.Selection == nil || status.Selection.Mode != SelectionRecommended || status.FutureAutomaticOutputsMax != 0 {
 			t.Fatalf("v3 status for %+v = %+v, %v", actor, status, err)
 		}
 	}

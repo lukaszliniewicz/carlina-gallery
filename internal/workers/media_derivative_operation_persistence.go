@@ -148,9 +148,6 @@ func (worker *MediaWorker) recordDerivativeOperationPersistenceError(ctx, jobCon
 			Code: "media.derivative_store", Message: "media derivative could not be committed", Retryable: true,
 		}, summary)
 	}
-	if isMediaRuntimeStale(err) {
-		return worker.recordDerivativeOperationFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		return worker.acknowledgeDerivativeOperationCancellation(ctx, lease, summary)
 	}

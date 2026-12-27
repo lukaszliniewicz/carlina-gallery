@@ -833,9 +833,6 @@ func (repository *Repository) PublishDerivativeOperationTarget(
 		return fmt.Errorf("begin automatic derivative operation publication: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return err
-	}
 	if _, err := transaction.Exec(ctx, `
 		SELECT pg_advisory_xact_lock(hashtextextended('carlina.embedding-input:' || $1, 0))
 	`, target.RevisionID); err != nil {
@@ -987,9 +984,6 @@ func (repository *Repository) CompleteDerivativeOperation(ctx context.Context, l
 		return jobs.Job{}, fmt.Errorf("begin automatic derivative operation completion: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return jobs.Job{}, err
-	}
 	if _, err := validateDerivativeOperationCurrentness(ctx, transaction, lease, target, true); err != nil {
 		return jobs.Job{}, err
 	}

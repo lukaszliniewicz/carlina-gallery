@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,18 +14,9 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
-
-type staleMediaBatchRunner struct{ calls int }
-
-func (runner *staleMediaBatchRunner) RunOnce(context.Context, int) (workers.MediaSummary, error) {
-	runner.calls++
-	return workers.MediaSummary{}, mediaruntime.ErrStale
-}
 
 type errorMediaBatchRunner struct {
 	calls int
@@ -67,25 +59,7 @@ func TestUsageRequiresMediaWorkerLibRawCapabilityWrapper(t *testing.T) {
 	usage := stderr.String()
 	if !strings.Contains(usage, "galleryd worker media") || !strings.Contains(usage, "--vips-command PATH") ||
 		!strings.Contains(usage, "--vipsheader-command PATH") || !strings.Contains(usage, "--libraw-capabilities-command PATH") {
-		t.Fatalf("media worker usage does not require LibRaw wrapper: %s", usage)
-	}
-}
-
-func TestNormalizeMediaWorkerCommandsUsesOneCanonicalCommandTuple(t *testing.T) {
-	commands := normalizeMediaWorkerCommands("  /qualified/carlina-vips  ", " /qualified/carlina-vipsheader ",
-		" /qualified/carlina-libraw-capabilities ", " /qualified/srgb.icc ")
-	if commands.VIPS != "/qualified/carlina-vips" || commands.VIPSHeader != "/qualified/carlina-vipsheader" ||
-		commands.LibRawCapabilities != "/qualified/carlina-libraw-capabilities" || commands.ICCProfile != "/qualified/srgb.icc" || !commands.valid() {
-		t.Fatalf("normalized media worker commands = %#v", commands)
-	}
-	for _, commands := range []mediaWorkerCommands{
-		normalizeMediaWorkerCommands(" ", "header", "raw", ""),
-		normalizeMediaWorkerCommands("vips", " ", "raw", ""),
-		normalizeMediaWorkerCommands("vips", "header", " ", ""),
-	} {
-		if commands.valid() {
-			t.Fatalf("incomplete normalized command tuple was accepted: %#v", commands)
-		}
+		t.Fatalf("media worker usage does not name the image tools: %s", usage)
 	}
 }
 
@@ -263,29 +237,14 @@ func TestRunMediaWorkerRejectsInvalidArguments(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
 		{"--max-jobs", "0"}, {"--worker-id", " "}, {"--job-timeout", "0s"},
-		{"--poll-interval", "0s"}, {"--watch", "--json"}, {"--vips-command", " "},
-		// Runtime-owned media limits are retired from this command; accepting
-		// them would reintroduce a split authority with the guarded snapshot.
+		{"--poll-interval", "0s"}, {"--watch", "--json"},
+		// The limits for photos are fixed.
 		{"--decode-memory-mib", "512"}, {"--concurrency", "2"}, {"--max-pixels", "250000000"},
 		{"--max-dimension", "65535"}, {"unexpected"},
 	} {
 		if err := runMediaWorker(args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 			t.Errorf("runMediaWorker(%q) error = nil", args)
 		}
-	}
-}
-
-func TestRunMediaWorkerBatchesStopsCleanlyOnStaleRuntime(t *testing.T) {
-	runner := &staleMediaBatchRunner{}
-	var stdout bytes.Buffer
-	if err := runMediaWorkerBatches(context.Background(), runner, 1, true, 0, true, &stdout); err != nil {
-		t.Fatalf("runMediaWorkerBatches() error = %v", err)
-	}
-	if runner.calls != 1 {
-		t.Fatalf("RunOnce calls = %d, want exactly one after stale authority", runner.calls)
-	}
-	if got, want := stdout.String(), "{\n  \"state\": \"stale\"\n}\n"; got != want {
-		t.Fatalf("safe stale JSON = %q, want %q", got, want)
 	}
 }
 
@@ -296,7 +255,7 @@ func TestRunMediaWorkerBatchesPreservesMediaProcessingErrors(t *testing.T) {
 		cancelContext bool
 	}{
 		{name: "cancelled parent", cause: context.Canceled, cancelContext: true},
-		{name: "stale runtime", cause: mediaruntime.ErrStale},
+		{name: "failure", cause: io.ErrUnexpectedEOF},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -327,43 +286,6 @@ func TestRunMediaWorkerBatchesStopsCleanlyOnCancelledContext(t *testing.T) {
 	}
 	if runner.calls != 1 || stdout.Len() != 0 {
 		t.Fatalf("RunOnce calls = %d, stdout = %q; want one call and no output", runner.calls, stdout.String())
-	}
-}
-
-func TestQualifyMediaWorkerRuntimeRequiresExactReleaseFactsAndHeader(t *testing.T) {
-	snapshot := qualifiedMediaRuntimeSnapshot(t)
-	report := media.DoctorReport{Status: "ok", Suite: media.DoctorSuiteQuick,
-		Codecs:       []media.CodecProbe{{Name: "jpeg", Status: "ok"}, {Name: "webp", Status: "ok"}, {Name: "avif", Status: "ok"}, {Name: "jpeg-xl", Status: "ok"}},
-		ColorProfile: &media.ColorProfileProbe{Status: "ok"},
-		LibRaw:       media.LibRawProbe{CaptureMetadataContract: media.RawCaptureMetadataContract, Status: "ok", RAWEnabled: true, DCRawLoadRegistered: true, CompressedDNGSupported: true},
-	}
-	qualify := func(headerHealthy bool) bool {
-		return qualifyMediaWorkerRuntime(context.Background(), snapshot, media.DoctorOptions{VIPSConcurrency: 1}, "/qualified/carlina-vipsheader", mediaRuntimeChecks{
-			capture: func(context.Context, media.RuntimeArtifactOptions) (string, error) {
-				return snapshot.ArtifactDigest, nil
-			},
-			header: func(context.Context, string) bool { return headerHealthy },
-			probe:  func(context.Context, media.DoctorOptions) media.DoctorReport { return report },
-		})
-	}
-	if !qualify(true) {
-		t.Fatal("qualified release runtime was rejected")
-	}
-	if qualify(false) {
-		t.Fatal("unqualified vipsheader was accepted")
-	}
-	report.LibRaw.CaptureMetadataContract = ""
-	if qualify(true) {
-		t.Fatal("old helper without capture contract was accepted")
-	}
-	report.LibRaw.CaptureMetadataContract = media.RawCaptureMetadataContract
-	report.Codecs[0].Status = "error"
-	if qualify(true) {
-		t.Fatal("mismatched release facts were accepted")
-	}
-	snapshot.Profile.MediaStackIdentity = "other-media-stack"
-	if qualify(true) {
-		t.Fatal("wrong media stack identity was accepted")
 	}
 }
 

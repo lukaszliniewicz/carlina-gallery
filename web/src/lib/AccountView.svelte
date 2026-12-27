@@ -1450,14 +1450,11 @@
           <p class="settings-note" role="status">The current image-preparation policy is unavailable. Your account page remains available.</p>
         {:else if policyState.policy?.state === 'legacy'}
           <p class="settings-note">This library uses the legacy image-preparation policy. Its settings are shown as legacy and are not reinterpreted here.</p>
-        {:else if policyState.policy?.state === 'pending_activation' || policyState.policy?.state === 'active'}
+        {:else if policyState.policy?.state === 'active'}
           {@const currentPolicy = policyState.policy}
           {@const draft = libraryPolicyDraft(membership.library_id, currentPolicy)}
-          <p class="library-policy-summary"><strong>{currentPolicy.state === 'pending_activation' ? 'Pending activation' : 'Active choices'}</strong> {currentPolicy.selection.mode === 'recommended' ? 'JPEG initial previews · AVIF preferred browsing' : `${currentPolicy.selection.preferred_format === 'jxl' ? 'JPEG XL' : currentPolicy.selection.preferred_format.toUpperCase()} previews from the start`}</p>
+          <p class="library-policy-summary"><strong>Active choices</strong> {currentPolicy.selection.mode === 'recommended' ? 'JPEG initial previews · AVIF preferred browsing' : `${currentPolicy.selection.preferred_format === 'jxl' ? 'JPEG XL' : currentPolicy.selection.preferred_format.toUpperCase()} previews from the start`}</p>
           <p class="settings-note">Controls the formats used when previews are prepared. Follow and refine adds preferred versions after initial previews are ready; coverage and custom outputs are configured below. This does not start a whole-library conversion.</p>
-          {#if currentPolicy.state === 'pending_activation'}
-            <p class="settings-note">This choice is waiting for explicit activation. A runtime change can place a previous choice back in this state; activate it again after qualification.</p>
-          {/if}
           <details class="library-policy-details">
             <summary>Format and size details</summary>
             <p class="settings-note">{summarizeLibraryDerivativePolicy(currentPolicy)}</p>
@@ -1467,7 +1464,7 @@
           </dl>
           </details>
           <details class="library-policy-editor">
-            <summary>{currentPolicy.state === 'active' ? 'Deliberately change image preparation' : 'Choose image preparation'}</summary>
+            <summary>Change image preparation</summary>
             <div class="library-policy-editor-body">
               <fieldset class="library-policy-mode" disabled={policyState.activating}>
                 <legend>Policy</legend>
@@ -1508,26 +1505,23 @@
               {/if}
               {#if policyState.activationError}<p class="settings-note" role="alert">{policyState.activationError}</p>{/if}
               <button class="primary-action" type="button" onclick={() => activateLibraryPolicy(membership.library_id, currentPolicy.generation, draft)} disabled={policyState.activating}>
-                {policyState.activating ? 'Activating…' : 'Activate explicitly'}
+                {policyState.activating ? 'Saving…' : 'Save'}
               </button>
             </div>
           </details>
-          {#if derivativePreparationEnabled && currentPolicy.state === 'active'}
+          {#if derivativePreparationEnabled}
             <LibraryDerivativePreparation
               membership={membership}
               csrfToken={auth.csrf_token}
-              policyState={currentPolicy.state}
               onstatuschange={(nextStatus) => replaceLibraryPreparationStatus(membership.library_id, nextStatus)}
             />
           {/if}
-          {#if currentPolicy.state === 'active'}
-            <BackgroundPregeneration
-              membership={membership}
-              csrfToken={auth.csrf_token}
-              policy={currentPolicy}
-              onstatuschange={(nextStatus) => replaceBackgroundPreparationStatus(membership.library_id, nextStatus)}
-            />
-          {/if}
+          <BackgroundPregeneration
+            membership={membership}
+            csrfToken={auth.csrf_token}
+            policy={currentPolicy}
+            onstatuschange={(nextStatus) => replaceBackgroundPreparationStatus(membership.library_id, nextStatus)}
+          />
         {/if}
       </article>
     {/each}

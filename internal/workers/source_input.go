@@ -77,8 +77,6 @@ func (worker *MediaWorker) acknowledgeMediaSourceInputCancellation(lease jobs.Le
 
 func mediaSourceInputAcquireFailure(err error) jobs.Failure {
 	switch {
-	case isMediaRuntimeStale(err):
-		return mediaRuntimeStaleFailure()
 	case errors.Is(err, catalog.ErrSourceAuthorityLost), errors.Is(err, catalog.ErrNotFound),
 		errors.Is(err, catalog.ErrInvalidSourceInput), errors.Is(err, catalog.ErrSourceVersionChanged),
 		errors.Is(err, catalog.ErrDerivativeTargetStale), errors.Is(err, catalog.ErrConfigurationConflict):

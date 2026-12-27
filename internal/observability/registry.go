@@ -19,9 +19,7 @@ type Stage string
 
 const (
 	StartupRuntime     Stage = "startup_runtime"
-	StartupArtifacts   Stage = "startup_artifacts"
-	StartupHeader      Stage = "startup_header"
-	StartupCodecs      Stage = "startup_codecs"
+	StartupTools       Stage = "startup_tools"
 	JobClaim           Stage = "job_claim"
 	InputHold          Stage = "input_hold"
 	SourceStage        Stage = "source_stage"
@@ -118,7 +116,7 @@ func FromContext(ctx context.Context) *Registry {
 }
 func stageLabel(stage Stage) string {
 	switch stage {
-	case StartupRuntime, StartupArtifacts, StartupHeader, StartupCodecs, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaDerivative, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
+	case StartupRuntime, StartupTools, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaDerivative, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
 		return string(stage)
 	}
 	return "other"

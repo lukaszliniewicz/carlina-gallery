@@ -37,7 +37,7 @@ func TestDerivativePolicyRouteProjectsSafeActiveAndLegacyStates(t *testing.T) {
 		t.Fatalf("actor = %+v", service.actor)
 	}
 	service.status = derivativepolicy.Status{
-		State:                     derivativepolicy.StatePendingActivation,
+		State:                     derivativepolicy.StateActive,
 		Generation:                1,
 		Selection:                 &derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended},
 		FutureAutomaticOutputsMax: 0,
@@ -46,9 +46,9 @@ func TestDerivativePolicyRouteProjectsSafeActiveAndLegacyStates(t *testing.T) {
 	}
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-	want = `{"state":"pending_activation","generation":1,"selection":{"mode":"recommended"},"future_automatic_outputs_max":0,"future_storage_estimate":"media_required","future_duration_estimate":"measurements_required"}` + "\n"
+	want = `{"state":"active","generation":1,"selection":{"mode":"recommended"},"future_automatic_outputs_max":0,"future_storage_estimate":"media_required","future_duration_estimate":"measurements_required"}` + "\n"
 	if response.Code != http.StatusOK || response.Body.String() != want {
-		t.Fatalf("pending v3 status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("first v3 status=%d body=%s", response.Code, response.Body.String())
 	}
 	service.status = derivativepolicy.Status{State: derivativepolicy.StateLegacy, Generation: 1}
 	response = httptest.NewRecorder()

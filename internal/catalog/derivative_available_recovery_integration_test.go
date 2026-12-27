@@ -12,12 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -339,7 +337,7 @@ func TestDerivativeAvailableRecoveryRejectsConflictingBlobPostgreSQL(t *testing.
 }
 
 func TestDerivativeAvailableRecoveryPublicationFencesPostgreSQL(t *testing.T) {
-	for _, scenario := range []string{"focal", "binding", "source", "runtime", "lease"} {
+	for _, scenario := range []string{"focal", "binding", "source", "lease"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newDerivativeAvailableRecoveryFixture(t, scenario == "source")
 			initial, err := f.scheduleGroup()
@@ -368,19 +366,10 @@ func TestDerivativeAvailableRecoveryPublicationFencesPostgreSQL(t *testing.T) {
 			case "focal":
 				_, err = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, target.AssetID)
 			case "binding":
-				reactivateMediaRuntimePolicyFixture(t, f.ctx, f.pool, target.LibraryID, testsupport.Schema54Suffix("recovery-binding"))
+				reactivatePolicyFixture(t, f.ctx, f.pool, target.LibraryID, testsupport.Schema54Suffix("recovery-binding"))
 			case "source":
 				_, err = f.pool.Exec(f.ctx, `UPDATE carlina.source_grants SET state='revoked',revoked_at=clock_timestamp() WHERE source_grant_id=$1::uuid`, f.fixture.SourceGrantID)
 				wantErr = ErrSourceAuthorityLost
-			case "runtime":
-				// Use the actual transaction fence with a noncurrent generation;
-				// no fabricated runtime validation or shared activation mutation.
-				stale := f.snapshot
-				stale.ActivationGeneration++
-				f.repository.SetMediaRuntimeFence(func(ctx context.Context, tx pgx.Tx) error {
-					return f.runtime.CheckActiveInTransaction(ctx, tx, stale)
-				})
-				wantErr = mediaruntime.ErrStale
 			case "lease":
 				_, err = f.pool.Exec(f.ctx, `UPDATE carlina.jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE job_id=$1::uuid`, recoveryClaim.ID)
 				wantErr = jobs.ErrLeaseLost
@@ -414,8 +403,6 @@ type derivativeAvailableRecoveryFixture struct {
 	target     InspectionTarget
 	scope      derivativePolicyScope
 	plan       []derivativeVariant
-	runtime    *mediaruntime.Repository
-	snapshot   mediaruntime.Snapshot
 }
 
 func newDerivativeAvailableRecoveryFixture(t *testing.T, source bool) *derivativeAvailableRecoveryFixture {
@@ -447,7 +434,7 @@ func newDerivativeAvailableRecoveryFixture(t *testing.T, source bool) *derivativ
 	if source {
 		revisionID = fixture.SourceRevisionID
 	}
-	target := inspectionTargetForRuntimeAcceptance(t, ctx, pool, revisionID)
+	target := inspectionTargetFixture(t, ctx, pool, revisionID)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -476,21 +463,9 @@ func newDerivativeAvailableRecoveryFixture(t *testing.T, source bool) *derivativ
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	runtimeRepository, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := runtimeRepository.ResolveActive(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository.SetMediaRuntimeFence(func(ctx context.Context, tx pgx.Tx) error {
-		return runtimeRepository.CheckActiveInTransaction(ctx, tx, snapshot)
-	})
 	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, revisionID)
 	return &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository,
-		jobs: jobRepository, store: store, fixture: fixture, target: target, scope: scope, plan: plan,
-		runtime: runtimeRepository, snapshot: snapshot}
+		jobs: jobRepository, store: store, fixture: fixture, target: target, scope: scope, plan: plan}
 }
 
 func (f *derivativeAvailableRecoveryFixture) scheduleGroup() (derivativeOperationScheduleResult, error) {
@@ -686,4 +661,43 @@ func (f *derivativeAvailableRecoveryFixture) concurrentGroups(t *testing.T) []de
 		t.Fatalf("reconciler result count=%d, want 2", len(collected))
 	}
 	return collected
+}
+
+func reactivatePolicyFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, suffix string) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var policyID string
+	if err := tx.QueryRow(ctx, `SELECT derivative_policy_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&policyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testsupport.ActivateTypedBindingFixtureTx(ctx, tx, libraryID, policyID, suffix); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertDerivativeUnpublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool, derivativeID, jobID string) {
+	t.Helper()
+	var blobID *string
+	if err := pool.QueryRow(ctx, `SELECT blob_id::text FROM carlina.derivatives WHERE derivative_id=$1::uuid`, derivativeID).Scan(&blobID); err != nil {
+		t.Fatal(err)
+	}
+	if blobID != nil {
+		t.Fatalf("stale derivative retained blob %q", *blobID)
+	}
+	if jobID != "" {
+		var state string
+		if err := pool.QueryRow(ctx, `SELECT state FROM carlina.jobs WHERE job_id=$1::uuid`, jobID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state != "running" {
+			t.Fatalf("stale derivative job state=%s, want running", state)
+		}
+	}
 }

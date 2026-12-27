@@ -160,19 +160,17 @@ func insertInitialLibraryAudit(ctx context.Context, transaction pgx.Tx, actorUse
 	return eventID, nil
 }
 
-// publishInitialLibraryDerivativePolicyBinding establishes the one allowed
-// schema-52 application publication: an audited, unvalidated generation-one
-// initial policy fact. Later activation/rollback is deliberately unavailable
-// until shared media-runtime validation exists.
+// publishInitialLibraryDerivativePolicyBinding records the image policy that
+// was chosen when the library was created. It applies at once.
 func publishInitialLibraryDerivativePolicyBinding(ctx context.Context, transaction pgx.Tx, libraryID, policyID, definitionDigest,
 	actorUserID, actorSessionID string, auditEventID int64,
 ) error {
 	var bindingID string
 	err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.library_derivative_policy_bindings
-			(library_id, generation, policy_id, policy_definition_digest, origin, activation_validation_state,
+			(library_id, generation, policy_id, policy_definition_digest, origin,
 			 actor_user_id, actor_session_id, audit_event_id)
-		VALUES ($1::uuid, 1, $2::uuid, $3, 'initial', 'unvalidated', $4::uuid, $5::uuid, $6)
+		VALUES ($1::uuid, 1, $2::uuid, $3, 'initial', $4::uuid, $5::uuid, $6)
 		RETURNING binding_id::text`, libraryID, policyID, definitionDigest, actorUserID, actorSessionID, auditEventID).Scan(&bindingID)
 	if err != nil {
 		return fmt.Errorf("publish initial-library derivative binding: %w", err)

@@ -334,9 +334,6 @@ func (worker *MediaWorker) completeDerivativeOperation(
 	publishContext, finishPublish := observability.Start(ctx, observability.MediaPublish)
 	completed, err := worker.catalog.CompleteDerivativeOperation(publishContext, lease, target)
 	finishPublish(observability.OutcomeForError(err))
-	if isMediaRuntimeStale(err) {
-		return worker.recordDerivativeOperationFailure(ctx, lease, mediaRuntimeStaleFailure(), summary)
-	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		return worker.acknowledgeDerivativeOperationCancellation(ctx, lease, summary)
 	}

@@ -11,7 +11,7 @@ import { summarizeDerivativePolicy } from './onboarding-preview';
 export type LibraryDerivativePolicyStatus =
   | { state: 'legacy'; generation: number }
   | {
-      state: 'pending_activation' | 'active';
+      state: 'active';
       generation: number;
       selection: DerivativePolicySelection;
       future_automatic_outputs_max: number;
@@ -91,7 +91,7 @@ export function isLibraryDerivativePolicyStatus(value: unknown): value is Librar
   if (value.state === 'legacy') {
     return hasExactKeys(value, ['state', 'generation']) && isPositiveSafeInteger(value.generation);
   }
-  if (value.state !== 'pending_activation' && value.state !== 'active') return false;
+  if (value.state !== 'active') return false;
   if (!hasExactKeys(value, [
     'state',
     'generation',

@@ -13,12 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -520,7 +518,7 @@ func TestFiniteDerivativePreparationPostgreSQL(t *testing.T) {
 		}
 	})
 	for _, mode := range []string{"policy", "single_preview_quick"} {
-		for _, change := range []string{"focal", "revision", "blob", "membership", "auth_revision", "policy", "runtime"} {
+		for _, change := range []string{"focal", "revision", "blob", "membership", "auth_revision", "policy"} {
 			t.Run(mode+"_currentness_"+change, func(t *testing.T) {
 				f := newFinitePreparationFixture(t, ctx, pool, 1, derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
 				f.startMode(t, mode)
@@ -542,8 +540,6 @@ func TestFiniteDerivativePreparationPostgreSQL(t *testing.T) {
 						t.Fatal(e)
 					}
 					_, err = p.Activate(ctx, derivativepolicy.Actor{UserID: f.actor.UserID, SessionID: f.actor.SessionID, CSRFHash: f.actor.CSRFHash, RequestID: "finite-policy-drift"}, derivativepolicy.ActivationInput{LibraryID: f.library, ExpectedGeneration: 2, Selection: derivativepolicy.Selection{Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJPEG, JPEGCompatibility: derivativepolicy.JPEGOnDemand, Quality: derivativepolicy.QualityBalanced}, IdempotencyKey: "policy-drift"})
-				case "runtime":
-					_, err = testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("rt"))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -553,7 +549,7 @@ func TestFiniteDerivativePreparationPostgreSQL(t *testing.T) {
 				if e := pool.QueryRow(ctx, `SELECT phase FROM carlina.library_derivative_preparation_refinement_plans WHERE run_id=$1::uuid`, f.run).Scan(&phase); e != nil {
 					t.Fatal(e)
 				}
-				if change == "policy" || change == "runtime" {
+				if change == "policy" {
 					if phase != "superseded" {
 						t.Fatalf("phase=%s", phase)
 					}
@@ -571,7 +567,7 @@ func TestFiniteDerivativePreparationPostgreSQL(t *testing.T) {
 		}
 
 	}
-	t.Run("individual_initial_reuse_and_final_only_runtime_invalidation", func(t *testing.T) {
+	t.Run("individual_initial_reuse_and_final_only_policy_invalidation", func(t *testing.T) {
 		f := newFinitePreparationFixture(t, ctx, pool, 1, derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
 		f.publishInitialDirect(t)
 		f.start(t)
@@ -588,18 +584,16 @@ func TestFiniteDerivativePreparationPostgreSQL(t *testing.T) {
 		if r := f.readiness(t); r.FinalReady != 1 || r.Phase != "completed" {
 			t.Fatalf("final-only readiness=%+v", r)
 		}
-		if _, e := testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("rt")); e != nil {
-			t.Fatal(e)
-		}
+		reactivatePolicyFixture(t, ctx, pool, f.library, testsupport.Schema54Suffix("rt"))
 		if r := f.readiness(t); r.State != "refreshing" || r.FinalReady != 0 || r.InitialReady != 0 {
-			t.Fatalf("runtime change retained final-only counts=%+v", r)
+			t.Fatalf("policy change retained final-only counts=%+v", r)
 		}
 		if e := f.repository.ReconcileDerivativePreparationRefinement(ctx, 256); e != nil {
 			t.Fatal(e)
 		}
 		f.step(t)
 		if r := f.readiness(t); r.Phase != "superseded" || r.FinalReady != 0 {
-			t.Fatalf("runtime drift=%+v", r)
+			t.Fatalf("policy drift=%+v", r)
 		}
 	})
 	t.Run("source_selection_withdrawal_is_stale", func(t *testing.T) {
@@ -748,15 +742,6 @@ func newFinitePreparationFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := mediaruntime.NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := runtime.ResolveActive(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository.SetMediaRuntimeFence(func(ctx context.Context, tx pgx.Tx) error { return runtime.CheckActiveInTransaction(ctx, tx, snapshot) })
 	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -932,7 +917,7 @@ func (f *finitePreparationFixture) assertTargets(t *testing.T, initial, final []
 
 func (f *finitePreparationFixture) publishInitialDirect(t *testing.T) {
 	t.Helper()
-	target := inspectionTargetForRuntimeAcceptance(t, f.ctx, f.pool, f.assets[0].RevisionID)
+	target := inspectionTargetFixture(t, f.ctx, f.pool, f.assets[0].RevisionID)
 	tx, e := f.pool.Begin(f.ctx)
 	if e != nil {
 		t.Fatal(e)
@@ -1054,7 +1039,7 @@ func (f *finitePreparationFixture) stepBase(t *testing.T) {
 
 func (f *finitePreparationFixture) queueLegacyInitial(t *testing.T) (string, string) {
 	t.Helper()
-	target := inspectionTargetForRuntimeAcceptance(t, f.ctx, f.pool, f.assets[0].RevisionID)
+	target := inspectionTargetFixture(t, f.ctx, f.pool, f.assets[0].RevisionID)
 	tx, e := f.pool.Begin(f.ctx)
 	if e != nil {
 		t.Fatal(e)

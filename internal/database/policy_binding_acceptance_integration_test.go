@@ -162,7 +162,7 @@ func insertInitialFixture(t *testing.T, ctx context.Context, p *pgxpool.Pool, ke
 	}
 	// Keep the audit witness; a viewer membership remains deliberately
 	// insufficient for schema-52 initial publication.
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,activation_validation_state,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial','unvalidated',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, f.libraryID, policyID, digest, f.userID, f.sessionID, auditID).Scan(&f.bindingID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, f.libraryID, policyID, digest, f.userID, f.sessionID, auditID).Scan(&f.bindingID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_derivative_policy_states(library_id,current_binding_id,generation,policy_id,policy_definition_digest) VALUES($1::uuid,$2::uuid,1,$3::uuid,$4)`, f.libraryID, f.bindingID, policyID, digest); err != nil {
@@ -178,12 +178,12 @@ func assertBackfilledBinding(t *testing.T, ctx context.Context, p *pgxpool.Pool,
 	t.Helper()
 	var bindingID string
 	var generation int64
-	var gotPolicy, gotDigest, origin, state string
-	if err := p.QueryRow(ctx, `SELECT binding_id::text,generation,policy_id::text,policy_definition_digest,origin,activation_validation_state FROM carlina.library_derivative_policy_current WHERE library_id=$1::uuid`, libraryID).Scan(&bindingID, &generation, &gotPolicy, &gotDigest, &origin, &state); err != nil {
+	var gotPolicy, gotDigest, origin string
+	if err := p.QueryRow(ctx, `SELECT binding_id::text,generation,policy_id::text,policy_definition_digest,origin FROM carlina.library_derivative_policy_current WHERE library_id=$1::uuid`, libraryID).Scan(&bindingID, &generation, &gotPolicy, &gotDigest, &origin); err != nil {
 		t.Fatal(err)
 	}
-	if generation != 1 || gotPolicy != policyID || gotDigest != digest || origin != "migration" || state != "unvalidated" {
-		t.Fatalf("backfilled binding = (%d,%q,%q,%q,%q)", generation, gotPolicy, gotDigest, origin, state)
+	if generation != 1 || gotPolicy != policyID || gotDigest != digest || origin != "migration" {
+		t.Fatalf("backfilled binding = (%d,%q,%q,%q)", generation, gotPolicy, gotDigest, origin)
 	}
 	return bindingID
 }
@@ -248,7 +248,7 @@ func assertMissingStateFails(t *testing.T, ctx context.Context, p *pgxpool.Pool,
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.audit_events(actor_user_id,actor_session_id,library_id,event_type,subject_type,subject_id,outcome,request_id,details) VALUES($1::uuid,$2::uuid,$3::uuid,'identity.initial_library_created','library',$3::uuid::text,'success',$4,'{}'::jsonb) RETURNING event_id`, userID, sessionID, libraryID, key).Scan(&auditID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,activation_validation_state,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial','unvalidated',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err == nil {
@@ -502,7 +502,7 @@ func assertAuthorityInterleavings(t *testing.T, ctx context.Context, p *pgxpool.
 			if err := publication.QueryRow(ctx, `INSERT INTO carlina.audit_events(actor_user_id,actor_session_id,library_id,event_type,subject_type,subject_id,outcome,request_id,details) VALUES($1::uuid,$2::uuid,$3::uuid,'identity.initial_library_created','library',$3::uuid::text,'success',$4,'{}'::jsonb) RETURNING event_id`, userID, sessionID, libraryID, key).Scan(&auditID); err != nil {
 				t.Fatal(err)
 			}
-			if err := publication.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,activation_validation_state,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial','unvalidated',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
+			if err := publication.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := publication.Exec(ctx, `INSERT INTO carlina.library_derivative_policy_states(library_id,current_binding_id,generation,policy_id,policy_definition_digest) VALUES($1::uuid,$2::uuid,1,$3::uuid,$4)`, libraryID, bindingID, policyID, digest); err != nil {
@@ -549,7 +549,7 @@ func assertRepeatableReadMembershipInterleaving(t *testing.T, ctx context.Contex
 		t.Fatal(err)
 	}
 	var bindingID string
-	if err := publication.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,activation_validation_state,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial','unvalidated',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
+	if err := publication.QueryRow(ctx, `INSERT INTO carlina.library_derivative_policy_bindings(library_id,generation,policy_id,policy_definition_digest,origin,actor_user_id,actor_session_id,audit_event_id) VALUES($1::uuid,1,$2::uuid,$3,'initial',$4::uuid,$5::uuid,$6) RETURNING binding_id::text`, libraryID, policyID, digest, userID, sessionID, auditID).Scan(&bindingID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := publication.Exec(ctx, `INSERT INTO carlina.library_derivative_policy_states(library_id,current_binding_id,generation,policy_id,policy_definition_digest) VALUES($1::uuid,$2::uuid,1,$3::uuid,$4)`, libraryID, bindingID, policyID, digest); err != nil {

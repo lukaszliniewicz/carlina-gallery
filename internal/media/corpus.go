@@ -90,7 +90,13 @@ func readICCProfile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := openRuntimeArtifactFile(canonical)
+	// Opening a pipe would wait for its writer, so look before opening.
+	if information, err := os.Stat(canonical); err != nil {
+		return nil, err
+	} else if !information.Mode().IsRegular() {
+		return nil, errors.New("ICC profile is not a regular file")
+	}
+	file, err := os.Open(canonical)
 	if err != nil {
 		return nil, err
 	}

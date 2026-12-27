@@ -102,9 +102,6 @@ func (repository *Repository) AcquireRevisionSourceInput(
 		return RevisionSourceInput{}, fmt.Errorf("begin revision source input acquisition: %w", err)
 	}
 	defer rollback(transaction)
-	if err := repository.checkMediaRuntime(ctx, transaction); err != nil {
-		return RevisionSourceInput{}, err
-	}
 	assetID, libraryID, err := discoverRevisionSourceIdentity(ctx, transaction, revisionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevisionSourceInput{}, ErrNotFound
