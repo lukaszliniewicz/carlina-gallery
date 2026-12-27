@@ -1173,30 +1173,8 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,pending_paths,started_by,state,completed_at,source_binding_id,selection_policy_id,selection_generation,selection_digest,authority_revision) VALUES($1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp(),$3::uuid,$4::uuid,1,'e546332b72dbb9c048b90c8b99e22f228607fab3f96ac288c6925b69a80387ff',1) RETURNING scan_id::text`, grantID, base.UserID, bindingID, policyID).Scan(&scanID); err != nil {
 		t.Fatal(err)
 	}
-	var objectID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,permissions,seen_scan_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'fileid:remote-file-17','fileid','/Photos/a.jpg','a.jpg',false,'image/jpeg','"etag"',11,'RDNVCKD',$5::uuid) RETURNING source_object_id::text`, grantID, connectorID, base.LibraryID, bindingID, scanID).Scan(&objectID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,connector_account_id,source_binding_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid)`, objectID, grantID, connectorID, bindingID, base.LibraryID, base.AssetID); err != nil {
-		t.Fatal(err)
-	}
-	var materializationJob, inspectionJob string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('source','source.materialize','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&materializationJob); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('source','source.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&inspectionJob); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"etag"',11,'image/jpeg','cached',$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::uuid,(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=$9::uuid),(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=$10::uuid),(SELECT source_filename FROM carlina.asset_revisions WHERE revision_id=$7::uuid),(SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id=$7::uuid),clock_timestamp())`, objectID, base.AssetID, base.LibraryID, base.UserID, materializationJob, base.BlobID, base.RevisionID, inspectionJob, bindingID, policyID); err != nil {
-		t.Fatal(err)
-	}
-	var materializationCount int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM carlina.source_materializations WHERE source_object_id=$1::uuid AND asset_id=$2::uuid`, objectID, base.AssetID).Scan(&materializationCount); err != nil {
-		t.Fatal(err)
-	}
-	if materializationCount != 1 {
-		t.Fatalf("nextcloud fixture materialization count=%d, want 1", materializationCount)
-	}
+	fixture := nextcloudMutationFixture{mutationFixture: base, ConnectorID: connectorID, GrantID: grantID, BindingID: bindingID, CredentialID: credentialID, SelectionID: policyID}
+	fixture.ObjectID = attachNextcloudFile(t, ctx, tx, fixture, scanID, "remote-file-17", "a.jpg")
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1213,5 +1191,27 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 	if _, err = pool.Exec(ctx, `UPDATE carlina.jobs SET priority=-32768 WHERE queue='source' AND kind='source.mutation' AND state='queued'`); err != nil {
 		t.Fatal(err)
 	}
-	return nextcloudMutationFixture{mutationFixture: base, ConnectorID: connectorID, GrantID: grantID, BindingID: bindingID, ObjectID: objectID, CredentialID: credentialID, SelectionID: policyID}
+	return fixture
+}
+
+// attachNextcloudFile makes the photo of a fixture the imported copy of a file
+// in /Photos.
+func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nextcloudMutationFixture, scanID, fileID, name string) (objectID string) {
+	t.Helper()
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,permissions,seen_scan_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'fileid:'||$6,'fileid','/Photos/'||$7,$7,false,'image/jpeg','"etag"',11,'RDNVCKD',$5::uuid) RETURNING source_object_id::text`, photo.GrantID, photo.ConnectorID, photo.LibraryID, photo.BindingID, scanID, fileID, name).Scan(&objectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,connector_account_id,source_binding_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid)`, objectID, photo.GrantID, photo.ConnectorID, photo.BindingID, photo.LibraryID, photo.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	jobIDs := make([]string, 2)
+	for index, kind := range []string{"source.materialize", "source.inspect"} {
+		if err := tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('source',$1,'succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`, kind).Scan(&jobIDs[index]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"etag"',11,'image/jpeg','cached',$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::uuid,(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=$9::uuid),(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=$10::uuid),(SELECT source_filename FROM carlina.asset_revisions WHERE revision_id=$7::uuid),(SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id=$7::uuid),clock_timestamp())`, objectID, photo.AssetID, photo.LibraryID, photo.UserID, jobIDs[0], photo.BlobID, photo.RevisionID, jobIDs[1], photo.BindingID, photo.SelectionID); err != nil {
+		t.Fatal(err)
+	}
+	return objectID
 }

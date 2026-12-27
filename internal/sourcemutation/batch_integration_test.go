@@ -430,6 +430,52 @@ func TestSourceMutationBatchMixedTargetsRemainIndependentPostgreSQL(t *testing.T
 	}
 }
 
+func TestSeveralNextcloudPhotosGoToTheTrashTogether(t *testing.T) {
+	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
+	first := insertNextcloudMutationFixture(t, ctx, pool, "batch-nextcloud")
+	second := first
+	second.mutationFixture = insertMutationAssetInLibrary(t, ctx, pool, first.mutationFixture, "batch-nextcloud-second")
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE carlina.asset_revisions SET source_filename='b.jpg',source_modified_at=NULL WHERE revision_id=$1::uuid`, second.RevisionID); err != nil {
+			return err
+		}
+		var scanID string
+		if err := tx.QueryRow(ctx, `SELECT seen_scan_id::text FROM carlina.source_objects WHERE source_object_id=$1::uuid`, first.ObjectID).Scan(&scanID); err != nil {
+			return err
+		}
+		second.ObjectID = attachNextcloudFile(t, ctx, tx, second, scanID, "remote-file-18", "b.jpg")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := repository.StartBatch(ctx, first.Actor, BatchInput{IdempotencyKey: "batch-nextcloud-start", Items: []BatchItemInput{
+		{AssetID: first.AssetID, ExpectedRevisionID: first.RevisionID},
+		{AssetID: second.AssetID, ExpectedRevisionID: second.RevisionID},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.ProcessSourceMutationBatch(ctx, claimBatchJob(t, ctx, jobRepository, "batch-nextcloud")); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := repository.BatchStatus(ctx, first.Actor, started.BatchID); err != nil || status.Issued != 2 || status.Failed != 0 {
+		t.Fatalf("batch of two photos = %+v, %v", status, err)
+	}
+	// The first photo still reaches the trash after the second was asked for.
+	operations := photoOperations{t: t, ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, photo: first}
+	for _, photo := range []nextcloudMutationFixture{first, second} {
+		var mutationID string
+		if err := pool.QueryRow(ctx, `SELECT mutation_id::text FROM carlina.source_mutation_intents WHERE asset_id=$1::uuid`, photo.AssetID).Scan(&mutationID); err != nil {
+			t.Fatal(err)
+		}
+		operations.run(mutationID, holdTerminalAdapter{})
+		if got := directLifecycleState(t, ctx, pool, photo.AssetID); got.state != string(Trashed) {
+			t.Fatalf("a photo of the batch is %s, want trashed", got.state)
+		}
+	}
+}
+
 func claimBatchJob(t *testing.T, ctx context.Context, repository *jobs.Repository, workerID string) jobs.Job {
 	t.Helper()
 	job, found, err := repository.ClaimKind(ctx, "source", BatchJobKind, workerID)
