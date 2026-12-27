@@ -238,3 +238,97 @@ func reconnect(t *testing.T, ctx context.Context, pool *pgxpool.Pool, accounts *
 		t.Fatalf("connect again = %+v, %v, want account %s", account, err, photo.ConnectorID)
 	}
 }
+
+// lookedUp is an operation whose answer got lost, so its password is needed.
+func lookedUp(t *testing.T, label string) (operations photoOperations, accounts *identity.Repository, mutation string) {
+	t.Helper()
+	operations = openPhotoOperations(t, label)
+	mutation = operations.request(Trash, 0)
+	operations.run(mutation, &acceptanceNextcloudAdapter{executeErr: ErrRemoteTruthUncertain})
+	return operations, openAccounts(t, operations.pool), mutation
+}
+
+func (o photoOperations) credentialState() (state string) {
+	o.t.Helper()
+	if err := o.pool.QueryRow(o.ctx, `SELECT state FROM carlina.connector_credentials WHERE credential_id = $1::uuid`,
+		o.photo.CredentialID).Scan(&state); err != nil {
+		o.t.Fatal(err)
+	}
+	return state
+}
+
+// Somebody deletes the app password in Nextcloud and connects the account
+// again. The old password is kept for the operation, but opens nothing.
+func TestARejectedPasswordGivesWayToTheNewOne(t *testing.T) {
+	operations, accounts, mutation := lookedUp(t, "rejected")
+	ctx := operations.ctx
+	forget := func(server NextcloudMutationPublication) error {
+		return accounts.ForgetRejectedNextcloudPassword(ctx, server, operations.photo.CredentialID)
+	}
+	if err := forget(testNextcloudMutationPublication{}); err != nil || operations.credentialState() != "active" {
+		t.Fatalf("the password that the account still uses is %s, %v", operations.credentialState(), err)
+	}
+	session := identity.Session{ID: operations.photo.Actor.SessionID, User: identity.User{ID: operations.photo.UserID}}
+	// The fixture has no password that could be opened, so connect twice.
+	if _, err := operations.pool.Exec(ctx, `
+		UPDATE carlina.connector_credentials SET state = 'superseded', revoked_at = clock_timestamp() WHERE credential_id = $1::uuid`,
+		operations.photo.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	reconnect(t, ctx, operations.pool, accounts, session, operations.photo, "https://nextcloud.example.test")
+
+	if err := forget(failingTestNextcloudMutationPublication{err: errors.New("another address")}); err == nil || operations.credentialState() != "superseded" {
+		t.Fatalf("after the answer of another server the password is %s, %v", operations.credentialState(), err)
+	}
+	if err := forget(testNextcloudMutationPublication{}); err != nil || operations.credentialState() != "revoked" {
+		t.Fatalf("the rejected password is %s, %v", operations.credentialState(), err)
+	}
+	operations.run(mutation, accountAdapter{accounts: accounts, trace: true})
+	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
+}
+
+// Nobody can ask Nextcloud about an operation without the account. That must
+// not keep a person from leaving, nor the password from being deleted.
+func TestAnOperationEndsWithItsAccount(t *testing.T) {
+	for name, leave := range map[string]func(photoOperations, *identity.Repository) error{
+		"disconnected after Nextcloud rejected the password": func(o photoOperations, accounts *identity.Repository) error {
+			if _, err := o.pool.Exec(o.ctx, `UPDATE carlina.connector_accounts SET state = 'reauthorization_required'`); err != nil {
+				return err
+			}
+			session := identity.Session{ID: o.photo.Actor.SessionID, User: identity.User{ID: o.photo.UserID}}
+			return accounts.RevokeNextcloudConnector(o.ctx, session, o.photo.ConnectorID, "leave")
+		},
+		"user disabled": func(o photoOperations, accounts *identity.Repository) error {
+			var administratorID string
+			if err := o.pool.QueryRow(o.ctx, `
+				INSERT INTO carlina.users (username, display_name, system_role) VALUES ('leave-admin', 'Administrator', 'admin')
+				RETURNING user_id::text`).Scan(&administratorID); err != nil {
+				return err
+			}
+			if _, err := o.pool.Exec(o.ctx, `
+				INSERT INTO carlina.library_memberships (library_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`,
+				o.photo.LibraryID, administratorID); err != nil {
+				return err
+			}
+			return accounts.DisableUser(o.ctx, administratorID, o.photo.UserID, "leave")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			operations, accounts, mutation := lookedUp(t, "leave")
+			if err := leave(operations, accounts); err != nil {
+				t.Fatal(err)
+			}
+			operations.run(mutation, accountAdapter{accounts: accounts})
+			operations.assertOutcome(mutation, outcome{state: Active, visible: false, reason: "source.outcome_unknown", remote: "given_up"})
+			var waiting bool
+			if err := operations.pool.QueryRow(operations.ctx, `
+				SELECT state = 'superseded' AND NOT EXISTS (
+					SELECT FROM carlina.nextcloud_mutation_credential_holds AS hold
+					WHERE hold.credential_id = credential.credential_id AND hold.released_at IS NULL)
+				FROM carlina.connector_credentials AS credential WHERE credential_id = $1::uuid`,
+				operations.photo.CredentialID).Scan(&waiting); err != nil || !waiting {
+				t.Fatalf("the password waits to be deleted from Nextcloud: %v, %v", waiting, err)
+			}
+		})
+	}
+}

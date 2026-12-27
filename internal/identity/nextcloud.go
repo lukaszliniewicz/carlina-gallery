@@ -50,8 +50,13 @@ type NextcloudFlow struct {
 // NextcloudServer is the server that an answer came from.
 type NextcloudServer interface {
 	URL() string
-	// Publish has to be the first statement of the transaction that stores the
-	// answer. It fails when another server has been saved in the meantime.
+	Publication
+}
+
+// Publication belongs to an answer. Publish has to be the first statement of
+// the transaction that stores it, and fails when another server has been saved
+// in the meantime.
+type Publication interface {
 	Publish(context.Context, pgx.Tx) error
 }
 
@@ -798,6 +803,27 @@ func (repository *Repository) LoadNextcloudCredentialForPinnedMutation(ctx conte
 	return credential, err
 }
 
+// ForgetRejectedNextcloudPassword forgets a password that the account has
+// replaced, after Nextcloud has rejected it. What it was still kept for then
+// goes on with the present password.
+func (repository *Repository) ForgetRejectedNextcloudPassword(ctx context.Context, answer Publication, credentialID string) error {
+	if !uuidPattern.MatchString(credentialID) {
+		return ErrInvalidInput
+	}
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := answer.Publish(ctx, transaction); err != nil {
+			return err
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.connector_credentials
+			SET state = 'revoked', revoked_at = $2, nonce = NULL, ciphertext = NULL
+			WHERE credential_id = $1::uuid AND state = 'superseded'`, credentialID, repository.now().UTC()); err != nil {
+			return fmt.Errorf("forget a rejected Nextcloud password: %w", err)
+		}
+		return nil
+	})
+}
+
 func (repository *Repository) openNextcloudCredential(ctx context.Context, row pgx.Row, connectorID string,
 	now time.Time, further ...any) (ConnectorCredential, error) {
 	var credential ConnectorCredential
@@ -868,9 +894,9 @@ func (repository *Repository) revokeNextcloudConnectorOnce(ctx context.Context, 
 	}
 	// A trash or restore that has been sent may still need its password to learn
 	// what became of it, so the account cannot be disconnected before. When the
-	// password is already gone, the operation is given up instead.
+	// password is gone or Nextcloud rejects it, the operation is given up instead.
 	var held int
-	err = transaction.QueryRow(ctx, `SELECT 1 FROM carlina.nextcloud_mutation_credential_holds h JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=h.mutation_id AND t.credential_id=h.credential_id JOIN carlina.connector_credentials c ON c.credential_id=h.credential_id WHERE t.connector_account_id=$1::uuid AND h.released_at IS NULL AND c.state<>'revoked' LIMIT 1 FOR UPDATE OF h`, connectorID).Scan(&held)
+	err = transaction.QueryRow(ctx, `SELECT 1 FROM carlina.nextcloud_mutation_credential_holds h JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=h.mutation_id AND t.credential_id=h.credential_id JOIN carlina.connector_credentials c ON c.credential_id=h.credential_id JOIN carlina.connector_accounts a ON a.connector_account_id=c.connector_account_id WHERE t.connector_account_id=$1::uuid AND h.released_at IS NULL AND c.state<>'revoked' AND a.state='active' LIMIT 1 FOR UPDATE OF h`, connectorID).Scan(&held)
 	if err == nil {
 		return ErrConflict
 	}

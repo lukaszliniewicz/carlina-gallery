@@ -267,6 +267,43 @@ func TestAnotherPasswordOnlyLooks(t *testing.T) {
 	}
 }
 
+// Nextcloud no longer accepts the password that a request was sent with. A later
+// look can only use another one if this one is forgotten.
+func TestALookForgetsARejectedPassword(t *testing.T) {
+	look := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, Reconcile: true, ConnectorID: "connector",
+		CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
+	restore, send := look, look
+	restore.Operation, restore.TrashHref = sourcemutation.Restore, "/trash/a.d17"
+	send.Reconcile = false
+	for _, test := range []struct {
+		name     string
+		request  sourcemutation.NextcloudMutationRequest
+		replaced bool
+		want     string
+	}{
+		{"look for a trashed file", look, false, "credential"},
+		{"look for a restored file", restore, false, "credential"},
+		{"look with the new password", look, true, ""},
+		{"send", send, false, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			forgotten := ""
+			loader := additionalMutationCredentialLoader{credential: identity.ConnectorCredential{
+				Account:   identity.ConnectorAccount{ID: "connector", Provider: "nextcloud", State: "active", ExternalSubject: "remote-user"},
+				LoginName: "login", AppPassword: []byte("worker-secret"), Replaced: test.replaced,
+			}, forgotten: &forgotten}
+			client := &flexibleMutationDAV{statErr: nextcloud.ErrUnauthorized, trashErr: nextcloud.ErrUnauthorized, deleteErr: nextcloud.ErrUnauthorized}
+			coordinator := &Coordinator{credentials: loader, nextcloud: testDAVBinder{client: client}, slots: make(chan struct{}, 1)}
+			if _, err := coordinator.ExecuteNextcloudMutation(t.Context(), test.request); !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
+				t.Fatalf("ExecuteNextcloudMutation() = %v", err)
+			}
+			if forgotten != test.want {
+				t.Fatalf("forgot %q, want %q", forgotten, test.want)
+			}
+		})
+	}
+}
+
 // Only a definite refusal says that nothing happened. After every other error
 // the request may still have been carried out.
 func TestTheAnswerToADeleteOrMove(t *testing.T) {
@@ -317,6 +354,12 @@ func TestTheAnswerToADeleteOrMove(t *testing.T) {
 
 type additionalMutationCredentialLoader struct {
 	credential identity.ConnectorCredential
+	forgotten  *string
+}
+
+func (l additionalMutationCredentialLoader) ForgetRejectedNextcloudPassword(_ context.Context, _ identity.Publication, credentialID string) error {
+	*l.forgotten = credentialID
+	return nil
 }
 
 func (l additionalMutationCredentialLoader) LoadNextcloudCredential(context.Context, identity.Session, string) (identity.ConnectorCredential, error) {

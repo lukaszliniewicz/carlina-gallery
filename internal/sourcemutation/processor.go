@@ -22,7 +22,7 @@ type NextcloudMutationRequest struct {
 	Operation                                                                        Operation
 	Reconcile                                                                        bool
 	// Disconnected is true when nobody can ask Nextcloud about the request any
-	// more: its password is gone, and so is the account.
+	// more, because the account has been disconnected or its user disabled.
 	Disconnected bool
 	// Settled is true once the request is too old to still take effect.
 	Settled bool
@@ -212,12 +212,11 @@ func (p *Processor) beginNextcloudRequestOnce(ctx context.Context, job jobs.Job,
 	var expected int64
 	err = tx.QueryRow(ctx, `
 		SELECT i.operation,i.execution_generation,i.created_by_user_id::text,t.source_binding_id::text,t.source_grant_id::text,t.connector_account_id::text,t.credential_id::text,t.source_object_id::text,t.file_id,t.source_path,t.source_name,t.source_etag,t.source_media_type,t.source_byte_length,t.source_modified_at,t.source_permissions,s.state,COALESCE(prior_evidence.private_href,''),
-		       account.state='revoked' AND credential.state='revoked',
+		       account.state='revoked',
 		       COALESCE(s.request_started_at<=clock_timestamp()-interval '10 minutes',FALSE)
 		FROM carlina.source_mutation_intents i JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=i.mutation_id JOIN carlina.nextcloud_mutation_remote_states s ON s.mutation_id=i.mutation_id
 		LEFT JOIN carlina.nextcloud_mutation_remote_evidence prior_evidence ON prior_evidence.mutation_id=t.restore_from_mutation_id AND prior_evidence.evidence_kind='trashbin_verified'
 		JOIN carlina.connector_accounts account ON account.connector_account_id=t.connector_account_id
-		JOIN carlina.connector_credentials credential ON credential.credential_id=t.credential_id
 		JOIN carlina.assets a ON a.asset_id=i.asset_id AND a.library_id=i.library_id
 		WHERE i.mutation_id=$1::uuid AND i.target_kind='nextcloud_dav' AND a.lifecycle_mutation_id=i.mutation_id AND a.lifecycle_generation=i.execution_generation AND a.state=CASE i.operation WHEN 'trash' THEN 'trash_pending' ELSE 'restore_pending' END
 		FOR UPDATE OF i,t,s,a`, id).Scan(&req.Operation, &expected, &req.ActorUserID, &req.SourceBindingID, &req.SourceGrantID, &req.ConnectorID, &req.CredentialID, &req.SourceObjectID, &req.FileID, &req.Path, &req.Name, &req.ETag, &req.MediaType, &req.Bytes, &req.ModifiedAt, &req.Permissions, &state, &req.TrashHref, &req.Disconnected, &req.Settled)

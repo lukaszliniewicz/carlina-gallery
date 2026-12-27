@@ -18,12 +18,12 @@ import (
 
 const nextcloudMutationRemoteBudget = 40 * time.Second
 
-// pinnedMutationCredentialLoader is intentionally narrower than the ordinary
-// worker loader.  A mutation that has crossed request_started must be able to
-// resolve the immutable credential it pinned even after a routine rotation;
-// it must never silently fall back to the connector's newest credential.
+// pinnedMutationCredentialLoader opens the password that a trash or restore was
+// requested with, also after the account has got another one. Only when it is
+// gone does it open the present one, and says so.
 type pinnedMutationCredentialLoader interface {
 	LoadNextcloudCredentialForPinnedMutation(context.Context, string, string) (identity.ConnectorCredential, error)
+	ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error
 }
 
 // PreflightNextcloudMutation observes only the exact object which the durable
@@ -59,12 +59,13 @@ func preflightNextcloudMutation(ctx context.Context, client davMutationClient, c
 	return sourcemutation.ErrRemoteTruthUncertain
 }
 
-// uncertain keeps the one cause that decides what the worker does next. The
-// error of a request can name a private address or path, so nothing else of it
-// is passed on.
+// uncertain keeps the causes that decide what happens next. The error of a
+// request can name a private address or path, so nothing else of it is passed on.
 func uncertain(err error) error {
-	if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-		return fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, nextcloudsettings.ErrSwitchedOff)
+	for _, cause := range []error{nextcloudsettings.ErrSwitchedOff, nextcloud.ErrUnauthorized} {
+		if errors.Is(err, cause) {
+			return fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, cause)
+		}
 	}
 	return sourcemutation.ErrRemoteTruthUncertain
 }
@@ -266,6 +267,11 @@ func (coordinator *Coordinator) ExecuteNextcloudMutation(ctx context.Context, re
 	}
 	execution, err := lookForNextcloudMutation(remoteCtx, client, credential, request)
 	execution.Publication = publication
+	if errors.Is(err, nextcloud.ErrUnauthorized) && !credential.Replaced {
+		if forgetErr := coordinator.credentials.(pinnedMutationCredentialLoader).ForgetRejectedNextcloudPassword(ctx, publication, request.CredentialID); forgetErr != nil {
+			return execution, uncertain(forgetErr)
+		}
+	}
 	return execution, err
 }
 
