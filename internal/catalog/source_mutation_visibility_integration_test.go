@@ -43,7 +43,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "mutation-"+suffix, storeKey)
 	actor := catalogTagFixtureActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, "source-mutation-"+suffix)
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

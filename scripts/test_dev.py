@@ -140,9 +140,6 @@ class DevelopmentScopeTests(unittest.TestCase):
             os.environ,
             {
                 "CARLINA_DATABASE_URL": "unrelated",
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES": "1",
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "2",
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING": "false",
                 "COMPOSE_FILE": "/other",
                 "DOCKER_CONTEXT": "shared-remote",
                 "DOCKER_HOST": "ssh://other-host",
@@ -152,9 +149,6 @@ class DevelopmentScopeTests(unittest.TestCase):
         ):
             env = clean_environment()
         self.assertNotIn("CARLINA_DATABASE_URL", env)
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES", env)
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES", env)
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING", env)
         self.assertNotIn("COMPOSE_FILE", env)
         self.assertNotIn("DOCKER_CONTEXT", env)
         self.assertNotIn("DOCKER_TLS_VERIFY", env)
@@ -211,40 +205,6 @@ print("outer:" + sys.stdin.read(), end="")
                 child_output = result.stdout if capture else (logs / "stdin.log").read_text()
                 self.assertTrue(child_output.startswith("child-eof\n"))
 
-    def test_explicit_zero_capacity_and_disabled_warming_reach_compose(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES": "999",
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "999",
-                "CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING": "true",
-            },
-        ):
-            scope = Scope(self.root, cache_bytes=0, warming=False)
-        env = self.capture_compose_environment(scope)
-        self.assertEqual(env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES"], "0")
-        self.assertEqual(env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES"], "33554432")
-        self.assertEqual(env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING"], "false")
-        compose_file = Path(__file__).resolve().parents[1] / "dev" / "compose.yaml"
-        compose = compose_file.read_text()
-        self.assertIn(
-            "CARLINA_DERIVATIVE_RAM_CACHE_WARMING: "
-            "${CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING:-true}",
-            compose,
-        )
-
-    def test_small_positive_capacity_caps_entry_size(self) -> None:
-        scope = Scope(self.root, cache_bytes=1024)
-        env = self.capture_compose_environment(scope)
-        self.assertEqual(env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES"], "1024")
-        self.assertEqual(env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES"], "1024")
-
-    def test_omitted_cache_controls_leave_compose_defaults_unset(self) -> None:
-        env = self.capture_compose_environment(Scope(self.root))
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES", env)
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES", env)
-        self.assertNotIn("CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING", env)
-
     def test_source_input_limits_reach_compose_and_apply_to_all_workers(self) -> None:
         poison = {
             "CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT": "poison",
@@ -296,11 +256,8 @@ print("outer:" + sys.stdin.read(), end="")
         self.assertEqual(raised.exception.code, 2)
         scope_class.assert_not_called()
 
-    def test_cache_controls_are_rejected_for_non_up_commands(self) -> None:
+    def test_source_input_limits_are_rejected_for_non_up_commands(self) -> None:
         for arguments in (
-            ["status", "--ram-cache-bytes", "0"],
-            ["url", "--ram-warming"],
-            ["stop", "--no-ram-warming"],
             ["status", "--input-object-limit", "128"],
             ["reset", "--input-max-bytes", "67108864"],
         ):
@@ -316,13 +273,6 @@ print("outer:" + sys.stdin.read(), end="")
         ):
             with self.subTest(arguments=arguments):
                 self.assert_cli_rejected_before_scope_creation(arguments)
-
-    def test_cache_capacity_rejects_negative_and_over_four_gib(self) -> None:
-        for capacity in ("-1", "4294967297"):
-            with self.subTest(capacity=capacity):
-                self.assert_cli_rejected_before_scope_creation(
-                    ["up", "--ram-cache-bytes", capacity]
-                )
 
     def test_invalid_port_fails_before_resources(self) -> None:
         for port in [0, 80, -1, 65536]:

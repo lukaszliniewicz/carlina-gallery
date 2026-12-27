@@ -2,7 +2,6 @@ package config
 
 import (
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +31,6 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		t.Errorf("unexpected managed-original defaults: %+v", cfg)
 	}
 	if cfg.DerivativeStoreKey != "local-derivatives" || cfg.DerivativeMaxBytes != 512<<20 || cfg.ManagedOriginalMaxBytes != 2<<30 ||
-		cfg.DerivativeRAMCacheBytes != DefaultDerivativeRAMCacheBytes || cfg.DerivativeRAMCacheMaxEntryBytes != DefaultDerivativeRAMCacheMaxEntryBytes ||
-		!cfg.DerivativeRAMCacheWarming || cfg.DerivativeRAMCacheWarmRecentWindow != DefaultDerivativeRAMCacheWarmRecentWindow ||
-		cfg.DerivativeRAMCacheWarmReconcileInterval != DefaultDerivativeRAMCacheWarmReconcileInterval ||
 		cfg.BrowserUploadMaxBytes != 512<<20 || cfg.BrowserUploadSpoolDirectory != filepath.Clean("var/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 64<<20 || cfg.BrowserUploadTimeout != 30*time.Minute || cfg.BrowserUploadConcurrency != 2 {
 		t.Errorf("unexpected managed storage defaults: %+v", cfg)
@@ -70,55 +66,50 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := LoadWithLookup(mapLookup(map[string]string{
-		"CARLINA_ENVIRONMENT":                                  "staging",
-		"CARLINA_HTTP_ADDRESS":                                 "0.0.0.0:9090",
-		"CARLINA_WEB_DIRECTORY":                                "public",
-		"CARLINA_DERIVATIVE_DIRECTORY":                         "media/derivatives",
-		"CARLINA_DERIVATIVE_STORE_KEY":                         "test-derivatives",
-		"CARLINA_DERIVATIVE_MAX_BYTES":                         "52428800",
-		"CARLINA_DERIVATIVE_RAM_CACHE_BYTES":                   "1073741824",
-		"CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES":         "67108864",
-		"CARLINA_DERIVATIVE_RAM_CACHE_WARMING":                 "false",
-		"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECENT_WINDOW":      "72h",
-		"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECONCILE_INTERVAL": "2m",
-		"CARLINA_MANAGED_ORIGINAL_DIRECTORY":                   "media/originals",
-		"CARLINA_MANAGED_ORIGINAL_STORE_KEY":                   "test-originals",
-		"CARLINA_MANAGED_ORIGINAL_MAX_BYTES":                   "1048576",
-		"CARLINA_BROWSER_UPLOAD_MAX_BYTES":                     "524288",
-		"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY":               "media/upload-spool",
-		"CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD":               "8388608",
-		"CARLINA_BROWSER_UPLOAD_TIMEOUT":                       "20m",
-		"CARLINA_BROWSER_UPLOAD_CONCURRENCY":                   "3",
-		"CARLINA_EMBEDDING_MAX_IMAGE_BYTES":                    "33554432",
-		"CARLINA_EMBEDDING_PROBE_INTERVAL":                     "20m",
-		"CARLINA_SEMANTIC_SEARCH_PER_MINUTE":                   "45",
-		"CARLINA_SEMANTIC_SEARCH_CONCURRENCY":                  "4",
-		"CARLINA_DATABASE_URL":                                 "postgresql://example.invalid/carlina",
-		"CARLINA_DATABASE_MAX_CONNECTIONS":                     "8",
-		"CARLINA_DATABASE_MIN_CONNECTIONS":                     "2",
-		"CARLINA_PUBLIC_URL":                                   "https://gallery.example.com/",
-		"CARLINA_NEXTCLOUD_URL":                                "https://cloud.example.com/nextcloud/",
-		"CARLINA_CREDENTIAL_KEY_FILE":                          "secrets/credential.key",
-		"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT":                    "20s",
-		"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT":                   "12m",
-		"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES":                 "2097152",
-		"CARLINA_SOURCE_ORIGINAL_TIMEOUT":                      "13m",
-		"CARLINA_SOURCE_ORIGINAL_MAX_BYTES":                    "3145728",
-		"CARLINA_LOCAL_SOURCE_ROOTS_FILE":                      "config/source-roots.json",
-		"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY":                 "6",
-		"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL":                   "7m",
-		"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL":                 "30m",
-		"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL":                 "45s",
-		"CARLINA_NEXTCLOUD_SCHEDULE_BATCH":                     "31",
-		"CARLINA_AUTH_COOKIE_SECURE":                           "true",
-		"CARLINA_AUTH_SESSION_IDLE_TIMEOUT":                    "45m",
-		"CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT":                "12h",
-		"CARLINA_AUTH_MAP_FILTER_TTL":                          "4m",
-		"CARLINA_AUTH_PASSWORD_CONCURRENCY":                    "3",
-		"CARLINA_AUTH_LOGIN_FAILURE_LIMIT":                     "7",
-		"CARLINA_AUTH_LOGIN_LOCK_DURATION":                     "20m",
-		"CARLINA_LOG_FORMAT":                                   "json",
-		"CARLINA_HTTP_READ_TIMEOUT":                            "45s",
+		"CARLINA_ENVIRONMENT":                    "staging",
+		"CARLINA_HTTP_ADDRESS":                   "0.0.0.0:9090",
+		"CARLINA_WEB_DIRECTORY":                  "public",
+		"CARLINA_DERIVATIVE_DIRECTORY":           "media/derivatives",
+		"CARLINA_DERIVATIVE_STORE_KEY":           "test-derivatives",
+		"CARLINA_DERIVATIVE_MAX_BYTES":           "52428800",
+		"CARLINA_MANAGED_ORIGINAL_DIRECTORY":     "media/originals",
+		"CARLINA_MANAGED_ORIGINAL_STORE_KEY":     "test-originals",
+		"CARLINA_MANAGED_ORIGINAL_MAX_BYTES":     "1048576",
+		"CARLINA_BROWSER_UPLOAD_MAX_BYTES":       "524288",
+		"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "media/upload-spool",
+		"CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD": "8388608",
+		"CARLINA_BROWSER_UPLOAD_TIMEOUT":         "20m",
+		"CARLINA_BROWSER_UPLOAD_CONCURRENCY":     "3",
+		"CARLINA_EMBEDDING_MAX_IMAGE_BYTES":      "33554432",
+		"CARLINA_EMBEDDING_PROBE_INTERVAL":       "20m",
+		"CARLINA_SEMANTIC_SEARCH_PER_MINUTE":     "45",
+		"CARLINA_SEMANTIC_SEARCH_CONCURRENCY":    "4",
+		"CARLINA_DATABASE_URL":                   "postgresql://example.invalid/carlina",
+		"CARLINA_DATABASE_MAX_CONNECTIONS":       "8",
+		"CARLINA_DATABASE_MIN_CONNECTIONS":       "2",
+		"CARLINA_PUBLIC_URL":                     "https://gallery.example.com/",
+		"CARLINA_NEXTCLOUD_URL":                  "https://cloud.example.com/nextcloud/",
+		"CARLINA_CREDENTIAL_KEY_FILE":            "secrets/credential.key",
+		"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT":      "20s",
+		"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT":     "12m",
+		"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES":   "2097152",
+		"CARLINA_SOURCE_ORIGINAL_TIMEOUT":        "13m",
+		"CARLINA_SOURCE_ORIGINAL_MAX_BYTES":      "3145728",
+		"CARLINA_LOCAL_SOURCE_ROOTS_FILE":        "config/source-roots.json",
+		"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY":   "6",
+		"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL":     "7m",
+		"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL":   "30m",
+		"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL":   "45s",
+		"CARLINA_NEXTCLOUD_SCHEDULE_BATCH":       "31",
+		"CARLINA_AUTH_COOKIE_SECURE":             "true",
+		"CARLINA_AUTH_SESSION_IDLE_TIMEOUT":      "45m",
+		"CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT":  "12h",
+		"CARLINA_AUTH_MAP_FILTER_TTL":            "4m",
+		"CARLINA_AUTH_PASSWORD_CONCURRENCY":      "3",
+		"CARLINA_AUTH_LOGIN_FAILURE_LIMIT":       "7",
+		"CARLINA_AUTH_LOGIN_LOCK_DURATION":       "20m",
+		"CARLINA_LOG_FORMAT":                     "json",
+		"CARLINA_HTTP_READ_TIMEOUT":              "45s",
 	}))
 	if err != nil {
 		t.Fatalf("LoadWithLookup() error = %v", err)
@@ -147,8 +138,7 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	}
 	if cfg.ManagedOriginalDirectory != filepath.Clean("media/originals") ||
 		cfg.ManagedOriginalStoreKey != "test-originals" || cfg.DerivativeStoreKey != "test-derivatives" ||
-		cfg.DerivativeMaxBytes != 52428800 || cfg.DerivativeRAMCacheBytes != 1073741824 || cfg.DerivativeRAMCacheMaxEntryBytes != 67108864 || cfg.DerivativeRAMCacheWarming ||
-		cfg.DerivativeRAMCacheWarmRecentWindow != 72*time.Hour || cfg.DerivativeRAMCacheWarmReconcileInterval != 2*time.Minute || cfg.ManagedOriginalMaxBytes != 1048576 ||
+		cfg.DerivativeMaxBytes != 52428800 || cfg.ManagedOriginalMaxBytes != 1048576 ||
 		cfg.BrowserUploadMaxBytes != 524288 || cfg.BrowserUploadSpoolDirectory != filepath.Clean("media/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 8388608 || cfg.BrowserUploadTimeout != 20*time.Minute ||
 		cfg.BrowserUploadConcurrency != 3 {
@@ -158,24 +148,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		cfg.EmbeddingProbeInterval != 20*time.Minute ||
 		cfg.SemanticSearchPerMinute != 45 || cfg.SemanticSearchConcurrency != 4 {
 		t.Fatalf("unexpected embedding overrides: %+v", cfg)
-	}
-}
-
-func TestLoadWithLookupDerivativeRAMCacheWarmingBounds(t *testing.T) {
-	t.Parallel()
-	for name, values := range map[string]map[string]string{
-		"window too short":   {"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECENT_WINDOW": "59m"},
-		"window too long":    {"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECENT_WINDOW": "8761h"},
-		"interval too short": {"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECONCILE_INTERVAL": "29s"},
-		"interval too long":  {"CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECONCILE_INTERVAL": "25h"},
-	} {
-		name, values := name, values
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if _, err := LoadWithLookup(mapLookup(values)); err == nil {
-				t.Fatal("LoadWithLookup() succeeded for invalid RAM cache warming bounds")
-			}
-		})
 	}
 }
 
@@ -243,11 +215,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "original key", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "Bad Key"}, wantErr: "ORIGINAL_STORE_KEY"},
 		{name: "derivative key", values: map[string]string{"CARLINA_DERIVATIVE_STORE_KEY": "Bad Key"}, wantErr: "DERIVATIVE_STORE_KEY"},
 		{name: "derivative byte limit", values: map[string]string{"CARLINA_DERIVATIVE_MAX_BYTES": "0"}, wantErr: "DERIVATIVE_MAX_BYTES"},
-		{name: "derivative RAM cache byte limit", values: map[string]string{"CARLINA_DERIVATIVE_RAM_CACHE_BYTES": "-1"}, wantErr: "DERIVATIVE_RAM_CACHE_BYTES"},
-		{name: "derivative RAM cache byte ceiling", values: map[string]string{"CARLINA_DERIVATIVE_RAM_CACHE_BYTES": "4294967297"}, wantErr: "DERIVATIVE_RAM_CACHE_BYTES"},
-		{name: "derivative RAM cache entry limit", values: map[string]string{"CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "0"}, wantErr: "RAM_CACHE_MAX_ENTRY_BYTES"},
-		{name: "derivative RAM cache entry ceiling", values: map[string]string{"CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "2147483649"}, wantErr: "RAM_CACHE_MAX_ENTRY_BYTES"},
-		{name: "derivative RAM cache cross-field limit", values: map[string]string{"CARLINA_DERIVATIVE_RAM_CACHE_BYTES": "1048576", "CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "1048577"}, wantErr: "must not exceed"},
 		{name: "embedding image byte limit", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "1024"}, wantErr: "EMBEDDING_MAX_IMAGE_BYTES"},
 		{name: "embedding image byte integer", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "large"}, wantErr: "integer"},
 		{name: "embedding probe interval", values: map[string]string{"CARLINA_EMBEDDING_PROBE_INTERVAL": "30s"}, wantErr: "EMBEDDING_PROBE_INTERVAL"},
@@ -303,44 +270,6 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLoadWithLookupDerivativeRAMCacheZeroOffAndClosedBounds(t *testing.T) {
-	t.Parallel()
-
-	for name, values := range map[string]map[string]string{
-		"zero off": {
-			"CARLINA_DERIVATIVE_RAM_CACHE_BYTES":           "0",
-			"CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "1",
-		},
-		"maximum enabled": {
-			"CARLINA_DERIVATIVE_RAM_CACHE_BYTES":           "4294967296",
-			"CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES": "2147483648",
-		},
-	} {
-		name, values := name, values
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			cfg, err := LoadWithLookup(mapLookup(values))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if values["CARLINA_DERIVATIVE_RAM_CACHE_BYTES"] == "0" && cfg.DerivativeRAMCacheBytes != 0 {
-				t.Fatalf("cache capacity = %d, want disabled", cfg.DerivativeRAMCacheBytes)
-			}
-			if cfg.DerivativeRAMCacheMaxEntryBytes != mustInt64(values["CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES"]) {
-				t.Fatalf("cache max entry = %d", cfg.DerivativeRAMCacheMaxEntryBytes)
-			}
-		})
-	}
-}
-
-func mustInt64(value string) int64 {
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		panic(err)
-	}
-	return parsed
 }
 
 func mapLookup(values map[string]string) LookupEnv {

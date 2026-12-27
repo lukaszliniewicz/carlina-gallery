@@ -2042,7 +2042,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("local revision source modified snapshot = %v, want %v, error=%v", cachedLocalModifiedAt, expectedLocalModifiedAt, err)
 	}
 	markSourceIntegrationRevisionReady(t, ctx, pool, cacheA.RevisionID)
-	localBrowser, err := catalog.NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{localCacheStore}, catalog.BrowserCatalogOptions{})
+	localBrowser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localCacheStore})
 	if err != nil {
 		t.Fatal(err)
 	}

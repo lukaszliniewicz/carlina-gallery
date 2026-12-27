@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepublication"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -863,20 +862,14 @@ func (repository *Repository) PublishDerivativeOperationTarget(
 	if err != nil {
 		return fmt.Errorf("publish automatic derivative operation artifact: %w", err)
 	}
-	published := command.RowsAffected() == 1
-	if command.RowsAffected() == 0 {
+	switch command.RowsAffected() {
+	case 1:
+	case 0:
 		if err := validateDerivativeOperationPublicationReplay(ctx, transaction, target, item, artifact); err != nil {
 			return err
 		}
-	} else if !published {
+	default:
 		return ErrConfigurationConflict
-	}
-	// See CompleteDerivative: schema-54 outputs must not wake legacy
-	// embedding runs that only pin policy_id.
-	if published {
-		if err := derivativepublication.Notify(ctx, transaction); err != nil {
-			return err
-		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit automatic derivative operation publication: %w", err)

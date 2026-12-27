@@ -843,6 +843,29 @@ func TestGalleryDerivativeAuthorizationSeparatesHeadersAndStoreOpen(t *testing.T
 	}
 }
 
+func TestGalleryPreviewIsNotOpenedWithoutAccess(t *testing.T) {
+	t.Parallel()
+
+	gallery := &stubGalleryService{body: []byte("0123456789")}
+	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
+	path := "/api/v1/gallery/derivatives/" + authTestUUID(17)
+	signedOut := httptest.NewRecorder()
+	handler.ServeHTTP(signedOut, httptest.NewRequest(http.MethodGet, path, nil))
+	if signedOut.Code != http.StatusUnauthorized || gallery.derivativeAuthorizeCalls != 0 || gallery.derivativeOpenCalls != 0 {
+		t.Fatalf("signed out: status=%d authorize=%d open=%d", signedOut.Code,
+			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
+	}
+
+	gallery.derivativeAuthorizeErr = catalog.ErrNotFound
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, authenticatedRequest(http.MethodGet, path, "", false))
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), `"gallery_object_not_found"`) ||
+		gallery.derivativeAuthorizeCalls != 1 || gallery.derivativeOpenCalls != 0 {
+		t.Fatalf("refused: status=%d body=%s authorize=%d open=%d", refused.Code, refused.Body.String(),
+			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
+	}
+}
+
 func TestGalleryOriginalRevisionBindingUsesExactCurrentRevisionAndClosesInvalidQueries(t *testing.T) {
 	t.Parallel()
 

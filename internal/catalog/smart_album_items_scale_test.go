@@ -78,7 +78,7 @@ func TestSmartAlbumItemsTimelinePlan140k(t *testing.T) {
 		{name: "static_and_exact_tag", filter: CatalogFilter{AlbumID: albumID, ExactTagNodeIDs: []string{tagLeafID}}, maxCorrectionLoops: albumPredicateScaleExpectedMembers, wantAlbum: true, wantTag: true},
 		{name: "term_static_exact_tag_range", filter: CatalogFilter{FilenameTerms: []string{"smart-scale"}, AlbumID: albumID, ExactTagNodeIDs: []string{tagLeafID}, CaptureAfter: &after, CaptureBefore: &before}, maxCorrectionLoops: albumPredicateScaleExpectedMembers, wantAlbum: true, wantTag: true},
 	}
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -278,7 +278,7 @@ func TestSchema54LegacyPolicyDoesNotScheduleOrNegotiatePostgreSQL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

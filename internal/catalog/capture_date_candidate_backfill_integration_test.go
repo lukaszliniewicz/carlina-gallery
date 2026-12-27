@@ -495,7 +495,7 @@ func TestCandidateBackfillPublishesActiveTimezoneResultsAndFencesCursorsPostgreS
 		t.Fatalf("activate timezone policy state=%q err=%v", state, processErr)
 	}
 
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

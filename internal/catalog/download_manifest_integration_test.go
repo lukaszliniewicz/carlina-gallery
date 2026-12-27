@@ -21,7 +21,7 @@ func TestDownloadManifestProjectsOnlyCurrentDeliverableExecutableV3FullFrameChoi
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{derivativeStore}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{derivativeStore})
 	if err != nil {
 		t.Fatal(err)
 	}

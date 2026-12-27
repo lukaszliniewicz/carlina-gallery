@@ -46,7 +46,7 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	dependencyScope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}
