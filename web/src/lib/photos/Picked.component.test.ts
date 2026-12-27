@@ -40,7 +40,7 @@ async function show(question: Question = {}) {
   list.want(list.blocks);
   await waitFor(() => expect(list.present).toHaveLength(4));
   const chosen = new Chosen(list);
-  render(Picked, { list, chosen, placing: false, onend: () => {} });
+  render(Picked, { list, chosen, title: 'Photos', placing: false, onend: () => {} });
   return { chosen, user: userEvent.setup() };
 }
 

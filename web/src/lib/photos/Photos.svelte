@@ -110,7 +110,7 @@
 </script>
 
 <Bar title={heading} {search} {before} children={end} />
-<Picked {list} {chosen} {album} {collect} bind:placing onend={() => place()} />
+<Picked {list} {chosen} title={heading} {album} {collect} bind:placing onend={() => place()} />
 <main>
   {#if conditions.length}
     <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />

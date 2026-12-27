@@ -6,6 +6,7 @@ type SettingsPage = { name: string; title: string; /** Starts a new group in the
 /** The settings that this person can open, in the order of the list. */
 export function settingsPages(auth: AuthenticatedSession, config: PublicConfig): SettingsPage[] {
   const manages = auth.memberships.some(({ role }) => role === 'owner' || role === 'manager');
+  const changes = auth.memberships.some(({ role }) => role !== 'viewer');
   const administrator = auth.user.system_role === 'admin';
   const page = (name: string, title: string, first = false) => ({ name, title, first });
   return [
@@ -14,6 +15,7 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
     ...(config.source_management_enabled ? [page('folders', t.settings.folders, true)] : []),
     ...(manages ? [page('library', t.settings.library, !config.source_management_enabled)] : []),
     ...(manages && config.taxonomy_tags_enabled ? [page('tags', t.settings.tags)] : []),
+    ...(changes ? [page('descriptions', t.settings.descriptions)] : []),
     ...(administrator
       ? [
           page('people', t.settings.people, true),
