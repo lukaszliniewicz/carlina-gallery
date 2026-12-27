@@ -122,6 +122,10 @@ type davLister interface {
 	ListDAVDirectory(context.Context, string, string, []byte, string) ([]nextcloud.DAVEntry, error)
 }
 
+type davStatter interface {
+	StatDAVObject(context.Context, string, string, []byte, nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error)
+}
+
 type davReader interface {
 	OpenDAVFile(context.Context, string, string, []byte, nextcloud.DAVFileRequest) (nextcloud.DAVFileResponse, error)
 }
@@ -173,8 +177,8 @@ func publish(ctx context.Context, transaction pgx.Tx, binding nextcloudBinding) 
 // DAV delete, trash href, file ID or credential; only the source-mutation
 // processor may ask Coordinator to spend this capability.
 type davMutationClient interface {
-	ListDAVDirectory(context.Context, string, string, []byte, string) ([]nextcloud.DAVEntry, error)
-	StatDAVObject(context.Context, string, string, []byte, nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error)
+	davLister
+	davStatter
 	DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error
 	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
 	RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error
@@ -766,7 +770,7 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 	publication := object.Publication
 	if !publication.Valid() {
 		var err error
-		publication, err = coordinator.freshNextcloudUploadPublication(ctx, session, target)
+		publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
 		if err != nil {
 			return NextcloudUploadReconcileResult{}, err
 		}
@@ -776,11 +780,12 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 	})
 }
 
-// freshNextcloudUploadPublication supports only a retry hand-off whose
+// confirmEarlierNextcloudUpload supports only a retry hand-off whose
 // process-local publication has been lost. It reauthorizes the exact opaque
-// destination and connects to the server of the account again.
-func (coordinator *Coordinator) freshNextcloudUploadPublication(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget,
+// destination and asks the server of the account whether the file is still the
+// one that was uploaded. That can be long ago, and at another address.
+func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Context, session identity.Session,
+	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject,
 ) (NextcloudPublication, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
 		NextcloudUploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
@@ -804,6 +809,22 @@ func (coordinator *Coordinator) freshNextcloudUploadPublication(ctx context.Cont
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
 		return NextcloudPublication{}, err
+	}
+	client, ok := binding.DAV().(davStatter)
+	if !ok {
+		return NextcloudPublication{}, ErrNotFound
+	}
+	stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword,
+		nextcloud.DAVObjectStatRequest{Path: target.FinalPath})
+	if errors.Is(err, nextcloud.ErrDAVNotFound) {
+		return NextcloudPublication{}, ErrChanged
+	}
+	if err != nil {
+		return NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
+	}
+	// Some uploads only learn the ETag.
+	if stat.ETag != object.ETag || stat.Bytes != object.Bytes || object.FileID != "" && stat.FileID != object.FileID {
+		return NextcloudPublication{}, ErrChanged
 	}
 	return NextcloudPublication{binding: binding}, nil
 }

@@ -232,6 +232,73 @@ func TestSavingTheAddressDoesNotWaitForAnUploadThatWaitsForIt(t *testing.T) {
 	<-saved
 }
 
+// An upload can be recorded later than it was made, after somebody has changed
+// the file or another address was saved. What the server said then is only
+// stored if it still holds.
+func TestAnEarlierUploadIsLookedUpBeforeItIsRecorded(t *testing.T) {
+	person := connectPerson(t, "https://cloud.example.test")
+	dav := &uploadedDAV{}
+	coordinator, err := newCoordinatorWithBinder(person.repository, person.identities, testDAVBinder{client: dav}, CoordinatorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := coordinator.CreateGrant(t.Context(), person.session, CreateGrantInput{
+		ConnectorAccountID: person.accountID, LibraryID: person.libraryID, RootPath: "/Photos",
+	}, "earlier-upload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := coordinator.ResolveNextcloudUploadTarget(t.Context(), person.session, NextcloudUploadTargetInput{
+		DestinationID: nextcloudUploadDestinationPrefix + grant.Grant.ID, RelativeChild: "/", Filename: "a.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := VerifiedNextcloudUploadObject{Path: target.FinalPath, FileID: "17", ETag: `"one"`, Bytes: 11, MediaType: "image/jpeg"}
+	uploaded := nextcloud.DAVObjectStat{Path: target.FinalPath, FileID: "17", ETag: `"one"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "RGDNVW"}
+	another, edited := uploaded, uploaded
+	another.FileID, edited.ETag = "18", `"two"`
+	for _, test := range []struct {
+		name string
+		stat nextcloud.DAVObjectStat
+		err  error
+		want error
+	}{
+		{"gone", nextcloud.DAVObjectStat{}, nextcloud.ErrDAVNotFound, ErrChanged},
+		{"another file", another, nil, ErrChanged},
+		{"edited", edited, nil, ErrChanged},
+		{"no answer", nextcloud.DAVObjectStat{}, errors.New("timeout"), ErrRemote},
+		{"still there", uploaded, nil, nil},
+	} {
+		dav.stat, dav.err = test.stat, test.err
+		_, err := coordinator.ReconcileUploadedNextcloudObject(t.Context(), person.session, target, upload, "earlier-upload")
+		if !errors.Is(err, test.want) {
+			t.Fatalf("%s: ReconcileUploadedNextcloudObject() = %v, want %v", test.name, err, test.want)
+		}
+		var photos int
+		if err := person.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.source_objects`).Scan(&photos); err != nil {
+			t.Fatal(err)
+		}
+		if (photos == 1) != (test.want == nil) {
+			t.Fatalf("%s: %d photos are recorded", test.name, photos)
+		}
+	}
+}
+
+// uploadedDAV is a Nextcloud that somebody has uploaded a file to.
+type uploadedDAV struct {
+	davClient
+	stat nextcloud.DAVObjectStat
+	err  error
+}
+
+func (dav *uploadedDAV) StatDAVObject(_ context.Context, _, _ string, _ []byte, request nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error) {
+	if dav.err == nil && request.Path != dav.stat.Path {
+		return nextcloud.DAVObjectStat{}, nextcloud.ErrDAVNotFound
+	}
+	return dav.stat, dav.err
+}
+
 // waitForALock waits until some statement in the database waits for a lock.
 func waitForALock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()

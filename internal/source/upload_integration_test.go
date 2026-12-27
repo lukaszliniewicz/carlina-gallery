@@ -10,6 +10,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -130,7 +131,10 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := newCoordinatorWithBinder(repository, identities, testDAVBinder{client: &browseDAV{}},
+	dav := &uploadedDAV{stat: nextcloud.DAVObjectStat{
+		Path: "/Photos/Lake.jpg", FileID: "upload-file-1", ETag: `"upload-v1"`, Bytes: 42, MediaType: "image/jpeg",
+	}}
+	coordinator, err := newCoordinatorWithBinder(repository, identities, testDAVBinder{client: dav},
 		CoordinatorOptions{RemoteConcurrency: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +174,8 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || replay.Created || replay.SourceObjectID != first.SourceObjectID || replay.Materialization.ID != first.Materialization.ID {
 		t.Fatalf("ReconcileUploadedNextcloudObject(replay) = %+v, %v", replay, err)
 	}
+	lake := dav.stat
+	dav.stat.ETag = `"upload-v2"`
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, VerifiedNextcloudUploadObject{
 		Path: target.FinalPath, FileID: "upload-file-1", ETag: `"upload-v2"`, Bytes: 42, MediaType: "image/jpeg",
 	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
@@ -185,6 +191,9 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dav.stat = nextcloud.DAVObjectStat{
+		Path: "/Photos/Offline.jpg", FileID: "upload-file-offline", ETag: `"upload-offline-v1"`, Bytes: 42, MediaType: "image/jpeg",
+	}
 	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'offline' WHERE store_id = $1::uuid`, derivativeStoreID); err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +205,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'active' WHERE store_id = $1::uuid`, derivativeStoreID); err != nil {
 		t.Fatal(err)
 	}
+	dav.stat = lake
 	var scans, objects int
 	if err := pool.QueryRow(ctx, `
 		SELECT
