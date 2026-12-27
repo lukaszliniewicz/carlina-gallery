@@ -527,7 +527,7 @@ func currentMediaJobOwnsRevisionTx(
 			JOIN carlina.blobs AS source_blob ON source_blob.blob_id = revision.blob_id AND source_blob.library_id = revision.library_id
 			JOIN carlina.stores AS source_store ON source_store.store_id = source_blob.store_id
 			JOIN carlina.libraries AS library ON library.library_id = pyramid.library_id
-			JOIN carlina.stores AS destination_store ON destination_store.store_id = library.derivative_store_id
+			JOIN carlina.stores AS destination_store ON destination_store.store_id = library.preview_store_id
 			WHERE pyramid.job_id = $4::uuid AND pyramid.revision_id = $1::uuid
 			  AND pyramid.asset_id = $2::uuid AND pyramid.library_id = $3::uuid
 			  AND pyramid.representation_contract = 'iiif3-jpeg-v1'

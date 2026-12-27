@@ -51,7 +51,7 @@ func TestPreparationAndMaterializationPublicationLockOrderPostgreSQL(t *testing.
 	})
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.libraries
-		SET derivative_store_id = $2::uuid
+		SET preview_store_id = $2::uuid
 		WHERE library_id = $1::uuid`, fixture.libraryID, fixture.storeID); err != nil {
 		t.Fatal(err)
 	}

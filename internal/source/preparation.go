@@ -735,14 +735,14 @@ func (repository *Repository) revalidatePreparationStoreForLibrary(ctx context.C
 	err := transaction.QueryRow(ctx, `
 		SELECT TRUE
 		FROM carlina.libraries AS library
-		JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id
+		JOIN carlina.stores AS store ON store.store_id = library.preview_store_id
 		WHERE library.library_id = $1::uuid AND store.kind = 'local' AND store.state = 'active'
 		FOR SHARE OF library, store`, libraryID).Scan(&present)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	}
 	if err != nil {
-		return fmt.Errorf("revalidate source preparation derivative store: %w", err)
+		return fmt.Errorf("revalidate source preparation preview store: %w", err)
 	}
 	if !present {
 		return ErrConflict

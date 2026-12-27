@@ -37,7 +37,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	username := "admin." + suffix
 	viewerUsername := "viewer." + suffix
 	originalStoreKey := "onboarding-original-" + suffix
-	derivativeStoreKey := "onboarding-derivative-" + suffix
+	previewStoreKey := "onboarding-preview-" + suffix
 	requestPrefix := "onboarding-" + suffix
 	password := []byte("onboarding integration password")
 	t.Cleanup(func() {
@@ -46,7 +46,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.libraries WHERE library_key = $1`, initialLibraryKey)
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.audit_events WHERE request_id LIKE $1`, requestPrefix+"%")
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.users WHERE username IN ($1, $2)`, username, viewerUsername)
-		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.stores WHERE backend_key IN ($1, $2)`, originalStoreKey, derivativeStoreKey)
+		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.stores WHERE backend_key IN ($1, $2)`, originalStoreKey, previewStoreKey)
 	})
 
 	hasher, err := NewArgon2idHasher(Argon2Parameters{
@@ -58,7 +58,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	repository, err := NewWithOptions(pool, hasher, SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, DerivativeStoreKey: derivativeStoreKey})
+	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, PreviewStoreKey: previewStoreKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,16 +93,16 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, CreateInitialLibraryInput{Name: "Photos"}, requestPrefix+"-bad-store"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting store CreateInitialLibrary() = %v, want conflict", err)
 	}
-	var librariesAfterConflict, derivativesAfterConflict int
+	var librariesAfterConflict, storesAfterConflict int
 	if err := pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM carlina.libraries),
-			(SELECT count(*) FROM carlina.stores WHERE backend_key = $1)`, derivativeStoreKey).
-		Scan(&librariesAfterConflict, &derivativesAfterConflict); err != nil {
+			(SELECT count(*) FROM carlina.stores WHERE backend_key = $1)`, previewStoreKey).
+		Scan(&librariesAfterConflict, &storesAfterConflict); err != nil {
 		t.Fatal(err)
 	}
-	if librariesAfterConflict != 0 || derivativesAfterConflict != 0 {
-		t.Fatalf("failed onboarding left libraries=%d derivative stores=%d", librariesAfterConflict, derivativesAfterConflict)
+	if librariesAfterConflict != 0 || storesAfterConflict != 0 {
+		t.Fatalf("failed onboarding left libraries=%d preview stores=%d", librariesAfterConflict, storesAfterConflict)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM carlina.stores WHERE backend_key = $1`, originalStoreKey); err != nil {
 		t.Fatal(err)

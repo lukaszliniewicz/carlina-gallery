@@ -16,7 +16,7 @@ func InsertLibrary(ctx context.Context, database interface {
 }, libraryKey, name, originalStoreID, previewStoreID string) (string, error) {
 	var libraryID string
 	if err := database.QueryRow(ctx, `
-		INSERT INTO carlina.libraries (library_key, name, original_store_id, derivative_store_id)
+		INSERT INTO carlina.libraries (library_key, name, original_store_id, preview_store_id)
 		VALUES ($1, $2, $3::uuid, NULLIF($4, '')::uuid)
 		RETURNING library_id::text`, libraryKey, name, originalStoreID, previewStoreID).Scan(&libraryID); err != nil {
 		return "", fmt.Errorf("insert library fixture: %w", err)

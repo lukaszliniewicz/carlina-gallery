@@ -78,7 +78,7 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 	if err != nil {
 		return OnboardingLibraryResult{}, err
 	}
-	derivativeStoreID, err := ensureInitialLocalStore(ctx, transaction, repository.derivativeStoreKey)
+	previewStoreID, err := ensureInitialLocalStore(ctx, transaction, repository.previewStoreKey)
 	if err != nil {
 		return OnboardingLibraryResult{}, err
 	}
@@ -86,10 +86,10 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 	var libraryID string
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.libraries (
-			library_key, name, original_store_id, derivative_store_id
+			library_key, name, original_store_id, preview_store_id
 		)
 		VALUES ($1, $2, $3::uuid, $4::uuid)
-		RETURNING library_id::text`, initialLibraryKey, name, originalStoreID, derivativeStoreID).Scan(&libraryID); err != nil {
+		RETURNING library_id::text`, initialLibraryKey, name, originalStoreID, previewStoreID).Scan(&libraryID); err != nil {
 		return OnboardingLibraryResult{}, fmt.Errorf("create initial library: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
@@ -115,15 +115,15 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 }
 
 type initialLibraryShape struct {
-	libraryID            string
-	libraryKey           string
-	name                 string
-	originalStoreKey     string
-	originalStoreKind    string
-	originalStoreState   string
-	derivativeStoreKey   string
-	derivativeStoreKind  string
-	derivativeStoreState string
+	libraryID          string
+	libraryKey         string
+	name               string
+	originalStoreKey   string
+	originalStoreKind  string
+	originalStoreState string
+	previewStoreKey    string
+	previewStoreKind   string
+	previewStoreState  string
 }
 
 func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initialLibraryShape, error) {
@@ -133,7 +133,7 @@ func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initia
 			COALESCE(d.backend_key, ''), COALESCE(d.kind, ''), COALESCE(d.state, '')
 		FROM carlina.libraries AS l
 		JOIN carlina.stores AS o ON o.store_id = l.original_store_id
-		LEFT JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		LEFT JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		ORDER BY l.library_id
 		FOR UPDATE OF l, o`)
 	if err != nil {
@@ -145,7 +145,7 @@ func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initia
 		var shape initialLibraryShape
 		if err := rows.Scan(&shape.libraryID, &shape.libraryKey, &shape.name,
 			&shape.originalStoreKey, &shape.originalStoreKind, &shape.originalStoreState,
-			&shape.derivativeStoreKey, &shape.derivativeStoreKind, &shape.derivativeStoreState); err != nil {
+			&shape.previewStoreKey, &shape.previewStoreKind, &shape.previewStoreState); err != nil {
 			return nil, fmt.Errorf("scan initial-library topology: %w", err)
 		}
 		shapes = append(shapes, shape)
@@ -161,7 +161,7 @@ func (repository *Repository) exactInitialLibraryReplay(ctx context.Context, tra
 ) (Membership, error) {
 	if shape.libraryKey != initialLibraryKey || shape.name != name ||
 		shape.originalStoreKey != repository.managedOriginalStoreKey || shape.originalStoreKind != "local" || shape.originalStoreState != "active" ||
-		shape.derivativeStoreKey != repository.derivativeStoreKey || shape.derivativeStoreKind != "local" || shape.derivativeStoreState != "active" {
+		shape.previewStoreKey != repository.previewStoreKey || shape.previewStoreKind != "local" || shape.previewStoreState != "active" {
 		return Membership{}, ErrConflict
 	}
 	var role, state, precision, createdBy string
@@ -242,8 +242,8 @@ func (repository *Repository) requireCurrentAdminSessionLocked(ctx context.Conte
 }
 
 func (repository *Repository) initialLibraryStoresConfigured() bool {
-	return repository.managedOriginalStoreKey != repository.derivativeStoreKey &&
-		onboardingStoreKeyValid(repository.managedOriginalStoreKey) && onboardingStoreKeyValid(repository.derivativeStoreKey)
+	return repository.managedOriginalStoreKey != repository.previewStoreKey &&
+		onboardingStoreKeyValid(repository.managedOriginalStoreKey) && onboardingStoreKeyValid(repository.previewStoreKey)
 }
 
 func onboardingStoreKeyValid(key string) bool {

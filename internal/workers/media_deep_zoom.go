@@ -120,7 +120,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 	destinationStore, exists := worker.stores[target.DestinationBackendKey]
 	if !exists {
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-			Code: "media.store_unavailable", Message: "media derivative store is not configured on this worker", Retryable: true,
+			Code: "media.store_unavailable", Message: "media preview store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
 	releaseDecode, err := worker.reserveDerivativeDecodeBytes(jobContext, target.MemoryEstimateBytes)
@@ -216,7 +216,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 				return worker.recordDeepZoomPyramidInterruption(lease, summary)
 			}
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-				Code: "media.derivative_store", Message: "media deep-zoom tile could not be staged", Retryable: true,
+				Code: "media.preview_store", Message: "media deep-zoom tile could not be staged", Retryable: true,
 			}, summary)
 		}
 		committed, commitErr := destinationStore.Commit(jobContext, staged, targetTile.ObjectKey)
@@ -226,13 +226,13 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 				return worker.recordDeepZoomPyramidInterruption(lease, summary)
 			}
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-				Code: "media.derivative_store", Message: "media deep-zoom tile could not be committed", Retryable: true,
+				Code: "media.preview_store", Message: "media deep-zoom tile could not be committed", Retryable: true,
 			}, summary)
 		}
 		if committed.Key != targetTile.ObjectKey {
 			summary.UnreferencedDerivativeArtifacts++
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-				Code: "media.derivative_store", Message: "media deep-zoom tile could not be committed", Retryable: true,
+				Code: "media.preview_store", Message: "media deep-zoom tile could not be committed", Retryable: true,
 			}, summary)
 		}
 		if jobContext.Err() != nil {

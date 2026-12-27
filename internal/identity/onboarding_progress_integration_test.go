@@ -37,7 +37,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	username := "onboarding.ai.admin." + suffix
 	otherUsername := "onboarding.ai.other." + suffix
 	originalStoreKey := "onboarding-ai-original-" + suffix
-	derivativeStoreKey := "onboarding-ai-derivative-" + suffix
+	previewStoreKey := "onboarding-ai-derivative-" + suffix
 	requestPrefix := "onboarding-ai-" + suffix
 	password := []byte("onboarding AI integration password")
 	t.Cleanup(func() {
@@ -46,7 +46,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.libraries WHERE library_key = $1`, initialLibraryKey)
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.audit_events WHERE request_id LIKE $1`, requestPrefix+"%")
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.users WHERE username IN ($1, $2)`, username, otherUsername)
-		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.stores WHERE backend_key IN ($1, $2)`, originalStoreKey, derivativeStoreKey)
+		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.stores WHERE backend_key IN ($1, $2)`, originalStoreKey, previewStoreKey)
 	})
 
 	hasher, err := NewArgon2idHasher(Argon2Parameters{
@@ -58,7 +58,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	repository, err := NewWithOptions(pool, hasher, SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, DerivativeStoreKey: derivativeStoreKey})
+	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, PreviewStoreKey: previewStoreKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	resumedRepository, err := NewWithOptions(pool, hasher, SessionPolicy{
 		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: time.Minute,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
-	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, DerivativeStoreKey: derivativeStoreKey})
+	}, RepositoryOptions{ManagedOriginalStoreKey: originalStoreKey, PreviewStoreKey: previewStoreKey})
 	if err != nil {
 		t.Fatal(err)
 	}

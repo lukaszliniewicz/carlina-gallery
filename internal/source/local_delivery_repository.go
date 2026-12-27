@@ -333,7 +333,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = binding.library_id AND membership.user_id = binding.created_by
 		JOIN carlina.libraries AS library ON library.library_id = binding.library_id
-		JOIN carlina.stores AS d ON d.store_id = library.derivative_store_id
+		JOIN carlina.stores AS d ON d.store_id = library.preview_store_id
 		JOIN carlina.jobs AS job ON job.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.materialization_job_id = $2::uuid
 		  AND sm.state = 'requested' AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection

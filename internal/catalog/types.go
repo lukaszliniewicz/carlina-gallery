@@ -42,13 +42,13 @@ var (
 // Library is the catalog and future authorization boundary. Store keys are
 // non-secret configuration bindings, not paths or URLs.
 type Library struct {
-	ID                 string    `json:"id"`
-	Key                string    `json:"key"`
-	Name               string    `json:"name"`
-	OriginalStoreKey   string    `json:"original_store_key"`
-	DerivativeStoreKey string    `json:"derivative_store_key,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID               string    `json:"id"`
+	Key              string    `json:"key"`
+	Name             string    `json:"name"`
+	OriginalStoreKey string    `json:"original_store_key"`
+	PreviewStoreKey  string    `json:"preview_store_key,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // ManagedOriginal contains verified committed-object facts. It is accepted

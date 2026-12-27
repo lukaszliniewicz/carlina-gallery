@@ -172,7 +172,7 @@ func TestDirectAnalysisReplacesAMissingFile(t *testing.T) {
 	f, direct := directTestFixture(t, 1)
 	folder := t.TempDir()
 	var storeKey string
-	if err := f.pool.QueryRow(f.ctx, `SELECT backend_key FROM carlina.stores WHERE store_id = $1::uuid`, f.fx.DerivativeStoreID).Scan(&storeKey); err != nil {
+	if err := f.pool.QueryRow(f.ctx, `SELECT backend_key FROM carlina.stores WHERE store_id = $1::uuid`, f.fx.PreviewStoreID).Scan(&storeKey); err != nil {
 		t.Fatal(err)
 	}
 	store, err := storage.NewLocalStore(storeKey, folder)

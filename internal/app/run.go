@@ -64,11 +64,11 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		defer shutdown()
 		ctx = observability.WithRegistry(ctx, registry)
 	}
-	derivativeStore, err := storage.NewLocalStore(cfg.DerivativeStoreKey, cfg.DerivativeDirectory)
+	previewStore, err := storage.NewLocalStore(cfg.PreviewStoreKey, cfg.PreviewDirectory)
 	if err != nil {
-		return fmt.Errorf("prepare derivative store: %w", err)
+		return fmt.Errorf("prepare preview store: %w", err)
 	}
-	browserStores := []storage.ObjectStore{derivativeStore}
+	browserStores := []storage.ObjectStore{previewStore}
 	var managedOriginalStore storage.ObjectStore
 	if cfg.ManagedOriginalDirectory != "" {
 		originalStore, storeErr := storage.NewLocalStore(cfg.ManagedOriginalStoreKey, cfg.ManagedOriginalDirectory)
@@ -80,7 +80,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	}
 	localRoots, err := source.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		source.LocalRootOptions{},
-		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
+		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
 	}
@@ -259,7 +259,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}, identity.RepositoryOptions{
 			CredentialCipher:        credentialCipher,
 			ManagedOriginalStoreKey: cfg.ManagedOriginalStoreKey,
-			DerivativeStoreKey:      cfg.DerivativeStoreKey,
+			PreviewStoreKey:         cfg.PreviewStoreKey,
 		})
 		if identityErr != nil {
 			return fmt.Errorf("prepare identity repository: %w", identityErr)
@@ -340,7 +340,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		options := source.CoordinatorOptions{
 			RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 			OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
-			LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
+			LocalOriginalSpoolDirectory: cfg.PreviewDirectory,
 		}
 		sourceCoordinator, sourceErr := source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)
 		if sourceErr != nil {
@@ -444,7 +444,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	}
 	defer listener.Close()
 
-	checker := readiness.New(cfg.DerivativeDirectory, databaseProbe)
+	checker := readiness.New(cfg.PreviewDirectory, databaseProbe)
 	server := &http.Server{
 		Handler: api.New(api.Dependencies{
 			Analysis:       analysisService,
@@ -499,7 +499,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		"address", listener.Addr().String(),
 		"environment", cfg.Environment,
 		"version", build.Version,
-		"derivative_directory", cfg.DerivativeDirectory,
+		"preview_directory", cfg.PreviewDirectory,
 		"database_enabled", cfg.DatabaseURL != "",
 		"nextcloud_enabled", nextcloudService != nil,
 		"search_results_enabled", searchResultService != nil,

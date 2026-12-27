@@ -203,7 +203,7 @@ func storePreview(ctx context.Context, store storage.ObjectStore, id string, fil
 		return previews.Picture{}, ctx.Err()
 	}
 	if err != nil {
-		return previews.Picture{}, previewOutage("media.derivative_store", "the preview could not be written to its store")
+		return previews.Picture{}, previewOutage("media.preview_store", "the preview could not be written to its store")
 	}
 	return previews.Picture{
 		ID: id, Size: file.Size, Width: file.Width, Height: file.Height, Bytes: staged.Bytes, SHA256: staged.SHA256,

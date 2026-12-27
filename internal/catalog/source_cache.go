@@ -143,7 +143,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		JOIN carlina.library_memberships AS m
 		  ON m.library_id = binding.library_id AND m.user_id = binding.created_by
 		JOIN carlina.libraries AS l ON l.library_id = sm.library_id
-		JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		JOIN carlina.assets AS a ON a.asset_id = sm.asset_id AND a.library_id = sm.library_id
 		JOIN carlina.jobs AS j ON j.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.source_object_id = $2::uuid

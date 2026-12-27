@@ -52,7 +52,7 @@ func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, err
 			COALESCE(store.store_id::text, ''), COALESCE(store.backend_key, '')
 		FROM `+currentPhoto+`
 		JOIN carlina.libraries AS library ON library.library_id = asset.library_id
-		LEFT JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id AND store.state = 'active'
+		LEFT JOIN carlina.stores AS store ON store.store_id = library.preview_store_id AND store.state = 'active'
 		WHERE asset.asset_id = $1::uuid AND `+mayHavePreviews, wanted.AssetID).Scan(
 		&work.AssetID, &work.LibraryID, &work.RevisionID,
 		&work.Source.SHA256, &work.Source.Bytes, &work.Source.Width, &work.Source.Height,

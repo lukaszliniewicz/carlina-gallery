@@ -402,7 +402,7 @@ func TestDeepZoomReclaimLastSharedDetacherDeletesRetainedBlob(t *testing.T) {
 		INSERT INTO carlina.blobs (
 			library_id, store_id, purpose, object_key, sha256, byte_length, media_type
 		)
-		SELECT library_id, derivative_store_id, 'cache', $2, $3, $4, 'image/jpeg'
+		SELECT library_id, preview_store_id, 'cache', $2, $3, $4, 'image/jpeg'
 		FROM carlina.libraries
 		WHERE library_id = $1::uuid
 		RETURNING blob_id::text

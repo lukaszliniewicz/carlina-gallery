@@ -143,11 +143,11 @@ func openEmbeddingStores(cfg config.Config) ([]storage.ObjectStore, error) {
 		}
 		stores = append(stores, store)
 	}
-	derivativeStore, err := storage.NewReadOnlyLocalStore(cfg.DerivativeStoreKey, cfg.DerivativeDirectory)
+	previewStore, err := storage.NewReadOnlyLocalStore(cfg.PreviewStoreKey, cfg.PreviewDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("open derivative store: %w", err)
+		return nil, fmt.Errorf("open preview store: %w", err)
 	}
-	stores = append(stores, derivativeStore)
+	stores = append(stores, previewStore)
 	return stores, nil
 }
 
@@ -246,11 +246,11 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		}
 		stores = append(stores, store)
 	}
-	derivativeStore, err := storage.NewLocalStore(cfg.DerivativeStoreKey, cfg.DerivativeDirectory)
+	previewStore, err := storage.NewLocalStore(cfg.PreviewStoreKey, cfg.PreviewDirectory)
 	if err != nil {
-		return fmt.Errorf("prepare derivative cache store: %w", err)
+		return fmt.Errorf("prepare preview store: %w", err)
 	}
-	stores = append(stores, derivativeStore)
+	stores = append(stores, previewStore)
 	inspector, err := media.NewVIPSInspector(media.InspectionOptions{
 		VIPSCommand:               tools.VIPS,
 		RawCaptureMetadataCommand: tools.LibRaw,
@@ -349,7 +349,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	localRoots, err := gallerysource.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		gallerysource.LocalRootOptions{},
-		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
+		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
 	}
@@ -357,7 +357,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if cfg.DatabaseURL != "" && cfg.CredentialKeyFile == "" {
 		return fmt.Errorf("a credential key is required for the database-backed source worker")
 	}
-	cacheStore, err := storage.NewLocalStore(cfg.DerivativeStoreKey, cfg.DerivativeDirectory)
+	cacheStore, err := storage.NewLocalStore(cfg.PreviewStoreKey, cfg.PreviewDirectory)
 	if err != nil {
 		return fmt.Errorf("prepare source cache store: %w", err)
 	}
@@ -437,7 +437,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	options := gallerysource.CoordinatorOptions{
 		RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 		OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
-		LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
+		LocalOriginalSpoolDirectory: cfg.PreviewDirectory,
 		SourceInputAdmission:        cacher,
 	}
 	materializer, err := gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)

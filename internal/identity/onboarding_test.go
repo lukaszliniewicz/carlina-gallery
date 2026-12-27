@@ -51,13 +51,13 @@ func TestInitialLibraryStoreConfigurationValidation(t *testing.T) {
 			}
 		})
 	}
-	if (&Repository{managedOriginalStoreKey: "managed-originals", derivativeStoreKey: "derivatives"}).initialLibraryStoresConfigured() != true {
+	if (&Repository{managedOriginalStoreKey: "managed-originals", previewStoreKey: "derivatives"}).initialLibraryStoresConfigured() != true {
 		t.Fatal("valid configured stores reported unavailable")
 	}
 	if (&Repository{managedOriginalStoreKey: "managed-originals"}).initialLibraryStoresConfigured() != false {
-		t.Fatal("missing derivative store reported configured")
+		t.Fatal("missing preview store reported configured")
 	}
-	if (&Repository{managedOriginalStoreKey: "local", derivativeStoreKey: "local"}).initialLibraryStoresConfigured() != false {
+	if (&Repository{managedOriginalStoreKey: "local", previewStoreKey: "local"}).initialLibraryStoresConfigured() != false {
 		t.Fatal("identical stores reported configured")
 	}
 }

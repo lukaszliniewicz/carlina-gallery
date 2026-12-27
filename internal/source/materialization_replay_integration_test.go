@@ -319,7 +319,7 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 		RETURNING user_id::text`).Scan(&fixture.userID); err != nil {
 		t.Fatal(err)
 	}
-	var originalStoreID, derivativeStoreID string
+	var originalStoreID, previewStoreID string
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
 		VALUES ('replay-original', 'local')
@@ -329,12 +329,12 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
 		VALUES ('replay-derivative', 'local')
-		RETURNING store_id::text`).Scan(&derivativeStoreID); err != nil {
+		RETURNING store_id::text`).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	var insertErr error
 	if fixture.libraryID, insertErr = testsupport.InsertLibrary(ctx, transaction,
-		"replay-library", "Replay Library", originalStoreID, derivativeStoreID); insertErr != nil {
+		"replay-library", "Replay Library", originalStoreID, previewStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -404,13 +404,13 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
 		VALUES ($1::uuid, $2::uuid, 'cache', 'replay-historical', repeat('1', 64), $3, $4)
-		RETURNING blob_id::text`, fixture.libraryID, derivativeStoreID, fixture.bytes, fixture.mediaType).Scan(&historicalBlobID); err != nil {
+		RETURNING blob_id::text`, fixture.libraryID, previewStoreID, fixture.bytes, fixture.mediaType).Scan(&historicalBlobID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
 		VALUES ($1::uuid, $2::uuid, 'cache', 'replay-current', repeat('2', 64), $3, $4)
-		RETURNING blob_id::text`, fixture.libraryID, derivativeStoreID, fixture.bytes, fixture.mediaType).Scan(&currentBlobID); err != nil {
+		RETURNING blob_id::text`, fixture.libraryID, previewStoreID, fixture.bytes, fixture.mediaType).Scan(&currentBlobID); err != nil {
 		t.Fatal(err)
 	}
 	var materializationJobID, historicalInspectionJobID, currentInspectionJobID string

@@ -68,7 +68,7 @@ func TestReadinessFailureUsesServiceUnavailable(t *testing.T) {
 
 	report := readiness.Report{
 		Status: "not_ready",
-		Checks: []readiness.Check{{Name: "derivative_store", Status: "error"}},
+		Checks: []readiness.Check{{Name: "preview_store", Status: "error"}},
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/health/ready", nil)
 	response := httptest.NewRecorder()

@@ -23,8 +23,8 @@ type Config struct {
 	ListenAddress               string
 	PublicURL                   string
 	WebDirectory                string
-	DerivativeDirectory         string
-	DerivativeStoreKey          string
+	PreviewDirectory            string
+	PreviewStoreKey             string
 	ManagedOriginalDirectory    string
 	ManagedOriginalStoreKey     string
 	BrowserUploadSpoolDirectory string
@@ -84,8 +84,8 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		ListenAddress:               readString(lookup, "CARLINA_HTTP_ADDRESS", "127.0.0.1:8088"),
 		PublicURL:                   strings.TrimSuffix(readString(lookup, "CARLINA_PUBLIC_URL", ""), "/"),
 		WebDirectory:                filepath.Clean(readString(lookup, "CARLINA_WEB_DIRECTORY", "web/build")),
-		DerivativeDirectory:         filepath.Clean(readString(lookup, "CARLINA_DERIVATIVE_DIRECTORY", "var/derivatives")),
-		DerivativeStoreKey:          readString(lookup, "CARLINA_DERIVATIVE_STORE_KEY", "local-derivatives"),
+		PreviewDirectory:            filepath.Clean(readString(lookup, "CARLINA_PREVIEW_DIRECTORY", "var/previews")),
+		PreviewStoreKey:             readString(lookup, "CARLINA_PREVIEW_STORE_KEY", "local-previews"),
 		ManagedOriginalDirectory:    cleanOptionalPath(readString(lookup, "CARLINA_MANAGED_ORIGINAL_DIRECTORY", "")),
 		BrowserUploadSpoolDirectory: filepath.Clean(readString(lookup, "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY", "var/upload-spool")),
 		ManagedOriginalStoreKey:     readString(lookup, "CARLINA_MANAGED_ORIGINAL_STORE_KEY", "local-originals"),
@@ -220,8 +220,8 @@ func (cfg Config) Validate() error {
 	if cfg.WebDirectory == "" || cfg.WebDirectory == "." {
 		return fmt.Errorf("CARLINA_WEB_DIRECTORY must name a directory")
 	}
-	if cfg.DerivativeDirectory == "" || cfg.DerivativeDirectory == "." {
-		return fmt.Errorf("CARLINA_DERIVATIVE_DIRECTORY must name a directory")
+	if cfg.PreviewDirectory == "" || cfg.PreviewDirectory == "." {
+		return fmt.Errorf("CARLINA_PREVIEW_DIRECTORY must name a directory")
 	}
 	if cfg.ManagedOriginalDirectory == "." {
 		return fmt.Errorf("CARLINA_MANAGED_ORIGINAL_DIRECTORY must name a directory when configured")
@@ -235,11 +235,11 @@ func (cfg Config) Validate() error {
 	if !storeKeyPattern.MatchString(cfg.ManagedOriginalStoreKey) {
 		return fmt.Errorf("CARLINA_MANAGED_ORIGINAL_STORE_KEY must match %s", storeKeyPattern.String())
 	}
-	if !storeKeyPattern.MatchString(cfg.DerivativeStoreKey) {
-		return fmt.Errorf("CARLINA_DERIVATIVE_STORE_KEY must match %s", storeKeyPattern.String())
+	if !storeKeyPattern.MatchString(cfg.PreviewStoreKey) {
+		return fmt.Errorf("CARLINA_PREVIEW_STORE_KEY must match %s", storeKeyPattern.String())
 	}
-	if cfg.ManagedOriginalStoreKey == cfg.DerivativeStoreKey {
-		return fmt.Errorf("managed-original and derivative store keys must be distinct")
+	if cfg.ManagedOriginalStoreKey == cfg.PreviewStoreKey {
+		return fmt.Errorf("managed-original and preview store keys must be distinct")
 	}
 	if cfg.EmbeddingMaxImageBytes < 64<<10 || cfg.EmbeddingMaxImageBytes > 64<<20 {
 		return fmt.Errorf("CARLINA_EMBEDDING_MAX_IMAGE_BYTES must be between %d and %d", int64(64<<10), int64(64<<20))

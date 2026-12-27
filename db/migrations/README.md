@@ -30,7 +30,8 @@ Early milestone overview (1–28; migration files are the authoritative full set
 9. per-grant due times and generations that bind durable scheduled
    reconciliation jobs to one resumable source scan across worker retries.
 10. immutable derivative policies and a revision/focal-pinned JPEG XL, AVIF,
-    and JPEG artifact catalog with bounded backfill jobs.
+    and JPEG artifact catalog with bounded backfill jobs (replaced by
+    `carlina.previews` and removed in 120 to 122).
 11. retry-neutral durable job waits with a failure budget independent of claim
     history; a singleton monotonic whole-manifest generation/digest fence;
     non-secret embedding provider profiles; immutable coordinate spaces;
@@ -58,8 +59,9 @@ Early milestone overview (1–28; migration files are the authoritative full set
     Nextcloud-server authority for the supported profile (replaced by a record
     in `carlina.settings` in 106).
 17. immutable v1 derivative onboarding presets, including their complete
-    recipe, format, and variant definitions.
-18. a forward repair for the released Maximum quality v1 policy digest.
+    recipe, format, and variant definitions (removed in 121).
+18. a forward repair for the released Maximum quality v1 policy digest (removed
+    in 121).
 19. the durable, owner-scoped optional-AI onboarding skip fact.
 20. private browser-upload intake intents and immutable upload destination
     snapshots.
@@ -67,10 +69,11 @@ Early milestone overview (1–28; migration files are the authoritative full set
 22. bounded source-preparation activities that retain a selected scan frontier
     without claiming gallery readiness.
 23. immutable typed source-aware derivative-policy v2 sidecars. They preserve
-    all v1 policy rows and bind a canonical definition/digest to each v2 root.
+    all v1 policy rows and bind a canonical definition/digest to each v2 root
+    (removed in 121).
 24. durable photo-level derivative operations whose independently publishable
     members share one bounded source decode while retaining exact attempt and
-    policy authority.
+    policy authority (removed in 120).
 25. private revision-bound deep-zoom pyramids, deterministic expected JPEG tile
     coordinates, durable partial publication, and one leased parent job for
     explicit Original-pixels preparation.

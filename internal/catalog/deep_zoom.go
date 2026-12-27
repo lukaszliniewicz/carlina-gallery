@@ -377,7 +377,7 @@ func loadDeepZoomPreparation(ctx context.Context, transaction pgx.Tx, userID, as
 		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id
 		JOIN carlina.stores AS source_store ON source_store.store_id = current_revision_blob.store_id
 		JOIN carlina.libraries AS library ON library.library_id = revision.library_id
-		JOIN carlina.stores AS destination_store ON destination_store.store_id = library.derivative_store_id
+		JOIN carlina.stores AS destination_store ON destination_store.store_id = library.preview_store_id
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = asset.library_id
 		 AND membership.user_id = $2::uuid AND membership.state = 'active'

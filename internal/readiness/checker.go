@@ -40,21 +40,21 @@ type DatabasePinger interface {
 
 // Checker probes the configured runtime dependencies.
 type Checker struct {
-	derivativeDirectory string
-	database            DatabasePinger
-	now                 func() time.Time
+	previewDirectory string
+	database         DatabasePinger
+	now              func() time.Time
 }
 
 // New creates the production readiness checker.
-func New(derivativeDirectory string, database ...DatabasePinger) Checker {
-	checker := Checker{derivativeDirectory: derivativeDirectory, now: time.Now}
+func New(previewDirectory string, database ...DatabasePinger) Checker {
+	checker := Checker{previewDirectory: previewDirectory, now: time.Now}
 	if len(database) > 0 {
 		checker.database = database[0]
 	}
 	return checker
 }
 
-// Check verifies cancellation and the derivative store's availability.
+// Check verifies cancellation and the preview store's availability.
 func (checker Checker) Check(ctx context.Context) Report {
 	report := Report{
 		Status:    "ready",
@@ -70,13 +70,13 @@ func (checker Checker) Check(ctx context.Context) Report {
 	default:
 	}
 
-	if err := storage.ProbeLocalDirectory(checker.derivativeDirectory); err != nil {
+	if err := storage.ProbeLocalDirectory(checker.previewDirectory); err != nil {
 		report.Status = "not_ready"
-		report.Checks = append(report.Checks, Check{Name: "derivative_store", Status: "error", Message: err.Error()})
+		report.Checks = append(report.Checks, Check{Name: "preview_store", Status: "error", Message: err.Error()})
 		return report
 	}
 
-	report.Checks = append(report.Checks, Check{Name: "derivative_store", Status: "ok"})
+	report.Checks = append(report.Checks, Check{Name: "preview_store", Status: "ok"})
 	if checker.database != nil {
 		if err := checker.database.Ping(ctx); err != nil {
 			report.Status = "not_ready"

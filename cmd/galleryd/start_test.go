@@ -105,7 +105,7 @@ func TestStartPreparesTheDataFolder(t *testing.T) {
 	t.Parallel()
 	data := filepath.Join(t.TempDir(), "data")
 	cfg := config.Config{
-		DerivativeDirectory: filepath.Join(data, "previews"), ManagedOriginalDirectory: filepath.Join(data, "originals"),
+		PreviewDirectory: filepath.Join(data, "previews"), ManagedOriginalDirectory: filepath.Join(data, "originals"),
 		BrowserUploadSpoolDirectory: filepath.Join(data, "uploads"), CredentialKeyFile: filepath.Join(data, "credential.key"),
 	}
 	if err := prepareDataDirectories(cfg); err != nil {

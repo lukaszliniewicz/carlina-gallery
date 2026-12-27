@@ -516,7 +516,7 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 			materialization.source_modified_at
 		FROM carlina.source_materializations AS materialization
 		JOIN carlina.libraries AS library ON library.library_id=materialization.library_id
-		JOIN carlina.stores AS store ON store.store_id=library.derivative_store_id
+		JOIN carlina.stores AS store ON store.store_id=library.preview_store_id
 		WHERE materialization.materialization_id=$1::uuid`, materializationID).Scan(
 		&request.MaterializationID, &request.SourceObjectID, &request.AssetID,
 		&request.LibraryID, &request.BackendKey, &request.ETag, &request.Bytes,

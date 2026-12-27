@@ -48,8 +48,8 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	sentinel := enqueueMediaSentinel(t, ctx, pool, jobRepository, suffix)
 	storeKey := "worker.originals." + suffix
-	derivativeStoreKey := "worker.derivatives." + suffix
-	bootstrap, err := bootstrapWorkerLibraryFixture(ctx, pool, "worker.library."+suffix, "Media worker integration", storeKey, derivativeStoreKey)
+	previewStoreKey := "worker.derivatives." + suffix
+	bootstrap, err := bootstrapWorkerLibraryFixture(ctx, pool, "worker.library."+suffix, "Media worker integration", storeKey, previewStoreKey)
 	if err != nil {
 		t.Fatalf("insert worker library fixture: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.NewLocalStore() error = %v", err)
 	}
-	derivativeStore, err := storage.NewLocalStore(derivativeStoreKey, filepath.Join(t.TempDir(), "derivatives"))
+	previewStore, err := storage.NewLocalStore(previewStoreKey, filepath.Join(t.TempDir(), "derivatives"))
 	if err != nil {
 		t.Fatalf("storage.NewLocalStore(derivatives) error = %v", err)
 	}
@@ -107,7 +107,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 			AltitudeMeters: &altitude, DirectionDeg: &direction, AccuracyMeters: &accuracy,
 		},
 	}}
-	worker, err := NewMedia(catalogRepository, jobRepository, []storage.ObjectStore{localStore, derivativeStore}, inspector,
+	worker, err := NewMedia(catalogRepository, jobRepository, []storage.ObjectStore{localStore, previewStore}, inspector,
 		MediaOptions{WorkerID: "worker-integration-" + suffix, JobTimeout: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("NewMedia() error = %v", err)
@@ -175,7 +175,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if jobState != "succeeded" || strings.Contains(resultDocument, "latitude") || strings.Contains(resultDocument, "19.9375") {
 		t.Fatalf("job state=%s result=%s", jobState, resultDocument)
 	}
-	browserCatalog, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localStore, derivativeStore})
+	browserCatalog, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localStore, previewStore})
 	if err != nil {
 		t.Fatalf("catalog.NewBrowserCatalog() error = %v", err)
 	}
@@ -216,7 +216,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 		t.Fatalf("Ingest(failure) error = %v", err)
 	}
 	prioritizeFixtureMediaJob(t, ctx, pool, failureIngest.JobID)
-	failingWorker, err := NewMedia(catalogRepository, jobRepository, []storage.ObjectStore{localStore, derivativeStore}, fixedInspector{
+	failingWorker, err := NewMedia(catalogRepository, jobRepository, []storage.ObjectStore{localStore, previewStore}, fixedInspector{
 		err: &media.InspectionError{Code: "media.decode_failed", Message: "media could not be decoded completely", Retryable: false},
 	}, MediaOptions{WorkerID: "worker-failure-" + suffix, JobTimeout: 30 * time.Second})
 	if err != nil {
@@ -353,20 +353,20 @@ type workerLibraryFixture struct {
 func bootstrapWorkerLibraryFixture(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	libraryKey, name, originalStoreKey, derivativeStoreKey string,
+	libraryKey, name, originalStoreKey, previewStoreKey string,
 ) (workerLibraryFixture, error) {
-	var originalStoreID, derivativeStoreID string
+	var originalStoreID, previewStoreID string
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, originalStoreKey).Scan(&originalStoreID); err != nil {
 		return workerLibraryFixture{}, err
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, derivativeStoreKey).Scan(&derivativeStoreID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, previewStoreKey).Scan(&previewStoreID); err != nil {
 		return workerLibraryFixture{}, err
 	}
-	libraryID, err := testsupport.InsertLibrary(ctx, pool, libraryKey, name, originalStoreID, derivativeStoreID)
+	libraryID, err := testsupport.InsertLibrary(ctx, pool, libraryKey, name, originalStoreID, previewStoreID)
 	if err != nil {
 		return workerLibraryFixture{}, err
 	}
 	return workerLibraryFixture{Library: catalog.Library{
-		ID: libraryID, Key: libraryKey, Name: name, OriginalStoreKey: originalStoreKey, DerivativeStoreKey: derivativeStoreKey,
+		ID: libraryID, Key: libraryKey, Name: name, OriginalStoreKey: originalStoreKey, PreviewStoreKey: previewStoreKey,
 	}}, nil
 }
