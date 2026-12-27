@@ -123,6 +123,15 @@ type LocalReader interface {
 	Open(rootID, canonicalPath string, expected LocalFilePin) (io.ReadCloser, LocalEntry, error)
 }
 
+// OpenServerFolders opens the folders on this server which administrators may
+// add as sources: those in photoDirectory, or those that a manifest lists.
+func OpenServerFolders(photoDirectory, manifestPath string, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {
+	if photoDirectory != "" {
+		return LoadPhotoDirectory(photoDirectory, options, managedPaths...)
+	}
+	return LoadLocalRootsWithOptions(manifestPath, options, managedPaths...)
+}
+
 // LoadLocalRoots parses an operator manifest once, canonicalizes and opens
 // roots, and rejects overlap with every Carlina-managed directory supplied by
 // the caller. The error text deliberately does not include host paths.

@@ -151,12 +151,15 @@ type Config struct {
 	NextcloudOriginalMaxBytes               int64
 	// SourceOriginal* are provider-neutral delivery limits. The older
 	// Nextcloud names remain accepted for operator compatibility.
-	SourceOriginalTimeout      time.Duration
-	SourceOriginalMaxBytes     int64
-	SourceInputBudgetBytes     int64
-	SourceInputObjectLimit     int32
-	SourceInputIdleSeconds     int32
-	LocalSourceRootsFile       string
+	SourceOriginalTimeout  time.Duration
+	SourceOriginalMaxBytes int64
+	SourceInputBudgetBytes int64
+	SourceInputObjectLimit int32
+	SourceInputIdleSeconds int32
+	LocalSourceRootsFile   string
+	// PhotoDirectory holds the folders that administrators may add as sources,
+	// one mount each. LocalSourceRootsFile lists them explicitly instead.
+	PhotoDirectory             string
 	NextcloudConcurrency       int32
 	NextcloudCleanupInterval   time.Duration
 	NextcloudReconcileInterval time.Duration
@@ -215,6 +218,7 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		MapProfile:                  readString(lookup, MapProfileEnv, "disabled"),
 		NextcloudURL:                strings.TrimSuffix(readString(lookup, "CARLINA_NEXTCLOUD_URL", ""), "/"),
 		LocalSourceRootsFile:        cleanOptionalPath(readString(lookup, "CARLINA_LOCAL_SOURCE_ROOTS_FILE", "")),
+		PhotoDirectory:              cleanOptionalPath(readString(lookup, "CARLINA_PHOTO_DIRECTORY", "")),
 		CredentialKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_KEY_FILE", "")),
 		CredentialKeyID:             readString(lookup, "CARLINA_CREDENTIAL_KEY_ID", "primary"),
 		CredentialPreviousKeysFile:  cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_PREVIOUS_KEYS_FILE", "")),
@@ -303,7 +307,8 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.NextcloudScheduleBatch, err = readInt32(lookup, "CARLINA_NEXTCLOUD_SCHEDULE_BATCH", 20); err != nil {
 		return Config{}, err
 	}
-	secureDefault := cfg.Environment == "staging" || cfg.Environment == "production"
+	// Browsers keep secure cookies only for https, and many home networks have none.
+	secureDefault := strings.HasPrefix(cfg.PublicURL, "https://")
 	if cfg.AuthCookieSecure, err = readBool(lookup, "CARLINA_AUTH_COOKIE_SECURE", secureDefault); err != nil {
 		return Config{}, err
 	}
@@ -479,17 +484,17 @@ func (cfg Config) Validate() error {
 	if (cfg.Environment == "staging" || cfg.Environment == "production") && cfg.DatabaseURL == "" {
 		return fmt.Errorf("CARLINA_DATABASE_URL is required in staging and production")
 	}
-	if cfg.Environment == "production" && cfg.PublicURL == "" {
-		return fmt.Errorf("CARLINA_PUBLIC_URL is required in production")
-	}
-	if err := validateServiceURL("CARLINA_PUBLIC_URL", cfg.PublicURL, cfg.Environment, true); err != nil {
+	if err := validatePublicURL(cfg.PublicURL); err != nil {
 		return err
 	}
-	if err := validateServiceURL("CARLINA_NEXTCLOUD_URL", cfg.NextcloudURL, cfg.Environment, false); err != nil {
+	if err := validateServiceURL("CARLINA_NEXTCLOUD_URL", cfg.NextcloudURL, cfg.Environment); err != nil {
 		return err
 	}
 	if cfg.NextcloudURL != "" && cfg.DatabaseURL == "" {
 		return fmt.Errorf("CARLINA_DATABASE_URL is required when CARLINA_NEXTCLOUD_URL is configured")
+	}
+	if cfg.PhotoDirectory != "" && (!filepath.IsAbs(cfg.PhotoDirectory) || cfg.LocalSourceRootsFile != "") {
+		return fmt.Errorf("CARLINA_PHOTO_DIRECTORY must be an absolute path and cannot be combined with CARLINA_LOCAL_SOURCE_ROOTS_FILE")
 	}
 	if cfg.LocalSourceRootsFile != "" && cfg.DatabaseURL == "" {
 		return fmt.Errorf("CARLINA_DATABASE_URL is required when CARLINA_LOCAL_SOURCE_ROOTS_FILE is configured")
@@ -549,9 +554,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.AuthCookieSecure && cfg.PublicURL != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
 		return fmt.Errorf("CARLINA_AUTH_COOKIE_SECURE requires an https CARLINA_PUBLIC_URL")
-	}
-	if cfg.Environment == "production" && !cfg.AuthCookieSecure {
-		return fmt.Errorf("CARLINA_AUTH_COOKIE_SECURE must be true in production")
 	}
 	if cfg.DatabaseMaxConns < 1 || cfg.DatabaseMaxConns > 100 {
 		return fmt.Errorf("CARLINA_DATABASE_MAX_CONNECTIONS must be between 1 and 100")
@@ -983,21 +985,43 @@ func containsMapControl(value string) bool {
 	return false
 }
 
-func validateServiceURL(name, value, environment string, rootOnly bool) error {
+// validatePublicURL accepts http as well, for a gallery that is only reached
+// inside a home network.
+func validatePublicURL(value string) error {
 	if value == "" {
 		return nil
 	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s must be an absolute http(s) URL without credentials, query, or fragment", name)
+	parsed, err := parseServiceURL("CARLINA_PUBLIC_URL", value)
+	if err != nil {
+		return err
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && (environment == "development" || environment == "test")) {
-		return fmt.Errorf("%s must use https outside development and test", name)
-	}
-	if rootOnly && parsed.Path != "" && parsed.Path != "/" {
-		return fmt.Errorf("%s must not contain a path", name)
+	if parsed.Path != "" && parsed.Path != "/" {
+		return fmt.Errorf("CARLINA_PUBLIC_URL must not contain a path")
 	}
 	return nil
+}
+
+func validateServiceURL(name, value, environment string) error {
+	if value == "" {
+		return nil
+	}
+	parsed, err := parseServiceURL(name, value)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme != "https" && environment != "development" && environment != "test" {
+		return fmt.Errorf("%s must use https outside development and test", name)
+	}
+	return nil
+}
+
+func parseServiceURL(name, value string) (*url.URL, error) {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("%s must be an absolute http(s) URL without credentials, query, or fragment", name)
+	}
+	return parsed, nil
 }
 
 func readInt32(lookup LookupEnv, name string, fallback int32) (int32, error) {

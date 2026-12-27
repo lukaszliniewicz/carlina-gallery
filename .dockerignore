@@ -1,12 +1,30 @@
-# Only the pinned native-stack builder and isolated database files enter context.
+# Only what the two images are built from.
 **
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!db/
+!db/**
+!internal/
+!internal/**
+!services/
+!services/openclip/
+!services/openclip/**
+!web/
+!web/**
+web/.svelte-kit
+web/build
+web/node_modules
+**/*_test.go
+!docker/
+!docker/init-database.sql
 !dev/
-dev/**
 !dev/media.Dockerfile
 !dev/postgres.Dockerfile
 !dev/init-db.sql
 !scripts/
-scripts/**
 !scripts/build-media-stack.sh
 !scripts/carlina-vips
 !scripts/carlina-vipsheader

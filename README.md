@@ -21,7 +21,7 @@ There is no release, and an update can require a new, empty database.
 
 ## What I am working on
 
-1. Installation with Docker Compose, and simpler settings pages.
+1. Simpler settings pages.
 2. Imports that skip a broken file and carry on, and quick rescans.
 3. Speed with libraries of well over 100,000 photos.
 4. An easier interface for everyday use, on a phone too.
@@ -30,17 +30,17 @@ There is no release, and an update can require a new, empty database.
 
 ## Try it
 
-You need Linux on amd64 with Docker Engine and Compose, Python 3.12, and the Go
-and Node versions named in `.go-version` and `.nvmrc`.
+With Docker on a Linux machine:
 
 ```sh
-make dev-up      # build and start; the first build takes several minutes
-make dev-seed    # add twelve generated pictures
+git clone https://github.com/lukaszliniewicz/carlina-gallery.git
+cd carlina-gallery
+docker compose up --build --detach
 ```
 
-Open <http://127.0.0.1:8088> and sign in as `dev.admin`. The password is in
-`var/dev/secrets/admin.password`. `make dev-stop` stops the app, and
-`make dev-reset` deletes its database and pictures and starts again.
+After a few minutes, open <http://localhost:8088> and create your account.
+[Installing Carlina Gallery](docs/installation.md) explains how to add your photo
+folders, set up HTTPS and update.
 
 ## Contributing
 
