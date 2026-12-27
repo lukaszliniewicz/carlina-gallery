@@ -1411,7 +1411,7 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 			}
 			return Scan{}, err
 		}
-		result, err = coordinator.repository.applyLocalStep(ctx, step, entries, coordinator.originalMaxBytes)
+		result, err = coordinator.repository.applyLocalStep(ctx, step, entries)
 		if err != nil {
 			if errors.Is(err, ErrLocalPath) || errors.Is(err, ErrLocalUnsafe) || errors.Is(err, ErrTooLarge) ||
 				errors.Is(err, ErrChanged) {

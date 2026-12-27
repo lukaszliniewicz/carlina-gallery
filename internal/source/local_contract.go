@@ -112,7 +112,7 @@ func (reader localBindingReader) List(ctx context.Context, directory string) ([]
 		modified := time.Unix(0, entry.ModifiedUnix).UTC()
 		result = append(result, discoveredObject{ExternalID: entry.ExternalID, IdentityKind: "local_statx",
 			Path: entry.Path, Name: entry.Name, IsCollection: entry.IsCollection, MediaType: mediaType,
-			ETag: entry.ETag, ContentLength: bytes, ModifiedAt: &modified})
+			ETag: entry.ETag, ContentLength: bytes, ModifiedAt: &modified, TooLarge: entry.TooLarge})
 	}
 	return result, ignored, nil
 }

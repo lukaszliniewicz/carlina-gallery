@@ -294,7 +294,7 @@ func TestLocalRootsRejectDuplicateExternalIdentity(t *testing.T) {
 	}
 }
 
-func TestLocalRootsRejectOversizeDiscoveryWithoutUnboundedRead(t *testing.T) {
+func TestLocalRootsDoNotReadAnOversizeFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "oversize.jpg"), []byte("six-bytes"), 0o600); err != nil {
@@ -313,8 +313,9 @@ func TestLocalRootsRejectOversizeDiscoveryWithoutUnboundedRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer roots.Close()
-	if _, err := roots.List("photos", "/"); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("List(oversize) error = %v, want ErrTooLarge", err)
+	entries, err := roots.List("photos", "/")
+	if err != nil || len(entries) != 1 || !entries[0].TooLarge || entries[0].ETag != "" {
+		t.Fatalf("List(oversize) = %+v, %v, want one entry that was not read", entries, err)
 	}
 }
 

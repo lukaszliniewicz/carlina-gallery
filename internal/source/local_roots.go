@@ -104,6 +104,9 @@ type LocalEntry struct {
 	ETag         string
 	Size         int64
 	ModifiedUnix int64
+	// TooLarge marks a file over the size limit. It was not read, so it has no
+	// ETag.
+	TooLarge bool
 }
 
 // LocalFilePin is persisted as external identity plus a digest-backed version
@@ -182,9 +185,9 @@ func normalizeLocalRootOptions(options LocalRootOptions) (LocalRootOptions, erro
 	}
 	if options.MaximumDiscoveryBytes == 0 {
 		// A scan step is one bounded directory. Its aggregate content hashing
-		// budget defaults to one permitted source file, so it remains finite
-		// without adding a second operator setting.
-		options.MaximumDiscoveryBytes = options.MaximumFileBytes
+		// budget covers at least one permitted source file, and a small file
+		// limit does not shrink it.
+		options.MaximumDiscoveryBytes = max(options.MaximumFileBytes, defaultOriginalMaxBytes)
 	}
 	if options.MaximumDiscoveryBytes < 1 || options.MaximumDiscoveryBytes > 1<<40 {
 		return LocalRootOptions{}, fmt.Errorf("local source discovery byte budget must be between 1 and %d", int64(1<<40))
@@ -566,8 +569,12 @@ func (root *localRoot) hashAndPinEntryWithHandle(ctx context.Context, handle loc
 	if entry.IsCollection {
 		return root.pinEntry(entry, ""), 0, nil
 	}
-	if entry.Size < 0 || entry.Size > maximumBytes {
-		return LocalEntry{}, 0, ErrTooLarge
+	if entry.Size < 0 {
+		return LocalEntry{}, 0, ErrLocalUnsafe
+	}
+	if entry.Size > maximumBytes {
+		entry.ExternalID, entry.ETag, entry.TooLarge = root.opaqueExternalID(entry.ExternalID), "", true
+		return entry, 0, nil
 	}
 	if entry.Size > remainingBytes {
 		return LocalEntry{}, 0, ErrLocalDiscoveryBudget
