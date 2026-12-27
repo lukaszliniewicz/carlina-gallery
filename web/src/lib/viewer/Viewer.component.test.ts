@@ -160,6 +160,16 @@ describe('viewer', () => {
     expect(await screen.findByRole('button', { name: 'Next photo' })).toBeTruthy();
   });
 
+  it('goes only one step back when the browser closes the window as well', async () => {
+    const { onclose } = await open(july[0]);
+    const window = document.querySelector('dialog')!;
+    window.dispatchEvent(new Event('cancel'));
+    expect(onclose).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('close'));
+    window.dispatchEvent(new Event('close'));
+    expect(onclose).toHaveBeenCalledOnce();
+  });
+
   it('shows a photo that is not in the list without neighbours, and says when there is none', async () => {
     const other = { ...july[0], id: 'other', taken: '2020-01-01T10:00:00' };
     server.on('GET /api/v1/photos/other', details(other));

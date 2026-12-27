@@ -14,7 +14,10 @@ const named = {
   raw: { type: 'raw' },
   'four-stars': { rating: { min: 4 } },
   'five-stars': { rating: { min: 5 } },
-  'no-place': { not: { located: true } }
+  'no-place': { not: { located: true } },
+  get recent() {
+    return { added: { from: new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10) } };
+  }
 } satisfies Record<string, Selection>;
 
 export type Named = keyof typeof named;
@@ -28,6 +31,8 @@ const selections = {
   area: (value) => selectionIn(boxOf(value)!),
   tag: (value) => ({ tag: value }),
   taken: (value) => ({ taken: value }),
+  /** The day on which the gallery got it, in UTC */
+  added: (value) => ({ added: value }),
   camera: (value) => ({ camera: value }),
   uploader: (value) => ({ uploader: value }),
   folder: (value) => ({ folder: value, subfolders: true }),
@@ -44,7 +49,7 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', area: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 const valid = (kind: Kind, value: string) =>
@@ -62,8 +67,9 @@ export function conditionOf(selection: Selection): Condition | undefined {
   return kind && kind !== 'is' ? [kind, String(selection[kind])] : undefined;
 }
 
-export function addressOf(path: string, conditions: Condition[]): string {
-  const query = new URLSearchParams(conditions);
+/** `album` is the one for which photos are being chosen. */
+export function addressOf(path: string, conditions: Condition[], album?: string | null): string {
+  const query = new URLSearchParams([...(album ? [['for', album]] : []), ...conditions]);
   return query.size ? `${path}?${query}` : path;
 }
 
@@ -84,10 +90,12 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'meaning') return t.search.showing(value);
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
+  if (kind === 'added' && /^\d{4}-\d\d-\d\d$/.test(value)) return t.search.addedOn(dayTitle(value, true));
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
   }
-  return known.get(key([kind, value]));
+  const name = known.get(key([kind, value]));
+  return name && kind === 'uploader' ? t.search.addedBy(name) : name;
 }
 
 /** Asks for the names that are missing. A thing that is gone or hidden stays without one. */

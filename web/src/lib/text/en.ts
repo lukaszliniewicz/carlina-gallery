@@ -8,6 +8,13 @@ export const en = {
   gallery: 'Carlina Gallery',
 
   common: {
+    /** For an address that leads nowhere, and for faults of the gallery itself */
+    nowhere: 'There is no such page',
+    nowhereHelp: 'The address may have a mistake in it, or the page is gone.',
+    fault: 'Something in the gallery went wrong',
+    faultHelp: 'Your photos are safe. Load the page again, and tell whoever looks after the gallery if it happens once more.',
+    loadAgain: 'Load the page again',
+    toPhotos: 'Back to the photos',
     cancel: 'Cancel',
     close: 'Close',
     save: 'Save',
@@ -45,7 +52,8 @@ export const en = {
     noFavouritesHelp: 'Mark a photo with the heart, and it appears here.',
     noTrash: 'The trash is empty',
     noTrashHelp: 'Photos that somebody moves to the trash wait here, and can be restored.',
-    trashHelp: 'You can restore these photos. Nextcloud empties its own trash after a while, usually after 30 days. The gallery cannot bring back what is gone there.',
+    trashHelp: 'You can restore these photos. The latest deletion comes first.',
+    trashNextcloud: 'Nextcloud empties its own trash after a while, usually after 30 days. The gallery cannot bring back what is gone there.',
     problem: 'The photos could not be loaded. The gallery tries again by itself.',
     noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.'
   },
@@ -231,6 +239,7 @@ export const en = {
   },
 
   people: {
+    saved: (person: string) => `Saved. This is what ${person} may do from now on.`,
     add: 'Add a person',
     name: 'Name',
     username: 'Username',
@@ -359,6 +368,7 @@ export const en = {
     under: (done: number, all: number) => `${done} of ${count(all)} uploaded`,
     partly: (done: number, all: number) => `${done} of ${count(all)} uploaded, and the rest was not`,
     finished: (done: number) => `${count(done)} uploaded`,
+    show: 'Show them',
     stop: 'Stop',
     problems: {
       exists: 'The folder already has a file with this name.',
@@ -376,6 +386,8 @@ export const en = {
     found: 'Suggestions',
     words: (text: string) => `Everything with “${text}”`,
     showing: (text: string) => `Photos that show “${text}”`,
+    addedBy: (person: string) => `Added by ${person}`,
+    addedOn: (day: string) => `Added on ${day}`,
     similar: 'Similar photos',
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,
@@ -389,7 +401,8 @@ export const en = {
       raw: 'RAW files',
       'four-stars': 'Four stars or more',
       'five-stars': 'Five stars',
-      'no-place': 'Without a place'
+      'no-place': 'Without a place',
+      recent: 'Added in the last 30 days'
     }
   },
 
@@ -399,10 +412,11 @@ export const en = {
     count: (photos: string) => `${photos} chosen`,
     clear: 'Choose nothing',
     all: (photos: string) => `Choose all ${photos}`,
-    choose: 'Choose',
+    choose: (photo: string) => `Choose ${photo}`,
     chooseDay: (day: string) => `Choose ${day}`,
     favourite: 'Favourite',
     noFavourite: 'No longer a favourite',
+    noFavouriteLong: 'Take out of the favourites',
     album: 'Album',
     albumLong: 'Add to an album',
     tags: 'Tags',
@@ -451,7 +465,7 @@ export const en = {
     refused: {
       gone: (photos: string) => `${photos} could not be found any more.`,
       not_allowed: (photos: string) => `You may not change ${photos}.`,
-      read_only: (photos: string) => `${photos} stayed where they are, because the gallery may only read that folder.`,
+      read_only: (photos: string) => `${photos} could not be moved, because the gallery may only read that folder.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
     }
   },
@@ -479,6 +493,7 @@ export const en = {
     edit: 'Edit the album',
     addPhotos: 'Add photos',
     choose: (album: string) => `Photos for ${album}`,
+    chooseHelp: 'Click the photos that belong in the album, and then add them.',
     back: 'All albums',
     backTo: (album: string) => `Back to ${album}`,
     empty: 'This album is empty',

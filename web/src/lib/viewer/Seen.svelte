@@ -64,7 +64,7 @@
   {#if landmarks.length}
     <h3>{t.seen.landmarks}</h3>
     <ul>
-      {#each landmarks as name (name)}
+      {#each landmarks as name, index (index)}
         <li>
           {name}
           {#if may}

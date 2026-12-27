@@ -32,6 +32,12 @@ describe('conditions in an address', () => {
     expect(conditionOf({ album: 'a' })).toBeUndefined();
   });
 
+  it('know what was added lately', () => {
+    const { selection } = questionIn('?is=recent') as { selection: { added: { from: string } } };
+    expect((Date.now() - Date.parse(selection.added.from)) / 86_400_000).toBeCloseTo(30, -1);
+    expect([questionIn('?added=2026-12-27').selection, nameOf(['added', '2026-12-27'])]).toEqual([{ added: '2026-12-27' }, 'Added on 27 Dec 2026']);
+  });
+
   it.each([['2024', '2024'], ['2024-07', 'July 2024'], ['2024-07-19', '19 Jul 2024']])('name the time %s', (taken, name) => {
     expect(nameOf(['taken', taken])).toBe(name);
   });
@@ -58,6 +64,20 @@ describe('search', () => {
     await user.type(screen.getByRole('combobox'), 'he');
     await user.click(await screen.findByRole('option', { name: /Helsinki/ }));
     expect(goto).toHaveBeenLastCalledWith('/albums/a');
+  });
+
+  it('tells folders and albums apart that have the same name', async () => {
+    const user = userEvent.setup();
+    fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [
+      { kind: 'date', label: '2024', condition: { taken: '2024' } },
+      { kind: 'folder', label: '2024', condition: { folder: 'a', subfolders: true } }, { kind: 'folder', label: '2024', condition: { folder: 'b', subfolders: true }, photos: 300 },
+      { kind: 'album', label: '2024', condition: { album: 'c' } }, { kind: 'album', label: '2024', condition: { album: 'd' } }
+    ] } });
+    render(Search);
+    await user.type(screen.getByRole('combobox'), '2024');
+    expect(await screen.findAllByRole('option')).toHaveLength(6);
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}');
+    expect(goto).toHaveBeenLastCalledWith('/?folder=b');
   });
 
   it('takes the words themselves without a choice, and knows what has no name elsewhere', async () => {

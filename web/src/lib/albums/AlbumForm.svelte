@@ -6,10 +6,12 @@
   import Dialog from '../ui/Dialog.svelte';
   import { changeAlbum, createAlbum, deleteAlbum, type Album } from './api';
 
-  let { album, selection, onsaved, ondeleted, onclose }: {
+  let { album, selection, near, onsaved, ondeleted, onclose }: {
     album?: Album;
     /** For a new album that fills itself. */
     selection?: Selection;
+    /** The library in which a new one is most useful */
+    near?: string;
     onsaved: (album: Album) => void;
     ondeleted?: () => void;
     onclose: () => void;
@@ -18,7 +20,7 @@
   // Other people have other favourites, so an album of these cannot be the same for everyone.
   const personal = $derived(JSON.stringify(selection ?? {}).includes('"favourite":"mine"'));
   const memberships = $derived(session.current?.memberships ?? []);
-  let library = $derived(album?.library ?? memberships[0]?.library_id);
+  let library = $derived(album?.library ?? near ?? memberships[0]?.library_id);
   const chosen = $derived(memberships.find(({ library_id }) => library_id === library));
   let name = $derived(album?.name ?? '');
   let description = $derived(album?.description ?? '');
@@ -53,7 +55,7 @@
 <Dialog title={album ? t.albums.edit : t.albums.create} {onclose}>
   <form onsubmit={save}>
     {#if selection}<p>{t.albums.fills}</p>{/if}
-    <div class="field"><label for="name">{t.albums.name}</label><input id="name" required maxlength="200" autocomplete="off" bind:value={name} /></div>
+    <div class="field"><label for="name">{t.albums.name}</label><input id="name" required maxlength="160" autocomplete="off" bind:value={name} /></div>
     {#if album}
       <div class="field"><label for="description">{t.albums.description}</label><textarea id="description" rows="2" maxlength="2000" bind:value={description}></textarea></div>
       {#if !album.smart}

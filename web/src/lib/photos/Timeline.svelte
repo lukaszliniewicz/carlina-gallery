@@ -17,9 +17,11 @@
   import { t } from '../text';
   import { frameFor, whereabouts, type Day } from './wall';
 
-  let { list, chosen, hrefOf, onopen, onpick, month = $bindable() }: {
+  let { list, chosen, choosing: always = false, hrefOf, onopen, onpick, month = $bindable() }: {
     list: PhotoList;
     chosen: Chosen;
+    /** A click chooses a photo from the start, and does not open it. */
+    choosing?: boolean;
     hrefOf: (photo: Photo) => string;
     onopen: (photo: Photo) => void;
     /** Does something else with a photo than to choose it, while photos are chosen. */
@@ -118,7 +120,7 @@
     }
   });
 
-  const choosing = $derived(chosen.count > 0);
+  const choosing = $derived(always || chosen.count > 0);
   const pick = (photo: Photo, stretch: boolean) => (onpick ? onpick(photo) : void chosen.pick(photo, stretch));
 
   /** All photos of a day, also those that are not drawn. */
@@ -151,7 +153,7 @@
     {#each shown as { place, days } (place.block.key)}
       <div class={['block', { waits: !place.wall }]} style:top="{place.top}px" style:height="{place.height}px">
         {#each days as day (day.date)}
-          {@const all = choosing && photosOn(place, day).every(({ id }) => chosen.has(id))}
+          {@const all = chosen.count > 0 && photosOn(place, day).every(({ id }) => chosen.has(id))}
           <section style:left="{day.left}px" style:top="{day.top}px" style:width="{day.width}px">
             {#if withDays}<h2 class={{ first: !day.left, choosing }}>
               <button

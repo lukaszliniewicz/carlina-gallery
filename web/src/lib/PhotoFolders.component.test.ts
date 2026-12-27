@@ -218,14 +218,15 @@ describe('folders with photos', () => {
         return status(204);
       }
     });
-    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     const person = userEvent.setup();
     show('admin');
     const remove = await screen.findByRole('button', { name: 'Remove' });
     await person.click(remove);
+    const question = await screen.findByRole('dialog', { name: 'Remove Holidays from My photos?' });
+    expect(question.textContent).toContain('The files stay as they are.');
     expect(server.calls(`DELETE /api/v1/sources/${source.id}`)).toHaveLength(0);
-    await person.click(remove);
+    await person.click(within(question).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Holidays' })).toBeNull());
-    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining('The files stay as they are.'));
   });
 });

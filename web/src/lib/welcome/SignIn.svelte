@@ -9,6 +9,7 @@
   let password = $state('');
   let busy = $state(false);
   let problem = $state('');
+  let field = $state<HTMLInputElement>();
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -22,6 +23,7 @@
     } finally {
       password = '';
       busy = false;
+      field?.focus();
     }
   }
 
@@ -45,7 +47,9 @@
     </div>
     <div class="field">
       <label for="password">{t.welcome.password}</label>
-      <input id="password" name="password" type="password" bind:value={password} autocomplete="current-password" required maxlength="1024" />
+      <input
+        bind:this={field} id="password" name="password" type="password" bind:value={password} autocomplete="current-password" required maxlength="1024"
+      />
     </div>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <button class="primary-action" type="submit" disabled={busy}>{busy ? t.welcome.signingIn : t.welcome.signIn}</button>

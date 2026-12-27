@@ -33,6 +33,8 @@ class Uploads {
   all = $state.raw<Upload[]>([]);
   /** The window for choosing files is open: with these files, and for this destination if it is given. */
   asking = $state.raw<{ files: File[]; destination?: Destination }>();
+  /** When the first of them began, as a day in UTC, by which the gallery finds them again */
+  day = '';
   /** The folder that is open. Files that are dropped on its page go there. */
   here = $state.raw<Destination>();
   private sending = 0;
@@ -44,6 +46,7 @@ class Uploads {
   readonly busy = $derived(this.done + this.failed.length < this.all.length);
 
   add(files: File[], destination: Destination, limits: Destinations['limits']) {
+    if (!this.busy) this.day = new Date().toISOString().slice(0, 10);
     const added = files.map((file) => new Upload(file, destination));
     for (const upload of added) if (upload.file.size > limits.max_bytes) this.fail(upload, 'too_large');
     this.all = [...this.all, ...added];

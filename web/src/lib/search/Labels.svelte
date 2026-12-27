@@ -28,7 +28,7 @@
     return () => under.abort();
   });
 
-  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition));
+  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), page.url.searchParams.get('for'));
 </script>
 
 <div class="labels">

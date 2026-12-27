@@ -89,7 +89,7 @@
   </form>
   <div class="tags">
     {#if isNew}<button type="button" onclick={() => add({ value: name, name })}>{t.tagDialog.create(name)}</button>{/if}
-    {#each others as tag (tag.label)}<button type="button" onclick={() => add(known(tag))}>{tag.label}</button>{/each}
+    {#each others as tag (tag.condition.tag)}<button type="button" onclick={() => add(known(tag))}>{tag.label}</button>{/each}
   </div>
   {#if present.length}
     <h3>{t.tagDialog.present}</h3>

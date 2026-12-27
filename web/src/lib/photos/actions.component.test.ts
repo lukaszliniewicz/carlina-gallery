@@ -34,13 +34,15 @@ describe('doing something with photos', () => {
     const steps = [{ photos: ['a'], change: { remove_tags: ['new'] } }, { photos: ['b'], change: { add_tags: ['old'] } }];
     let sent = 0;
     server.on(changes, () => outcome({ changed: 3, undo: [steps[sent++]] }));
-    expect(await act(list, three, [{ add_tags: ['new'] }, { remove_tags: ['old'] }], t.done.tags)).toBe(true);
+    const back = vi.fn();
+    expect(await act(list, { ...three, back }, [{ add_tags: ['new'] }, { remove_tags: ['old'] }], t.done.tags)).toBe(true);
     expect(message.text).toBe('Tags of 3 photos changed');
 
     server.on(changes, outcome({}));
     message.actions.find(({ label }) => label === 'Undo')!.run();
     await vi.waitFor(() => expect(message.text).toBe('Everything is as it was before.'));
     expect(server.calls(changes).slice(2).map(({ body }) => body)).toEqual([steps[1], steps[0]]);
+    await vi.waitFor(() => expect(back).toHaveBeenCalledOnce());
   });
 
   it('takes away only what has really gone, and says why the rest stayed', async () => {
@@ -53,7 +55,7 @@ describe('doing something with photos', () => {
     expect(list.present.map(({ id }) => id)).toEqual(photos.slice(1).map(({ id }) => id));
     expect(first.id).not.toBe(second.id);
     expect(leave).toHaveBeenCalledOnce();
-    expect(message.text).toBe('1 photo moved to the trash. 2 photos stayed where they are, because the gallery may only read that folder.');
+    expect(message.text).toBe('1 photo moved to the trash. 2 photos could not be moved, because the gallery may only read that folder.');
   });
 
   it('says how far it is while it goes on, also when the connection breaks', async () => {

@@ -114,7 +114,7 @@
     else close();
   }
 
-  const target = $derived(photo && { ...only(photo), leave });
+  const target = $derived(photo && { ...only(photo), leave, back: () => { if (!closed) step(photo); } });
 
   async function changed() {
     changes += 1;
@@ -129,8 +129,11 @@
   const favourite = () => photo && run({ favourite: !photo.favourite });
   const trash = () => (trashed ? run({ restore: true }, t.done.restore) : role !== 'viewer' && run({ trash: true }, t.done.trash));
 
+  let closed = false;
   function close() {
     clearTimeout(staying);
+    if (closed) return;
+    closed = true;
     onclose(photo);
   }
 
@@ -168,6 +171,8 @@
   }
 
   function escape(event: Event) {
+    // Browsers let a page stop this only once, until somebody clicks again. Then the window closes in any case.
+    if (!event.cancelable) return;
     event.preventDefault();
     if (enlarged) stage?.toggle();
     else close();

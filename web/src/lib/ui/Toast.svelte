@@ -4,6 +4,8 @@
   import Icon from './Icon.svelte';
   import { message, type Action } from './message.svelte';
 
+  let { above = false }: { above?: boolean } = $props();
+
   function run(action: Action) {
     message.close();
     action.run();
@@ -11,9 +13,9 @@
 </script>
 
 {#if message.share !== undefined}
-  <div class="message"><div class="said working"><span>{message.text}<progress value={message.share} aria-label={message.text}></progress></span></div></div>
+  <div class={['message', { above }]}><div class="said working"><span>{message.text}<progress value={message.share} aria-label={message.text}></progress></span></div></div>
 {/if}
-<div class="message" role="status">
+<div class={['message', { above }]} role="status">
   {#if message.text && message.share === undefined}
     <!-- svelte-ignore a11y_no_static_element_interactions (only waits longer) -->
     <div class="said" onpointerenter={() => message.hold()} onpointerleave={() => message.wait()} onfocusin={() => message.hold()} onfocusout={() => message.wait()}>
@@ -31,6 +33,10 @@
     left: 50%;
     z-index: 30;
     translate: -50% 0;
+  }
+
+  .above {
+    inset: 12px auto auto 50%;
   }
 
   .said {
@@ -88,7 +94,7 @@
   }
 
   @media (max-width: 700px) {
-    .message {
+    .message:not(.above) {
       bottom: calc(76px + env(safe-area-inset-bottom));
     }
   }
