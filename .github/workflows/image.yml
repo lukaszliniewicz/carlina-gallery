@@ -39,6 +39,7 @@ jobs:
           docker image ls carlina-gallery
           docker run --rm carlina-gallery --version
           docker run --rm --entrypoint sh carlina-gallery -c 'vips --vips-config; vips -l foreign | grep -iE "load|save" | cut -c1-90; carlina-libraw-capabilities; ls -l /usr/share/color/icc'
+          docker run --rm --entrypoint sh carlina-gallery -c 'cd /usr/local/share/licences && find . -type f | sort; grep "^## " /usr/local/share/carlina-gallery/web/licences.md'
 
       - name: Set up Go
         uses: actions/setup-go@v7

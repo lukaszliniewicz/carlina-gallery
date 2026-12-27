@@ -55,6 +55,7 @@ export default defineConfig({
       }
     }
   ],
+  build: { license: { fileName: 'licences.md' } },
   server: {
     proxy: {
       '/api': {
