@@ -20,7 +20,7 @@ query() {
 docker compose stop gallery
 docker compose up --detach --wait database
 if [[ $(query "SELECT to_regclass('carlina.users') IS NOT NULL") == t && $(query "SELECT count(*) FROM carlina.users") != 0 ]]; then
-  docker compose start gallery
+  docker compose up --detach --wait gallery
   echo "This gallery is already in use, so nothing was restored." >&2
   echo "Restore into a new one: set another COMPOSE_PROJECT_NAME and GALLERY_PORT in .env." >&2
   exit 1
