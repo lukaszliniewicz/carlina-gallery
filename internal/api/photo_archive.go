@@ -77,7 +77,7 @@ func (archives *archives) start(sessionID, token string, now time.Time) (photos 
 	}, true
 }
 
-func registerPhotoArchiveRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerPhotoArchiveRoutes(mux *routes, dependencies Dependencies) {
 	archives := &archives{waiting: map[string]waitingArchive{}, running: map[string]bool{}}
 	mux.HandleFunc("POST /api/v1/photos/archive", askAboutPhotos(dependencies,
 		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {

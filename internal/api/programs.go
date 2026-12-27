@@ -7,7 +7,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-func registerProgramRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerProgramRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/account/programs", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)

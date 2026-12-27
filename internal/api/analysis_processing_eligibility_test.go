@@ -42,8 +42,7 @@ func TestAnalysisProcessingEligibilityRoute(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stub := &eligibilityRouteStub{}
-			mux := http.NewServeMux()
-			registerAnalysisProcessingEligibilityRoute(mux, Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), DirectAnalysis: stub, Now: func() time.Time { return authTestNow }})
+			mux := New(Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), DirectAnalysis: stub, Now: func() time.Time { return authTestNow }})
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, authenticatedRequest(http.MethodPost, path, test.body, test.csrf))
 			if response.Code != test.status || stub.calls != test.calls {

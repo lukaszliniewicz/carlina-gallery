@@ -21,7 +21,7 @@ type Albums interface {
 
 const maximumAlbumBody = 1 << 20
 
-func registerAlbumRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerAlbumRoutes(mux *routes, dependencies Dependencies) {
 	lists, changes := dependencies.Photos, dependencies.Albums
 	mux.HandleFunc("GET /api/v1/albums", showList(dependencies, nil,
 		func(request *http.Request, userID string, _ url.Values) (any, error) {

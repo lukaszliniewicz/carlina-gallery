@@ -11,7 +11,7 @@ type directProcessingEligibilityService interface {
 	EligibleAssets(context.Context, analysis.HumanActor, analysis.ProcessingEligibilityInput) (analysis.ProcessingEligibility, error)
 }
 
-func registerAnalysisProcessingEligibilityRoute(mux *http.ServeMux, dependencies Dependencies) {
+func registerAnalysisProcessingEligibilityRoute(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/libraries/{libraryID}/analysis/eligible-assets", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		actor, ok := directAnalysisSession(writer, request, dependencies, true)

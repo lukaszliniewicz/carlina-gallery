@@ -30,7 +30,7 @@ type PreviewSettings interface {
 	TopUp(context.Context) (complete bool, err error)
 }
 
-func registerPreviewRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/previews/{previewID}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)

@@ -17,7 +17,7 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | Folder | What is in it |
 |---|---|
 | `cmd/galleryd` | The commands: API server, workers, migrations, checks |
-| `internal/api` | HTTP routes |
+| `internal/api` | HTTP routes. `rights.go` says what a program may do with each of them |
 | `internal/source`, `internal/nextcloud` | Finding and reading photos in folders and in Nextcloud |
 | `internal/catalog` | Photos and their versions |
 | `internal/photos`, `internal/photolist` | The list of all photos, and the part of it that a person sees: timeline, folders, filters |

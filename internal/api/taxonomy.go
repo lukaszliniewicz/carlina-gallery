@@ -14,7 +14,7 @@ import (
 
 const maximumTaxonomyBodyBytes = 4096
 
-func registerTaxonomyRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerTaxonomyRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/libraries/{libraryID}/taxonomy", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !bodylessRequest(request) {

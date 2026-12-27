@@ -7,7 +7,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 )
 
-func registerDirectAnalysisRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerDirectAnalysisRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/libraries/{libraryID}/analysis/options", func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := directAnalysisSession(w, r, dependencies, false)
 		if !ok {

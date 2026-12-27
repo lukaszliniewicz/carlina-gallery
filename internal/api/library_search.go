@@ -20,7 +20,7 @@ type LibrarySearch interface {
 // Large enough for the IDs of 256 sources.
 const maximumLibrarySearchBodyBytes = 64 << 10
 
-func registerLibrarySearchRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerLibrarySearchRoutes(mux *routes, dependencies Dependencies) {
 	const route = "/api/v1/libraries/{libraryID}/search"
 	mux.HandleFunc("GET "+route, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

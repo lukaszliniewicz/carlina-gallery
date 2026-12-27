@@ -24,7 +24,9 @@ type addTags struct {
 	// asBefore are IDs of tags that somebody has removed although an AI service or
 	// the file says them. They come back as what they were.
 	asBefore []string
-	known    libraryTags
+	// knownOnly refuses names that are no tag yet.
+	knownOnly bool
+	known     libraryTags
 }
 
 // removeTags takes away the tags of a person, and hides those that an AI service
@@ -47,20 +49,33 @@ type wantedTag struct {
 func (tagging *addTags) rules() rules    { return rules{photos: 1000, who: contributors} }
 func (tagging *removeTags) rules() rules { return rules{photos: 1000, who: contributors} }
 
+// unknown says what to do about a name that is no tag of a library.
+type unknown int
+
+const (
+	ignoreUnknown unknown = iota
+	refuseUnknown
+	addUnknown
+)
+
 func (tagging *addTags) prepare(ctx context.Context, service *Service, actor Actor, ids []string) (err error) {
-	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, true)
+	others := addUnknown
+	if tagging.knownOnly {
+		others = refuseUnknown
+	}
+	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, others)
 	return err
 }
 
 func (tagging *removeTags) prepare(ctx context.Context, service *Service, actor Actor, ids []string) (err error) {
-	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, false)
+	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, ignoreUnknown)
 	return err
 }
 
 // findTags says what names and IDs mean in the libraries of the photos. An ID
 // stands for its name in every other library. To add a tag, one of that name is
 // enough, and a new one is made if this person may do it.
-func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []string, add bool) (libraryTags, error) {
+func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []string, others unknown) (libraryTags, error) {
 	roles, err := service.lists.Libraries(ctx, actor.UserID, ids)
 	if err != nil {
 		return nil, err
@@ -91,8 +106,8 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 			if err != nil {
 				return nil, err
 			}
-			if add && wanted.id == "" {
-				if role := roles[library]; role != "owner" && role != "manager" {
+			if others != ignoreUnknown && wanted.id == "" {
+				if role := roles[library]; others == refuseUnknown || role != "owner" && role != "manager" {
 					delete(known, library)
 					continue
 				}
@@ -111,7 +126,7 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 // person may give them tags. If a library has none, it gets a new one, or is left
 // out if this person may not make tags there.
 func (service *Service) Tag(ctx context.Context, actor Actor, ids []string, name string) (map[string]string, error) {
-	known, err := service.findTags(ctx, actor, ids, []string{name}, true)
+	known, err := service.findTags(ctx, actor, ids, []string{name}, addUnknown)
 	if err != nil {
 		return nil, err
 	}

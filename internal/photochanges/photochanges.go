@@ -42,8 +42,8 @@ const (
 	// OtherLibrary is a photo that cannot be in an album, because that belongs to
 	// another library.
 	OtherLibrary = "other_library"
-	// NewTag is a tag that does not exist in the library, and that this person may
-	// not add to it.
+	// NewTag is a tag that does not exist in the library, and that this person, or
+	// this program, may not add to it.
 	NewTag = "new_tag"
 	// Busy is a photo that is on its way to the trash or back.
 	Busy = "busy"
@@ -74,7 +74,8 @@ type Undo struct {
 
 const (
 	maximumRefusals = 100
-	maximumUndo     = 10_000
+	// MaximumUndo is how many photos a change can have that can be taken back.
+	MaximumUndo = 10_000
 
 	// How often, and how long, a photo is tried again while a worker moves its file.
 	busyTries = 20
@@ -275,7 +276,7 @@ func (outcome *outcome) add(done outcome) {
 	outcome.refused = outcome.refused[:min(len(outcome.refused), maximumRefusals)]
 	outcome.refusedTotal += done.refusedTotal
 	outcome.pending = outcome.pending || done.pending
-	if outcome.changed > maximumUndo {
+	if outcome.changed > MaximumUndo {
 		outcome.undo, outcome.known, outcome.removed = nil, nil, nil
 		return
 	}

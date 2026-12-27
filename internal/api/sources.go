@@ -20,7 +20,7 @@ type browseNextcloudDirectoryRequest struct {
 	Cursor *string `json:"cursor,omitempty"`
 }
 
-func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/connectors/nextcloud/{connectorID}/directories", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireSourceService(writer, request, dependencies) {

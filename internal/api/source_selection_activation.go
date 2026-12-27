@@ -12,7 +12,7 @@ type sourceSelectionActivationCanceller interface {
 	CancelSelectionActivation(context.Context, identity.Session, string, string, string) (source.SelectionState, error)
 }
 
-func registerSourceSelectionActivationRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerSourceSelectionActivationRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/sources/{sourceID}/selection/activations/{workID}/cancel", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireSourceService(writer, request, dependencies) {

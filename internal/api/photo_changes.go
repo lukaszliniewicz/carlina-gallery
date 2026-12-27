@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +63,9 @@ func changePhotos(dependencies Dependencies) http.HandlerFunc {
 			writeListError(writer, request, dependencies, err)
 			return
 		}
+		if session.Program != nil && !programMayChange(writer, request, session, body.Which, change) {
+			return
+		}
 		report, finish := func(photochanges.Progress) {}, func() bool { return false }
 		if strings.Contains(request.Header.Get("Accept"), progressType) {
 			report, finish = writeProgress(writer)
@@ -77,6 +82,24 @@ func changePhotos(dependencies Dependencies) http.HandlerFunc {
 		}
 		writeAboutPhotos(writer, request, dependencies, result, err)
 	}
+}
+
+// programMayChange looks at the kind of change. A program also never changes more
+// photos than somebody can take back, and only makes new tags if its key is for the
+// list of tags.
+func programMayChange(writer http.ResponseWriter, request *http.Request, session identity.Session, which photolist.Which, change photochanges.Change) bool {
+	if !requireScope(writer, request, session, changeScopes[change.Name()]) {
+		return false
+	}
+	if which.Expected != nil && *which.Expected > photochanges.MaximumUndo {
+		writeError(writer, request, http.StatusBadRequest, "too_many_photos",
+			fmt.Sprintf("a program changes at most %d photos at a time, so that it can be taken back", photochanges.MaximumUndo))
+		return false
+	}
+	if !slices.Contains(session.Program.Scopes, identity.ScopeTagList) {
+		change.KnownTagsOnly()
+	}
+	return true
 }
 
 // writeProgress writes a line now and then, from the first change on. Until then

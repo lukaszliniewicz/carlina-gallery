@@ -70,7 +70,16 @@ func New(dependencies Dependencies) http.Handler {
 		dependencies.Now = time.Now
 	}
 
-	mux := http.NewServeMux()
+	var handler http.Handler = register(dependencies).mux
+	handler = securityHeaders(handler)
+	handler = accessLog(dependencies.Logger, handler)
+	handler = recoverPanics(dependencies.Logger, handler)
+	handler = requestIDs(handler)
+	return handler
+}
+
+func register(dependencies Dependencies) *routes {
+	mux := &routes{mux: http.NewServeMux(), dependencies: dependencies}
 	mux.HandleFunc("GET /api/v1/health/live", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{
 			"status":  "ok",
@@ -127,14 +136,8 @@ func New(dependencies Dependencies) http.Handler {
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)
-	mux.Handle("/", webHandler(dependencies))
-
-	var handler http.Handler = mux
-	handler = securityHeaders(handler)
-	handler = accessLog(dependencies.Logger, handler)
-	handler = recoverPanics(dependencies.Logger, handler)
-	handler = requestIDs(handler)
-	return handler
+	mux.HandleFunc("/", webHandler(dependencies))
+	return mux
 }
 
 type contextKey string
@@ -218,11 +221,11 @@ func (recorder *responseRecorder) Unwrap() http.ResponseWriter {
 	return recorder.ResponseWriter
 }
 
-func webHandler(dependencies Dependencies) http.Handler {
+func webHandler(dependencies Dependencies) http.HandlerFunc {
 	root := os.DirFS(dependencies.Config.WebDirectory)
 	server := http.FileServerFS(root)
 
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	return func(writer http.ResponseWriter, request *http.Request) {
 		if strings.HasPrefix(request.URL.Path, "/api/") {
 			writeError(writer, request, http.StatusNotFound, "route_not_found", "API route not found")
 			return
@@ -263,7 +266,7 @@ func webHandler(dependencies Dependencies) http.Handler {
 		urlCopy.Path = "/"
 		requestCopy.URL = urlCopy
 		server.ServeHTTP(writer, requestCopy)
-	})
+	}
 }
 
 // allowMapServer lets the page, and the map's worker script, load data from this

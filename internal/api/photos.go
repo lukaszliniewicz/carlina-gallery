@@ -34,7 +34,7 @@ type PhotoLists interface {
 	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
 }
 
-func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerPhotoRoutes(mux *routes, dependencies Dependencies) {
 	lists := dependencies.Photos
 	mux.HandleFunc("GET /api/v1/photos", showList(dependencies, []string{"selection", "sort", "month", "after", "before", "limit"},
 		func(request *http.Request, userID string, values url.Values) (any, error) {

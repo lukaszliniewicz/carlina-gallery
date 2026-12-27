@@ -29,8 +29,7 @@ func TestSourceSelectionActivationCancelRoute(t *testing.T) {
 	path := "/api/v1/sources/" + authTestUUID(21) + "/selection/activations/" + authTestUUID(22) + "/cancel"
 	for _, csrf := range []bool{false, true} {
 		stub := &activationCancelStub{}
-		mux := http.NewServeMux()
-		registerSourceSelectionActivationRoutes(mux, Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), Sources: stub, Now: func() time.Time { return authTestNow }})
+		mux := New(Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), Sources: stub, Now: func() time.Time { return authTestNow }})
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, authenticatedRequest(http.MethodPost, path, "", csrf))
 		if !csrf {

@@ -19,7 +19,7 @@ var (
 	gallerySHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerGalleryRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/gallery/assets/{assetID}/deep-zoom/prepare", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)

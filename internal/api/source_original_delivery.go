@@ -61,8 +61,8 @@ func openGalleryOriginal(request *http.Request, dependencies Dependencies, sessi
 				current.Delivery.SHA256 == delivery.SHA256 && current.Delivery.Bytes == delivery.Bytes &&
 				current.Delivery.Filename == delivery.Filename && current.Delivery.MediaType == delivery.MediaType &&
 				sameSourceOriginalTime(current.SourceModifiedAt, authorization.SourceModifiedAt)
-			// Opening a remote original can outlast the browser's live session.
-			// Re-resolve this request's cookie before releasing any source bytes.
+			// Opening a remote original can outlast the live session. Re-resolve this
+			// request's cookie or key before releasing any source bytes.
 			currentSession, sessionErr := resolveOptionalSession(request, dependencies)
 			valid = valid && sessionErr == nil && currentSession.ID == session.ID &&
 				currentSession.User.ID == session.User.ID

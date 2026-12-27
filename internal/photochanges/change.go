@@ -20,6 +20,16 @@ type Change struct {
 	kind kind
 }
 
+// Name is the key of the change, for example "add_tags".
+func (change Change) Name() string { return change.name }
+
+// KnownTagsOnly keeps the change from making new tags.
+func (change Change) KnownTagsOnly() {
+	if tagging, ok := change.kind.(*addTags); ok {
+		tagging.knownOnly = true
+	}
+}
+
 // Parse reads a change. What is wrong with it is a photolist.InputError.
 func Parse(text []byte) (Change, error) {
 	var given map[string]json.RawMessage

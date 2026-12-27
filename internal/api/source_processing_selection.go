@@ -17,7 +17,7 @@ type sourceProcessingSelectionService interface {
 
 // registerSourceProcessingSelectionRoutes uses a narrow optional interface so
 // unrelated source-service adapters do not acquire processing mutation methods.
-func registerSourceProcessingSelectionRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerSourceProcessingSelectionRoutes(mux *routes, dependencies Dependencies) {
 	register := func(pattern string, mutate bool, handler func(http.ResponseWriter, *http.Request, sourceProcessingSelectionService, identity.Session, source.ProcessingPurpose)) {
 		mux.HandleFunc(pattern, func(writer http.ResponseWriter, request *http.Request) {
 			noStore(writer)
