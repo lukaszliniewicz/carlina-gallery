@@ -289,12 +289,15 @@ func (repository *Repository) prepareNextcloudIntent(ctx context.Context, sessio
 				"membership_revision": membershipRevision, "transport": transport}); err != nil {
 			return nextcloudPreparedIntent{}, err
 		}
-	} else if prepared.State == StateFailed {
+	} else if prepared.State == StateFailed && prepared.FailureCode != failureExpired {
 		return nextcloudPreparedIntent{}, storedFailure(prepared.FailureCode)
 	} else if prepared.State == StateConflict || prepared.State == StateCancelled {
 		return nextcloudPreparedIntent{}, ErrConflict
 	} else {
 		prepared.Resume = true
+		if err := goOn(ctx, transaction, prepared.UploadID); err != nil {
+			return nextcloudPreparedIntent{}, err
+		}
 		if err := insertAudit(ctx, transaction, session, target.LibraryID, "upload.intent_replayed",
 			prepared.UploadID, request.RequestID, map[string]any{
 				"destination_kind": DestinationKindNextcloudDAV, "membership_revision": membershipRevision,
@@ -350,6 +353,7 @@ func (repository *Repository) recordNextcloudStage(ctx context.Context, session 
 			detected_media_type = COALESCE(detected_media_type, $4), updated_at = clock_timestamp()
 		WHERE upload_id = $1::uuid AND actor_user_id = $5::uuid AND destination_kind = 'nextcloud_dav'
 		  AND spool_token = $6 AND remote_upload_id = $7 AND remote_final_path = $8
+		  AND state NOT IN ('failed', 'conflict', 'cancelled')
 		  AND (byte_length IS NULL OR byte_length = $2)
 		  AND (sha256 IS NULL OR sha256 = $3)
 		  AND (detected_media_type IS NULL OR detected_media_type = $4)

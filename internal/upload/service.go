@@ -329,11 +329,14 @@ func (repository *Repository) prepareManagedIntent(ctx context.Context, session 
 			existingMediaType != request.DeclaredMedia {
 			return preparedIntent{}, ErrConflict
 		}
-		if existingState == StateFailed {
+		if existingState == StateFailed && existingFailure != failureExpired {
 			return preparedIntent{}, storedFailure(existingFailure)
 		}
 		if existingState == StateCancelled || existingState == StateConflict {
 			return preparedIntent{}, ErrConflict
+		}
+		if err := goOn(ctx, transaction, existing.UploadID); err != nil {
+			return preparedIntent{}, err
 		}
 		if err := insertAudit(ctx, transaction, session, libraryID, "upload.intent_replayed", existing.UploadID, request.RequestID,
 			map[string]any{"destination_kind": DestinationKindManagedOriginals, "membership_revision": membershipRevision}); err != nil {

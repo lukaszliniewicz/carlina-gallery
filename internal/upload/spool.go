@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 )
 
 const (
@@ -23,6 +24,7 @@ const (
 
 var (
 	spoolTokenPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	spoolFilePattern   = regexp.MustCompile(`^(\.tmp-)?[A-Za-z0-9_-]{43}(-[A-Za-z0-9_-]{22})?$`)
 	spoolDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 	// ErrSpoolUnavailable is deliberately path-free. Callers can retain the
@@ -216,6 +218,10 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 	if !matching {
 		return SpoolObject{}, ErrConflict
 	}
+	// RemoveUnused goes by this time.
+	if err := os.Chtimes(finalPath, time.Time{}, time.Now()); err != nil {
+		return SpoolObject{}, ErrSpoolUnavailable
+	}
 	return result, nil
 }
 
@@ -264,6 +270,40 @@ func (spool *Spool) Remove(ctx context.Context, token string) error {
 	}
 	if err := os.Remove(objectPath); err != nil {
 		return ErrSpoolUnavailable
+	}
+	if err := syncSpoolDirectory(spool.root); err != nil {
+		return ErrSpoolUnavailable
+	}
+	return nil
+}
+
+// RemoveUnused deletes the files that nobody has written or sent again since the
+// cutoff. Whatever else is in the folder stays.
+func (spool *Spool) RemoveUnused(ctx context.Context, cutoff time.Time) error {
+	if err := spool.requireRoot(); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(spool.root)
+	if err != nil {
+		return ErrSpoolUnavailable
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !spoolFilePattern.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) || err == nil && (!validSpoolFile(info) || !info.ModTime().Before(cutoff)) {
+			continue
+		}
+		if err != nil {
+			return ErrSpoolUnavailable
+		}
+		if err := os.Remove(filepath.Join(spool.root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ErrSpoolUnavailable
+		}
 	}
 	if err := syncSpoolDirectory(spool.root); err != nil {
 		return ErrSpoolUnavailable

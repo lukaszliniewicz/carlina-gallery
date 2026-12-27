@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -465,6 +466,53 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 	if after := files(); after != before-1 {
 		t.Fatalf("%d temporary files are left of %d", after, before)
+	}
+
+	// Three uploads are not finished now: two have perhaps not arrived in
+	// Nextcloud, and one has.
+	remoteAuthority.reconcileErr = source.ErrRemote
+	arrivedRequest := remoteRequest
+	arrivedRequest.IdempotencyKey = "remote-upload-arrived"
+	arrived, err := remoteService.Create(ctx, owner, arrivedRequest, bytes.NewReader(firstBytes))
+	if !errors.Is(err, ErrFailed) || arrived.State != StateReconciling {
+		t.Fatalf("Create(remote arrived) = %+v, %v", arrived, err)
+	}
+	if ended, err := remoteService.Expire(ctx); err != nil || ended != 0 || files() != 3 {
+		t.Fatalf("Expire(new) = %d, %v; %d files are left", ended, err, files())
+	}
+	yesterday := time.Now().Add(-UnfinishedFor - time.Minute)
+	if _, err := pool.Exec(ctx, `UPDATE carlina.upload_intents SET updated_at = $2 WHERE actor_user_id = $1::uuid`, owner.User.ID, yesterday); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(spoolDirectory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		return os.Chtimes(path, yesterday, yesterday)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := remoteService.Expire(ctx); err != nil || ended < 3 || files() != 0 {
+		t.Fatalf("Expire(old) = %d, %v; %d files are left", ended, err, files())
+	}
+	for id, want := range map[string]string{missingCarrier.UploadID: StateFailed, arrived.UploadID: StateFailed, gone.UploadID: StateConflict, first.UploadID: StateReady} {
+		if status, err := remoteService.Get(ctx, owner, id); err != nil || status.State != want {
+			t.Fatalf("an old upload = %+v, %v; want %s", status, err, want)
+		}
+	}
+	// The page may still be open and send the files again.
+	published := remoteAuthority.publishCalls
+	for _, request := range []CreateRequest{arrivedRequest, missingCarrierRequest} {
+		again, err := remoteService.Create(ctx, owner, request, bytes.NewReader(firstBytes))
+		if !errors.Is(err, ErrFailed) || again.State != StateReconciling {
+			t.Fatalf("Create(%s again) = %+v, %v", request.IdempotencyKey, again, err)
+		}
+	}
+	if remoteAuthority.publishCalls != published+1 || !remoteAuthority.lastPublish.Resume {
+		t.Fatalf("%d files were sent to Nextcloud again, want only the one that may not have arrived", remoteAuthority.publishCalls-published)
+	}
+	if ended, err := remoteService.Expire(ctx); err != nil || ended != 0 || files() != 2 {
+		t.Fatalf("Expire(sent again) = %d, %v; %d files are left", ended, err, files())
 	}
 }
 

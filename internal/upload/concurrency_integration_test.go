@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 )
 
 func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
@@ -58,6 +59,30 @@ func TestRefusedUploadKeepsItsReasonPostgreSQL(t *testing.T) {
 		if !errors.Is(err, ErrInvalidContent) {
 			t.Fatalf("%s attempt = %v, want ErrInvalidContent", attempt, err)
 		}
+	}
+}
+
+func TestAnUploadThatHasExpiredGoesOnPostgreSQL(t *testing.T) {
+	fixture := newInspectionLeaseFixture(t)
+	content := uploadPNGFixture(t, color.NRGBA{R: 200, G: 90, B: 7, A: 255})
+	request := CreateManagedRequest{
+		MaximumBytes:  1 << 20,
+		DestinationID: fixture.destination(t), Filename: "late.png", DeclaredMedia: "image/png",
+		IdempotencyKey: "late", RequestID: "late",
+	}
+	if _, err := fixture.uploads.CreateManaged(fixture.ctx, fixture.actor, request, iotest.ErrReader(errors.New("the connection is gone"))); err == nil {
+		t.Fatal("half a file was taken")
+	}
+	if _, err := fixture.pool.Exec(fixture.ctx, `UPDATE carlina.upload_intents SET updated_at = updated_at - interval '25 hours'
+		WHERE actor_user_id = $1::uuid`, fixture.actor.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := fixture.uploads.Expire(fixture.ctx); err != nil || ended != 1 {
+		t.Fatalf("Expire() = %d, %v; want only the upload that has no photo yet", ended, err)
+	}
+	status, err := fixture.uploads.CreateManaged(fixture.ctx, fixture.actor, request, bytes.NewReader(content))
+	if err != nil || status.State != StateInspecting {
+		t.Fatalf("the upload was sent again = %+v, %v", status, err)
 	}
 }
 

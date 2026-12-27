@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSpoolReceiveOpenReplayAndConflict(t *testing.T) {
@@ -193,6 +194,52 @@ func TestSpoolBoundsCancellationOpenAndRemove(t *testing.T) {
 	}
 	if _, err := spool.Open(context.Background(), object); !errors.Is(err, ErrSpoolMissing) {
 		t.Fatalf("Open(removed) error = %v, want ErrSpoolMissing", err)
+	}
+}
+
+func TestSpoolRemovesOnlyWhatNobodyUses(t *testing.T) {
+	spool := newTestSpool(t)
+	receive := func(token string) {
+		t.Helper()
+		if _, err := spool.Receive(context.Background(), token, strings.NewReader("a photo"), 1024); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, sentAgain, fresh := newTestSpoolToken(t), newTestSpoolToken(t), newTestSpoolToken(t)
+	receive(old)
+	receive(sentAgain)
+	half, halfPath, err := spool.createTemporary(newTestSpoolToken(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := half.Close(); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(spool.root, "notes.txt")
+	if err := os.WriteFile(notes, []byte("of somebody else"), spoolFileMode); err != nil {
+		t.Fatal(err)
+	}
+	yesterday := time.Now().Add(-24 * time.Hour)
+	for _, path := range []string{filepath.Join(spool.root, old), filepath.Join(spool.root, sentAgain), halfPath, notes} {
+		if err := os.Chtimes(path, yesterday, yesterday); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive(sentAgain)
+	receive(fresh)
+	if err := spool.RemoveUnused(context.Background(), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(spool.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[string]bool{}
+	for _, entry := range entries {
+		left[entry.Name()] = true
+	}
+	if len(left) != 3 || !left[sentAgain] || !left[fresh] || !left["notes.txt"] {
+		t.Fatalf("left are %v", left)
 	}
 }
 
