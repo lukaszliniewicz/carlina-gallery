@@ -245,11 +245,11 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		setEmbeddingPurpose(t, ctx, pool, work, source.SelectionExclude)
-		scope, err := work.repository.ActiveRunForLibrary(ctx, work.fixture.UserID, work.fixture.LibraryID)
+		scope, err := activeScope(ctx, work.repository, work.fixture.UserID, work.fixture.LibraryID)
 		if err != nil || scope.RunID != work.run.ID {
 			t.Fatalf("ready index lost: %+v %v", scope, err)
 		}
-		results, err := work.repository.SearchExact(ctx, work.fixture.UserID, scope, vector, 10)
+		results, err := searchPhotos(ctx, work.repository, work.fixture.UserID, scope, vector, 10)
 		if err != nil || len(results) != 2 {
 			t.Fatalf("ready results after processing choice=%d %v", len(results), err)
 		}

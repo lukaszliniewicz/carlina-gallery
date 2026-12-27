@@ -488,7 +488,7 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	if listedDigest != providerA.ConfigDigest {
 		t.Fatalf("listed provider digest = %q, want A", listedDigest)
 	}
-	scopes, err := repository.ActiveScopes(ctx, fixture.UserID,
+	scopes, err := activeScopes(ctx, repository, fixture.UserID,
 		SearchOptions{LibraryIDs: []string{fixture.LibraryID}})
 	if err != nil || len(scopes) != 1 || scopes[0].Space.ProviderConfigDigest != providerA.ConfigDigest {
 		t.Fatalf("active scopes provider digest = %+v, %v", scopes, err)
@@ -877,7 +877,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	for _, job := range newJobs {
 		completeEmbeddingJob(t, ctx, repository, fixture, job)
 	}
-	active, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	active, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || active.RunID != newRun.ID {
 		t.Fatalf("new run activation = %+v, %v", active, err)
 	}
@@ -939,7 +939,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("first health recovery for late old run: %v", err)
 	}
-	active, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	active, err = activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || active.RunID != newRun.ID {
 		t.Fatalf("late old run replaced newer binding: scope=%+v err=%v old=%s new=%s", active, err, oldRun.ID, newRun.ID)
 	}
@@ -974,7 +974,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("recover provider after newer purge: %v", err)
 	}
-	if _, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID); !errors.Is(err, ErrNotFound) {
+	if _, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("purged newer binding resurrected old auto run: %v", err)
 	}
 
@@ -1028,7 +1028,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("recover provider health: %v", err)
 	}
-	active, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	active, err = activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || active.RunID != oldRun.ID {
 		t.Fatalf("health recovery overwrote later manual binding: %+v, %v", active, err)
 	}
@@ -1225,7 +1225,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	library := SearchOptions{LibraryIDs: []string{fixture.LibraryID}}
-	before, err := repository.ActiveScopes(ctx, fixture.UserID, library)
+	before, err := activeScopes(ctx, repository, fixture.UserID, library)
 	if err != nil || len(before) != 1 {
 		t.Fatalf("ActiveScopes(connected) = %+v, %v", before, err)
 	}
@@ -1240,13 +1240,13 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if _, err := repository.ActivateRun(ctx, fixture.UserID, oldRun.ID, "integration-retired-activate"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("ActivateRun(retired space) error = %v, want ErrConflict", err)
 	}
-	if _, err := repository.ActiveScopes(ctx, fixture.UserID, library); !errors.Is(err, ErrEmbeddingUnavailable) {
+	if _, err := activeScopes(ctx, repository, fixture.UserID, library); !errors.Is(err, ErrEmbeddingUnavailable) {
 		t.Fatalf("ActiveScopes(retired space) error = %v, want ErrEmbeddingUnavailable", err)
 	}
 	if _, err := saveTestProviders(ctx, repository, []ProviderDefinition{updatedProviderDefinition}, []SpaceDefinition{spaceDefinition}); err != nil {
 		t.Fatal(err)
 	}
-	after, err := repository.ActiveScopes(ctx, fixture.UserID, library)
+	after, err := activeScopes(ctx, repository, fixture.UserID, library)
 	if err != nil || len(after) != 1 || after[0].RunID != before[0].RunID || after[0].Space.ID != before[0].Space.ID {
 		t.Fatalf("ActiveScopes(connected again) = %+v, %v, want run %s", after, err, before[0].RunID)
 	}
@@ -1393,7 +1393,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	active, err := repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
+	active, err := activeScope(ctx, repository, first.fixture.UserID, first.fixture.LibraryID)
 	if err != nil || active.RunID != first.olderRun.ID {
 		t.Fatalf("first recovered space binding = %+v, %v", active, err)
 	}
@@ -1401,7 +1401,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	active, err = repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
+	active, err = activeScope(ctx, repository, first.fixture.UserID, first.fixture.LibraryID)
 	if err != nil || active.RunID != first.newerRun.ID {
 		t.Fatalf("newer cross-space run did not replace automatic binding = %+v, %v", active, err)
 	}
@@ -1409,7 +1409,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	active, err = repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
+	active, err = activeScope(ctx, repository, first.fixture.UserID, first.fixture.LibraryID)
 	if err != nil || active.RunID != first.newerRun.ID {
 		t.Fatalf("later older-space probe rolled binding back = %+v, %v", active, err)
 	}
@@ -1425,7 +1425,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	active, err = repository.ActiveRunForLibrary(ctx, second.fixture.UserID, second.fixture.LibraryID)
+	active, err = activeScope(ctx, repository, second.fixture.UserID, second.fixture.LibraryID)
 	if err != nil || active.RunID != second.newerRun.ID {
 		t.Fatalf("reverse probe order selected an older generation = %+v, %v", active, err)
 	}
@@ -1485,16 +1485,15 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	if _, err := repository.PurgeInactiveRun(ctx, fixture.UserID, first.ID, "refuse-current-index"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("retained-only purge removed or accepted current index: %v", err)
 	}
-	scopes, err := repository.ActiveScopes(ctx, fixture.UserID, SearchOptions{LibraryIDs: []string{fixture.LibraryID}})
+	scopes, err := activeScopes(ctx, repository, fixture.UserID, SearchOptions{LibraryIDs: []string{fixture.LibraryID}})
 	if err != nil || len(scopes) != 1 || scopes[0].RunID != first.ID {
 		t.Fatalf("active scopes = %+v, %v", scopes, err)
 	}
 	query := make([]float32, 128)
 	query[0] = 1
-	results, err := repository.SearchExact(ctx, fixture.UserID, scopes[0], query, 2)
-	if err != nil || len(results) != 2 || results[0].AssetID != fixture.AssetIDs[0] ||
-		results[0].Similarity < 0.999 || len(results[0].Derivatives) != 1 {
-		t.Fatalf("SearchExact() = %+v, %v", results, err)
+	results, err := searchPhotos(ctx, repository, fixture.UserID, scopes[0], query, 2)
+	if err != nil || len(results) != 2 || results[0].AssetID != fixture.AssetIDs[0] {
+		t.Fatalf("searchPhotos() = %+v, %v", results, err)
 	}
 
 	second := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, false)
@@ -1505,7 +1504,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	if err != nil || !second.Active {
 		t.Fatalf("ActivateRun() = %+v, %v", second, err)
 	}
-	scope, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || scope.RunID != second.ID {
 		t.Fatalf("active run after switch = %+v, %v", scope, err)
 	}
@@ -1522,7 +1521,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	if err != nil || pendingAuto.Active || pendingAuto.ActivateWhenReady {
 		t.Fatalf("manual binding lost to direct auto finalization: %+v, %v", pendingAuto, err)
 	}
-	scope, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	scope, err = activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || scope.RunID != second.ID {
 		t.Fatalf("manual binding after direct auto completion = %+v, %v", scope, err)
 	}
@@ -1551,7 +1550,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 		strings.Repeat("a", 64), strings.Repeat("c", 64), ""); err != nil {
 		t.Fatalf("restore provider during purge: %v", err)
 	}
-	scope, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+	scope, err = activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
 	if err != nil || scope.RunID != second.ID {
 		t.Fatalf("provider recovery resurrected purging auto run: %+v, %v", scope, err)
 	}
@@ -1573,7 +1572,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	}
 }
 
-func TestSearchExactRequiresLiveSourceAuthorityForUsersAndAdmins(t *testing.T) {
+func TestSearchRequiresLiveSourceAuthority(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -1653,17 +1652,16 @@ func TestSearchExactRequiresLiveSourceAuthorityForUsersAndAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, true)
-	userScope, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
-	if err != nil || userScope.RunID != run.ID {
-		t.Fatalf("ActiveRunForLibrary(user) = %+v, %v", userScope, err)
+	scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
+	if err != nil || scope.RunID != run.ID {
+		t.Fatalf("activeScope(member) = %+v, %v", scope, err)
 	}
-	adminScope, err := repository.ActiveRunForLibrary(ctx, adminID, fixture.LibraryID)
-	if err != nil || adminScope.RunID != run.ID {
-		t.Fatalf("ActiveRunForLibrary(admin) = %+v, %v", adminScope, err)
+	if foreign, err := activeScope(ctx, repository, adminID, fixture.LibraryID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("activeScope(administrator who is no member) = %+v, %v", foreign, err)
 	}
 	query := make([]float32, 128)
 	query[0] = 1
-	assertExactSourceAuthority(t, ctx, repository, fixture, adminID, userScope, adminScope, query, true)
+	assertExactSourceAuthority(t, ctx, repository, fixture, scope, query, true)
 
 	for _, test := range []struct {
 		name    string
@@ -1754,14 +1752,14 @@ func TestSearchExactRequiresLiveSourceAuthorityForUsersAndAdmins(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			test.disable()
-			assertExactSourceAuthority(t, ctx, repository, fixture, adminID, userScope, adminScope, query, false)
+			assertExactSourceAuthority(t, ctx, repository, fixture, scope, query, false)
 			test.restore()
-			assertExactSourceAuthority(t, ctx, repository, fixture, adminID, userScope, adminScope, query, true)
+			assertExactSourceAuthority(t, ctx, repository, fixture, scope, query, true)
 		})
 	}
 	mustSearchAuthorityExec(t, ctx, pool, `
 		DELETE FROM carlina.source_objects WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
-	assertExactSourceAuthority(t, ctx, repository, fixture, adminID, userScope, adminScope, query, false)
+	assertExactSourceAuthority(t, ctx, repository, fixture, scope, query, false)
 }
 
 func TestEmbeddingWorkSourceAuthorityFences(t *testing.T) {
@@ -2026,39 +2024,29 @@ type searchSourceAuthority struct {
 }
 
 func assertExactSourceAuthority(t *testing.T, ctx context.Context, repository *Repository,
-	fixture embeddingFixture, adminID string, userScope, adminScope ActiveScope, query []float32, sourceVisible bool,
+	fixture embeddingFixture, scope ActiveScope, query []float32, sourceVisible bool,
 ) {
 	t.Helper()
 	var embeddingCount int
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.asset_embeddings
 		WHERE run_id = $1::uuid AND asset_id = $2::uuid
-	`, userScope.RunID, fixture.AssetIDs[1]).Scan(&embeddingCount); err != nil || embeddingCount != 1 {
+	`, scope.RunID, fixture.AssetIDs[1]).Scan(&embeddingCount); err != nil || embeddingCount != 1 {
 		t.Fatalf("source embedding remains stored = %d, %v", embeddingCount, err)
 	}
-	for _, actor := range []struct {
-		name  string
-		user  string
-		scope ActiveScope
-	}{
-		{name: "member", user: fixture.UserID, scope: userScope},
-		{name: "admin", user: adminID, scope: adminScope},
-	} {
-		results, err := repository.SearchExact(ctx, actor.user, actor.scope, query, 10)
-		if err != nil {
-			t.Fatalf("SearchExact(%s) error = %v", actor.name, err)
-		}
-		got := make(map[string]struct{}, len(results))
-		for _, result := range results {
-			got[result.AssetID] = struct{}{}
-		}
-		if _, exists := got[fixture.AssetIDs[0]]; !exists {
-			t.Fatalf("SearchExact(%s) lost managed-local result: %+v", actor.name, results)
-		}
-		_, sourceFound := got[fixture.AssetIDs[1]]
-		if sourceFound != sourceVisible {
-			t.Fatalf("SearchExact(%s) source visibility = %t, want %t; results=%+v", actor.name, sourceFound, sourceVisible, results)
-		}
+	results, err := searchPhotos(ctx, repository, fixture.UserID, scope, query, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := make(map[string]bool, len(results))
+	for _, result := range results {
+		found[result.AssetID] = true
+	}
+	if !found[fixture.AssetIDs[0]] {
+		t.Fatalf("search lost the managed photo: %+v", results)
+	}
+	if found[fixture.AssetIDs[1]] != sourceVisible {
+		t.Fatalf("search finds the photo of the source = %t, want %t", found[fixture.AssetIDs[1]], sourceVisible)
 	}
 }
 
@@ -2533,6 +2521,34 @@ func completeEmbeddingJob(t *testing.T, ctx context.Context, repository *Reposit
 		input.Space.ProviderConfigDigest, vector); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// activeScopes lists the indexes that a search of this user reads.
+func activeScopes(ctx context.Context, repository *Repository, userID string, options SearchOptions) (scopes []ActiveScope, err error) {
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		scopes, err = activeScopesInTransaction(ctx, transaction, userID, options)
+		return err
+	})
+	return scopes, err
+}
+
+func activeScope(ctx context.Context, repository *Repository, userID, libraryID string) (ActiveScope, error) {
+	scopes, err := activeScopes(ctx, repository, userID, SearchOptions{LibraryIDs: []string{libraryID}})
+	if err == nil && len(scopes) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return ActiveScope{}, err
+	}
+	return scopes[0], nil
+}
+
+func searchPhotos(ctx context.Context, repository *Repository, userID string, scope ActiveScope, vector []float32, limit int) (results []result, err error) {
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		results, err = searchExactInTransaction(ctx, transaction, userID, scope, vector, limit)
+		return err
+	})
+	return results, err
 }
 
 // saveTestProviders connects providers as the settings do after a test that has

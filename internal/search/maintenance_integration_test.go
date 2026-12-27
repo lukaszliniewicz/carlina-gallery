@@ -240,13 +240,13 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		}
 		found := func() map[string]bool {
 			t.Helper()
-			scope, err := repo.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+			scope, err := activeScope(ctx, repo, fixture.UserID, fixture.LibraryID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			vector := make([]float32, 768)
 			vector[0] = 1
-			results, err := repo.SearchExact(ctx, fixture.UserID, scope, vector, 10)
+			results, err := searchPhotos(ctx, repo, fixture.UserID, scope, vector, 10)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -771,13 +771,13 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			t.Fatalf("retention automatic=%d manual=%d", automatic, manual)
 		}
 		assertReuseActiveRun(t, ctx, repo, fixture, latest)
-		scope, err := repo.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
+		scope, err := activeScope(ctx, repo, fixture.UserID, fixture.LibraryID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		v := make([]float32, 768)
 		v[0] = 1
-		if results, err := repo.SearchExact(ctx, fixture.UserID, scope, v, 10); err != nil || len(results) != 2 {
+		if results, err := searchPhotos(ctx, repo, fixture.UserID, scope, v, 10); err != nil || len(results) != 2 {
 			t.Fatalf("copies after retention=%d %v", len(results), err)
 		}
 		pause(t, fixture)

@@ -74,7 +74,7 @@ func TestSearchOptionsDeduplicateLibraries(t *testing.T) {
 	t.Parallel()
 	id := "00000000-0000-4000-8000-000000000001"
 	options, err := normalizeSearchOptions(SearchOptions{LibraryIDs: []string{id, id}})
-	if err != nil || len(options.LibraryIDs) != 1 || options.Limit != DefaultSearchLimit {
+	if err != nil || len(options.LibraryIDs) != 1 {
 		t.Fatalf("options = %+v, err=%v", options, err)
 	}
 }

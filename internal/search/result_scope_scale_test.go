@@ -338,9 +338,7 @@ func searchResultScaleVectorLiteralN(dimension int) string {
 
 func searchResultScaleCandidateSQL() string {
 	return `
-		SELECT embedding.asset_id::text, embedding.revision_id::text, embedding.library_id::text,
-			library.name, revision.source_filename, revision.width, revision.height, revision.captured_at,
-			asset.focal_x, asset.focal_y, 1-(fact.embedding <=> $5::vector) AS similarity
+		SELECT embedding.asset_id::text, embedding.revision_id::text
 		FROM carlina.asset_embeddings AS embedding
 		JOIN carlina.embedding_facts AS fact ON fact.fact_id=embedding.fact_id
 		JOIN carlina.library_embedding_bindings AS binding ON binding.library_id=embedding.library_id AND binding.run_id=embedding.run_id AND binding.space_id=embedding.space_id
@@ -348,11 +346,10 @@ func searchResultScaleCandidateSQL() string {
 		JOIN carlina.assets AS asset ON asset.asset_id=embedding.asset_id AND asset.library_id=embedding.library_id AND asset.current_revision_id=embedding.revision_id AND asset.state='active'
 		` + embeddingRevisionJoinSQL + `
 		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id=revision.blob_id AND current_revision_blob.library_id=revision.library_id AND current_revision_blob.state='available'
-		JOIN carlina.libraries AS library ON library.library_id=embedding.library_id
-		LEFT JOIN carlina.library_memberships AS membership ON membership.library_id=embedding.library_id AND membership.user_id=$1::uuid AND membership.state='active'
+		JOIN carlina.library_memberships AS membership ON membership.library_id=embedding.library_id AND membership.user_id=$1::uuid AND membership.state='active'
 		JOIN carlina.users AS actor ON actor.user_id=$1::uuid AND actor.state='active'
 		WHERE embedding.library_id=$2::uuid AND embedding.run_id=$3::uuid AND embedding.space_id=$4::uuid
-		  AND (actor.system_role='admin' OR membership.user_id IS NOT NULL) AND ` + access.CurrentAssetSourceVisibilitySQL + `
+		  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 		ORDER BY fact.embedding <=> $5::vector, embedding.asset_id LIMIT $6`
 }
 
