@@ -107,9 +107,8 @@ func TestMCPStdioHandshakeToolsSchemaAndImage(t *testing.T) {
 		"gallery_analysis_renew": false, "gallery_analysis_release": false,
 		"gallery_analysis_input": false, "gallery_analysis_submit": false,
 		"gallery_analysis_results": false, "gallery_analysis_search": false,
-		"gallery_analysis_cancel":                          false,
-		"gallery_configuration_validate_embedding_profile": false,
-		"gallery_configuration_preview_selection":          false,
+		"gallery_analysis_cancel":                 false,
+		"gallery_configuration_preview_selection": false,
 	}
 	for _, tool := range listed.Tools {
 		if _, ok := want[tool.Name]; !ok {

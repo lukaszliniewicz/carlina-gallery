@@ -57,26 +57,23 @@ type Config struct {
 	NextcloudSchedulerInterval time.Duration
 	NextcloudScheduleBatch     int32
 	CredentialKeyFile          string
-	// ManagedCPUKeyFile is an operator-owned reference, never a browser input.
-	// An empty value leaves independently managed providers available as before.
-	ManagedCPUKeyFile       string
-	AuthCookieSecure        bool
-	AuthSessionIdle         time.Duration
-	AuthSessionAbsolute     time.Duration
-	AuthMapFilterTTL        time.Duration
-	AuthPasswordConcurrency int32
-	AuthLoginFailureLimit   int32
-	AuthLoginLockDuration   time.Duration
-	DatabaseConnect         time.Duration
-	DatabaseHealth          time.Duration
-	LogFormat               string
-	ObservabilityAddress    string
-	ObservabilityProfiling  bool
-	ReadHeaderTimeout       time.Duration
-	ReadTimeout             time.Duration
-	WriteTimeout            time.Duration
-	IdleTimeout             time.Duration
-	ShutdownTimeout         time.Duration
+	AuthCookieSecure           bool
+	AuthSessionIdle            time.Duration
+	AuthSessionAbsolute        time.Duration
+	AuthMapFilterTTL           time.Duration
+	AuthPasswordConcurrency    int32
+	AuthLoginFailureLimit      int32
+	AuthLoginLockDuration      time.Duration
+	DatabaseConnect            time.Duration
+	DatabaseHealth             time.Duration
+	LogFormat                  string
+	ObservabilityAddress       string
+	ObservabilityProfiling     bool
+	ReadHeaderTimeout          time.Duration
+	ReadTimeout                time.Duration
+	WriteTimeout               time.Duration
+	IdleTimeout                time.Duration
+	ShutdownTimeout            time.Duration
 }
 
 // LookupEnv matches os.LookupEnv and makes configuration loading deterministic
@@ -104,7 +101,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		LocalSourceRootsFile:        cleanOptionalPath(readString(lookup, "CARLINA_LOCAL_SOURCE_ROOTS_FILE", "")),
 		PhotoDirectory:              cleanOptionalPath(readString(lookup, "CARLINA_PHOTO_DIRECTORY", "")),
 		CredentialKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_KEY_FILE", "")),
-		ManagedCPUKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_MANAGED_CPU_KEY_FILE", "")),
 		LogFormat:                   readString(lookup, "CARLINA_LOG_FORMAT", "text"),
 		ObservabilityAddress:        readString(lookup, "CARLINA_OBSERVABILITY_ADDRESS", ""),
 	}
@@ -410,9 +406,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.BrowserUploadTimeout < time.Minute || cfg.BrowserUploadTimeout > 2*time.Hour {
 		return fmt.Errorf("CARLINA_BROWSER_UPLOAD_TIMEOUT must be between 1m and 2h")
-	}
-	if cfg.ManagedCPUKeyFile != "" && (!filepath.IsAbs(cfg.ManagedCPUKeyFile) || cfg.ManagedCPUKeyFile == string(filepath.Separator)) {
-		return fmt.Errorf("CARLINA_MANAGED_CPU_KEY_FILE must reference an absolute file path")
 	}
 	if cfg.SourceOriginalTimeout < 30*time.Second || cfg.SourceOriginalTimeout > 24*time.Hour {
 		return fmt.Errorf("CARLINA_SOURCE_ORIGINAL_TIMEOUT must be between 30s and 24h")

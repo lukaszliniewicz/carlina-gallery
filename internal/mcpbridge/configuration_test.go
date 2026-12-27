@@ -28,8 +28,7 @@ func TestNewConfigurationServerInMemoryExposesOnlyProposals(t *testing.T) {
 		t.Fatal("list configuration-only MCP tools")
 	}
 	want := map[string]bool{
-		"gallery_configuration_validate_embedding_profile": false,
-		"gallery_configuration_preview_selection":          false,
+		"gallery_configuration_preview_selection": false,
 	}
 	if len(listed.Tools) != len(want) {
 		t.Fatalf("configuration-only tool count = %d, want %d", len(listed.Tools), len(want))
@@ -52,8 +51,11 @@ func TestNewConfigurationServerInMemoryExposesOnlyProposals(t *testing.T) {
 		}
 	}
 	proposal, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "gallery_configuration_validate_embedding_profile",
-		Arguments: map[string]any{"definition_json": configurationTestEmbeddingProfileJSON()},
+		Name: "gallery_configuration_preview_selection",
+		Arguments: map[string]any{
+			"definition":   map[string]any{"name": "photos", "default_action": "include", "case_mode": "sensitive", "rules": []any{}},
+			"sample_paths": []any{"/photos/photo.jpg"},
+		},
 	})
 	if err != nil || proposal.IsError {
 		t.Fatal("configuration-only server could not validate a local proposal")
@@ -75,7 +77,7 @@ func TestConfigurationServerStdioHandshake(t *testing.T) {
 	}
 	defer session.Close()
 	listed, err := session.ListTools(ctx, &mcp.ListToolsParams{})
-	if err != nil || len(listed.Tools) != 2 {
+	if err != nil || len(listed.Tools) != 1 {
 		t.Fatalf("configuration-only stdio catalogue = %d tools, err=%v", len(listed.Tools), err)
 	}
 }
@@ -87,17 +89,10 @@ func TestConfigurationToolsInMemoryCatalogueAndLocalProposals(t *testing.T) {
 	if err != nil {
 		t.Fatal("list MCP tools")
 	}
-	if len(listed.Tools) != 15 {
-		t.Fatalf("tool count = %d, want 15", len(listed.Tools))
+	if len(listed.Tools) != 14 {
+		t.Fatalf("tool count = %d, want 14", len(listed.Tools))
 	}
-	profileTool := findTool(t, listed.Tools, "gallery_configuration_validate_embedding_profile")
 	selectionTool := findTool(t, listed.Tools, "gallery_configuration_preview_selection")
-	profileSchema := toolInputSchema(t, profileTool)
-	profileProperties := profileSchema["properties"].(map[string]any)
-	profileDefinitionSchema := profileProperties["definition_json"].(map[string]any)
-	if profileDefinitionSchema["type"] != "string" || profileDefinitionSchema["maxLength"] != float64(maxEmbeddingProfileDefinitionBytes) {
-		t.Fatal("embedding profile schema does not expose its bounded JSON input")
-	}
 	selectionSchema := toolInputSchema(t, selectionTool)
 	selectionProperties := selectionSchema["properties"].(map[string]any)
 	samplePathsSchema := selectionProperties["sample_paths"].(map[string]any)
@@ -114,23 +109,6 @@ func TestConfigurationToolsInMemoryCatalogueAndLocalProposals(t *testing.T) {
 		t.Fatalf("selection preview schema = %#v, want an array case with maxItems %d",
 			samplePathsSchema, source.CurrentSelectionLimits().MaxPathSamples)
 	}
-
-	profileInput := configurationTestEmbeddingProfileJSON()
-	profileResult, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      profileTool.Name,
-		Arguments: map[string]any{"definition_json": profileInput},
-	})
-	if err != nil || profileResult.IsError {
-		t.Fatal("valid embedding profile proposal was rejected")
-	}
-	profileOutput := structuredToolOutput(t, profileResult)
-	wantProfileJSON := `{"key":"test-provider","kind":"openai_multimodal","display_name":"Test provider","endpoint":"http://127.0.0.1:18096","request_timeout":"1m0s","max_image_bytes":16777216,"spaces":[{"key":"test-space","version":1,"display_name":"Test space","model_id":"test-model","model_revision":"sha256:test-revision","dimension":128,"native_dimension":128,"adapter_contract":"carlina-openai-multimodal-v1","preprocessing":{"normalization":"model-default","resize":224},"input_recipe_key":"catalogue","input_format_key":"jpeg","attestation_text":"carlina test attestation","attestation_sha256":"` + strings.Repeat("0", 64) + `","attestation_image_sha256":"` + strings.Repeat("0", 64) + `"}]}`
-	if profileOutput["definition_json"] != wantProfileJSON ||
-		profileOutput["requires_new_index"] != true || profileOutput["existing_indexes_preserved"] != true ||
-		profileOutput["applied"] != false {
-		t.Fatal("embedding profile output is not the normalized path-free proposal")
-	}
-	assertNoToolSecret(t, profileResult, testToken)
 
 	selectionResult, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: selectionTool.Name,
@@ -201,35 +179,7 @@ func TestConfigurationToolsInMemoryCatalogueAndLocalProposals(t *testing.T) {
 func TestConfigurationToolsRejectInvalidAndOversizedInputsWithoutEcho(t *testing.T) {
 	session, requestCount := newConfigurationToolSession(t)
 	ctx := context.Background()
-	profileName := "gallery_configuration_validate_embedding_profile"
 	selectionName := "gallery_configuration_preview_selection"
-
-	unknownProfile := strings.Replace(configurationTestEmbeddingProfileJSON(), `"spaces":`, `"api_key_file":"/private/provider.key","credential_file":"/private/credential.json","secret":"configuration-secret-marker","spaces":`, 1)
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: profileName, Arguments: map[string]any{"definition_json": unknownProfile},
-	})
-	assertConfigurationToolRejected(t, result, err, "configuration-secret-marker", "/private/provider.key", "/private/credential.json", testToken)
-	if result != nil && result.IsError && !toolResultContains(result, errEmbeddingProfileDefinitionInvalid.Error()) {
-		t.Fatal("invalid embedding profile did not return the closed validation error")
-	}
-
-	malformed := `{"kind":"llama_cpp","secret":"malformed-profile-marker"`
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name: profileName, Arguments: map[string]any{"definition_json": malformed},
-	})
-	assertConfigurationToolRejected(t, result, err, "malformed-profile-marker", testToken)
-	if result != nil && result.IsError && !toolResultContains(result, errEmbeddingProfileDefinitionInvalid.Error()) {
-		t.Fatal("malformed embedding profile did not return the closed validation error")
-	}
-
-	oversizedProfile := strings.Repeat("é", maxEmbeddingProfileDefinitionBytes/2+1)
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name: profileName, Arguments: map[string]any{"definition_json": oversizedProfile},
-	})
-	assertConfigurationToolRejected(t, result, err, oversizedProfile[:2], testToken)
-	if result != nil && result.IsError && !toolResultContains(result, errEmbeddingProfileDefinitionInvalid.Error()) {
-		t.Fatal("oversized embedding profile did not return the closed validation error")
-	}
 
 	invalidPathResult, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: selectionName,
@@ -249,7 +199,7 @@ func TestConfigurationToolsRejectInvalidAndOversizedInputsWithoutEcho(t *testing
 	for index := range tooManyRules {
 		tooManyRules[index] = map[string]any{"action": "include", "matcher": "exact", "pattern": "/photos/photo.jpg"}
 	}
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: selectionName,
 		Arguments: map[string]any{
 			"definition": map[string]any{
@@ -349,10 +299,6 @@ func newInMemoryMCPToolSession(t *testing.T, server *mcp.Server) *mcp.ClientSess
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	return session
-}
-
-func configurationTestEmbeddingProfileJSON() string {
-	return `{"display_name":" Test provider ","endpoint":"http://127.0.0.1:18096/","key":" test-provider ","kind":"openai_multimodal","spaces":[{"adapter_contract":"carlina-openai-multimodal-v1","attestation_image_sha256":"` + strings.Repeat("0", 64) + `","attestation_sha256":"` + strings.Repeat("0", 64) + `","attestation_text":"carlina test attestation","dimension":128,"display_name":"Test space","key":"test-space","model_id":"test-model","model_revision":"sha256:test-revision","native_dimension":128,"preprocessing":{"resize":224,"normalization":"model-default"},"version":1}]}`
 }
 
 func toolInputSchema(t *testing.T, tool *mcp.Tool) map[string]any {

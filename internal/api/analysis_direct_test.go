@@ -3,9 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 )
 
 const (
@@ -380,122 +377,5 @@ func TestDirectAnalysisUnavailableWhenServiceIsNil(t *testing.T) {
 	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"analysis_unavailable"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-type directAnalysisVertexRuntimeStub struct {
-	*stubRuntimeSettings
-
-	result runtimeconfig.BrowserRevision
-	err    error
-
-	calls                  int
-	actorUserID, sessionID string
-	baseRevisionID         string
-	activationGeneration   int64
-	requestID              string
-	credentialAtCall       string
-	credentialBytes        []byte
-}
-
-func (service *directAnalysisVertexRuntimeStub) StageBrowserVertex(_ context.Context, actorUserID, sessionID string,
-	input runtimeconfig.BrowserAddVertexInput, requestID string,
-) (runtimeconfig.BrowserRevision, error) {
-	service.calls++
-	service.actorUserID, service.sessionID = actorUserID, sessionID
-	service.baseRevisionID, service.activationGeneration = input.ExpectedBaseRevisionID, input.ExpectedActivationGeneration
-	service.requestID = requestID
-	service.credentialAtCall = string(input.Credential)
-	service.credentialBytes = input.Credential
-	return service.result, service.err
-}
-
-func TestVertexAppendRequiresAdminCSRFAndRedactsCredential(t *testing.T) {
-	const credential = "synthetic-vertex-credential-for-route-test"
-	baseRevisionID := authTestUUID(105)
-	const generation = int64(19)
-	path := "/api/v1/admin/settings/runtime/providers/vertex"
-	body := `{"expected_activation_generation":19,"expected_base_revision_id":"` + baseRevisionID + `","credential":"` + credential + `"}`
-	result := runtimeconfig.BrowserRevision{
-		RevisionID: authTestUUID(106), CreationSequence: 11, AdapterAvailable: true,
-		Validation: runtimeconfig.BrowserValidationMetadata{Status: "unvalidated"},
-		Providers: []runtimeconfig.BrowserProvider{{
-			Key: "google_vertex", Kind: "vertex", DisplayName: "Vertex AI", Location: "us-central1",
-			RequestTimeout: "60s", MaxImageBytes: 4096, CredentialState: "set",
-		}},
-	}
-	var logs bytes.Buffer
-	runtime := &directAnalysisVertexRuntimeStub{stubRuntimeSettings: &stubRuntimeSettings{}, result: result}
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	adminIdentity := authenticatedStub(identity.SystemRoleAdmin)
-	adminHandler := New(Dependencies{Identity: adminIdentity, RuntimeSettings: runtime, Logger: logger})
-
-	bearerOnly := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	bearerOnly.Header.Set("Authorization", "Bearer "+analysisTestToken)
-	bearerOnly.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	adminHandler.ServeHTTP(response, bearerOnly)
-	if response.Code != http.StatusUnauthorized || runtime.calls != 0 {
-		t.Fatalf("bearer-only status=%d calls=%d", response.Code, runtime.calls)
-	}
-
-	userHandler := New(Dependencies{Identity: authenticatedStub(identity.SystemRoleUser), RuntimeSettings: runtime, Logger: logger})
-	userResponse := httptest.NewRecorder()
-	userHandler.ServeHTTP(userResponse, authenticatedRequest(http.MethodPost, path, body, true))
-	if userResponse.Code != http.StatusForbidden || runtime.calls != 0 {
-		t.Fatalf("non-admin status=%d calls=%d", userResponse.Code, runtime.calls)
-	}
-
-	missingCSRF := httptest.NewRecorder()
-	adminHandler.ServeHTTP(missingCSRF, authenticatedRequest(http.MethodPost, path, body, false))
-	if missingCSRF.Code != http.StatusForbidden || runtime.calls != 0 {
-		t.Fatalf("admin without CSRF status=%d calls=%d", missingCSRF.Code, runtime.calls)
-	}
-
-	accepted := httptest.NewRecorder()
-	adminHandler.ServeHTTP(accepted, authenticatedRequest(http.MethodPost, path, body, true))
-	if accepted.Code != http.StatusOK || runtime.calls != 1 || accepted.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("admin append status=%d calls=%d", accepted.Code, runtime.calls)
-	}
-	if runtime.actorUserID != adminIdentity.session.User.ID || runtime.sessionID != adminIdentity.session.ID ||
-		runtime.baseRevisionID != baseRevisionID || runtime.activationGeneration != generation ||
-		runtime.requestID == "" || runtime.requestID != accepted.Header().Get("X-Request-ID") ||
-		runtime.credentialAtCall != credential {
-		t.Fatal("Vertex append did not forward the browser authority, activation fence, or credential")
-	}
-	if len(runtime.credentialBytes) != len(credential) {
-		t.Fatal("Vertex credential buffer was not forwarded")
-	}
-	for _, value := range runtime.credentialBytes {
-		if value != 0 {
-			t.Fatal("Vertex credential bytes remained after the handler returned")
-		}
-	}
-
-	var projection runtimeconfig.BrowserRevision
-	if err := json.Unmarshal(accepted.Body.Bytes(), &projection); err != nil || projection.RevisionID != result.RevisionID ||
-		len(projection.Providers) != 1 || projection.Providers[0].CredentialState != "set" ||
-		strings.Contains(accepted.Body.String()+logs.String(), credential) {
-		t.Fatal("Vertex append response was not a safe browser projection")
-	}
-	var responseMap map[string]json.RawMessage
-	var providers []map[string]json.RawMessage
-	if err := json.Unmarshal(accepted.Body.Bytes(), &responseMap); err != nil ||
-		json.Unmarshal(responseMap["providers"], &providers) != nil || len(providers) != 1 {
-		t.Fatal("Vertex append response could not be inspected as a safe projection")
-	}
-	if _, includesCredential := providers[0]["credential"]; includesCredential {
-		t.Fatal("Vertex append response included a raw credential field")
-	}
-
-	requestDTO := vertexStageRequest{ExpectedActivationGeneration: generation, ExpectedBaseRevisionID: baseRevisionID, Credential: credential}
-	serviceInput := runtimeconfig.BrowserAddVertexInput{ExpectedActivationGeneration: generation, ExpectedBaseRevisionID: baseRevisionID, Credential: []byte(credential)}
-	for _, formatted := range []string{
-		requestDTO.String(), requestDTO.GoString(), fmt.Sprintf("%v", requestDTO), fmt.Sprintf("%#v", requestDTO),
-		serviceInput.String(), serviceInput.GoString(), fmt.Sprintf("%v", serviceInput), fmt.Sprintf("%#v", serviceInput),
-	} {
-		if strings.Contains(formatted, credential) {
-			t.Fatal("Vertex credential appeared in diagnostic formatting")
-		}
 	}
 }
