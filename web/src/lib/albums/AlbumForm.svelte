@@ -1,17 +1,22 @@
 <!-- A new album, or the settings of one. -->
 <script lang="ts">
+  import type { Selection } from '../photos/api';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { changeAlbum, createAlbum, deleteAlbum, type Album } from './api';
 
-  let { album, onsaved, ondeleted, onclose }: {
+  let { album, selection, onsaved, ondeleted, onclose }: {
     album?: Album;
+    /** For a new album that fills itself. */
+    selection?: Selection;
     onsaved: (album: Album) => void;
     ondeleted?: () => void;
     onclose: () => void;
   } = $props();
 
+  // Other people have other favourites, so an album of these cannot be the same for everyone.
+  const personal = $derived(JSON.stringify(selection ?? {}).includes('"favourite":"mine"'));
   const memberships = $derived(session.current?.memberships ?? []);
   let library = $derived(album?.library ?? memberships[0]?.library_id);
   const chosen = $derived(memberships.find(({ library_id }) => library_id === library));
@@ -35,7 +40,7 @@
     event.preventDefault();
     void run(async () => {
       const common = { name: name.trim(), private: !shared };
-      onsaved(await (album ? changeAlbum(album.id, { ...common, description: description.trim(), order }) : createAlbum({ ...common, library })));
+      onsaved(await (album ? changeAlbum(album.id, { ...common, description: description.trim(), order }) : createAlbum({ ...common, library, selection })));
     });
   }
 
@@ -47,6 +52,7 @@
 
 <Dialog title={album ? t.albums.edit : t.albums.create} {onclose}>
   <form onsubmit={save}>
+    {#if selection}<p>{t.albums.fills}</p>{/if}
     <div class="field"><label for="name">{t.albums.name}</label><input id="name" required maxlength="200" autocomplete="off" bind:value={name} /></div>
     {#if album}
       <div class="field"><label for="description">{t.albums.description}</label><textarea id="description" rows="2" maxlength="2000" bind:value={description}></textarea></div>
@@ -63,7 +69,7 @@
         <select id="library" bind:value={library}>{#each memberships as { library_id, library_name } (library_id)}<option value={library_id}>{library_name}</option>{/each}</select>
       </div>
     {/if}
-    {#if chosen && chosen.role !== 'viewer' && (!album || album.private || album.may.hide)}
+    {#if chosen && chosen.role !== 'viewer' && !personal && (!album || album.private || album.may.hide)}
       <label class="choice"><input type="checkbox" bind:checked={shared} /><span>{t.albumDialog.shared(chosen.library_name)}</span></label>
     {/if}
     {#if problem}<p class="form-message error" role="alert">{t.common.saveProblem}</p>{/if}

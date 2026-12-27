@@ -270,6 +270,26 @@ export const en = {
     problem: 'The tags could not be changed. There may be one with this name already.'
   },
 
+  search: {
+    title: 'Search',
+    placeholder: 'Places, tags, dates, folders',
+    found: 'Suggestions',
+    words: (text: string) => `Everything with “${text}”`,
+    quoted: (text: string) => `“${text}”`,
+    remove: (label: string) => `Remove ${label}`,
+    gone: 'No longer there',
+    all: 'Choose all',
+    keep: 'Keep as an album',
+    none: 'No photo has all of this',
+    noneHelp: 'Take one of the labels away to see more.',
+    named: {
+      raw: 'RAW files',
+      'four-stars': 'Four stars or more',
+      'five-stars': 'Five stars',
+      'no-place': 'Without a place'
+    }
+  },
+
   /** Doing something with one or several photos */
   actions: {
     chosen: 'Chosen photos',
@@ -348,6 +368,7 @@ export const en = {
     smart: 'Fills itself',
     name: 'Name',
     description: 'Description',
+    fills: 'This album fills itself with all photos that have these labels, also with later ones.',
     order: 'Order',
     byDate: 'By date, the oldest photo first',
     byHand: 'By hand',

@@ -20,7 +20,7 @@
   });
 </script>
 
-<Bar title={t.pages.albums}>
+<Bar title={t.pages.albums} search>
   <button class="quiet-action" type="button" title={t.albums.create} onclick={() => (creating = true)}><Icon name="plus" /><span class="words">{t.albums.create}</span></button>
 </Bar>
 <main>

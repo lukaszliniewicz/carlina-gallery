@@ -1,4 +1,4 @@
-import type { Photo } from '../photos/api';
+import type { Photo, Selection } from '../photos/api';
 import { ask } from '../request';
 
 export type Album = {
@@ -35,5 +35,6 @@ export const deleteAlbum = (id: string) => ask<void>(`/api/v1/albums/${encodeURI
 export const arrange = (id: string, photos: string[], before?: string) =>
   ask<void>(`/api/v1/albums/${encodeURIComponent(id)}/order`, { method: 'POST', body: { photos, before } });
 
-export const createAlbum = (album: { name: string; library: string; private: boolean }) =>
+/** With a selection, the album fills itself. */
+export const createAlbum = (album: { name: string; library: string; private: boolean; selection?: Selection }) =>
   ask<Album>('/api/v1/albums', { method: 'POST', body: album });

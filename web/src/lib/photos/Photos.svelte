@@ -3,8 +3,11 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import AlbumForm from '../albums/AlbumForm.svelte';
   import { arrange, type Album } from '../albums/api';
   import Bar from '../frame/Bar.svelte';
+  import { conditionsIn } from '../search/labels';
+  import Labels from '../search/Labels.svelte';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Viewer from '../viewer/Viewer.svelte';
@@ -17,10 +20,12 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, album, collect, before, end }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, album, collect, before, end }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
+    /** Whether the photos here can be searched. */
+    search?: boolean;
     /** Without a title, the bar shows the month that is on the screen. */
     title?: string;
     none?: string;
@@ -42,6 +47,9 @@
   let month = $state<string>();
   /** The chosen photos wait for the one that they should come before. */
   let placing = $state(false);
+  /** An album is being made of the labels. */
+  let keeping = $state(false);
+  const conditions = $derived(search ? conditionsIn(within) : []);
 
   async function place(photo?: Photo) {
     const which = chosen.which();
@@ -79,6 +87,8 @@
     void tick().then(() => timeline?.reveal(last));
   });
 
+  const heading = $derived(title ?? (conditions.length && list.months ? t.photos.count(list.total) : month ? monthName(month) : t.pages.photos));
+
   onMount(() => {
     void list.refresh();
     return () => list.close();
@@ -93,14 +103,17 @@
   });
 </script>
 
-<Bar title={title ?? (month ? monthName(month) : t.pages.photos)} {before} children={end} />
+<Bar title={heading} {search} {before} children={end} />
 <Picked {list} {chosen} {album} {collect} bind:placing onend={() => place()} />
 <main>
+  {#if conditions.length}
+    <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total ? () => (keeping = true) : undefined} />
+  {/if}
   {#if list.problem}<p class="form-message error problem" role="alert">{t.photos.problem}</p>{/if}
   {#if empty}
     <div class="none">
-      <h2>{none}</h2>
-      <p>{noneHelp}</p>
+      <h2>{conditions.length ? t.search.none : none}</h2>
+      <p>{conditions.length ? t.search.noneHelp : noneHelp}</p>
       {#if mayAdd}<a class="primary-action" href="/settings/folders">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
@@ -108,6 +121,9 @@
     <Timeline bind:this={timeline} {list} {chosen} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
   {/if}
 </main>
+{#if keeping}
+  <AlbumForm selection={question.selection} onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (keeping = false)} />
+{/if}
 {#if !opened}<Toast />{/if}
 {#if opened}<Viewer {list} id={opened} bind:shown={seen} onstay={(photo) => open(photo, true)} onclose={() => history.back()} />{/if}
 
