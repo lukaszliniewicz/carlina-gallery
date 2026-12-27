@@ -455,7 +455,7 @@
   .picker-actions { flex-wrap: wrap; }
   .picker-actions button { min-height: 31px; padding-inline: 9px; border: 1px solid var(--line); border-radius: 7px; }
   .picker-message.success { color: var(--green); }
-  .picker-message.error { color: #8f433c; }
+  .picker-message.error { color: var(--danger); }
   .picker-message.error p { margin: 0 0 8px; }
   .configured-local-picker-dialog { width: min(680px, calc(100vw - 32px)); max-width: 680px; max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--paper); box-shadow: 0 24px 80px rgb(0 0 0 / 42%); }
   .configured-local-picker-dialog::backdrop { background: rgb(10 8 12 / 68%); }

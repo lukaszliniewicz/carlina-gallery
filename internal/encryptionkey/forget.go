@@ -62,11 +62,6 @@ func Forget(ctx context.Context, pool *pgxpool.Pool, check func(context.Context,
 			UPDATE carlina.connector_credentials
 			SET state = 'revoked', revoked_at = clock_timestamp(), nonce = NULL, ciphertext = NULL
 			WHERE state <> 'revoked'`},
-		{nil, `
-			UPDATE carlina.nextcloud_origin_validation_attempts
-			SET state = 'abandoned', terminalized_at = clock_timestamp(), nonce = NULL, ciphertext = NULL,
-				poll_claim_id = NULL, poll_claimed_at = NULL, poll_claim_expires_at = NULL
-			WHERE state = 'pending'`},
 		{&forgotten.PasswordCleanups, `
 			DELETE FROM carlina.nextcloud_credential_cleanups WHERE state = 'pending'`},
 	} {

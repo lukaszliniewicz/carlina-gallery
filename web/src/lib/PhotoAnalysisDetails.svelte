@@ -208,6 +208,6 @@
   textarea { box-sizing: border-box; width: 100%; min-width: 0; resize: vertical; padding: 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper-raised); color: var(--ink); font: inherit; line-height: 1.8; }
   button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }
   .analysis-hidden ul { margin-top: 16px; }
-  .analysis-error { color: var(--danger, #8f433c); }
+  .analysis-error { color: var(--danger); }
   .analysis-message { color: var(--green); }
 </style>

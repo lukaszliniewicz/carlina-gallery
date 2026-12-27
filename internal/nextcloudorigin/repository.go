@@ -4,109 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-// ReadSnapshot reads one complete dormant authority generation.  It never
-// consults, changes, or competes with schema 16's runtime pointer.
-func ReadSnapshot(ctx context.Context, pool *pgxpool.Pool) (Snapshot, error) {
-	if ctx == nil || pool == nil {
-		return Snapshot{}, ErrUnavailable
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return Snapshot{}, ErrUnavailable
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-
-	var snapshot Snapshot
-	if err := tx.QueryRow(ctx, `
-		SELECT head.authority_generation, head.authority_generation_id::text, head.authority_digest
-		FROM carlina.nextcloud_origin_authority_head AS head
-		WHERE head.singleton`).Scan(&snapshot.AuthorityGeneration, &snapshot.AuthorityGenerationID, &snapshot.Digest); err != nil {
-		return Snapshot{}, databaseReadError(err)
-	}
-	snapshot.Generation = strconv.FormatInt(snapshot.AuthorityGeneration, 10)
-	if snapshot.AuthorityGeneration < 1 || !uuidShape(snapshot.AuthorityGenerationID) || !digestShape(snapshot.Digest) {
-		return Snapshot{}, ErrConflict
-	}
-	rows, err := tx.Query(ctx, `
-		SELECT definition.origin_id::text, revision.origin_revision_id::text,
-		       definition.canonical_origin, definition.network_policy,
-		       membership.state, lifecycle.validation_state, definition.definition_digest, revision.definition_digest,
-		       lifecycle.lifecycle_revision_id::text, lifecycle.lifecycle_generation,
-		       lifecycle.validation_fact_id::text, lifecycle.validation_fact_state,
-		       fact.validation_id::text, fact.validation_state
-		FROM carlina.nextcloud_origin_authority_memberships AS membership
-		JOIN carlina.nextcloud_origin_definitions AS definition
-		  ON definition.origin_id=membership.origin_id AND definition.canonical_origin=membership.canonical_origin
-		JOIN carlina.nextcloud_origin_lifecycle_revisions AS lifecycle
-		  ON lifecycle.lifecycle_revision_id=membership.lifecycle_revision_id
-		 AND lifecycle.lifecycle_generation=membership.lifecycle_generation
-		 AND lifecycle.origin_id=membership.origin_id AND lifecycle.state=membership.state
-		JOIN carlina.nextcloud_origin_revisions AS revision
-		  ON revision.origin_revision_id=lifecycle.origin_revision_id AND revision.origin_id=definition.origin_id
-		LEFT JOIN carlina.nextcloud_origin_validation_facts AS fact
-		  ON fact.validation_id=lifecycle.validation_fact_id AND fact.origin_revision_id=revision.origin_revision_id
-		 AND fact.validation_state=lifecycle.validation_fact_state
-		WHERE membership.authority_generation=$1::bigint
-		ORDER BY definition.canonical_origin`, snapshot.AuthorityGeneration)
-	if err != nil {
-		return Snapshot{}, ErrUnavailable
-	}
-	defer rows.Close()
-	members := make(map[string]struct{})
-	for rows.Next() {
-		var origin Origin
-		var policy, state, validationState, revisionDigest string
-		var lifecycleFactID, lifecycleFactState, factID, factState *string
-		if err := rows.Scan(&origin.ID, &origin.RevisionID, &origin.CanonicalOrigin, &policy, &state,
-			&validationState, &origin.DefinitionDigest, &revisionDigest, &origin.LifecycleRevisionID, &origin.LifecycleGeneration,
-			&lifecycleFactID, &lifecycleFactState, &factID, &factState); err != nil {
-			return Snapshot{}, databaseReadError(err)
-		}
-		parsedPolicy, policyErr := parseNetworkPolicy(policy)
-		origin.NetworkPolicy = parsedPolicy
-		origin.State = LifecycleState(state)
-		origin.ValidationState = ValidationState(validationState)
-		if policyErr != nil || !uuidShape(origin.ID) || !uuidShape(origin.RevisionID) ||
-			!uuidShape(origin.LifecycleRevisionID) || origin.LifecycleGeneration < 1 || revisionDigest != origin.DefinitionDigest ||
-			!validLifecycleBinding(origin.State, origin.ValidationState, lifecycleFactID, lifecycleFactState, factID, factState) {
-			return Snapshot{}, ErrConflict
-		}
-		members[origin.ID] = struct{}{}
-		snapshot.Origins = append(snapshot.Origins, origin)
-	}
-	if err := rows.Err(); err != nil {
-		return Snapshot{}, databaseReadError(err)
-	}
-	var currentCount, matchingCount int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*), count(membership.origin_id)
-		FROM carlina.nextcloud_origin_lifecycle_heads AS lifecycle
-		LEFT JOIN carlina.nextcloud_origin_authority_memberships AS membership
-		  ON membership.authority_generation=$1::bigint AND membership.canonical_origin=lifecycle.canonical_origin
-		 AND membership.origin_id=lifecycle.origin_id
-		 AND membership.lifecycle_revision_id=lifecycle.lifecycle_revision_id
-		 AND membership.lifecycle_generation=lifecycle.lifecycle_generation AND membership.state=lifecycle.state`, snapshot.AuthorityGeneration).Scan(&currentCount, &matchingCount); err != nil {
-		return Snapshot{}, databaseReadError(err)
-	}
-	if currentCount != len(snapshot.Origins) || matchingCount != currentCount || len(members) != len(snapshot.Origins) {
-		return Snapshot{}, ErrConflict
-	}
-	computedDigest, err := authorityDigest(snapshot.Origins)
-	if err != nil || !strings.EqualFold(computedDigest, snapshot.Digest) {
-		return Snapshot{}, ErrConflict
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Snapshot{}, ErrUnavailable
-	}
-	return snapshot, nil
-}
 
 func validLifecycleBinding(state LifecycleState, validation ValidationState, lifecycleFactID, lifecycleFactState, factID, factState *string) bool {
 	if state != LifecycleStaged && state != LifecycleActive && state != LifecyclePaused && state != LifecycleRetired {

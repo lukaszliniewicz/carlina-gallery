@@ -46,24 +46,6 @@ func TestDefinitionDigestIsExact(t *testing.T) {
 	}
 }
 
-func TestAuthorityDigestAcceptsPausedLifecycle(t *testing.T) {
-	t.Parallel()
-	digest, err := DefinitionDigest("https://cloud.example.test", NetworkPublic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := authorityDigest([]Origin{{
-		ID:                  "00000000-0000-4000-8000-000000000001",
-		RevisionID:          "00000000-0000-4000-8000-000000000002",
-		LifecycleRevisionID: "00000000-0000-4000-8000-000000000003",
-		LifecycleGeneration: 1,
-		CanonicalOrigin:     "https://cloud.example.test", NetworkPolicy: NetworkPublic,
-		State: LifecyclePaused, ValidationState: ValidationUnvalidated, DefinitionDigest: digest,
-	}}); err != nil {
-		t.Fatalf("paused authority digest: %v", err)
-	}
-}
-
 func TestLifecycleBindingAcceptsPausedBootstrapAsReadableButNotDeliverable(t *testing.T) {
 	t.Parallel()
 	if !validLifecycleBinding(LifecyclePaused, ValidationBootstrap, nil, nil, nil, nil) {
@@ -71,16 +53,10 @@ func TestLifecycleBindingAcceptsPausedBootstrapAsReadableButNotDeliverable(t *te
 	}
 }
 
-func TestLifecycleBindingRetainsRetiredBootstrapAndDependencyBlocking(t *testing.T) {
+func TestLifecycleBindingRetainsRetiredBootstrap(t *testing.T) {
 	t.Parallel()
 	if !validLifecycleBinding(LifecycleRetired, ValidationBootstrap, nil, nil, nil, nil) {
 		t.Fatal("retired bootstrap history was rejected")
-	}
-	if (OriginDependencies{}).Blocked() {
-		t.Fatal("empty dependencies unexpectedly block")
-	}
-	if !(OriginDependencies{PendingLoginFlow: true}).Blocked() || !(OriginDependencies{CurrentRuntime: true}).Blocked() {
-		t.Fatal("live login flow or current runtime did not block retirement")
 	}
 }
 

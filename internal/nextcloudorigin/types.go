@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"regexp"
@@ -20,7 +19,6 @@ import (
 var (
 	ErrInvalid     = errors.New("invalid nextcloud origin authority")
 	ErrConflict    = errors.New("conflicting nextcloud origin authority")
-	ErrForbidden   = errors.New("nextcloud origin authority command is not permitted")
 	ErrUnavailable = errors.New("nextcloud origin authority unavailable")
 )
 
@@ -43,140 +41,6 @@ type NetworkPolicy string
 type LifecycleState string
 type ValidationState string
 
-// Origin is a redacted, credential-free immutable authority member.  It is
-// safe for later administrator projections, but this package performs no
-// browser/API projection itself.
-type Origin struct {
-	ID                  string
-	RevisionID          string
-	LifecycleRevisionID string
-	LifecycleGeneration int64
-	CanonicalOrigin     string
-	NetworkPolicy       NetworkPolicy
-	State               LifecycleState
-	ValidationState     ValidationState
-	DefinitionDigest    string
-}
-
-// Snapshot is one complete immutable authority generation.  It is explicitly
-// dormant: consumers requiring today's Nextcloud runtime must use schema 16's
-// sourceconfig authority until the later pinning cutover.
-type Snapshot struct {
-	// AuthorityGeneration is the exact current immutable authority generation.
-	// Generation remains its decimal spelling for the dormant schema-66 reader's
-	// existing callers; new consumers must use AuthorityGeneration.
-	AuthorityGeneration   int64
-	AuthorityGenerationID string
-	Generation            string
-	Digest                string
-	Origins               []Origin
-}
-
-// Actor is the browser-session identity recorded by an administrator command.
-// RequestID is caller supplied only as an idempotency namespace; the server
-// derives every command digest from the normalized input below.
-type Actor struct {
-	UserID    string
-	SessionID string
-	RequestID string
-}
-
-// ExpectedAuthority is the caller's exact optimistic-concurrency witness.
-type ExpectedAuthority struct {
-	Generation   int64
-	GenerationID string
-	Digest       string
-}
-
-// StageInput describes one new canonical origin. It is deliberately unable to
-// create a replacement or select a runtime origin.
-type StageInput struct {
-	CanonicalOrigin string
-	NetworkPolicy   NetworkPolicy
-}
-
-// LifecycleInput names the one exact immutable origin revision whose current
-// lifecycle head is to be paused or resumed.
-type LifecycleInput struct {
-	OriginRevisionID            string
-	ExpectedLifecycleGeneration int64
-	ExpectedLifecycleState      LifecycleState
-}
-
-// ValidationInput is the sealed local publication payload produced after a
-// future coordinator has completed its remote Login Flow/OCS/DAV check.  The
-// proof is deliberately opaque: this authority layer neither performs nor
-// records remote I/O.
-type ValidationInput struct {
-	OriginRevisionID            string
-	ExpectedLifecycleGeneration int64
-	ExpectedLifecycleState      LifecycleState
-	Outcome                     ValidationOutcome
-	ProofDigest                 string
-}
-
-type ValidationOutcome string
-
-const (
-	ValidationSucceeded     ValidationOutcome = "succeeded"
-	ValidationOutcomeFailed ValidationOutcome = "failed"
-)
-
-// ActivationInput identifies the exact current staged lifecycle to activate.
-// The repository derives and seals its successful validation fact under the
-// same lock; callers never need to discover or submit that private identifier.
-type ActivationInput struct {
-	OriginRevisionID            string
-	ExpectedLifecycleGeneration int64
-	ExpectedLifecycleState      LifecycleState
-}
-
-// AdministratorOrigin is the safe, current authority projection. It omits
-// validation proofs, command/audit identifiers, credentials, paths and times.
-type AdministratorOrigin struct {
-	OriginRevisionID    string
-	CanonicalOrigin     string
-	NetworkPolicy       NetworkPolicy
-	LifecycleGeneration int64
-	State               LifecycleState
-	ValidationState     ValidationState
-	Dependencies        OriginDependencies
-}
-
-// OriginDependencies is intentionally a bounded boolean-only projection.
-// It tells an administrator why retirement is unavailable without exposing
-// account, path, source, job, credential, or operation identities.
-type OriginDependencies struct {
-	LinkedIdentity        bool
-	LiveConnector         bool
-	ActiveSource          bool
-	ActiveSourceWork      bool
-	PendingUpload         bool
-	PendingMutation       bool
-	ActiveValidation      bool
-	OpenValidationOutcome bool
-	PendingCleanup        bool
-	PendingLoginFlow      bool
-	CurrentRuntime        bool
-}
-
-func (dependencies OriginDependencies) Blocked() bool {
-	return dependencies.HasLiveDependency() || dependencies.CurrentRuntime
-}
-
-func (dependencies OriginDependencies) HasLiveDependency() bool {
-	return dependencies.LinkedIdentity || dependencies.LiveConnector || dependencies.ActiveSource || dependencies.ActiveSourceWork ||
-		dependencies.PendingUpload || dependencies.PendingMutation || dependencies.ActiveValidation || dependencies.OpenValidationOutcome ||
-		dependencies.PendingCleanup || dependencies.PendingLoginFlow
-}
-
-// AdministratorStatus is one coherent redacted authority head suitable for a
-// later administrator API. It intentionally does not reveal history.
-type AdministratorStatus struct {
-	Authority ExpectedAuthority
-	Origins   []AdministratorOrigin
-}
-
 // Fence is the exact redacted, immutable authority tuple a remote operation
 // acquired before leaving PostgreSQL. It contains no credential, path, remote
 // response, DNS observation, or other private transport material. Callers
@@ -195,14 +59,6 @@ type Fence struct {
 	NetworkPolicy         NetworkPolicy
 	State                 LifecycleState
 	ValidationState       ValidationState
-}
-
-// CandidateFence is a short-lived exact witness for remote validation work.
-// Unlike Fence it never admits the target to runtime callers: only a current
-// staged, unvalidated or failed-validation member can be obtained here.
-type CandidateFence struct {
-	Fence
-	ValidationID int64
 }
 
 // OriginPin is the durable-object name for the same immutable fence. The
@@ -304,29 +160,6 @@ func DefinitionDigest(canonicalOrigin string, networkPolicy NetworkPolicy) (stri
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func authorityDigest(origins []Origin) (string, error) {
-	var previous string
-	lines := make([]string, 0, len(origins))
-	for _, origin := range origins {
-		if !ValidCanonicalOrigin(origin.CanonicalOrigin) || origin.CanonicalOrigin <= previous ||
-			(origin.NetworkPolicy != NetworkPublic && origin.NetworkPolicy != NetworkPrivateLAN) ||
-			(origin.State != LifecycleStaged && origin.State != LifecycleActive && origin.State != LifecyclePaused && origin.State != LifecycleRetired) ||
-			(origin.ValidationState != ValidationBootstrap && origin.ValidationState != ValidationUnvalidated && origin.ValidationState != ValidationFailed && origin.ValidationState != ValidationValidated) ||
-			!uuidShape(origin.ID) || !uuidShape(origin.RevisionID) || !uuidShape(origin.LifecycleRevisionID) ||
-			origin.LifecycleGeneration < 1 {
-			return "", ErrConflict
-		}
-		digest, err := DefinitionDigest(origin.CanonicalOrigin, origin.NetworkPolicy)
-		if err != nil || digest != origin.DefinitionDigest {
-			return "", ErrConflict
-		}
-		previous = origin.CanonicalOrigin
-		lines = append(lines, origin.CanonicalOrigin+"\n"+origin.LifecycleRevisionID+"\n"+string(origin.State))
-	}
-	sum := sha256.Sum256([]byte("carlina.nextcloud-origin-authority.v1\n" + strings.Join(lines, "\n")))
-	return hex.EncodeToString(sum[:]), nil
-}
-
 var strictUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func uuidShape(value string) bool {
@@ -347,12 +180,4 @@ func validFence(fence Fence) bool {
 		return false
 	}
 	return fence.ValidationState == ValidationValidated || fence.ValidationState == ValidationBootstrap
-}
-
-func parseNetworkPolicy(value string) (NetworkPolicy, error) {
-	policy := NetworkPolicy(value)
-	if policy != NetworkPublic && policy != NetworkPrivateLAN {
-		return "", fmt.Errorf("%w: network policy", ErrConflict)
-	}
-	return policy, nil
 }

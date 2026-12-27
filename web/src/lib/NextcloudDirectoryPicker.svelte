@@ -478,7 +478,7 @@
   .directory-picker-actions { flex-wrap: wrap; }
   .directory-picker-actions button { min-height: 31px; padding-inline: 9px; border: 1px solid var(--line); border-radius: 7px; }
   .directory-picker-message.success { color: var(--green); }
-  .directory-picker-message.error { color: #8f433c; }
+  .directory-picker-message.error { color: var(--danger); }
   .directory-picker-message.error p { margin: 0 0 8px; }
   .directory-picker-dialog { width: min(680px, calc(100vw - 32px)); max-width: 680px; max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--paper); box-shadow: 0 24px 80px rgb(0 0 0 / 42%); }
   .directory-picker-dialog::backdrop { background: rgb(10 8 12 / 68%); }

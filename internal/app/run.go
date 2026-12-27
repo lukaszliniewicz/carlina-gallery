@@ -29,7 +29,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
@@ -101,12 +100,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var administrationService identity.AdministrationService
 	var onboardingService identity.OnboardingService
 	var nextcloudService nextcloud.Service
-	var nextcloudOriginRepository *nextcloudorigin.Repository
-	var nextcloudOriginService api.NextcloudOriginAdminService
-	var nextcloudOriginValidationService api.NextcloudOriginValidationService
-	var nextcloudOriginActivationService api.NextcloudOriginActivationService
 	var nextcloudCoordinator *nextcloud.Coordinator
-	var originValidationCoordinator *nextcloud.OriginValidationCoordinator
 	var sourceService source.Service
 	var galleryService catalog.GalleryService
 	var analysisService analysis.Service
@@ -160,8 +154,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		settingRecords := settings.NewRecords(pool)
 		mapSettings = mapsettings.New(settingRecords)
-		nextcloudOriginRepository = nextcloudorigin.NewRepository(pool)
-		nextcloudOriginService = nextcloudOriginRepository
 		captureTimezoneResolver, resolverErr := capturetime.NewProductionResolver()
 		if resolverErr != nil {
 			return fmt.Errorf("prepare capture timezone resolver: %w", resolverErr)
@@ -297,22 +289,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		firstAdministratorService = identityRepository
 		administrationService = identityRepository
 		onboardingService = identityRepository
-		candidateGate, candidateGateErr := nextcloud.NewCandidateGate(pool, cfg.NextcloudRequestTimeout)
-		if candidateGateErr != nil {
-			return fmt.Errorf("prepare Nextcloud origin validation candidate gate: %w", candidateGateErr)
-		}
-		validationCleanupGate, candidateGateErr := nextcloud.NewValidationCleanupGate(identityRepository, cfg.NextcloudRequestTimeout)
-		if candidateGateErr != nil {
-			return fmt.Errorf("prepare Nextcloud validation cleanup gate: %w", candidateGateErr)
-		}
-		originValidationCoordinator, candidateGateErr = nextcloud.NewOriginValidationCoordinator(
-			identityRepository, nextcloudOriginRepository, candidateGate, validationCleanupGate, logger, min(int(cfg.NextcloudConcurrency), 8),
-		)
-		if candidateGateErr != nil {
-			return fmt.Errorf("prepare Nextcloud origin validation coordinator: %w", candidateGateErr)
-		}
-		nextcloudOriginValidationService = originValidationCoordinator
-		nextcloudOriginActivationService = nextcloudOriginRepository
 		retentionRepository, retentionErr := retention.NewRepository(pool)
 		if retentionErr != nil {
 			return fmt.Errorf("prepare retention repository: %w", retentionErr)
@@ -387,7 +363,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare Nextcloud origin gate: %w", clientErr)
 		}
 		defer maintenanceOriginGate.Close() //nolint:errcheck
-		nextcloudCoordinator, clientErr = nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate, validationCleanupGate, logger,
+		nextcloudCoordinator, clientErr = nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate, logger,
 			int(cfg.NextcloudConcurrency))
 		if clientErr != nil {
 			return fmt.Errorf("prepare Nextcloud coordinator: %w", clientErr)
@@ -442,18 +418,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			}
 			uploadService = uploadRepository
 		}
-	}
-	if originValidationCoordinator != nil {
-		expirationContext, expirationCancel := context.WithCancel(context.Background())
-		expirationDone := make(chan struct{})
-		go func() {
-			defer close(expirationDone)
-			originValidationCoordinator.RunExpiration(expirationContext, cfg.NextcloudCleanupInterval)
-		}()
-		defer func() {
-			expirationCancel()
-			<-expirationDone
-		}()
 	}
 	if nextcloudCoordinator != nil {
 		cleanupContext, cleanupCancel := context.WithCancel(context.Background())
@@ -567,12 +531,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
 			Nextcloud: nextcloudService, Logger: logger,
-			NextcloudOrigins:          nextcloudOriginService,
-			NextcloudOriginValidation: nextcloudOriginValidationService,
-			NextcloudOriginActivation: nextcloudOriginActivationService,
-			Sources:                   sourceService,
-			Gallery:                   galleryService,
-			SemanticSearch:            semanticSearchService, SearchResults: searchResultService,
+			Sources:        sourceService,
+			Gallery:        galleryService,
+			SemanticSearch: semanticSearchService, SearchResults: searchResultService,
 			SearchResultScopes: searchResultScopes, SearchResultPool: searchResultPool,
 			SearchResultCatalog: searchResultCatalog, EmbeddingAdmin: embeddingAdministration,
 

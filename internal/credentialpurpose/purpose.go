@@ -32,17 +32,6 @@ func NextcloudFlow(flowID string) (string, error) {
 	return "nextcloud:flow:" + flowID + ":poll_token", nil
 }
 
-// NextcloudOriginValidationFlow returns the purpose for the encrypted poll
-// envelope of one temporary staged-origin validation attempt.  It deliberately
-// differs from ordinary account-link/login flows so an authenticated envelope
-// cannot be replayed across the two protocols.
-func NextcloudOriginValidationFlow(attemptID string) (string, error) {
-	if err := validateUUID("Nextcloud origin validation attempt ID", attemptID); err != nil {
-		return "", err
-	}
-	return "nextcloud:origin-validation:" + attemptID + ":flow", nil
-}
-
 // NextcloudConnector returns the purpose for one Nextcloud connector app
 // password.
 func NextcloudConnector(connectorID string) (string, error) {
