@@ -148,8 +148,12 @@ type rules struct {
 	// photos is how many are changed in one transaction.
 	photos int
 	who    who
-	// trash is about photos in the trash or on the way. Other changes refuse them.
+	// trash is about photos in the trash or on the way. Other changes refuse those
+	// in the trash or on the way there.
 	trash bool
+	// arrived is for changes that the database refuses for a photo that is on its
+	// way back from the trash. They wait until it is there.
+	arrived bool
 	// epoch is a table with a row for each library that is locked before photos.
 	epoch string
 }
@@ -360,14 +364,13 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 	seen := map[string]bool{}
 	for _, photo := range photos {
 		seen[photo.ID] = true
-		inTrash := photo.State == "trashed" || photo.State == "trash_pending"
 		switch {
-		case !rules.trash && inTrash:
+		case !rules.trash && photo.State != "active" && !onItsWayBack(photo):
 			batch.refuse(photo.ID, Gone)
 		case !rules.who.includes(photo.Role):
 			batch.refuse(photo.ID, NotAllowed)
-		case !rules.trash && photo.State != "active":
-			batch.refuse(photo.ID, Busy)
+		case rules.arrived && onItsWayBack(photo):
+			batch.again = append(batch.again, photo.ID)
 		default:
 			batch.photos = append(batch.photos, photo)
 		}
@@ -379,6 +382,8 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 	}
 	return nil
 }
+
+func onItsWayBack(photo photolist.Seen) bool { return photo.State == "restore_pending" }
 
 // finish writes down who has changed photos. A serializable transaction that has
 // waited for one of them began with what was there before. The change of the row

@@ -262,6 +262,10 @@ func (batch *batch) changeTags(ctx context.Context, known libraryTags, change fu
 			batch.unchanged++
 			continue
 		}
+		if onItsWayBack(photo) && !slices.Equal(given.hidden, hiddenBefore) {
+			batch.again = append(batch.again, photo.ID) // as with a caption
+			continue
+		}
 		batch.done(photo.ID, undo...)
 		ids = append(ids, photo.ID)
 		if !maps.Equal(given.own, ownBefore) {
