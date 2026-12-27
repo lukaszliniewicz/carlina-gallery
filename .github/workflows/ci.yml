@@ -153,10 +153,6 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Verify embedded style validator matches installed package
-        working-directory: .
-        run: make map-style-validator-test
-
       - name: Production build
         run: npm run build
 

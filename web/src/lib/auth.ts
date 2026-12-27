@@ -129,8 +129,6 @@ export type PublicConfig = {
   managed_purge_enabled?: boolean;
   /** Optional until schema-70 origin validation/settings is enabled. */
   nextcloud_origin_settings_enabled?: boolean;
-  /** Optional until the administrator map-profile settings API is enabled. */
-  map_profile_settings_enabled?: boolean;
 };
 
 export type LibraryMember = {
@@ -219,8 +217,7 @@ export async function getPublicConfig(fetcher: Fetcher = fetch): Promise<PublicC
     search_results_enabled: payload.search_results_enabled === true,
     retention_policy_enabled: payload.retention_policy_enabled === true,
     managed_purge_enabled: payload.managed_purge_enabled === true,
-    nextcloud_origin_settings_enabled: payload.nextcloud_origin_settings_enabled === true,
-    map_profile_settings_enabled: payload.map_profile_settings_enabled === true
+    nextcloud_origin_settings_enabled: payload.nextcloud_origin_settings_enabled === true
   };
 }
 
@@ -249,7 +246,6 @@ export function isPublicConfig(value: unknown): value is PublicConfig {
   if (candidate.retention_policy_enabled !== undefined && typeof candidate.retention_policy_enabled !== 'boolean') return false;
   if (candidate.managed_purge_enabled !== undefined && typeof candidate.managed_purge_enabled !== 'boolean') return false;
   if (candidate.nextcloud_origin_settings_enabled !== undefined && typeof candidate.nextcloud_origin_settings_enabled !== 'boolean') return false;
-  if (candidate.map_profile_settings_enabled !== undefined && typeof candidate.map_profile_settings_enabled !== 'boolean') return false;
   if (candidate.derivative_preparation_enabled !== undefined && typeof candidate.derivative_preparation_enabled !== 'boolean') return false;
   if (candidate.location_authority_enabled !== undefined && typeof candidate.location_authority_enabled !== 'boolean') return false;
   return typeof candidate.product_name === 'string' && typeof candidate.environment === 'string';

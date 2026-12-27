@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "entry": ["scripts/maplibre-style-validator-entry.mjs"],
-  "project": ["src/**/*.{ts,js,svelte}", "scripts/**/*.mjs", "*.{ts,js}"],
+  "project": ["src/**/*.{ts,js,svelte}", "*.{ts,js}"],
   "include": ["files", "dependencies", "unlisted", "unresolved", "exports", "types", "cycles"],
   "ignoreExportsUsedInFile": true,
   "rules": { "cycles": "error" }

@@ -1,177 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  getMapConfig,
+  boundsOf,
+  getMap,
   getMapViewport,
-  MAPLIBRE_VERSION,
+  mapFont,
   MAX_MERCATOR_LATITUDE,
   normalizeMapBounds,
-  type Fetcher
+  saveMap,
+  type Fetcher,
+  type MapFeature
 } from './maps';
 
 describe('map API client', () => {
-  it('accepts the exact pinned MapLibre configuration', async () => {
-    const fetcher: Fetcher = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            contract_version: 'places-v1',
-            enabled: true,
-            renderers: [
-              {
-                id: 'open',
-                engine: 'maplibre-gl-js',
-                version: MAPLIBRE_VERSION
-              }
-            ],
-            profile: {
-              id: 'local-fixture',
-              style_url: '/api/v1/maps/style',
-              attribution: 'Fixture',
-              bounds: [-180, -85, 180, 85],
-              center: [19.5, 50.1],
-              initial_zoom: 4,
-              vector: true,
-              satellite: false,
-              hybrid: false,
-              external_requests: false
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-    );
-    await expect(getMapConfig(fetcher)).resolves.toMatchObject({
-      enabled: true
-    });
+  it('reads and saves the chosen map', async () => {
+    const choice = { style_url: 'https://maps.example.org/style.json' };
+    const fetcher: Fetcher = vi.fn(async () => Response.json(choice));
+    await expect(getMap(fetcher)).resolves.toEqual(choice);
+    await expect(saveMap(choice.style_url, 'token', fetcher)).resolves.toEqual(choice);
+    const [url, init] = vi.mocked(fetcher).mock.calls[1];
+    expect([url, init?.method, init?.body]).toEqual(['/api/v1/admin/settings/map', 'PUT', JSON.stringify(choice)]);
+    expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('token');
   });
 
-  it('rejects a renderer version outside the tested contract', async () => {
-    const fetcher: Fetcher = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            contract_version: 'places-v1',
-            enabled: true,
-            renderers: [{ id: 'open', engine: 'maplibre-gl-js', version: '6.2.0' }],
-            profile: {
-              id: 'local-fixture',
-              style_url: '/api/v1/maps/style',
-              attribution: 'Fixture',
-              bounds: [-180, -85, 180, 85],
-              center: [19.5, 50.1],
-              initial_zoom: 4,
-              vector: true,
-              satellite: false,
-              hybrid: false,
-              external_requests: false
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-    );
-    await expect(getMapConfig(fetcher)).rejects.toThrow('Unexpected map configuration');
+  it('passes on why a map was refused', async () => {
+    const refused: Fetcher = async () => Response.json({ error: { code: 'invalid_map_style', message: 'no' } }, { status: 400 });
+    await expect(saveMap('x', 'token', refused)).rejects.toMatchObject({ status: 400, code: 'invalid_map_style' });
+    await expect(getMap(async () => Response.json({}))).rejects.toThrow('invalid map setting');
   });
 
-  it.each([
-    ['unknown profile id', { id: 'fixture' }],
-    ['external style URL', { style_url: 'https://tiles.example.test/style.json' }],
-    ['scheme-relative style URL', { style_url: '//tiles.example.test/style.json' }],
-    ['ambiguous style path', { style_url: '/api/v1/maps/./style' }],
-    ['style query', { style_url: '/api/v1/maps/style?token=secret' }],
-    ['non-ASCII style path', { style_url: '/maps/żółć.json' }],
-    ['style environment quote', { style_url: "/maps/'style'.json" }],
-    ['non-plain attribution', { attribution: 'Fixture\nProvider' }],
-    ['attribution markup', { attribution: '<Fixture>' }],
-    ['attribution environment quote', { attribution: 'Open "data"' }],
-    ['attribution environment apostrophe', { attribution: "Provider's data" }],
-    ['attribution environment escape', { attribution: 'Open\\data' }],
-    ['attribution byte order mark', { attribution: 'Open\ufeffdata' }],
-    ['attribution supplementary noncharacter', { attribution: 'Open\u{1fffe}data' }],
-    ['credentialed attribution URL', { attribution_url: 'https://user:pass@example.test/credits' }],
-    ['attribution URL environment quote', { attribution_url: "https://example.test/provider's-credits" }],
-    ['out-of-range centre', { center: [19.5, 90] }],
-    ['centre outside bounds', { center: [40, 50.1] }],
-    ['inverted bounds', { bounds: [20, -85, 10, 85] }],
-    ['degenerate bounds', { bounds: [14, 48, 14, 55] }],
-    ['inconsistent zoom limits', { min_zoom: 10, max_zoom: 4 }],
-    ['unsupported capability', { satellite: true }],
-    ['unknown profile field', { unsafe_provider_token: 'secret' }]
-  ])('rejects %s', async (_name, overrides) => {
-    const fetcher: Fetcher = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            contract_version: 'places-v1',
-            enabled: true,
-            renderers: [
-              {
-                id: 'open',
-                engine: 'maplibre-gl-js',
-                version: MAPLIBRE_VERSION
-              }
-            ],
-            profile: {
-              id: 'open-vector',
-              style_url: '/api/v1/maps/style',
-              attribution: 'Fixture',
-              center: [19.5, 50.1],
-              initial_zoom: 4,
-              bounds: [14, 48, 25, 55],
-              vector: true,
-              satellite: false,
-              hybrid: false,
-              external_requests: false,
-              ...overrides
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-    );
-    await expect(getMapConfig(fetcher)).rejects.toThrow('Unexpected map configuration');
+  it('labels photo markers in a font of the map', () => {
+    const layers = [{}, { layout: { 'text-font': ['get', 'font'] } }, { layout: { 'text-font': ['Noto Sans Italic'] } }, { layout: { 'text-font': ['Noto Sans Regular'] } }];
+    expect(mapFont(layers)).toEqual(['Noto Sans Regular']);
+    expect(mapFont(layers.slice(0, 3))).toEqual(['Noto Sans Italic']);
+    expect(mapFont([])).toEqual(['Open Sans Regular', 'Arial Unicode MS Regular']);
   });
 
-  it('accepts a bounded open-vector profile with visible attribution and optional camera limits', async () => {
-    const fetcher: Fetcher = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            contract_version: 'places-v1',
-            enabled: true,
-            renderers: [
-              {
-                id: 'open',
-                engine: 'maplibre-gl-js',
-                version: MAPLIBRE_VERSION
-              }
-            ],
-            profile: {
-              id: 'open-vector',
-              style_url: '/maps/open/style.json',
-              attribution: 'Open data contributors',
-              attribution_url: 'https://example.test/credits',
-              center: [19.5, 50.1],
-              initial_zoom: 6,
-              bounds: [14, 48, 25, 55],
-              min_zoom: 3,
-              max_zoom: 18,
-              vector: true,
-              satellite: false,
-              hybrid: false,
-              external_requests: false
-            }
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-    );
-    await expect(getMapConfig(fetcher)).resolves.toMatchObject({
-      profile: {
-        id: 'open-vector',
-        attribution_url: 'https://example.test/credits',
-        bounds: [14, 48, 25, 55],
-        min_zoom: 3,
-        max_zoom: 18
-      }
-    });
+  it('finds the area that contains all photos', () => {
+    const at = (longitude: number, latitude: number) =>
+      ({ geometry: { type: 'Point', coordinates: [longitude, latitude] } }) as MapFeature;
+    expect(boundsOf([at(19, 50), at(-3, 55), at(21, 38)])).toEqual([-3, 38, 21, 55]);
+    expect(boundsOf([])).toBeNull();
   });
 
   it('sends the short-lived filter in a header and validates GeoJSON', async () => {

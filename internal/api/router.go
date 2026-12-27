@@ -30,7 +30,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
@@ -54,9 +53,7 @@ type Dependencies struct {
 	Config                    config.Config
 	Build                     buildinfo.Info
 	Readiness                 readiness.Provider
-	MapRuntime                MapRuntimeService
-	MapRuntimeAdmin           MapRuntimeAdminService
-	MapRuntimeValidation      MapRuntimeValidationService
+	MapSettings               MapSettings
 	Places                    places.ViewportService
 	PlacesFilmstrip           places.FilmstripService
 	PlacesFilmstripPool       PlacesFilmstripTransactionPool
@@ -105,13 +102,6 @@ type Dependencies struct {
 	DerivativeCache           *derivativecache.Cache
 	Logger                    *slog.Logger
 	Now                       func() time.Time
-}
-
-// MapRuntimeService is the narrow public map-authority read used by the
-// unauthenticated map configuration route. The API never receives private
-// document, validation, generation, or network-observation fields.
-type MapRuntimeService interface {
-	CurrentPublic(context.Context) (mapruntime.PublicConfig, error)
 }
 
 // PlacesResultScopeResolver is the transaction-bound authorization half of a
@@ -198,7 +188,6 @@ func New(dependencies Dependencies) http.Handler {
 			"authentication_enabled":                  dependencies.Identity != nil,
 			"nextcloud_linking_enabled":               dependencies.Identity != nil && dependencies.Nextcloud != nil,
 			"nextcloud_origin_settings_enabled":       dependencies.Identity != nil && dependencies.NextcloudOrigins != nil && dependencies.NextcloudOriginValidation != nil && dependencies.NextcloudOriginActivation != nil,
-			"map_profile_settings_enabled":            dependencies.Identity != nil && dependencies.MapRuntimeAdmin != nil && dependencies.MapRuntimeValidation != nil,
 			"source_management_enabled":               dependencies.Identity != nil && dependencies.Sources != nil,
 			"gallery_enabled":                         dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":                  dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
@@ -231,7 +220,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
 	registerNextcloudOriginRoutes(mux, dependencies)
-	registerMapRuntimeSettingsRoutes(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)
@@ -264,7 +252,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerSourceMutationRoutes(mux, dependencies)
 	registerPlacesResultRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)
-	mux.Handle("/", webHandler(dependencies.Config.WebDirectory))
+	mux.Handle("/", webHandler(dependencies))
 
 	var handler http.Handler = mux
 	handler = securityHeaders(handler)
@@ -340,13 +328,15 @@ func requestID(request *http.Request) string {
 	return value
 }
 
+const contentSecurityPolicy = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		headers := writer.Header()
 		// SvelteKit emits a hash-based resource policy in the static HTML. Keep
 		// frame-ancestors in an HTTP header because browsers ignore it in a CSP
 		// meta element. These independent policies are intentionally additive.
-		headers.Set("Content-Security-Policy", "object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+		headers.Set("Content-Security-Policy", contentSecurityPolicy)
 		headers.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		headers.Set("Referrer-Policy", "same-origin")
 		headers.Set("X-Content-Type-Options", "nosniff")
@@ -410,8 +400,8 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-func webHandler(directory string) http.Handler {
-	root := os.DirFS(directory)
+func webHandler(dependencies Dependencies) http.Handler {
+	root := os.DirFS(dependencies.Config.WebDirectory)
 	server := http.FileServerFS(root)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -428,6 +418,10 @@ func webHandler(directory string) http.Handler {
 			noStore(writer)
 			writeError(writer, request, http.StatusBadRequest, "clean_setup_url_required", "setup must be opened without a query string")
 			return
+		}
+
+		if !strings.HasPrefix(request.URL.Path, "/_app/immutable/") {
+			allowMapServer(writer, request, dependencies)
 		}
 
 		requestedPath := strings.TrimPrefix(path.Clean("/"+request.URL.Path), "/")
@@ -452,6 +446,21 @@ func webHandler(directory string) http.Handler {
 		requestCopy.URL = urlCopy
 		server.ServeHTTP(writer, requestCopy)
 	})
+}
+
+// allowMapServer lets the page, and the map's worker script, load data from this
+// server and from the chosen map server only.
+func allowMapServer(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
+	sources := "'self'"
+	if dependencies.MapSettings != nil {
+		chosen, err := dependencies.MapSettings.Map(request.Context())
+		if err != nil {
+			dependencies.Logger.Error("map settings", "request_id", requestID(request), "error", err)
+		} else if origin := chosen.Origin(); origin != "" {
+			sources += " " + origin
+		}
+	}
+	writer.Header().Set("Content-Security-Policy", contentSecurityPolicy+"; connect-src "+sources)
 }
 
 func cloneURL(source *url.URL) *url.URL {

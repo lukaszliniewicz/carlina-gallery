@@ -10,9 +10,9 @@ import {
 } from './places';
 
 class FakeMapLoadTarget implements MapLoadTarget {
-  private readonly listeners = new Map<'error' | 'load', Set<() => void>>();
+  private readonly listeners = new Map<'error' | 'style.load' | 'load', Set<() => void>>();
 
-  once(event: 'error' | 'load', listener: () => void) {
+  once(event: 'error' | 'style.load' | 'load', listener: () => void) {
     let eventListeners = this.listeners.get(event);
     if (!eventListeners) {
       eventListeners = new Set();
@@ -21,11 +21,11 @@ class FakeMapLoadTarget implements MapLoadTarget {
     eventListeners.add(listener);
   }
 
-  off(event: 'error' | 'load', listener: () => void) {
+  off(event: 'error' | 'style.load' | 'load', listener: () => void) {
     this.listeners.get(event)?.delete(listener);
   }
 
-  emit(event: 'error' | 'load') {
+  emit(event: 'error' | 'style.load' | 'load') {
     for (const listener of this.listeners.get(event) ?? []) listener();
   }
 
@@ -71,6 +71,16 @@ describe('Places map initialization', () => {
     target.emit('error');
     await expect(initialization).rejects.toBeInstanceOf(MapStyleLoadError);
     expect(target.listenerCount()).toBe(0);
+  });
+
+  it('keeps the map when a tile is missing', async () => {
+    const target = new FakeMapLoadTarget();
+    const loading = waitForMapLoad(target, new AbortController().signal);
+
+    target.emit('style.load');
+    target.emit('error');
+    target.emit('load');
+    await expect(loading).resolves.toBeUndefined();
   });
 
   it('cancels a pending map load when the view is disposed', async () => {

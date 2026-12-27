@@ -13,13 +13,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/app"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 )
@@ -329,18 +327,8 @@ func runMigrate(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	defer pool.Close()
 
-	// `galleryd migrate` is the standalone/manual-development bootstrap. It
-	// seeds both schema-16's source authority and schema-72's map authority on
-	// the migration connection, keeping a fresh retry atomic with the migration
-	// advisory lock. Local fixtures are browser-only and therefore seed the
-	// disabled database profile.
-	mapInput := mapRuntimeDocumentInput(cfg)
 	result, err := database.ApplyMigrationsWithPhases(migrationContext, pool, []database.MigrationPhase{
 		{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx},
-		{Version: 72, Apply: func(phaseCtx context.Context, tx pgx.Tx) error {
-			_, err := mapruntime.SynchronizeInitialTx(phaseCtx, tx, mapInput)
-			return err
-		}},
 	})
 	if err != nil {
 		return err
@@ -364,15 +352,6 @@ func runMigrate(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	return nil
-}
-
-func mapRuntimeDocumentInput(cfg config.Config) mapruntime.DocumentInput {
-	input := mapruntime.DocumentInput{Profile: mapruntime.ProfileDisabled}
-	if cfg.MapProfile == mapruntime.ProfileOpenVector {
-		input.Profile = mapruntime.ProfileOpenVector
-		input.OpenVector = cfg.MapOpenVector
-	}
-	return input
 }
 
 func writeJSON(writer io.Writer, value any) error {

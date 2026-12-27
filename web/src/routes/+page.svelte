@@ -13,14 +13,13 @@
     type AuthenticatedSession
   } from '$lib/auth';
   import { canViewRuntimeSettings } from '$lib/runtime-settings';
-  import { canViewMapProfileSettings } from '$lib/map-profile-settings';
   import LoginView from '$lib/LoginView.svelte';
   import SetupView from '$lib/SetupView.svelte';
   import AccountView from '$lib/AccountView.svelte';
   import AdminView from '$lib/AdminView.svelte';
   import RuntimeSettingsView from '$lib/RuntimeSettingsView.svelte';
   import NextcloudOriginSettings from '$lib/NextcloudOriginSettings.svelte';
-  import MapProfileSettings from '$lib/MapProfileSettings.svelte';
+  import MapSettings from '$lib/MapSettings.svelte';
   import GalleryView from '$lib/GalleryView.svelte';
   import UploadWorkspace from '$lib/UploadWorkspace.svelte';
   import FoldersView from '$lib/FoldersView.svelte';
@@ -56,7 +55,7 @@
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-profile-settings';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-settings';
   type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
@@ -169,7 +168,6 @@
   let retentionPolicyEnabled = $state(false);
   let managedPurgeEnabled = $state(false);
   let nextcloudOriginSettingsEnabled = $state(false);
-  let mapProfileSettingsEnabled = $state(false);
   let uploadOpen = $state(false);
   let uploadOrigin = $state<HTMLElement | null>(null);
   let browserUploadQueue = $state<BrowserUploadQueue | null>(null);
@@ -192,6 +190,8 @@
   let searchInput = $state('');
   let searchPending = $state(false);
   let searchMessage = $state('');
+  /** The map setting links to Places with a full page load, because a new map server needs a new content policy. */
+  let opensPlaces = false;
   let catalogURLReady = false;
   const placesWorkspace = createPlacesWorkspaceController();
 
@@ -268,6 +268,7 @@
       timelineFolderContext = null;
       if (!parsed.canonical) replaceCatalogURL(parsed.state.view, parsed.state.filter, selectedAlbumID, selectedPlaceResultID, selectedSearchResultID);
     };
+    opensPlaces = new URLSearchParams(window.location.search).get('view') === 'places';
     restore();
     catalogURLReady = true;
     window.addEventListener('popstate', restore);
@@ -376,10 +377,6 @@
       if (!nextcloudOriginSettingsEnabled && currentView === 'nextcloud-origins') {
         currentView = 'timeline';
       }
-      mapProfileSettingsEnabled = publicConfig.map_profile_settings_enabled === true;
-      if (!mapProfileSettingsEnabled && currentView === 'map-profile-settings') {
-        currentView = 'timeline';
-      }
       if (!trashViewEnabled && currentView === 'trash') {
         currentView = 'timeline';
         replaceCatalogURL('timeline', catalogFilter, selectedAlbumID);
@@ -407,6 +404,7 @@
       const session = await getSession();
       if (session.authenticated) {
         adoptAuthenticatedSession(session);
+        if (opensPlaces) await selectView('places');
       } else {
         const isNew = await administratorNeeded();
         clearPlacesWorkspace();
@@ -845,7 +843,7 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-profile-settings') {
+  function openPrivateView(view: 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-settings') {
     // Account administration is unrelated navigation, not an explicit return
     // from the opaque Places result. Do not resurrect its prior workspace if
     // the person later opens Places from the primary rail.
@@ -1116,8 +1114,8 @@
               {#if auth.user.system_role === 'admin' && nextcloudOriginSettingsEnabled}
                 <button type="button" onclick={() => openPrivateView('nextcloud-origins')}>Nextcloud servers</button>
               {/if}
-              {#if canViewMapProfileSettings(auth.user.system_role, mapProfileSettingsEnabled)}
-                <button type="button" onclick={() => openPrivateView('map-profile-settings')}>Map profile settings</button>
+              {#if auth.user.system_role === 'admin'}
+                <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
               {/if}
               <button type="button" onclick={signOut} disabled={logoutPending}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
               {#if logoutError}<p class="account-menu-error" role="alert">{logoutError}</p>{/if}
@@ -1160,8 +1158,8 @@
         <RuntimeSettingsView {auth} {runtimeSettingsEnabled} onopenlibraries={() => openPrivateView('account')} />
       {:else if currentView === 'nextcloud-origins' && auth && auth.user.system_role === 'admin' && nextcloudOriginSettingsEnabled}
         <NextcloudOriginSettings {auth} {nextcloudOriginSettingsEnabled} />
-      {:else if currentView === 'map-profile-settings' && auth && canViewMapProfileSettings(auth.user.system_role, mapProfileSettingsEnabled)}
-        <MapProfileSettings {auth} {mapProfileSettingsEnabled} />
+      {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
+        <MapSettings {auth} />
       {:else if currentView === 'trash' && authState === 'authenticated' && auth && trashViewEnabled}
         <TrashView
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
@@ -1189,6 +1187,7 @@
             csrfToken={auth?.csrf_token ?? ''}
             restoreCamera={pendingPlacesRestore}
             onrestoreconsumed={() => (pendingPlacesRestore = null)}
+            onchoosemap={auth?.user.system_role === 'admin' ? () => openPrivateView('map-settings') : undefined}
             editableLibraryIDs={editableLibraryIDs}
             captureDateCorrectionEnabled={captureDateCorrectionEnabled}
             {locationAuthorityEnabled}
@@ -1214,7 +1213,7 @@
           />
         {:else}
           <section class="page-heading" aria-live="polite">
-            <div><span class="eyebrow">Location library</span><h1>Loading Places…</h1></div>
+            <div><h1>Loading Places…</h1></div>
           </section>
         {/if}
       {:else if currentView === 'folders' && authState === 'authenticated' && auth}

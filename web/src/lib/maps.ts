@@ -1,37 +1,16 @@
 import type { Fetcher } from './api';
+import { APIError } from './auth';
 export type { Fetcher } from './api';
 
-export const MAPLIBRE_VERSION = '6.4.1';
 export const MAPLIBRE_WORKER_URL = '/vendor/maplibre-gl-worker-6.4.1.mjs';
 export const MAX_MERCATOR_LATITUDE = 85.05112878;
 
-export type MapRenderer = {
-  id: 'open';
-  engine: 'maplibre-gl-js';
-  version: string;
-};
+/** A free map of the whole world that needs no account. */
+export const OPEN_FREE_MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
-export type MapProfile = {
-  id: 'open-vector' | 'local-fixture';
+export type MapChoice = {
+  /** The address of a MapLibre style. It is empty when there is no map. */
   style_url: string;
-  attribution: string;
-  attribution_url?: string;
-  center: [number, number];
-  initial_zoom: number;
-  bounds?: [number, number, number, number];
-  min_zoom?: number;
-  max_zoom?: number;
-  vector: true;
-  satellite: false;
-  hybrid: false;
-  external_requests: false;
-};
-
-export type MapConfig = {
-  contract_version: 'places-v1';
-  enabled: boolean;
-  renderers: MapRenderer[];
-  profile?: MapProfile;
 };
 
 export type MapFeature = {
@@ -66,15 +45,45 @@ export type RawMapBounds = {
   north: number;
 };
 
-export async function getMapConfig(fetcher: Fetcher = fetch): Promise<MapConfig> {
-  const response = await fetchWithTimeout(fetcher, '/api/v1/maps/config', {
-    headers: { Accept: 'application/json' }
-  });
-  const payload: unknown = await response.json();
-  if (!response.ok || !isMapConfig(payload)) {
-    throw new Error(`Unexpected map configuration response (${response.status})`);
+export async function getMap(fetcher: Fetcher = fetch): Promise<MapChoice> {
+  return mapChoice(await fetchWithTimeout(fetcher, '/api/v1/maps/config', { headers: { Accept: 'application/json' } }));
+}
+
+export async function saveMap(styleURL: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<MapChoice> {
+  return mapChoice(await fetchWithTimeout(fetcher, '/api/v1/admin/settings/map', {
+    method: 'PUT',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ style_url: styleURL })
+  }));
+}
+
+async function mapChoice(response: Response): Promise<MapChoice> {
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const { code, message } = (payload as { error?: { code?: string; message?: string } } | undefined)?.error ?? {};
+    throw new APIError(message ?? 'The request failed.', response.status, code ?? 'request_failed');
   }
-  return payload;
+  if (typeof payload !== 'object' || payload === null || typeof (payload as MapChoice).style_url !== 'string') {
+    throw new Error('The gallery returned an invalid map setting.');
+  }
+  return payload as MapChoice;
+}
+
+/** The labels on photo markers need a font that the map's own server offers. */
+export function mapFont(layers: { layout?: object }[]): string[] {
+  const fonts = layers
+    .map(({ layout }): unknown => (layout as Record<string, unknown> | undefined)?.['text-font'])
+    .filter((font): font is string[] =>
+      Array.isArray(font) && font.every((name) => typeof name === 'string') && /^[A-Z]/.test(font[0]));
+  return fonts.find(([name]) => !name.includes('Italic')) ?? fonts[0] ?? ['Open Sans Regular', 'Arial Unicode MS Regular'];
+}
+
+/** The smallest area that contains all features, as [west, south, east, north]. */
+export function boundsOf(features: MapFeature[]): [number, number, number, number] | null {
+  if (!features.length) return null;
+  const longitudes = features.map((feature) => feature.geometry.coordinates[0]);
+  const latitudes = features.map((feature) => feature.geometry.coordinates[1]);
+  return [Math.min(...longitudes), Math.min(...latitudes), Math.max(...longitudes), Math.max(...latitudes)];
 }
 
 export async function getMapViewport(
@@ -151,183 +160,6 @@ function wrapLongitude(value: number): number {
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
-}
-
-function isMapConfig(value: unknown): value is MapConfig {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<MapConfig>;
-  if (
-    !hasExactKeys(value, ['contract_version', 'enabled', 'renderers', 'profile']) ||
-    candidate.contract_version !== 'places-v1' ||
-    typeof candidate.enabled !== 'boolean' ||
-    !Array.isArray(candidate.renderers) ||
-    candidate.renderers.length !== 1 ||
-    !candidate.renderers.every(isMapRenderer)
-  ) {
-    return false;
-  }
-  return candidate.enabled ? isMapProfile(candidate.profile) : candidate.profile === undefined;
-}
-
-function isMapRenderer(value: unknown): value is MapRenderer {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<MapRenderer>;
-  return (
-    hasExactKeys(value, ['id', 'engine', 'version']) &&
-    candidate.id === 'open' &&
-    candidate.engine === 'maplibre-gl-js' &&
-    candidate.version === MAPLIBRE_VERSION
-  );
-}
-
-function isMapProfile(value: unknown): value is MapProfile {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<MapProfile>;
-  if (
-    !hasExactKeys(value, [
-      'id',
-      'style_url',
-      'attribution',
-      'attribution_url',
-      'center',
-      'initial_zoom',
-      'bounds',
-      'min_zoom',
-      'max_zoom',
-      'vector',
-      'satellite',
-      'hybrid',
-      'external_requests'
-    ])
-  ) {
-    return false;
-  }
-  return (
-    (candidate.id === 'open-vector' || candidate.id === 'local-fixture') &&
-    isSafeStyleURL(candidate.style_url) &&
-    isPlainAttribution(candidate.attribution) &&
-    (candidate.attribution_url === undefined || isSafeAttributionURL(candidate.attribution_url)) &&
-    isNumberTuple(candidate.center, 2) &&
-    isCameraCenter(candidate.center) &&
-    isZoom(candidate.initial_zoom) &&
-    (candidate.bounds === undefined || (isNumberTuple(candidate.bounds, 4) && isCameraBounds(candidate.bounds))) &&
-    (candidate.min_zoom === undefined || isZoom(candidate.min_zoom)) &&
-    (candidate.max_zoom === undefined || isZoom(candidate.max_zoom)) &&
-    isConsistentCamera(candidate) &&
-    candidate.vector === true &&
-    candidate.satellite === false &&
-    candidate.hybrid === false &&
-    candidate.external_requests === false
-  );
-}
-
-const MAX_ATTRIBUTION_LENGTH = 256;
-const utf8Encoder = new TextEncoder();
-
-function hasExactKeys(value: object, allowed: string[]): boolean {
-  const allowedKeys = new Set(allowed);
-  return Object.keys(value).every((key) => allowedKeys.has(key));
-}
-
-function isSafeStyleURL(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < 2 || value.length > 1024 || !value.startsWith('/')) {
-    return false;
-  }
-  if (!/^\/[A-Za-z0-9._~!$&()*+,;=:@/-]+$/.test(value) || value.includes('//')) return false;
-  if (/(^|\/)\.\.?($|\/)/.test(value)) return false;
-  try {
-    const parsed = new URL(value, 'https://carlina.invalid');
-    return parsed.origin === 'https://carlina.invalid' && parsed.pathname === value;
-  } catch {
-    return false;
-  }
-}
-
-function isPlainAttribution(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim().length > 0 &&
-    value.length <= MAX_ATTRIBUTION_LENGTH &&
-    [...value].length <= MAX_ATTRIBUTION_LENGTH &&
-    utf8Encoder.encode(value).length <= MAX_ATTRIBUTION_LENGTH &&
-    !/[<>\\"'\u0000-\u001f\u007f-\u009f]/u.test(value) &&
-    !hasInvalidEnvironmentCodePoint(value)
-  );
-}
-
-function isSafeAttributionURL(value: unknown): value is string {
-  if (
-    typeof value !== 'string' ||
-    utf8Encoder.encode(value).length > 2048 ||
-    /[\\"'\u0000-\u001f\u007f-\u009f]/u.test(value) ||
-    hasInvalidEnvironmentCodePoint(value)
-  )
-    return false;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
-  } catch {
-    return false;
-  }
-}
-
-function hasInvalidEnvironmentCodePoint(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (
-      codePoint === undefined ||
-      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
-      codePoint === 0xfeff ||
-      (codePoint >= 0xfdd0 && codePoint <= 0xfdef) ||
-      (codePoint & 0xffff) === 0xfffe ||
-      (codePoint & 0xffff) === 0xffff
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isZoom(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 22;
-}
-
-function isCameraCenter(value: [number, number]): boolean {
-  return value[0] >= -180 && value[0] <= 180 && value[1] >= -MAX_MERCATOR_LATITUDE && value[1] <= MAX_MERCATOR_LATITUDE;
-}
-
-function isCameraBounds(value: [number, number, number, number]): boolean {
-  return (
-    value[0] >= -180 &&
-    value[0] <= 180 &&
-    value[1] >= -MAX_MERCATOR_LATITUDE &&
-    value[1] <= MAX_MERCATOR_LATITUDE &&
-    value[2] >= -180 &&
-    value[2] <= 180 &&
-    value[3] >= -MAX_MERCATOR_LATITUDE &&
-    value[3] <= MAX_MERCATOR_LATITUDE &&
-    value[0] < value[2] &&
-    value[1] < value[3]
-  );
-}
-
-function isConsistentCamera(candidate: Partial<MapProfile>): boolean {
-  const bounds = candidate.bounds;
-  if (
-    bounds &&
-    (candidate.center![0] < bounds[0] ||
-      candidate.center![0] > bounds[2] ||
-      candidate.center![1] < bounds[1] ||
-      candidate.center![1] > bounds[3])
-  ) {
-    return false;
-  }
-  if (candidate.min_zoom !== undefined && candidate.max_zoom !== undefined && candidate.min_zoom > candidate.max_zoom) {
-    return false;
-  }
-  if (candidate.min_zoom !== undefined && candidate.initial_zoom! < candidate.min_zoom) return false;
-  if (candidate.max_zoom !== undefined && candidate.initial_zoom! > candidate.max_zoom) return false;
-  return true;
 }
 
 function isMapViewport(value: unknown): value is MapViewport {

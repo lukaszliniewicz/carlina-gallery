@@ -3,17 +3,13 @@ package config
 
 import (
 	"fmt"
-	"math"
 	"net"
 	"net/url"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 const ProductName = "Carlina Gallery"
@@ -28,90 +24,6 @@ const (
 )
 
 var storeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
-
-// The browser compares open-vector style paths byte for byte. Keep the grammar
-// deliberately ASCII and exclude quoting and escape characters, so that a path
-// has one representation.
-var mapStylePathPattern = regexp.MustCompile(`^/[A-Za-z0-9._~!$&()*+,;=:@/-]+$`)
-var mapDNSNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
-
-const (
-	MapMaxLatitude         = 85.05112878
-	MapMaxZoom             = 22
-	MapAttributionLimit    = 256
-	MapAttributionURLLimit = 2048
-
-	MapProfileEnv        = "CARLINA_MAP_PROFILE"
-	MapStylePathEnv      = "CARLINA_MAP_STYLE_PATH"
-	MapAttributionEnv    = "CARLINA_MAP_ATTRIBUTION"
-	MapAttributionURLEnv = "CARLINA_MAP_ATTRIBUTION_URL"
-	MapCenterEnv         = "CARLINA_MAP_CENTER"
-	MapInitialZoomEnv    = "CARLINA_MAP_INITIAL_ZOOM"
-	MapBoundsEnv         = "CARLINA_MAP_BOUNDS"
-	MapMinZoomEnv        = "CARLINA_MAP_MIN_ZOOM"
-	MapMaxZoomEnv        = "CARLINA_MAP_MAX_ZOOM"
-)
-
-// OpenVectorMapConfig contains the already parsed, same-origin facts needed
-// by the public open-vector map projection. It is populated only when
-// MapProfile is open-vector; a nil value means that no such profile is active.
-type OpenVectorMapConfig struct {
-	StylePath      string
-	Attribution    string
-	AttributionURL string
-	Center         [2]float64
-	InitialZoom    float64
-	Bounds         *[4]float64
-	MinZoom        *float64
-	MaxZoom        *float64
-}
-
-// Validate checks an open-vector profile independently of how it was loaded.
-func (profile OpenVectorMapConfig) Validate() error {
-	if err := validateMapStylePath(profile.StylePath); err != nil {
-		return err
-	}
-	if err := validateMapAttribution(profile.Attribution); err != nil {
-		return err
-	}
-	if err := validateMapAttributionURL(profile.AttributionURL); err != nil {
-		return err
-	}
-	if !validMapCoordinate(profile.Center[0], profile.Center[1]) {
-		return fmt.Errorf("CARLINA_MAP_CENTER must be within geographic limits")
-	}
-	if !validMapZoom(profile.InitialZoom) {
-		return fmt.Errorf("CARLINA_MAP_INITIAL_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-	}
-	if profile.Bounds != nil {
-		if !validMapBounds(*profile.Bounds) {
-			return fmt.Errorf("CARLINA_MAP_BOUNDS must be ordered and within geographic limits")
-		}
-		if !pointWithinMapBounds(profile.Center, *profile.Bounds) {
-			return fmt.Errorf("CARLINA_MAP_CENTER must be inside CARLINA_MAP_BOUNDS")
-		}
-	}
-	minLimit, maxLimit := float64(0), float64(MapMaxZoom)
-	if profile.MinZoom != nil {
-		if !validMapZoom(*profile.MinZoom) {
-			return fmt.Errorf("CARLINA_MAP_MIN_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-		}
-		minLimit = *profile.MinZoom
-	}
-	if profile.MaxZoom != nil {
-		if !validMapZoom(*profile.MaxZoom) {
-			return fmt.Errorf("CARLINA_MAP_MAX_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-		}
-		maxLimit = *profile.MaxZoom
-	}
-	if minLimit > maxLimit {
-		return fmt.Errorf("CARLINA_MAP_MIN_ZOOM must not exceed CARLINA_MAP_MAX_ZOOM")
-	}
-	if profile.InitialZoom < minLimit || profile.InitialZoom > maxLimit {
-		return fmt.Errorf("CARLINA_MAP_INITIAL_ZOOM must be within the configured map zoom range")
-	}
-	return nil
-}
 
 // Config is the process-level configuration used by galleryd. Secret-bearing
 // provider configuration will live behind secret references in a later phase.
@@ -143,8 +55,6 @@ type Config struct {
 	DatabaseURL                             string
 	DatabaseMaxConns                        int32
 	DatabaseMinConns                        int32
-	MapProfile                              string
-	MapOpenVector                           *OpenVectorMapConfig
 	NextcloudURL                            string
 	NextcloudRequestTimeout                 time.Duration
 	NextcloudOriginalTimeout                time.Duration
@@ -215,7 +125,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		BrowserUploadSpoolDirectory: filepath.Clean(readString(lookup, "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY", "var/upload-spool")),
 		ManagedOriginalStoreKey:     readString(lookup, "CARLINA_MANAGED_ORIGINAL_STORE_KEY", "local-originals"),
 		DatabaseURL:                 readString(lookup, "CARLINA_DATABASE_URL", ""),
-		MapProfile:                  readString(lookup, MapProfileEnv, "disabled"),
 		NextcloudURL:                strings.TrimSuffix(readString(lookup, "CARLINA_NEXTCLOUD_URL", ""), "/"),
 		LocalSourceRootsFile:        cleanOptionalPath(readString(lookup, "CARLINA_LOCAL_SOURCE_ROOTS_FILE", "")),
 		PhotoDirectory:              cleanOptionalPath(readString(lookup, "CARLINA_PHOTO_DIRECTORY", "")),
@@ -369,14 +278,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.ShutdownTimeout, err = readDuration(lookup, "CARLINA_SHUTDOWN_TIMEOUT", 15*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.MapProfile == "open-vector" {
-		var openVector OpenVectorMapConfig
-		if openVector, err = ParseOpenVectorMapConfig(lookup); err != nil {
-			return Config{}, err
-		}
-		cfg.MapOpenVector = &openVector
-	}
-
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -561,23 +462,6 @@ func (cfg Config) Validate() error {
 	if cfg.DatabaseMinConns < 0 || cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
 		return fmt.Errorf("CARLINA_DATABASE_MIN_CONNECTIONS must be between 0 and CARLINA_DATABASE_MAX_CONNECTIONS")
 	}
-	if cfg.MapProfile != "" && cfg.MapProfile != "disabled" && cfg.MapProfile != "local-fixture" && cfg.MapProfile != "open-vector" {
-		return fmt.Errorf("CARLINA_MAP_PROFILE must be disabled, local-fixture, or open-vector")
-	}
-	if cfg.MapProfile == "local-fixture" && cfg.Environment != "development" && cfg.Environment != "test" {
-		return fmt.Errorf("CARLINA_MAP_PROFILE local-fixture is permitted only in development or test")
-	}
-	if cfg.MapProfile != "open-vector" && cfg.MapOpenVector != nil {
-		return fmt.Errorf("CARLINA_MAP_OPEN_VECTOR requires CARLINA_MAP_PROFILE open-vector")
-	}
-	if cfg.MapProfile == "open-vector" && cfg.MapOpenVector == nil {
-		return fmt.Errorf("CARLINA_MAP_PROFILE open-vector requires a valid map configuration")
-	}
-	if cfg.MapProfile == "open-vector" {
-		if err := cfg.MapOpenVector.Validate(); err != nil {
-			return err
-		}
-	}
 	if cfg.LogFormat != "text" && cfg.LogFormat != "json" {
 		return fmt.Errorf("CARLINA_LOG_FORMAT must be text or json")
 	}
@@ -643,346 +527,6 @@ func (cfg Config) Validate() error {
 	}
 
 	return nil
-}
-
-// ParseOpenVectorMapConfig reads and validates the open-vector environment
-// facts. It intentionally has no fallback profile and is only called when
-// CARLINA_MAP_PROFILE selects open-vector.
-func ParseOpenVectorMapConfig(lookup LookupEnv) (OpenVectorMapConfig, error) {
-	stylePath, err := readMapStylePath(lookup)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	attribution, err := readMapAttribution(lookup)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	attributionURL, err := readMapAttributionURL(lookup)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	center, err := readMapCoordinates(lookup, MapCenterEnv, 2, true)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	initialZoom, err := readMapNumber(lookup, MapInitialZoomEnv, true)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	if !validMapZoom(initialZoom) {
-		return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_INITIAL_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-	}
-
-	var bounds *[4]float64
-	if rawBounds, present := lookup(MapBoundsEnv); present {
-		if containsMapControl(rawBounds) {
-			return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_BOUNDS must contain four numeric coordinates")
-		}
-		if strings.TrimSpace(rawBounds) != "" {
-			parsedBounds, parseErr := parseMapCoordinates(rawBounds, 4)
-			if parseErr != nil {
-				return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_BOUNDS must contain four numeric coordinates")
-			}
-			if !validMapBounds(parsedBounds) {
-				return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_BOUNDS must be ordered and within geographic limits")
-			}
-			if !pointWithinMapBounds(center, parsedBounds) {
-				return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_CENTER must be inside CARLINA_MAP_BOUNDS")
-			}
-			bounds = &parsedBounds
-		}
-	}
-
-	minZoom, err := readOptionalMapNumber(lookup, MapMinZoomEnv)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	if minZoom != nil && !validMapZoom(*minZoom) {
-		return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_MIN_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-	}
-	maxZoom, err := readOptionalMapNumber(lookup, MapMaxZoomEnv)
-	if err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	if maxZoom != nil && !validMapZoom(*maxZoom) {
-		return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_MAX_ZOOM must be finite and between 0 and %d", MapMaxZoom)
-	}
-	minLimit, maxLimit := float64(0), float64(MapMaxZoom)
-	if minZoom != nil {
-		minLimit = *minZoom
-	}
-	if maxZoom != nil {
-		maxLimit = *maxZoom
-	}
-	if minLimit > maxLimit {
-		return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_MIN_ZOOM must not exceed CARLINA_MAP_MAX_ZOOM")
-	}
-	if initialZoom < minLimit || initialZoom > maxLimit {
-		return OpenVectorMapConfig{}, fmt.Errorf("CARLINA_MAP_INITIAL_ZOOM must be within the configured map zoom range")
-	}
-
-	profile := OpenVectorMapConfig{
-		StylePath:      stylePath,
-		Attribution:    attribution,
-		AttributionURL: attributionURL,
-		Center:         center,
-		InitialZoom:    initialZoom,
-		Bounds:         bounds,
-		MinZoom:        minZoom,
-		MaxZoom:        maxZoom,
-	}
-	if err := profile.Validate(); err != nil {
-		return OpenVectorMapConfig{}, err
-	}
-	return profile, nil
-}
-
-func validateMapStylePath(value string) error {
-	if value == "" || len(value) > 1024 || !mapStylePathPattern.MatchString(value) || strings.TrimSpace(value) != value || strings.Contains(value, "//") ||
-		!strings.HasPrefix(value, "/") || path.Clean(value) != value {
-		return fmt.Errorf("CARLINA_MAP_STYLE_PATH must be a normalized same-origin absolute path")
-	}
-	segments := strings.Split(strings.TrimPrefix(value, "/"), "/")
-	for _, segment := range segments {
-		if segment == "" || segment == "." || segment == ".." {
-			return fmt.Errorf("CARLINA_MAP_STYLE_PATH must be a normalized same-origin absolute path")
-		}
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != value {
-		return fmt.Errorf("CARLINA_MAP_STYLE_PATH must be a normalized same-origin absolute path")
-	}
-	return nil
-}
-
-func validateMapAttribution(value string) error {
-	if value == "" || !utf8.ValidString(value) || strings.TrimSpace(value) != value || len(value) > MapAttributionLimit || len([]rune(value)) > MapAttributionLimit || strings.ContainsAny(value, "<>\\\"'") {
-		return fmt.Errorf("CARLINA_MAP_ATTRIBUTION must be non-empty plain text of at most %d characters", MapAttributionLimit)
-	}
-	for _, char := range value {
-		if unicode.IsControl(char) || invalidMapEnvironmentRune(char) || invalidMapUnicodeWhitespace(char) {
-			return fmt.Errorf("CARLINA_MAP_ATTRIBUTION must not contain control characters")
-		}
-	}
-	return nil
-}
-
-func validateMapAttributionURL(value string) error {
-	if value == "" {
-		return nil
-	}
-	if len(value) > MapAttributionURLLimit || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.ContainsRune(value, ' ') || strings.ContainsAny(value, "\\\"'") {
-		return fmt.Errorf("CARLINA_MAP_ATTRIBUTION_URL must be a normalized absolute HTTPS URL")
-	}
-	for _, char := range value {
-		if unicode.IsControl(char) || invalidMapEnvironmentRune(char) || invalidMapUnicodeWhitespace(char) {
-			return fmt.Errorf("CARLINA_MAP_ATTRIBUTION_URL must be a normalized absolute HTTPS URL")
-		}
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || !parsed.IsAbs() || parsed.String() != value || !validMapHTTPSAuthority(parsed.Host) {
-		return fmt.Errorf("CARLINA_MAP_ATTRIBUTION_URL must be a normalized absolute HTTPS URL")
-	}
-	return nil
-}
-
-// validMapHTTPSAuthority deliberately admits only canonical ASCII DNS labels
-// or bracketed IPv6 literals. It keeps the database check compact and makes
-// the public map document independent of IDNA implementation differences.
-func validMapHTTPSAuthority(authority string) bool {
-	if strings.HasPrefix(authority, "[") {
-		end := strings.IndexByte(authority, ']')
-		if end <= 1 {
-			return false
-		}
-		if ip := net.ParseIP(authority[1:end]); ip == nil || !strings.Contains(authority[1:end], ":") {
-			return false
-		}
-		return validMapPortSuffix(authority[end+1:])
-	}
-	if strings.Count(authority, ":") > 1 {
-		return false
-	}
-	host := authority
-	port := ""
-	if cut := strings.LastIndexByte(authority, ':'); cut >= 0 {
-		host, port = authority[:cut], authority[cut:]
-	}
-	return len(host) <= 253 && mapDNSNamePattern.MatchString(host) && validMapPortSuffix(port)
-}
-
-func validMapPortSuffix(value string) bool {
-	if value == "" {
-		return true
-	}
-	if len(value) < 2 || value[0] != ':' {
-		return false
-	}
-	port, err := strconv.ParseUint(value[1:], 10, 16)
-	return err == nil && port > 0
-}
-
-func invalidMapEnvironmentRune(value rune) bool {
-	return value == '\ufeff' ||
-		(value >= 0xfdd0 && value <= 0xfdef) ||
-		value&0xffff == 0xfffe || value&0xffff == 0xffff
-}
-
-func invalidMapUnicodeWhitespace(value rune) bool {
-	switch value {
-	case '\u0085', '\u00a0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000':
-		return true
-	default:
-		return false
-	}
-}
-
-func readMapStylePath(lookup LookupEnv) (string, error) {
-	raw, present := lookup(MapStylePathEnv)
-	if containsMapControl(raw) {
-		return "", fmt.Errorf("CARLINA_MAP_STYLE_PATH must be a normalized same-origin absolute path")
-	}
-	value := strings.TrimSpace(raw)
-	if !present {
-		value = ""
-	}
-	if err := validateMapStylePath(value); err != nil {
-		return "", err
-	}
-	return value, nil
-}
-
-func readMapAttribution(lookup LookupEnv) (string, error) {
-	raw, present := lookup(MapAttributionEnv)
-	if containsMapControl(raw) {
-		return "", fmt.Errorf("CARLINA_MAP_ATTRIBUTION must not contain control characters")
-	}
-	value := strings.TrimSpace(raw)
-	if !present {
-		value = ""
-	}
-	if err := validateMapAttribution(value); err != nil {
-		return "", err
-	}
-	return value, nil
-}
-
-func readMapAttributionURL(lookup LookupEnv) (string, error) {
-	raw, present := lookup(MapAttributionURLEnv)
-	if containsMapControl(raw) {
-		return "", fmt.Errorf("CARLINA_MAP_ATTRIBUTION_URL must be a normalized absolute HTTPS URL")
-	}
-	value := strings.TrimSpace(raw)
-	if !present || value == "" {
-		return "", nil
-	}
-	if err := validateMapAttributionURL(value); err != nil {
-		return "", err
-	}
-	parsed, _ := url.Parse(value)
-	return parsed.String(), nil
-}
-
-func readMapCoordinates(lookup LookupEnv, name string, count int, required bool) ([2]float64, error) {
-	var result [2]float64
-	raw, present := lookup(name)
-	if !present || strings.TrimSpace(raw) == "" {
-		if required {
-			return result, fmt.Errorf("%s is required for open-vector maps", name)
-		}
-		return result, nil
-	}
-	values, err := parseMapCoordinates(raw, count)
-	if err != nil {
-		return result, fmt.Errorf("%s must contain %d finite numeric coordinates", name, count)
-	}
-	if count != len(result) {
-		return result, fmt.Errorf("%s has an invalid coordinate shape", name)
-	}
-	copy(result[:], values[:])
-	if !validMapCoordinate(result[0], result[1]) {
-		return [2]float64{}, fmt.Errorf("%s must be within geographic limits", name)
-	}
-	return result, nil
-}
-
-func parseMapCoordinates(raw string, count int) ([4]float64, error) {
-	var result [4]float64
-	if containsMapControl(raw) {
-		return result, fmt.Errorf("invalid coordinate")
-	}
-	parts := strings.Split(raw, ",")
-	if len(parts) != count {
-		return result, fmt.Errorf("invalid coordinate count")
-	}
-	for index, part := range parts {
-		value, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-			return result, fmt.Errorf("invalid coordinate")
-		}
-		result[index] = value
-	}
-	return result, nil
-}
-
-func readMapNumber(lookup LookupEnv, name string, required bool) (float64, error) {
-	raw, present := lookup(name)
-	if containsMapControl(raw) {
-		return 0, fmt.Errorf("%s must be a finite number", name)
-	}
-	value := strings.TrimSpace(raw)
-	if !present || value == "" {
-		if required {
-			return 0, fmt.Errorf("%s is required for open-vector maps", name)
-		}
-		return 0, nil
-	}
-	parsed, err := strconv.ParseFloat(value, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-		return 0, fmt.Errorf("%s must be a finite number", name)
-	}
-	return parsed, nil
-}
-
-func readOptionalMapNumber(lookup LookupEnv, name string) (*float64, error) {
-	raw, present := lookup(name)
-	if containsMapControl(raw) {
-		return nil, fmt.Errorf("%s must be a finite number", name)
-	}
-	if !present || strings.TrimSpace(raw) == "" {
-		return nil, nil
-	}
-	parsed, err := readMapNumber(lookup, name, false)
-	if err != nil {
-		return nil, err
-	}
-	return &parsed, nil
-}
-
-func validMapCoordinate(longitude, latitude float64) bool {
-	return !math.IsNaN(longitude) && !math.IsInf(longitude, 0) && longitude >= -180 && longitude <= 180 &&
-		!math.IsNaN(latitude) && !math.IsInf(latitude, 0) && latitude >= -MapMaxLatitude && latitude <= MapMaxLatitude
-}
-
-func validMapBounds(bounds [4]float64) bool {
-	return validMapCoordinate(bounds[0], bounds[1]) && validMapCoordinate(bounds[2], bounds[3]) && bounds[0] < bounds[2] && bounds[1] < bounds[3]
-}
-
-func pointWithinMapBounds(center [2]float64, bounds [4]float64) bool {
-	return center[0] >= bounds[0] && center[0] <= bounds[2] && center[1] >= bounds[1] && center[1] <= bounds[3]
-}
-
-func validMapZoom(value float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= MapMaxZoom
-}
-
-func containsMapControl(value string) bool {
-	for _, char := range value {
-		if unicode.IsControl(char) {
-			return true
-		}
-	}
-	return false
 }
 
 // validatePublicURL accepts http as well, for a gallery that is only reached

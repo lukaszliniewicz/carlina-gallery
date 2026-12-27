@@ -477,3 +477,49 @@ test('Review locks page scrolling, supports filmstrip drag, and zooms into origi
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
   expect(errors).toEqual([]);
 });
+
+test('an administrator chooses a map and Places shows it', async ({ page }, testInfo) => {
+  const blocked = [];
+  page.on('console', message => { if (/Content Security Policy/i.test(message.text())) blocked.push(message.text()); });
+  const tiles = [];
+  await page.route('https://tiles.openfreemap.org/**', route => {
+    const { pathname } = new URL(route.request().url());
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (pathname === '/styles/liberty') {
+      return route.fulfill({ headers, json: {
+        version: 8,
+        glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+        sources: { land: { type: 'vector', tiles: ['https://tiles.openfreemap.org/land/{z}/{x}/{y}.pbf'], maxzoom: 14 } },
+        layers: [
+          { id: 'sea', type: 'background', paint: { 'background-color': '#9cc3d5' } },
+          { id: 'land', type: 'fill', source: 'land', 'source-layer': 'land', paint: { 'fill-color': '#e9e4d4' } },
+        ],
+      } });
+    }
+    // A tile without layers is valid. A worker requests it, which has its own content policy.
+    if (pathname.startsWith('/land/')) tiles.push(pathname);
+    return route.fulfill({ headers, contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+  });
+  const choose = async name => {
+    await page.getByRole('button', { name: 'Open account menu', exact: true }).click();
+    await page.getByRole('button', { name: 'Map', exact: true }).click();
+    await page.getByRole('radio', { name }).check();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+  };
+
+  await signIn(page);
+  await expect(page.locator('.timeline-virtual-card').first()).toBeVisible();
+  await choose(/OpenFreeMap/);
+  await page.screenshot({ path: testInfo.outputPath('map-setting.png') });
+  await page.getByRole('link', { name: 'Open the map', exact: true }).click();
+  await expect(page.locator('.maplibregl-canvas')).toBeVisible();
+  await expect(page.locator('.map-state')).toBeHidden();
+  await expect.poll(() => tiles.length).toBeGreaterThan(0);
+  await page.screenshot({ path: testInfo.outputPath('places.png') });
+  expect(blocked).toEqual([]);
+
+  await choose(/No map/);
+  await page.goto('/?view=places');
+  await expect(page.getByRole('button', { name: 'Choose a map', exact: true })).toBeVisible();
+});

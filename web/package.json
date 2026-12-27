@@ -14,7 +14,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "cd .. && eslint --config web/eslint.config.js web/src web/scripts web/*.js web/*.ts dev/*.mjs dev/smoke/*.mjs scripts/test-maplibre-style-validator.mjs --max-warnings=0",
+    "lint": "cd .. && eslint --config web/eslint.config.js web/src web/*.js web/*.ts dev/*.mjs dev/smoke/*.mjs --max-warnings=0",
     "check:graph": "svelte-kit sync && knip",
     "check:static": "npm run check && npm run lint && npm run check:graph"
   },
@@ -28,7 +28,6 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@maplibre/maplibre-gl-style-spec": "26.2.1",
     "@sveltejs/adapter-static": "3.0.10",
     "@sveltejs/kit": "2.70.4",
     "@sveltejs/vite-plugin-svelte": "7.4.0",

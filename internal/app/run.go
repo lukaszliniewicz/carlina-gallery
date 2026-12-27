@@ -30,7 +30,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/mapruntime"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -101,9 +101,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	}
 
 	var databaseProbe readiness.DatabasePinger
-	var mapRuntimeService api.MapRuntimeService
-	var mapRuntimeAdminService api.MapRuntimeAdminService
-	var mapRuntimeValidationService api.MapRuntimeValidationService
+	var mapSettings api.MapSettings
 	var placesService places.ViewportService
 	var placesFilmstripService places.FilmstripService
 	var placesFilmstripPool api.PlacesFilmstripTransactionPool
@@ -176,19 +174,8 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if err != nil {
 			return fmt.Errorf("database preflight: %w", err)
 		}
-		mapRuntimeRepository, mapRuntimeErr := mapruntime.NewRepository(pool)
-		if mapRuntimeErr != nil {
-			return fmt.Errorf("prepare map runtime authority: %w", mapRuntimeErr)
-		}
-		mapRuntimeService = mapRuntimeRepository
-		mapRuntimeAdminService = mapRuntimeRepository
-		if cfg.PublicURL != "" {
-			mapRuntimeValidator, validatorErr := mapruntime.NewValidator(mapRuntimeRepository, cfg.PublicURL)
-			if validatorErr != nil {
-				return fmt.Errorf("prepare map runtime validator: %w", validatorErr)
-			}
-			mapRuntimeValidationService = mapRuntimeValidator
-		}
+		settingRecords := settings.NewRecords(pool)
+		mapSettings = mapsettings.New(settingRecords)
 		nextcloudOriginRepository = nextcloudorigin.NewRepository(pool)
 		nextcloudOriginService = nextcloudOriginRepository
 		captureTimezoneResolver, resolverErr := capturetime.NewProductionResolver()
@@ -630,7 +617,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		Handler: api.New(api.Dependencies{
 			Analysis:       analysisService,
 			DirectAnalysis: directAnalysisService,
-			Config:         cfg, Build: build, Readiness: checker, MapRuntime: mapRuntimeService, MapRuntimeAdmin: mapRuntimeAdminService, MapRuntimeValidation: mapRuntimeValidationService, Places: placesService, PlacesFilmstrip: placesFilmstripService,
+			Config:         cfg, Build: build, Readiness: checker, MapSettings: mapSettings, Places: placesService, PlacesFilmstrip: placesFilmstripService,
 			PlacesFilmstripPool: placesFilmstripPool, PlacesFilmstripCatalog: placesFilmstripCatalog, PlacesResults: placesResultService,
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
