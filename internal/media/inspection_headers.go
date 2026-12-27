@@ -33,7 +33,7 @@ func (inspector *VIPSInspector) inspectionHeaderFields(ctx context.Context, path
 		return nil, photodetails.Blocks{}, ctxErr
 	}
 	if err != nil {
-		return nil, photodetails.Blocks{}, classifyCommandFailure(ctx, err, "media.metadata_failed", "media header inspection failed", true)
+		return nil, photodetails.Blocks{}, classifyCommandFailure(ctx, err, output, "media.metadata_failed", "media header inspection failed", true)
 	}
 	fields, blocks, err := parseVIPSInspectionHeaderJSON(output)
 	if err != nil {

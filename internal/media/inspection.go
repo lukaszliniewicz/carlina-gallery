@@ -383,21 +383,24 @@ func copyVerifiedSource(ctx context.Context, path string, source InspectionSourc
 }
 
 func (inspector *VIPSInspector) forceDecode(ctx context.Context, path string) error {
-	_, err := inspector.runner.Run(ctx, inspector.options.VIPSCommand,
+	output, err := inspector.runner.Run(ctx, inspector.options.VIPSCommand,
 		"avg", path)
 	if err == nil {
 		return nil
 	}
-	return classifyCommandFailure(ctx, err, "media.decode_failed", "media could not be decoded completely", false)
+	return classifyCommandFailure(ctx, err, output, "media.decode_failed", "media could not be decoded completely", false)
 }
 
-func classifyCommandFailure(ctx context.Context, err error, code, message string, retryable bool) error {
+func classifyCommandFailure(ctx context.Context, err error, output []byte, code, message string, retryable bool) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
 	var executableError *exec.Error
 	if errors.As(err, &executableError) {
 		return inspectFailure("media.tool_unavailable", "media inspection tool is unavailable", true)
+	}
+	if outOfResources(err, output) {
+		return inspectFailure(CodeToolResources, "an image tool ran out of memory or disk space", true)
 	}
 	return inspectFailure(code, message, retryable)
 }

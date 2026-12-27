@@ -28,13 +28,14 @@ func (inspector *VIPSInspector) rawCaptureMetadata(ctx context.Context, path str
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if err == nil {
-		values, parseErr := parseRawCaptureMetadata(output)
-		if parseErr == nil {
-			return values, nil
-		}
+	if err != nil {
+		return nil, classifyCommandFailure(ctx, err, output, "media.metadata_failed", "media capture metadata inspection failed", true)
 	}
-	return nil, inspectFailure("media.metadata_failed", "media capture metadata inspection failed", true)
+	values, err := parseRawCaptureMetadata(output)
+	if err != nil {
+		return nil, inspectFailure("media.metadata_failed", "media capture metadata inspection failed", true)
+	}
+	return values, nil
 }
 
 func parseRawCaptureMetadata(output []byte) (metadataValues, error) {
