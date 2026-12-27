@@ -44,11 +44,9 @@
     type LibraryDerivativePolicyActivationInput,
     type LibraryDerivativePolicyStatus
   } from './library-derivative-policy';
-  import LibraryDerivativePreparation from './LibraryDerivativePreparation.svelte';
   import BackgroundPregeneration from './BackgroundPregeneration.svelte';
   import PreparationActivitySummary from './PreparationActivitySummary.svelte';
   import LibrarySemanticSearch from './LibrarySemanticSearch.svelte';
-  import type { LibraryDerivativePreparationStatus } from './library-derivative-preparation';
   import type { BackgroundPregenerationStatus } from './background-pregeneration';
   import type {
     PreparationStatusState,
@@ -68,7 +66,6 @@
     sourceEnabled = false,
     captureTimezoneEnabled = false,
     captureDateCandidateBackfillEnabled = false,
-    derivativePreparationEnabled = false,
     semanticSearchEnabled = false,
     onopenproviders,
     taxonomyTagsEnabled = false,
@@ -79,7 +76,6 @@
     sourceEnabled?: boolean;
     captureTimezoneEnabled?: boolean;
     captureDateCandidateBackfillEnabled?: boolean;
-    derivativePreparationEnabled?: boolean;
     semanticSearchEnabled?: boolean;
     onopenproviders?: () => void;
     taxonomyTagsEnabled?: boolean;
@@ -156,7 +152,6 @@
   let libraryPolicyMembershipKey = '';
   let sourcePreparationActivityStates = $state<Record<string, SourcePreparationActivityState>>({});
   let sourcePreparationStageStates = $state<Record<string, SourcePreparationStageState>>({});
-  let libraryPreparationStates = $state<Record<string, PreparationStatusState<LibraryDerivativePreparationStatus>>>({});
   let backgroundPreparationStates = $state<Record<string, PreparationStatusState<BackgroundPregenerationStatus>>>({});
 
   const materializableMediaTypes = new Set([
@@ -256,17 +251,6 @@
       libraryPolicyStates[membership.library_id]?.policy?.state === 'active'
     )
   );
-
-  function replaceLibraryPreparationStatus(
-    libraryID: string,
-    nextStatus: PreparationStatusState<LibraryDerivativePreparationStatus> | null
-  ) {
-    if (nextStatus && !activePreparationMemberships.some((membership) => membership.library_id === libraryID)) return;
-    const next = { ...libraryPreparationStates };
-    if (nextStatus) next[libraryID] = nextStatus;
-    else delete next[libraryID];
-    libraryPreparationStates = next;
-  }
 
   function replaceBackgroundPreparationStatus(
     libraryID: string,
@@ -1427,9 +1411,7 @@
       sources={preparableSources}
       sourcePreparationStates={sourcePreparationActivityStates}
       sourcePreparationStageStates={sourcePreparationStageStates}
-      historicalStates={libraryPreparationStates}
       backgroundStates={backgroundPreparationStates}
-      historicalEnabled={derivativePreparationEnabled}
       sourcesEnabled={sourceEnabled}
     />
   {/if}
@@ -1509,13 +1491,6 @@
               </button>
             </div>
           </details>
-          {#if derivativePreparationEnabled}
-            <LibraryDerivativePreparation
-              membership={membership}
-              csrfToken={auth.csrf_token}
-              onstatuschange={(nextStatus) => replaceLibraryPreparationStatus(membership.library_id, nextStatus)}
-            />
-          {/if}
           <BackgroundPregeneration
             membership={membership}
             csrfToken={auth.csrf_token}

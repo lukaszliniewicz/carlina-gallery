@@ -151,7 +151,6 @@
   let captureDateCorrectionEnabled = $state(false);
   let locationAuthorityEnabled = $state(false);
   let captureDateCandidateBackfillEnabled = $state(false);
-  let derivativePreparationEnabled = $state(false);
   let taxonomyTagsEnabled = $state(false);
   let albumsEnabled = $state(false);
   let albumCoversEnabled = $state(false);
@@ -348,7 +347,6 @@
       captureDateCorrectionEnabled = publicConfig.capture_date_correction_enabled;
       locationAuthorityEnabled = publicConfig.location_authority_enabled === true;
       captureDateCandidateBackfillEnabled = publicConfig.capture_date_candidate_backfill_enabled;
-      derivativePreparationEnabled = publicConfig.derivative_preparation_enabled === true;
       taxonomyTagsEnabled = publicConfig.taxonomy_tags_enabled;
       albumsEnabled = publicConfig.albums_enabled === true;
       albumCoversEnabled = publicConfig.album_covers_enabled === true;
@@ -1149,7 +1147,6 @@
           {sourceEnabled}
           {captureTimezoneEnabled}
           {captureDateCandidateBackfillEnabled}
-          {derivativePreparationEnabled}
           semanticSearchEnabled={searchResultsEnabled}
           onopenproviders={runtimeSettingsEnabled ? () => openPrivateView('runtime-settings') : undefined}
           {taxonomyTagsEnabled}
@@ -1181,7 +1178,7 @@
         />
       {:else if currentView === 'albums' && authState === 'authenticated' && auth && albumsEnabled}
         {#if AlbumsComponent}
-          <AlbumsComponent memberships={auth.memberships} csrfToken={auth.csrf_token} enabled={albumsEnabled} browserUploadEnabled={browserUploadEnabled} onuploadrequest={requestUpload} {albumCoversEnabled} {albumCaptionsEnabled} {albumReorderEnabled} {smartAlbumsEnabled} {editableLibraryIDs} {captureDateCorrectionEnabled} {locationAuthorityEnabled} {tagEditableLibraryIDs} {preferencesEnabled} {libraryPreferencesEnabled} {sourceMutationEnabled} reviewPregenerationEnabled={derivativePreparationEnabled} {albumWriteLibraryIDs} taxonomyTagsEnabled={taxonomyTagsEnabled} layout={galleryLayout} thumbnailSize={galleryThumbnailSize} showDetails={galleryDetailsVisible} onlayoutchange={setGalleryLayout} onthumbnailsizechange={setGalleryThumbnailSize} ondetailschange={setGalleryDetailsVisible} onbrowsetimeline={openAlbumInTimeline} onsessionexpired={finishSignOut} />
+          <AlbumsComponent memberships={auth.memberships} csrfToken={auth.csrf_token} enabled={albumsEnabled} browserUploadEnabled={browserUploadEnabled} onuploadrequest={requestUpload} {albumCoversEnabled} {albumCaptionsEnabled} {albumReorderEnabled} {smartAlbumsEnabled} {editableLibraryIDs} {captureDateCorrectionEnabled} {locationAuthorityEnabled} {tagEditableLibraryIDs} {preferencesEnabled} {libraryPreferencesEnabled} {sourceMutationEnabled} {albumWriteLibraryIDs} taxonomyTagsEnabled={taxonomyTagsEnabled} layout={galleryLayout} thumbnailSize={galleryThumbnailSize} showDetails={galleryDetailsVisible} onlayoutchange={setGalleryLayout} onthumbnailsizechange={setGalleryThumbnailSize} ondetailschange={setGalleryDetailsVisible} onbrowsetimeline={openAlbumInTimeline} onsessionexpired={finishSignOut} />
         {:else}
           <section class="page-heading" aria-live="polite"><div><span class="eyebrow">Shared selections</span><h1>Loading Albums…</h1></div></section>
         {/if}
@@ -1208,7 +1205,6 @@
             {preferencesEnabled}
             {libraryPreferencesEnabled}
             {sourceMutationEnabled}
-            reviewPregenerationEnabled={derivativePreparationEnabled}
             {browserUploadEnabled}
             onuploadrequest={requestUpload}
             oncorrectionchange={invalidatePlacesReviewCatalog}

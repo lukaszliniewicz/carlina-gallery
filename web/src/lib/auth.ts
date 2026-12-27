@@ -97,7 +97,6 @@ export type PublicConfig = {
   location_authority_enabled?: boolean;
   capture_date_candidate_backfill_enabled: boolean;
   /** Optional until the schema-56 historical image-preparation API is enabled. */
-  derivative_preparation_enabled?: boolean;
   taxonomy_tags_enabled: boolean;
   /** Optional for rolling compatibility; absent on pre-album servers. */
   albums_enabled?: boolean;
@@ -210,7 +209,6 @@ export async function getPublicConfig(fetcher: Fetcher = fetch): Promise<PublicC
     library_preferences_enabled: payload.library_preferences_enabled === true,
     source_mutation_enabled: payload.source_mutation_enabled === true,
     source_mutation_batches_enabled: payload.source_mutation_batches_enabled === true,
-    derivative_preparation_enabled: payload.derivative_preparation_enabled === true,
     location_authority_enabled: payload.location_authority_enabled === true,
     trash_view_enabled: payload.trash_view_enabled === true,
     places_results_enabled: payload.places_results_enabled === true,
@@ -246,7 +244,6 @@ export function isPublicConfig(value: unknown): value is PublicConfig {
   if (candidate.retention_policy_enabled !== undefined && typeof candidate.retention_policy_enabled !== 'boolean') return false;
   if (candidate.managed_purge_enabled !== undefined && typeof candidate.managed_purge_enabled !== 'boolean') return false;
   if (candidate.nextcloud_origin_settings_enabled !== undefined && typeof candidate.nextcloud_origin_settings_enabled !== 'boolean') return false;
-  if (candidate.derivative_preparation_enabled !== undefined && typeof candidate.derivative_preparation_enabled !== 'boolean') return false;
   if (candidate.location_authority_enabled !== undefined && typeof candidate.location_authority_enabled !== 'boolean') return false;
   return typeof candidate.product_name === 'string' && typeof candidate.environment === 'string';
 }

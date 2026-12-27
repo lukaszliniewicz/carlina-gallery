@@ -254,7 +254,7 @@
       <h3 id={`background-pregeneration-${membership.library_id}`}>Recent-photo preparation</h3>
     </div>
   </header>
-  <p class="settings-note">Prepare useful previews first, then let the preferred format follow automatically. Coverage and processing limits apply to the selected recent photos; historical preparation is a separate action.</p>
+  <p class="settings-note">Prepare useful previews first, then let the preferred format follow automatically. Coverage and processing limits apply to the selected recent photos.</p>
   {#if loading && !status}
     <p class="settings-note" role="status" aria-live="polite">Loading background preparation…</p>
   {:else if status}
