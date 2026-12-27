@@ -27,7 +27,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -130,23 +129,8 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteURL := "https://cloud.example.test"
-	originTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	remoteRevisionID, err := testsupport.EnsureNextcloudOriginActive(ctx, originTransaction, remoteURL)
-	if err != nil {
-		_ = originTransaction.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := originTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	remoteFence, err := nextcloudorigin.ResolvePinned(ctx, pool, remoteRevisionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	flow, browserSecret, err := identities.CreateNextcloudFlow(ctx, &session, remoteFence, remoteURL,
+	server := saveNextcloudServer(t, ctx, pool, identities, remoteURL)
+	flow, browserSecret, err := identities.CreateNextcloudFlow(ctx, &session, server,
 		remoteURL+"/login/v2/flow/source", remoteURL+"/login/v2/poll",
 		[]byte("source-integration-poll-token-long-enough"), "source-integration")
 	if err != nil {
@@ -157,7 +141,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	appPassword := []byte("source integration app password")
-	connector, _, err := identities.CompleteNextcloudFlow(ctx, remoteFence, poll, identity.NextcloudAccountInput{
+	connector, _, err := identities.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
 		ServerURL: remoteURL, UserID: "nc-source-" + suffix, LoginName: "source-login-" + suffix,
 		DisplayName: "Source Nextcloud", Capabilities: map[string]any{"version": map[string]any{"major": 34}},
 	}, appPassword, "source integration", "source-integration")

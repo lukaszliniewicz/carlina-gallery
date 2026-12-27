@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testpg"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // The state of a row says whether it has an encrypted value, and a row that
@@ -24,7 +23,7 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
+	if _, err := ApplyMigrations(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.Begin(ctx)
@@ -33,7 +32,7 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	const origin = "https://cloud.example.test"
+	const server = "https://cloud.example.test"
 	var userID, accountID, credentialID, flowID, cleanupID, slotID string
 	insert := func(id *string, query string, arguments ...any) {
 		t.Helper()
@@ -42,26 +41,22 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 		}
 	}
 	insert(&userID, `INSERT INTO carlina.users (display_name) VALUES ('Encrypted values') RETURNING user_id::text`)
-	originID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, origin)
-	if err != nil {
-		t.Fatal(err)
-	}
 	insert(&accountID, `
-		INSERT INTO carlina.connector_accounts (user_id, provider, server_url, origin_revision_id, external_subject, login_name)
-		VALUES ($1::uuid, 'nextcloud', $2, $3::uuid, 'values', 'values') RETURNING connector_account_id::text`, userID, origin, originID)
+		INSERT INTO carlina.connector_accounts (user_id, provider, server_url, external_subject, login_name)
+		VALUES ($1::uuid, 'nextcloud', $2, 'values', 'values') RETURNING connector_account_id::text`, userID, server)
 	insert(&credentialID, `
 		INSERT INTO carlina.connector_credentials (connector_account_id, secret_kind, nonce, ciphertext)
 		VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea) RETURNING credential_id::text`, accountID)
 	insert(&flowID, `
 		INSERT INTO carlina.nextcloud_login_flows
-			(origin_revision_id, browser_secret_hash, expected_server_url, login_url, poll_url, nonce, poll_token_ciphertext, expires_at)
-		VALUES ($1::uuid, repeat('a', 64), $2, $2 || '/login', $2 || '/poll', repeat('n', 12)::bytea, repeat('c', 17)::bytea,
-			clock_timestamp() + interval '10 minutes') RETURNING flow_id::text`, originID, origin)
+			(browser_secret_hash, expected_server_url, login_url, poll_url, nonce, poll_token_ciphertext, expires_at)
+		VALUES (repeat('a', 64), $1, $1 || '/login', $1 || '/poll', repeat('n', 12)::bytea, repeat('c', 17)::bytea,
+			clock_timestamp() + interval '10 minutes') RETURNING flow_id::text`, server)
 	insert(&cleanupID, `
 		INSERT INTO carlina.nextcloud_credential_cleanups
-			(origin_revision_id, server_url, login_name, secret_hash, reason, nonce, ciphertext)
-		VALUES ($1::uuid, $2, 'values', repeat('b', 64), 'values_test', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
-		RETURNING cleanup_id::text`, originID, origin)
+			(server_url, own_network, login_name, secret_hash, reason, nonce, ciphertext)
+		VALUES ($1, false, 'values', repeat('b', 64), 'values_test', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
+		RETURNING cleanup_id::text`, server)
 	insert(&slotID, `
 		INSERT INTO carlina.runtime_secret_slots (slot_key, purpose, kind, created_by)
 		VALUES ('values-test', 'embedding.api_key', 'api_key', $1::uuid) RETURNING secret_slot_id::text`, userID)

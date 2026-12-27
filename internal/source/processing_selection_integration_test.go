@@ -222,14 +222,9 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originID, err := testsupport.EnsureNextcloudOriginPin(ctx, davTx, "https://processing.example.test")
-	if err != nil {
-		_ = davTx.Rollback(ctx)
-		t.Fatal(err)
-	}
 	var connectorID, davBindingID, credentialID string
-	if err := davTx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name)
-		VALUES($1::uuid,'nextcloud','https://processing.example.test',$2::uuid,'processing-user','processing-login') RETURNING connector_account_id::text`, session.User.ID, originID).Scan(&connectorID); err != nil {
+	if err := davTx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name)
+		VALUES($1::uuid,'nextcloud','https://processing.example.test','processing-user','processing-login') RETURNING connector_account_id::text`, session.User.ID).Scan(&connectorID); err != nil {
 		_ = davTx.Rollback(ctx)
 		t.Fatal(err)
 	}

@@ -1,10 +1,12 @@
-// Package nextcloud implements Carlina's bounded, operator-pinned Nextcloud
-// Login Flow v2 and DAV client. It never accepts a server URL from a browser.
+// Package nextcloud implements Carlina's client for Login Flow v2 and DAV. It
+// only connects to the Nextcloud server that an administrator has saved, or
+// asks to test.
 package nextcloud
 
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,11 @@ var (
 	ErrUnauthorized     = errors.New("Nextcloud credentials were not accepted")
 	ErrInvalidResponse  = errors.New("Nextcloud returned an invalid response")
 	ErrUnexpectedServer = errors.New("Nextcloud returned an unexpected server")
+
+	// The answers of a test, besides safedial.ErrRefused.
+	ErrCertificate  = errors.New("the server has no valid certificate")
+	ErrNotNextcloud = errors.New("the server is not a Nextcloud")
+	ErrMaintenance  = errors.New("Nextcloud is in maintenance mode")
 )
 
 type RemoteFlow struct {
@@ -58,11 +65,38 @@ type Client struct {
 	userAgent  string
 }
 
-func (client *Client) ServerURL() string {
-	if client == nil || client.baseURL == nil {
-		return ""
+// Version asks the server which Nextcloud it runs. Anybody may ask that.
+func (client *Client) Version(ctx context.Context) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.endpoint("status.php").String(), http.NoBody)
+	if err != nil {
+		return "", fmt.Errorf("create Nextcloud status request: %w", err)
 	}
-	return client.baseURL.String()
+	client.setCommonHeaders(request)
+	response, err := client.httpClient.Do(request)
+	var certificate *tls.CertificateVerificationError
+	if errors.As(err, &certificate) {
+		return "", ErrCertificate
+	}
+	if err != nil {
+		return "", fmt.Errorf("read Nextcloud status: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= http.StatusInternalServerError {
+		return "", fmt.Errorf("read Nextcloud status: unexpected HTTP status %d", response.StatusCode)
+	}
+	var status struct {
+		Installed   bool   `json:"installed"`
+		Maintenance bool   `json:"maintenance"`
+		Version     string `json:"versionstring"`
+	}
+	if response.StatusCode != http.StatusOK || decodeBoundedJSON(response, maxFlowResponseBytes, &status) != nil ||
+		!status.Installed || status.Version == "" {
+		return "", ErrNotNextcloud
+	}
+	if status.Maintenance {
+		return "", ErrMaintenance
+	}
+	return boundedText(status.Version, 100), nil
 }
 
 func (client *Client) StartFlow(ctx context.Context) (RemoteFlow, error) {

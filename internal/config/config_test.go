@@ -47,8 +47,7 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		cfg.AuthMapFilterTTL != 5*time.Minute || cfg.AuthPasswordConcurrency != 2 || cfg.AuthLoginFailureLimit != 5 || cfg.AuthLoginLockDuration != 15*time.Minute {
 		t.Errorf("unexpected authentication defaults: %+v", cfg)
 	}
-	if cfg.PublicURL != "" || cfg.NextcloudURL != "" || cfg.NextcloudRequestTimeout != 15*time.Second ||
-		cfg.NextcloudOriginalTimeout != 10*time.Minute || cfg.NextcloudOriginalMaxBytes != 2<<30 ||
+	if cfg.PublicURL != "" || cfg.NextcloudRequestTimeout != 15*time.Second ||
 		cfg.SourceOriginalTimeout != 10*time.Minute || cfg.SourceOriginalMaxBytes != 2<<30 ||
 		cfg.LocalSourceRootsFile != "" ||
 		cfg.NextcloudConcurrency != 8 || cfg.NextcloudCleanupInterval != 5*time.Minute ||
@@ -88,11 +87,8 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_DATABASE_MAX_CONNECTIONS":       "8",
 		"CARLINA_DATABASE_MIN_CONNECTIONS":       "2",
 		"CARLINA_PUBLIC_URL":                     "https://gallery.example.com/",
-		"CARLINA_NEXTCLOUD_URL":                  "https://cloud.example.com/nextcloud/",
 		"CARLINA_CREDENTIAL_KEY_FILE":            "secrets/credential.key",
 		"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT":      "20s",
-		"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT":     "12m",
-		"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES":   "2097152",
 		"CARLINA_SOURCE_ORIGINAL_TIMEOUT":        "13m",
 		"CARLINA_SOURCE_ORIGINAL_MAX_BYTES":      "3145728",
 		"CARLINA_LOCAL_SOURCE_ROOTS_FILE":        "config/source-roots.json",
@@ -124,10 +120,9 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	if cfg.DatabaseMaxConns != 8 || cfg.DatabaseMinConns != 2 {
 		t.Fatalf("unexpected database overrides: %+v", cfg)
 	}
-	if cfg.PublicURL != "https://gallery.example.com" || cfg.NextcloudURL != "https://cloud.example.com/nextcloud" ||
+	if cfg.PublicURL != "https://gallery.example.com" ||
 		cfg.CredentialKeyFile != filepath.Clean("secrets/credential.key") ||
-		cfg.NextcloudRequestTimeout != 20*time.Second || cfg.NextcloudOriginalTimeout != 12*time.Minute ||
-		cfg.NextcloudOriginalMaxBytes != 2097152 || cfg.SourceOriginalTimeout != 13*time.Minute ||
+		cfg.NextcloudRequestTimeout != 20*time.Second || cfg.SourceOriginalTimeout != 13*time.Minute ||
 		cfg.SourceOriginalMaxBytes != 3145728 || cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
 		cfg.NextcloudConcurrency != 6 || cfg.NextcloudCleanupInterval != 7*time.Minute ||
 		cfg.NextcloudReconcileInterval != 30*time.Minute || cfg.NextcloudSchedulerInterval != 45*time.Second ||
@@ -148,21 +143,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		cfg.EmbeddingProbeInterval != 20*time.Minute ||
 		cfg.SemanticSearchPerMinute != 45 || cfg.SemanticSearchConcurrency != 4 {
 		t.Fatalf("unexpected embedding overrides: %+v", cfg)
-	}
-}
-
-func TestLoadWithLookupSourceDeliveryUsesLegacyDefaults(t *testing.T) {
-	t.Parallel()
-
-	cfg, err := LoadWithLookup(mapLookup(map[string]string{
-		"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT":   "12m",
-		"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES": "2097152",
-	}))
-	if err != nil {
-		t.Fatalf("LoadWithLookup() error = %v", err)
-	}
-	if cfg.SourceOriginalTimeout != 12*time.Minute || cfg.SourceOriginalMaxBytes != 2097152 {
-		t.Fatalf("generic source delivery limits = %s, %d; want legacy values", cfg.SourceOriginalTimeout, cfg.SourceOriginalMaxBytes)
 	}
 }
 
@@ -225,14 +205,9 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "original byte integer", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "huge"}, wantErr: "integer"},
 		{name: "public URL", values: map[string]string{"CARLINA_PUBLIC_URL": "relative"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "public URL path", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost/gallery"}, wantErr: "must not contain a path"},
-		{name: "nextcloud insecure staging", values: map[string]string{"CARLINA_ENVIRONMENT": "staging", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_CREDENTIAL_KEY_FILE": "key", "CARLINA_NEXTCLOUD_URL": "http://cloud.example.com"}, wantErr: "must use https"},
 		{name: "relative photo directory", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "photos"}, wantErr: "PHOTO_DIRECTORY"},
 		{name: "two lists of photo folders", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "/photos", "CARLINA_LOCAL_SOURCE_ROOTS_FILE": "/roots.json"}, wantErr: "cannot be combined"},
-		{name: "nextcloud database", values: map[string]string{"CARLINA_NEXTCLOUD_URL": "http://localhost:8080", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CARLINA_DATABASE_URL"},
-		{name: "nextcloud credential key", values: map[string]string{"CARLINA_NEXTCLOUD_URL": "http://localhost:8080", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina"}, wantErr: "CARLINA_CREDENTIAL_KEY_FILE"},
 		{name: "nextcloud request timeout", values: map[string]string{"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT": "500ms"}, wantErr: "REQUEST_TIMEOUT"},
-		{name: "nextcloud original timeout", values: map[string]string{"CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT": "10s"}, wantErr: "ORIGINAL_TIMEOUT"},
-		{name: "nextcloud original byte limit", values: map[string]string{"CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES": "0"}, wantErr: "ORIGINAL_MAX_BYTES"},
 		{name: "source original timeout", values: map[string]string{"CARLINA_SOURCE_ORIGINAL_TIMEOUT": "10s"}, wantErr: "SOURCE_ORIGINAL_TIMEOUT"},
 		{name: "source original byte limit", values: map[string]string{"CARLINA_SOURCE_ORIGINAL_MAX_BYTES": "0"}, wantErr: "SOURCE_ORIGINAL_MAX_BYTES"},
 		{name: "browser upload byte limit", values: map[string]string{"CARLINA_BROWSER_UPLOAD_MAX_BYTES": "0"}, wantErr: "BROWSER_UPLOAD_MAX_BYTES"},

@@ -29,6 +29,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
@@ -40,7 +41,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/smartalbums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -99,6 +99,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
 	var onboardingService identity.OnboardingService
+	var nextcloudSettings api.NextcloudSettings
 	var nextcloudService nextcloud.Service
 	var nextcloudCoordinator *nextcloud.Coordinator
 	var sourceService source.Service
@@ -132,7 +133,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
 	var managedUploadIngestor *catalog.Ingestor
-	var nextcloudOriginGate *nextcloud.OriginGate
 	if cfg.DatabaseURL != "" {
 		databaseContext, cancel := context.WithTimeout(ctx, cfg.DatabaseConnect)
 		pool, err := database.Open(databaseContext, cfg.DatabaseURL, database.PoolSettings{
@@ -157,10 +157,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		captureTimezoneResolver, resolverErr := capturetime.NewProductionResolver()
 		if resolverErr != nil {
 			return fmt.Errorf("prepare capture timezone resolver: %w", resolverErr)
-		}
-		nextcloudRuntime, runtimeErr := sourceconfig.ReadSupported(ctx, pool, cfg.NextcloudURL)
-		if runtimeErr != nil {
-			return fmt.Errorf("resolve Nextcloud runtime authority: %w", runtimeErr)
 		}
 		credentialCipher, credentialErr := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
 		if credentialErr != nil {
@@ -354,24 +350,19 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultCatalog = browserCatalog
 		embeddingAdministration = searchRepository
 		embeddingRepository = searchRepository
-		defaultOriginRevisionID := ""
-		if nextcloudRuntime.Active {
-			defaultOriginRevisionID = nextcloudRuntime.OriginRevisionID
+		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
+		nextcloudSettings = chosenNextcloud
+		nextcloudServers, nextcloudErr := nextcloud.NewServers(chosenNextcloud, cfg.NextcloudRequestTimeout)
+		if nextcloudErr != nil {
+			return fmt.Errorf("prepare Nextcloud connection: %w", nextcloudErr)
 		}
-		maintenanceOriginGate, clientErr := nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, defaultOriginRevisionID)
-		if clientErr != nil {
-			return fmt.Errorf("prepare Nextcloud origin gate: %w", clientErr)
-		}
-		defer maintenanceOriginGate.Close() //nolint:errcheck
-		nextcloudCoordinator, clientErr = nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate, logger,
+		defer nextcloudServers.Close()
+		nextcloudCoordinator, nextcloudErr = nextcloud.NewCoordinator(identityRepository, nextcloudServers, logger,
 			int(cfg.NextcloudConcurrency))
-		if clientErr != nil {
-			return fmt.Errorf("prepare Nextcloud coordinator: %w", clientErr)
+		if nextcloudErr != nil {
+			return fmt.Errorf("prepare Nextcloud coordinator: %w", nextcloudErr)
 		}
-		if nextcloudRuntime.Active {
-			nextcloudOriginGate = maintenanceOriginGate
-			nextcloudService = nextcloudCoordinator
-		}
+		nextcloudService = nextcloudCoordinator
 		sourceRepository, sourceErr := source.NewRepository(pool)
 		if sourceErr != nil {
 			return fmt.Errorf("prepare source repository: %w", sourceErr)
@@ -386,33 +377,24 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
 			LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
 		}
-		var sourceCoordinator *source.Coordinator
-		if nextcloudOriginGate != nil {
-			sourceCoordinator, sourceErr = source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)
-		} else {
-			sourceCoordinator, sourceErr = source.NewCoordinatorWithOptions(sourceRepository, nil, nil, options)
-		}
+		sourceCoordinator, sourceErr := source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)
 		if sourceErr != nil {
 			return fmt.Errorf("prepare source coordinator: %w", sourceErr)
 		}
 		sourceService = sourceCoordinator
 		if managedUploadIngestor != nil {
-			uploadOptions := upload.Options{}
-			if nextcloudOriginGate != nil {
-				spoolRoot, absoluteErr := filepath.Abs(cfg.BrowserUploadSpoolDirectory)
-				if absoluteErr != nil {
-					return fmt.Errorf("prepare browser upload spool reference: %w", absoluteErr)
-				}
-				spool, spoolErr := upload.NewSpool(spoolRoot)
-				if spoolErr != nil {
-					return fmt.Errorf("prepare browser upload spool: %w", spoolErr)
-				}
-				uploadOptions = upload.Options{
-					Nextcloud: sourceCoordinator, Spool: spool,
-					MaximumBytes: cfg.BrowserUploadMaxBytes, ChunkThreshold: cfg.BrowserUploadChunkThreshold,
-				}
+			spoolRoot, absoluteErr := filepath.Abs(cfg.BrowserUploadSpoolDirectory)
+			if absoluteErr != nil {
+				return fmt.Errorf("prepare browser upload spool reference: %w", absoluteErr)
 			}
-			uploadRepository, uploadErr := upload.NewWithOptions(pool, managedUploadIngestor, uploadOptions)
+			spool, spoolErr := upload.NewSpool(spoolRoot)
+			if spoolErr != nil {
+				return fmt.Errorf("prepare browser upload spool: %w", spoolErr)
+			}
+			uploadRepository, uploadErr := upload.NewWithOptions(pool, managedUploadIngestor, upload.Options{
+				Nextcloud: sourceCoordinator, Spool: spool,
+				MaximumBytes: cfg.BrowserUploadMaxBytes, ChunkThreshold: cfg.BrowserUploadChunkThreshold,
+			})
 			if uploadErr != nil {
 				return fmt.Errorf("prepare browser upload service: %w", uploadErr)
 			}
@@ -530,7 +512,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
-			Nextcloud: nextcloudService, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, Logger: logger,
 			Sources:        sourceService,
 			Gallery:        galleryService,
 			SemanticSearch: semanticSearchService, SearchResults: searchResultService,

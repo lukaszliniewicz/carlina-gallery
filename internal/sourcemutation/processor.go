@@ -34,23 +34,15 @@ type NextcloudMutationEvidence struct {
 	ObservedPermissions                                                                    string
 }
 
-// NextcloudMutationPublication is a server-private, single-use-in-practice
-// capability carried from the source-owned DAV call to this package's terminal
-// writer. It intentionally carries no origin identifier, credential, URL, or
-// serializable state. Calling Publish revalidates the exact origin witness
-// inside the caller's transaction before any source-mutation lock or durable
-// consequence of the remote observation.
-//
-// It is an interface here, rather than a source type, so sourcemutation can
-// own its terminal transaction without importing source (which already imports
-// this package).
+// NextcloudMutationPublication belongs to what Nextcloud answered. Publish has
+// to be the first statement of the transaction that stores it, and fails when
+// another server has been saved in the meantime. Package source implements it.
 type NextcloudMutationPublication interface {
 	Publish(context.Context, pgx.Tx) error
 }
 
-// NextcloudMutationExecution couples private DAV evidence with the exact
-// origin-publication capability which witnessed it. Evidence without a valid
-// Publication is never terminally persisted after remote I/O.
+// NextcloudMutationExecution is what a request did, which is only stored
+// together with its publication.
 type NextcloudMutationExecution struct {
 	Evidence    NextcloudMutationEvidence
 	Publication NextcloudMutationPublication
@@ -141,9 +133,9 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 		return p.deferNextcloudReconciliation(ctx, job, id)
 	}
 	if err = p.completeNextcloudMutation(ctx, job, id, req, execution); err != nil {
-		// The origin can be paused, retired, or superseded after DAV succeeds.
-		// request_started then remains the sole durable statement about the
-		// effect; reconciliation, never an unfenced terminal write, resolves it.
+		// Nextcloud can be switched off or move after DAV succeeds. Then only
+		// request_started says that something may have happened, and
+		// reconciliation has to find out what.
 		if errors.Is(err, ErrRemoteTruthUncertain) {
 			return p.deferNextcloudReconciliation(ctx, job, id)
 		}
@@ -420,17 +412,13 @@ func (p *Processor) completeNextcloudMutationOnce(ctx context.Context, job jobs.
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	// This is deliberately the first statement after Begin. The exact origin
-	// witness was acquired before DAV I/O; taking any binding, connector,
-	// credential, source, mutation, or job lock first would let an unfenced
-	// post-effect terminal publication race an origin lifecycle transition.
+	// A change of the server locks the setting before bindings, connectors and
+	// credentials, so this has to be the first statement.
 	if execution.Publication == nil {
 		return ErrRemoteTruthUncertain
 	}
-	if err = execution.Publication.Publish(ctx, tx); database.IsTransactionConflict(err) {
+	if err = execution.Publication.Publish(ctx, tx); err != nil {
 		return fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
-	} else if err != nil {
-		return ErrRemoteTruthUncertain
 	}
 	// Completion can subsequently lock the source object, grant/policy, and
 	// source-owned requalification planner. Take the immutable binding address

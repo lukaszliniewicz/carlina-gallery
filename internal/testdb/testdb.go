@@ -86,7 +86,7 @@ func buildTemplate(ctx context.Context, t testing.TB, connection *pgx.Conn, name
 	if err != nil {
 		return err
 	}
-	_, err = database.ApplyMigrationsWithPhases(ctx, pool, nil)
+	_, err = database.ApplyMigrations(ctx, pool)
 	pool.Close()
 	if err != nil {
 		return err

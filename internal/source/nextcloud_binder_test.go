@@ -7,9 +7,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-// testDAVBinder is intentionally test-only. Production construction accepts
-// only an OriginGate; source tests use this small strict seam to model remote
-// outcomes without creating an authority bypass in the runtime package.
+// testDAVBinder stands for the connection to a Nextcloud server.
 type testDAVBinder struct {
 	client  davClient
 	bind    func(context.Context, identity.ConnectorCredential) error

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
@@ -438,31 +437,26 @@ type MaterializationOriginal struct {
 	// materialization target. It is copied to the immutable revision; a DAV
 	// response header must not replace this persisted source fact.
 	SourceModifiedAt *time.Time
-	// Publication is an opaque server-only capability. The worker must pass it
-	// to the source-owned terminal writer before publishing cache/catalog facts
-	// derived from this DAV stream. Local sources carry its zero value.
-	Publication OriginPublication
+	// Publication has to be published before anything that was read from Body is
+	// stored. Local sources carry its zero value.
+	Publication NextcloudPublication
 	Body        io.ReadCloser
 }
 
-// OriginPublication is a server-private authority witness returned only after
-// an exact origin-bound remote operation. It intentionally exposes no DAV
-// client, origin, policy, credential, or serializable state. A caller-owned
-// transaction may use Publish before its ordinary durable locks and writes.
-type OriginPublication struct{ binding nextcloudBinding }
+// NextcloudPublication belongs to something that was read from Nextcloud or
+// written to it. Whoever stores the result calls Publish as the first statement
+// of the transaction. It fails when another server has been saved meanwhile.
+// The zero value, which local sources use, always fails.
+type NextcloudPublication struct{ binding nextcloudBinding }
 
-func (publication OriginPublication) Valid() bool { return publication.binding != nil }
+func (publication NextcloudPublication) Valid() bool { return publication.binding != nil }
 
-func (publication OriginPublication) Publish(ctx context.Context, transaction pgx.Tx) error {
+func (publication NextcloudPublication) Publish(ctx context.Context, transaction pgx.Tx) error {
 	if publication.binding == nil {
 		return ErrRemote
 	}
 	if err := publication.binding.Publish(ctx, transaction); err != nil {
-		// A cancelled transaction keeps its cause, so that it can run again.
-		if database.IsTransactionConflict(err) {
-			return fmt.Errorf("%w: %w", ErrRemote, err)
-		}
-		return ErrRemote
+		return fmt.Errorf("%w: %w", ErrRemote, err)
 	}
 	return nil
 }
@@ -587,7 +581,7 @@ type VerifiedNextcloudUploadObject struct {
 	Permissions string     `json:"-"`
 	// Publication survives only process-local hand-off to the upload writer.
 	// It is deliberately never part of an API or persisted object projection.
-	Publication OriginPublication `json:"-"`
+	Publication NextcloudPublication `json:"-"`
 }
 
 // NextcloudUploadReconcileResult reports the single source object and normal

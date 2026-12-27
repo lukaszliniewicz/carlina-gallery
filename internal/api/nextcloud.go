@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 type nextcloudFlowRequest struct {
@@ -246,6 +247,10 @@ func writeNextcloudServiceError(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, request, http.StatusConflict, "nextcloud_identity_not_linked", "link this Nextcloud account from an existing Carlina session before using it to sign in")
 	case errors.Is(err, identity.ErrConflict):
 		writeError(writer, request, http.StatusConflict, "nextcloud_identity_conflict", "the Nextcloud flow is already complete or belongs to another Carlina account")
+	case errors.Is(err, nextcloudsettings.ErrSwitchedOff):
+		writeError(writer, request, http.StatusServiceUnavailable, "nextcloud_unavailable", "Nextcloud is switched off")
+	case errors.Is(err, nextcloudsettings.ErrChanged):
+		writeError(writer, request, http.StatusConflict, "nextcloud_address_changed", "the address of Nextcloud has just changed; start again")
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(writer, request, http.StatusGatewayTimeout, "nextcloud_timeout", "Nextcloud did not respond in time")
 	case errors.Is(err, nextcloud.ErrRemoteUnavailable):

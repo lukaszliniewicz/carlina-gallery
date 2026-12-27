@@ -34,7 +34,7 @@ func TestMigration106CancelsOnlyTheWorkOfPreviewRuns(t *testing.T) {
 		SELECT job_id,1,lease_owner,lease_token,'running' FROM job`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
+	if _, err := ApplyMigrations(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	var cancelled, untouched, attempts int

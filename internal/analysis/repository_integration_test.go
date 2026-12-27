@@ -565,10 +565,6 @@ func TestAnalysisExplicitDisclosureExpiryAndConnectorOwner(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer tx.Rollback(f.ctx) //nolint:errcheck
-	origin, e := testsupport.EnsureNextcloudOriginPin(f.ctx, tx, "https://analysis.example.test")
-	if e != nil {
-		t.Fatal(e)
-	}
 	var other, connector, binding string
 	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.users(display_name) VALUES('Synthetic connector owner') RETURNING user_id::text`).Scan(&other)
 	if e != nil {
@@ -577,7 +573,7 @@ func TestAnalysisExplicitDisclosureExpiryAndConnectorOwner(t *testing.T) {
 	if _, e = tx.Exec(f.ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role) VALUES($1::uuid,$2::uuid,'owner')`, f.fx.LibraryID, other); e != nil {
 		t.Fatal(e)
 	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://analysis.example.test',$2::uuid,$1::uuid::text,$1::uuid::text) RETURNING connector_account_id::text`, other, origin).Scan(&connector)
+	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://analysis.example.test',$1::uuid::text,$1::uuid::text) RETURNING connector_account_id::text`, other).Scan(&connector)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1035,11 +1031,7 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 		t.Fatal(e)
 	}
 	defer tx.Rollback(f.ctx) //nolint:errcheck
-	origin, e := testsupport.EnsureNextcloudOriginPin(f.ctx, tx, "https://analysis-source.example.test")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://analysis-source.example.test',$2::uuid,$1::uuid::text,$1::uuid::text) RETURNING connector_account_id::text`, f.fx.Actor.UserID, origin).Scan(&connector); e != nil {
+	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://analysis-source.example.test',$1::uuid::text,$1::uuid::text) RETURNING connector_account_id::text`, f.fx.Actor.UserID).Scan(&connector); e != nil {
 		t.Fatal(e)
 	}
 	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea) RETURNING credential_id::text`, connector).Scan(&credential); e != nil {

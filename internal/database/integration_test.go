@@ -50,16 +50,16 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	}
 	latestVersion := available[len(available)-1].Version
 
-	firstRun, err := ApplyMigrationsWithPhases(ctx, pool, nil)
+	firstRun, err := ApplyMigrations(ctx, pool)
 	if err != nil {
-		t.Fatalf("ApplyMigrationsWithPhases() error = %v", err)
+		t.Fatalf("ApplyMigrations() error = %v", err)
 	}
 	if firstRun.CurrentVersion != latestVersion || len(firstRun.Applied) != expectedApplied {
 		t.Fatalf("first run = %+v", firstRun)
 	}
-	secondRun, err := ApplyMigrationsWithPhases(ctx, pool, nil)
+	secondRun, err := ApplyMigrations(ctx, pool)
 	if err != nil {
-		t.Fatalf("second ApplyMigrationsWithPhases() error = %v", err)
+		t.Fatalf("second ApplyMigrations() error = %v", err)
 	}
 	if secondRun.CurrentVersion != latestVersion || len(secondRun.Applied) != 0 {
 		t.Fatalf("second run = %+v, want idempotent no-op", secondRun)
@@ -86,17 +86,6 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	if keyCheck != nil {
 		t.Fatal("a fresh database already belongs to an encryption key")
 	}
-	var nextcloudInitialized bool
-	var nextcloudGeneration int64
-	var nextcloudOrigin *string
-	if err := pool.QueryRow(ctx, `
-		SELECT nextcloud_authority_initialized, nextcloud_runtime_generation, nextcloud_runtime_origin
-		FROM carlina.installation WHERE singleton`).Scan(&nextcloudInitialized, &nextcloudGeneration, &nextcloudOrigin); err != nil {
-		t.Fatalf("query fresh Nextcloud runtime authority: %v", err)
-	}
-	if nextcloudInitialized || nextcloudGeneration != 0 || nextcloudOrigin != nil {
-		t.Fatalf("fresh Nextcloud authority = (%t, %d, %v), want uninitialized", nextcloudInitialized, nextcloudGeneration, nextcloudOrigin)
-	}
 	var applicationName string
 	if err := pool.QueryRow(ctx, `SELECT current_setting('application_name')`).Scan(&applicationName); err != nil {
 		t.Fatalf("query application name: %v", err)
@@ -111,7 +100,7 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	concurrentResults := make(chan error, 2)
 	for range 2 {
 		go func() {
-			result, err := ApplyMigrationsWithPhases(ctx, pool, nil)
+			result, err := ApplyMigrations(ctx, pool)
 			if err == nil && len(result.Applied) != 0 {
 				err = fmt.Errorf("concurrent current-schema run applied migrations: %+v", result.Applied)
 			}
@@ -120,7 +109,7 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	}
 	for range 2 {
 		if err := <-concurrentResults; err != nil {
-			t.Fatalf("concurrent ApplyMigrationsWithPhases() error = %v", err)
+			t.Fatalf("concurrent ApplyMigrations() error = %v", err)
 		}
 	}
 
@@ -166,8 +155,8 @@ func TestApplyMigrationsAttributesMigration46FailureAndRetries(t *testing.T) {
 		}
 	})
 
-	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err == nil {
-		t.Fatal("ApplyMigrationsWithPhases() error = nil, want migration-46 collision")
+	if _, err := ApplyMigrations(ctx, pool); err == nil {
+		t.Fatal("ApplyMigrations() error = nil, want migration-46 collision")
 	} else {
 		if version := failedMigration(err); version != 46 {
 			t.Fatalf("failed migration = %d for error %v", version, err)
@@ -187,9 +176,9 @@ func TestApplyMigrationsAttributesMigration46FailureAndRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	retry, err := ApplyMigrationsWithPhases(ctx, pool, nil)
+	retry, err := ApplyMigrations(ctx, pool)
 	if err != nil {
-		t.Fatalf("ApplyMigrationsWithPhases() retry error = %v", err)
+		t.Fatalf("ApplyMigrations() retry error = %v", err)
 	}
 	latestVersion := available[len(available)-1].Version
 	if retry.CurrentVersion != latestVersion || len(retry.Applied) != len(available)-45 {
@@ -340,7 +329,7 @@ func TestMigration30UpgradesPendingMigration29PolicyWithoutChangingItsScope(t *t
 		t.Fatalf("pending migrations = %+v, want 30 and 31", pending)
 	}
 	if err := applyMigrationsThrough(ctx, pool, 31); err != nil {
-		t.Fatalf("ApplyMigrationsWithPhases(migration 30 upgrade) error = %v", err)
+		t.Fatalf("ApplyMigrations(migration 30 upgrade) error = %v", err)
 	}
 	if upgrade := inspectMigrationsThrough(t, ctx, pool, 31); upgrade.CurrentVersion != 31 || len(upgrade.Pending) != 0 {
 		t.Fatalf("migration 30/31 upgrade = %+v, want schema 31", upgrade)
@@ -415,7 +404,7 @@ func TestMigration15RejectsRefreshTokenUpgrade(t *testing.T) {
 	err = applyMigrationsThrough(ctx, pool, 15)
 	var postgresError *pgconn.PgError
 	if failedMigration(err) != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot upgrade connector refresh_token credentials") {
-		t.Fatalf("ApplyMigrationsWithPhases(refresh-token upgrade) error = %v, want explicit safe rejection", err)
+		t.Fatalf("ApplyMigrations(refresh-token upgrade) error = %v, want explicit safe rejection", err)
 	}
 	plan := inspectMigrationsThrough(t, ctx, pool, 15)
 	if plan.CurrentVersion != 14 || plan.LatestVersion != 15 || len(plan.Pending) != 1 || plan.Pending[0].Version != 15 {

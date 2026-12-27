@@ -1244,16 +1244,12 @@ func seedCatalogLibraryPreferenceScaleSource(t *testing.T, ctx context.Context, 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://scale.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	suffix := fmt.Sprintf("%x", time.Now().UnixNano())
 	var connectorAccountID, sourceGrantID, sourceBindingID, scanID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name)
-		VALUES($1::uuid,'nextcloud','https://scale.example.test',$2::uuid,$3,$3)
-		RETURNING connector_account_id::text`, userID, originRevisionID, subjectPrefix+suffix).Scan(&connectorAccountID); err != nil {
+		INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name)
+		VALUES($1::uuid,'nextcloud','https://scale.example.test',$2,$2)
+		RETURNING connector_account_id::text`, userID, subjectPrefix+suffix).Scan(&connectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `

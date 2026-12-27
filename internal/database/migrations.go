@@ -25,11 +25,6 @@ type migrationApplyError struct {
 	err     error
 }
 
-type migrationPhaseError struct{ err error }
-
-func (err *migrationPhaseError) Error() string { return "database migration phase failed" }
-func (err *migrationPhaseError) Unwrap() error { return err.err }
-
 func (err *migrationApplyError) Error() string { return "database migration apply failed" }
 
 func (err *migrationApplyError) Unwrap() error { return err.err }
@@ -68,16 +63,6 @@ type MigrationRun struct {
 	CurrentVersion int64              `json:"current_version"`
 	LatestVersion  int64              `json:"latest_version"`
 	Applied        []AppliedMigration `json:"applied"`
-}
-
-// MigrationPhase is a trusted in-lock transaction callback. A phase is
-// invoked after migrations through Version are committed and before the next
-// migration is applied. Ordered phases let the caller seed authorities whose
-// schema is introduced late in the migration suffix without releasing the
-// process-wide migration advisory lock.
-type MigrationPhase struct {
-	Version int64
-	Apply   func(context.Context, pgx.Tx) error
 }
 
 type migrationQueryer interface {
@@ -207,33 +192,10 @@ func readAppliedMigrations(ctx context.Context, queryer migrationQueryer) ([]App
 	return applied, nil
 }
 
-// ApplyMigrationsWithPhases takes the process-wide database migration lock,
-// validates extension capabilities and checksums, then applies each pending
-// migration in its own transaction. After the migration of a phase's version it
-// runs the phase in one transaction on the same connection, and only then goes
-// on. The lock is held throughout, so schema 66 never sees an empty schema-16
-// authority. Phases also run when nothing is pending and have to accept a
-// repetition.
-func ApplyMigrationsWithPhases(ctx context.Context, pool *pgxpool.Pool, phases []MigrationPhase) (MigrationRun, error) {
-	available, err := LoadMigrations()
-	if err != nil || !validMigrationPhases(phases, available) {
-		return MigrationRun{}, fmt.Errorf("invalid migration phases")
-	}
-	return applyMigrations(ctx, pool, phases)
-}
-
-func validMigrationPhases(phases []MigrationPhase, available []Migration) bool {
-	previous := int64(0)
-	for _, phase := range phases {
-		if phase.Version < 1 || phase.Apply == nil || phase.Version <= previous || len(available) == 0 || phase.Version > available[len(available)-1].Version {
-			return false
-		}
-		previous = phase.Version
-	}
-	return true
-}
-
-func applyMigrations(ctx context.Context, pool *pgxpool.Pool, phases []MigrationPhase) (MigrationRun, error) {
+// ApplyMigrations takes the process-wide database migration lock, validates
+// extension capabilities and checksums, then applies each pending migration in
+// its own transaction.
+func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) (MigrationRun, error) {
 	if err := requireCoreCapabilities(ctx, pool); err != nil {
 		return MigrationRun{}, err
 	}
@@ -275,14 +237,7 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool, phases []Migration
 		LatestVersion:  plan.LatestVersion,
 		Applied:        make([]AppliedMigration, 0, len(plan.Pending)),
 	}
-	phaseIndex := 0
 	for _, migration := range plan.Pending {
-		for phaseIndex < len(phases) && migration.Version > phases[phaseIndex].Version {
-			if err := applyMigrationPhase(ctx, connection, phases[phaseIndex].Apply); err != nil {
-				return MigrationRun{}, err
-			}
-			phaseIndex++
-		}
 		record, err := applyMigration(ctx, connection, migration)
 		if err != nil {
 			return MigrationRun{}, &migrationApplyError{version: migration.Version, err: err}
@@ -290,28 +245,7 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool, phases []Migration
 		run.Applied = append(run.Applied, record)
 		run.CurrentVersion = migration.Version
 	}
-	for phaseIndex < len(phases) {
-		if err := applyMigrationPhase(ctx, connection, phases[phaseIndex].Apply); err != nil {
-			return MigrationRun{}, err
-		}
-		phaseIndex++
-	}
 	return run, nil
-}
-
-func applyMigrationPhase(ctx context.Context, connection *pgxpool.Conn, phase func(context.Context, pgx.Tx) error) error {
-	tx, err := connection.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return fmt.Errorf("begin migration phase: %w", err)
-	}
-	defer rollbackTransaction(tx)
-	if err := phase(ctx, tx); err != nil {
-		return &migrationPhaseError{err: err}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return &migrationPhaseError{err: fmt.Errorf("commit migration phase: %w", err)}
-	}
-	return nil
 }
 
 func ensureMigrationLedger(ctx context.Context, connection *pgxpool.Conn) error {

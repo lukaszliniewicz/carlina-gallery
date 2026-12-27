@@ -114,10 +114,9 @@ type SourceCacheRequest struct {
 	// SourceModifiedAt is a nullable exact source-object snapshot carried from
 	// a fenced source.materialize target. It never contains a source path.
 	SourceModifiedAt *time.Time
-	// Publication is an optional opaque remote-origin witness. It is
-	// deliberately excluded from serialization and is neither normalized nor
-	// reconstructed by retries. AttachSourceCache validates its presence again
-	// against the durable binding kind before it writes catalog state.
+	// Publication has to be published before anything that was read from a
+	// Nextcloud server is stored. A local file has none. AttachSourceCache
+	// checks that it fits the kind of the binding.
 	Publication SourceCachePublication `json:"-"`
 }
 

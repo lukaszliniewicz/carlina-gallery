@@ -215,22 +215,17 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 
 	var connectorID, bindingID string
-	origin := "https://upload-" + suffix + ".invalid"
+	serverURL := "https://upload-" + suffix + ".invalid"
 	transaction, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, origin)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts
-			(user_id, provider, server_url, origin_revision_id, external_subject, login_name)
-		VALUES ($1::uuid, 'nextcloud', $2, $3::uuid, $4, $4)
-		RETURNING connector_account_id::text`, owner.User.ID, origin,
-		originRevisionID, "upload-owner-"+suffix).Scan(&connectorID); err != nil {
+			(user_id, provider, server_url, external_subject, login_name)
+		VALUES ($1::uuid, 'nextcloud', $2, $3, $3)
+		RETURNING connector_account_id::text`, owner.User.ID, serverURL, "upload-owner-"+suffix).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -242,7 +237,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	publicationState := &integrationOriginPublicationState{}
+	publicationState := &integrationNextcloudPublicationState{}
 	remoteAuthority := &nextcloudUploadAuthorityFake{target: source.NextcloudUploadTarget{
 		DestinationID:   DestinationKindNextcloudDAV + ":" + bindingID,
 		SourceBindingID: bindingID, LibraryID: libraryID, RelativeChild: "/", Filename: "remote.png",
@@ -250,7 +245,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		SelectionPolicyID: authTestUUIDForUpload(41), SelectionGeneration: 1,
 		SelectionDigest: strings.Repeat("a", 64),
 	}, publishErr: nextcloud.ErrDAVUploadPending, reconcileErr: source.ErrRemote,
-		publication: source.NewIntegrationOriginPublication(func(callbackContext context.Context, tx pgx.Tx) error {
+		publication: source.NewIntegrationNextcloudPublication(func(callbackContext context.Context, tx pgx.Tx) error {
 			publicationState.calls++
 			if publicationState.uploadID != "" {
 				var state, outcome string
@@ -390,7 +385,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 
 	publicationState.stale = false
-	remoteAuthority.publication = source.OriginPublication{}
+	remoteAuthority.publication = source.NextcloudPublication{}
 	missingCarrierRequest := remoteRequest
 	missingCarrierRequest.IdempotencyKey = "remote-upload-missing-carrier"
 	missingCarrierRequest.RequestID = "remote-upload-missing-carrier-first"
@@ -413,7 +408,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 }
 
-type integrationOriginPublicationState struct {
+type integrationNextcloudPublicationState struct {
 	uploadID     string
 	beforeStates []string
 	stale        bool
@@ -425,7 +420,7 @@ type nextcloudUploadAuthorityFake struct {
 	target         source.NextcloudUploadTarget
 	publishErr     error
 	reconcileErr   error
-	publication    source.OriginPublication
+	publication    source.NextcloudPublication
 	lastPublish    source.NextcloudUploadPublishRequest
 	publishCalls   int
 	reconcileCalls int

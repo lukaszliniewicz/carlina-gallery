@@ -51,4 +51,10 @@ describe('Nextcloud setting', () => {
     await user.type(address, 'https://new.example.com');
     expect(screen.getByText(/2 accounts are connected at the present address/)).toBeTruthy();
   });
+
+  it('reminds of the old accounts when Nextcloud is switched on again', async () => {
+    const { address, user } = await show({ url: '', own_network: false, accounts: 1 });
+    await user.type(address, 'https://cloud.example.com');
+    expect(screen.getByText(/One account was connected before/)).toBeTruthy();
+  });
 });

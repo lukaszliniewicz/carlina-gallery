@@ -18,7 +18,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -106,23 +105,8 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteURL := "https://dense.example.test"
-	originTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	remoteRevisionID, err := testsupport.EnsureNextcloudOriginActive(ctx, originTransaction, remoteURL)
-	if err != nil {
-		_ = originTransaction.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := originTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	remoteFence, err := nextcloudorigin.ResolvePinned(ctx, pool, remoteRevisionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	flow, browserSecret, err := identities.CreateNextcloudFlow(ctx, &session, remoteFence, remoteURL,
+	server := saveNextcloudServer(t, ctx, pool, identities, remoteURL)
+	flow, browserSecret, err := identities.CreateNextcloudFlow(ctx, &session, server,
 		remoteURL+"/login/v2/flow/dense", remoteURL+"/login/v2/poll",
 		[]byte("dense synthetic login poll token long enough"), "dense-dav-integration")
 	if err != nil {
@@ -133,7 +117,7 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	appPassword := []byte("dense synthetic Nextcloud app password")
-	connector, _, err := identities.CompleteNextcloudFlow(ctx, remoteFence, poll, identity.NextcloudAccountInput{
+	connector, _, err := identities.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
 		ServerURL: remoteURL, UserID: "nc-dense-" + suffix, LoginName: "dense-login-" + suffix,
 		DisplayName: "Dense synthetic Nextcloud", Capabilities: map[string]any{
 			"version": map[string]any{"major": 34},

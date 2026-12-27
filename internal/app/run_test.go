@@ -293,34 +293,12 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 			t.Fatalf("%s count = %d, want exactly one", call, count)
 		}
 	}
-	if strings.Contains(contents, "nextcloud.NewClient(") {
-		t.Fatal("run.go retains a raw Nextcloud client construction")
-	}
-	if count := strings.Count(contents, "nextcloud.NewOriginGate("); count != 1 {
-		t.Fatalf("nextcloud.NewOriginGate count = %d, want exactly one", count)
-	}
 	assertSourceOrder(t, contents,
 		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
 		"settings.NewRepository(",
 		"identity.NewWithOptions(",
-		"nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, defaultOriginRevisionID)",
-		"nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate",
-		"source.NewRepository(",
-		"source.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)",
 	)
-	coordinatorIndex := strings.Index(contents, "nextcloudCoordinator, clientErr = nextcloud.NewCoordinator(identityRepository, maintenanceOriginGate")
-	serviceIndex := strings.Index(contents, "nextcloudService = nextcloudCoordinator")
-	if coordinatorIndex < 0 || serviceIndex < 0 {
-		t.Fatal("credential cleanup coordinator or normal Nextcloud service wiring is missing")
-	}
-	activeStart := strings.LastIndex(contents[:serviceIndex], "if nextcloudRuntime.Active {")
-	if activeStart <= coordinatorIndex {
-		t.Fatal("credential cleanup coordinator must initialize before the active-bootstrap API binding")
-	}
-	if !strings.Contains(contents[activeStart:serviceIndex], "nextcloudOriginGate = maintenanceOriginGate") {
-		t.Fatal("normal Nextcloud origin and service bindings must remain conditional on active bootstrap")
-	}
 }
 
 type fakeStartupRuntimeResolver struct {

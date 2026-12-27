@@ -7,8 +7,8 @@ import (
 )
 
 // newLegacyClient exists only for package-local protocol tests which use HTTP
-// test servers or path-mounted fixtures. Runtime code must obtain a Client
-// through OriginGate so its network policy and publication fence stay bound.
+// test servers or path-mounted fixtures. Other code gets its clients from
+// Servers, which only connects to the saved server.
 func newLegacyClient(rawBaseURL string, timeout time.Duration) (*Client, error) {
 	baseURL, err := canonicalURL(rawBaseURL)
 	if err != nil {

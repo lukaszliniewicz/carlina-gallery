@@ -14,13 +14,18 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
-const defaultSourceJobTimeout = 15 * time.Minute
+const (
+	defaultSourceJobTimeout = 15 * time.Minute
+	// nextcloudRetryDelay is how soon work goes on after Nextcloud is on again.
+	nextcloudRetryDelay = 5 * time.Minute
+)
 
 var (
 	preparationPayloadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -462,6 +467,9 @@ func (worker *SourceWorker) processMaterialization(ctx context.Context, job jobs
 		if errors.Is(err, catalog.ErrSourceInputCapacity) {
 			return worker.deferSourceInputCapacity(ctx, lease, summary)
 		}
+		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
+		}
 		return worker.recordMaterializationFailure(ctx, lease, classifySourceFailure(err), summary)
 	}
 	cacheRequest := catalog.SourceCacheRequest{
@@ -484,6 +492,9 @@ func (worker *SourceWorker) processMaterialization(ctx context.Context, job jobs
 			return worker.recordMaterializationInterruption(lease, summary)
 		}
 		return worker.deferSourceInputCapacity(ctx, lease, summary)
+	}
+	if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+		return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
 	}
 	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
 		// Cache publication revalidated source authority after consuming and
@@ -554,6 +565,9 @@ func (worker *SourceWorker) processSourceInput(ctx context.Context, job jobs.Job
 		if errors.Is(err, catalog.ErrSourceInputCapacity) {
 			return worker.deferSourceInputCapacity(ctx, lease, summary)
 		}
+		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
+		}
 		return worker.recordJobFailure(ctx, lease, classifySourceInputFailure(err), summary)
 	}
 	if original.RevisionID != payload.RevisionID {
@@ -581,6 +595,9 @@ func (worker *SourceWorker) processSourceInput(ctx context.Context, job jobs.Job
 		}
 		if errors.Is(err, catalog.ErrSourceInputCapacity) {
 			return worker.deferSourceInputCapacity(ctx, lease, summary)
+		}
+		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
 		}
 		return worker.recordJobFailure(ctx, lease, classifySourceInputFailure(err), summary)
 	}
@@ -612,26 +629,41 @@ func sourceCacheRequestFromOriginal(original gallerysource.MaterializationOrigin
 func (worker *SourceWorker) deferSourceInputCapacity(ctx context.Context, lease jobs.Lease,
 	summary *SourceSummary,
 ) error {
-	deferrer, ok := worker.jobs.(sourceJobDeferrer)
-	if !ok {
-		return fmt.Errorf("source job repository cannot defer temporary input capacity")
-	}
-	job, err := deferrer.DeferFor(ctx, lease, jobs.Failure{
+	job, err := worker.deferJob(ctx, lease, jobs.Failure{
 		Code: "source.input_capacity", Message: "temporary source input capacity is exhausted", Retryable: true,
-	}, sourceInputRetryDelay)
-	if errors.Is(err, jobs.ErrCancellationRequested) {
-		return worker.acknowledgeJobCancellation(lease, summary)
-	}
-	if err != nil {
-		return fmt.Errorf("defer source input capacity: %w", err)
-	}
-	if err := recordSourceJobState(job, summary); err != nil {
-		return err
-	}
-	if job.State == jobs.StateQueued {
+	}, sourceInputRetryDelay, summary)
+	if err == nil && job.State == jobs.StateQueued {
 		summary.InputCapacityDeferred++
 	}
-	return nil
+	return err
+}
+
+// deferUntilNextcloudIsOn keeps work for the time after an administrator has
+// saved an address again. It does not count as a failed attempt.
+func (worker *SourceWorker) deferUntilNextcloudIsOn(ctx context.Context, lease jobs.Lease,
+	summary *SourceSummary,
+) error {
+	_, err := worker.deferJob(ctx, lease, jobs.Failure{
+		Code: "source.nextcloud_switched_off", Message: "Nextcloud is switched off", Retryable: true,
+	}, nextcloudRetryDelay, summary)
+	return err
+}
+
+func (worker *SourceWorker) deferJob(ctx context.Context, lease jobs.Lease, reason jobs.Failure,
+	delay time.Duration, summary *SourceSummary,
+) (jobs.Job, error) {
+	deferrer, ok := worker.jobs.(sourceJobDeferrer)
+	if !ok {
+		return jobs.Job{}, fmt.Errorf("source job repository cannot defer a job")
+	}
+	job, err := deferrer.DeferFor(ctx, lease, reason, delay)
+	if errors.Is(err, jobs.ErrCancellationRequested) {
+		return jobs.Job{}, worker.acknowledgeJobCancellation(lease, summary)
+	}
+	if err != nil {
+		return jobs.Job{}, fmt.Errorf("defer source job: %w", err)
+	}
+	return job, recordSourceJobState(job, summary)
 }
 
 func (worker *SourceWorker) recordSourceInputInterruption(lease jobs.Lease, summary *SourceSummary) error {
@@ -723,6 +755,9 @@ func (worker *SourceWorker) processReconciliation(ctx context.Context, job jobs.
 			}
 			if jobContext.Err() != nil {
 				return worker.recordReconciliationInterruption(lease, nil, jobContext.Err(), summary)
+			}
+			if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+				return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
 			}
 			failure := classifyReconcileFailure(err)
 			return worker.recordJobFailure(ctx, lease, failure, summary)

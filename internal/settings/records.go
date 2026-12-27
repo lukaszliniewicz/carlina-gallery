@@ -32,8 +32,23 @@ func NewRecords(pool *pgxpool.Pool) *Records {
 // Read fills target with the saved record. It leaves target as it is, so with
 // its defaults, when nothing has been saved yet.
 func (records *Records) Read(ctx context.Context, topic string, target any) error {
+	return readRecord(ctx, records.pool, topic, "", target)
+}
+
+// ReadForShare is Read as part of a transaction. The record cannot change
+// before the transaction ends. It has to come before the locks on anything
+// that a change of the record may touch.
+func ReadForShare(ctx context.Context, transaction pgx.Tx, topic string, target any) error {
+	return readRecord(ctx, transaction, topic, " FOR SHARE", target)
+}
+
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func readRecord(ctx context.Context, database rowQuerier, topic, lock string, target any) error {
 	var value []byte
-	err := records.pool.QueryRow(ctx, `SELECT value FROM carlina.settings WHERE topic = $1`, topic).Scan(&value)
+	err := database.QueryRow(ctx, `SELECT value FROM carlina.settings WHERE topic = $1`+lock, topic).Scan(&value)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -49,6 +64,15 @@ func (records *Records) Read(ctx context.Context, topic string, target any) erro
 // Write replaces the record of a topic. The audit entry names the topic and
 // leaves out the value, which can hold a private address.
 func (records *Records) Write(ctx context.Context, actor Actor, topic string, record any) error {
+	return records.WriteWith(ctx, actor, topic, record, func(context.Context, pgx.Tx) error { return nil })
+}
+
+// WriteWith is Write for a setting that other tables depend on: what change
+// does is saved together with the record, or not at all. The row of the record
+// is locked before change runs. Change may run more than once.
+func (records *Records) WriteWith(ctx context.Context, actor Actor, topic string, record any,
+	change func(context.Context, pgx.Tx) error,
+) error {
 	value, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode %s settings: %w", topic, err)
@@ -68,6 +92,9 @@ func (records *Records) Write(ctx context.Context, actor Actor, topic string, re
 				SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = statement_timestamp()`,
 				topic, value, actor.UserID); err != nil {
 				return fmt.Errorf("save %s settings: %w", topic, err)
+			}
+			if err := change(ctx, transaction); err != nil {
+				return err
 			}
 			return insertAuditWithSession(ctx, transaction, actor.UserID, actor.SessionID,
 				"settings.changed", "settings", topic, actor.RequestID, map[string]any{})

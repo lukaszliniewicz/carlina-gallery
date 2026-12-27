@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	galleryapp "github.com/lukaszliniewicz/carlina-gallery/internal/app"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
@@ -30,7 +29,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
@@ -53,13 +51,6 @@ func TestSettingsCLIImportActivationAndDatabaseBackedDoctor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	// A fresh installation seals an empty Nextcloud authority while migrating,
-	// which the API needs before it can start.
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return sourceconfig.InitializeEmptyIfFreshTx(ctx, tx)
-	}); err != nil {
-		t.Fatalf("initialize the empty Nextcloud authority: %v", err)
-	}
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	adminID := insertCLISettingsAdministrator(t, ctx, pool, suffix)

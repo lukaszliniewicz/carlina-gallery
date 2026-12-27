@@ -56,7 +56,9 @@ docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_
   --entrypoint chown gallery --recursive 1001:1001 /data
 ```
 
-Photos in Nextcloud need no folder. Connect the account in the settings instead.
+Photos in Nextcloud need no folder. An administrator enters the address of the server
+in the settings, and then everybody connects their own account. The address takes
+effect at once.
 
 ## Address and HTTPS
 
