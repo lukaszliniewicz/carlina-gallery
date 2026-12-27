@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -392,6 +393,56 @@ func TestNobodyWorksForSomebodyElse(t *testing.T) {
 		t.Errorf("a claim is kept without a session: %v", err)
 	}
 	f.same("descriptions", f.caption(photos[0])+f.caption(photos[1])+f.caption(photos[2]), "")
+}
+
+// rules say which folders of the server AI may describe.
+func (f *fixture) rules(definition source.SelectionDefinition) {
+	f.Helper()
+	compiled, err := source.CompileSelection(definition)
+	f.must(err)
+	text, err := json.Marshal(compiled.Definition())
+	f.must(err)
+	testsupport.Exec(f, f.pool, `
+		WITH policy AS (
+			INSERT INTO carlina.source_processing_policies (source_binding_id, purpose, version, definition, definition_digest, created_by)
+			SELECT source_binding_id, 'visual_analysis', (SELECT count(*) + 1 FROM carlina.source_processing_policies), $1::jsonb, $2, created_by
+			FROM carlina.source_bindings RETURNING *
+		)
+		INSERT INTO carlina.source_processing_bindings AS rules (source_binding_id, purpose, active_policy_id, generation, activated_by)
+		SELECT source_binding_id, purpose, policy_id, 1, created_by FROM policy
+		ON CONFLICT (source_binding_id, purpose) DO UPDATE SET active_policy_id = excluded.active_policy_id, generation = rules.generation + 1`,
+		text, compiled.Digest())
+}
+
+func TestFoldersThatAIIsNotToDescribe(t *testing.T) {
+	f := open(t)
+	f.photos(1)
+	var inFolders []string
+	for index := range 3 {
+		photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: fmt.Sprintf("%064d", index), Bytes: 10, Width: 10, Height: 10})
+		f.AddPreview(t, photo, "medium")
+		inFolders = append(inFolders, photo.AssetID)
+	}
+	// Each photo of this folder has a folder of its own, with its ID as the name.
+	without := func(folders ...string) source.SelectionDefinition {
+		definition := source.SelectionDefinition{Name: "AI", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive, Rules: []source.SelectionRule{}}
+		for _, folder := range folders {
+			definition.Rules = append(definition.Rules, source.SelectionRule{Action: source.SelectionExclude, Matcher: source.SelectionMatchPrefix, Pattern: "/" + folder})
+		}
+		return definition
+	}
+	f.rules(without(inFolders[0]))
+	forecast, err := f.queue.Forecast(t.Context(), f.UserID, order())
+	f.must(err)
+	f.same("photos of the forecast", forecast.Photos, 3)
+	id := f.add(order())
+	f.same("photos of the entry", f.counts(id), "waiting 3: 0 done, 0 skipped, 0 failed")
+
+	// The rules change while the photos are waiting.
+	f.rules(without(inFolders[0], inFolders[1]))
+	f.same("photos for a model", len(f.next(f.worker("small"), "", 8).Photos), 2)
+	f.same("the entry", f.counts(id), "running 3: 0 done, 1 skipped, 0 failed")
+	f.same("the reason", f.query(`SELECT reason FROM carlina.queue_photos WHERE state = 'skipped'`), queue.LeftOut)
 }
 
 func TestPhotosComeBackAfterAWhile(t *testing.T) {

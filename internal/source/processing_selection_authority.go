@@ -118,3 +118,36 @@ func ProcessingAssetEligibleTx(ctx context.Context, tx pgx.Tx, assetID, libraryI
 	}
 	return decision.Included, nil
 }
+
+// LeftOut returns those of some photos that the folder rules of their sources leave
+// out for a purpose. It takes no locks, so the answer is about this moment.
+func LeftOut(ctx context.Context, tx pgx.Tx, purpose ProcessingPurpose, assetIDs []string) (map[string]bool, error) {
+	type file struct{ Photo, Source, Policy, Path string }
+	rows, _ := tx.Query(ctx, `
+		SELECT attached.asset_id::text, binding.source_binding_id::text, rules.active_policy_id::text, COALESCE(decision.normalized_path, '')
+		FROM carlina.source_processing_bindings AS rules
+		JOIN carlina.source_bindings AS binding ON binding.source_binding_id = rules.source_binding_id
+		JOIN carlina.source_assets AS attached ON attached.source_binding_id = rules.source_binding_id
+		LEFT JOIN carlina.source_selection_decisions AS decision
+		  ON decision.policy_id = binding.active_policy_id AND decision.source_object_id = attached.source_object_id
+		WHERE rules.purpose = $1 AND rules.active_policy_id IS NOT NULL AND attached.asset_id = ANY($2::uuid[])`, purpose, assetIDs)
+	files, err := pgx.CollectRows(rows, pgx.RowToStructByPos[file])
+	if err != nil {
+		return nil, fmt.Errorf("read the folders of photos: %w", err)
+	}
+	leftOut, policies := map[string]bool{}, map[string]*CompiledSelection{}
+	for _, file := range files {
+		policy, known := policies[file.Policy]
+		if !known {
+			if _, policy, err = loadProcessingPolicy(ctx, tx, file.Source, purpose, file.Policy); err != nil {
+				return nil, err
+			}
+			policies[file.Policy] = policy
+		}
+		// A path that nobody knows is left out as well.
+		if decision, err := policy.Decide(file.Path); err != nil || !decision.Included {
+			leftOut[file.Photo] = true
+		}
+	}
+	return leftOut, nil
+}

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 // chosenSQL are those of @photos that the person may describe, in their order, with
@@ -27,6 +29,21 @@ const chosenSQL = `chosen AS MATERIALIZED (
 		GROUP BY asset_id, revision_id HAVING count(DISTINCT detail) = cardinality(@details::text[])
 	) AS finished ON finished.asset_id = asset.asset_id AND finished.revision_id = asset.current_revision_id
 )`
+
+// selected returns the photos of a selection without those in folders that AI is not
+// to describe.
+func (service *Service) selected(ctx context.Context, userID string, selection json.RawMessage) ([]string, error) {
+	photos, err := service.lists.Selected(ctx, userID, asSelection(selection))
+	if err != nil {
+		return nil, err
+	}
+	err = pgx.BeginTxFunc(ctx, service.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		leftOut, err := source.LeftOut(ctx, transaction, source.ProcessingVisualAnalysis, photos)
+		photos = slices.DeleteFunc(photos, func(id string) bool { return leftOut[id] })
+		return err
+	})
+	return photos, err
+}
 
 func (order Order) arguments(person string, photos []string) pgx.NamedArgs {
 	since := "-infinity"
@@ -51,7 +68,7 @@ func (service *Service) Forecast(ctx context.Context, userID string, order Order
 	if err := order.check(); err != nil {
 		return Forecast{}, err
 	}
-	photos, err := service.lists.Selected(ctx, userID, asSelection(order.Selection))
+	photos, err := service.selected(ctx, userID, order.Selection)
 	if err != nil {
 		return Forecast{}, err
 	}
@@ -81,7 +98,7 @@ func (service *Service) Add(ctx context.Context, actor Actor, order Order, expec
 	if err := order.check(); err != nil {
 		return "", err
 	}
-	photos, err := service.lists.Selected(ctx, actor.UserID, asSelection(order.Selection))
+	photos, err := service.selected(ctx, actor.UserID, order.Selection)
 	if err != nil {
 		return "", err
 	}
@@ -164,7 +181,7 @@ func (service *Service) LookForPhotos(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("find an entry that looks for photos: %w", err)
 		}
-		photos, err := service.lists.Selected(ctx, person, asSelection(selection))
+		photos, err := service.selected(ctx, person, selection)
 		if err == nil {
 			arguments := Order{Details: details}.arguments(person, photos)
 			arguments["entry"] = id

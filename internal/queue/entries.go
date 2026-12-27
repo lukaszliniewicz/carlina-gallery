@@ -311,8 +311,8 @@ const pageOfResults = 50
 type Result struct {
 	Photo photolist.Photo `json:"photo"`
 	State string          `json:"state"`
-	// Reason is why a photo was skipped or has failed: NoAccess, NoPicture, NoAnswer,
-	// or the words of a model.
+	// Reason is why a photo was skipped or has failed: NoAccess, LeftOut, NoPicture,
+	// NoAnswer, or the words of a model.
 	Reason    string          `json:"reason,omitempty"`
 	Caption   *string         `json:"caption,omitempty"`
 	Tags      []photolist.Tag `json:"tags"`
