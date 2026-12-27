@@ -523,7 +523,7 @@ func TestAuthorizePreview(t *testing.T) {
 
 	file, err := f.previews.Authorize(t.Context(), viewer, id)
 	key, _ := storage.PreviewObjectKey(id)
-	if err != nil || file != (File{BackendKey: "photos", ObjectKey: key, SHA256: strings.Repeat("a", 64), Bytes: 1000}) {
+	if err != nil || file != (File{ID: id, Width: 540, Height: 360, BackendKey: "photos", ObjectKey: key, SHA256: strings.Repeat("a", 64), Bytes: 1000}) {
 		t.Fatalf("Authorize = %+v, %v", file, err)
 	}
 	if _, err := f.previews.Authorize(t.Context(), viewer, folderID); err != nil {

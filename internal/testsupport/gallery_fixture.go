@@ -87,6 +87,31 @@ func (gallery *Gallery) AddPhoto(t testing.TB, original Original) Photo {
 	return photo
 }
 
+// AddPreview gives a photo a finished preview, instead of an older one if there
+// is one. Its file does not exist.
+func (gallery *Gallery) AddPreview(t testing.TB, photo Photo, size string) {
+	t.Helper()
+	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error { return InsertPreview(ctx, tx, photo.RevisionID, size) })
+}
+
+// InsertPreview records a finished preview of a revision, as AddPreview does.
+func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size string) error {
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM carlina.previews WHERE revision_id = $1::uuid AND size = $2`, revisionID, size); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO carlina.previews (
+			preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
+		)
+		SELECT gen_random_uuid(), revision.library_id, revision.asset_id, revision.revision_id, library.derivative_store_id,
+			$2, 768, 512, 64, encode(sha256(gen_random_uuid()::text::bytea), 'hex'), 1
+		FROM carlina.asset_revisions AS revision
+		JOIN carlina.libraries AS library ON library.library_id = revision.library_id
+		WHERE revision.revision_id = $1::uuid`, revisionID, size)
+	return err
+}
+
 // ReplaceOriginal gives a photo a new current revision.
 func (gallery *Gallery) ReplaceOriginal(t testing.TB, assetID string, original Original) Photo {
 	t.Helper()

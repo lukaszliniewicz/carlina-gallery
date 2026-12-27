@@ -17,415 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
-
-func TestEmbeddingWaitWakesOnDerivativePublication(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: 5 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalogRepository, err := catalog.New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	fixture := insertEmbeddingFixture(t, ctx, pool, "wait."+suffix)
-	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
-		Key: "wait." + suffix, Kind: ProviderOpenCLIP, DisplayName: "Wait " + suffix,
-		ConfigDigest: strings.Repeat("8", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}}, []SpaceDefinition{{
-		ProviderKey: "wait." + suffix, Key: "space." + suffix, Version: 1,
-		DisplayName: "Wait space " + suffix, ModelID: "test-model", ModelRevision: "test-revision",
-		Dimension: 128, NativeDimension: 128, AdapterContract: "test-embedding-v1",
-		PreprocessingDigest: strings.Repeat("9", 64), InputRecipeKey: "catalogue",
-		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("wait:" + suffix),
-	}})
-	if err != nil || len(spaces) != 1 {
-		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
-	}
-	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
-		strings.Repeat("8", 64), hexDigest("wait:"+suffix), ""); err != nil {
-		t.Fatal(err)
-	}
-
-	derivativeByJob := make(map[string]string, len(fixture.RevisionIDs))
-	for index, revisionID := range fixture.RevisionIDs {
-		enqueued, err := jobRepository.Enqueue(ctx, jobs.EnqueueRequest{
-			Queue: "media", Kind: "media.derivative", Payload: json.RawMessage(`{}`),
-			IdempotencyKey: fmt.Sprintf("integration-wait:%s:%d", suffix, index),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var derivativeID string
-		if err := pool.QueryRow(ctx, `
-			UPDATE carlina.derivatives
-			SET job_id = $2::uuid, blob_id = NULL, output_width = NULL, output_height = NULL,
-				encoder = NULL, encoder_version = NULL, color_profile_sha256 = NULL,
-				completed_at = NULL
-			WHERE revision_id = $1::uuid
-			RETURNING derivative_id::text
-		`, revisionID, enqueued.Job.ID).Scan(&derivativeID); err != nil {
-			t.Fatal(err)
-		}
-		derivativeByJob[enqueued.Job.ID] = derivativeID
-	}
-
-	waitRun, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, false)
-	for _, job := range assetJobs {
-		var payload AssetPayload
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := repository.BeginAsset(ctx, job.CurrentLease(), payload); !errors.Is(err, ErrInputUnavailable) {
-			t.Fatalf("BeginAsset(pending derivative) error = %v, want ErrInputUnavailable", err)
-		}
-		waiting, parked, err := repository.WaitAsset(ctx, job.CurrentLease(), payload)
-		if err != nil || !parked || waiting.State != jobs.StateWaiting {
-			t.Fatalf("WaitAsset() = %+v, %t, %v", waiting, parked, err)
-		}
-	}
-	// An unchanged dependency wait must not monopolize a reconciliation pass of
-	// one run and hide later terminal work.
-	_, terminalJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, false)
-	for _, job := range terminalJobs {
-		if _, err := jobRepository.Fail(ctx, job.CurrentLease(), jobs.Failure{
-			Code: "embedding.test_terminal", Message: "fixture terminal embedding work", Retryable: false,
-		}); err != nil {
-			t.Fatalf("dead-letter terminal embedding fixture: %v", err)
-		}
-	}
-	if count, err := repository.WakeReadyInputs(ctx, 1); err != nil || count != int64(len(terminalJobs)) {
-		t.Fatalf("limited terminal reconciliation behind unchanged wait = %d, %v", count, err)
-	}
-
-	mediaJob, found, err := jobRepository.Claim(ctx, "media", "integration-media-publisher")
-	if err != nil || !found {
-		t.Fatalf("claim media derivative = %+v, %t, %v", mediaJob, found, err)
-	}
-	derivativeID := derivativeByJob[mediaJob.ID]
-	if derivativeID == "" {
-		t.Fatalf("claimed unknown media job %s", mediaJob.ID)
-	}
-	target, err := catalogRepository.LoadDerivativeTarget(ctx, mediaJob.CurrentLease(), derivativeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactSHA := hexDigest("published:" + suffix)
-	objectKey, err := storage.DerivativeObjectKey(target.LibraryID, target.Format.Key,
-		target.Format.Extension, artifactSHA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := catalogRepository.CompleteDerivative(ctx, mediaJob.CurrentLease(), target, catalog.DerivativeArtifact{
-		BackendKey: target.DestinationBackendKey, ObjectKey: objectKey,
-		SHA256: artifactSHA, Bytes: 64, MediaType: target.Format.MediaType,
-		Width: 32, Height: 24, Encoder: "test", EncoderVersion: "1",
-		ProfileSHA256: strings.Repeat("7", 64),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Schema 55 keeps wakeup bounded and scope-revalidated in the embedding
-	// maintenance pass; media publication does not retain an inverse direct
-	// callback into Search.
-	if count, err := repository.WakeReadyInputs(ctx, 100); err != nil || count != 1 {
-		t.Fatalf("published derivative reconciliation = %d, %v", count, err)
-	}
-	var durableState, itemState string
-	if err := pool.QueryRow(ctx, `
-		SELECT job.state, item.state
-		FROM carlina.embedding_run_items AS item
-		JOIN carlina.jobs AS job ON job.job_id = item.job_id
-		WHERE item.revision_id = $1::uuid AND item.run_id = $2::uuid
-	`, target.RevisionID, waitRun.ID).Scan(&durableState, &itemState); err != nil {
-		t.Fatal(err)
-	}
-	if durableState != "queued" || itemState != "queued" {
-		t.Fatalf("published derivative wake states = job %q, item %q", durableState, itemState)
-	}
-	if count, err := repository.WakeReadyInputs(ctx, 100); err != nil || count != 0 {
-		t.Fatalf("reconciliation after transactional wake = %d, %v", count, err)
-	}
-	wokenEmbedding, found, err := jobRepository.Claim(ctx, Queue, "integration-woken-embedder")
-	if err != nil || !found || wokenEmbedding.Kind != JobKindEmbedAsset {
-		t.Fatalf("claim woken embedding = %+v, %t, %v", wokenEmbedding, found, err)
-	}
-	completeEmbeddingJob(t, ctx, repository, fixture, wokenEmbedding)
-
-	failedMediaJob, found, err := jobRepository.Claim(ctx, "media", "integration-media-failer")
-	if err != nil || !found {
-		t.Fatalf("claim failed media derivative = %+v, %t, %v", failedMediaJob, found, err)
-	}
-	if _, err := catalogRepository.FailDerivative(ctx, failedMediaJob.CurrentLease(), jobs.Failure{
-		Code: "media.test_terminal", Message: "fixture derivative failed permanently", Retryable: false,
-	}); err != nil {
-		t.Fatalf("fail media derivative dependency: %v", err)
-	}
-	if count, err := repository.WakeReadyInputs(ctx, 100); err != nil || count != 1 {
-		t.Fatalf("terminal derivative reconciliation = %d, %v", count, err)
-	}
-	waitRun, err = repository.GetRun(ctx, fixture.UserID, waitRun.ID)
-	if err != nil || waitRun.State != RunReadyPartial || waitRun.SucceededItems != 1 || waitRun.FailedItems != 1 {
-		t.Fatalf("run after terminal derivative dependency = %+v, %v", waitRun, err)
-	}
-
-	var failedRevisionID string
-	if err := pool.QueryRow(ctx, `
-		SELECT revision_id::text FROM carlina.derivatives WHERE job_id = $1::uuid
-	`, failedMediaJob.ID).Scan(&failedRevisionID); err != nil {
-		t.Fatal(err)
-	}
-	staleRun, staleJobs := expandEmbeddingRun(t, ctx, repository, jobRepository,
-		fixture, spaces[0].ID, false)
-	var stalePayload AssetPayload
-	for _, embeddingJob := range staleJobs {
-		var payload AssetPayload
-		if err := json.Unmarshal(embeddingJob.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.RevisionID != failedRevisionID {
-			completeEmbeddingJob(t, ctx, repository, fixture, embeddingJob)
-			continue
-		}
-		stalePayload = payload
-		if _, err := repository.BeginAsset(ctx, embeddingJob.CurrentLease(), payload); !errors.Is(err, ErrInputUnavailable) {
-			t.Fatalf("BeginAsset(stale fixture) error = %v", err)
-		}
-		if waiting, parked, err := repository.WaitAsset(ctx, embeddingJob.CurrentLease(), payload); err != nil ||
-			!parked || waiting.State != jobs.StateWaiting {
-			t.Fatalf("WaitAsset(stale fixture) = %+v, %t, %v", waiting, parked, err)
-		}
-	}
-	if stalePayload.AssetID == "" {
-		t.Fatal("failed derivative revision had no embedding job")
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.assets SET focal_revision = focal_revision + 1,
-			updated_at = clock_timestamp() WHERE asset_id = $1::uuid
-	`, stalePayload.AssetID); err != nil {
-		t.Fatal(err)
-	}
-	if count, err := repository.WakeReadyInputs(ctx, 100); err != nil || count != 1 {
-		t.Fatalf("focal-stale waiting target reconciliation = %d, %v", count, err)
-	}
-	staleRun, err = repository.GetRun(ctx, fixture.UserID, staleRun.ID)
-	if err != nil || staleRun.State != RunReadyPartial || staleRun.SucceededItems != 1 || staleRun.SkippedItems != 1 {
-		t.Fatalf("run after stale waiting target = %+v, %v", staleRun, err)
-	}
-}
-
-func TestEmbeddingWaitFailsForTerminalDerivativeOperationMembers(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: 5 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	fixture := insertEmbeddingFixture(t, ctx, pool, "operation-wait."+suffix)
-	policyID, variantID, definitionDigest := installEmbeddingOperationTestPolicy(t, ctx, pool, fixture, suffix)
-	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
-		Key: "operation-wait." + suffix, Kind: ProviderOpenCLIP,
-		DisplayName: "Operation wait " + suffix, ConfigDigest: strings.Repeat("8", 64),
-		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}}, []SpaceDefinition{{
-		ProviderKey: "operation-wait." + suffix, Key: "operation-wait-space." + suffix, Version: 1,
-		DisplayName: "Operation wait space " + suffix, ModelID: "test-model", ModelRevision: "test-revision",
-		Dimension: 128, NativeDimension: 128, AdapterContract: "test-embedding-v1",
-		PreprocessingDigest: strings.Repeat("9", 64), InputRecipeKey: "catalogue",
-		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("operation-wait:" + suffix),
-	}})
-	if err != nil || len(spaces) != 1 {
-		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
-	}
-	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
-		strings.Repeat("8", 64), hexDigest("operation-wait:"+suffix), ""); err != nil {
-		t.Fatal(err)
-	}
-	// Replace the fixture's ready catalogue artifact with the operation-owned
-	// pending member below; otherwise BeginAsset correctly consumes the older
-	// ready derivative and never exercises terminal operation reconciliation.
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.derivatives
-		SET blob_id=NULL, output_width=NULL, output_height=NULL, encoder=NULL,
-			encoder_version=NULL, color_profile_sha256=NULL, completed_at=NULL
-		WHERE revision_id::text = ANY($1::text[])
-	`, fixture.RevisionIDs); err != nil {
-		t.Fatal(err)
-	}
-
-	terminalStates := []string{"dead", "cancelled"}
-	operationJobIDs := make([]string, 0, len(fixture.RevisionIDs))
-	for index, revisionID := range fixture.RevisionIDs {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin derivative operation fixture transaction: %v", err)
-		}
-		defer tx.Rollback(ctx)
-
-		var operationJobID, operationID string
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO carlina.jobs (queue, kind, payload, priority)
-			VALUES ('media', 'media.derivative_operation', '{}'::jsonb, 700)
-			RETURNING job_id::text
-		`).Scan(&operationJobID); err != nil {
-			t.Fatalf("insert derivative operation fixture job: %v", err)
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO carlina.derivative_operations (
-				revision_id, asset_id, library_id, policy_id, policy_version,
-				policy_definition_digest, plan_digest, render_contract, source_focal_revision,
-				source_blob_id, source_sha256, generation, memory_mib, target_count, job_id,
-				derivative_policy_binding_id, derivative_policy_binding_generation
-			)
-			SELECT revision.revision_id, revision.asset_id, revision.library_id, $2::uuid, 2,
-				$3, $4, 'libvips-v1', asset.focal_revision,
-				revision.blob_id, revision.sha256, 1, 512, 1, $5::uuid, $6::uuid, $7
-			FROM carlina.asset_revisions AS revision
-			JOIN carlina.assets AS asset
-			  ON asset.asset_id = revision.asset_id AND asset.library_id = revision.library_id
-			WHERE revision.revision_id = $1::uuid
-			RETURNING operation_id::text
-		`, revisionID, policyID, definitionDigest, hexDigest("operation-wait-plan:"+suffix+":"+strconv.Itoa(index)),
-			operationJobID, fixture.DerivativePolicyBindingID, fixture.DerivativePolicyBindingGeneration).Scan(&operationID); err != nil {
-			t.Fatalf("insert derivative operation fixture: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO carlina.derivatives (
-				revision_id, asset_id, library_id, variant_id, generation, source_focal_revision,
-				operation_id, ordinal, service_level, derivative_policy_binding_id,
-				derivative_policy_binding_generation
-			)
-			SELECT revision.revision_id, revision.asset_id, revision.library_id, $2::uuid, 2,
-				asset.focal_revision, $3::uuid, 0, 'immediate_catalogue', $4::uuid, $5
-			FROM carlina.asset_revisions AS revision
-			JOIN carlina.assets AS asset
-			  ON asset.asset_id = revision.asset_id AND asset.library_id = revision.library_id
-			WHERE revision.revision_id = $1::uuid
-		`, revisionID, variantID, operationID, fixture.DerivativePolicyBindingID,
-			fixture.DerivativePolicyBindingGeneration); err != nil {
-			t.Fatalf("insert derivative operation member fixture: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit derivative operation fixture transaction: %v", err)
-		}
-		operationJobIDs = append(operationJobIDs, operationJobID)
-	}
-
-	run, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, false)
-	for _, job := range assetJobs {
-		var payload AssetPayload
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := repository.BeginAsset(ctx, job.CurrentLease(), payload); !errors.Is(err, ErrInputUnavailable) {
-			t.Fatalf("BeginAsset(grouped derivative) error = %v, want ErrInputUnavailable", err)
-		}
-		waiting, parked, err := repository.WaitAsset(ctx, job.CurrentLease(), payload)
-		if err != nil || !parked || waiting.State != jobs.StateWaiting {
-			t.Fatalf("WaitAsset(grouped derivative) = %+v, %t, %v", waiting, parked, err)
-		}
-	}
-	for index, operationJobID := range operationJobIDs {
-		if _, err := pool.Exec(ctx, `
-			UPDATE carlina.jobs
-			SET state = $2,
-				cancel_requested_at = CASE WHEN $2 = 'cancelled' THEN clock_timestamp() ELSE NULL END,
-				finished_at = clock_timestamp(), updated_at = clock_timestamp()
-			WHERE job_id = $1::uuid AND state = 'queued'
-		`, operationJobID, terminalStates[index]); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if count, err := repository.WakeReadyInputs(ctx, 100); err != nil || count != int64(len(assetJobs)) {
-		t.Fatalf("terminal grouped derivative reconciliation = %d, %v", count, err)
-	}
-	var failedItems, failedJobs, terminalParents int
-	if err := pool.QueryRow(ctx, `
-		SELECT
-			count(*) FILTER (WHERE item.state = 'failed'),
-			count(*) FILTER (WHERE job.state = 'dead' AND job.last_error_code = 'embedding.input_failed'),
-			count(*) FILTER (WHERE parent.state IN ('dead', 'cancelled'))
-		FROM carlina.embedding_run_items AS item
-		JOIN carlina.jobs AS job ON job.job_id = item.job_id
-		JOIN carlina.derivatives AS derivative
-		  ON derivative.revision_id = item.revision_id AND derivative.asset_id = item.asset_id
-		 AND derivative.library_id = item.library_id
-		JOIN carlina.derivative_operations AS operation ON operation.operation_id = derivative.operation_id
-		JOIN carlina.jobs AS parent ON parent.job_id = operation.job_id
-		WHERE item.run_id = $1::uuid AND derivative.variant_id = $2::uuid
-	`, run.ID, variantID).Scan(&failedItems, &failedJobs, &terminalParents); err != nil {
-		t.Fatal(err)
-	}
-	if failedItems != len(assetJobs) || failedJobs != len(assetJobs) || terminalParents != len(assetJobs) {
-		t.Fatalf("grouped terminal dependency outcomes = failed items %d jobs %d parents %d, want %d each",
-			failedItems, failedJobs, terminalParents, len(assetJobs))
-	}
-	run, err = repository.GetRun(ctx, fixture.UserID, run.ID)
-	if err != nil || run.State != RunFailed || run.FailedItems != len(assetJobs) || run.SucceededItems != 0 {
-		t.Fatalf("run after grouped terminal dependencies = %+v, %v", run, err)
-	}
-}
-
-func installEmbeddingOperationTestPolicy(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	fixture embeddingFixture, suffix string,
-) (string, string, string) {
-	t.Helper()
-	var policyID, variantID, definitionDigest string
-	err := pool.QueryRow(ctx, `
-		SELECT executable.policy_id::text, variant.variant_id::text,
-			executable.policy_definition_digest
-		FROM carlina.library_derivative_policy_executable_current AS executable
-		JOIN carlina.derivative_variants AS variant
-		  ON variant.policy_id=executable.policy_id
-		JOIN carlina.derivative_recipes AS recipe ON recipe.recipe_id=variant.recipe_id
-		JOIN carlina.derivative_formats AS format ON format.format_id=variant.format_id
-		WHERE executable.library_id=$1::uuid
-		  AND executable.binding_id=$2::uuid
-		  AND executable.generation=$3
-		  AND recipe.recipe_key='catalogue' AND format.format_key='jpeg'
-		LIMIT 1`, fixture.LibraryID, fixture.DerivativePolicyBindingID,
-		fixture.DerivativePolicyBindingGeneration).Scan(&policyID, &variantID, &definitionDigest)
-	if err != nil {
-		t.Fatalf("load executable fixture operation policy: %v", err)
-	}
-	return policyID, variantID, definitionDigest
-}
 
 func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	databaseURL := testdb.URL(t)
@@ -527,7 +123,7 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	vector := make([]float32, 128)
 	vector[0] = 1
 	complete := func() error {
-		return repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest, vector)
+		return repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input, vector)
 	}
 	// A result that arrives while the provider is being changed waits for the
 	// change and is then refused.
@@ -619,7 +215,7 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repository.CompleteAsset(ctx, reclaimed.CurrentLease(), payload,
-		inputB.Space.ProviderConfigDigest, vector); err != nil {
+		inputB, vector); err != nil {
 		t.Fatalf("CompleteAsset(B) error = %v", err)
 	}
 	if err := pool.QueryRow(ctx, `
@@ -788,23 +384,10 @@ func TestEmbeddingCreatorRevocationCancelsBuildingWork(t *testing.T) {
 	}
 	revokeManager()
 	input, err := repository.BeginAsset(ctx, beginJobs[0].CurrentLease(), beginPayload)
-	if !errors.Is(err, ErrRunFenced) || input.ObjectKey != "" || input.Space.ID != "" {
+	if !errors.Is(err, ErrRunFenced) || input.Picture.ObjectKey != "" || input.Space.ID != "" {
 		t.Fatalf("BeginAsset(after revoke) = %+v, %v", input, err)
 	}
 	assertCancelledWithoutVector(beginRun, beginPayload)
-
-	setManagerActive()
-	waitRun, waitJobs := expandEmbeddingRunAs(t, ctx, repository, jobRepository,
-		fixture, spaces[0].ID, managerID, false)
-	var waitPayload AssetPayload
-	if err := json.Unmarshal(waitJobs[0].Payload, &waitPayload); err != nil {
-		t.Fatal(err)
-	}
-	revokeManager()
-	if waitingJob, parked, err := repository.WaitAsset(ctx, waitJobs[0].CurrentLease(), waitPayload); !errors.Is(err, ErrRunFenced) || parked || waitingJob.State == jobs.StateWaiting {
-		t.Fatalf("WaitAsset(after revoke) = %+v, %t, %v", waitingJob, parked, err)
-	}
-	assertCancelledWithoutVector(waitRun, waitPayload)
 
 	setManagerActive()
 	completeRun, completeJobs := expandEmbeddingRunAs(t, ctx, repository, jobRepository,
@@ -821,7 +404,7 @@ func TestEmbeddingCreatorRevocationCancelsBuildingWork(t *testing.T) {
 	vector := make([]float32, 128)
 	vector[0] = 1
 	if err := repository.CompleteAsset(ctx, completeJobs[0].CurrentLease(), completePayload,
-		completeInput.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) {
+		completeInput, vector); !errors.Is(err, ErrRunFenced) {
 		t.Fatalf("CompleteAsset(after revoke) error = %v, want ErrRunFenced", err)
 	}
 	assertCancelledWithoutVector(completeRun, completePayload)
@@ -889,16 +472,18 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if err := json.Unmarshal(lastOldJob.Payload, &lastOldPayload); err != nil {
 		t.Fatal(err)
 	}
-	if input, err := repository.BeginAsset(ctx, lastOldJob.CurrentLease(), lastOldPayload); err != nil || input.SHA256 == "" {
-		t.Fatalf("begin late old embedding before outage = %+v, %v", input, err)
+	lastOldInput, err := repository.BeginAsset(ctx, lastOldJob.CurrentLease(), lastOldPayload)
+	if err != nil {
+		t.Fatalf("begin late old embedding before outage: %v", err)
 	}
 	middlePayloads := make([]AssetPayload, len(middleJobs))
+	middleInputs := make([]EmbeddingInput, len(middleJobs))
 	for index, job := range middleJobs {
 		if err := json.Unmarshal(job.Payload, &middlePayloads[index]); err != nil {
 			t.Fatal(err)
 		}
-		if input, err := repository.BeginAsset(ctx, job.CurrentLease(), middlePayloads[index]); err != nil || input.SHA256 == "" {
-			t.Fatalf("begin middle embedding before outage = %+v, %v", input, err)
+		if middleInputs[index], err = repository.BeginAsset(ctx, job.CurrentLease(), middlePayloads[index]); err != nil {
+			t.Fatalf("begin middle embedding before outage: %v", err)
 		}
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
@@ -912,7 +497,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		lastOldVector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, lastOldJob.CurrentLease(), lastOldPayload,
-		providerDefinition.ConfigDigest, lastOldVector); err != nil {
+		lastOldInput, lastOldVector); err != nil {
 		t.Fatalf("complete late old embedding during outage: %v", err)
 	}
 	for index, job := range middleJobs {
@@ -923,7 +508,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 			vector[1] = 1
 		}
 		if err := repository.CompleteAsset(ctx, job.CurrentLease(), middlePayloads[index],
-			providerDefinition.ConfigDigest, vector); err != nil {
+			middleInputs[index], vector); err != nil {
 			t.Fatalf("complete middle embedding during outage: %v", err)
 		}
 	}
@@ -991,7 +576,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if err := json.Unmarshal(lastRecoveryJob.Payload, &lastRecoveryPayload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.BeginAsset(ctx, lastRecoveryJob.CurrentLease(), lastRecoveryPayload); err != nil {
+	lastRecoveryInput, err := repository.BeginAsset(ctx, lastRecoveryJob.CurrentLease(), lastRecoveryPayload)
+	if err != nil {
 		t.Fatalf("begin final recovery asset: %v", err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
@@ -1005,7 +591,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		lastVector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, lastRecoveryJob.CurrentLease(),
-		lastRecoveryPayload, providerDefinition.ConfigDigest, lastVector); err != nil {
+		lastRecoveryPayload, lastRecoveryInput, lastVector); err != nil {
 		t.Fatalf("complete final recovery asset: %v", err)
 	}
 	recoveryRun, err = repository.GetRun(ctx, fixture.UserID, recoveryRun.ID)
@@ -1315,7 +901,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	type begunCompletion struct {
 		job     jobs.Job
 		payload AssetPayload
-		digest  string
+		input   EmbeddingInput
 		vector  []float32
 	}
 	type recoveryScenario struct {
@@ -1343,7 +929,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 				t.Fatal(err)
 			}
 			input, err := repository.BeginAsset(ctx, job.CurrentLease(), payload)
-			if err != nil || input.SHA256 == "" {
+			if err != nil || input.Picture.SHA256 == "" {
 				t.Fatalf("begin cross-space final asset = %+v, %v", input, err)
 			}
 			vector := make([]float32, 128)
@@ -1353,7 +939,7 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 				vector[1] = 1
 			}
 			return begunCompletion{job: job, payload: payload,
-				digest: input.Space.ProviderConfigDigest, vector: vector}
+				input: input, vector: vector}
 		}
 		return recoveryScenario{
 			fixture: fixture, olderRun: olderRun, newerRun: newerRun,
@@ -1364,12 +950,12 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	finishDuringOutage := func(scenario recoveryScenario) {
 		t.Helper()
 		if err := repository.CompleteAsset(ctx, scenario.olderCompletion.job.CurrentLease(),
-			scenario.olderCompletion.payload, scenario.olderCompletion.digest,
+			scenario.olderCompletion.payload, scenario.olderCompletion.input,
 			scenario.olderCompletion.vector); err != nil {
 			t.Fatalf("finish older cross-space run during outage: %v", err)
 		}
 		if err := repository.CompleteAsset(ctx, scenario.newerCompletion.job.CurrentLease(),
-			scenario.newerCompletion.payload, scenario.newerCompletion.digest,
+			scenario.newerCompletion.payload, scenario.newerCompletion.input,
 			scenario.newerCompletion.vector); err != nil {
 			t.Fatalf("finish newer cross-space run during outage: %v", err)
 		}
@@ -1806,7 +1392,7 @@ func TestEmbeddingWorkSourceAuthorityFences(t *testing.T) {
 				vector := make([]float32, input.Space.Dimension)
 				vector[0] = 1
 				if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload,
-					input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrSourceAuthorityLost) {
+					input, vector); !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("CompleteAsset(source after revoke) = %v, want ErrSourceAuthorityLost", err)
 				}
 				if err := work.repository.SkipAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, "source_authority_lost"); err != nil {
@@ -1815,27 +1401,6 @@ func TestEmbeddingWorkSourceAuthorityFences(t *testing.T) {
 				assertSourceAuthorityEmbeddingSkipped(t, ctx, pool, work, work.sourceJob)
 				finishAuthorityManagedEmbedding(t, ctx, work)
 				assertAuthorityRunPartial(t, ctx, work)
-			},
-		},
-		{
-			name: "revoked waiting input is terminally skipped rather than woken",
-			run: func(t *testing.T, work sourceAuthorityEmbeddingWork) {
-				t.Helper()
-				mustSearchAuthorityExec(t, ctx, pool, `
-					DELETE FROM carlina.derivatives
-					WHERE asset_id = $1::uuid AND revision_id = $2::uuid`, work.sourcePayload.AssetID, work.sourcePayload.RevisionID)
-				if _, err := work.repository.BeginAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload); !errors.Is(err, ErrInputUnavailable) {
-					t.Fatalf("BeginAsset(source waiting fixture) error = %v, want ErrInputUnavailable", err)
-				}
-				waiting, parked, err := work.repository.WaitAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload)
-				if err != nil || !parked || waiting.State != jobs.StateWaiting {
-					t.Fatalf("WaitAsset(source waiting fixture) = %+v, %t, %v", waiting, parked, err)
-				}
-				revokeSearchSourceGrant(t, ctx, pool, work.authority.SourceGrantID)
-				if changed, err := work.repository.WakeReadyInputs(ctx, 100); err != nil || changed < 1 {
-					t.Fatalf("WakeReadyInputs(source revoke) = %d, %v, want at least 1, nil", changed, err)
-				}
-				assertSourceAuthorityEmbeddingSkipped(t, ctx, pool, work, work.sourceJob)
 			},
 		},
 	} {
@@ -1999,7 +1564,7 @@ func finishAuthorityManagedEmbedding(t *testing.T, ctx context.Context, work sou
 	vector := make([]float32, input.Space.Dimension)
 	vector[0] = 1
 	if err := work.repository.CompleteAsset(ctx, work.localJob.CurrentLease(), work.localPayload,
-		input.Space.ProviderConfigDigest, vector); err != nil {
+		input, vector); err != nil {
 		t.Fatalf("CompleteAsset(managed local) = %v", err)
 	}
 }
@@ -2097,7 +1662,7 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 			source_grant_id, source_binding_id, connector_account_id, library_id, external_id, identity_kind,
 			path, name, is_collection, media_type, etag, content_length, seen_scan_id
 		) VALUES (
-			$1::uuid, $1::uuid, $2::uuid, $3::uuid, $4, 'fileid', '/Photos/embed-1.jpg', 'embed-1.jpg',
+			$1::uuid, $1::uuid, $2::uuid, $3::uuid, $4, 'fileid', '/Photos/photo.jpg', 'photo.jpg',
 			false, 'image/jpeg', '"search-v1"', 128, $5::uuid
 		) RETURNING source_object_id::text
 	`, result.SourceGrantID, result.ConnectorAccountID, fixture.LibraryID,
@@ -2221,169 +1786,24 @@ func mustSearchAuthorityExec(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
+// embeddingFixture is a library with two photos that have a medium preview.
 type embeddingFixture struct {
-	UserID                            string
-	LibraryID                         string
-	DerivativePolicyID                string
-	DerivativePolicyBindingID         string
-	DerivativePolicyBindingGeneration int64
-	AssetIDs                          []string
-	RevisionIDs                       []string
+	UserID      string
+	LibraryID   string
+	AssetIDs    []string
+	RevisionIDs []string
 }
 
-func insertEmbeddingFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string) embeddingFixture {
+func insertEmbeddingFixture(t *testing.T, _ context.Context, pool *pgxpool.Pool, suffix string) embeddingFixture {
 	t.Helper()
-	// Schema 54 rejects new automatic rows unless the fixture is attached to a
-	// real active runtime-pinned v2 library binding. Keep the authority setup in
-	// testsupport/public repositories; the fixture only inserts immutable test
-	// media after the exact executable scope has been published.
-	schemaFixture, err := testsupport.NewSchema54Fixture(ctx, pool, suffix)
-	if err != nil {
-		t.Fatalf("create schema54 fixture: %v", err)
-	}
-	policyRepository, err := derivativepolicy.NewRepository(pool)
-	if err != nil {
-		t.Fatalf("create derivative policy repository: %v", err)
-	}
-	policyActor := derivativepolicy.Actor{
-		UserID: schemaFixture.Actor.UserID, SessionID: schemaFixture.Actor.SessionID,
-		CSRFHash: schemaFixture.Actor.CSRFHash, RequestID: "search.policy." + suffix,
-	}
-	if _, err := policyRepository.Activate(ctx, policyActor, derivativepolicy.ActivationInput{
-		LibraryID: schemaFixture.LibraryID, ExpectedGeneration: 1,
-		Selection:      derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended},
-		IdempotencyKey: "search.policy." + suffix,
-	}); err != nil {
-		t.Fatalf("activate fixture derivative policy: %v", err)
-	}
-
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	fixture := embeddingFixture{UserID: schemaFixture.Actor.UserID, LibraryID: schemaFixture.LibraryID}
-	var originalStoreID, derivativeStoreID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT original_store_id::text, derivative_store_id::text,
-			derivative_policy_id::text
-		FROM carlina.libraries WHERE library_id = $1::uuid
-	`, fixture.LibraryID).Scan(&originalStoreID, &derivativeStoreID, &fixture.DerivativePolicyID); err != nil {
-		t.Fatalf("load fixture library: %v", err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		SELECT binding_id::text, generation
-		FROM carlina.library_derivative_policy_executable_current
-		WHERE library_id = $1::uuid
-	`, fixture.LibraryID).Scan(&fixture.DerivativePolicyBindingID, &fixture.DerivativePolicyBindingGeneration); err != nil {
-		t.Fatalf("load fixture executable binding: %v", err)
-	}
-	// Use a separate ordinary owner for the embedding tests. The administrator
-	// session above exists only to publish the v2 activation; tests that revoke
-	// the run creator must still exercise ordinary membership authority.
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.users (username, display_name, system_role)
-		VALUES ($1, $2, 'user') RETURNING user_id::text
-	`, "embed."+suffix, "Embedding "+suffix).Scan(&fixture.UserID); err != nil {
-		t.Fatalf("insert fixture user: %v", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by)
-		VALUES ($1::uuid, $2::uuid, 'owner', $2::uuid)
-	`, fixture.LibraryID, fixture.UserID); err != nil {
-		t.Fatalf("insert fixture membership: %v", err)
-	}
-	var variantID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT variant.variant_id::text
-		FROM carlina.derivative_variants AS variant
-		JOIN carlina.derivative_recipes AS recipe ON recipe.recipe_id = variant.recipe_id
-		JOIN carlina.derivative_formats AS format ON format.format_id = variant.format_id
-		WHERE variant.policy_id = $1::uuid
-		  AND recipe.recipe_key = 'catalogue' AND format.format_key = 'jpeg'
-	`, fixture.DerivativePolicyID).Scan(&variantID); err != nil {
-		t.Fatalf("load fixture variant: %v", err)
-	}
-	for index := 0; index < 2; index++ {
-		digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", suffix, index)))
-		sha := hex.EncodeToString(digest[:])
-		var originalBlobID, derivativeBlobID, assetID, revisionID, inspectJobID, derivativeJobID string
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.blobs (
-				library_id, store_id, purpose, object_key, sha256, byte_length, media_type
-			) VALUES ($1::uuid, $2::uuid, 'original', $3, $4, 128, 'image/jpeg')
-			RETURNING blob_id::text
-			`, fixture.LibraryID, originalStoreID, "embed/original/"+sha, sha).Scan(&originalBlobID); err != nil {
-			t.Fatalf("insert fixture original blob: %v", err)
-		}
-		derivativeDigest := sha256.Sum256([]byte("derivative:" + sha))
-		derivativeSHA := hex.EncodeToString(derivativeDigest[:])
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.blobs (
-				library_id, store_id, purpose, object_key, sha256, byte_length, media_type
-			) VALUES ($1::uuid, $2::uuid, 'derivative', $3, $4, 64, 'image/jpeg')
-			RETURNING blob_id::text
-			`, fixture.LibraryID, derivativeStoreID, "embed/derivative/"+derivativeSHA, derivativeSHA).Scan(&derivativeBlobID); err != nil {
-			t.Fatalf("insert fixture derivative blob: %v", err)
-		}
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text
-			`, fixture.LibraryID).Scan(&assetID); err != nil {
-			t.Fatalf("insert fixture asset: %v", err)
-		}
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.jobs (queue, kind, state, result, finished_at)
-			VALUES ('media', 'media.inspect', 'succeeded', '{}'::jsonb, clock_timestamp())
-			RETURNING job_id::text
-			`).Scan(&inspectJobID); err != nil {
-			t.Fatalf("insert fixture inspect job: %v", err)
-		}
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.asset_revisions (
-				asset_id, library_id, blob_id, revision_number, source_filename,
-				media_type, byte_length, sha256, state, width, height,
-				source_width, source_height, orientation, inspection_version,
-				inspected_at, inspection_job_id
-			) VALUES (
-				$1::uuid, $2::uuid, $3::uuid, 1, $4, 'image/jpeg', 128, $5,
-				'ready', 32, 24, 32, 24, 1, 'test-v1', clock_timestamp(), $6::uuid
-			) RETURNING revision_id::text
-		`, assetID, fixture.LibraryID, originalBlobID, fmt.Sprintf("embed-%d.jpg", index),
-			sha, inspectJobID).Scan(&revisionID); err != nil {
-			t.Fatalf("insert fixture revision: %v", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid
-		`, assetID, revisionID); err != nil {
-			t.Fatalf("update fixture asset revision: %v", err)
-		}
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.jobs (queue, kind, state, result, finished_at)
-			VALUES ('media', 'media.derivative', 'succeeded', '{}'::jsonb, clock_timestamp())
-			RETURNING job_id::text
-			`).Scan(&derivativeJobID); err != nil {
-			t.Fatalf("insert fixture derivative job: %v", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-			INSERT INTO carlina.derivatives (
-				revision_id, asset_id, library_id, variant_id, source_focal_revision,
-				job_id, blob_id, output_width, output_height, encoder,
-				encoder_version, color_profile_sha256, completed_at,
-				derivative_policy_binding_id, derivative_policy_binding_generation
-			) VALUES (
-				$1::uuid, $2::uuid, $3::uuid, $4::uuid, 1, $5::uuid, $6::uuid,
-				32, 24, 'test', '1', $7, clock_timestamp(), $8::uuid, $9
-			)
-		`, revisionID, assetID, fixture.LibraryID, variantID, derivativeJobID,
-			derivativeBlobID, strings.Repeat("d", 64), fixture.DerivativePolicyBindingID,
-			fixture.DerivativePolicyBindingGeneration); err != nil {
-			t.Fatalf("insert fixture derivative: %v", err)
-		}
-		fixture.AssetIDs = append(fixture.AssetIDs, assetID)
-		fixture.RevisionIDs = append(fixture.RevisionIDs, revisionID)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
+	gallery := testsupport.NewGallery(t, pool, "embed."+suffix)
+	fixture := embeddingFixture{UserID: gallery.UserID, LibraryID: gallery.LibraryID}
+	for index := range 2 {
+		sha := hexDigest(fmt.Sprintf("%s:%d", suffix, index))
+		photo := gallery.AddPhoto(t, testsupport.Original{ObjectKey: "embed/" + sha, SHA256: sha, Bytes: 128, Width: 32, Height: 24})
+		gallery.AddPreview(t, photo, "medium")
+		fixture.AssetIDs = append(fixture.AssetIDs, photo.AssetID)
+		fixture.RevisionIDs = append(fixture.RevisionIDs, photo.RevisionID)
 	}
 	return fixture
 }
@@ -2422,7 +1842,7 @@ func buildEmbeddingRun(t *testing.T, ctx context.Context, repository *Repository
 			t.Fatal(err)
 		}
 		input, err := repository.BeginAsset(ctx, job.CurrentLease(), payload)
-		if err != nil || input.BackendKey == "" || input.SHA256 == "" || input.Space.Dimension != 128 ||
+		if err != nil || input.Picture.BackendKey == "" || input.Picture.SHA256 == "" || input.Space.Dimension != 128 ||
 			input.Space.InputRecipeKey != "catalogue" || input.Space.InputFormatKey != "jpeg" {
 			t.Fatalf("BeginAsset() = %+v, %v", input, err)
 		}
@@ -2433,7 +1853,7 @@ func buildEmbeddingRun(t *testing.T, ctx context.Context, repository *Repository
 			vector[1] = 1
 		}
 		if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-			input.Space.ProviderConfigDigest, vector); err != nil {
+			input, vector); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2507,7 +1927,7 @@ func completeEmbeddingJob(t *testing.T, ctx context.Context, repository *Reposit
 		t.Fatal(err)
 	}
 	input, err := repository.BeginAsset(ctx, job.CurrentLease(), payload)
-	if err != nil || input.SHA256 == "" || input.Space.InputRecipeKey != "catalogue" ||
+	if err != nil || input.Picture.SHA256 == "" || input.Space.InputRecipeKey != "catalogue" ||
 		input.Space.InputFormatKey != "jpeg" {
 		t.Fatalf("BeginAsset() = %+v, %v", input, err)
 	}
@@ -2518,7 +1938,7 @@ func completeEmbeddingJob(t *testing.T, ctx context.Context, repository *Reposit
 		vector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-		input.Space.ProviderConfigDigest, vector); err != nil {
+		input, vector); err != nil {
 		t.Fatal(err)
 	}
 }

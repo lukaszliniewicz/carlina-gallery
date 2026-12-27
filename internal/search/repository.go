@@ -421,7 +421,7 @@ func (repository *Repository) createRunOnce(ctx context.Context, request CreateR
 		return "", fmt.Errorf("begin embedding run creation: %w", err)
 	}
 	defer rollback(transaction)
-	if err := lockCPUMaintenanceLibraryTx(ctx, transaction, request.LibraryID); err != nil {
+	if err := lockSearchLibraryTx(ctx, transaction, request.LibraryID); err != nil {
 		return "", err
 	}
 	runID, err := repository.createRunTx(ctx, transaction, request, nil)
@@ -440,22 +440,6 @@ func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.T
 	if err := authorizeLibraryManagement(ctx, transaction, request.CreatedBy, request.LibraryID); err != nil {
 		return "", err
 	}
-	installed54, err := schema54ActivationInstalled(ctx, transaction)
-	if err != nil {
-		return "", err
-	}
-	var scope embeddingPolicyScope
-	if installed54 {
-		// The helper locks installation → library → state/binding before this
-		// transaction touches a provider, space or run row.
-		scope, err = lockNewEmbeddingScopeTx(ctx, transaction, request.LibraryID)
-		if err != nil {
-			return "", err
-		}
-	}
-	if !installed54 {
-		return "", ErrConflict
-	}
 	if maintenanceGeneration == nil {
 		if _, err := transaction.Exec(ctx, `SELECT 1 FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid FOR UPDATE`, request.LibraryID); err != nil {
 			return "", err
@@ -464,16 +448,14 @@ func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.T
 	var dimension int
 	var requiresDisclosure bool
 	var providerConfigDigest string
-	var inputRecipeKey, inputFormatKey, providerState, spaceState string
+	var providerState, spaceState string
 	if err := transaction.QueryRow(ctx, `
-		SELECT space.dimension, space.input_recipe_key, space.input_format_key,
-			provider.state, space.state, provider.requires_disclosure, provider.config_digest
+		SELECT space.dimension, provider.state, space.state, provider.requires_disclosure, provider.config_digest
 		FROM carlina.embedding_spaces AS space
 		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
 		WHERE space.space_id = $1::uuid
 		  AND provider.state <> 'disabled' AND space.state <> 'retired'
-	`, request.SpaceID).Scan(&dimension, &inputRecipeKey, &inputFormatKey,
-		&providerState, &spaceState, &requiresDisclosure, &providerConfigDigest); errors.Is(err, pgx.ErrNoRows) {
+	`, request.SpaceID).Scan(&dimension, &providerState, &spaceState, &requiresDisclosure, &providerConfigDigest); errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	} else if err != nil {
 		return "", fmt.Errorf("read embedding space for run: %w", err)
@@ -496,72 +478,30 @@ func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.T
 	if lockedDigest != providerConfigDigest {
 		return "", ErrConflict
 	}
-	var derivativePolicyID string
-	var derivativeStoreReady bool
-	if installed54 {
-		derivativePolicyID = scope.PolicyID
-		if err := transaction.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM carlina.stores AS store
-				WHERE store.store_id=library.derivative_store_id AND store.state='active'
-			)
-			FROM carlina.libraries AS library
-			WHERE library.library_id=$1::uuid FOR UPDATE
-		`, request.LibraryID).Scan(&derivativeStoreReady); errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrNotFound
-		} else if err != nil {
-			return "", fmt.Errorf("lock embedding run library: %w", err)
-		}
-	} else if err := transaction.QueryRow(ctx, `
-		SELECT binding.policy_id::text,
-			EXISTS (
-				SELECT 1 FROM carlina.stores AS store
-				WHERE store.store_id = library.derivative_store_id AND store.state = 'active'
-			)
-		FROM carlina.libraries AS library
-		JOIN carlina.library_derivative_policy_current AS binding
-		  ON binding.library_id = library.library_id
-		WHERE library.library_id = $1::uuid FOR UPDATE
-	`, request.LibraryID).Scan(&derivativePolicyID, &derivativeStoreReady); errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	} else if err != nil {
-		return "", fmt.Errorf("lock embedding run library: %w", err)
-	}
-	if !derivativeStoreReady {
-		return "", ErrConflict
-	}
-	var inputVariantExists bool
+	var previewsPossible bool
 	if err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1
-			FROM carlina.derivative_variants AS variant
-			JOIN carlina.derivative_recipes AS recipe
-			  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-			JOIN carlina.derivative_formats AS format
-			  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-			WHERE variant.policy_id = $1::uuid
-			  AND recipe.recipe_key = $2 AND format.format_key = $3
-		)
-	`, derivativePolicyID, inputRecipeKey, inputFormatKey).Scan(&inputVariantExists); err != nil {
-		return "", fmt.Errorf("validate embedding input derivative variant: %w", err)
+			SELECT FROM carlina.libraries AS library
+			JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id AND store.state = 'active'
+			WHERE library.library_id = $1::uuid
+		)`, request.LibraryID).Scan(&previewsPossible); err != nil {
+		return "", fmt.Errorf("check the store for previews: %w", err)
 	}
-	if !inputVariantExists {
-		return "", fmt.Errorf("%w: embedding input derivative variant is not present in the library policy", ErrConflict)
+	if !previewsPossible {
+		return "", ErrConflict
 	}
 	var runID, generationToken string
 	var generation int64
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.embedding_runs (
-			library_id, space_id, derivative_policy_id, derivative_policy_binding_id,
-			derivative_policy_binding_generation, derivative_policy_definition_digest, dimension, generation,
+			library_id, space_id, dimension, generation,
 			activate_when_ready, created_by, processing_scope_version, allow_managed, disclosure_approved, processing_provider_config_digest, maintenance_generation
-		) SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::character(64), $7,
-			COALESCE(max(existing.generation), 0) + 1, $8, $9::uuid, 1, $10, $11, $12::character(64), $13
+		) SELECT $1::uuid, $2::uuid, $3,
+			COALESCE(max(existing.generation), 0) + 1, $4, $5::uuid, 1, $6, $7, $8::character(64), $9
 		FROM carlina.embedding_runs AS existing
 		WHERE existing.library_id = $1::uuid
 		RETURNING run_id::text, generation_token::text, generation
-	`, request.LibraryID, request.SpaceID, derivativePolicyID, scope.BindingID, scope.Generation,
-		scope.DefinitionDigest, dimension, request.ActivateWhenReady, request.CreatedBy, request.AllowManaged, requiresDisclosure && request.ApproveExternalProcessing, providerConfigDigest, maintenanceGeneration).Scan(&runID, &generationToken, &generation); err != nil {
+	`, request.LibraryID, request.SpaceID, dimension, request.ActivateWhenReady, request.CreatedBy, request.AllowManaged, requiresDisclosure && request.ApproveExternalProcessing, providerConfigDigest, maintenanceGeneration).Scan(&runID, &generationToken, &generation); err != nil {
 		return "", fmt.Errorf("create embedding run: %w", err)
 	}
 	if err := insertEmbeddingSourcesTx(ctx, transaction, runID, request.LibraryID, sourceScopes); err != nil {
@@ -640,7 +580,7 @@ func (repository *Repository) ListRuns(ctx context.Context, userID, libraryID st
 }
 
 const runSelectSQL = `
-SELECT run.run_id::text, run.library_id::text, run.derivative_policy_id::text,
+SELECT run.run_id::text, run.library_id::text,
 		space.space_id::text, provider.provider_id::text, provider.provider_key,
 		provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
 		space.model_id, space.model_revision, space.dimension, space.native_dimension,
@@ -677,7 +617,7 @@ func scanRun(scanner rowScanner) (Run, error) {
 	var run Run
 	var snapshottedAt, finishedAt, activatedAt, purgeRequestedAt, purgedAt sql.NullTime
 	err := scanner.Scan(
-		&run.ID, &run.LibraryID, &run.DerivativePolicyID,
+		&run.ID, &run.LibraryID,
 		&run.Space.ID, &run.Space.ProviderID, &run.Space.ProviderKey,
 		&run.Space.ProviderKind, &run.Space.ProviderConfigDigest,
 		&run.Space.Key, &run.Space.Version,

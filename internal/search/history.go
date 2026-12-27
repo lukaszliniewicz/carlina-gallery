@@ -57,7 +57,7 @@ func (repository *Repository) cleanupEmbeddingLibrary(ctx context.Context, libra
 		return err
 	}
 	defer rollback(tx)
-	if err := lockCPUMaintenanceLibraryTx(ctx, tx, libraryID); err != nil {
+	if err := lockSearchLibraryTx(ctx, tx, libraryID); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `SELECT run_id::text FROM carlina.embedding_runs run WHERE library_id=$1::uuid AND state='purged'

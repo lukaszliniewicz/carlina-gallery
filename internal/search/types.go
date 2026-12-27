@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 const (
@@ -38,9 +40,12 @@ var (
 	// ErrSourceAuthorityLost means the asset's current source-backed authority
 	// is no longer live. It is a neutral work fence, rather than a provider or
 	// input failure: callers must discard any bytes/vector and skip the item.
-	ErrSourceAuthorityLost   = errors.New("embedding asset source authority is no longer live")
-	ErrInputUnavailable      = errors.New("embedding input derivative is not available")
-	ErrInputConfiguration    = errors.New("embedding input derivative cannot be produced")
+	ErrSourceAuthorityLost = errors.New("embedding asset source authority is no longer live")
+	// ErrPictureMissing means that the photo has no medium preview yet. It has
+	// been asked for, and the job waits until it is there.
+	ErrPictureMissing = errors.New("the preview of the photo is not ready")
+	// ErrPictureFailed means that the preview of the photo cannot be made.
+	ErrPictureFailed         = errors.New("the preview of the photo could not be made")
 	ErrEmbeddingUnavailable  = errors.New("one or more selected embedding spaces are unavailable")
 	ErrEmbeddingRetired      = errors.New("embedding provider or space is no longer configured")
 	ErrProviderConfigChanged = errors.New("embedding provider configuration changed during work")
@@ -169,7 +174,6 @@ type Run struct {
 	DisclosureApproved     bool       `json:"disclosure_approved"`
 	ID                     string     `json:"id"`
 	LibraryID              string     `json:"library_id"`
-	DerivativePolicyID     string     `json:"derivative_policy_id"`
 	Space                  Space      `json:"space"`
 	Generation             int64      `json:"generation"`
 	State                  RunState   `json:"state"`
@@ -214,19 +218,15 @@ type AssetPayload struct {
 	RevisionID      string `json:"revision_id"`
 }
 
+func (payload AssetPayload) run() RunPayload {
+	return RunPayload{RunID: payload.RunID, GenerationToken: payload.GenerationToken}
+}
+
+// EmbeddingInput is the medium preview of a photo and the model that turns it
+// into a vector.
 type EmbeddingInput struct {
-	RunID           string
-	GenerationToken string
-	AssetID         string
-	RevisionID      string
-	LibraryID       string
-	BackendKey      string
-	ObjectKey       string
-	ByteLength      int64
-	FocalRevision   int64
-	MediaType       string
-	SHA256          string
-	Space           Space
+	Picture previews.File
+	Space   Space
 }
 
 type ExpansionResult struct {
