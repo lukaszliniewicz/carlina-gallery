@@ -70,7 +70,13 @@ func TestAnalysisHasTheResultsOfTheQueue(t *testing.T) {
 	if err := f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id = $1::uuid AND node_key = 'subject.food'`, f.fx.LibraryID).Scan(&tag); err != nil {
 		t.Fatal(err)
 	}
-	entry := "00000000-0000-4000-8000-000000000001"
+	var entry string
+	if err := f.pool.QueryRow(f.ctx, `
+		INSERT INTO carlina.queue_entries (user_id, name, selection, details, language, instructions, condition, facts, size, live, again, turn)
+		VALUES ($1::uuid, 'Everything', '{}', '{caption,tags,text}', 'en', '', '', '{}', 'medium', FALSE, FALSE, 1)
+		RETURNING entry_id::text`, f.fx.Actor.UserID).Scan(&entry); err != nil {
+		t.Fatal(err)
+	}
 	result := descriptions.Result{PhotoID: f.assets[0], Version: f.revisions[0], Entry: &entry, Model: "example-large"}
 	var results []descriptions.Result
 	for detail, text := range map[string]string{descriptions.Tags: "", descriptions.Caption: "Lunch by the sea", descriptions.Text: "Menu\nSoup"} {

@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
@@ -30,7 +31,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	library.AddVectors(t)
 	library.AddPlaces(t)
 	// Ben sees the first two libraries, with 130,000 photos.
-	user := testlibrary.ID("person", 2)
+	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
 	page := make([]string, 60)
 	for index := range page {
 		page[index] = testlibrary.ID("photo", 1+index*2000)
@@ -50,6 +51,9 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		SELECT place_id::text FROM carlina.asset_locations GROUP BY place_id ORDER BY count(*) DESC, place_id LIMIT 1`).Scan(&town); err != nil {
 		t.Fatal(err)
 	}
+	claim := fillQueue(t, library.Pool, user)
+	library.Tidy(t)
+	worker := queue.Worker{Actor: queue.Actor{UserID: user, SessionID: session, CSRFHash: testlibrary.CSRFHash, RequestID: "guard"}, Model: "example"}
 	for _, request := range []struct {
 		name  string
 		limit int
@@ -152,7 +156,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos by meaning in a folder", 55000, byMeaning(`{"all":[{"meaning":"a garden"},{"folder":"` + top + `","subfolders":true}]}`), 200},
 		{"photos like another", 55000, byMeaning(`{"like":"` + page[0] + `"}`), 200},
 		{"search settings of a library", 70000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			repository, err := search.NewRepository(pool, queue(t, pool))
+			repository, err := search.NewRepository(pool, jobQueue(t, pool))
 			if err != nil {
 				return 0, err
 			}
@@ -160,7 +164,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return len(status.Models), err
 		}, 1},
 		{"look for photos without a vector", 45000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			repository, err := search.NewRepository(pool, queue(t, pool))
+			repository, err := search.NewRepository(pool, jobQueue(t, pool))
 			if err != nil {
 				return 0, err
 			}
@@ -171,6 +175,22 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			missing, err := repository.Missing(ctx, models[0], 500)
 			return len(missing), err
 		}, 0},
+		{"the queue, which its page reads all the time", 3500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			entries, err := queue.New(pool, photolist.New(pool), nil).Entries(ctx, user)
+			return len(entries), err
+		}, 1},
+		{"photos of the queue for a model", 2600, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			batch, err := queue.New(pool, photolist.New(pool), nil).Next(ctx, worker, queue.Wanted{Photos: 8, Minutes: 10})
+			return len(batch.Photos), err
+		}, 8},
+		{"what a model says about a photo of the queue", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			caption := "A garden"
+			outcomes, err := queue.New(pool, photolist.New(pool), nil).HandIn(ctx, worker, claim, []queue.Answer{{Number: 1, Caption: &caption, Tags: []string{"Tag 1", "Kite"}}})
+			if err == nil && outcomes[0].State != queue.Stored {
+				err = fmt.Errorf("the answer is %+v", outcomes[0])
+			}
+			return len(outcomes), err
+		}, 1},
 	} {
 		t.Run(request.name, func(t *testing.T) {
 			found := 0
@@ -249,13 +269,39 @@ func suggestions(text string) call {
 	}
 }
 
-func queue(t *testing.T, pool *pgxpool.Pool) *jobs.Repository {
+func jobQueue(t *testing.T, pool *pgxpool.Pool) *jobs.Repository {
 	t.Helper()
 	repository, err := jobs.New(pool, jobs.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return repository
+}
+
+// fillQueue adds an entry with all photos, of which 100,000 are finished. It returns
+// a claim on the next one.
+func fillQueue(t *testing.T, pool *pgxpool.Pool, user string) (claim string) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `
+		WITH entry AS (
+			INSERT INTO carlina.queue_entries (user_id, name, selection, details, language, instructions, condition, facts, size, live, again, turn)
+			VALUES ($1::uuid, 'Everything', '{}', '{caption,tags}', 'en', '', '', '{date,place}', 'medium', FALSE, TRUE, 1)
+			RETURNING entry_id
+		), photo AS (
+			SELECT asset_id, current_revision_id, row_number() OVER (ORDER BY asset_id) AS number FROM carlina.assets
+			WHERE state = 'active' AND library_id IN (SELECT library_id FROM carlina.library_memberships WHERE user_id = $1::uuid)
+		), added AS (
+			INSERT INTO carlina.queue_photos (entry_id, asset_id, position, state, claim_id, number, claimed_until, model, revision_id, finished_at)
+			SELECT entry_id, asset_id, number, CASE WHEN number <= 100000 THEN 'done' WHEN number = 100001 THEN 'claimed' ELSE 'waiting' END,
+				CASE WHEN number <= 100001 THEN gen_random_uuid() END, CASE WHEN number <= 100001 THEN 1 END,
+				CASE WHEN number <= 100001 THEN now() + interval '1 hour' END, CASE WHEN number <= 100001 THEN 'example' END,
+				current_revision_id, CASE WHEN number <= 100000 THEN now() - interval '1 day' END
+			FROM entry, photo RETURNING state, claim_id
+		)
+		SELECT claim_id::text FROM added WHERE state = 'claimed'`, user).Scan(&claim); err != nil {
+		t.Fatal(err)
+	}
+	return claim
 }
 
 // subject is what the search looks for.
