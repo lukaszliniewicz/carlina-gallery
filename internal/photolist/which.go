@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
 
 // Which says which photos a change or a question is about: some by their IDs, or
@@ -178,12 +180,10 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 			SELECT 'photos', '', '', count(*)::integer, COALESCE(sum(revision.byte_length), 0)::bigint
 			FROM chosen JOIN carlina.asset_revisions AS revision USING (revision_id)
 			UNION ALL (
-				SELECT 'tag', given.tag_id::text, COALESCE(tag.label, keyword.path[cardinality(keyword.path)]) AS name, given.photos, 0
-				FROM (SELECT tag_id, count(*)::integer AS photos FROM chosen JOIN carlina.photo_tags USING (asset_id) GROUP BY tag_id) AS given
-				LEFT JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
-				LEFT JOIN carlina.file_keywords AS keyword ON keyword.keyword_id = given.tag_id
-				WHERE tag.node_id IS NOT NULL OR keyword.keyword_id IS NOT NULL
-				ORDER BY given.photos DESC, lower(COALESCE(tag.label, keyword.path[cardinality(keyword.path)])), given.tag_id LIMIT 100
+				SELECT 'tag', (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
+					count(DISTINCT asset_id)::integer AS photos, 0
+				FROM chosen JOIN carlina.photo_tags USING (asset_id) JOIN `+phototags.NamesSQL+` AS tag USING (tag_id)
+				GROUP BY tag.called ORDER BY photos DESC, tag.called LIMIT 100
 			) UNION ALL (
 				SELECT 'album', album.album_id::text, album.name, member.photos, 0
 				FROM (SELECT album_id, count(*)::integer AS photos FROM chosen JOIN carlina.album_photos USING (asset_id) GROUP BY album_id) AS member

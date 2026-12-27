@@ -14,6 +14,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// NamesSQL has the tags that people and AI services use, and the keywords of files.
+// For people, all tags that are "called" the same are one tag, wherever they come
+// from.
+const NamesSQL = `(
+	SELECT library_id, node_id AS tag_id, label AS name, lower(normalize(label, NFC)) AS called, cardinality(ancestors) AS depth, deprecated, FALSE AS from_file
+	FROM carlina.active_tags
+	UNION ALL
+	SELECT library_id, keyword_id, path[cardinality(path)], lower(normalize(path[cardinality(path)], NFC)), cardinality(path), FALSE, TRUE
+	FROM carlina.file_keywords)`
+
 // Refresh brings the table up to date for the given photos. Whoever changes one of
 // the sources calls it in the same transaction, and after another version of a
 // file has become the current one. It writes only what is different.

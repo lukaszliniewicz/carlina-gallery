@@ -28,14 +28,21 @@ type addTags struct {
 }
 
 // removeTags takes away the tags of a person, and hides those that an AI service
-// or the file says.
+// or the file says. It takes all tags of a name.
 type removeTags struct {
 	names []string
 	known libraryTags
 }
 
-// libraryTags are the IDs that a change means in each library.
-type libraryTags map[string][]string
+// libraryTags are the tags that a change means in each library.
+type libraryTags map[string][]wantedTag
+
+type wantedTag struct {
+	// id is the tag that a photo gets.
+	id string
+	// same are all tags of that name, also those of files. For people they are one.
+	same []string
+}
 
 func (tagging *addTags) rules() rules    { return rules{photos: 1000, who: contributors} }
 func (tagging *removeTags) rules() rules { return rules{photos: 1000, who: contributors} }
@@ -52,8 +59,7 @@ func (tagging *removeTags) prepare(ctx context.Context, service *Service, actor 
 
 // findTags says what names and IDs mean in the libraries of the photos. An ID
 // stands for its name in every other library. To add a tag, one of that name is
-// enough, and a new one is made if this person may do it. To remove one, all of
-// that name count.
+// enough, and a new one is made if this person may do it.
 func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []string, add bool) (libraryTags, error) {
 	roles, err := service.lists.Libraries(ctx, actor.UserID, ids)
 	if err != nil {
@@ -62,70 +68,62 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 	known := libraryTags{}
 	for library, role := range roles {
 		if contributors.includes(role) {
-			known[library] = []string{}
+			known[library] = []wantedTag{}
 		}
 	}
 	for _, name := range names {
 		name = norm.NFC.String(strings.TrimSpace(name))
-		home := ""
+		id := ""
 		if isID(name) {
-			id := strings.ToLower(name)
+			id = strings.ToLower(name)
 			err := service.pool.QueryRow(ctx, `
-				SELECT library_id::text, name FROM `+allTagsSQL+` AS tag
-				JOIN carlina.library_memberships AS membership USING (library_id)
-				WHERE tag_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active'`, id, actor.UserID).Scan(&home, &name)
+				SELECT tag.name FROM `+phototags.NamesSQL+` AS tag JOIN carlina.library_memberships AS membership USING (library_id)
+				WHERE tag.tag_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active'`, id, actor.UserID).Scan(&name)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, photolist.ErrNotFound
 			}
 			if err != nil {
 				return nil, err
 			}
-			if _, ok := known[home]; ok {
-				known[home] = append(known[home], id)
-			}
 		}
 		for library := range known {
-			if library == home {
-				continue
-			}
-			found, err := service.tagsNamed(ctx, library, name, add)
+			wanted, err := service.tagNamed(ctx, library, name, id)
 			if err != nil {
 				return nil, err
 			}
-			if add && len(found) == 0 {
+			if add && wanted.id == "" {
 				if !managers.includes(roles[library]) {
 					delete(known, library)
 					continue
 				}
-				id, err := service.newTag(ctx, actor, library, name)
-				if err != nil {
+				if wanted.id, err = service.newTag(ctx, actor, library, name); err != nil {
 					return nil, err
 				}
-				found = []string{id}
+				wanted.same = append(wanted.same, wanted.id)
 			}
-			known[library] = append(known[library], found...)
+			known[library] = append(known[library], wanted)
 		}
-	}
-	for library, ids := range known {
-		slices.Sort(ids)
-		known[library] = slices.Compact(ids)
 	}
 	return known, nil
 }
 
-// allTagsSQL has the tags that people and AI services use, and the keywords of
-// files.
-const allTagsSQL = `(
-	SELECT library_id, node_id AS tag_id, label AS name, cardinality(ancestors) AS depth, deprecated, FALSE AS from_file FROM carlina.active_tags
-	UNION ALL
-	SELECT library_id, keyword_id, path[cardinality(path)], cardinality(path), FALSE, TRUE FROM carlina.file_keywords)`
-
-func (service *Service) tagsNamed(ctx context.Context, library, name string, add bool) ([]string, error) {
+// tagNamed finds the tags of a name in a library. A photo can get the one that
+// somebody has asked for by its ID, or one that is still offered.
+func (service *Service) tagNamed(ctx context.Context, library, name, id string) (wantedTag, error) {
 	rows, _ := service.pool.Query(ctx, `
-		SELECT tag_id::text FROM `+allTagsSQL+` AS tag
-		WHERE library_id = $1::uuid AND lower(name) = lower($2) AND NOT ($3 AND (deprecated OR from_file))
-		ORDER BY name = $2 DESC, depth, tag_id LIMIT CASE WHEN $3 THEN 1 END`, library, name, add)
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+		SELECT tag_id::text, NOT from_file AND (NOT deprecated OR tag_id::text = $3) FROM `+phototags.NamesSQL+` AS tag
+		WHERE library_id = $1::uuid AND called = lower(normalize($2, NFC))
+		ORDER BY tag_id::text = $3 DESC, name = $2 DESC, depth, tag_id`, library, name, id)
+	var wanted wantedTag
+	var found string
+	var usable bool
+	_, err := pgx.ForEachRow(rows, []any{&found, &usable}, func() error {
+		if wanted.same = append(wanted.same, found); usable && wanted.id == "" {
+			wanted.id = found
+		}
+		return nil
+	})
+	return wanted, err
 }
 
 // newTag adds a tag to the group for what is in a photo.
@@ -156,15 +154,15 @@ func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
 	}
 	return batch.changeTags(ctx, tagging.known, func(photo photolist.Seen, now *photoTags) (undo []map[string]any) {
 		var added, back []string
-		chosen := map[string]bool{}
+		chosen, before := map[string]bool{}, maps.Clone(now.own)
 		for _, id := range tagging.asBefore {
 			if index := slices.Index(now.hidden, id); index >= 0 {
 				now.hidden, added = slices.Delete(now.hidden, index, index+1), append(added, id)
 			}
 		}
-		for _, id := range tagging.known[photo.Library] {
-			group := groups[id]
-			if now.own[id] || now.shown[id] || chosen[group] {
+		for _, wanted := range tagging.known[photo.Library] {
+			id, group := wanted.id, groups[wanted.id]
+			if now.own[id] || chosen[group] || slices.ContainsFunc(wanted.same, func(same string) bool { return before[same] || now.shown[same] }) {
 				continue
 			}
 			replaced := ""
@@ -197,15 +195,17 @@ func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
 func (tagging *removeTags) apply(ctx context.Context, batch *batch) error {
 	return batch.changeTags(ctx, tagging.known, func(photo photolist.Seen, now *photoTags) []map[string]any {
 		own, said := []string{}, []string{}
-		for _, id := range tagging.known[photo.Library] {
-			wasOwn := now.own[id]
-			if wasOwn {
-				delete(now.own, id)
-				own = append(own, id)
-			}
-			if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) {
-				now.hidden = append(now.hidden, id)
-				said = append(said, id)
+		for _, wanted := range tagging.known[photo.Library] {
+			for _, id := range wanted.same {
+				wasOwn := now.own[id]
+				if wasOwn {
+					delete(now.own, id)
+					own = append(own, id)
+				}
+				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) {
+					now.hidden = append(now.hidden, id)
+					said = append(said, id)
+				}
 			}
 		}
 		if len(own)+len(said) == 0 {

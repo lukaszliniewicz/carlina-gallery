@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
@@ -157,14 +158,20 @@ func (search *search) album(ctx context.Context, id string) (string, error) {
 	return exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = "+search.argument(id)+"::uuid"), nil
 }
 
+// tag finds the photos with a tag, and with all others of the same name.
 func (search *search) tag(ctx context.Context, id string, below bool, origin string) (string, error) {
 	tags, err := search.ids(ctx, `
-		SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE node_id = $1::uuid AND library_id = ANY($2::uuid[])
+		WITH tag AS MATERIALIZED (
+			SELECT * FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($2::uuid[])
+		), same AS MATERIALIZED (
+			SELECT tag_id FROM tag WHERE called IN (SELECT called FROM tag WHERE tag_id = $1::uuid)
+		)
+		SELECT tag_id::text FROM same
 		UNION
-		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND $1::uuid = ANY(ancestors) AND library_id = ANY($2::uuid[])
+		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])
 		UNION
-		SELECT keyword_id::text FROM carlina.file_keywords
-		WHERE library_id = ANY($2::uuid[]) AND (keyword_id = $1::uuid OR $3 AND ancestors @> ARRAY[$1::uuid])`, id, search.libraries(), below)
+		SELECT keyword_id::text FROM carlina.file_keywords WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])`,
+		id, search.libraries(), below)
 	if err != nil || len(tags) == 0 {
 		return search.gone("tag", id), err
 	}
