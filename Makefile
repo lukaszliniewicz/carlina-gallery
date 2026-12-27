@@ -4,7 +4,7 @@ PYTHON ?= python3
 STATICCHECK_VERSION := v0.8.2
 GOVULNCHECK_VERSION := v1.11.0
 GO_PACKAGES ?= ./cmd/... ./internal/... ./db/...
-DEV_PYTHON_FILES := scripts/dev.py scripts/dev_seed.py scripts/test_dev.py scripts/build_provenance.py scripts/test_dev_build_provenance.py
+DEV_PYTHON_FILES := scripts/dev.py scripts/dev_seed.py scripts/test_dev.py scripts/build_provenance.py scripts/test_dev_build_provenance.py scripts/make_places.py
 VERSION ?= dev
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)

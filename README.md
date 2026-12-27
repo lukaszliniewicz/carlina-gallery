@@ -42,6 +42,13 @@ After a few minutes, open <http://localhost:8088> and create your account.
 folders, set up HTTPS and update. Read it first if the internet can reach your
 machine.
 
+## Data
+
+The names of places come from [GeoNames](https://www.geonames.org) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). I left out districts, put
+well-known places into the local spelling and rounded the positions. The list is part
+of the program, so where your photos were taken never leaves your server.
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome.
