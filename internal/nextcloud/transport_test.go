@@ -13,16 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/safedial"
 )
 
 func TestNewBoundClientBuildsStrictPolicyTransport(t *testing.T) {
 	t.Parallel()
-	client, err := newBoundClient("HTTPS://Cloud.Example.Test:443/", networkPublic, 5*time.Second, boundClientOptions{})
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "HTTPS://Cloud.Example.Test:443/"}, 5*time.Second, boundClientOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := client.ServerURL(); got != "https://cloud.example.test" {
+	if got := client.baseURL.String(); got != "https://cloud.example.test" {
 		t.Fatalf("ServerURL() = %q", got)
 	}
 	transport, ok := client.httpClient.Transport.(*http.Transport)
@@ -40,7 +41,7 @@ func TestNewBoundClientBuildsStrictPolicyTransport(t *testing.T) {
 	}
 }
 
-func TestNewBoundClientRejectsNonProductionOriginsAndPolicies(t *testing.T) {
+func TestNewBoundClientRejectsAnythingButAnHTTPSServer(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		"http://cloud.example.test",
@@ -50,12 +51,9 @@ func TestNewBoundClientRejectsNonProductionOriginsAndPolicies(t *testing.T) {
 		"https://cloud.example.test#fragment",
 		"https://cloud.example.test.",
 	} {
-		if _, err := newBoundClient(raw, networkPublic, 5*time.Second, boundClientOptions{}); !errors.Is(err, errInvalidBoundOrigin) {
-			t.Errorf("newBoundClient(%q) error = %v, want invalid origin", raw, err)
+		if _, err := newBoundClient(nextcloudsettings.Server{URL: raw}, 5*time.Second, boundClientOptions{}); !errors.Is(err, nextcloudsettings.ErrInvalidAddress) {
+			t.Errorf("newBoundClient(%q) error = %v, want an invalid address", raw, err)
 		}
-	}
-	if _, err := newBoundClient("https://cloud.example.test", networkPolicy("unknown"), 5*time.Second, boundClientOptions{}); !errors.Is(err, errInvalidNetworkPolicy) {
-		t.Fatalf("invalid policy error = %v", err)
 	}
 }
 
@@ -65,7 +63,7 @@ func TestBoundDialerResolvesOnceAndDialsValidatedLiteral(t *testing.T) {
 		netip.MustParseAddr("2001:4860:4860::8888"),
 	}}
 	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "https://photos.example.test"}, 5*time.Second, boundClientOptions{
 		Resolver: resolver,
 		Dialer:   dialer,
 	})
@@ -96,7 +94,7 @@ func TestBoundDialerRejectsWrongEffectivePort(t *testing.T) {
 	t.Parallel()
 	resolver := &recordingResolver{addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}
 	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "https://photos.example.test"}, 5*time.Second, boundClientOptions{
 		Resolver: resolver,
 		Dialer:   dialer,
 	})
@@ -111,7 +109,7 @@ func TestBoundDialerRejectsWrongEffectivePort(t *testing.T) {
 		t.Fatalf("wrong-port dial performed work: resolver=%d dialer=%d", resolver.calls(), dialer.calls())
 	}
 
-	client, err = newBoundClient("https://photos.example.test:8443", networkPublic, 5*time.Second, boundClientOptions{
+	client, err = newBoundClient(nextcloudsettings.Server{URL: "https://photos.example.test:8443"}, 5*time.Second, boundClientOptions{
 		Resolver: resolver,
 		Dialer:   dialer,
 	})
@@ -120,7 +118,7 @@ func TestBoundDialerRejectsWrongEffectivePort(t *testing.T) {
 	}
 	_, err = client.httpClient.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "photos.example.test:443")
 	if !errors.Is(err, safedial.ErrMalformed) {
-		t.Fatalf("explicit-origin wrong-port error = %v", err)
+		t.Fatalf("wrong port of an address with a port: error = %v", err)
 	}
 }
 
@@ -131,7 +129,7 @@ func TestBoundDialerRejectsMixedDNSAnswerBeforeDial(t *testing.T) {
 		netip.MustParseAddr("192.168.1.20"),
 	}}
 	dialer := &recordingDialer{}
-	client, err := newBoundClient("https://photos.example.test", networkPublic, 5*time.Second, boundClientOptions{
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "https://photos.example.test"}, 5*time.Second, boundClientOptions{
 		Resolver: resolver,
 		Dialer:   dialer,
 	})
@@ -150,27 +148,27 @@ func TestBoundDialerRejectsMixedDNSAnswerBeforeDial(t *testing.T) {
 func TestBoundDialerRejectsZonesAndLiteralPolicyViolations(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		policy networkPolicy
-		addr   netip.Addr
-		want   error
+		name       string
+		ownNetwork bool
+		addr       netip.Addr
+		want       error
 	}{
-		{name: "zoned", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::1%eth0"), want: safedial.ErrRefused},
-		{name: "public private", policy: networkPublic, addr: netip.MustParseAddr("10.0.0.8"), want: safedial.ErrRefused},
-		{name: "public cgnat", policy: networkPublic, addr: netip.MustParseAddr("100.64.0.8"), want: safedial.ErrRefused},
-		{name: "public documentation", policy: networkPublic, addr: netip.MustParseAddr("2001:db8::8"), want: safedial.ErrRefused},
-		{name: "private loopback", policy: networkPrivateLAN, addr: netip.MustParseAddr("127.0.0.1"), want: safedial.ErrRefused},
-		{name: "private link local", policy: networkPrivateLAN, addr: netip.MustParseAddr("fe80::8"), want: safedial.ErrRefused},
-		{name: "private multicast", policy: networkPrivateLAN, addr: netip.MustParseAddr("ff02::1"), want: safedial.ErrRefused},
-		{name: "private vpn", policy: networkPrivateLAN, addr: netip.MustParseAddr("100.64.0.8"), want: nil},
-		{name: "private rfc1918", policy: networkPrivateLAN, addr: netip.MustParseAddr("192.168.1.8"), want: nil},
-		{name: "private ula", policy: networkPrivateLAN, addr: netip.MustParseAddr("fd12:3456::8"), want: nil},
-		{name: "public global", policy: networkPublic, addr: netip.MustParseAddr("93.184.216.34"), want: nil},
+		{name: "zoned", ownNetwork: true, addr: netip.MustParseAddr("fe80::1%eth0"), want: safedial.ErrRefused},
+		{name: "public private", addr: netip.MustParseAddr("10.0.0.8"), want: safedial.ErrRefused},
+		{name: "public cgnat", addr: netip.MustParseAddr("100.64.0.8"), want: safedial.ErrRefused},
+		{name: "public documentation", addr: netip.MustParseAddr("2001:db8::8"), want: safedial.ErrRefused},
+		{name: "private loopback", ownNetwork: true, addr: netip.MustParseAddr("127.0.0.1"), want: safedial.ErrRefused},
+		{name: "private link local", ownNetwork: true, addr: netip.MustParseAddr("fe80::8"), want: safedial.ErrRefused},
+		{name: "private multicast", ownNetwork: true, addr: netip.MustParseAddr("ff02::1"), want: safedial.ErrRefused},
+		{name: "private vpn", ownNetwork: true, addr: netip.MustParseAddr("100.64.0.8"), want: nil},
+		{name: "private rfc1918", ownNetwork: true, addr: netip.MustParseAddr("192.168.1.8"), want: nil},
+		{name: "private ula", ownNetwork: true, addr: netip.MustParseAddr("fd12:3456::8"), want: nil},
+		{name: "public global", addr: netip.MustParseAddr("93.184.216.34"), want: nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			resolver := &recordingResolver{addresses: []netip.Addr{test.addr}}
 			dialer := &recordingDialer{}
-			client, err := newBoundClient("https://photos.example.test", test.policy, 5*time.Second, boundClientOptions{
+			client, err := newBoundClient(nextcloudsettings.Server{URL: "https://photos.example.test", OwnNetwork: test.ownNetwork}, 5*time.Second, boundClientOptions{
 				Resolver: resolver,
 				Dialer:   dialer,
 			})
@@ -200,7 +198,7 @@ func TestBoundDialerRejectsZonesAndLiteralPolicyViolations(t *testing.T) {
 
 func TestBoundClientRedirectsStayOnHTTPSAuthority(t *testing.T) {
 	t.Parallel()
-	client, err := newBoundClient("https://Cloud.Example.Test:443", networkPublic, 5*time.Second, boundClientOptions{})
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "https://Cloud.Example.Test:443"}, 5*time.Second, boundClientOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +242,7 @@ func TestBoundClientRedirectsStayOnHTTPSAuthority(t *testing.T) {
 
 func TestBoundClientMutationClientsRetainNoFollowBehavior(t *testing.T) {
 	t.Parallel()
-	client, err := newBoundClient("https://cloud.example.test", networkPublic, 5*time.Second, boundClientOptions{})
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "https://cloud.example.test"}, 5*time.Second, boundClientOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

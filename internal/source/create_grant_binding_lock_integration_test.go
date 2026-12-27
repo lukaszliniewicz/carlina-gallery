@@ -426,26 +426,17 @@ func newCreateGrantBindingLockFixture(t *testing.T, ctx context.Context,
 	`, fixture.libraryID, fixture.adminID, fixture.targetUserID); err != nil {
 		t.Fatal(err)
 	}
-	origin := "https://grant-binding-lock-" + suffix + ".test"
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
+	serverURL := "https://grant-binding-lock-" + suffix + ".test"
+	if err := testsupport.SaveNextcloudServer(ctx, pool, serverURL); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, origin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts
-			(user_id, provider, server_url, origin_revision_id, external_subject, login_name)
-		VALUES ($1::uuid, 'nextcloud', $2, $3::uuid, $4, $4)
+			(user_id, provider, server_url, external_subject, login_name)
+		VALUES ($1::uuid, 'nextcloud', $2, $3, $3)
 		RETURNING connector_account_id::text
-	`, fixture.targetUserID, origin, originRevisionID,
+	`, fixture.targetUserID, serverURL,
 		"grant-binding-lock-subject-"+suffix).Scan(&fixture.connectorID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := insertCreateGrantBindingLockCredential(ctx, pool, fixture.connectorID); err != nil {

@@ -41,18 +41,13 @@ type Config struct {
 	DatabaseURL                 string
 	DatabaseMaxConns            int32
 	DatabaseMinConns            int32
-	NextcloudURL                string
 	NextcloudRequestTimeout     time.Duration
-	NextcloudOriginalTimeout    time.Duration
-	NextcloudOriginalMaxBytes   int64
-	// SourceOriginal* are provider-neutral delivery limits. The older
-	// Nextcloud names remain accepted for operator compatibility.
-	SourceOriginalTimeout  time.Duration
-	SourceOriginalMaxBytes int64
-	SourceInputBudgetBytes int64
-	SourceInputObjectLimit int32
-	SourceInputIdleSeconds int32
-	LocalSourceRootsFile   string
+	SourceOriginalTimeout       time.Duration
+	SourceOriginalMaxBytes      int64
+	SourceInputBudgetBytes      int64
+	SourceInputObjectLimit      int32
+	SourceInputIdleSeconds      int32
+	LocalSourceRootsFile        string
 	// PhotoDirectory holds the folders that administrators may add as sources,
 	// one mount each. LocalSourceRootsFile lists them explicitly instead.
 	PhotoDirectory             string
@@ -106,7 +101,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		BrowserUploadSpoolDirectory: filepath.Clean(readString(lookup, "CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY", "var/upload-spool")),
 		ManagedOriginalStoreKey:     readString(lookup, "CARLINA_MANAGED_ORIGINAL_STORE_KEY", "local-originals"),
 		DatabaseURL:                 readString(lookup, "CARLINA_DATABASE_URL", ""),
-		NextcloudURL:                strings.TrimSuffix(readString(lookup, "CARLINA_NEXTCLOUD_URL", ""), "/"),
 		LocalSourceRootsFile:        cleanOptionalPath(readString(lookup, "CARLINA_LOCAL_SOURCE_ROOTS_FILE", "")),
 		PhotoDirectory:              cleanOptionalPath(readString(lookup, "CARLINA_PHOTO_DIRECTORY", "")),
 		CredentialKeyFile:           cleanOptionalPath(readString(lookup, "CARLINA_CREDENTIAL_KEY_FILE", "")),
@@ -143,10 +137,7 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.SemanticSearchConcurrency, err = readInt32(lookup, "CARLINA_SEMANTIC_SEARCH_CONCURRENCY", 2); err != nil {
 		return Config{}, err
 	}
-	if cfg.NextcloudOriginalMaxBytes, err = readInt64(lookup, "CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES", 2<<30); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceOriginalMaxBytes, err = readInt64(lookup, "CARLINA_SOURCE_ORIGINAL_MAX_BYTES", cfg.NextcloudOriginalMaxBytes); err != nil {
+	if cfg.SourceOriginalMaxBytes, err = readInt64(lookup, "CARLINA_SOURCE_ORIGINAL_MAX_BYTES", 2<<30); err != nil {
 		return Config{}, err
 	}
 	if cfg.SourceInputBudgetBytes, err = readInt64(lookup, "CARLINA_SOURCE_INPUT_BUDGET_BYTES", max(int64(4<<30), cfg.SourceOriginalMaxBytes)); err != nil {
@@ -200,10 +191,7 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.NextcloudRequestTimeout, err = readDuration(lookup, "CARLINA_NEXTCLOUD_REQUEST_TIMEOUT", 15*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.NextcloudOriginalTimeout, err = readDuration(lookup, "CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT", 10*time.Minute); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceOriginalTimeout, err = readDuration(lookup, "CARLINA_SOURCE_ORIGINAL_TIMEOUT", cfg.NextcloudOriginalTimeout); err != nil {
+	if cfg.SourceOriginalTimeout, err = readDuration(lookup, "CARLINA_SOURCE_ORIGINAL_TIMEOUT", 10*time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.BrowserUploadTimeout, err = readDuration(lookup, "CARLINA_BROWSER_UPLOAD_TIMEOUT", 30*time.Minute); err != nil {
@@ -308,9 +296,6 @@ func (cfg Config) Validate() error {
 	if cfg.SemanticSearchConcurrency < 1 || cfg.SemanticSearchConcurrency > 32 {
 		return fmt.Errorf("CARLINA_SEMANTIC_SEARCH_CONCURRENCY must be between 1 and 32")
 	}
-	if cfg.NextcloudOriginalMaxBytes < 1 || cfg.NextcloudOriginalMaxBytes > 1<<40 {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_ORIGINAL_MAX_BYTES must be between 1 and %d", int64(1<<40))
-	}
 	if cfg.SourceOriginalMaxBytes < 1 || cfg.SourceOriginalMaxBytes > 1<<40 {
 		return fmt.Errorf("CARLINA_SOURCE_ORIGINAL_MAX_BYTES must be between 1 and %d", int64(1<<40))
 	}
@@ -334,20 +319,11 @@ func (cfg Config) Validate() error {
 	if err := validatePublicURL(cfg.PublicURL); err != nil {
 		return err
 	}
-	if err := validateServiceURL("CARLINA_NEXTCLOUD_URL", cfg.NextcloudURL, cfg.Environment); err != nil {
-		return err
-	}
-	if cfg.NextcloudURL != "" && cfg.DatabaseURL == "" {
-		return fmt.Errorf("CARLINA_DATABASE_URL is required when CARLINA_NEXTCLOUD_URL is configured")
-	}
 	if cfg.PhotoDirectory != "" && (!filepath.IsAbs(cfg.PhotoDirectory) || cfg.LocalSourceRootsFile != "") {
 		return fmt.Errorf("CARLINA_PHOTO_DIRECTORY must be an absolute path and cannot be combined with CARLINA_LOCAL_SOURCE_ROOTS_FILE")
 	}
 	if cfg.LocalSourceRootsFile != "" && cfg.DatabaseURL == "" {
 		return fmt.Errorf("CARLINA_DATABASE_URL is required when CARLINA_LOCAL_SOURCE_ROOTS_FILE is configured")
-	}
-	if cfg.NextcloudURL != "" && cfg.CredentialKeyFile == "" {
-		return fmt.Errorf("CARLINA_CREDENTIAL_KEY_FILE is required when CARLINA_NEXTCLOUD_URL is configured")
 	}
 	if cfg.Environment == "production" {
 		for _, reference := range []struct {
@@ -438,9 +414,6 @@ func (cfg Config) Validate() error {
 	if cfg.ManagedCPUKeyFile != "" && (!filepath.IsAbs(cfg.ManagedCPUKeyFile) || cfg.ManagedCPUKeyFile == string(filepath.Separator)) {
 		return fmt.Errorf("CARLINA_MANAGED_CPU_KEY_FILE must reference an absolute file path")
 	}
-	if cfg.NextcloudOriginalTimeout < 30*time.Second || cfg.NextcloudOriginalTimeout > 24*time.Hour {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_ORIGINAL_TIMEOUT must be between 30s and 24h")
-	}
 	if cfg.SourceOriginalTimeout < 30*time.Second || cfg.SourceOriginalTimeout > 24*time.Hour {
 		return fmt.Errorf("CARLINA_SOURCE_ORIGINAL_TIMEOUT must be between 30s and 24h")
 	}
@@ -468,37 +441,15 @@ func validatePublicURL(value string) error {
 	if value == "" {
 		return nil
 	}
-	parsed, err := parseServiceURL("CARLINA_PUBLIC_URL", value)
-	if err != nil {
-		return err
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("CARLINA_PUBLIC_URL must be an absolute http(s) URL without credentials, query, or fragment")
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
 		return fmt.Errorf("CARLINA_PUBLIC_URL must not contain a path")
 	}
 	return nil
-}
-
-func validateServiceURL(name, value, environment string) error {
-	if value == "" {
-		return nil
-	}
-	parsed, err := parseServiceURL(name, value)
-	if err != nil {
-		return err
-	}
-	if parsed.Scheme != "https" && environment != "development" && environment != "test" {
-		return fmt.Errorf("%s must use https outside development and test", name)
-	}
-	return nil
-}
-
-func parseServiceURL(name, value string) (*url.URL, error) {
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("%s must be an absolute http(s) URL without credentials, query, or fragment", name)
-	}
-	return parsed, nil
 }
 
 func readInt32(lookup LookupEnv, name string, fallback int32) (int32, error) {

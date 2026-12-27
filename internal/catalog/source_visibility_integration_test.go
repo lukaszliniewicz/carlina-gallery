@@ -790,16 +790,12 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		VALUES ($1::uuid, $2::uuid, 'owner', $2::uuid)`, libraryID, fixture.SourceOwnerID); err != nil {
 		t.Fatal(err)
 	}
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, "https://cloud.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts (
-			user_id, provider, server_url, origin_revision_id, external_subject, login_name
-		) VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.test', $2::uuid, $3, $3)
+			user_id, provider, server_url, external_subject, login_name
+		) VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.test', $2, $2)
 		RETURNING connector_account_id::text
-	`, fixture.SourceOwnerID, originRevisionID, "catalog-"+suffix).Scan(&fixture.ConnectorAccountID); err != nil {
+	`, fixture.SourceOwnerID, "catalog-"+suffix).Scan(&fixture.ConnectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `

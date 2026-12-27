@@ -2132,8 +2132,8 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 		return Scan{}, fmt.Errorf("begin source scan reconciliation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if binding == nil || binding.Publish(ctx, transaction) != nil {
-		return Scan{}, ErrConflict
+	if err := publish(ctx, transaction, binding); err != nil {
+		return Scan{}, err
 	}
 	if err := lockDAVScanBinding(ctx, transaction, step.SourceBindingID); err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -2576,8 +2576,11 @@ func (repository *Repository) recordStepFailure(ctx context.Context, step scanSt
 		return fmt.Errorf("begin source scan failure: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if binding != nil && binding.Publish(ctx, transaction) != nil {
-		return ErrConflict
+	// Without a binding nothing has been read from Nextcloud.
+	if binding != nil {
+		if err := publish(ctx, transaction, binding); err != nil {
+			return err
+		}
 	}
 	if err := lockDAVDenialScope(ctx, transaction, step.GrantID, step.ConnectorID, failure.ReauthorizeConnector); err != nil {
 		return err
@@ -2861,8 +2864,8 @@ func (repository *Repository) denyOriginalAuthority(ctx context.Context, target 
 		return fmt.Errorf("begin original access denial: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if binding == nil || binding.Publish(ctx, transaction) != nil {
-		return ErrConflict
+	if err := publish(ctx, transaction, binding); err != nil {
+		return err
 	}
 	if err := lockDAVDenialScope(ctx, transaction, target.GrantID, target.ConnectorID, connectorWide); err != nil {
 		return err
@@ -2910,8 +2913,8 @@ func (repository *Repository) invalidateOriginal(ctx context.Context, target ori
 		return fmt.Errorf("begin source original invalidation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if binding == nil || binding.Publish(ctx, transaction) != nil {
-		return ErrConflict
+	if err := publish(ctx, transaction, binding); err != nil {
+		return err
 	}
 	if err := lockDAVScanBinding(ctx, transaction, target.GrantID); err != nil {
 		return err

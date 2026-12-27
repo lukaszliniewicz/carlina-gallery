@@ -19,7 +19,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // These tests deliberately use only the albums repository boundary and direct
@@ -40,7 +39,7 @@ func openAlbumsAcceptance(t *testing.T) (context.Context, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err = database.ApplyMigrationsWithPhases(ctx, pool, nil); err != nil {
+	if _, err = database.ApplyMigrations(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, pool
@@ -416,11 +415,7 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role,created_by) VALUES($1::uuid,$2::uuid,'owner',$2::uuid)`, libraryID, ownerID); err != nil {
 		t.Fatal(err)
 	}
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://cloud.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://cloud.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, ownerID, originRevisionID, "albums-source-"+suffix).Scan(&connectorID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://cloud.example.test',$2,$2) RETURNING connector_account_id::text`, ownerID, "albums-source-"+suffix).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connectorID); err != nil {

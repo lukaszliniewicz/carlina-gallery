@@ -324,16 +324,12 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 	if _, err := transaction.Exec(ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
 		t.Fatal(err)
 	}
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, "https://replay.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts (
-			user_id, provider, server_url, origin_revision_id, external_subject, login_name, display_name
+			user_id, provider, server_url, external_subject, login_name, display_name
 		)
-		VALUES ($1::uuid, 'nextcloud', 'https://replay.example.test', $2::uuid, 'replay-user', 'replay-login', 'Replay Nextcloud')
-		RETURNING connector_account_id::text`, fixture.userID, originRevisionID).Scan(&fixture.connectorID); err != nil {
+		VALUES ($1::uuid, 'nextcloud', 'https://replay.example.test', 'replay-user', 'replay-login', 'Replay Nextcloud')
+		RETURNING connector_account_id::text`, fixture.userID).Scan(&fixture.connectorID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `

@@ -9,7 +9,7 @@ import (
 )
 
 // testNextcloudMutationPublication is deliberately test-only. Production DAV
-// adapters must return the source-owned exact-origin witness instead.
+// adapters return the publication of package source instead.
 type testNextcloudMutationPublication struct{}
 
 func (testNextcloudMutationPublication) Publish(context.Context, pgx.Tx) error { return nil }

@@ -655,11 +655,7 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var source sourcePreferenceAuthority
 	var connectorID, bindingID, scanID, sourceObjectID, sourceBlobID, inspectionJobID, materializationJobID string
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://preferences.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://preferences.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, fixture.Actor.UserID, originRevisionID, "preferences-"+fixture.AssetID).Scan(&connectorID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://preferences.example.test',$2,$2) RETURNING connector_account_id::text`, fixture.Actor.UserID, "preferences-"+fixture.AssetID).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connectorID); err != nil {

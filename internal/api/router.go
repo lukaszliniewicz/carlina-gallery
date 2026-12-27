@@ -66,6 +66,7 @@ type Dependencies struct {
 	Admin                   identity.AdministrationService
 	Onboarding              identity.OnboardingService
 	Nextcloud               nextcloud.Service
+	NextcloudSettings       NextcloudSettings
 	Sources                 source.Service
 	Gallery                 catalog.GalleryService
 	SemanticSearch          search.QueryService
@@ -177,12 +178,12 @@ func New(dependencies Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/v1/version", func(writer http.ResponseWriter, _ *http.Request) {
 		writeJSON(writer, http.StatusOK, dependencies.Build)
 	})
-	mux.HandleFunc("GET /api/v1/config/public", func(writer http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/v1/config/public", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{
 			"product_name":                            config.ProductName,
 			"environment":                             dependencies.Config.Environment,
 			"authentication_enabled":                  dependencies.Identity != nil,
-			"nextcloud_linking_enabled":               dependencies.Identity != nil && dependencies.Nextcloud != nil,
+			"nextcloud_linking_enabled":               nextcloudEnabled(request, dependencies),
 			"source_management_enabled":               dependencies.Identity != nil && dependencies.Sources != nil,
 			"gallery_enabled":                         dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":                  dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
@@ -213,6 +214,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerMembershipAdministrationRoutes(mux, dependencies)
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
+	registerNextcloudSettingsRoutes(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -95,24 +95,9 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteServer := "https://cloud.example.test"
-	originFixtureTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	remoteRevisionID, err := testsupport.EnsureNextcloudOriginActive(ctx, originFixtureTransaction, remoteServer)
-	if err != nil {
-		_ = originFixtureTransaction.Rollback(ctx)
-		t.Fatalf("ensure active Nextcloud origin fixture: %v", err)
-	}
-	if err := originFixtureTransaction.Commit(ctx); err != nil {
-		t.Fatalf("commit active Nextcloud origin fixture: %v", err)
-	}
-	remoteFence, err := nextcloudorigin.ResolvePinned(ctx, pool, remoteRevisionID)
-	if err != nil {
-		t.Fatalf("resolve active Nextcloud origin fixture: %v", err)
-	}
+	server := fixedNextcloudServer(remoteServer)
 	pendingPassword := []byte("nextcloud pending cleanup password")
-	if err := repository.EnqueueNextcloudCredentialCleanup(ctx, remoteRevisionID, remoteServer, "cleanup-user",
+	if err := repository.EnqueueNextcloudCredentialCleanup(ctx, remoteServer, false, "cleanup-user",
 		pendingPassword, "integration_cleanup"); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +106,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("pending Nextcloud cleanup = %+v, %v", cleanups, err)
 	}
 	testCleanupIDs = append(testCleanupIDs, cleanups[0].CleanupID)
-	if err := repository.RecordNextcloudCredentialCleanupFailure(ctx, remoteFence, cleanups[0].CleanupID, "remote_delete_failed"); err != nil {
+	if err := repository.RecordNextcloudCredentialCleanupFailure(ctx, cleanups[0].CleanupID, "remote_delete_failed"); err != nil {
 		t.Fatal(err)
 	}
 	var cleanupAttempts int
@@ -133,10 +118,10 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		cleanupAttempts != 1 || !cleanupRetained {
 		t.Fatalf("cleanup after a failure attempts=%d retained=%t error=%v", cleanupAttempts, cleanupRetained, err)
 	}
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, cleanups[0].CleanupID); err != nil {
+	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, cleanups[0].CleanupID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, remoteFence, cleanups[0].CleanupID); err != nil {
+	if err := repository.MarkNextcloudCredentialCleanupComplete(ctx, cleanups[0].CleanupID); err != nil {
 		t.Fatalf("idempotent cleanup completion = %v", err)
 	}
 	var cleanupCleared bool
@@ -222,7 +207,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("ResolveMapAccess() = %+v, %v", scope, err)
 	}
 
-	cancelLoginFlow, cancelLoginSecret, err := repository.CreateNextcloudFlow(ctx, nil, remoteFence, remoteServer,
+	cancelLoginFlow, cancelLoginSecret, err := repository.CreateNextcloudFlow(ctx, nil, server,
 		remoteServer+"/login/v2/flow/cancel-login", remoteServer+"/login/v2/poll",
 		[]byte("nextcloud-integration-poll-token-cancel-login"), "integration-"+suffix)
 	if err != nil {
@@ -261,7 +246,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 			cancelledState, cancelledCompleted, cancelledCleared, err)
 	}
 
-	cancelLinkFlow, cancelLinkSecret, err := repository.CreateNextcloudFlow(ctx, &resolved, remoteFence, remoteServer,
+	cancelLinkFlow, cancelLinkSecret, err := repository.CreateNextcloudFlow(ctx, &resolved, server,
 		remoteServer+"/login/v2/flow/cancel-link", remoteServer+"/login/v2/poll",
 		[]byte("nextcloud-integration-poll-token-cancel-link"), "integration-"+suffix)
 	if err != nil {
@@ -282,7 +267,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	}
 
 	remotePassword := []byte("nextcloud integration app password one")
-	linkFlow, linkBrowserSecret, err := repository.CreateNextcloudFlow(ctx, &resolved, remoteFence, remoteServer,
+	linkFlow, linkBrowserSecret, err := repository.CreateNextcloudFlow(ctx, &resolved, server,
 		remoteServer+"/login/v2/flow/link", remoteServer+"/login/v2/poll",
 		[]byte("nextcloud-integration-poll-token-link"), "integration-"+suffix)
 	if err != nil {
@@ -296,7 +281,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if err != nil || string(linkPoll.PollToken) != "nextcloud-integration-poll-token-link" || linkPoll.Intent != NextcloudFlowIntentLink {
 		t.Fatalf("AcquireNextcloudFlow(link) = %+v, %v", linkPoll, err)
 	}
-	connector, issuedExternal, err := repository.CompleteNextcloudFlow(ctx, remoteFence, linkPoll, NextcloudAccountInput{
+	connector, issuedExternal, err := repository.CompleteNextcloudFlow(ctx, server, linkPoll, NextcloudAccountInput{
 		ServerURL: remoteServer, UserID: "nc-admin-" + suffix, LoginName: "admin@example.test",
 		DisplayName: "Nextcloud Admin", Email: "ADMIN@EXAMPLE.TEST",
 		Capabilities: map[string]any{"version": map[string]any{"major": 34}},
@@ -318,7 +303,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	// Login Flow v2's app-password alternative can transfer the same remote
 	// token again. It must authenticate without retiring that still-active token
 	// or scheduling it for remote deletion.
-	sameFlow, sameBrowserSecret, err := repository.CreateNextcloudFlow(ctx, nil, remoteFence, remoteServer,
+	sameFlow, sameBrowserSecret, err := repository.CreateNextcloudFlow(ctx, nil, server,
 		remoteServer+"/login/v2/flow/same", remoteServer+"/login/v2/poll",
 		[]byte("nextcloud-integration-poll-token-same"), "integration-"+suffix)
 	if err != nil {
@@ -330,7 +315,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("AcquireNextcloudFlow(same credential) = %+v, %v", samePoll, err)
 	}
 	samePassword := []byte("nextcloud integration app password one")
-	connector, sameIssuedSession, err := repository.CompleteNextcloudFlow(ctx, remoteFence, samePoll, NextcloudAccountInput{
+	connector, sameIssuedSession, err := repository.CompleteNextcloudFlow(ctx, server, samePoll, NextcloudAccountInput{
 		ServerURL: remoteServer, UserID: "nc-admin-" + suffix, LoginName: "admin@example.test",
 		DisplayName: "Nextcloud Admin", Email: "admin@example.test",
 		Capabilities: map[string]any{"version": map[string]any{"major": 34}},
@@ -352,7 +337,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loginFlow, loginBrowserSecret, err := repository.CreateNextcloudFlow(ctx, nil, remoteFence, remoteServer,
+	loginFlow, loginBrowserSecret, err := repository.CreateNextcloudFlow(ctx, nil, server,
 		remoteServer+"/login/v2/flow/login", remoteServer+"/login/v2/poll",
 		[]byte("nextcloud-integration-poll-token-login"), "integration-"+suffix)
 	if err != nil {
@@ -364,7 +349,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("AcquireNextcloudFlow(login) = %+v, %v", loginPoll, err)
 	}
 	rotatedPassword := []byte("nextcloud integration app password two")
-	connector, issuedExternal, err = repository.CompleteNextcloudFlow(ctx, remoteFence, loginPoll, NextcloudAccountInput{
+	connector, issuedExternal, err = repository.CompleteNextcloudFlow(ctx, server, loginPoll, NextcloudAccountInput{
 		ServerURL: remoteServer, UserID: "nc-admin-" + suffix, LoginName: "admin@example.test",
 		DisplayName: "Nextcloud Admin", Email: "admin@example.test",
 		Capabilities: map[string]any{"version": map[string]any{"major": 34}},
@@ -386,10 +371,10 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		string(retiredCredentials[0].AppPassword) != "nextcloud integration app password one" {
 		t.Fatalf("retired credential after rotation = %+v, %v", retiredCredentials, err)
 	}
-	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, remoteFence, retiredCredentials[0].CredentialID); err != nil {
+	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, retiredCredentials[0].CredentialID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, remoteFence, retiredCredentials[0].CredentialID); err != nil {
+	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, retiredCredentials[0].CredentialID); err != nil {
 		t.Fatalf("idempotent retired credential revocation = %v", err)
 	}
 	var revokedCredentialCleared bool
@@ -560,7 +545,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		string(retiredCredentials[0].AppPassword) != "nextcloud integration app password two" {
 		t.Fatalf("retired credential after disconnect = %+v, %v", retiredCredentials, err)
 	}
-	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, remoteFence, retiredCredentials[0].CredentialID); err != nil {
+	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, retiredCredentials[0].CredentialID); err != nil {
 		t.Fatal(err)
 	}
 	clearRetiredCredentials(retiredCredentials)
@@ -584,16 +569,16 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	}
 	var externalIdentityID string
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO carlina.external_identities (user_id, provider, origin_revision_id, issuer, subject)
-		VALUES ($1::uuid, 'nextcloud', $2::uuid, $3, $4)
-		RETURNING identity_id::text`, admin.ID, remoteRevisionID, remoteServer, "admin-"+suffix).Scan(&externalIdentityID); err != nil {
+		INSERT INTO carlina.external_identities (user_id, provider, issuer, subject)
+		VALUES ($1::uuid, 'nextcloud', $2, $3)
+		RETURNING identity_id::text`, admin.ID, remoteServer, "admin-"+suffix).Scan(&externalIdentityID); err != nil {
 		t.Fatal(err)
 	}
 	_, err = pool.Exec(ctx, `
 		INSERT INTO carlina.connector_accounts
-			(user_id, external_identity_id, provider, origin_revision_id, server_url, external_subject, login_name)
-		VALUES ($1::uuid, $2::uuid, 'nextcloud', $3::uuid, $4, $5, $5)`,
-		viewer.ID, externalIdentityID, remoteRevisionID, remoteServer, "viewer-"+suffix)
+			(user_id, external_identity_id, provider, server_url, external_subject, login_name)
+		VALUES ($1::uuid, $2::uuid, 'nextcloud', $3, $4, $4)`,
+		viewer.ID, externalIdentityID, remoteServer, "viewer-"+suffix)
 	assertForeignKeyViolation(t, err, "cross-user connector identity")
 	_, err = pool.Exec(ctx, `
 		INSERT INTO carlina.map_filter_tokens
@@ -660,3 +645,10 @@ func ExampleDefaultArgon2Parameters() {
 	fmt.Printf("memory=%d KiB iterations=%d parallelism=%d\n", parameters.Memory, parameters.Iterations, parameters.Parallelism)
 	// Output: memory=65536 KiB iterations=3 parallelism=1
 }
+
+// fixedNextcloudServer stands for a server whose address nobody changes.
+type fixedNextcloudServer string
+
+func (server fixedNextcloudServer) URL() string { return string(server) }
+
+func (fixedNextcloudServer) Publish(context.Context, pgx.Tx) error { return nil }

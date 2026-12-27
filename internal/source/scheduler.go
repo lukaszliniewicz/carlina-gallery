@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 const (
@@ -56,7 +57,8 @@ func (repository *Repository) scheduleReconciliations(ctx context.Context, inter
 		  AND (current_job.job_id IS NULL OR current_job.state IN ('succeeded', 'dead', 'cancelled'))
 		  AND ((binding.kind = 'local_readonly' AND binding.runtime_available) OR (
 			binding.kind = 'nextcloud_dav' AND g.state IN ('active', 'inaccessible') AND c.provider = 'nextcloud'
-			AND c.state = 'active' AND c.user_id = binding.created_by
+			AND c.state = 'active' AND c.server_url = `+nextcloudsettings.SavedAddressSQL+`
+			AND c.user_id = binding.created_by
 			AND EXISTS (
 				SELECT 1 FROM carlina.connector_credentials AS credential
 				WHERE credential.connector_account_id = c.connector_account_id

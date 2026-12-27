@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 const maximumHistory = 20
@@ -351,7 +352,7 @@ func authorize(ctx context.Context, tx pgx.Tx, actor Actor, id string, lock bool
 		// The browser receives only this boolean. The full source identity and
 		// capability proof remain private to the authoritative Apply query.
 		var mutable bool
-		e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM carlina.source_assets sa JOIN carlina.source_objects so ON so.source_object_id=sa.source_object_id AND so.source_binding_id=sa.source_binding_id AND so.library_id=sa.library_id JOIN carlina.source_bindings sb ON sb.source_binding_id=sa.source_binding_id AND sb.library_id=sa.library_id AND sb.kind='nextcloud_dav' JOIN carlina.source_grants sg ON sg.source_grant_id=sa.source_grant_id AND sg.connector_account_id=sa.connector_account_id AND sg.library_id=sa.library_id JOIN carlina.connector_accounts ca ON ca.connector_account_id=sa.connector_account_id JOIN carlina.connector_credentials cc ON cc.connector_account_id=ca.connector_account_id AND cc.secret_kind='app_password' AND cc.state='active' WHERE sa.asset_id=$1::uuid AND sa.library_id=$2::uuid AND so.identity_kind='fileid' AND so.state='active' AND so.mutation_state IN ('active','trashed') AND NOT so.is_collection AND position('D' in upper(coalesce(so.permissions,'')))>0 AND sb.state='active' AND sb.runtime_available AND sg.state='active' AND sg.grant_revision=sb.authority_revision AND ca.state='active' AND ca.user_id=$3::uuid AND coalesce(ca.capabilities #>> '{files,undelete}','false')='true')`, a.assetID, a.libraryID, actor.UserID).Scan(&mutable)
+		e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM carlina.source_assets sa JOIN carlina.source_objects so ON so.source_object_id=sa.source_object_id AND so.source_binding_id=sa.source_binding_id AND so.library_id=sa.library_id JOIN carlina.source_bindings sb ON sb.source_binding_id=sa.source_binding_id AND sb.library_id=sa.library_id AND sb.kind='nextcloud_dav' JOIN carlina.source_grants sg ON sg.source_grant_id=sa.source_grant_id AND sg.connector_account_id=sa.connector_account_id AND sg.library_id=sa.library_id JOIN carlina.connector_accounts ca ON ca.connector_account_id=sa.connector_account_id JOIN carlina.connector_credentials cc ON cc.connector_account_id=ca.connector_account_id AND cc.secret_kind='app_password' AND cc.state='active' WHERE sa.asset_id=$1::uuid AND sa.library_id=$2::uuid AND so.identity_kind='fileid' AND so.state='active' AND so.mutation_state IN ('active','trashed') AND NOT so.is_collection AND position('D' in upper(coalesce(so.permissions,'')))>0 AND sb.state='active' AND sb.runtime_available AND sg.state='active' AND sg.grant_revision=sb.authority_revision AND ca.state='active' AND ca.server_url=`+nextcloudsettings.SavedAddressSQL+` AND ca.user_id=$3::uuid AND coalesce(ca.capabilities #>> '{files,undelete}','false')='true')`, a.assetID, a.libraryID, actor.UserID).Scan(&mutable)
 		if e != nil {
 			return asset{}, e
 		}

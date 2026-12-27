@@ -21,6 +21,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -87,6 +88,7 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		WHERE binding.kind = 'nextcloud_dav' AND binding.state = 'active' AND binding.runtime_available
 		  AND source_grant.state = 'active' AND source_grant.grant_revision = binding.authority_revision
 		  AND connector.provider = 'nextcloud' AND connector.state = 'active'
+		  AND connector.server_url = `+nextcloudsettings.SavedAddressSQL+`
 		  AND connector.user_id = $1::uuid
 		  AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
 		  AND EXISTS (
@@ -154,7 +156,7 @@ func (repository *Repository) resolveNextcloudUploadPublication(ctx context.Cont
 }
 
 func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject, requestID string, publication OriginPublication,
+	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject, requestID string, publication NextcloudPublication,
 ) (NextcloudUploadReconcileResult, error) {
 	bindingID, err := validateNextcloudUploadTarget(target)
 	if err != nil {
@@ -165,8 +167,8 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 		return NextcloudUploadReconcileResult{}, fmt.Errorf("begin Nextcloud upload reconciliation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if publication.Publish(ctx, transaction) != nil {
-		return NextcloudUploadReconcileResult{}, ErrConflict
+	if err := publication.Publish(ctx, transaction); err != nil {
+		return NextcloudUploadReconcileResult{}, fmt.Errorf("%w: %w", ErrConflict, err)
 	}
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, $2))`,
 		target.SourceBindingID+":"+target.FinalPath, nextcloudUploadAdvisorySeed); err != nil {
@@ -289,6 +291,7 @@ func (repository *Repository) lockNextcloudUploadAuthority(ctx context.Context, 
 		  AND source_grant.state = 'active' AND source_grant.grant_revision = binding.authority_revision
 		  AND connector.provider = 'nextcloud' AND connector.user_id = $2::uuid
 		  AND connector.state = 'active' AND user_record.state = 'active'
+		  AND connector.server_url = `+nextcloudsettings.SavedAddressSQL+`
 		  AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
 		  AND EXISTS (
 			SELECT 1 FROM carlina.connector_credentials AS credential

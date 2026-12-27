@@ -22,12 +22,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
@@ -403,10 +403,6 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err := database.RequireCurrent(ctx, pool); err != nil {
 		return err
 	}
-	nextcloudRuntime, err := sourceconfig.ReadSupported(ctx, pool, cfg.NextcloudURL)
-	if err != nil {
-		return fmt.Errorf("source worker Nextcloud runtime authority is unavailable: %w", err)
-	}
 	if strings.TrimSpace(cfg.CredentialKeyFile) == "" {
 		return errors.New("source worker credential key is unavailable")
 	}
@@ -430,14 +426,12 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare source worker identity repository: %w", err)
 	}
-	var nextcloudOriginGate *nextcloud.OriginGate
-	if nextcloudRuntime.Active {
-		nextcloudOriginGate, err = nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, nextcloudRuntime.OriginRevisionID)
-		if err != nil {
-			return fmt.Errorf("prepare source worker Nextcloud origin gate: %w", err)
-		}
-		defer nextcloudOriginGate.Close() //nolint:errcheck
+	nextcloudServers, err := nextcloud.NewServers(
+		nextcloudsettings.New(settings.NewRecords(pool), identityRepository), cfg.NextcloudRequestTimeout)
+	if err != nil {
+		return fmt.Errorf("prepare source worker Nextcloud connection: %w", err)
 	}
+	defer nextcloudServers.Close()
 	sourceRepository, err := gallerysource.NewRepository(pool)
 	if err != nil {
 		return err
@@ -462,12 +456,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
 		SourceInputAdmission:        cacher,
 	}
-	var materializer *gallerysource.Coordinator
-	if nextcloudOriginGate != nil {
-		materializer, err = gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)
-	} else {
-		materializer, err = gallerysource.NewCoordinatorWithOptions(sourceRepository, nil, nil, options)
-	}
+	materializer, err := gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)
 	if err != nil {
 		return fmt.Errorf("prepare source materializer: %w", err)
 	}

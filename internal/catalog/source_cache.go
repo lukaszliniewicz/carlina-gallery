@@ -74,14 +74,13 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		return SourceCacheResult{}, fmt.Errorf("begin source cache attachment: %w", err)
 	}
 	defer rollback(transaction)
-	// A remote read is only publishable while the exact origin witness remains
-	// current. Do this before the canonical source-binding lock: OriginGate
-	// revalidation holds its origin-head share lock for this transaction, and
-	// source authority transitions take that lock before their binding graph.
-	// Local materialization intentionally carries no witness.
+	// What was read from Nextcloud may only be stored while its server is still
+	// the saved one. This has to come before the lock on the binding, because a
+	// change of the server takes its locks in that order. A local file has no
+	// publication.
 	if cached.Publication != nil {
 		if err := cached.Publication.Publish(ctx, transaction); err != nil {
-			return SourceCacheResult{}, fmt.Errorf("%w: revalidate remote source cache publication: %v", ErrSourceAuthorityLost, err)
+			return SourceCacheResult{}, fmt.Errorf("%w: publish remote source cache: %w", ErrSourceAuthorityLost, err)
 		}
 	}
 	var storeID, backendKey, storeKind, storeState string

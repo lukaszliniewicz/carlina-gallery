@@ -133,19 +133,10 @@ func TestCommandsCheckTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 			t.Fatalf("source worker %s count = %d, want exactly one", call, count)
 		}
 	}
-	if strings.Contains(sourceWorker, "nextcloud.NewClient(") {
-		t.Fatal("source worker retains a raw Nextcloud client construction")
-	}
-	if count := strings.Count(sourceWorker, "nextcloud.NewOriginGate("); count != 1 {
-		t.Fatalf("source worker nextcloud.NewOriginGate count = %d, want exactly one", count)
-	}
 	assertGallerydSourceOrder(t, sourceWorker,
 		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})",
 		"identity.NewWithOptions(",
-		"nextcloud.NewOriginGate(pool, cfg.NextcloudRequestTimeout, nextcloudRuntime.OriginRevisionID)",
-		"gallerysource.NewRepository(",
-		"gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudOriginGate, options)",
 	)
 	mediaWorker := gallerydFunctionSource(t, string(workerSource), "func runMediaWorker(", "func runSourceWorker(")
 	if strings.Contains(mediaWorker, "encryptionkey.Load(") {

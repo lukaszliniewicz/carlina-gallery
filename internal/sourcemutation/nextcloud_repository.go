@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 // nextcloudTarget is deliberately package-private. It contains private DAV
@@ -86,7 +87,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		  AND sm.state='cached' AND sm.revision_id=a.current_revision_id AND sm.source_etag=so.etag AND sm.source_byte_length=so.content_length AND sm.source_media_type=so.media_type
 		  AND sm.source_name=so.name AND sm.source_modified_at IS NOT DISTINCT FROM so.modified_at
 		  AND sb.state='active' AND sb.runtime_available AND sg.state='active' AND sg.grant_revision=sb.authority_revision
-		  AND sd.action='include' AND ca.user_id=$4::uuid AND ca.state='active'
+		  AND sd.action='include' AND ca.user_id=$4::uuid AND ca.state='active' AND ca.server_url=`+nextcloudsettings.SavedAddressSQL+`
 		  AND owner_user.state='active' AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor')
 		  AND actor_user.state='active' AND actor_membership.state='active' AND actor_membership.role IN ('owner','manager','contributor')
 		  AND credential.state='active' AND position('D' in upper(coalesce(so.permissions,'')))>0

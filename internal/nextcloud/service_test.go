@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 func TestCoordinatorStartAndPendingPollKeepRemoteSecretsServerSide(t *testing.T) {
@@ -68,38 +69,75 @@ func TestCoordinatorCancelsFlowWithoutRemoteCall(t *testing.T) {
 	}
 }
 
-func TestCoordinatorBindsDefaultThenExactFlowPin(t *testing.T) {
+func TestCoordinatorPollsTheServerThatStartedTheFlow(t *testing.T) {
 	t.Parallel()
-	client := &fakeProtocol{serverURL: "https://cloud.example.test", remoteFlow: RemoteFlow{
-		LoginURL: "https://cloud.example.test/login", PollURL: "https://cloud.example.test/poll",
-		PollToken: []byte("01234567890123456789012345678901"),
-	}, pollErr: ErrPending}
-	binder := &recordingOriginBinder{client: client, defaultID: "00000000-0000-4000-8000-000000000010"}
-	store := &fakeStore{}
-	store.create = func(_ context.Context, _ *identity.Session, server, loginURL, pollURL string, token []byte, _ string) (identity.NextcloudFlow, string, error) {
-		return identity.NextcloudFlow{ID: testFlowID, Intent: identity.NextcloudFlowIntentLogin, LoginURL: loginURL}, testBrowserSecret, nil
-	}
-	store.acquire = func(context.Context, *identity.Session, string, string) (identity.NextcloudPoll, error) {
+	client := &fakeProtocol{serverURL: "https://new.example.test", pollErr: ErrPending}
+	password := []byte("abcdefghijklmnopqrstuvwxyzABCDEF")
+	store := &fakeStore{acquire: func(context.Context, *identity.Session, string, string) (identity.NextcloudPoll, error) {
 		return identity.NextcloudPoll{FlowID: testFlowID, Intent: identity.NextcloudFlowIntentLogin,
-			OriginRevisionID: "00000000-0000-4000-8000-000000000011", ExpectedServerURL: client.serverURL,
-			PollURL: client.serverURL + "/poll", PollToken: []byte("abcdefghijklmnopqrstuvwxyzABCDEF")}, nil
+			ExpectedServerURL: "https://old.example.test", PollURL: "https://old.example.test/poll", PollToken: password}, nil
+	}}
+	_, err := newTestCoordinator(t, store, client).PollFlow(t.Context(), nil, testFlowID, testBrowserSecret, "browser", "request")
+	if !errors.Is(err, nextcloudsettings.ErrChanged) || client.polled != 0 || !allZero(password) {
+		t.Fatalf("PollFlow() = %v after %d polls, token cleared: %t", err, client.polled, allZero(password))
 	}
-	coordinator, err := newCoordinator(store, binder, slog.New(slog.NewTextHandler(io.Discard, nil)), 1)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestCoordinatorGivesUpOnTheOldServerOnly(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, server string
+		attempts     int
+		want         string
+	}{
+		{"old server, early", "https://old.example.test", oldServerAttempts - 2, "retry"},
+		{"old server, last attempt", "https://old.example.test", oldServerAttempts - 1, "give up"},
+		{"saved server, after many attempts", "https://cloud.example.test", 500, "retry"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			got := ""
+			store := &fakeStore{
+				pending: func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error) {
+					return []identity.PendingNextcloudCredentialCleanup{{CleanupID: "cleanup", ServerURL: test.server,
+						LoginName: "nc-user", AppPassword: []byte("old-app-password"), AttemptCount: test.attempts}}, nil
+				},
+				recordFail: func(context.Context, string, string) error { got += "retry"; return nil },
+				abandon:    func(context.Context, string) error { got += "give up"; return nil },
+			}
+			client := &fakeProtocol{serverURL: "https://cloud.example.test", deleteErr: errors.New("not reachable")}
+			if _, failures, err := newTestCoordinator(t, store, client).cleanupPending(t.Context(), 10); err != nil || failures != 1 || got != test.want {
+				t.Fatalf("cleanupPending() = %d failures, %v, then %q, want %q", failures, err, got, test.want)
+			}
+		})
 	}
-	if _, err := coordinator.StartFlow(context.Background(), nil, "request"); err != nil {
+}
+
+func TestCoordinatorLeavesTheServerAloneWhileNextcloudIsOff(t *testing.T) {
+	t.Parallel()
+	client := &fakeProtocol{}
+	store := &fakeStore{
+		revoke: func(context.Context, identity.Session, string, string) error { return nil },
+		retired: func(context.Context, string, int) ([]identity.RetiredConnectorCredential, error) {
+			return []identity.RetiredConnectorCredential{{CredentialID: testCredentialID, ServerURL: "https://cloud.example.test",
+				LoginName: "nc-user", AppPassword: []byte("retired-app-password")}}, nil
+		},
+		pending: func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error) {
+			t.Error("a cleanup was loaded")
+			return nil, nil
+		},
+	}
+	coordinator := newTestCoordinator(t, store, client)
+	if _, err := coordinator.StartFlow(t.Context(), nil, "request"); !errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
 		t.Fatalf("StartFlow() = %v", err)
 	}
-	result, err := coordinator.PollFlow(context.Background(), nil, testFlowID, testBrowserSecret, "browser", "request")
-	if err != nil || !result.Pending {
-		t.Fatalf("PollFlow() = %+v, %v", result, err)
+	result, err := coordinator.Disconnect(t.Context(), identity.Session{}, testConnectorID, "request")
+	if err != nil || !result.RemoteCleanupPending {
+		t.Fatalf("Disconnect() = %+v, %v", result, err)
 	}
-	if got, want := binder.defaultCalls, 1; got != want {
-		t.Fatalf("default binds = %d, want %d", got, want)
-	}
-	if got, want := binder.pinned, []string{"00000000-0000-4000-8000-000000000011"}; len(got) != len(want) || got[0] != want[0] {
-		t.Fatalf("pinned binds = %v, want %v", got, want)
+	coordinator.runCleanupPass(t.Context())
+	if client.deleted != 0 {
+		t.Fatalf("%d requests reached the server", client.deleted)
 	}
 }
 
@@ -241,14 +279,15 @@ type fakeProtocol struct {
 	verifyErr   error
 	deleteErr   error
 	deleted     int
+	polled      int
 	onDelete    func()
 }
 
-func (client *fakeProtocol) ServerURL() string { return client.serverURL }
 func (client *fakeProtocol) StartFlow(context.Context) (RemoteFlow, error) {
 	return client.remoteFlow, nil
 }
 func (client *fakeProtocol) Poll(context.Context, string, []byte) (Credentials, error) {
+	client.polled++
 	return client.credentials, client.pollErr
 }
 func (client *fakeProtocol) VerifyAccount(context.Context, Credentials) (Account, error) {
@@ -275,13 +314,14 @@ type fakeStore struct {
 	pending     func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error)
 	markCleanup func(context.Context, string) error
 	recordFail  func(context.Context, string, string) error
+	abandon     func(context.Context, string) error
 	failed      int
 	marked      int
 }
 
-func (store *fakeStore) CreateNextcloudFlow(ctx context.Context, session *identity.Session, _ nextcloudorigin.Fence, server, loginURL,
+func (store *fakeStore) CreateNextcloudFlow(ctx context.Context, session *identity.Session, server identity.NextcloudServer, loginURL,
 	pollURL string, token []byte, requestID string) (identity.NextcloudFlow, string, error) {
-	return store.create(ctx, session, server, loginURL, pollURL, token, requestID)
+	return store.create(ctx, session, server.URL(), loginURL, pollURL, token, requestID)
 }
 func (store *fakeStore) CancelNextcloudFlow(ctx context.Context, session *identity.Session, flowID,
 	browserSecret, requestID string) error {
@@ -293,19 +333,16 @@ func (store *fakeStore) CancelNextcloudFlow(ctx context.Context, session *identi
 func (store *fakeStore) AcquireNextcloudFlow(ctx context.Context, session *identity.Session, flowID,
 	secret string) (identity.NextcloudPoll, error) {
 	poll, err := store.acquire(ctx, session, flowID, secret)
-	if poll.OriginRevisionID == "" {
-		poll.OriginRevisionID = testOriginRevisionID
-	}
 	if poll.ExpectedServerURL == "" && poll.PollURL != "" {
 		poll.ExpectedServerURL = poll.PollURL[:len(poll.PollURL)-len("/poll")]
 	}
 	return poll, err
 }
-func (store *fakeStore) FailNextcloudFlow(context.Context, nextcloudorigin.Fence, identity.NextcloudPoll, string, string) error {
+func (store *fakeStore) FailNextcloudFlow(context.Context, identity.NextcloudPoll, string, string) error {
 	store.failed++
 	return nil
 }
-func (store *fakeStore) CompleteNextcloudFlow(ctx context.Context, _ nextcloudorigin.Fence, poll identity.NextcloudPoll,
+func (store *fakeStore) CompleteNextcloudFlow(ctx context.Context, _ identity.NextcloudServer, poll identity.NextcloudPoll,
 	input identity.NextcloudAccountInput, password []byte, label, requestID string) (identity.ConnectorAccount, *identity.IssuedSession, error) {
 	if store.complete != nil {
 		return store.complete(ctx, poll, input, password, label, requestID)
@@ -326,13 +363,13 @@ func (store *fakeStore) LoadRetiredNextcloudCredentials(ctx context.Context, con
 	}
 	return store.retired(ctx, connectorID, limit)
 }
-func (store *fakeStore) MarkRetiredNextcloudCredentialRevoked(ctx context.Context, _ nextcloudorigin.Fence, credentialID string) error {
+func (store *fakeStore) MarkRetiredNextcloudCredentialRevoked(ctx context.Context, credentialID string) error {
 	if store.markRevoked == nil {
 		return nil
 	}
 	return store.markRevoked(ctx, credentialID)
 }
-func (store *fakeStore) EnqueueNextcloudCredentialCleanup(ctx context.Context, _ string, serverURL, loginName string,
+func (store *fakeStore) EnqueueNextcloudCredentialCleanup(ctx context.Context, serverURL string, _ bool, loginName string,
 	password []byte, reason string) error {
 	if store.enqueue == nil {
 		return nil
@@ -346,13 +383,13 @@ func (store *fakeStore) LoadPendingNextcloudCredentialCleanups(ctx context.Conte
 	}
 	return store.pending(ctx, limit)
 }
-func (store *fakeStore) MarkNextcloudCredentialCleanupComplete(ctx context.Context, _ nextcloudorigin.Fence, cleanupID string) error {
+func (store *fakeStore) MarkNextcloudCredentialCleanupComplete(ctx context.Context, cleanupID string) error {
 	if store.markCleanup == nil {
 		return nil
 	}
 	return store.markCleanup(ctx, cleanupID)
 }
-func (store *fakeStore) RecordNextcloudCredentialCleanupFailure(ctx context.Context, _ nextcloudorigin.Fence, cleanupID,
+func (store *fakeStore) RecordNextcloudCredentialCleanupFailure(ctx context.Context, cleanupID,
 	errorCode string) error {
 	if store.recordFail == nil {
 		return nil
@@ -360,24 +397,8 @@ func (store *fakeStore) RecordNextcloudCredentialCleanupFailure(ctx context.Cont
 	return store.recordFail(ctx, cleanupID, errorCode)
 }
 
-func TestCoordinatorDeletesAQueuedCredentialAtItsOrigin(t *testing.T) {
-	client := &fakeProtocol{serverURL: "https://connector.example.test"}
-	store := &fakeStore{
-		pending: func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error) {
-			return []identity.PendingNextcloudCredentialCleanup{{CleanupID: "connector-cleanup", OriginRevisionID: testOriginRevisionID, ServerURL: client.serverURL, LoginName: "connector-user",
-				AppPassword: []byte("connector-secret-buffer")}}, nil
-		},
-		markCleanup: func(context.Context, string) error { return nil },
-	}
-	active := &recordingOriginBinder{client: client, defaultID: testOriginRevisionID}
-	coordinator, err := newCoordinator(store, active, nil, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, failures, err := coordinator.cleanupPending(context.Background(), 10)
-	if err != nil || loaded != 1 || failures != 0 || client.deleted != 1 || len(active.pinned) != 1 {
-		t.Fatalf("connector cleanup=(%d,%d,%v) deletes=%d pins=%v", loaded, failures, err, client.deleted, active.pinned)
-	}
+func (store *fakeStore) AbandonNextcloudCredentialCleanup(ctx context.Context, cleanupID string) error {
+	return store.abandon(ctx, cleanupID)
 }
 
 func successfulAcquire(server string) func(context.Context, *identity.Session, string, string) (identity.NextcloudPoll, error) {
@@ -387,55 +408,45 @@ func successfulAcquire(server string) func(context.Context, *identity.Session, s
 	}
 }
 
-func newTestCoordinator(t *testing.T, store Store, client protocolClient) *Coordinator {
+func newTestCoordinator(t *testing.T, store Store, client *fakeProtocol) *Coordinator {
 	t.Helper()
-	coordinator, err := newCoordinator(store, fakeOriginBinder{client: client}, slog.New(slog.NewTextHandler(io.Discard, nil)), 2)
+	coordinator, err := newCoordinator(store, fakeConnector{client: client}, slog.New(slog.NewTextHandler(io.Discard, nil)), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return coordinator
 }
 
-const testOriginRevisionID = "00000000-0000-4000-8000-000000000099"
+// fakeConnector connects to the server of its client. Without an address,
+// Nextcloud is off.
+type fakeConnector struct{ client *fakeProtocol }
 
-type fakeOriginBinder struct{ client protocolClient }
+type fakeServer string
 
-func (binder fakeOriginBinder) BindDefault(context.Context) (boundProtocol, error) {
-	return binder.bind(testOriginRevisionID)
-}
+func (server fakeServer) URL() string { return string(server) }
 
-func (binder fakeOriginBinder) BindPinned(_ context.Context, revisionID string) (boundProtocol, error) {
-	if revisionID == "" {
-		revisionID = testOriginRevisionID
+func (fakeServer) Publish(context.Context, pgx.Tx) error { return nil }
+
+func (connector fakeConnector) Connect(context.Context) (connection, error) {
+	if connector.client.serverURL == "" {
+		return connection{}, nextcloudsettings.ErrSwitchedOff
 	}
-	return binder.bind(revisionID)
+	return connection{NextcloudServer: fakeServer(connector.client.serverURL), client: connector.client}, nil
 }
 
-func (binder fakeOriginBinder) bind(revisionID string) (boundProtocol, error) {
-	if binder.client == nil || binder.client.ServerURL() == "" {
-		return boundProtocol{}, ErrOriginUnavailable
+func (connector fakeConnector) ConnectAccount(ctx context.Context, accountURL string) (connection, error) {
+	made, err := connector.Connect(ctx)
+	if err == nil && made.URL() != accountURL {
+		return connection{}, nextcloudsettings.ErrChanged
 	}
-	return boundProtocol{client: binder.client, fence: nextcloudorigin.Fence{
-		OriginRevisionID: revisionID, CanonicalOrigin: binder.client.ServerURL(),
-	}}, nil
+	return made, err
 }
 
-type recordingOriginBinder struct {
-	client       protocolClient
-	defaultID    string
-	defaultCalls int
-	pinned       []string
+func (connector fakeConnector) DeletePassword(ctx context.Context, _ nextcloudsettings.Server, loginName string, password []byte) error {
+	return connector.client.DeleteAppPassword(ctx, loginName, password)
 }
 
-func (binder *recordingOriginBinder) BindDefault(context.Context) (boundProtocol, error) {
-	binder.defaultCalls++
-	return fakeOriginBinder{client: binder.client}.bind(binder.defaultID)
-}
-
-func (binder *recordingOriginBinder) BindPinned(_ context.Context, revisionID string) (boundProtocol, error) {
-	binder.pinned = append(binder.pinned, revisionID)
-	return fakeOriginBinder{client: binder.client}.bind(revisionID)
-}
+func (fakeConnector) Test(context.Context, nextcloudsettings.Server) (string, error) { return "", nil }
 
 func allZero(value []byte) bool {
 	for _, item := range value {

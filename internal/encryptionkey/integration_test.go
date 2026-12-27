@@ -18,7 +18,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -118,30 +119,14 @@ func TestLoadDoesNotAdoptAKeyForValuesThatExist(t *testing.T) {
 		"app password": `
 			WITH person AS (INSERT INTO carlina.users (display_name) VALUES ('Key test') RETURNING user_id),
 			account AS (INSERT INTO carlina.connector_accounts
-					(user_id, provider, server_url, origin_revision_id, external_subject, login_name)
-				SELECT user_id, 'nextcloud', 'https://cloud.example.test', $1::uuid, 'key-test', 'key-test' FROM person
+					(user_id, provider, server_url, external_subject, login_name)
+				SELECT user_id, 'nextcloud', 'https://cloud.example.test', 'key-test', 'key-test' FROM person
 				RETURNING connector_account_id)
 			INSERT INTO carlina.connector_credentials (connector_account_id, secret_kind, nonce, ciphertext)
 			SELECT connector_account_id, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea FROM account`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			transaction, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer transaction.Rollback(ctx) //nolint:errcheck
-			var arguments []any
-			if strings.Contains(insert, "$1") {
-				originID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, "https://cloud.example.test")
-				if err != nil {
-					t.Fatal(err)
-				}
-				arguments = append(arguments, originID)
-			}
-			if _, err := transaction.Exec(ctx, insert, arguments...); err != nil {
-				t.Fatal(err)
-			}
-			if err := transaction.Commit(ctx); err != nil {
+			if _, err := pool.Exec(ctx, insert); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := Load(ctx, pool, key); !errors.Is(err, ErrNoCheck) {
@@ -228,20 +213,8 @@ func tableContents(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[st
 type gallery struct {
 	repository *identity.Repository
 	settings   *settings.Repository
-	pool       *pgxpool.Pool
-	originID   string
+	server     *nextcloud.Connection
 	session    identity.Session
-}
-
-// fence is the current state of the Nextcloud address. It is resolved for each
-// request, as the server does.
-func (g gallery) fence(t *testing.T, ctx context.Context) nextcloudorigin.Fence {
-	t.Helper()
-	fence, err := nextcloudorigin.ResolvePinned(ctx, g.pool, g.originID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fence
 }
 
 const cloudURL = "https://cloud.example.test"
@@ -270,7 +243,7 @@ func openRepositories(t *testing.T, pool *pgxpool.Pool, cipher *identity.Credent
 
 func (g gallery) startFlow(t *testing.T, ctx context.Context) identity.NextcloudPoll {
 	t.Helper()
-	flow, secret, err := g.repository.CreateNextcloudFlow(ctx, &g.session, g.fence(t, ctx), cloudURL,
+	flow, secret, err := g.repository.CreateNextcloudFlow(ctx, &g.session, g.server,
 		cloudURL+"/login/v2/flow/test", cloudURL+"/login/v2/poll", []byte("forget-test-poll-token-0123456789"), "forget-test")
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +258,7 @@ func (g gallery) startFlow(t *testing.T, ctx context.Context) identity.Nextcloud
 func (g gallery) connect(t *testing.T, ctx context.Context, password string) identity.ConnectorAccount {
 	t.Helper()
 	poll := g.startFlow(t, ctx)
-	account, _, err := g.repository.CompleteNextcloudFlow(ctx, g.fence(t, ctx), poll, identity.NextcloudAccountInput{
+	account, _, err := g.repository.CompleteNextcloudFlow(ctx, g.server, poll, identity.NextcloudAccountInput{
 		ServerURL: cloudURL, UserID: "forget-test", LoginName: "forget-test", DisplayName: "Forget test",
 		Capabilities: map[string]any{"version": map[string]any{"major": 34}},
 	}, []byte(password), "forget-test", "forget-test")
@@ -305,19 +278,16 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := gallery{pool: pool}
+	g := gallery{session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}}}
 	g.repository, g.settings = openRepositories(t, pool, cipher)
-	g.session = identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}}
-	transaction, err := pool.Begin(ctx)
+	if err := testsupport.SaveNextcloudServer(ctx, pool, cloudURL); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := nextcloud.NewServers(nextcloudsettings.New(settings.NewRecords(pool), g.repository), 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	g.originID, err = testsupport.EnsureNextcloudOriginActive(ctx, transaction, cloudURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
+	if g.server, err = servers.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -335,7 +305,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.startFlow(t, ctx)
-	if err := g.repository.EnqueueNextcloudCredentialCleanup(ctx, g.originID, cloudURL, "forget-test",
+	if err := g.repository.EnqueueNextcloudCredentialCleanup(ctx, cloudURL, false, "forget-test",
 		[]byte("forget-test-old-app-password"), "forget_test"); err != nil {
 		t.Fatal(err)
 	}

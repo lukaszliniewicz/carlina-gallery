@@ -22,12 +22,14 @@
     nextcloud_private_address: 'This address leads to your own network. Tick the box above and test again.',
     nextcloud_public_address: 'This address leads to the internet. Untick the box above and test again.',
     not_nextcloud: 'A server answers at this address, but it is not Nextcloud.',
-    nextcloud_maintenance: 'Nextcloud is in maintenance mode. Try again when that is over.'
+    nextcloud_maintenance: 'Nextcloud is in maintenance mode. Try again when that is over.',
+    nextcloud_address_in_use: 'Accounts of another Nextcloud already use this address, so these cannot move there.'
   };
 
   const server = $derived<Server>({ url: address.trim().replace(/\/+$/, ''), own_network: ownNetwork });
   const moves = $derived(Boolean(saved?.url && saved.accounts && server.url && server.url !== saved.url));
   const turnsOff = $derived(Boolean(saved?.url && !server.url));
+  const turnsOnAgain = $derived(Boolean(saved && !saved.url && saved.accounts && server.url));
 
   onMount(async () => {
     try {
@@ -114,6 +116,11 @@
         <p class="form-message notice">
           The gallery then stops looking for new photos in Nextcloud. Accounts, tags and albums stay, and saving the same
           address again continues where it stopped.
+        </p>
+      {:else if turnsOnAgain}
+        <p class="form-message notice">
+          {saved?.accounts === 1 ? 'One account was' : `${saved?.accounts} accounts were`} connected before. With the same address
+          they continue at once. Enter another one only if the same Nextcloud has moved. Everyone then connects again.
         </p>
       {/if}
 

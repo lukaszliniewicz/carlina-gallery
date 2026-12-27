@@ -375,11 +375,9 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 		return prepared, Status{}, fmt.Errorf("begin Nextcloud verification record: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	// The remote object facts are trusted only together with the exact origin
-	// witness which performed the DAV publication. Revalidate that witness
-	// immediately after opening the transaction, before taking any upload or
-	// other durable authority locks. A missing or stale capability therefore
-	// cannot leave a verified remote outcome behind.
+	// What Nextcloud answered may only be stored while its server is still the
+	// saved one. A change of the server takes its locks in the same order, so
+	// this comes before every other lock.
 	if !verified.Publication.Valid() {
 		return prepared, Status{}, ErrFailed
 	}
@@ -525,7 +523,7 @@ func (repository *Repository) handleNextcloudPublishError(ctx context.Context, s
 }
 
 func (repository *Repository) markNextcloudConflict(ctx context.Context, uploadID string, session identity.Session,
-	requestID, failureCode string, publication source.OriginPublication,
+	requestID, failureCode string, publication source.NextcloudPublication,
 ) (Status, error) {
 	return repository.markNextcloudTerminal(ctx, uploadID, session, requestID, StateConflict, "", failureCode, &publication)
 }
@@ -538,7 +536,7 @@ func (repository *Repository) markNextcloudFailed(ctx context.Context, uploadID 
 }
 
 func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadID string, session identity.Session,
-	requestID, state, storedFailure, auditFailure string, publication *source.OriginPublication,
+	requestID, state, storedFailure, auditFailure string, publication *source.NextcloudPublication,
 ) (Status, error) {
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -549,9 +547,7 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 		if publication == nil || !publication.Valid() {
 			return Status{}, ErrFailed
 		}
-		// Keep the origin authority witness first in the terminal writer's
-		// lock order. No upload-intent row, connector, membership, or audit
-		// lock may be acquired before this exact post-DAV revalidation.
+		// This has to come before every other lock, as in recordNextcloudVerified.
 		if err := publication.Publish(ctx, transaction); err != nil {
 			return Status{}, ErrFailed
 		}

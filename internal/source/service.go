@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceversion"
 )
 
@@ -93,16 +94,15 @@ type browseDirectoryCursor struct {
 }
 
 type browseDirectoryCredentialBinding struct {
-	accountID        string
-	provider         string
-	serverURL        string
-	externalSubject  string
-	accountLogin     string
-	loginName        string
-	accountState     string
-	originRevisionID string
-	verifiedAt       time.Time
-	updatedAt        time.Time
+	accountID       string
+	provider        string
+	serverURL       string
+	externalSubject string
+	accountLogin    string
+	loginName       string
+	accountState    string
+	verifiedAt      time.Time
+	updatedAt       time.Time
 }
 
 func newBrowseDirectoryCache() *browseDirectoryCache {
@@ -130,12 +130,9 @@ type davClient interface {
 	davReader
 }
 
-// nextcloudBinding is a short-lived, credential-free authority witness for
-// one connector credential.  Source code deliberately receives this rather
-// than a process-global DAV client: every remote operation must name the
-// immutable origin revision stored with that credential, and every durable
-// consequence of remote truth must revalidate the same witness in its writer
-// transaction.
+// nextcloudBinding is a connection for the password of one account. It ends
+// with the setting it was made from: DAV requests fail and Publish refuses
+// their results once another server has been saved.
 type nextcloudBinding interface {
 	DAV() davClient
 	Publish(context.Context, pgx.Tx) error
@@ -145,29 +142,30 @@ type nextcloudBinder interface {
 	Bind(context.Context, identity.ConnectorCredential) (nextcloudBinding, error)
 }
 
-type originGateBinder struct{ gate *nextcloud.OriginGate }
+type savedServerBinder struct{ servers *nextcloud.Servers }
 
-func (binder originGateBinder) Bind(ctx context.Context, credential identity.ConnectorCredential) (nextcloudBinding, error) {
-	if binder.gate == nil || credential.Account.OriginRevisionID == "" ||
-		credential.Account.Provider != "nextcloud" || credential.Account.ServerURL == "" {
-		return nil, nextcloud.ErrOriginUnavailable
+func (binder savedServerBinder) Bind(ctx context.Context, credential identity.ConnectorCredential) (nextcloudBinding, error) {
+	connection, err := binder.servers.ConnectAccount(ctx, credential.Account.ServerURL)
+	if err != nil {
+		return nil, err
 	}
-	binding, err := binder.gate.BindPinned(ctx, credential.Account.OriginRevisionID)
-	if err != nil || binding == nil || binding.Client == nil ||
-		binding.Fence.CanonicalOrigin != credential.Account.ServerURL {
-		return nil, nextcloud.ErrOriginUnavailable
-	}
-	return originDAVBinding{binding: binding}, nil
+	return savedServerBinding{connection}, nil
 }
 
-type originDAVBinding struct{ binding *nextcloud.OriginBinding }
+type savedServerBinding struct{ *nextcloud.Connection }
 
-func (binding originDAVBinding) DAV() davClient { return binding.binding.Client }
-func (binding originDAVBinding) Publish(ctx context.Context, tx pgx.Tx) error {
-	if binding.binding == nil {
-		return nextcloud.ErrOriginUnavailable
+func (binding savedServerBinding) DAV() davClient { return binding.Client }
+
+// publish has to be the first statement of a transaction that stores what
+// Nextcloud answered.
+func publish(ctx context.Context, transaction pgx.Tx, binding nextcloudBinding) error {
+	if binding == nil {
+		return ErrConflict
 	}
-	return binding.binding.Publish(ctx, tx)
+	if err := binding.Publish(ctx, transaction); err != nil {
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	}
+	return nil
 }
 
 // davMutationClient is intentionally source-private. The browser never sees a
@@ -230,22 +228,15 @@ type Coordinator struct {
 	localBrowseDirectoryCache   *localBrowseDirectoryCache
 }
 
-func NewCoordinatorWithOptions(repository *Repository, credentials credentialLoader, gate *nextcloud.OriginGate,
+func NewCoordinatorWithOptions(repository *Repository, credentials credentialLoader, servers *nextcloud.Servers,
 	options CoordinatorOptions) (*Coordinator, error) {
-	var binder nextcloudBinder
-	if gate != nil {
-		binder = originGateBinder{gate: gate}
-	}
-	return newCoordinatorWithBinder(repository, credentials, binder, options)
+	return newCoordinatorWithBinder(repository, credentials, savedServerBinder{servers}, options)
 }
 
 func newCoordinatorWithBinder(repository *Repository, credentials credentialLoader, binder nextcloudBinder,
 	options CoordinatorOptions) (*Coordinator, error) {
 	if repository == nil {
 		return nil, fmt.Errorf("source coordinator requires a repository")
-	}
-	if (credentials == nil) != (binder == nil) {
-		return nil, fmt.Errorf("source coordinator requires both Nextcloud credential and origin dependencies")
 	}
 	if options.RemoteConcurrency == 0 {
 		options.RemoteConcurrency = defaultRemoteConcurrency
@@ -383,9 +374,6 @@ func (coordinator *Coordinator) ListConfiguredLocalRoots(ctx context.Context, se
 func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, session identity.Session, connectorID,
 	requestedPath string,
 ) (BrowseNextcloudDirectoryResult, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return BrowseNextcloudDirectoryResult{}, ErrNotFound
-	}
 	canonicalPath, err := nextcloud.NormalizeDAVPath(requestedPath)
 	if err != nil {
 		return BrowseNextcloudDirectoryResult{}, fmt.Errorf("%w: Nextcloud directory path is invalid", ErrInvalidInput)
@@ -407,7 +395,7 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return BrowseNextcloudDirectoryResult{}, ErrRemote
+		return BrowseNextcloudDirectoryResult{}, err
 	}
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, directoryBrowseRemoteBudget)
@@ -455,9 +443,6 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 func (coordinator *Coordinator) ContinueNextcloudDirectory(ctx context.Context, session identity.Session, connectorID,
 	cursor string,
 ) (BrowseNextcloudDirectoryResult, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return BrowseNextcloudDirectoryResult{}, ErrDirectoryBrowseCursor
-	}
 	if cursor == "" {
 		return BrowseNextcloudDirectoryResult{}, ErrDirectoryBrowseCursor
 	}
@@ -505,17 +490,12 @@ func validBrowseCredential(credential identity.ConnectorCredential, connectorID 
 		strings.TrimSpace(credential.LoginName) != ""
 }
 
-// bindNextcloud is the sole source-side entry to a remote connector.  Callers
-// first establish their normal session/worker and credential authority, then
-// obtain this exact immutable origin pin.  It intentionally reveals no origin
-// details on failure.
+// bindNextcloud connects to the server of an account. Callers have checked
+// before that they may use its password.
 func (coordinator *Coordinator) bindNextcloud(ctx context.Context, credential identity.ConnectorCredential) (nextcloudBinding, error) {
-	if coordinator == nil || coordinator.nextcloud == nil {
-		return nil, nextcloud.ErrOriginUnavailable
-	}
 	binding, err := coordinator.nextcloud.Bind(ctx, credential)
-	if err != nil || binding == nil || binding.DAV() == nil {
-		return nil, nextcloud.ErrOriginUnavailable
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRemote, err)
 	}
 	return binding, nil
 }
@@ -526,7 +506,7 @@ func browseCredentialBindingFor(credential identity.ConnectorCredential) browseD
 		serverURL: credential.Account.ServerURL, externalSubject: credential.Account.ExternalSubject,
 		accountLogin: credential.Account.LoginName, loginName: credential.LoginName,
 		accountState: credential.Account.State, verifiedAt: credential.Account.VerifiedAt,
-		updatedAt: credential.Account.UpdatedAt, originRevisionID: credential.Account.OriginRevisionID,
+		updatedAt: credential.Account.UpdatedAt,
 	}
 }
 
@@ -541,7 +521,7 @@ func browseDirectorySnapshotCharge(session identity.Session, connectorID, parent
 	stringBytes := int64(len(session.ID) + len(session.User.ID) + len(connectorID) + len(parentPath) +
 		len(credential.accountID) + len(credential.provider) + len(credential.serverURL) +
 		len(credential.externalSubject) + len(credential.accountLogin) + len(credential.loginName) +
-		len(credential.accountState) + len(credential.originRevisionID))
+		len(credential.accountState))
 	for _, directory := range directories {
 		stringBytes += int64(len(directory.Name) + len(directory.Path))
 	}
@@ -716,13 +696,10 @@ func (coordinator *Coordinator) ResolveNextcloudUploadTarget(ctx context.Context
 // publication, loads the connector owner's app password inside source, and
 // clears it before returning. The caller supplies only staged bytes and an
 // opaque transport-owned staging/upload identifier; it cannot select a
-// connector, root, username, password, or DAV origin.
+// connector, root, username, password, or server.
 func (coordinator *Coordinator) PublishNextcloudUpload(ctx context.Context, session identity.Session,
 	target NextcloudUploadTarget, request NextcloudUploadPublishRequest,
 ) (VerifiedNextcloudUploadObject, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return VerifiedNextcloudUploadObject{}, ErrNotFound
-	}
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
 		NextcloudUploadTargetInput{
 			DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename,
@@ -746,17 +723,17 @@ func (coordinator *Coordinator) PublishNextcloudUpload(ctx context.Context, sess
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return VerifiedNextcloudUploadObject{}, ErrRemote
+		return VerifiedNextcloudUploadObject{}, err
 	}
 	publisher, ok := binding.DAV().(davUploadPublisher)
 	if !ok {
 		return VerifiedNextcloudUploadObject{}, ErrNotFound
 	}
-	publication := OriginPublication{binding: binding}
+	publication := NextcloudPublication{binding: binding}
 	published, err := publishNextcloudUpload(ctx, publisher, credential, current, request)
 	if err != nil {
 		// An ambiguous upload error can still require the upload package to
-		// record its closed durable outcome. Preserve the exact origin witness
+		// record its closed durable outcome. Preserve the publication
 		// without inventing verified DAV facts.
 		return VerifiedNextcloudUploadObject{Publication: publication}, err
 	}
@@ -796,39 +773,35 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 }
 
 // freshNextcloudUploadPublication supports only a retry hand-off whose
-// process-local upload witness has been lost. It reauthorizes the exact opaque
-// destination and binds the credential's immutable origin revision; it never
-// discovers an origin by URL or current/default authority.
+// process-local publication has been lost. It reauthorizes the exact opaque
+// destination and connects to the server of the account again.
 func (coordinator *Coordinator) freshNextcloudUploadPublication(ctx context.Context, session identity.Session,
 	target NextcloudUploadTarget,
-) (OriginPublication, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return OriginPublication{}, ErrNotFound
-	}
+) (NextcloudPublication, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
 		NextcloudUploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
 	if err != nil {
-		return OriginPublication{}, classifyNextcloudUploadReconcileTargetError(err)
+		return NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
 	}
 	if !sameNextcloudUploadTarget(target, current) {
-		return OriginPublication{}, ErrConflict
+		return NextcloudPublication{}, ErrConflict
 	}
 	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, authority.connectorID)
 	defer clearBytes(credential.AppPassword)
 	if err != nil {
 		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return OriginPublication{}, ErrNotFound
+			return NextcloudPublication{}, ErrNotFound
 		}
-		return OriginPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
+		return NextcloudPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
 	}
 	if !credentialMatchesNextcloudUploadAuthority(credential, authority) {
-		return OriginPublication{}, ErrConflict
+		return NextcloudPublication{}, ErrConflict
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return OriginPublication{}, ErrRemote
+		return NextcloudPublication{}, err
 	}
-	return OriginPublication{binding: binding}, nil
+	return NextcloudPublication{binding: binding}, nil
 }
 
 func immediateDAVChild(parent, candidate string) bool {
@@ -854,9 +827,6 @@ func (coordinator *Coordinator) ScheduleReconciliations(ctx context.Context, int
 
 func (coordinator *Coordinator) CreateGrant(ctx context.Context, session identity.Session, input CreateGrantInput,
 	requestID string) (CreateGrantResult, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return CreateGrantResult{}, ErrNotFound
-	}
 	return coordinator.repository.createGrant(ctx, session, input, requestID)
 }
 
@@ -912,9 +882,6 @@ func (coordinator *Coordinator) RequestMaterialization(ctx context.Context, sess
 	if err != nil {
 		return MaterializationResult{}, err
 	}
-	if kind == "nextcloud_dav" && (coordinator.credentials == nil || coordinator.nextcloud == nil) {
-		return MaterializationResult{}, ErrNotFound
-	}
 	if kind == "local_readonly" && coordinator.localRoots == nil {
 		return MaterializationResult{}, ErrNotFound
 	}
@@ -931,8 +898,7 @@ func (coordinator *Coordinator) StartPreparation(ctx context.Context, session id
 	if err != nil {
 		return PreparationResult{}, err
 	}
-	if (kind == "nextcloud_dav" && (coordinator.credentials == nil || coordinator.nextcloud == nil)) ||
-		(kind == "local_readonly" && coordinator.localRoots == nil) {
+	if kind == "local_readonly" && coordinator.localRoots == nil {
 		return PreparationResult{}, ErrNotFound
 	}
 	if kind != "nextcloud_dav" && kind != "local_readonly" {
@@ -1041,9 +1007,6 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if kind != "nextcloud_dav" {
 		return Original{}, ErrNotFound
 	}
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return Original{}, ErrNotFound
-	}
 	target, err := coordinator.repository.resolveOriginal(ctx, session, grantID, objectID)
 	if err != nil {
 		return Original{}, err
@@ -1076,7 +1039,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return Original{}, ErrRemote
+		return Original{}, err
 	}
 	target.ConnectorUpdatedAt = credential.Account.UpdatedAt.UTC()
 
@@ -1160,15 +1123,12 @@ func (coordinator *Coordinator) OpenMaterialization(ctx context.Context, lease j
 	return coordinator.openDAVMaterializationTarget(ctx, target)
 }
 
-// openDAVMaterializationTarget owns the connector credential, origin gate,
+// openDAVMaterializationTarget owns the connector credential, the connection,
 // bounded DAV request, response checks, invalidation behavior, and body-close
 // lifecycle for an already-authorized private materialization target.
 func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context,
 	target materializationTarget,
 ) (MaterializationOriginal, error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return MaterializationOriginal{}, ErrNotFound
-	}
 	if target.Bytes > coordinator.originalMaxBytes {
 		return MaterializationOriginal{}, ErrTooLarge
 	}
@@ -1192,7 +1152,7 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return MaterializationOriginal{}, ErrRemote
+		return MaterializationOriginal{}, err
 	}
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)
@@ -1231,6 +1191,8 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 			return MaterializationOriginal{}, context.DeadlineExceeded
 		case errors.Is(err, context.Canceled):
 			return MaterializationOriginal{}, context.Canceled
+		case errors.Is(err, nextcloudsettings.ErrSwitchedOff):
+			return MaterializationOriginal{}, fmt.Errorf("%w: %w", ErrRemote, nextcloudsettings.ErrSwitchedOff)
 		default:
 			return MaterializationOriginal{}, fmt.Errorf("%w: Nextcloud materialization request failed", ErrRemote)
 		}
@@ -1258,7 +1220,7 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 		MaterializationID: target.MaterializationID, SourceObjectID: target.SourceObjectID,
 		AssetID: target.AssetID, LibraryID: target.LibraryID, BackendKey: target.BackendKey,
 		Name: target.Name, MediaType: target.MediaType, ETag: target.ETag, Bytes: target.Bytes,
-		SourceModifiedAt: sourceModifiedAt, Publication: OriginPublication{binding: binding}, Body: body,
+		SourceModifiedAt: sourceModifiedAt, Publication: NextcloudPublication{binding: binding}, Body: body,
 	}, nil
 }
 
@@ -1287,7 +1249,7 @@ func (coordinator *Coordinator) ReconcileBatch(ctx context.Context, session iden
 	if kind == "local_readonly" {
 		return coordinator.reconcileLocalBatch(ctx, session, grantID, requestID, jobs.Lease{}, ScheduledReconcile{})
 	}
-	if kind != "nextcloud_dav" || coordinator.credentials == nil || coordinator.nextcloud == nil {
+	if kind != "nextcloud_dav" {
 		return Scan{}, ErrNotFound
 	}
 	step, err := coordinator.repository.acquireStep(ctx, session, grantID, requestID)
@@ -1314,7 +1276,7 @@ func (coordinator *Coordinator) ReconcileBatch(ctx context.Context, session iden
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return Scan{}, ErrRemote
+		return Scan{}, err
 	}
 	if !step.ConnectorUpdatedAt.Equal(credential.Account.UpdatedAt) {
 		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_changed", Terminal: true}, binding); persistErr != nil {
@@ -1340,7 +1302,7 @@ func (coordinator *Coordinator) ReconcileScheduledBatch(ctx context.Context, lea
 			return coordinator.reconcileLocalBatch(ctx, identity.Session{}, target.SourceBindingID,
 				"source-reconcile:"+lease.JobID, lease, target)
 		}
-		if kind != "nextcloud_dav" || coordinator.credentials == nil || coordinator.nextcloud == nil {
+		if kind != "nextcloud_dav" {
 			return Scan{}, ErrNotFound
 		}
 		target, err = coordinator.repository.resolveDAVScheduledTarget(ctx, target)
@@ -1377,7 +1339,7 @@ func (coordinator *Coordinator) ReconcileScheduledBatch(ctx context.Context, lea
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return Scan{}, ErrRemote
+		return Scan{}, err
 	}
 	if !step.ConnectorUpdatedAt.Equal(credential.Account.UpdatedAt) {
 		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_changed", Terminal: true}, binding); persistErr != nil {

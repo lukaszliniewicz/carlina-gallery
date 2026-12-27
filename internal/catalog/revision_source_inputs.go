@@ -286,7 +286,7 @@ func (repository *Repository) PublishReacquiredSourceInput(
 	defer rollback(transaction)
 	if request.Publication != nil {
 		if err := request.Publication.Publish(ctx, transaction); err != nil {
-			return ErrSourceAuthorityLost
+			return fmt.Errorf("%w: %w", ErrSourceAuthorityLost, err)
 		}
 	}
 	assetID, libraryID, err := discoverRevisionSourceIdentity(ctx, transaction, request.RevisionID)

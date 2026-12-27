@@ -19,7 +19,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 )
 
 var (
@@ -323,9 +322,7 @@ func runMigrate(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	defer pool.Close()
 
-	result, err := database.ApplyMigrationsWithPhases(migrationContext, pool, []database.MigrationPhase{
-		{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx},
-	})
+	result, err := database.ApplyMigrations(migrationContext, pool)
 	if err != nil {
 		return err
 	}

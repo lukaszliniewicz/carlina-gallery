@@ -10,7 +10,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -107,23 +106,8 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	remoteURL := "https://upload.example.test"
-	originTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	remoteRevisionID, err := testsupport.EnsureNextcloudOriginActive(ctx, originTransaction, remoteURL)
-	if err != nil {
-		_ = originTransaction.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := originTransaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	remoteFence, err := nextcloudorigin.ResolvePinned(ctx, pool, remoteRevisionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	flow, secret, err := identities.CreateNextcloudFlow(ctx, &session, remoteFence, remoteURL,
+	server := saveNextcloudServer(t, ctx, pool, identities, remoteURL)
+	flow, secret, err := identities.CreateNextcloudFlow(ctx, &session, server,
 		"https://upload.example.test/flow", "https://upload.example.test/poll",
 		[]byte("source-upload-poll-token-long-enough"), "source-upload-test")
 	if err != nil {
@@ -134,7 +118,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := []byte("source upload app password")
-	connector, _, err := identities.CompleteNextcloudFlow(ctx, remoteFence, poll, identity.NextcloudAccountInput{
+	connector, _, err := identities.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
 		ServerURL: remoteURL, UserID: "upload-user", LoginName: "upload-login",
 		DisplayName: "Upload Nextcloud", Capabilities: map[string]any{},
 	}, password, "source upload", "source-upload-test")

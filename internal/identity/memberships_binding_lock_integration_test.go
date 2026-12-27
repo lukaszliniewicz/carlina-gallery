@@ -220,25 +220,13 @@ func insertBindingLockRevocationTarget(t *testing.T, ctx context.Context, pool *
 	`, libraryID, targetUserID); err != nil {
 		t.Fatal(err)
 	}
-	connectorOrigin := "https://binding-lock-" + name + ".test"
-	originTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	connectorOriginRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, originTransaction, connectorOrigin)
-	if err != nil {
-		_ = originTransaction.Rollback(ctx)
-		t.Fatalf("ensure connector origin fixture pin: %v", err)
-	}
-	if err := originTransaction.Commit(ctx); err != nil {
-		t.Fatalf("commit connector origin fixture pin: %v", err)
-	}
+	serverURL := "https://binding-lock-" + name + ".test"
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts
-			(user_id, provider, origin_revision_id, server_url, external_subject, login_name)
-		VALUES ($1::uuid, 'nextcloud', $2::uuid, $3, $4, $4)
+			(user_id, provider, server_url, external_subject, login_name)
+		VALUES ($1::uuid, 'nextcloud', $2, $3, $3)
 		RETURNING connector_account_id::text
-	`, targetUserID, connectorOriginRevisionID, connectorOrigin, "binding-lock-subject-"+name).Scan(&connectorID); err != nil {
+	`, targetUserID, serverURL, "binding-lock-subject-"+name).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
 	result := bindingLockRevocationTarget{TargetUserID: targetUserID, GrantIDs: make([]string, 0, 2)}

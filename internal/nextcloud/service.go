@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 var ErrRemoteUnavailable = errors.New("Nextcloud is unavailable")
@@ -17,59 +17,64 @@ const (
 	defaultRemoteConcurrency = 8
 	cleanupBatchSize         = 100
 	cleanupTimeout           = 30 * time.Second
+	// An old server may be gone for good. The attempts take about half an hour.
+	oldServerAttempts = 5
 )
 
 // Store is the persistence boundary used by the protocol coordinator.
 type Store interface {
-	CreateNextcloudFlow(context.Context, *identity.Session, nextcloudorigin.Fence, string, string, string, []byte, string) (identity.NextcloudFlow, string, error)
+	CreateNextcloudFlow(context.Context, *identity.Session, identity.NextcloudServer, string, string, []byte, string) (identity.NextcloudFlow, string, error)
 	CancelNextcloudFlow(context.Context, *identity.Session, string, string, string) error
 	AcquireNextcloudFlow(context.Context, *identity.Session, string, string) (identity.NextcloudPoll, error)
-	FailNextcloudFlow(context.Context, nextcloudorigin.Fence, identity.NextcloudPoll, string, string) error
-	CompleteNextcloudFlow(context.Context, nextcloudorigin.Fence, identity.NextcloudPoll, identity.NextcloudAccountInput, []byte, string, string) (identity.ConnectorAccount, *identity.IssuedSession, error)
+	FailNextcloudFlow(context.Context, identity.NextcloudPoll, string, string) error
+	CompleteNextcloudFlow(context.Context, identity.NextcloudServer, identity.NextcloudPoll, identity.NextcloudAccountInput, []byte, string, string) (identity.ConnectorAccount, *identity.IssuedSession, error)
 	ListConnectorAccounts(context.Context, string) ([]identity.ConnectorAccount, error)
 	RevokeNextcloudConnector(context.Context, identity.Session, string, string) error
 	LoadRetiredNextcloudCredentials(context.Context, string, int) ([]identity.RetiredConnectorCredential, error)
-	MarkRetiredNextcloudCredentialRevoked(context.Context, nextcloudorigin.Fence, string) error
-	EnqueueNextcloudCredentialCleanup(context.Context, string, string, string, []byte, string) error
+	MarkRetiredNextcloudCredentialRevoked(context.Context, string) error
+	EnqueueNextcloudCredentialCleanup(context.Context, string, bool, string, []byte, string) error
 	LoadPendingNextcloudCredentialCleanups(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error)
-	MarkNextcloudCredentialCleanupComplete(context.Context, nextcloudorigin.Fence, string) error
-	RecordNextcloudCredentialCleanupFailure(context.Context, nextcloudorigin.Fence, string, string) error
+	MarkNextcloudCredentialCleanupComplete(context.Context, string) error
+	RecordNextcloudCredentialCleanupFailure(context.Context, string, string) error
+	AbandonNextcloudCredentialCleanup(context.Context, string) error
 }
 
 type protocolClient interface {
-	ServerURL() string
 	StartFlow(context.Context) (RemoteFlow, error)
 	Poll(context.Context, string, []byte) (Credentials, error)
 	VerifyAccount(context.Context, Credentials) (Account, error)
 	DeleteAppPassword(context.Context, string, []byte) error
 }
 
-type boundProtocol struct {
-	client protocolClient
-	fence  nextcloudorigin.Fence
+// connection is a Connection whose client can be replaced in tests.
+type connection struct {
+	identity.NextcloudServer
+	client     protocolClient
+	ownNetwork bool
 }
 
-type originBinder interface {
-	BindDefault(context.Context) (boundProtocol, error)
-	BindPinned(context.Context, string) (boundProtocol, error)
+type connector interface {
+	Connect(context.Context) (connection, error)
+	ConnectAccount(context.Context, string) (connection, error)
+	DeletePassword(context.Context, nextcloudsettings.Server, string, []byte) error
+	Test(context.Context, nextcloudsettings.Server) (string, error)
 }
 
-type originGateBinder struct{ gate *OriginGate }
+type serverConnector struct{ *Servers }
 
-func (binder originGateBinder) BindDefault(ctx context.Context) (boundProtocol, error) {
-	binding, err := binder.gate.BindDefault(ctx)
+func (connector serverConnector) Connect(ctx context.Context) (connection, error) {
+	return asConnection(connector.Servers.Connect(ctx))
+}
+
+func (connector serverConnector) ConnectAccount(ctx context.Context, accountURL string) (connection, error) {
+	return asConnection(connector.Servers.ConnectAccount(ctx, accountURL))
+}
+
+func asConnection(made *Connection, err error) (connection, error) {
 	if err != nil {
-		return boundProtocol{}, err
+		return connection{}, err
 	}
-	return boundProtocol{client: binding.Client, fence: binding.Fence}, nil
-}
-
-func (binder originGateBinder) BindPinned(ctx context.Context, revisionID string) (boundProtocol, error) {
-	binding, err := binder.gate.BindPinned(ctx, revisionID)
-	if err != nil {
-		return boundProtocol{}, err
-	}
-	return boundProtocol{client: binding.Client, fence: binding.Fence}, nil
+	return connection{NextcloudServer: made, client: made.Client, ownNetwork: made.server.OwnNetwork}, nil
 }
 
 // Service is the connector contract consumed by the HTTP layer.
@@ -79,6 +84,7 @@ type Service interface {
 	PollFlow(context.Context, *identity.Session, string, string, string, string) (PollResult, error)
 	ListConnectors(context.Context, string) ([]identity.ConnectorAccount, error)
 	Disconnect(context.Context, identity.Session, string, string) (DisconnectResult, error)
+	TestServer(context.Context, nextcloudsettings.Server) (string, error)
 }
 
 type FlowStart struct {
@@ -101,21 +107,21 @@ type DisconnectResult struct {
 // resulting Nextcloud app password.
 type Coordinator struct {
 	store   Store
-	origins originBinder
+	servers connector
 	logger  *slog.Logger
 	slots   chan struct{}
 }
 
-func NewCoordinator(store Store, gate *OriginGate, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
-	if gate == nil {
-		return nil, fmt.Errorf("Nextcloud coordinator requires an origin gate")
+func NewCoordinator(store Store, servers *Servers, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
+	if servers == nil {
+		return nil, fmt.Errorf("Nextcloud coordinator requires a server")
 	}
-	return newCoordinator(store, originGateBinder{gate: gate}, logger, remoteConcurrency)
+	return newCoordinator(store, serverConnector{servers}, logger, remoteConcurrency)
 }
 
-func newCoordinator(store Store, origins originBinder, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
-	if store == nil || origins == nil {
-		return nil, fmt.Errorf("Nextcloud coordinator requires store and origin authority")
+func newCoordinator(store Store, servers connector, logger *slog.Logger, remoteConcurrency int) (*Coordinator, error) {
+	if store == nil || servers == nil {
+		return nil, fmt.Errorf("Nextcloud coordinator requires store and server")
 	}
 	if remoteConcurrency == 0 {
 		remoteConcurrency = defaultRemoteConcurrency
@@ -126,25 +132,25 @@ func newCoordinator(store Store, origins originBinder, logger *slog.Logger, remo
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Coordinator{store: store, origins: origins, logger: logger, slots: make(chan struct{}, remoteConcurrency)}, nil
+	return &Coordinator{store: store, servers: servers, logger: logger, slots: make(chan struct{}, remoteConcurrency)}, nil
 }
 
 func (coordinator *Coordinator) StartFlow(ctx context.Context, session *identity.Session,
 	requestID string) (FlowStart, error) {
-	binding, err := coordinator.origins.BindDefault(ctx)
+	server, err := coordinator.servers.Connect(ctx)
 	if err != nil {
-		return FlowStart{}, ErrRemoteUnavailable
+		return FlowStart{}, err
 	}
 	if err := coordinator.acquire(ctx); err != nil {
 		return FlowStart{}, err
 	}
-	remote, err := binding.client.StartFlow(ctx)
+	remote, err := server.client.StartFlow(ctx)
 	coordinator.release()
 	if err != nil {
-		return FlowStart{}, fmt.Errorf("%w: start pinned Nextcloud flow: %w", ErrRemoteUnavailable, err)
+		return FlowStart{}, fmt.Errorf("%w: start Nextcloud flow: %w", ErrRemoteUnavailable, err)
 	}
 	defer clearBytes(remote.PollToken)
-	flow, browserSecret, err := coordinator.store.CreateNextcloudFlow(ctx, session, binding.fence, binding.client.ServerURL(),
+	flow, browserSecret, err := coordinator.store.CreateNextcloudFlow(ctx, session, server,
 		remote.LoginURL, remote.PollURL, remote.PollToken, requestID)
 	if err != nil {
 		return FlowStart{}, err
@@ -165,14 +171,14 @@ func (coordinator *Coordinator) PollFlow(ctx context.Context, session *identity.
 	}
 	defer clearBytes(poll.PollToken)
 
-	binding, err := coordinator.origins.BindPinned(ctx, poll.OriginRevisionID)
-	if err != nil || binding.client.ServerURL() != poll.ExpectedServerURL {
-		return PollResult{}, ErrRemoteUnavailable
+	server, err := coordinator.servers.ConnectAccount(ctx, poll.ExpectedServerURL)
+	if err != nil {
+		return PollResult{}, err
 	}
 	if err := coordinator.acquire(ctx); err != nil {
 		return PollResult{}, err
 	}
-	credentials, pollErr := binding.client.Poll(ctx, poll.PollURL, poll.PollToken)
+	credentials, pollErr := server.client.Poll(ctx, poll.PollURL, poll.PollToken)
 	if pollErr == nil {
 		defer clearBytes(credentials.AppPassword)
 	}
@@ -183,30 +189,30 @@ func (coordinator *Coordinator) PollFlow(ctx context.Context, session *identity.
 	if pollErr != nil {
 		coordinator.release()
 		if terminalProtocolError(pollErr) {
-			coordinator.failFlow(ctx, binding.fence, poll, "remote_poll_rejected", requestID)
+			coordinator.failFlow(ctx, poll, "remote_poll_rejected", requestID)
 		}
-		return PollResult{}, fmt.Errorf("%w: poll pinned Nextcloud flow: %w", ErrRemoteUnavailable, pollErr)
+		return PollResult{}, fmt.Errorf("%w: poll Nextcloud flow: %w", ErrRemoteUnavailable, pollErr)
 	}
-	account, verifyErr := binding.client.VerifyAccount(ctx, credentials)
+	account, verifyErr := server.client.VerifyAccount(ctx, credentials)
 	coordinator.release()
 	if verifyErr != nil {
-		coordinator.disposeCredential(ctx, binding, credentials, "verification_failed", requestID)
-		coordinator.failFlow(ctx, binding.fence, poll, "remote_verification_failed", requestID)
+		coordinator.disposeCredential(ctx, server, credentials, "verification_failed", requestID)
+		coordinator.failFlow(ctx, poll, "remote_verification_failed", requestID)
 		return PollResult{}, fmt.Errorf("%w: verify Nextcloud account: %w", ErrRemoteUnavailable, verifyErr)
 	}
 
-	if account.ServerURL != binding.fence.CanonicalOrigin || credentials.Server != binding.fence.CanonicalOrigin {
-		coordinator.disposeCredential(ctx, binding, credentials, "origin_mismatch", requestID)
-		coordinator.failFlow(ctx, binding.fence, poll, "remote_verification_failed", requestID)
+	if account.ServerURL != server.URL() || credentials.Server != server.URL() {
+		coordinator.disposeCredential(ctx, server, credentials, "server_mismatch", requestID)
+		coordinator.failFlow(ctx, poll, "remote_verification_failed", requestID)
 		return PollResult{}, ErrRemoteUnavailable
 	}
-	connector, issued, err := coordinator.store.CompleteNextcloudFlow(ctx, binding.fence, poll, identity.NextcloudAccountInput{
+	connector, issued, err := coordinator.store.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
 		ServerURL: account.ServerURL, UserID: account.UserID, LoginName: account.LoginName,
 		DisplayName: account.DisplayName, Email: account.Email, Capabilities: account.Capabilities,
 	}, credentials.AppPassword, clientLabel, requestID)
 	if err != nil {
-		coordinator.disposeCredential(ctx, binding, credentials, "persistence_failed", requestID)
-		coordinator.failFlow(ctx, binding.fence, poll, "local_completion_failed", requestID)
+		coordinator.disposeCredential(ctx, server, credentials, "persistence_failed", requestID)
+		coordinator.failFlow(ctx, poll, "local_completion_failed", requestID)
 		return PollResult{}, err
 	}
 
@@ -265,6 +271,9 @@ func (coordinator *Coordinator) RunCredentialCleanup(ctx context.Context, interv
 func (coordinator *Coordinator) runCleanupPass(ctx context.Context) {
 	cleanupContext, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
+	if _, err := coordinator.servers.Connect(cleanupContext); errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+		return
+	}
 	attempted, failures, err := coordinator.cleanupRetired(cleanupContext, "", cleanupBatchSize)
 	if err != nil {
 		coordinator.logger.Warn("Nextcloud retired credential cleanup failed", "error", err)
@@ -297,21 +306,21 @@ func (coordinator *Coordinator) cleanupRetired(ctx context.Context, connectorID 
 	defer clearRetired(credentials)
 	failures := 0
 	for _, credential := range credentials {
-		binding, bindErr := coordinator.origins.BindPinned(ctx, credential.OriginRevisionID)
-		if bindErr != nil || binding.client.ServerURL() != credential.ServerURL {
+		server, err := coordinator.servers.ConnectAccount(ctx, credential.ServerURL)
+		if err != nil {
 			failures++
 			continue
 		}
 		if err := coordinator.acquire(ctx); err != nil {
 			return len(credentials), failures + 1, err
 		}
-		deleteErr := binding.client.DeleteAppPassword(ctx, credential.LoginName, credential.AppPassword)
+		deleteErr := server.client.DeleteAppPassword(ctx, credential.LoginName, credential.AppPassword)
 		coordinator.release()
 		if deleteErr != nil {
 			failures++
 			continue
 		}
-		if err := coordinator.store.MarkRetiredNextcloudCredentialRevoked(ctx, binding.fence, credential.CredentialID); err != nil {
+		if err := coordinator.store.MarkRetiredNextcloudCredentialRevoked(ctx, credential.CredentialID); err != nil {
 			failures++
 			coordinator.logger.Warn("record Nextcloud credential deletion",
 				"credential_id", credential.CredentialID, "error", err)
@@ -320,25 +329,25 @@ func (coordinator *Coordinator) cleanupRetired(ctx context.Context, connectorID 
 	return len(credentials), failures, nil
 }
 
-func (coordinator *Coordinator) disposeCredential(ctx context.Context, binding boundProtocol, credentials Credentials, reason,
+func (coordinator *Coordinator) disposeCredential(ctx context.Context, server connection, credentials Credentials, reason,
 	requestID string) {
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	if err := coordinator.acquire(cleanupContext); err != nil {
-		coordinator.enqueueCredentialCleanup(cleanupContext, binding.fence, credentials, reason, requestID, err)
+		coordinator.enqueueCredentialCleanup(cleanupContext, server, credentials, reason, requestID, err)
 		return
 	}
-	err := binding.client.DeleteAppPassword(cleanupContext, credentials.LoginName, credentials.AppPassword)
+	err := server.client.DeleteAppPassword(cleanupContext, credentials.LoginName, credentials.AppPassword)
 	coordinator.release()
 	if err == nil {
 		return
 	}
-	coordinator.enqueueCredentialCleanup(cleanupContext, binding.fence, credentials, reason, requestID, err)
+	coordinator.enqueueCredentialCleanup(cleanupContext, server, credentials, reason, requestID, err)
 }
 
-func (coordinator *Coordinator) enqueueCredentialCleanup(ctx context.Context, fence nextcloudorigin.Fence, credentials Credentials, reason,
+func (coordinator *Coordinator) enqueueCredentialCleanup(ctx context.Context, server connection, credentials Credentials, reason,
 	requestID string, deleteErr error) {
-	if enqueueErr := coordinator.store.EnqueueNextcloudCredentialCleanup(ctx, fence.OriginRevisionID, credentials.Server,
+	if enqueueErr := coordinator.store.EnqueueNextcloudCredentialCleanup(ctx, server.URL(), server.ownNetwork,
 		credentials.LoginName, credentials.AppPassword, reason); enqueueErr != nil {
 		coordinator.logger.Error("retain unpersisted Nextcloud credential for deletion",
 			"request_id", requestID, "reason", reason, "delete_error", deleteErr, "enqueue_error", enqueueErr)
@@ -349,6 +358,10 @@ func (coordinator *Coordinator) enqueueCredentialCleanup(ctx context.Context, fe
 }
 
 func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (int, int, error) {
+	saved, err := coordinator.servers.Connect(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
 	cleanups, err := coordinator.store.LoadPendingNextcloudCredentialCleanups(ctx, limit)
 	if err != nil {
 		return 0, 0, err
@@ -356,31 +369,29 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 	defer clearPending(cleanups)
 	failures := 0
 	for _, cleanup := range cleanups {
-		binding, bindErr := coordinator.origins.BindPinned(ctx, cleanup.OriginRevisionID)
-		if bindErr != nil {
-			failures++
-			continue
-		}
-		if binding.client.ServerURL() != cleanup.ServerURL {
-			failures++
-			_ = coordinator.store.RecordNextcloudCredentialCleanupFailure(ctx, binding.fence, cleanup.CleanupID, "server_mismatch")
-			continue
-		}
 		if err := coordinator.acquire(ctx); err != nil {
 			return len(cleanups), failures + 1, err
 		}
-		deleteErr := binding.client.DeleteAppPassword(ctx, cleanup.LoginName, cleanup.AppPassword)
+		deleteErr := coordinator.servers.DeletePassword(ctx, nextcloudsettings.Server{
+			URL: cleanup.ServerURL, OwnNetwork: cleanup.OwnNetwork,
+		}, cleanup.LoginName, cleanup.AppPassword)
 		coordinator.release()
 		if deleteErr != nil {
 			failures++
-			if err := coordinator.store.RecordNextcloudCredentialCleanupFailure(ctx, binding.fence, cleanup.CleanupID,
+			if cleanup.ServerURL != saved.URL() && cleanup.AttemptCount+1 >= oldServerAttempts {
+				err = coordinator.store.AbandonNextcloudCredentialCleanup(ctx, cleanup.CleanupID)
+				coordinator.logger.Warn("gave up deleting an app password from the old Nextcloud address",
+					"cleanup_id", cleanup.CleanupID, "error", err)
+				continue
+			}
+			if err := coordinator.store.RecordNextcloudCredentialCleanupFailure(ctx, cleanup.CleanupID,
 				"remote_delete_failed"); err != nil {
 				coordinator.logger.Warn("record unpersisted Nextcloud cleanup failure",
 					"cleanup_id", cleanup.CleanupID, "error", err)
 			}
 			continue
 		}
-		if err := coordinator.store.MarkNextcloudCredentialCleanupComplete(ctx, binding.fence, cleanup.CleanupID); err != nil {
+		if err := coordinator.store.MarkNextcloudCredentialCleanupComplete(ctx, cleanup.CleanupID); err != nil {
 			failures++
 			coordinator.logger.Warn("record unpersisted Nextcloud credential deletion",
 				"cleanup_id", cleanup.CleanupID, "error", err)
@@ -389,10 +400,20 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 	return len(cleanups), failures, nil
 }
 
-func (coordinator *Coordinator) failFlow(ctx context.Context, fence nextcloudorigin.Fence, poll identity.NextcloudPoll, code, requestID string) {
-	if err := coordinator.store.FailNextcloudFlow(ctx, fence, poll, code, requestID); err != nil && !errors.Is(err, identity.ErrConflict) {
+func (coordinator *Coordinator) failFlow(ctx context.Context, poll identity.NextcloudPoll, code, requestID string) {
+	if err := coordinator.store.FailNextcloudFlow(ctx, poll, code, requestID); err != nil && !errors.Is(err, identity.ErrConflict) {
 		coordinator.logger.Warn("record Nextcloud flow failure", "request_id", requestID, "error", err)
 	}
+}
+
+// TestServer returns the version of the Nextcloud at an address, before an
+// administrator saves it.
+func (coordinator *Coordinator) TestServer(ctx context.Context, server nextcloudsettings.Server) (string, error) {
+	if err := coordinator.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer coordinator.release()
+	return coordinator.servers.Test(ctx, server)
 }
 
 func (coordinator *Coordinator) acquire(ctx context.Context) error {

@@ -500,16 +500,12 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 	`, libraryID, result.SourceOwnerID); err != nil {
 		t.Fatal(err)
 	}
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, transaction, "https://cloud.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts (
-			user_id, provider, server_url, origin_revision_id, external_subject, login_name
-		) VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.test', $2::uuid, $3, $3)
+			user_id, provider, server_url, external_subject, login_name
+		) VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.test', $2, $2)
 		RETURNING connector_account_id::text
-	`, result.SourceOwnerID, originRevisionID, "places-authority-"+suffix).Scan(&result.ConnectorAccountID); err != nil {
+	`, result.SourceOwnerID, "places-authority-"+suffix).Scan(&result.ConnectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `

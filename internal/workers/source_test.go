@@ -73,7 +73,7 @@ func TestSourceWorkerProcessesMaterializationWithoutExposingSourceFacts(t *testi
 		t.Fatalf("source cache request = %+v, body=%q", cacher.request, cacher.body)
 	}
 	if cacher.request.Publication != nil {
-		t.Fatal("local materialization unexpectedly supplied an origin publication")
+		t.Fatal("local materialization unexpectedly supplied a publication")
 	}
 	if materializer.failure.Code != "" {
 		t.Fatalf("unexpected durable failure = %+v", materializer.failure)

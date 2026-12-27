@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 func TestNextcloudLoginFlowKeepsProtocolSecretsOutOfAPI(t *testing.T) {
@@ -176,6 +177,18 @@ func TestNextcloudFlowErrorsAndDisconnectAreExplicit(t *testing.T) {
 		t.Fatalf("poll status=%d body=%s", pollResponse.Code, pollResponse.Body.String())
 	}
 
+	for err, want := range map[error]string{
+		nextcloudsettings.ErrSwitchedOff: "nextcloud_unavailable",
+		nextcloudsettings.ErrChanged:     "nextcloud_address_changed",
+	} {
+		connectorService.startErr = err
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/connectors/nextcloud/flows", `{"intent":"link"}`, true))
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("start after %q: status=%d body=%s, want %s", err, response.Code, response.Body, want)
+		}
+	}
+
 	disconnect := authenticatedRequest(http.MethodDelete, "/api/v1/connectors/nextcloud/"+authTestUUID(10), "", true)
 	disconnectResponse := httptest.NewRecorder()
 	handler.ServeHTTP(disconnectResponse, disconnect)
@@ -203,6 +216,9 @@ type stubNextcloudService struct {
 	disconnectSession    identity.Session
 	startCalls           int
 	cancelCalls          int
+	version              string
+	testErr              error
+	tested               nextcloudsettings.Server
 }
 
 func (service *stubNextcloudService) StartFlow(_ context.Context, session *identity.Session, _ string) (nextcloud.FlowStart, error) {
@@ -235,6 +251,11 @@ func (service *stubNextcloudService) ListConnectors(context.Context, string) ([]
 func (service *stubNextcloudService) Disconnect(_ context.Context, session identity.Session, _, _ string) (nextcloud.DisconnectResult, error) {
 	service.disconnectSession = session
 	return service.disconnect, service.disconnectErr
+}
+
+func (service *stubNextcloudService) TestServer(_ context.Context, server nextcloudsettings.Server) (string, error) {
+	service.tested = server
+	return service.version, service.testErr
 }
 
 func nextcloudTestHandler(t *testing.T, identityService identity.Service, connectorService nextcloud.Service) http.Handler {

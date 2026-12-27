@@ -460,10 +460,10 @@ func browseCoordinatorWithBinder(t *testing.T, loader credentialLoader, binder n
 	return coordinator
 }
 
-func TestBrowseNextcloudDirectoryRejectsOriginBindBeforeDAV(t *testing.T) {
+func TestBrowseNextcloudDirectoryNeedsAConnection(t *testing.T) {
 	connectorID := "00000000-0000-4000-8000-000000000299"
 	dav := &browseDAV{entries: []nextcloud.DAVEntry{{Path: "/Photos", IsCollection: true}}}
-	denied := errors.New("origin unavailable")
+	denied := errors.New("no connection")
 	coordinator := browseCoordinatorWithBinder(t, &browseCredentialLoader{credential: browseCredential(connectorID, []byte("secret"))},
 		testDAVBinder{client: dav, bind: func(context.Context, identity.ConnectorCredential) error { return denied }}, 1)
 	if _, err := coordinator.BrowseNextcloudDirectory(t.Context(), browseSession(), connectorID, "/"); !errors.Is(err, ErrRemote) {
@@ -474,7 +474,7 @@ func TestBrowseNextcloudDirectoryRejectsOriginBindBeforeDAV(t *testing.T) {
 	}
 }
 
-func TestContinueNextcloudDirectoryRejectsOriginPinDrift(t *testing.T) {
+func TestContinueNextcloudDirectoryRejectsAnotherServer(t *testing.T) {
 	connectorID := "00000000-0000-4000-8000-000000000298"
 	loader := &browseCredentialLoader{credential: browseCredential(connectorID, []byte("secret"))}
 	dav := &browseDAV{entries: make([]nextcloud.DAVEntry, maximumBrowseDirectoryPage+1)}
@@ -486,12 +486,12 @@ func TestContinueNextcloudDirectoryRejectsOriginPinDrift(t *testing.T) {
 	if err != nil || first.NextCursor == "" {
 		t.Fatalf("BrowseNextcloudDirectory() = %+v, %v", first, err)
 	}
-	loader.credential.Account.OriginRevisionID = "00000000-0000-4000-8000-000000000297"
+	loader.credential.Account.ServerURL = "https://new.example.test"
 	if _, err := coordinator.ContinueNextcloudDirectory(t.Context(), browseSession(), connectorID, first.NextCursor); !errors.Is(err, ErrDirectoryBrowseCursor) {
 		t.Fatalf("ContinueNextcloudDirectory() error=%v, want ErrDirectoryBrowseCursor", err)
 	}
 	if dav.calls != 1 {
-		t.Fatalf("DAV calls=%d after cursor origin drift, want 1", dav.calls)
+		t.Fatalf("DAV calls=%d after the account moved, want 1", dav.calls)
 	}
 }
 

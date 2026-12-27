@@ -285,19 +285,19 @@ func TestNextcloudMutationPostMarkerNoEffectClaimsRemainReconciliationRequiredPo
 	assertNextcloudPendingWithoutTerminal(t, ctx, pool, restoreFixture.AssetID, restorePending.ActiveMutation.MutationID, claimed.ID)
 }
 
-func TestNextcloudMutationOriginPublicationFailureDefersWithoutTerminalEvidencePostgreSQL(t *testing.T) {
+func TestNextcloudMutationPublicationFailureDefersWithoutTerminalEvidencePostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
-	fixture := insertNextcloudMutationFixture(t, ctx, pool, "origin-publication-failure")
-	adapter := &acceptanceNextcloudAdapter{publicationErr: errors.New("origin fence lost")}
+	fixture := insertNextcloudMutationFixture(t, ctx, pool, "publication-failure")
+	adapter := &acceptanceNextcloudAdapter{publicationErr: errors.New("another server was saved")}
 	processor, err := NewProcessor(repository, adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "origin-publication-failure"})
+	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "publication-failure"})
 	if err != nil || pending.ActiveMutation == nil {
 		t.Fatalf("Apply=%+v err=%v", pending, err)
 	}
-	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "origin-publication-failure-worker")
+	claimed := claimNextcloudMutationJob(t, ctx, pool, jobRepository, pending.ActiveMutation.MutationID, "publication-failure-worker")
 	if err = processor.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatalf("publication-loss reconciliation=%v", err)
 	}
@@ -311,7 +311,7 @@ func TestNextcloudMutationOriginPublicationFailureDefersWithoutTerminalEvidenceP
 		t.Fatal(err)
 	}
 	if evidenceCount != 0 {
-		t.Fatalf("origin publication failure wrote %d remote evidence rows", evidenceCount)
+		t.Fatalf("a refused publication wrote %d remote evidence rows", evidenceCount)
 	}
 }
 
@@ -1151,11 +1151,10 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 	}
 	var connectorID string
 	capabilities := `{"files":{"undelete":true}}`
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://nextcloud.example.test")
-	if err != nil {
+	if err = testsupport.SaveNextcloudServer(ctx, tx, "https://nextcloud.example.test"); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name,display_name,capabilities,state) VALUES($1::uuid,'nextcloud','https://nextcloud.example.test',$2::uuid,'remote-'||$3,'login-'||$3,'Fixture Nextcloud',$4::jsonb,'active') RETURNING connector_account_id::text`, base.UserID, originRevisionID, suffix, capabilities).Scan(&connectorID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name,display_name,capabilities,state) VALUES($1::uuid,'nextcloud','https://nextcloud.example.test','remote-'||$2,'login-'||$2,'Fixture Nextcloud',$3::jsonb,'active') RETURNING connector_account_id::text`, base.UserID, suffix, capabilities).Scan(&connectorID); err != nil {
 		t.Fatal(err)
 	}
 	var credentialID string

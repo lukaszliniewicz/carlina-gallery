@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -179,6 +181,51 @@ func TestSourceInputCapacityUsesNeutralDeferral(t *testing.T) {
 			}
 			if test.name == "materialization cache" && cacher.calls != 1 {
 				t.Fatalf("cache calls = %d, want 1", cacher.calls)
+			}
+		})
+	}
+}
+
+func TestWorkWaitsWhileNextcloudIsOff(t *testing.T) {
+	t.Parallel()
+	off := fmt.Errorf("%w: %w", gallerysource.ErrRemote, nextcloudsettings.ErrSwitchedOff)
+	unpublished := fmt.Errorf("%w: %w", catalog.ErrSourceAuthorityLost, off)
+	input := sourceWorkerTestJob("source.input")
+	input.Payload = json.RawMessage(`{"revision_id":"00000000-0000-4000-8000-000000000020"}`)
+	for _, test := range []struct {
+		name                                          string
+		job                                           jobs.Job
+		openErr, cacheErr, reacquireErr, reconcileErr error
+	}{
+		{name: "open a photo", job: sourceWorkerTestJob("source.materialize"), openErr: off},
+		{name: "store a photo", job: sourceWorkerTestJob("source.materialize"), cacheErr: unpublished},
+		{name: "open a photo again", job: input, openErr: off},
+		{name: "store a photo again", job: input, reacquireErr: unpublished},
+		{name: "look for new photos", job: sourceReconcileTestJob(), reconcileErr: off},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			materializer := &sourceInputMaterializerTestDouble{
+				sourceMaterializerTestDouble: &sourceMaterializerTestDouble{openErr: test.openErr, reconcileErr: test.reconcileErr},
+				original:                     gallerysource.SourceInputOriginal{RevisionID: "00000000-0000-4000-8000-000000000020"},
+				openInputErr:                 test.openErr,
+			}
+			jobRepository := &sourceInputJobRepositoryTestDouble{sourceJobRepositoryTestDouble: &sourceJobRepositoryTestDouble{}}
+			worker := &SourceWorker{
+				jobs: jobRepository, materializer: materializer,
+				cacher: &sourceInputCacherTestDouble{
+					sourceCacherTestDouble: &sourceCacherTestDouble{err: test.cacheErr}, reacquireErr: test.reacquireErr,
+				},
+				options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
+			}
+			var summary SourceSummary
+			if err := worker.process(t.Context(), test.job, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if jobRepository.deferCalls != 1 || jobRepository.deferDelay != nextcloudRetryDelay ||
+				jobRepository.failCalls != 0 || materializer.failCalls != 0 || summary != (SourceSummary{Retried: 1}) {
+				t.Fatalf("deferred %d times for %s, failed %d and %d times, summary %+v", jobRepository.deferCalls,
+					jobRepository.deferDelay, jobRepository.failCalls, materializer.failCalls, summary)
 			}
 		})
 	}

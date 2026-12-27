@@ -55,7 +55,8 @@ Early milestone overview (1–28; migration files are the authoritative full set
 16. immutable setup-seeded Nextcloud allowed origins plus a versioned active
     server revision and installation pointer. API and source workers resolve
     this database authority; the process environment is no longer an active
-    Nextcloud-server authority for the supported profile.
+    Nextcloud-server authority for the supported profile (replaced by a record
+    in `carlina.settings` in 106).
 17. immutable v1 derivative onboarding presets, including their complete
     recipe, format, and variant definitions.
 18. a forward repair for the released Maximum quality v1 policy digest.

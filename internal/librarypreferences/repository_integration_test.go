@@ -786,11 +786,7 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	defer tx.Rollback(ctx)
 	var out fixtureSourceAuthority
 	var connector, binding, scan, object, blob, inspection, materialization string
-	originRevisionID, err := testsupport.EnsureNextcloudOriginPin(ctx, tx, "https://library-preferences.example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,origin_revision_id,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://library-preferences.example.test',$2::uuid,$3,$3) RETURNING connector_account_id::text`, fx.contributor.UserID, originRevisionID, "lp-"+fx.asset).Scan(&connector); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://library-preferences.example.test',$2,$2) RETURNING connector_account_id::text`, fx.contributor.UserID, "lp-"+fx.asset).Scan(&connector); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('n',12)::bytea,repeat('c',17)::bytea)`, connector); err != nil {

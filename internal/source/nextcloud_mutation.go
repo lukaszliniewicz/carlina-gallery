@@ -24,11 +24,6 @@ type pinnedMutationCredentialLoader interface {
 	LoadNextcloudCredentialForPinnedMutation(context.Context, string, string) (identity.ConnectorCredential, error)
 }
 
-// NextcloudMutationPublication is the concrete source-owned implementation of
-// sourcemutation's private terminal-publication capability. It deliberately
-// contains no URL, credential, generation, or serializable data.
-type NextcloudMutationPublication = OriginPublication
-
 // PreflightNextcloudMutation observes only the exact object which the durable
 // target already pins. It runs before the processor persists request_started:
 // a definite stale object, revoked D permission, or missing persisted Trashbin
@@ -69,8 +64,7 @@ func sameModified(left, right *time.Time) bool {
 // PreflightAndExecuteNextcloudMutation keeps the prepared client, credential
 // and remote slot alive across the marker callback. Thus only a crash or DAV
 // ambiguity, not a mundane second credential/slot acquisition, can leave a
-// request_started command requiring truth reconciliation. Its result couples
-// evidence to the exact origin fence which must authorize terminal persistence.
+// request_started command requiring truth reconciliation.
 func (coordinator *Coordinator) PreflightAndExecuteNextcloudMutation(ctx context.Context, request sourcemutation.NextcloudMutationRequest, markStarted func(context.Context) error) (sourcemutation.NextcloudMutationExecution, error) {
 	if markStarted == nil {
 		return sourcemutation.NextcloudMutationExecution{}, sourcemutation.ErrRemoteTruthUncertain
@@ -240,8 +234,6 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 }
 
 // ExecuteNextcloudMutation implements sourcemutation.NextcloudMutationAdapter.
-// The returned private evidence must remain coupled to its exact-origin
-// publication capability until sourcemutation's terminal writer revalidates it.
 func (coordinator *Coordinator) ExecuteNextcloudMutation(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationExecution, error) {
 	remoteCtx, client, credential, publication, release, err := coordinator.openNextcloudMutationClient(ctx, request)
 	if err != nil {
@@ -259,38 +251,35 @@ func (coordinator *Coordinator) ExecuteNextcloudMutation(ctx context.Context, re
 	return sourcemutation.NextcloudMutationExecution{}, sourcemutation.ErrRemoteTruthUncertain
 }
 
-func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (context.Context, davMutationClient, identity.ConnectorCredential, NextcloudMutationPublication, func(), error) {
-	if coordinator.credentials == nil || coordinator.nextcloud == nil {
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
-	}
+func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (context.Context, davMutationClient, identity.ConnectorCredential, NextcloudPublication, func(), error) {
 	pinnedLoader, ok := coordinator.credentials.(pinnedMutationCredentialLoader)
 	if !ok || request.CredentialID == "" {
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	credential, err := pinnedLoader.LoadNextcloudCredentialForPinnedMutation(ctx, request.ConnectorID, request.CredentialID)
 	if err != nil || credential.Account.ID != request.ConnectorID || credential.Account.Provider != "nextcloud" || credential.Account.State != "active" || credential.Account.ExternalSubject == "" {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	client, ok := binding.DAV().(davMutationClient)
 	if !ok {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	remoteCtx, cancel := context.WithTimeout(ctx, nextcloudMutationRemoteBudget)
 	if err = coordinator.acquireRemote(remoteCtx); err != nil {
 		cancel()
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudMutationPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	// The returned context preserves caller cancellation while also bounding the
 	// credential-bearing DAV call and its slot reservation.
-	return remoteCtx, client, credential, NextcloudMutationPublication{binding: binding}, func() {
+	return remoteCtx, client, credential, NextcloudPublication{binding: binding}, func() {
 		coordinator.releaseRemote()
 		cancel()
 		clearBytes(credential.AppPassword)

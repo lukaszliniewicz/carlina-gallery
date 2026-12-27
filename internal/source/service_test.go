@@ -4,8 +4,6 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
 func TestNormalizeByteRange(t *testing.T) {
@@ -74,20 +72,6 @@ func TestLocalRangeBounds(t *testing.T) {
 		if err != nil || start != test.wantStart || end != test.wantEnd {
 			t.Errorf("localRangeBounds(%q) = %d, %d, %v; want %d, %d", test.value, start, end, err, test.wantStart, test.wantEnd)
 		}
-	}
-}
-
-func TestCoordinatorAllowsManagementOnlyRuntimeWithoutProviders(t *testing.T) {
-	t.Parallel()
-	coordinator, err := NewCoordinatorWithOptions(&Repository{}, nil, nil, CoordinatorOptions{})
-	if err != nil {
-		t.Fatalf("NewCoordinatorWithOptions(management only) = %v", err)
-	}
-	if coordinator == nil || coordinator.localRoots != nil || coordinator.credentials != nil || coordinator.nextcloud != nil {
-		t.Fatalf("management-only coordinator = %+v", coordinator)
-	}
-	if _, err := coordinator.CreateGrant(t.Context(), identity.Session{}, CreateGrantInput{}, "request"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("CreateGrant without DAV provider = %v, want ErrNotFound", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package nextcloud
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -11,77 +12,49 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudorigin"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/safedial"
 )
 
 const (
-	// boundClientMaxRedirects is deliberately small: a Nextcloud origin may
+	// boundClientMaxRedirects is deliberately small: a Nextcloud server may
 	// select a different path, but it may not turn the connector into a
 	// general-purpose redirect client.
 	boundClientMaxRedirects = 4
-
-	minimumBoundTLSVersion = tls.VersionTLS12
 )
 
-var (
-	errInvalidBoundOrigin   = errors.New("invalid Nextcloud HTTPS origin")
-	errInvalidNetworkPolicy = errors.New("invalid Nextcloud network policy")
-)
-
-// networkPolicy is the transport policy used by a bound client.  The alias
-// keeps network policy's canonical values in the authority package while
-// allowing the future OriginGate to use the authority value without exposing
-// transport construction before that boundary exists.
-type networkPolicy = nextcloudorigin.NetworkPolicy
-
-const (
-	networkPublic     = nextcloudorigin.NetworkPublic
-	networkPrivateLAN = nextcloudorigin.NetworkPrivateLAN
-)
-
-// boundClientOptions supplies deterministic seams for policy transport tests.
-// A nil resolver or dialer selects the system resolver or a net.Dialer.
+// boundClientOptions replaces parts of the transport in tests. Preflight, if
+// set, has to agree to every request and every new connection.
 type boundClientOptions struct {
 	Resolver  safedial.Resolver
 	Dialer    safedial.ContextDialer
+	RootCAs   *x509.CertPool
 	Preflight func(context.Context) error
 }
 
-// newBoundClient constructs a client for one strict, credential-free HTTPS
-// origin. It is intentionally separate from newLegacyClient: package-local
-// protocol tests can still use HTTP servers and path-mounted fixtures, while
-// runtime callers have no exported raw-client constructor.
-//
-// Remote I/O is still performed by the existing Client methods.  This
-// constructor only supplies the policy-enforced HTTP transport and does not
-// perform a DNS lookup or make a network request itself.
-func newBoundClient(rawOrigin string, policy networkPolicy, timeout time.Duration, options boundClientOptions) (*Client, error) {
-	canonicalOrigin, err := nextcloudorigin.NormalizeCanonicalOrigin(rawOrigin)
+// newBoundClient makes a client that only ever talks to one HTTPS server, at
+// addresses that its setting allows. It does not contact the server yet.
+func newBoundClient(server nextcloudsettings.Server, timeout time.Duration, options boundClientOptions) (*Client, error) {
+	address, err := nextcloudsettings.NormalizeAddress(server.URL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errInvalidBoundOrigin, err)
-	}
-	if policy != networkPublic && policy != networkPrivateLAN {
-		return nil, fmt.Errorf("%w: %q", errInvalidNetworkPolicy, policy)
+		return nil, err
 	}
 	if timeout < time.Second || timeout > 2*time.Minute {
 		return nil, fmt.Errorf("nextcloud request timeout must be between one second and two minutes")
 	}
-	baseURL, err := url.Parse(canonicalOrigin)
+	baseURL, err := url.Parse(address)
 	if err != nil {
-		// NormalizeCanonicalOrigin already parsed and validated this value; keep
-		// the invariant explicit if that implementation ever changes.
-		return nil, fmt.Errorf("%w: canonical origin: %v", errInvalidBoundOrigin, err)
+		return nil, nextcloudsettings.ErrInvalidAddress
 	}
 
 	dialer := safedial.Dialer{Allowed: safedial.Public, Resolver: options.Resolver, Dialer: options.Dialer}
-	if policy == networkPrivateLAN {
+	if server.OwnNetwork {
 		dialer.Allowed = safedial.OwnNetwork
 	}
-	transport := newBoundTransport(baseURL, dialer, timeout, options.Preflight)
+	transport := newBoundTransport(baseURL, dialer, timeout, options)
 	var roundTripper http.RoundTripper = transport
 	if options.Preflight != nil {
-		roundTripper = preflightRoundTripper{next: transport, preflight: options.Preflight}
+		roundTripper = preflightRoundTripper{Transport: transport, preflight: options.Preflight}
 	}
 	client := &Client{baseURL: baseURL, userAgent: defaultUserAgent}
 	client.httpClient = &http.Client{
@@ -92,7 +65,7 @@ func newBoundClient(rawOrigin string, policy networkPolicy, timeout time.Duratio
 				return fmt.Errorf("too many nextcloud redirects")
 			}
 			if !sameBoundAuthority(baseURL, request.URL) {
-				return fmt.Errorf("nextcloud redirect left the configured HTTPS origin")
+				return fmt.Errorf("nextcloud redirect left the configured server")
 			}
 			return nil
 		},
@@ -100,10 +73,10 @@ func newBoundClient(rawOrigin string, policy networkPolicy, timeout time.Duratio
 	return client, nil
 }
 
-func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout time.Duration, preflight func(context.Context) error) *http.Transport {
+func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout time.Duration, options boundClientOptions) *http.Transport {
 	return &http.Transport{
 		Proxy:                 nil,
-		DialContext:           boundDialContext(baseURL, dialer, preflight),
+		DialContext:           boundDialContext(baseURL, dialer, options.Preflight),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   4,
@@ -111,28 +84,28 @@ func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout time.Du
 		TLSHandshakeTimeout:   minDuration(timeout, 10*time.Second),
 		ResponseHeaderTimeout: minDuration(timeout, 30*time.Second),
 		TLSClientConfig: &tls.Config{
-			MinVersion:         minimumBoundTLSVersion,
-			InsecureSkipVerify: false,
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    options.RootCAs,
 		},
 	}
 }
 
-// preflightRoundTripper makes the fence check part of every logical HTTP
+// preflightRoundTripper makes the check of the setting part of every logical HTTP
 // request. The dialer below repeats it for every physical connection, because
 // a pooled transport is free to dial after a request has started.
 type preflightRoundTripper struct {
-	next      http.RoundTripper
+	*http.Transport
 	preflight func(context.Context) error
 }
 
 func (roundTripper preflightRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request == nil || request.Context() == nil {
-		return nil, errors.New("nextcloud origin request requires a context")
+		return nil, errors.New("nextcloud request requires a context")
 	}
 	if err := roundTripper.preflight(request.Context()); err != nil {
 		return nil, err
 	}
-	return roundTripper.next.RoundTrip(request)
+	return roundTripper.Transport.RoundTrip(request)
 }
 
 // boundDialContext keeps the connection pool to the configured host and port,
@@ -165,8 +138,8 @@ func sameBoundAuthority(baseURL, candidate *url.URL) bool {
 		!strings.EqualFold(candidate.Scheme, "https") {
 		return false
 	}
-	canonical, err := nextcloudorigin.NormalizeCanonicalOrigin("https://" + candidate.Host)
-	return err == nil && canonical == baseURL.String()
+	address, err := nextcloudsettings.NormalizeAddress("https://" + candidate.Host)
+	return err == nil && address == baseURL.String()
 }
 
 func minDuration(first, second time.Duration) time.Duration {
