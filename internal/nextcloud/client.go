@@ -486,8 +486,7 @@ func (client *Client) withinBasePath(candidate *url.URL) bool {
 	if !client.sameServerURL(candidate) {
 		return false
 	}
-	basePath := strings.TrimSuffix(client.baseURL.Path, "/")
-	return basePath == "" || candidate.Path == basePath || strings.HasPrefix(candidate.Path, basePath+"/")
+	return inFolder(client.baseURL.Path, candidate.Path)
 }
 
 func (client *Client) sameServerURL(candidate *url.URL) bool {

@@ -32,17 +32,17 @@ type boundClientOptions struct {
 	Preflight func(context.Context) error
 }
 
-// newBoundClient makes a client that only ever talks to one HTTPS server, at
-// addresses that its setting allows. It does not contact the server yet.
+// newBoundClient makes a client that only ever talks to one server, at addresses
+// that its setting allows. It does not contact the server yet.
 func newBoundClient(server nextcloudsettings.Server, timeout time.Duration, options boundClientOptions) (*Client, error) {
-	address, err := nextcloudsettings.NormalizeAddress(server.URL)
+	server, err := server.Normalized()
 	if err != nil {
 		return nil, err
 	}
 	if timeout < time.Second || timeout > 2*time.Minute {
 		return nil, fmt.Errorf("nextcloud request timeout must be between one second and two minutes")
 	}
-	baseURL, err := url.Parse(address)
+	baseURL, err := url.Parse(server.URL)
 	if err != nil {
 		return nil, nextcloudsettings.ErrInvalidAddress
 	}
@@ -64,7 +64,7 @@ func newBoundClient(server nextcloudsettings.Server, timeout time.Duration, opti
 				if len(via) >= boundClientMaxRedirects {
 					return fmt.Errorf("too many nextcloud redirects")
 				}
-				if !sameBoundAuthority(baseURL, request.URL) {
+				if !belongsToServer(baseURL, request.URL) {
 					return fmt.Errorf("nextcloud redirect left the configured server")
 				}
 				return nil
@@ -123,7 +123,7 @@ func (roundTripper preflightRoundTripper) RoundTrip(request *http.Request) (*htt
 func boundDialContext(baseURL *url.URL, dialer safedial.Dialer, preflight func(context.Context) error) func(context.Context, string, string) (net.Conn, error) {
 	port := baseURL.Port()
 	if port == "" {
-		port = "443"
+		port = map[string]string{"https": "443", "http": "80"}[baseURL.Scheme]
 	}
 	authority := net.JoinHostPort(baseURL.Hostname(), port)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -142,14 +142,20 @@ func boundDialContext(baseURL *url.URL, dialer safedial.Dialer, preflight func(c
 	}
 }
 
-func sameBoundAuthority(baseURL, candidate *url.URL) bool {
+// belongsToServer says whether a request may go to an address with the password that
+// it carries. Another folder of the same server can be another program.
+func belongsToServer(baseURL, candidate *url.URL) bool {
 	if baseURL == nil || candidate == nil || candidate.Host == "" || candidate.User != nil ||
 		candidate.Opaque != "" || candidate.Fragment != "" || candidate.ForceQuery ||
-		!strings.EqualFold(candidate.Scheme, "https") {
+		!strings.EqualFold(candidate.Scheme, baseURL.Scheme) {
 		return false
 	}
-	address, err := nextcloudsettings.NormalizeAddress("https://" + candidate.Host)
-	return err == nil && address == baseURL.String()
+	address, err := nextcloudsettings.NormalizeAddress(baseURL.Scheme + "://" + candidate.Host)
+	return err == nil && address == baseURL.Scheme+"://"+baseURL.Host && inFolder(baseURL.Path, candidate.Path)
+}
+
+func inFolder(folder, path string) bool {
+	return folder == "" || path == folder || strings.HasPrefix(path, folder+"/") && !strings.Contains(path, "/..")
 }
 
 func minDuration(first, second time.Duration) time.Duration {

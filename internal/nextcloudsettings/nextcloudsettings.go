@@ -43,9 +43,14 @@ const ConnectedSourceSQL = `(source.kind = 'local_readonly' OR EXISTS (
 		))`
 
 var (
-	// ErrInvalidAddress means that the address is not that of a server that
-	// speaks HTTPS, or that it says more than which server it is.
+	// ErrInvalidAddress means that this is not the address of a server, or that it
+	// says more than which server it is and in which folder Nextcloud is.
 	ErrInvalidAddress = errors.New("the Nextcloud address is not valid")
+
+	// ErrNotEncrypted means that the address begins with http://, and that nobody
+	// has said that the server is in the own network. Everybody on the way there
+	// could read the passwords.
+	ErrNotEncrypted = errors.New("only a Nextcloud in the own network can do without HTTPS")
 
 	// ErrSwitchedOff means that no server is saved. Work that needs one can wait
 	// until there is one again.
@@ -58,12 +63,30 @@ var (
 
 // Server is the Nextcloud server that an administrator chose.
 type Server struct {
-	// URL is https://, the host and a port other than 443. It is empty when
-	// Nextcloud is off.
+	// URL is the scheme, the host, a port that is not the usual one, and the folder
+	// that Nextcloud is in, if any. It is empty when Nextcloud is off.
 	URL string `json:"url"`
 	// OwnNetwork is true for a server with a private address. Only then may the
-	// gallery connect to one, and it then connects to no other.
+	// gallery connect to one, and it then connects to no other. Without it, only
+	// HTTPS is allowed.
 	OwnNetwork bool `json:"own_network"`
+}
+
+// PlainHTTP says that nothing between the gallery and the server is encrypted.
+func (server Server) PlainHTTP() bool { return strings.HasPrefix(server.URL, "http://") }
+
+// Normalized returns the server with the one spelling of its address, or why the
+// gallery may not use it.
+func (server Server) Normalized() (Server, error) {
+	address, err := NormalizeAddress(server.URL)
+	if err != nil {
+		return Server{}, err
+	}
+	server.URL = address
+	if server.PlainHTTP() && !server.OwnNetwork {
+		return Server{}, ErrNotEncrypted
+	}
+	return server, nil
 }
 
 // Service reads and saves the chosen server.
@@ -92,11 +115,10 @@ func (service *Service) Accounts(ctx context.Context) (int, error) {
 // have to be connected again. An empty address leaves them as they are.
 func (service *Service) SaveServer(ctx context.Context, actor settings.Actor, chosen Server) (Server, error) {
 	if chosen.URL != "" {
-		address, err := NormalizeAddress(chosen.URL)
-		if err != nil {
+		var err error
+		if chosen, err = chosen.Normalized(); err != nil {
 			return Server{}, err
 		}
-		chosen.URL = address
 	}
 	err := service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error) {
 		var previous Server
@@ -132,15 +154,19 @@ func RequireAddress(ctx context.Context, transaction pgx.Tx, address string) err
 	}
 }
 
-// NormalizeAddress returns the one spelling of the address of an HTTPS server.
-// It refuses credentials, a query, a fragment and every path but a final slash.
+// NormalizeAddress returns the one spelling of the address of a server with the
+// folder that Nextcloud is in. It refuses credentials, a query and a fragment.
 func NormalizeAddress(raw string) (string, error) {
 	if raw != strings.TrimSpace(raw) || len(raw) > maxAddressLength || strings.ContainsFunc(raw, isControl) {
 		return "", ErrInvalidAddress
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery ||
-		parsed.Fragment != "" || strings.HasSuffix(raw, "#") || parsed.Path != "" && parsed.Path != "/" {
+	if err != nil || parsed.Scheme != "https" && parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.ForceQuery || parsed.Fragment != "" || strings.HasSuffix(raw, "#") {
+		return "", ErrInvalidAddress
+	}
+	folder := strings.TrimSuffix(parsed.EscapedPath(), "/")
+	if !isFolder(folder) {
 		return "", ErrInvalidAddress
 	}
 	host, err := normalizeHost(parsed.Hostname())
@@ -156,11 +182,27 @@ func NormalizeAddress(raw string) (string, error) {
 		if err != nil || number == 0 || port != strconv.FormatUint(number, 10) {
 			return "", ErrInvalidAddress
 		}
-		if number != 443 {
+		if usual := map[string]uint64{"https": 443, "http": 80}; number != usual[parsed.Scheme] {
 			host += ":" + port
 		}
 	}
-	return "https://" + host, nil
+	return parsed.Scheme + "://" + host + folder, nil
+}
+
+// isFolder accepts nothing that could have a second spelling, or lead out of the
+// folder again.
+func isFolder(path string) bool {
+	if path == "" {
+		return true
+	}
+	for name := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+		if name == "" || name == "." || name == ".." || strings.ContainsFunc(name, func(character rune) bool {
+			return notInHostName(character) && (character < 'A' || character > 'Z') && !strings.ContainsRune("._~", character)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func isControl(character rune) bool {

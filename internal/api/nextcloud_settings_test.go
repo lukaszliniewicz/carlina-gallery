@@ -82,7 +82,7 @@ func TestAnAdministratorChoosesTheNextcloudServer(t *testing.T) {
 		}
 	}
 
-	const want = `{"url":"https://cloud.example.com","own_network":true,"accounts":3}`
+	const want = `{"url":"https://cloud.example.com","own_network":true,"plain_http":false,"accounts":3}`
 	for _, request := range []*http.Request{
 		authenticatedRequest(http.MethodPut, path, body, true), authenticatedRequest(http.MethodGet, path, "", false),
 	} {
@@ -98,6 +98,7 @@ func TestAnAdministratorChoosesTheNextcloudServer(t *testing.T) {
 
 	for err, want := range map[error]string{
 		nextcloudsettings.ErrInvalidAddress: "invalid_nextcloud_address",
+		nextcloudsettings.ErrNotEncrypted:   "nextcloud_not_encrypted",
 		identity.ErrNextcloudAddressInUse:   "nextcloud_address_in_use",
 		settings.ErrForbidden:               "administrator_required",
 		errors.New("no database"):           "nextcloud_settings_unavailable",
@@ -129,6 +130,7 @@ func TestTheTestOfANextcloudServerSaysWhatIsWrong(t *testing.T) {
 		{nextcloud.ErrNotNextcloud, "false", http.StatusUnprocessableEntity, `"not_nextcloud"`},
 		{nextcloud.ErrMaintenance, "false", http.StatusUnprocessableEntity, `"nextcloud_maintenance"`},
 		{nextcloudsettings.ErrInvalidAddress, "false", http.StatusBadRequest, `"invalid_nextcloud_address"`},
+		{nextcloudsettings.ErrNotEncrypted, "false", http.StatusBadRequest, `"nextcloud_not_encrypted"`},
 	} {
 		connectors.testErr = test.err
 		response := httptest.NewRecorder()

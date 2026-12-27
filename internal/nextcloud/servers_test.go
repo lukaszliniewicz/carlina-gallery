@@ -198,7 +198,7 @@ func TestTestAServer(t *testing.T) {
 	if _, err := servers.Test(t.Context(), nextcloudsettings.Server{URL: "https://nowhere.example.com"}); !errors.Is(err, safedial.ErrUnresolved) {
 		t.Fatalf("Test() of a name that does not exist = %v", err)
 	}
-	if _, err := servers.Test(t.Context(), nextcloudsettings.Server{URL: "http://cloud.example.com"}); !errors.Is(err, nextcloudsettings.ErrInvalidAddress) {
+	if _, err := servers.Test(t.Context(), nextcloudsettings.Server{URL: "http://cloud.example.com"}); !errors.Is(err, nextcloudsettings.ErrNotEncrypted) {
 		t.Fatalf("Test() without HTTPS = %v", err)
 	}
 }
