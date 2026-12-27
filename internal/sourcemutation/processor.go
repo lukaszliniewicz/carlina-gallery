@@ -988,7 +988,13 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 		objectState = "trashed"
 		assetState = Trashed
 	}
-	tag, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET mutation_generation=$3,mutation_state=$4,mutation_id=$5::uuid,updated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid AND mutation_generation=$6`, objectID, bindingID, objectGeneration+1, objectState, i.mutationID, objectGeneration)
+	// A scan can have found another file in the place of a photo that was to be
+	// trashed. Then its own file is gone from there.
+	var taken bool
+	if err := tx.QueryRow(ctx, `SELECT $2='active' AND EXISTS(SELECT 1 FROM carlina.source_objects o JOIN carlina.source_objects other ON other.source_binding_id=o.source_binding_id AND other.path=o.path AND other.state='active' AND other.mutation_state='active' WHERE o.source_object_id=$1::uuid)`, objectID, objectState).Scan(&taken); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET mutation_generation=$3,mutation_state=$4,mutation_id=$5::uuid,state=CASE WHEN $7 THEN 'missing' ELSE state END,missing_at=CASE WHEN $7 THEN clock_timestamp() ELSE missing_at END,updated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid AND mutation_generation=$6`, objectID, bindingID, objectGeneration+1, objectState, i.mutationID, objectGeneration, taken)
 	if err != nil {
 		return err
 	}

@@ -575,7 +575,7 @@ func (repository *Repository) activeNextcloudUploadPathConflict(ctx context.Cont
 	err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM carlina.source_objects
-			WHERE source_binding_id = $1::uuid AND path = $2 AND state = 'active' AND external_id <> $3
+			WHERE source_binding_id = $1::uuid AND path = $2 AND state = 'active' AND mutation_state = 'active' AND external_id <> $3
 			FOR KEY SHARE
 		)
 	`, bindingID, path, externalID).Scan(&conflict)

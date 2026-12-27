@@ -251,6 +251,43 @@ func TestALookDecidesOnceTheRequestIsOld(t *testing.T) {
 	}
 }
 
+// Somebody can save another photo under the same name while the operation is not
+// finished. Both cannot be shown in one place, and Nextcloud has the new one.
+func TestAPhotoDoesNotReturnToATakenPlace(t *testing.T) {
+	for name, nextcloud := range map[string]*answeringNextcloud{
+		"refused":  {answers: []error{ErrBusy, ErrRefused}},
+		"given up": {answers: []error{ErrRemoteTruthUncertain}, lookErr: ErrNoRemoteTrace},
+	} {
+		t.Run(name, func(t *testing.T) {
+			operations := openPhotoOperations(t, "taken")
+			nextcloud.publication = testNextcloudMutationPublication{}
+			mutation := operations.start(Trash)
+			operations.run(mutation, nextcloud)
+			if _, err := operations.pool.Exec(operations.ctx, `
+				INSERT INTO carlina.source_objects (source_grant_id, connector_account_id, library_id, source_binding_id,
+					external_id, identity_kind, path, name, is_collection, media_type, etag, content_length, permissions, seen_scan_id)
+				SELECT source_grant_id, connector_account_id, library_id, source_binding_id,
+					'fileid:remote-file-18', identity_kind, path, name, is_collection, media_type, '"new"', content_length, permissions, seen_scan_id
+				FROM carlina.source_objects WHERE source_object_id = $1::uuid`, operations.photo.ObjectID); err != nil {
+				t.Fatal(err)
+			}
+			if nextcloud.lookErr != nil {
+				letTheRequestAge(t, operations.ctx, operations.pool, mutation)
+			}
+			operations.run(mutation, nextcloud)
+			var states string
+			if err := operations.pool.QueryRow(operations.ctx, `
+				SELECT string_agg(external_id || ' ' || state || ' ' || mutation_state, ', ' ORDER BY external_id)
+				FROM carlina.source_objects`).Scan(&states); err != nil {
+				t.Fatal(err)
+			}
+			if want := "fileid:remote-file-17 missing active, fileid:remote-file-18 active active"; states != want {
+				t.Fatalf("the files are %s, want %s", states, want)
+			}
+		})
+	}
+}
+
 // A complete scan leaves a photo alone while its operation is not finished. If
 // it did not find the file, giving up must not show the photo again. The next
 // scan comes at once and has the last word.

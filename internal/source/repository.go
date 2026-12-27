@@ -2242,7 +2242,7 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects
 		SET state = 'missing', missing_at = $3, updated_at = $3
-		WHERE source_grant_id = $1::uuid AND path = ANY($2::text[]) AND state = 'active'`,
+		WHERE source_grant_id = $1::uuid AND path = ANY($2::text[]) AND state = 'active' AND mutation_state = 'active'`,
 		step.GrantID, paths, now); err != nil {
 		return Scan{}, fmt.Errorf("prepare source path reconciliation: %w", err)
 	}
