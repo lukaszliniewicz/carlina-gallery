@@ -63,7 +63,16 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 	if err != nil || which.Selection == nil {
 		return ids, err
 	}
-	selection, err := ParseSelection(string(which.Selection))
+	if ids, err = repository.Selected(ctx, userID, string(which.Selection)); err == nil && len(ids) != *which.Expected {
+		err = OtherNumber(len(ids))
+	}
+	return ids, err
+}
+
+// Selected returns the IDs of the photos of a selection that the person sees, the
+// oldest first.
+func (repository *Repository) Selected(ctx context.Context, userID, text string) (ids []string, err error) {
+	selection, err := ParseSelection(text)
 	if err != nil {
 		return nil, err
 	}
@@ -82,9 +91,6 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 		}
 		return nil
 	})
-	if err == nil && len(ids) != *which.Expected {
-		err = OtherNumber(len(ids))
-	}
 	return ids, err
 }
 
