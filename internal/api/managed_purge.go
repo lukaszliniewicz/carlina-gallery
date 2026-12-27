@@ -320,9 +320,7 @@ func writeManagedPurgeServiceError(writer http.ResponseWriter, request *http.Req
 	case errors.Is(err, managedpurge.ErrUnavailable):
 		writeManagedPurgeUnavailable(writer, request)
 	default:
-		if dependencies.Logger != nil {
-			dependencies.Logger.Error(operation, "request_id", requestID(request), "error_class", "service_failure")
-		}
+		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", err)
 		writeError(writer, request, http.StatusInternalServerError, "managed_purge_failed", "the managed purge operation could not be completed")
 	}
 }

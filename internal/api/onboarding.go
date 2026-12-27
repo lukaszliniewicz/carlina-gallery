@@ -140,9 +140,7 @@ func writeOnboardingError(writer http.ResponseWriter, request *http.Request, dep
 	case errors.Is(err, identity.ErrConflict):
 		writeError(writer, request, http.StatusConflict, "onboarding_conflict", "the initial library cannot be created from the current state")
 	default:
-		// Do not attach the service error: PostgreSQL and store-adapter errors can
-		// contain operational configuration that does not belong in browser logs.
-		dependencies.Logger.Error("initial library unavailable", "request_id", requestID(request))
+		dependencies.Logger.Error("initial library unavailable", "request_id", requestID(request), "error", err)
 		writeError(writer, request, http.StatusServiceUnavailable, "onboarding_unavailable", "onboarding is temporarily unavailable")
 	}
 }

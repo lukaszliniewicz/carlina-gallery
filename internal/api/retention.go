@@ -346,7 +346,7 @@ func writeRetentionPolicyServiceError(writer http.ResponseWriter, request *http.
 	case errors.Is(err, retention.ErrGeneration), errors.Is(err, retention.ErrRevision), errors.Is(err, retention.ErrReplayConflict):
 		writeError(writer, request, http.StatusConflict, "retention_policy_conflict", "the retention policy changed; reload its status")
 	default:
-		writeRetentionInternalError(writer, request, dependencies, operation, "retention_policy_failed", "the retention policy operation could not be completed")
+		writeRetentionInternalError(writer, request, dependencies, operation, "retention_policy_failed", "the retention policy operation could not be completed", err)
 	}
 }
 
@@ -359,13 +359,11 @@ func writeRetentionHoldServiceError(writer http.ResponseWriter, request *http.Re
 	case errors.Is(err, retention.ErrGeneration), errors.Is(err, retention.ErrRevision), errors.Is(err, retention.ErrReplayConflict):
 		writeError(writer, request, http.StatusConflict, "retention_hold_conflict", "the retention hold changed; reload its status")
 	default:
-		writeRetentionInternalError(writer, request, dependencies, operation, "retention_hold_failed", "the retention hold operation could not be completed")
+		writeRetentionInternalError(writer, request, dependencies, operation, "retention_hold_failed", "the retention hold operation could not be completed", err)
 	}
 }
 
-func writeRetentionInternalError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, operation, code, message string) {
-	if dependencies.Logger != nil {
-		dependencies.Logger.Error(operation, "request_id", requestID(request), "error_class", "service_failure")
-	}
+func writeRetentionInternalError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, operation, code, message string, err error) {
+	dependencies.Logger.Error(operation, "request_id", requestID(request), "error", err)
 	writeError(writer, request, http.StatusInternalServerError, code, message)
 }
