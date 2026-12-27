@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -378,99 +377,6 @@ func TestStaticAlbumCoverConcurrencyAndSQLGuardsPostgreSQL(t *testing.T) {
 		_, err = tx.Exec(ctx, `UPDATE carlina.album_library_projection_states SET generation=generation+1,updated_at=clock_timestamp() WHERE library_id=$1::uuid`, libraryID)
 		return err
 	})
-}
-
-func TestStaticAlbumCoverScaleHydrationPlanPostgreSQL(t *testing.T) {
-	if os.Getenv("CARLINA_ALBUMS_SCALE") != "1" {
-		t.Skip("CARLINA_ALBUMS_SCALE=1 is required for the 140k cover hydration fixture")
-	}
-	ctx, pool := openAlbumsAcceptance(t)
-	actor, libraryID, seedAsset, seedRevision := insertAlbumFixture(t, ctx, pool)
-	repository, err := NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := repository.Apply(ctx, actor, Input{LibraryID: libraryID, Operation: Create, Name: "Cover scale", IdempotencyKey: "cover-scale-create"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = repository.Apply(ctx, actor, Input{AlbumID: created.Album.ID, AssetID: seedAsset, RevisionID: seedRevision, ExpectedGeneration: 1, Operation: Add, IdempotencyKey: "cover-scale-add"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = repository.Apply(ctx, actor, Input{AlbumID: created.Album.ID, AssetID: seedAsset, RevisionID: seedRevision, ExpectedGeneration: 2, Operation: SetCover, IdempotencyKey: "cover-scale-set"}); err != nil {
-		t.Fatal(err)
-	}
-	var seedMemberHead, blobID string
-	if err = pool.QueryRow(ctx, `SELECT head_album_member_revision_id::text FROM carlina.album_member_states WHERE album_id=$1::uuid AND asset_id=$2::uuid`, created.Album.ID, seedAsset).Scan(&seedMemberHead); err != nil {
-		t.Fatal(err)
-	}
-	if err = pool.QueryRow(ctx, `SELECT blob_id::text FROM carlina.blobs WHERE library_id=$1::uuid ORDER BY created_at DESC LIMIT 1`, libraryID).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	const scaleMembers = 140000
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE cover_scale_seed(n bigint PRIMARY KEY,asset_id uuid NOT NULL,revision_id uuid NOT NULL,job_id uuid NOT NULL) ON COMMIT DROP`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO cover_scale_seed SELECT n,gen_random_uuid(),gen_random_uuid(),gen_random_uuid() FROM generate_series(1,$1::bigint) AS series(n)`, scaleMembers); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.assets(asset_id,library_id) SELECT asset_id,$1::uuid FROM cover_scale_seed`, libraryID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.jobs(job_id,queue,kind,state,result,finished_at) SELECT job_id,'media','media.inspect','succeeded','{}'::jsonb,clock_timestamp() FROM cover_scale_seed`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.asset_revisions(revision_id,asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT revision_id,asset_id,$1::uuid,$2::uuid,1,'cover-scale-'||n||'.jpg','image/jpeg',1,repeat('a',64),'ready',1,1,1,1,1,'cover-scale-v1',clock_timestamp(),job_id FROM cover_scale_seed`, libraryID, blobID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets AS asset SET current_revision_id=seed.revision_id FROM cover_scale_seed AS seed WHERE asset.asset_id=seed.asset_id`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.album_member_states(album_id,asset_id,library_id,generation,head_album_member_revision_id,included,ordinal) SELECT $1::uuid,asset_id,$2::uuid,1,$3::uuid,true,n+1 FROM cover_scale_seed`, created.Album.ID, libraryID, seedMemberHead); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.album_states SET next_ordinal=$2::bigint,updated_at=clock_timestamp() WHERE album_id=$1::uuid`, created.Album.ID, scaleMembers+2); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"assets", "asset_revisions", "album_member_states", "album_states"} {
-		if _, err = pool.Exec(ctx, fmt.Sprintf(`ANALYZE carlina.%s`, table)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, err := repository.ListWithCovers(ctx, actor, libraryID, "", 100)
-	if err != nil || len(page.Albums) != 1 || page.Albums[0].Cover == nil || page.Albums[0].Cover.AssetID != seedAsset {
-		t.Fatalf("scale cover page = %+v, %v", page, err)
-	}
-	var plan []byte
-	if err = pool.QueryRow(ctx, `EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON)
-		SELECT state.album_id::text,asset.asset_id::text,asset.current_revision_id::text,asset.library_id::text
-		FROM carlina.album_states state
-		JOIN carlina.assets asset ON asset.asset_id=state.cover_asset_id AND asset.library_id=state.library_id
-		JOIN carlina.asset_revisions revision ON revision.revision_id=asset.current_revision_id AND revision.asset_id=asset.asset_id AND revision.library_id=asset.library_id
-		JOIN carlina.blobs current_revision_blob ON current_revision_blob.blob_id=revision.blob_id AND current_revision_blob.library_id=revision.library_id
-		WHERE state.album_id=ANY($1::uuid[]) AND asset.state='active' AND revision.state='ready'
-		  AND current_revision_blob.state='available' AND current_revision_blob.purpose IN ('original','cache')`, []string{created.Album.ID}).Scan(&plan); err != nil {
-		t.Fatal(err)
-	}
-	planText := strings.ToLower(string(plan))
-	if strings.Contains(planText, "offset") || strings.Contains(planText, "album_revisions") || strings.Contains(planText, "album_member_revisions") {
-		t.Fatalf("cover hydration plan scanned history/offset: %s", planText)
-	}
-	if !strings.Contains(planText, "actual loops") || !strings.Contains(planText, "shared hit blocks") {
-		t.Fatalf("cover hydration plan omitted runtime evidence: %s", planText)
-	}
-	t.Logf("cover hydration 140k plan=%s", planText)
 }
 
 func TestStaticAlbumCoverRepeatableReadRevisionReplacementRacePostgreSQL(t *testing.T) {

@@ -37,9 +37,6 @@ type trashCursor struct {
 	AssetID string `json:"a"`
 }
 
-// trashItemsQuery is deliberately shared with the scale acceptance EXPLAIN.
-// Keeping the SQL in one place makes the qualified plan describe the shipped
-// authorization predicate, including its retention projection joins.
 const trashItemsQuery = `
 	WITH scoped(library_id) AS (SELECT unnest($1::uuid[])),
 	candidates AS MATERIALIZED (

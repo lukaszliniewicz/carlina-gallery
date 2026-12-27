@@ -61,6 +61,10 @@ make dev-smoke                            # everyday tasks in a real browser; ne
 While you work, `scripts/test-db.sh -run Album ./internal/albums` runs a few
 database tests, and `cd web && npx vitest` those of the web interface.
 
+`scripts/test-db.sh -tags=scale -v ./internal/testlibrary` fills a gallery with 142,000
+photos and counts how much of the database everyday requests read. It takes a minute or
+two, so only GitHub runs it for every change. A new list belongs there.
+
 ## Pull requests
 
 - Keep each one to a single change. CodeRabbit reviews them, and it reads at most

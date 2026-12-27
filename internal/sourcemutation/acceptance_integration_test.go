@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -706,34 +705,6 @@ func assertSourceAttachmentRaceState(t *testing.T, ctx context.Context, pool *pg
 	}
 	if mappings != wantMappings {
 		t.Fatalf("source attachment race mappings=%d, want %d", mappings, wantMappings)
-	}
-}
-
-func TestSourceMutationTimelineActivePartialIndexPlanPostgreSQL(t *testing.T) {
-	if os.Getenv("CARLINA_SOURCE_MUTATION_SCALE") != "1" {
-		t.Skip("CARLINA_SOURCE_MUTATION_SCALE is not set")
-	}
-	ctx, pool, _, _ := openMutationAcceptance(t)
-	fixture := insertMutationFixture(t, ctx, pool, "scale")
-	// The scale lane intentionally creates a large active-state frontier with
-	// no source-mutation history rows. The browser Timeline predicate must use
-	// the active partial index and never probe lifecycle history per row.
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.assets(library_id,created_at) SELECT $1::uuid,clock_timestamp()-(g * interval '1 second') FROM generate_series(1,140000) AS g`, fixture.LibraryID); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.assets WHERE library_id=$1::uuid AND state='active'`, fixture.LibraryID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count < 140001 {
-		t.Fatalf("active scale count=%d, want at least 140001", count)
-	}
-	var plan string
-	if err := pool.QueryRow(ctx, `EXPLAIN (ANALYZE, COSTS OFF, FORMAT JSON) SELECT asset_id FROM carlina.assets WHERE library_id=$1::uuid AND state='active' ORDER BY created_at DESC,asset_id LIMIT 80`, fixture.LibraryID).Scan(&plan); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(plan, "assets_library_timeline") || strings.Contains(strings.ToLower(plan), "source_mutation") || strings.Contains(strings.ToLower(plan), "lifecycle_history") {
-		t.Fatalf("unexpected active Timeline plan: %s", plan)
 	}
 }
 
