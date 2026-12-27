@@ -22,7 +22,7 @@ func (function setupMediaRuntimeProbeRepositoryFunc) ResolveActive(ctx context.C
 
 func TestInspectSetupMediaRuntimeMapsOnlyClosedAuthorityStates(t *testing.T) {
 	document, _ := setupCredentialAuthorityProbeFixture(t)
-	valid := setupMediaRuntimeProbeSnapshot(t)
+	valid := qualifiedMediaRuntimeSnapshot(t)
 	for _, test := range []struct {
 		name  string
 		value mediaruntime.Snapshot
@@ -60,7 +60,7 @@ func TestInspectSetupMediaRuntimeFailsClosedForInvalidInputAndDependencies(t *te
 		closePool: func(*pgxpool.Pool) {},
 		newRepository: func(*pgxpool.Pool) (setupMediaRuntimeProbeRepository, error) {
 			return setupMediaRuntimeProbeRepositoryFunc(func(context.Context) (mediaruntime.Snapshot, error) {
-				return setupMediaRuntimeProbeSnapshot(t), nil
+				return qualifiedMediaRuntimeSnapshot(t), nil
 			}), nil
 		},
 	}
@@ -163,41 +163,4 @@ func TestRunSetupMediaRuntimeProbeRequiresServiceIdentityAndNoArguments(t *testi
 			}
 		})
 	}
-}
-
-func setupMediaRuntimeProbeSnapshot(t *testing.T) mediaruntime.Snapshot {
-	t.Helper()
-	input := mediaruntime.ProfileInput{
-		MediaStackIdentity: "vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1",
-		Limits: mediaruntime.Limits{
-			MaximumInspectionSourceBytes: 2 << 30,
-			MaximumSourcePixels:          250_000_000,
-			MaximumSourceDimension:       65_535,
-			MaximumDerivativeBytes:       512 << 20,
-			MaximumDecodeBytes:           4 << 30,
-			MaximumActiveMediaJobs:       2,
-			MaximumNativeThreadsPerJob:   1,
-		},
-	}
-	profileDigest, err := mediaruntime.ProfileDigest(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	facts := mediaruntime.CapabilityFacts{ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true, AVIFQualified: true, JPEGXLQualified: true, ICCQualified: true, RAWQualified: true}
-	artifactDigest := strings.Repeat("d", 64) // Synthetic proof; this fixture performs no native qualification.
-	capabilityDigest, err := mediaruntime.CapabilityDigest(profileDigest, input.MediaStackIdentity, artifactDigest, facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return mediaruntime.Snapshot{
-		ActivationGeneration: 1,
-		Profile:              mediaruntime.Profile{ProfileID: "11111111-1111-4111-8111-111111111111", ProfileVersion: mediaruntime.ProfileVersion, ProfileDigest: profileDigest, MediaStackIdentity: input.MediaStackIdentity, Limits: input.Limits},
-		ValidationID:         1, ValidationContract: mediaruntime.ValidationContract, ArtifactDigest: artifactDigest, CapabilityDigest: capabilityDigest, Facts: facts,
-	}
-}
-
-func cancelledContext() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
 }

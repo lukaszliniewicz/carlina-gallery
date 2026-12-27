@@ -25,7 +25,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimecontract"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -452,7 +451,7 @@ func qualifyMediaWorkerRuntime(
 		ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true, AVIFQualified: true,
 		JPEGXLQualified: true, ICCQualified: true, RAWQualified: true,
 	}
-	if snapshot.Profile.MediaStackIdentity != runtimecontract.MediaStackIdentity ||
+	if snapshot.Profile.MediaStackIdentity != mediaruntime.MediaStackIdentity ||
 		snapshot.ActivationGeneration < 1 || snapshot.ValidationID < 1 ||
 		snapshot.Profile.ProfileVersion != mediaruntime.ProfileVersion ||
 		snapshot.ValidationContract != mediaruntime.ValidationContract ||

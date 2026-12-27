@@ -14,6 +14,10 @@ const (
 	ProfileVersion     = 2
 	ValidationContract = "media-doctor-release-v3"
 
+	// MediaStackIdentity names the folder of the one native media stack that this
+	// version supports. scripts/build-media-stack.sh builds it.
+	MediaStackIdentity = "vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1"
+
 	DefaultMaximumInspectionSourceBytes int64 = 2 << 30
 	DefaultMaximumSourcePixels          int64 = 250_000_000
 	DefaultMaximumSourceDimension             = 65_535

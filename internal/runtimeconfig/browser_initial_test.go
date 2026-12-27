@@ -19,7 +19,7 @@ func TestInitialBrowserRuntimeVertexDocumentMatchesFixedExampleProfile(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := providers.LoadManifest(filepath.Join("..", "..", "deploy", "systemd", "embedding-providers.json.example"))
+	manifest, err := providers.LoadManifest(filepath.Join("..", "..", "docs", "examples", "embedding-providers.json.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestInitialBrowserRuntimeCPUDocumentMatchesFixedExampleProfile(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := providers.LoadManifest(filepath.Join("..", "..", "deploy", "systemd", "embedding-providers.cpu.json.example"))
+	manifest, err := providers.LoadManifest(filepath.Join("..", "..", "docs", "examples", "embedding-providers.cpu.json.example"))
 	if err != nil {
 		t.Fatal(err)
 	}

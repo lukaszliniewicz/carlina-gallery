@@ -331,7 +331,7 @@ func TestRunMediaWorkerBatchesStopsCleanlyOnCancelledContext(t *testing.T) {
 }
 
 func TestQualifyMediaWorkerRuntimeRequiresExactReleaseFactsAndHeader(t *testing.T) {
-	snapshot := setupMediaRuntimeProbeSnapshot(t)
+	snapshot := qualifiedMediaRuntimeSnapshot(t)
 	report := media.DoctorReport{Status: "ok", Suite: media.DoctorSuiteQuick,
 		Codecs:       []media.CodecProbe{{Name: "jpeg", Status: "ok"}, {Name: "webp", Status: "ok"}, {Name: "avif", Status: "ok"}, {Name: "jpeg-xl", Status: "ok"}},
 		ColorProfile: &media.ColorProfileProbe{Status: "ok"},

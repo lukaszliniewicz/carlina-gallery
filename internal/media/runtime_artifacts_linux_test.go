@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/iccprofile"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimecontract"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,7 +63,7 @@ func newArtifactFixture(t *testing.T) *artifactFixture {
 	t.Helper()
 	f := &artifactFixture{root: t.TempDir()}
 	f.prefix = filepath.Join(f.root, "private", "prefix")
-	bin := filepath.Join(f.prefix, runtimecontract.MediaStackIdentity, "bin")
+	bin := filepath.Join(f.prefix, mediaruntime.MediaStackIdentity, "bin")
 	f.opts = RuntimeArtifactOptions{
 		VIPSCommand:               filepath.Join(bin, "carlina-vips"),
 		VIPSHeaderCommand:         filepath.Join(bin, "carlina-vipsheader"),
@@ -105,7 +105,7 @@ func newArtifactFixture(t *testing.T) *artifactFixture {
 			t.Fatalf("unexpected fixed loader invocation")
 		}
 		expected := append(nativeRuntimeEnvironment(), "LD_LIBRARY_PATH="+strings.Join([]string{
-			filepath.Join(f.prefix, runtimecontract.MediaStackIdentity, "lib/x86_64-linux-gnu"),
+			filepath.Join(f.prefix, mediaruntime.MediaStackIdentity, "lib/x86_64-linux-gnu"),
 			filepath.Join(f.prefix, "libraw-0.22.2/lib/x86_64-linux-gnu"),
 			filepath.Join(f.prefix, "libjxl-0.12.0/usr/lib/x86_64-linux-gnu"),
 		}, ":"))
@@ -623,7 +623,7 @@ func TestRuntimeArtifactRejectsUnsealedLaunchersBeforeResolving(t *testing.T) {
 	for _, name := range []string{"carlina-vips", "carlina-vipsheader", "carlina-libraw-capabilities"} {
 		t.Run(name, func(t *testing.T) {
 			f := newArtifactFixture(t)
-			path := filepath.Join(f.prefix, runtimecontract.MediaStackIdentity, "bin", name)
+			path := filepath.Join(f.prefix, mediaruntime.MediaStackIdentity, "bin", name)
 			artifactWrite(t, path, []byte("#!/bin/sh\nunsupported launcher\n"))
 			if digest, err := captureRuntimeArtifacts(context.Background(), f.opts, f.config); err == nil || digest != "" {
 				t.Fatal("unsealed launcher returned a digest")

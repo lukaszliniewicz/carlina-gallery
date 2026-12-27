@@ -23,7 +23,7 @@ func completeRuntimeDoctorReport(suite string) media.DoctorReport {
 func TestWorkerStartupBindsSmokeToStableReleaseArtifacts(t *testing.T) {
 	for _, scenario := range []string{"stable", "stale before", "changed after", "capture error", "header failure", "codec failure"} {
 		t.Run(scenario, func(t *testing.T) {
-			snapshot := setupMediaRuntimeProbeSnapshot(t)
+			snapshot := qualifiedMediaRuntimeSnapshot(t)
 			captures, headers, probes := 0, 0, 0
 			checks := mediaRuntimeChecks{
 				capture: func(ctx context.Context, _ media.RuntimeArtifactOptions) (string, error) {
@@ -78,7 +78,7 @@ func TestWorkerStartupRejectsInvalidAuthorityBeforeNativeExecution(t *testing.T)
 		"thread mismatch":      func(s *mediaruntime.Snapshot) { s.Profile.Limits.MaximumNativeThreadsPerJob = 2 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			snapshot := setupMediaRuntimeProbeSnapshot(t)
+			snapshot := qualifiedMediaRuntimeSnapshot(t)
 			mutate(&snapshot)
 			checks := mediaRuntimeChecks{
 				capture: func(context.Context, media.RuntimeArtifactOptions) (string, error) {
@@ -146,7 +146,7 @@ func TestReleaseValidationRequiresFullSuiteAndMatchingArtifacts(t *testing.T) {
 }
 
 func TestRuntimeQualificationRejectsCancelledOrMissingChecks(t *testing.T) {
-	snapshot := setupMediaRuntimeProbeSnapshot(t)
+	snapshot := qualifiedMediaRuntimeSnapshot(t)
 	for _, ctx := range []context.Context{nil, cancelledContext(), context.Background()} {
 		if qualifyMediaWorkerRuntime(ctx, snapshot, media.DoctorOptions{VIPSConcurrency: 1}, "header", mediaRuntimeChecks{}) {
 			t.Fatal("missing checks accepted")
@@ -161,4 +161,41 @@ func TestRuntimeQualificationRejectsCancelledOrMissingChecks(t *testing.T) {
 			t.Fatal("unproven release report accepted")
 		}
 	}
+}
+
+func qualifiedMediaRuntimeSnapshot(t *testing.T) mediaruntime.Snapshot {
+	t.Helper()
+	input := mediaruntime.ProfileInput{
+		MediaStackIdentity: mediaruntime.MediaStackIdentity,
+		Limits: mediaruntime.Limits{
+			MaximumInspectionSourceBytes: 2 << 30,
+			MaximumSourcePixels:          250_000_000,
+			MaximumSourceDimension:       65_535,
+			MaximumDerivativeBytes:       512 << 20,
+			MaximumDecodeBytes:           4 << 30,
+			MaximumActiveMediaJobs:       2,
+			MaximumNativeThreadsPerJob:   1,
+		},
+	}
+	profileDigest, err := mediaruntime.ProfileDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := mediaruntime.CapabilityFacts{ReleaseSuiteSuccess: true, JPEGQualified: true, WebPQualified: true, AVIFQualified: true, JPEGXLQualified: true, ICCQualified: true, RAWQualified: true}
+	artifactDigest := strings.Repeat("d", 64) // Synthetic proof; this fixture performs no native qualification.
+	capabilityDigest, err := mediaruntime.CapabilityDigest(profileDigest, input.MediaStackIdentity, artifactDigest, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mediaruntime.Snapshot{
+		ActivationGeneration: 1,
+		Profile:              mediaruntime.Profile{ProfileID: "11111111-1111-4111-8111-111111111111", ProfileVersion: mediaruntime.ProfileVersion, ProfileDigest: profileDigest, MediaStackIdentity: input.MediaStackIdentity, Limits: input.Limits},
+		ValidationID:         1, ValidationContract: mediaruntime.ValidationContract, ArtifactDigest: artifactDigest, CapabilityDigest: capabilityDigest, Facts: facts,
+	}
+}
+
+func cancelledContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
 }

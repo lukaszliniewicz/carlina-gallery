@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/setup"
 )
 
@@ -36,7 +37,7 @@ const (
 	// MediaStackIdentity is the exact qualified private media prefix carried by
 	// the supported runtime contract and required by signed release admission.
 	// It is intentionally one identity rather than a negotiable media profile.
-	MediaStackIdentity = "vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1"
+	MediaStackIdentity = mediaruntime.MediaStackIdentity
 )
 
 var (
