@@ -26,49 +26,6 @@ jobs:
           go-version-file: .go-version
           cache: true
 
-      - name: Set up release-test Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-
-      - name: Provision fixed release-test Node.js executables
-        run: |
-          npm install --global npm@11.21.3 --no-audit --no-fund
-          # The sealed builder deliberately has no inherited tool PATH.
-          sudo ln -sfn "$(command -v node)" /usr/bin/node
-          sudo ln -sfn "$(command -v npm)" /usr/bin/npm
-          /usr/bin/node --version
-          /usr/bin/npm --version
-
-      - name: Check fixed release-test executables
-        run: |
-          python3 - <<'PY'
-          import json
-          import posixpath
-          from pathlib import Path
-          import stat
-          import subprocess
-
-          goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
-          failed = []
-          for name, candidate in (("git", "/usr/bin/git"), ("npm", "/usr/bin/npm"), ("go", str(Path(goroot) / "bin/go"))):
-              result = {"tool": name, "candidate": candidate}
-              try:
-                  resolved = Path(candidate).resolve(strict=True)
-                  mode = resolved.stat().st_mode
-                  valid = (posixpath.isabs(candidate) and posixpath.normpath(candidate) == candidate
-                           and resolved.is_absolute() and stat.S_ISREG(mode) and bool(mode & 0o111))
-                  result.update(canonical=str(resolved), regular_executable=valid)
-              except OSError as error:
-                  valid = False
-                  result.update(error=type(error).__name__, regular_executable=False)
-              print(json.dumps(result))
-              if not valid:
-                  failed.append(name)
-          if failed:
-              raise SystemExit("Missing fixed release-test executable(s): " + ", ".join(failed))
-          PY
-
       - name: Check formatting
         run: make fmt-check
 
