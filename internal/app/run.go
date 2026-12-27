@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
@@ -463,13 +464,26 @@ type aiProviderChecker interface {
 	CheckAll(context.Context) ([]providers.ProbeResult, error)
 }
 
-// runAIProviderChecks tries the connected providers now and then every interval.
-// A provider that somebody connects in between was tested when it was saved.
+// The first wait after a provider did not work. It doubles up to the usual interval.
+const aiProviderRetry = 15 * time.Second
+
+// runAIProviderChecks tries the connected providers now and then every interval, and
+// sooner while one of them does not work: a model on the same machine often starts
+// later than the gallery. A provider that somebody connects in between was tested when
+// it was saved.
 func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interval time.Duration, logger *slog.Logger) {
-	every(ctx, interval, func() {
+	retry := aiProviderRetry
+	for ctx.Err() == nil {
 		results, err := checker.CheckAll(ctx)
 		if err != nil && ctx.Err() == nil {
 			logger.Error("check the AI providers", "error", err)
+		}
+		wait := interval
+		if err != nil || slices.ContainsFunc(results, func(result providers.ProbeResult) bool { return !result.Healthy }) {
+			wait = min(retry, interval)
+			retry = min(2*retry, interval)
+		} else {
+			retry = aiProviderRetry
 		}
 		for _, result := range results {
 			if result.Healthy {
@@ -480,7 +494,11 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}
 		}
-	})
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
 }
 
 // runUpkeep compares the list of photos with the photos at the start and once a day.
