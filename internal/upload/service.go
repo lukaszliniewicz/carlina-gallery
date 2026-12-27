@@ -47,7 +47,6 @@ type Repository struct {
 	storeKey       string
 	nextcloud      source.NextcloudUploadAuthority
 	spool          *Spool
-	maximumBytes   int64
 	chunkThreshold int64
 	now            func() time.Time
 }
@@ -57,7 +56,6 @@ type Repository struct {
 type Options struct {
 	Nextcloud      source.NextcloudUploadAuthority
 	Spool          *Spool
-	MaximumBytes   int64
 	ChunkThreshold int64
 }
 
@@ -79,12 +77,9 @@ func NewWithOptions(pool *pgxpool.Pool, ingestor managedIngestor, options Option
 	if options.Nextcloud != nil && (options.ChunkThreshold < 5<<20 || options.ChunkThreshold > 1<<40) {
 		return nil, fmt.Errorf("upload repository chunk threshold must be between 5 MiB and 1 TiB")
 	}
-	if options.Nextcloud != nil && (options.MaximumBytes < 1 || options.MaximumBytes > 1<<40) {
-		return nil, fmt.Errorf("upload repository byte limit must be between 1 byte and 1 TiB")
-	}
 	return &Repository{
 		pool: pool, ingestor: ingestor, storeKey: storeKey, nextcloud: options.Nextcloud,
-		spool: options.Spool, maximumBytes: options.MaximumBytes,
+		spool:          options.Spool,
 		chunkThreshold: options.ChunkThreshold, now: time.Now,
 	}, nil
 }
@@ -204,6 +199,7 @@ func (repository *Repository) CreateManaged(ctx context.Context, session identit
 		IdempotencyKey: catalogIdempotencyKey(prepared.UploadID),
 		Filename:       normalized.Filename,
 		MediaType:      normalized.DeclaredMedia,
+		MaximumBytes:   normalized.MaximumBytes,
 	}, source)
 	if ingestErr != nil {
 		if errors.Is(ingestErr, catalog.ErrIdempotencyConflict) {

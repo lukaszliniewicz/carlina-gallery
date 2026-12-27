@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
@@ -32,6 +33,10 @@ const (
 	SourceInputReclaiming SourceInputState = "reclaiming"
 
 	sourceInputMaxHoldsPerInput = 256
+	// How many temporary inputs a store holds at once, and how long a ready one
+	// stays after its last use. The space they may fill is a saved setting.
+	sourceInputMaxObjects  = 256
+	sourceInputIdleSeconds = 30
 )
 
 // SourceInputReservation is a bounded physical input reservation. It records
@@ -73,11 +78,8 @@ type SourceInputReclaim struct {
 }
 
 type sourceInputBudget struct {
-	StoreID     string
-	BackendKey  string
-	ByteLimit   int64
-	ObjectLimit int
-	IdleSeconds int
+	StoreID    string
+	BackendKey string
 }
 
 type sourceInputReclaimCandidate struct {
@@ -103,75 +105,29 @@ type sourceInputJobRow struct {
 	LeaseExpiresAt *time.Time
 }
 
-// ConfigureSourceInputBudget installs the first finite budget for an active
-// local store. Replays must match every field exactly.
-func (repository *Repository) ConfigureSourceInputBudget(
-	ctx context.Context,
-	backendKey string,
-	byteLimit int64,
-	objectLimit int,
-	idleSeconds int,
-) error {
-	if !validSourceInputBackendKey(backendKey) || byteLimit <= 0 || objectLimit < 1 || objectLimit > 256 || idleSeconds < 1 || idleSeconds > 600 {
+// RegisterSourceInputBudget adds the row of an active local store that is
+// locked while its temporary space changes. Calling it again does nothing.
+func (repository *Repository) RegisterSourceInputBudget(ctx context.Context, backendKey string) error {
+	if !validSourceInputBackendKey(backendKey) || repository == nil || repository.pool == nil {
 		return ErrInvalidSourceInput
 	}
-	if repository == nil || repository.pool == nil {
-		return ErrInvalidSourceInput
-	}
-
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin source input budget configuration: %w", err)
-	}
-	defer func() { _ = transaction.Rollback(context.Background()) }()
-
-	var storeID string
-	err = transaction.QueryRow(ctx, `
-		SELECT store_id::text
-		FROM carlina.stores
-		WHERE backend_key = $1 AND kind = 'local' AND state = 'active'
-		FOR SHARE
-	`, backendKey).Scan(&storeID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("lock local source input store: %w", err)
-	}
-
-	_, err = transaction.Exec(ctx, `
-		INSERT INTO carlina.source_input_budgets (store_id, byte_limit, object_limit, idle_seconds)
-		VALUES ($1::uuid, $2, $3, $4)
-		ON CONFLICT (store_id) DO NOTHING
-	`, storeID, byteLimit, objectLimit, idleSeconds)
+	var storeExists bool
+	err := repository.pool.QueryRow(ctx, `
+		WITH store AS (
+			SELECT store_id FROM carlina.stores
+			WHERE backend_key = $1 AND kind = 'local' AND state = 'active'
+		), budget AS (
+			INSERT INTO carlina.source_input_budgets (store_id)
+			SELECT store_id FROM store
+			ON CONFLICT (store_id) DO NOTHING
+		)
+		SELECT EXISTS (SELECT 1 FROM store)
+	`, backendKey).Scan(&storeExists)
 	if err != nil {
 		return fmt.Errorf("register source input budget: %w", err)
 	}
-
-	var configured sourceInputBudget
-	err = transaction.QueryRow(ctx, `
-		SELECT store_id::text, $2::text, byte_limit, object_limit, idle_seconds
-		FROM carlina.source_input_budgets
-		WHERE store_id = $1::uuid
-		FOR UPDATE
-	`, storeID, backendKey).Scan(
-		&configured.StoreID,
-		&configured.BackendKey,
-		&configured.ByteLimit,
-		&configured.ObjectLimit,
-		&configured.IdleSeconds,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if !storeExists {
 		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("read source input budget: %w", err)
-	}
-	if configured.ByteLimit != byteLimit || configured.ObjectLimit != objectLimit || configured.IdleSeconds != idleSeconds {
-		return ErrConfigurationConflict
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit source input budget configuration: %w", err)
 	}
 	return nil
 }
@@ -250,7 +206,13 @@ func (repository *Repository) reserveSourceInputTx(
 		return SourceInputReservation{}, fmt.Errorf("read source input reservation replay: %w", err)
 	}
 
-	if bytes > budget.ByteLimit {
+	// Read after the budget row is locked, so that no reservation which waited
+	// for it goes by an older size.
+	limits, err := importsettings.ReadForShare(ctx, transaction)
+	if err != nil {
+		return SourceInputReservation{}, err
+	}
+	if bytes > limits.TemporarySpaceBytes {
 		return SourceInputReservation{}, ErrSourceInputCapacity
 	}
 	var hasCapacity bool
@@ -259,7 +221,7 @@ func (repository *Repository) reserveSourceInputTx(
 			AND COUNT(*) < $2
 		FROM carlina.source_input_reservations
 		WHERE store_id = $3::uuid
-	`, budget.ByteLimit-bytes, budget.ObjectLimit, budget.StoreID).Scan(&hasCapacity)
+	`, limits.TemporarySpaceBytes-bytes, sourceInputMaxObjects, budget.StoreID).Scan(&hasCapacity)
 	if err != nil {
 		return SourceInputReservation{}, fmt.Errorf("measure source input capacity: %w", err)
 	}
@@ -538,20 +500,19 @@ func (repository *Repository) ClaimSourceInputReclamation(
 			reservation.producer_job_id::text, reservation.producer_lease_token::text,
 			reservation.producer_lease_owner
 		FROM carlina.source_input_reservations AS reservation
-		JOIN carlina.source_input_budgets AS budget ON budget.store_id = reservation.store_id
 		CROSS JOIN database_clock
 		WHERE reservation.store_id = $1::uuid
 		  AND (
 			reservation.state = 'staging'
 			OR (reservation.state = 'ready' AND COALESCE(
-				reservation.last_used_at + make_interval(secs => budget.idle_seconds),
+				reservation.last_used_at + make_interval(secs => $2),
 				reservation.ready_at + interval '10 minutes'
 			) <= database_clock.now)
 			OR (reservation.state = 'reclaiming' AND reservation.reclaim_expires_at <= database_clock.now)
 		  )
 		ORDER BY reservation.input_id
 		LIMIT 256
-	`, budget.StoreID)
+	`, budget.StoreID, sourceInputIdleSeconds)
 	if err != nil {
 		return nil, fmt.Errorf("find source input reclamation candidates: %w", err)
 	}
@@ -766,7 +727,7 @@ func lockSourceInputBudgetTx(
 		return sourceInputBudget{}, ErrInvalidSourceInput
 	}
 	query := `
-		SELECT budget.store_id::text, store.backend_key, budget.byte_limit, budget.object_limit, budget.idle_seconds
+		SELECT budget.store_id::text, store.backend_key
 		FROM carlina.stores AS store
 		JOIN carlina.source_input_budgets AS budget ON budget.store_id = store.store_id
 		WHERE store.backend_key = $1 AND store.kind = 'local'
@@ -776,13 +737,7 @@ func lockSourceInputBudgetTx(
 	}
 	query += ` FOR UPDATE OF budget`
 	var budget sourceInputBudget
-	err := transaction.QueryRow(ctx, query, backendKey).Scan(
-		&budget.StoreID,
-		&budget.BackendKey,
-		&budget.ByteLimit,
-		&budget.ObjectLimit,
-		&budget.IdleSeconds,
-	)
+	err := transaction.QueryRow(ctx, query, backendKey).Scan(&budget.StoreID, &budget.BackendKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sourceInputBudget{}, ErrSourceInputUnavailable
 	}
@@ -802,7 +757,7 @@ func lockSourceInputBudgetByInputTx(
 		return sourceInputBudget{}, ErrInvalidSourceInput
 	}
 	query := `
-		SELECT budget.store_id::text, store.backend_key, budget.byte_limit, budget.object_limit, budget.idle_seconds
+		SELECT budget.store_id::text, store.backend_key
 		FROM carlina.source_input_reservations AS reservation
 		JOIN carlina.source_input_budgets AS budget ON budget.store_id = reservation.store_id
 		JOIN carlina.stores AS store ON store.store_id = budget.store_id
@@ -813,13 +768,7 @@ func lockSourceInputBudgetByInputTx(
 	}
 	query += ` FOR UPDATE OF budget`
 	var budget sourceInputBudget
-	err := transaction.QueryRow(ctx, query, inputID).Scan(
-		&budget.StoreID,
-		&budget.BackendKey,
-		&budget.ByteLimit,
-		&budget.ObjectLimit,
-		&budget.IdleSeconds,
-	)
+	err := transaction.QueryRow(ctx, query, inputID).Scan(&budget.StoreID, &budget.BackendKey)
 	if err != nil {
 		return sourceInputBudget{}, err
 	}

@@ -8,52 +8,25 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
-
-// SourceInputOptions bounds aggregate temporary bytes as well as each source.
-// The budget is registered durably on first use; a conflicting configuration
-// requires a deliberate current-version development rebuild.
-type SourceInputOptions struct {
-	MaximumBytes int64
-	BudgetBytes  int64
-	ObjectLimit  int
-	IdleSeconds  int
-}
 
 // SourceInputMaterializer owns temporary acquisition and cleanup. Durable
 // content witnesses are published independently of reservation-specific bytes.
 type SourceInputMaterializer struct {
 	repository *Repository
 	store      *storage.LocalStore
-	options    SourceInputOptions
 }
 
-func NewSourceInputMaterializer(repository *Repository, store *storage.LocalStore,
-	options SourceInputOptions) (*SourceInputMaterializer, error) {
+func NewSourceInputMaterializer(repository *Repository, store *storage.LocalStore) (*SourceInputMaterializer, error) {
 	if repository == nil || store == nil {
 		return nil, fmt.Errorf("source input materializer requires catalog and local storage")
 	}
-	if options.MaximumBytes == 0 {
-		options.MaximumBytes = DefaultMaximumOriginalBytes
-	}
-	if options.BudgetBytes == 0 {
-		options.BudgetBytes = 4 << 30
-	}
-	if options.ObjectLimit == 0 {
-		options.ObjectLimit = 16
-	}
-	if options.IdleSeconds == 0 {
-		options.IdleSeconds = 30
-	}
-	if options.MaximumBytes < 1 || options.BudgetBytes < options.MaximumBytes ||
-		options.BudgetBytes > 1<<40 || options.ObjectLimit < 1 || options.ObjectLimit > 256 ||
-		options.IdleSeconds < 1 || options.IdleSeconds > 600 {
-		return nil, ErrInvalidSourceInput
-	}
-	return &SourceInputMaterializer{repository: repository, store: store, options: options}, nil
+	return &SourceInputMaterializer{repository: repository, store: store}, nil
 }
 
 // Admit is called by the source-owned coordinator after resolving authority
@@ -71,11 +44,14 @@ func (materializer *SourceInputMaterializer) reserve(ctx context.Context, lease 
 	if backendKey != materializer.store.BackendKey() {
 		return SourceInputReservation{}, ErrStoreMismatch
 	}
-	if bytes < 1 || bytes > materializer.options.MaximumBytes {
+	limits, err := importsettings.New(settings.NewRecords(materializer.repository.pool)).Limits(ctx)
+	if err != nil {
+		return SourceInputReservation{}, err
+	}
+	if bytes < 1 || bytes > limits.LargestFileBytes {
 		return SourceInputReservation{}, storage.ErrObjectTooLarge
 	}
-	if err := materializer.repository.ConfigureSourceInputBudget(ctx, backendKey,
-		materializer.options.BudgetBytes, materializer.options.ObjectLimit, materializer.options.IdleSeconds); err != nil {
+	if err := materializer.repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		return SourceInputReservation{}, err
 	}
 	return materializer.repository.ReserveSourceInput(ctx, lease, backendKey, bytes)

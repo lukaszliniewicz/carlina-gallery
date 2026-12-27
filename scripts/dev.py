@@ -23,32 +23,10 @@ from build_provenance import read_source_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 USERNAME = "dev.admin"
-MAX_SOURCE_INPUT_OBJECT_LIMIT = 256
-MAX_SOURCE_ORIGINAL_MAX_BYTES = 1024**4
 
 
 class DevError(Exception):
     """A safe operator-facing failure."""
-
-
-def parse_input_object_limit(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("must be an integer") from None
-    if not 1 <= parsed <= MAX_SOURCE_INPUT_OBJECT_LIMIT:
-        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_SOURCE_INPUT_OBJECT_LIMIT}")
-    return parsed
-
-
-def parse_input_max_bytes(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("must be an integer") from None
-    if not 1 <= parsed <= MAX_SOURCE_ORIGINAL_MAX_BYTES:
-        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_SOURCE_ORIGINAL_MAX_BYTES}")
-    return parsed
 
 
 def clean_environment() -> dict[str, str]:
@@ -80,30 +58,7 @@ def read_private(path: Path) -> bytes:
 
 
 class Scope:
-    def __init__(
-        self,
-        root: Path = ROOT,
-        port: int | None = None,
-        *,
-        input_object_limit: int | None = None,
-        input_max_bytes: int | None = None,
-    ) -> None:
-        if input_object_limit is not None and (
-            isinstance(input_object_limit, bool)
-            or not isinstance(input_object_limit, int)
-            or not 1 <= input_object_limit <= MAX_SOURCE_INPUT_OBJECT_LIMIT
-        ):
-            raise DevError(
-                f"Source input object limit must be between 1 and {MAX_SOURCE_INPUT_OBJECT_LIMIT}."
-            )
-        if input_max_bytes is not None and (
-            isinstance(input_max_bytes, bool)
-            or not isinstance(input_max_bytes, int)
-            or not 1 <= input_max_bytes <= MAX_SOURCE_ORIGINAL_MAX_BYTES
-        ):
-            raise DevError(
-                f"Source original max bytes must be between 1 and {MAX_SOURCE_ORIGINAL_MAX_BYTES}."
-            )
+    def __init__(self, root: Path = ROOT, port: int | None = None) -> None:
         self.root = root.resolve()
         self.directory = self.root / "var" / "dev"
         self.project = "carlina-dev-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:12]
@@ -117,10 +72,6 @@ class Scope:
         self.marker = self.directory / "owner.json"
         self.env = clean_environment()
         self.env.update(CARLINA_DEV_UID=str(os.getuid()), CARLINA_DEV_GID=str(os.getgid()))
-        if input_object_limit is not None:
-            self.env["CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT"] = str(input_object_limit)
-        if input_max_bytes is not None:
-            self.env["CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES"] = str(input_max_bytes)
 
     def run(
         self,
@@ -522,31 +473,13 @@ def main() -> None:
         "--skip-images", action="store_true", help="use already-built container images"
     )
     parser.add_argument(
-        "--input-object-limit",
-        type=parse_input_object_limit,
-        help="maximum source input objects (1 to 256)",
-    )
-    parser.add_argument(
-        "--input-max-bytes",
-        type=parse_input_max_bytes,
-        help="maximum source original size in bytes (1 to 1099511627776)",
-    )
-    parser.add_argument(
         "--yes",
         action="store_true",
         help="confirm destruction of this disposable database/media",
     )
     args = parser.parse_args()
-    if args.action != "up" and (
-        args.input_object_limit is not None or args.input_max_bytes is not None
-    ):
-        parser.error("--input-object-limit and --input-max-bytes are only valid with up")
     try:
-        scope = Scope(
-            port=args.port,
-            input_object_limit=args.input_object_limit,
-            input_max_bytes=args.input_max_bytes,
-        )
+        scope = Scope(port=args.port)
         if args.action == "up" and not scope.marker.exists():
             with socket.socket() as listener:
                 try:

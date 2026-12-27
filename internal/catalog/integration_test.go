@@ -57,13 +57,14 @@ func TestManagedLocalIngestAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.NewLocalStore() error = %v", err)
 	}
-	ingestor, err := NewIngestor(repository, localStore, 1<<20)
+	ingestor, err := NewIngestor(repository, localStore)
 	if err != nil {
 		t.Fatalf("NewIngestor() error = %v", err)
 	}
 	fixture := pngFixture(t, color.NRGBA{R: 120, G: 40, B: 200, A: 255})
 	request := UploadRequest{
-		LibraryID: library.ID, IdempotencyKey: "itest:" + suffix + ":first",
+		MaximumBytes: 1 << 20,
+		LibraryID:    library.ID, IdempotencyKey: "itest:" + suffix + ":first",
 		Filename: "carlina.png", MediaType: "image/png",
 	}
 	first, err := ingestor.Ingest(ctx, request, bytes.NewReader(fixture))

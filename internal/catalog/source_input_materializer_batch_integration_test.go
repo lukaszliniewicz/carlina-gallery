@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedInputPostgreSQL(t *testing.T) {
@@ -37,13 +38,14 @@ func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedIn
 	}
 	data := []byte("owned input bytes for batch reclamation")
 	byteCount := int64(len(data))
-	materializer, err := NewSourceInputMaterializer(repository, store, SourceInputOptions{
-		MaximumBytes: byteCount, BudgetBytes: 2 * byteCount, ObjectLimit: 2, IdleSeconds: 1,
-	})
+	materializer, err := NewSourceInputMaterializer(repository, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.ConfigureSourceInputBudget(ctx, backendKey, 2*byteCount, 2, 1); err != nil {
+	if err := testsupport.SaveImportLimits(ctx, pool, byteCount, 2*byteCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		t.Fatal(err)
 	}
 	managedKey, derivativeKey := sourceInputMaterializerSentinelKeys(t, ctx, pool, fixture)

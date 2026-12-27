@@ -180,20 +180,20 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	}
 	spool := t.TempDir()
 	roots, err := LoadLocalRootsWithOptions(manifestPath,
-		LocalRootOptions{MaximumFileBytes: 1 << 20}, spool)
+		LocalRootOptions{}, spool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, OriginalMaxBytes: 1 << 20, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	admissionProbe := &sourceInputAdmissionProbe{}
 	deniedCoordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, OriginalMaxBytes: 1 << 20, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
 		SourceInputAdmission: admissionProbe,
 	})
 	if err != nil {
@@ -248,7 +248,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := catalogRepository.ConfigureSourceInputBudget(ctx, derivativeBackend, 1<<20, 4, 60); err != nil {
+	if err := catalogRepository.RegisterSourceInputBudget(ctx, derivativeBackend); err != nil {
 		t.Fatal(err)
 	}
 	reservation, err := catalogRepository.ReserveSourceInput(ctx, materializeJob.CurrentLease(),

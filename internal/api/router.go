@@ -66,6 +66,7 @@ type Dependencies struct {
 	Onboarding              identity.OnboardingService
 	Nextcloud               nextcloud.Service
 	NextcloudSettings       NextcloudSettings
+	ImportSettings          ImportSettings
 	Sources                 source.Service
 	Gallery                 catalog.GalleryService
 	SemanticSearch          search.QueryService
@@ -213,6 +214,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
 	registerNextcloudSettingsRoutes(mux, dependencies)
+	registerImportSettingsRoutes(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)

@@ -28,8 +28,6 @@ type Config struct {
 	DerivativeMaxBytes          int64
 	ManagedOriginalDirectory    string
 	ManagedOriginalStoreKey     string
-	ManagedOriginalMaxBytes     int64
-	BrowserUploadMaxBytes       int64
 	BrowserUploadSpoolDirectory string
 	BrowserUploadChunkThreshold int64
 	BrowserUploadTimeout        time.Duration
@@ -43,17 +41,12 @@ type Config struct {
 	DatabaseMinConns            int32
 	NextcloudRequestTimeout     time.Duration
 	SourceOriginalTimeout       time.Duration
-	SourceOriginalMaxBytes      int64
-	SourceInputBudgetBytes      int64
-	SourceInputObjectLimit      int32
-	SourceInputIdleSeconds      int32
 	LocalSourceRootsFile        string
 	// PhotoDirectory holds the folders that administrators may add as sources,
 	// one mount each. LocalSourceRootsFile lists them explicitly instead.
 	PhotoDirectory             string
 	NextcloudConcurrency       int32
 	NextcloudCleanupInterval   time.Duration
-	NextcloudReconcileInterval time.Duration
 	NextcloudSchedulerInterval time.Duration
 	NextcloudScheduleBatch     int32
 	CredentialKeyFile          string
@@ -115,9 +108,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.DatabaseMinConns, err = readInt32(lookup, "CARLINA_DATABASE_MIN_CONNECTIONS", 1); err != nil {
 		return Config{}, err
 	}
-	if cfg.ManagedOriginalMaxBytes, err = readInt64(lookup, "CARLINA_MANAGED_ORIGINAL_MAX_BYTES", 2<<30); err != nil {
-		return Config{}, err
-	}
 	if cfg.DerivativeMaxBytes, err = readInt64(lookup, "CARLINA_DERIVATIVE_MAX_BYTES", 512<<20); err != nil {
 		return Config{}, err
 	}
@@ -131,22 +121,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.SemanticSearchConcurrency, err = readInt32(lookup, "CARLINA_SEMANTIC_SEARCH_CONCURRENCY", 2); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceOriginalMaxBytes, err = readInt64(lookup, "CARLINA_SOURCE_ORIGINAL_MAX_BYTES", 2<<30); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceInputBudgetBytes, err = readInt64(lookup, "CARLINA_SOURCE_INPUT_BUDGET_BYTES", max(int64(4<<30), cfg.SourceOriginalMaxBytes)); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceInputObjectLimit, err = readInt32(lookup, "CARLINA_SOURCE_INPUT_OBJECT_LIMIT", 16); err != nil {
-		return Config{}, err
-	}
-	if cfg.SourceInputIdleSeconds, err = readInt32(lookup, "CARLINA_SOURCE_INPUT_IDLE_SECONDS", 30); err != nil {
-		return Config{}, err
-	}
-	browserUploadDefault := min(int64(512<<20), cfg.ManagedOriginalMaxBytes, cfg.SourceOriginalMaxBytes)
-	if cfg.BrowserUploadMaxBytes, err = readInt64(lookup, "CARLINA_BROWSER_UPLOAD_MAX_BYTES", browserUploadDefault); err != nil {
 		return Config{}, err
 	}
 	if cfg.BrowserUploadChunkThreshold, err = readInt64(lookup, "CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD", 64<<20); err != nil {
@@ -194,9 +168,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.NextcloudCleanupInterval, err = readDuration(lookup, "CARLINA_NEXTCLOUD_CLEANUP_INTERVAL", 5*time.Minute); err != nil {
-		return Config{}, err
-	}
-	if cfg.NextcloudReconcileInterval, err = readDuration(lookup, "CARLINA_NEXTCLOUD_RECONCILE_INTERVAL", 15*time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.NextcloudSchedulerInterval, err = readDuration(lookup, "CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL", 30*time.Second); err != nil {
@@ -274,9 +245,6 @@ func (cfg Config) Validate() error {
 	if cfg.ManagedOriginalStoreKey == cfg.DerivativeStoreKey {
 		return fmt.Errorf("managed-original and derivative store keys must be distinct")
 	}
-	if cfg.ManagedOriginalMaxBytes < 1 || cfg.ManagedOriginalMaxBytes > 1<<40 {
-		return fmt.Errorf("CARLINA_MANAGED_ORIGINAL_MAX_BYTES must be between 1 and %d", int64(1<<40))
-	}
 	if cfg.DerivativeMaxBytes < 1 || cfg.DerivativeMaxBytes > 2<<30 {
 		return fmt.Errorf("CARLINA_DERIVATIVE_MAX_BYTES must be between 1 and %d", int64(2<<30))
 	}
@@ -291,20 +259,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.SemanticSearchConcurrency < 1 || cfg.SemanticSearchConcurrency > 32 {
 		return fmt.Errorf("CARLINA_SEMANTIC_SEARCH_CONCURRENCY must be between 1 and 32")
-	}
-	if cfg.SourceOriginalMaxBytes < 1 || cfg.SourceOriginalMaxBytes > 1<<40 {
-		return fmt.Errorf("CARLINA_SOURCE_ORIGINAL_MAX_BYTES must be between 1 and %d", int64(1<<40))
-	}
-	if cfg.SourceInputBudgetBytes < cfg.SourceOriginalMaxBytes || cfg.SourceInputBudgetBytes > 1<<40 {
-		return fmt.Errorf("CARLINA_SOURCE_INPUT_BUDGET_BYTES must cover the per-original limit and be no greater than 1 TiB")
-	}
-	if cfg.SourceInputObjectLimit < 1 || cfg.SourceInputObjectLimit > 256 ||
-		cfg.SourceInputIdleSeconds < 1 || cfg.SourceInputIdleSeconds > 600 {
-		return fmt.Errorf("temporary source input object limit must be 1..256 and idle seconds 1..600")
-	}
-	if cfg.BrowserUploadMaxBytes < 1 || cfg.BrowserUploadMaxBytes > cfg.ManagedOriginalMaxBytes ||
-		cfg.BrowserUploadMaxBytes > cfg.SourceOriginalMaxBytes {
-		return fmt.Errorf("CARLINA_BROWSER_UPLOAD_MAX_BYTES must be positive and no greater than the managed and source original limits")
 	}
 	if cfg.BrowserUploadChunkThreshold < 5<<20 || cfg.BrowserUploadChunkThreshold > 1<<40 {
 		return fmt.Errorf("CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD must be between 5 MiB and 1 TiB")
@@ -413,16 +367,9 @@ func (cfg Config) Validate() error {
 	if cfg.NextcloudCleanupInterval < time.Minute || cfg.NextcloudCleanupInterval > 24*time.Hour {
 		return fmt.Errorf("CARLINA_NEXTCLOUD_CLEANUP_INTERVAL must be between 1m and 24h")
 	}
-	if cfg.NextcloudReconcileInterval < time.Minute || cfg.NextcloudReconcileInterval > 7*24*time.Hour ||
-		cfg.NextcloudReconcileInterval%time.Second != 0 {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_RECONCILE_INTERVAL must be a whole-second duration between 1m and 168h")
-	}
 	if cfg.NextcloudSchedulerInterval < time.Second || cfg.NextcloudSchedulerInterval > 15*time.Minute ||
 		cfg.NextcloudSchedulerInterval%time.Second != 0 {
 		return fmt.Errorf("CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL must be a whole-second duration between 1s and 15m")
-	}
-	if cfg.NextcloudSchedulerInterval > cfg.NextcloudReconcileInterval {
-		return fmt.Errorf("CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL must not exceed CARLINA_NEXTCLOUD_RECONCILE_INTERVAL")
 	}
 
 	return nil

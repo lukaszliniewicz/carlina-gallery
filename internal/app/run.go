@@ -24,6 +24,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
@@ -78,7 +79,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		browserStores = append(browserStores, originalStore)
 	}
 	localRoots, err := source.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
-		source.LocalRootOptions{MaximumFileBytes: cfg.SourceOriginalMaxBytes},
+		source.LocalRootOptions{},
 		cfg.ManagedOriginalDirectory, cfg.DerivativeDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
@@ -131,6 +132,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
 	var managedUploadIngestor *catalog.Ingestor
+	var importSettings api.ImportSettings
 	if cfg.DatabaseURL != "" {
 		databaseContext, cancel := context.WithTimeout(ctx, cfg.DatabaseConnect)
 		pool, err := database.Open(databaseContext, cfg.DatabaseURL, database.PoolSettings{
@@ -152,6 +154,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		settingRecords := settings.NewRecords(pool)
 		mapSettings = mapsettings.New(settingRecords)
+		importSettings = importsettings.New(settingRecords)
 		captureTimezoneResolver, resolverErr := capturetime.NewProductionResolver()
 		if resolverErr != nil {
 			return fmt.Errorf("prepare capture timezone resolver: %w", resolverErr)
@@ -236,8 +239,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		backgroundPregenerationService = catalogRepository
 		reviewPregenerationService = browserCatalog
 		if managedOriginalStore != nil {
-			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository,
-				managedOriginalStore, cfg.BrowserUploadMaxBytes)
+			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository, managedOriginalStore)
 			if ingestorErr != nil {
 				return fmt.Errorf("prepare browser upload ingestor: %w", ingestorErr)
 			}
@@ -349,7 +351,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("synchronize local source root runtime: %w", sourceErr)
 		}
 		options := source.CoordinatorOptions{
-			RemoteConcurrency: int(cfg.NextcloudConcurrency), OriginalMaxBytes: cfg.SourceOriginalMaxBytes,
+			RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 			OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
 			LocalOriginalSpoolDirectory: cfg.DerivativeDirectory,
 		}
@@ -369,7 +371,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			}
 			uploadRepository, uploadErr := upload.NewWithOptions(pool, managedUploadIngestor, upload.Options{
 				Nextcloud: sourceCoordinator, Spool: spool,
-				MaximumBytes: cfg.BrowserUploadMaxBytes, ChunkThreshold: cfg.BrowserUploadChunkThreshold,
+				ChunkThreshold: cfg.BrowserUploadChunkThreshold,
 			})
 			if uploadErr != nil {
 				return fmt.Errorf("prepare browser upload service: %w", uploadErr)
@@ -487,7 +489,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
-			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, Logger: logger,
 			Sources:        sourceService,
 			Gallery:        galleryService,
 			SemanticSearch: semanticSearchService, SearchResults: searchResultService,

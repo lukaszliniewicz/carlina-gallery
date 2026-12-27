@@ -55,7 +55,7 @@
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'import-settings' | 'map-settings';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings';
   type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
@@ -842,7 +842,7 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'import-settings' | 'map-settings') {
+  function openPrivateView(view: 'account' | 'admin' | 'ai-settings' | 'nextcloud-settings' | 'intake-settings' | 'map-settings') {
     // Account administration is unrelated navigation, not an explicit return
     // from the opaque Places result. Do not resurrect its prior workspace if
     // the person later opens Places from the primary rail.
@@ -1110,7 +1110,7 @@
               {#if auth.user.system_role === 'admin'}
                 <button type="button" onclick={() => openPrivateView('ai-settings')}>AI providers</button>
                 <button type="button" onclick={() => openPrivateView('nextcloud-settings')}>Nextcloud</button>
-                <button type="button" onclick={() => openPrivateView('import-settings')}>Importing</button>
+                <button type="button" onclick={() => openPrivateView('intake-settings')}>Importing</button>
                 <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
               {/if}
               <button type="button" onclick={signOut} disabled={logoutPending}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
@@ -1152,7 +1152,7 @@
         <AISettings {auth} onopenlibraries={() => openPrivateView('account')} />
       {:else if currentView === 'nextcloud-settings' && auth?.user.system_role === 'admin'}
         <NextcloudSettings {auth} />
-      {:else if currentView === 'import-settings' && auth?.user.system_role === 'admin'}
+      {:else if currentView === 'intake-settings' && auth?.user.system_role === 'admin'}
         <ImportSettings {auth} />
       {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
         <MapSettings {auth} onsaved={() => (mapServerChanged = true)} />

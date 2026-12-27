@@ -21,7 +21,7 @@ func TestBackgroundCapacityRetryReusesUsedSourceInputPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	suffix := testsupport.Schema54Suffix("background-input-delay")
-	fixture := newRevisionSourceInputFixtureWithIdle(t, ctx, pool, repository, suffix, true, 30)
+	fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix, true)
 	first := newRevisionSourceInputDerivativeLease(t, ctx, pool, repository.jobs, fixture, suffix+"first", 2)
 	input, err := repository.AcquireRevisionSourceInput(ctx, first, fixture.RevisionID)
 	if err != nil || input.Hold == nil || input.DeferredJob != nil {

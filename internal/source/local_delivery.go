@@ -27,18 +27,18 @@ type localOriginalSpoolGovernor struct {
 	active   int
 	reserved int64
 	maximum  int
-	bytes    int64
 }
 
-func newLocalOriginalSpoolGovernor(maximum int, bytes int64) *localOriginalSpoolGovernor {
-	return &localOriginalSpoolGovernor{changed: make(chan struct{}), maximum: maximum, bytes: bytes}
+func newLocalOriginalSpoolGovernor(maximum int) *localOriginalSpoolGovernor {
+	return &localOriginalSpoolGovernor{changed: make(chan struct{}), maximum: maximum}
 }
 
-func (governor *localOriginalSpoolGovernor) reserve(ctx context.Context, bytes int64) (func(), error) {
+// reserve waits until the copies, this one included, fit in capacity bytes.
+func (governor *localOriginalSpoolGovernor) reserve(ctx context.Context, bytes, capacity int64) (func(), error) {
 	if governor == nil {
 		return func() {}, nil
 	}
-	if bytes < 1 || bytes > governor.bytes {
+	if bytes < 1 || bytes > capacity {
 		return nil, ErrTooLarge
 	}
 	for {
@@ -46,7 +46,7 @@ func (governor *localOriginalSpoolGovernor) reserve(ctx context.Context, bytes i
 			return nil, err
 		}
 		governor.mu.Lock()
-		if governor.active < governor.maximum && governor.reserved <= governor.bytes-bytes {
+		if governor.active < governor.maximum && governor.reserved <= capacity-bytes {
 			governor.active++
 			governor.reserved += bytes
 			governor.mu.Unlock()
@@ -109,7 +109,11 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 	if target.Bytes < 1 || !validLocalOpaqueETag(target.ETag) || !imageformat.IsCanonicalMediaType(target.MediaType) {
 		return Original{}, ErrConflict
 	}
-	if target.Bytes > coordinator.originalMaxBytes {
+	largest, err := coordinator.largestFile(ctx)
+	if err != nil {
+		return Original{}, err
+	}
+	if target.Bytes > largest {
 		return Original{}, ErrTooLarge
 	}
 	normalizedRange, err := normalizeByteRange(input.Range, target.Bytes)
@@ -140,7 +144,7 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 		return Original{}, ErrNotFound
 	}
 	reader := localBindingReader{roots: coordinator.localRoots, rootID: target.RootID}
-	release, err := coordinator.reserveLocalOriginalSpool(deliveryContext, target.Bytes)
+	release, err := coordinator.reserveLocalOriginalSpool(deliveryContext, target.Bytes, largest)
 	if err != nil {
 		return Original{}, localDeliveryError(err)
 	}
@@ -208,11 +212,11 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 	}, nil
 }
 
-func (coordinator *Coordinator) reserveLocalOriginalSpool(ctx context.Context, bytes int64) (func(), error) {
+func (coordinator *Coordinator) reserveLocalOriginalSpool(ctx context.Context, bytes, capacity int64) (func(), error) {
 	if coordinator == nil || coordinator.localOriginalSpools == nil {
 		return nil, ErrConflict
 	}
-	return coordinator.localOriginalSpools.reserve(ctx, bytes)
+	return coordinator.localOriginalSpools.reserve(ctx, bytes, capacity)
 }
 
 func (coordinator *Coordinator) spoolVerifiedLocalOriginal(ctx context.Context, source io.ReadCloser,
@@ -417,10 +421,12 @@ func (coordinator *Coordinator) openLocalMaterializationTarget(ctx context.Conte
 	if target.Bytes < 1 || !validLocalOpaqueETag(target.ETag) || !materializableMediaType(target.MediaType) {
 		return MaterializationOriginal{}, ErrConflict
 	}
-	if target.Bytes > coordinator.originalMaxBytes || coordinator.localRoots == nil {
-		if target.Bytes > coordinator.originalMaxBytes {
-			return MaterializationOriginal{}, ErrTooLarge
-		}
+	if largest, err := coordinator.largestFile(ctx); err != nil {
+		return MaterializationOriginal{}, err
+	} else if target.Bytes > largest {
+		return MaterializationOriginal{}, ErrTooLarge
+	}
+	if coordinator.localRoots == nil {
 		return MaterializationOriginal{}, ErrNotFound
 	}
 	root, ok := coordinator.localRoots.Root(target.RootID)

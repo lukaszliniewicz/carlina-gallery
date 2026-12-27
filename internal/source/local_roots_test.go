@@ -192,7 +192,7 @@ func TestLocalRootsSelectedDescriptorCannotRetargetAfterPathSwap(t *testing.T) {
 			t.Fatalf("write replacement after descriptor open: %v", err)
 		}
 	}
-	entries, err := roots.ListSelectedContext(context.Background(), "photos", "/selected", fingerprint, "/selected")
+	entries, err := roots.ListSelectedContext(context.Background(), "photos", "/selected", fingerprint, "/selected", 1<<20)
 	if err != nil || len(entries) != 1 || entries[0].Path != "/selected/original.jpg" || entries[0].Name != "original.jpg" {
 		t.Fatalf("ListSelectedContext(after selected path swap) = %+v, %v", entries, err)
 	}
@@ -272,7 +272,7 @@ func TestLocalRootsDiscoveryHonorsCancellationBeforeFilesystemRead(t *testing.T)
 	defer roots.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := roots.ListContext(ctx, "photos", "/"); !errors.Is(err, context.Canceled) {
+	if _, err := roots.ListContext(ctx, "photos", "/", 1<<20); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListContext(cancelled) error = %v, want context.Canceled", err)
 	}
 }
@@ -308,12 +308,12 @@ func TestLocalRootsDoNotReadAnOversizeFile(t *testing.T) {
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 4})
+	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer roots.Close()
-	entries, err := roots.List("photos", "/")
+	entries, err := roots.ListContext(t.Context(), "photos", "/", 4)
 	if err != nil || len(entries) != 1 || !entries[0].TooLarge || entries[0].ETag != "" {
 		t.Fatalf("List(oversize) = %+v, %v, want one entry that was not read", entries, err)
 	}
@@ -335,7 +335,7 @@ func TestLocalRootsRejectAggregateDiscoveryHashBudget(t *testing.T) {
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 8, MaximumDiscoveryBytes: 8})
+	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumDiscoveryBytes: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestLocalRootsAllowsZeroByteEntryAfterAggregateDiscoveryBudget(t *testing.T
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 5, MaximumDiscoveryBytes: 5})
+	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumDiscoveryBytes: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestLocalRootsDigestRejectsSameLengthSameMetadataMutation(t *testing.T) {
 	roots := &LocalRoots{roots: map[string]*localRoot{"photos": {
 		LocalRoot: LocalRoot{ID: "photos", Label: "Photos", Fingerprint: strings.Repeat("f", 64)},
 		handle:    handle,
-	}}, maximumFileBytes: 1024, maximumDiscoveryBytes: 1024}
+	}}, maximumDiscoveryBytes: 1024}
 	entries, err := roots.List("photos", "/")
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("List(before mutation) = %+v, %v", entries, err)

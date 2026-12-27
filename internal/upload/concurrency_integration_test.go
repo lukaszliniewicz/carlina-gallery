@@ -25,6 +25,7 @@ func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
 			for number := range numbers {
 				content := uploadPNGFixture(t, color.NRGBA{R: uint8(number), G: uint8(number >> 8), B: 7, A: 255})
 				status, err := fixture.uploads.CreateManaged(fixture.ctx, fixture.actor, CreateManagedRequest{
+					MaximumBytes:  1 << 20,
 					DestinationID: destination, Filename: fmt.Sprintf("photo-%d.png", number), DeclaredMedia: "image/png",
 					IdempotencyKey: fmt.Sprintf("many-%d", number), RequestID: fmt.Sprintf("many-%d", number),
 				}, bytes.NewReader(content))
@@ -48,6 +49,7 @@ func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
 func TestRefusedUploadKeepsItsReasonPostgreSQL(t *testing.T) {
 	fixture := newInspectionLeaseFixture(t)
 	request := CreateManagedRequest{
+		MaximumBytes:  1 << 20,
 		DestinationID: fixture.destination(t), Filename: "notes.png", DeclaredMedia: "image/png",
 		IdempotencyKey: "refused", RequestID: "refused",
 	}

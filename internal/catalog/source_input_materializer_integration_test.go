@@ -27,6 +27,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostgreSQL(t *testing.T) {
@@ -48,11 +49,11 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		t.Fatal(err)
 	}
 	jpegBytes := sourceInputMaterializerJPEG(t)
-	options := SourceInputOptions{
-		MaximumBytes: int64(len(jpegBytes)), BudgetBytes: int64(len(jpegBytes) * 2),
-		ObjectLimit: 1, IdleSeconds: 1,
+	// Only one input of this size fits.
+	if err := testsupport.SaveImportLimits(ctx, pool, int64(len(jpegBytes)), int64(len(jpegBytes))); err != nil {
+		t.Fatal(err)
 	}
-	materializer, err := NewSourceInputMaterializer(repository, store, options)
+	materializer, err := NewSourceInputMaterializer(repository, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +68,17 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	request, materializationJob, materializationID := enqueueSourceInputMaterializerRequest(
 		t, ctx, pool, jobRepository, fixture, backendKey, suffix, "initial", int64(len(jpegBytes)), publication,
 	)
+	// The same materializer goes by the limit that is saved when a transfer begins.
+	size := int64(len(jpegBytes))
+	if err := testsupport.SaveImportLimits(ctx, pool, size-1, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := materializer.Admit(ctx, materializationJob.CurrentLease(), backendKey, size); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("Admit(over the largest file) = %v, want ErrObjectTooLarge", err)
+	}
+	if err := testsupport.SaveImportLimits(ctx, pool, size, size); err != nil {
+		t.Fatal(err)
+	}
 	result, err := materializer.Cache(ctx, materializationJob.CurrentLease(), request, io.NopCloser(bytes.NewReader(jpegBytes)))
 	if err != nil {
 		t.Fatalf("Cache(initial source materialization) = %+v, %v", result, err)
@@ -106,7 +118,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	usedObjectsBefore, usedBytesBefore := sourceInputMaterializerUsage(t, ctx, pool, backendKey)
 	tracked := &sourceInputMaterializerReader{reader: bytes.NewReader(jpegBytes)}
 	if _, err := materializer.Cache(ctx, secondJob.CurrentLease(), secondRequest, tracked); !errors.Is(err, ErrSourceInputCapacity) {
-		t.Fatalf("Cache(at object limit) error = %v, want ErrSourceInputCapacity", err)
+		t.Fatalf("Cache(at full space) error = %v, want ErrSourceInputCapacity", err)
 	}
 	if tracked.readCalls != 0 || tracked.closeCalls != 1 {
 		t.Fatalf("rejected source body read/close calls = %d/%d, want 0/1", tracked.readCalls, tracked.closeCalls)
@@ -177,7 +189,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_input_reservations
-		SET last_used_at=clock_timestamp()-interval '2 seconds'
+		SET last_used_at=clock_timestamp()-interval '31 seconds'
 		WHERE input_id=$1::uuid`, inputID); err != nil {
 		t.Fatal(err)
 	}
@@ -339,10 +351,10 @@ func TestSourceInputMaterializerReacquireRejectsChangedBytesPostgreSQL(t *testin
 				t.Fatal(err)
 			}
 			jpegBytes := sourceInputMaterializerJPEG(t)
-			materializer, err := NewSourceInputMaterializer(repository, store, SourceInputOptions{
-				MaximumBytes: int64(len(jpegBytes)), BudgetBytes: int64(len(jpegBytes) * 2),
-				ObjectLimit: 2, IdleSeconds: 1,
-			})
+			if err := testsupport.SaveImportLimits(ctx, pool, int64(len(jpegBytes)), int64(len(jpegBytes)*2)); err != nil {
+				t.Fatal(err)
+			}
+			materializer, err := NewSourceInputMaterializer(repository, store)
 			if err != nil {
 				t.Fatal(err)
 			}

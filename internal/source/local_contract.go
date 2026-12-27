@@ -75,6 +75,8 @@ type localBindingReader struct {
 	rootID                       string
 	selectedPath                 string
 	selectedDirectoryFingerprint string
+	// maximumFileBytes is what a listing reads; opening is bound by the pin.
+	maximumFileBytes int64
 }
 
 func (reader localBindingReader) List(ctx context.Context, directory string) ([]discoveredObject, int, error) {
@@ -84,10 +86,10 @@ func (reader localBindingReader) List(ctx context.Context, directory string) ([]
 	var entries []LocalEntry
 	var err error
 	if reader.selectedPath == "" {
-		entries, err = reader.roots.ListContext(ctx, reader.rootID, directory)
+		entries, err = reader.roots.ListContext(ctx, reader.rootID, directory, reader.maximumFileBytes)
 	} else {
 		entries, err = reader.roots.ListSelectedContext(ctx, reader.rootID, reader.selectedPath,
-			reader.selectedDirectoryFingerprint, directory)
+			reader.selectedDirectoryFingerprint, directory, reader.maximumFileBytes)
 	}
 	if err != nil {
 		return nil, 0, err

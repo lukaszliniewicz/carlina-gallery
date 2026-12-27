@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
@@ -16,6 +18,12 @@ type sourceWorkerBatchRunnerFunc func(context.Context, int) (workers.SourceSumma
 
 func (runner sourceWorkerBatchRunnerFunc) RunOnce(ctx context.Context, maximumJobs int) (workers.SourceSummary, error) {
 	return runner(ctx, maximumJobs)
+}
+
+type defaultImportLimits struct{}
+
+func (defaultImportLimits) Limits(context.Context) (importsettings.Limits, error) {
+	return importsettings.Default(), nil
 }
 
 type sourceWorkerTestScheduler struct{ calls int }
@@ -51,7 +59,7 @@ func TestRunSourceWorkerBatchesPollsAfterCapacityDeferredFullBatch(t *testing.T)
 	result := make(chan error, 1)
 	go func() {
 		result <- runSourceWorkerBatches(ctx, runner, scheduler, 2, true,
-			time.Hour, time.Hour, time.Minute, 10, false, io.Discard)
+			time.Hour, time.Hour, defaultImportLimits{}, 10, false, io.Discard)
 	}()
 
 	select {
@@ -95,7 +103,7 @@ func TestRunSourceWorkerBatchesContinuesSuccessfulFullBatchImmediately(t *testin
 	})
 	var stdout bytes.Buffer
 	err := runSourceWorkerBatches(observed, runner, scheduler, 2, true,
-		time.Hour, time.Hour, time.Minute, 10, false, &stdout)
+		time.Hour, time.Hour, defaultImportLimits{}, 10, false, &stdout)
 	if err != nil {
 		t.Fatalf("runSourceWorkerBatches() error = %v", err)
 	}
@@ -121,7 +129,7 @@ func TestRunSourceWorkerBatchesNonWatchReturnsAfterCapacitySummary(t *testing.T)
 	})
 
 	if err := runSourceWorkerBatches(observed, runner, scheduler, 1, false,
-		time.Hour, time.Hour, time.Minute, 10, false, io.Discard); err != nil {
+		time.Hour, time.Hour, defaultImportLimits{}, 10, false, io.Discard); err != nil {
 		t.Fatalf("runSourceWorkerBatches() error = %v", err)
 	}
 	if calls != 1 || scheduler.calls != 0 {
@@ -131,5 +139,42 @@ func TestRunSourceWorkerBatchesNonWatchReturnsAfterCapacitySummary(t *testing.T)
 	case <-observed.waitEntered:
 		t.Fatal("non-watch source worker entered the poll")
 	default:
+	}
+}
+
+type changedImportLimits struct{ minutes int }
+
+func (limits *changedImportLimits) Limits(context.Context) (importsettings.Limits, error) {
+	limits.minutes++
+	return importsettings.Limits{RescanMinutes: limits.minutes}, nil
+}
+
+type intervalScheduler struct {
+	intervals []time.Duration
+	stop      context.CancelFunc
+}
+
+func (scheduler *intervalScheduler) ScheduleReconciliations(_ context.Context, interval time.Duration, _ int,
+) (gallerysource.ReconcileScheduleResult, error) {
+	scheduler.intervals = append(scheduler.intervals, interval)
+	if len(scheduler.intervals) == 2 {
+		scheduler.stop()
+	}
+	return gallerysource.ReconcileScheduleResult{}, nil
+}
+
+func TestRunSourceWorkerBatchesReadsTheIntervalAtEveryTick(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	scheduler := &intervalScheduler{stop: cancel}
+	runner := sourceWorkerBatchRunnerFunc(func(context.Context, int) (workers.SourceSummary, error) {
+		return workers.SourceSummary{}, nil
+	})
+	if err := runSourceWorkerBatches(ctx, runner, scheduler, 1, true,
+		time.Millisecond, time.Millisecond, &changedImportLimits{}, 10, false, io.Discard); err != nil {
+		t.Fatalf("runSourceWorkerBatches() error = %v", err)
+	}
+	if !slices.Equal(scheduler.intervals, []time.Duration{time.Minute, 2 * time.Minute}) {
+		t.Fatalf("scheduled with %v, want the interval of each tick", scheduler.intervals)
 	}
 }

@@ -30,8 +30,8 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 	if cfg.ManagedOriginalDirectory != "" || cfg.ManagedOriginalStoreKey != "local-originals" {
 		t.Errorf("unexpected managed-original defaults: %+v", cfg)
 	}
-	if cfg.DerivativeStoreKey != "local-derivatives" || cfg.DerivativeMaxBytes != 512<<20 || cfg.ManagedOriginalMaxBytes != 2<<30 ||
-		cfg.BrowserUploadMaxBytes != 512<<20 || cfg.BrowserUploadSpoolDirectory != filepath.Clean("var/upload-spool") ||
+	if cfg.DerivativeStoreKey != "local-derivatives" || cfg.DerivativeMaxBytes != 512<<20 ||
+		cfg.BrowserUploadSpoolDirectory != filepath.Clean("var/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 64<<20 || cfg.BrowserUploadTimeout != 30*time.Minute || cfg.BrowserUploadConcurrency != 2 {
 		t.Errorf("unexpected managed storage defaults: %+v", cfg)
 	}
@@ -48,10 +48,10 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 		t.Errorf("unexpected authentication defaults: %+v", cfg)
 	}
 	if cfg.PublicURL != "" || cfg.NextcloudRequestTimeout != 15*time.Second ||
-		cfg.SourceOriginalTimeout != 10*time.Minute || cfg.SourceOriginalMaxBytes != 2<<30 ||
+		cfg.SourceOriginalTimeout != 10*time.Minute ||
 		cfg.LocalSourceRootsFile != "" ||
 		cfg.NextcloudConcurrency != 8 || cfg.NextcloudCleanupInterval != 5*time.Minute ||
-		cfg.NextcloudReconcileInterval != 15*time.Minute || cfg.NextcloudSchedulerInterval != 30*time.Second ||
+		cfg.NextcloudSchedulerInterval != 30*time.Second ||
 		cfg.NextcloudScheduleBatch != 20 ||
 		cfg.CredentialKeyFile != "" {
 		t.Errorf("unexpected external service defaults: %+v", cfg)
@@ -73,8 +73,6 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_DERIVATIVE_MAX_BYTES":           "52428800",
 		"CARLINA_MANAGED_ORIGINAL_DIRECTORY":     "media/originals",
 		"CARLINA_MANAGED_ORIGINAL_STORE_KEY":     "test-originals",
-		"CARLINA_MANAGED_ORIGINAL_MAX_BYTES":     "1048576",
-		"CARLINA_BROWSER_UPLOAD_MAX_BYTES":       "524288",
 		"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "media/upload-spool",
 		"CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD": "8388608",
 		"CARLINA_BROWSER_UPLOAD_TIMEOUT":         "20m",
@@ -90,11 +88,9 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_CREDENTIAL_KEY_FILE":            "secrets/credential.key",
 		"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT":      "20s",
 		"CARLINA_SOURCE_ORIGINAL_TIMEOUT":        "13m",
-		"CARLINA_SOURCE_ORIGINAL_MAX_BYTES":      "3145728",
 		"CARLINA_LOCAL_SOURCE_ROOTS_FILE":        "config/source-roots.json",
 		"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY":   "6",
 		"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL":     "7m",
-		"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL":   "30m",
 		"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL":   "45s",
 		"CARLINA_NEXTCLOUD_SCHEDULE_BATCH":       "31",
 		"CARLINA_AUTH_COOKIE_SECURE":             "true",
@@ -123,9 +119,9 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	if cfg.PublicURL != "https://gallery.example.com" ||
 		cfg.CredentialKeyFile != filepath.Clean("secrets/credential.key") ||
 		cfg.NextcloudRequestTimeout != 20*time.Second || cfg.SourceOriginalTimeout != 13*time.Minute ||
-		cfg.SourceOriginalMaxBytes != 3145728 || cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
+		cfg.LocalSourceRootsFile != filepath.Clean("config/source-roots.json") ||
 		cfg.NextcloudConcurrency != 6 || cfg.NextcloudCleanupInterval != 7*time.Minute ||
-		cfg.NextcloudReconcileInterval != 30*time.Minute || cfg.NextcloudSchedulerInterval != 45*time.Second ||
+		cfg.NextcloudSchedulerInterval != 45*time.Second ||
 		cfg.NextcloudScheduleBatch != 31 ||
 		!cfg.AuthCookieSecure || cfg.AuthSessionIdle != 45*time.Minute || cfg.AuthSessionAbsolute != 12*time.Hour ||
 		cfg.AuthMapFilterTTL != 4*time.Minute || cfg.AuthPasswordConcurrency != 3 || cfg.AuthLoginFailureLimit != 7 || cfg.AuthLoginLockDuration != 20*time.Minute {
@@ -133,8 +129,8 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 	}
 	if cfg.ManagedOriginalDirectory != filepath.Clean("media/originals") ||
 		cfg.ManagedOriginalStoreKey != "test-originals" || cfg.DerivativeStoreKey != "test-derivatives" ||
-		cfg.DerivativeMaxBytes != 52428800 || cfg.ManagedOriginalMaxBytes != 1048576 ||
-		cfg.BrowserUploadMaxBytes != 524288 || cfg.BrowserUploadSpoolDirectory != filepath.Clean("media/upload-spool") ||
+		cfg.DerivativeMaxBytes != 52428800 ||
+		cfg.BrowserUploadSpoolDirectory != filepath.Clean("media/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 8388608 || cfg.BrowserUploadTimeout != 20*time.Minute ||
 		cfg.BrowserUploadConcurrency != 3 {
 		t.Fatalf("unexpected managed storage overrides: %+v", cfg)
@@ -201,17 +197,12 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "semantic search rate", values: map[string]string{"CARLINA_SEMANTIC_SEARCH_PER_MINUTE": "0"}, wantErr: "SEMANTIC_SEARCH_PER_MINUTE"},
 		{name: "semantic search concurrency", values: map[string]string{"CARLINA_SEMANTIC_SEARCH_CONCURRENCY": "0"}, wantErr: "SEMANTIC_SEARCH_CONCURRENCY"},
 		{name: "duplicate store keys", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "same", "CARLINA_DERIVATIVE_STORE_KEY": "same"}, wantErr: "must be distinct"},
-		{name: "original byte limit", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "0"}, wantErr: "MAX_BYTES"},
-		{name: "original byte integer", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "huge"}, wantErr: "integer"},
 		{name: "public URL", values: map[string]string{"CARLINA_PUBLIC_URL": "relative"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "public URL path", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost/gallery"}, wantErr: "must not contain a path"},
 		{name: "relative photo directory", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "photos"}, wantErr: "PHOTO_DIRECTORY"},
 		{name: "two lists of photo folders", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "/photos", "CARLINA_LOCAL_SOURCE_ROOTS_FILE": "/roots.json"}, wantErr: "cannot be combined"},
 		{name: "nextcloud request timeout", values: map[string]string{"CARLINA_NEXTCLOUD_REQUEST_TIMEOUT": "500ms"}, wantErr: "REQUEST_TIMEOUT"},
 		{name: "source original timeout", values: map[string]string{"CARLINA_SOURCE_ORIGINAL_TIMEOUT": "10s"}, wantErr: "SOURCE_ORIGINAL_TIMEOUT"},
-		{name: "source original byte limit", values: map[string]string{"CARLINA_SOURCE_ORIGINAL_MAX_BYTES": "0"}, wantErr: "SOURCE_ORIGINAL_MAX_BYTES"},
-		{name: "browser upload byte limit", values: map[string]string{"CARLINA_BROWSER_UPLOAD_MAX_BYTES": "0"}, wantErr: "BROWSER_UPLOAD_MAX_BYTES"},
-		{name: "browser upload exceeds managed", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_MAX_BYTES": "1048576", "CARLINA_BROWSER_UPLOAD_MAX_BYTES": "1048577"}, wantErr: "BROWSER_UPLOAD_MAX_BYTES"},
 		{name: "browser upload spool path", values: map[string]string{"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "."}, wantErr: "BROWSER_UPLOAD_SPOOL_DIRECTORY"},
 		{name: "browser upload chunk threshold", values: map[string]string{"CARLINA_BROWSER_UPLOAD_CHUNK_THRESHOLD": "1048576"}, wantErr: "BROWSER_UPLOAD_CHUNK_THRESHOLD"},
 		{name: "browser upload timeout", values: map[string]string{"CARLINA_BROWSER_UPLOAD_TIMEOUT": "30s"}, wantErr: "BROWSER_UPLOAD_TIMEOUT"},
@@ -220,9 +211,7 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "local roots path", values: map[string]string{"CARLINA_LOCAL_SOURCE_ROOTS_FILE": ".", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CARLINA_LOCAL_SOURCE_ROOTS_FILE"},
 		{name: "nextcloud concurrency", values: map[string]string{"CARLINA_NEXTCLOUD_REMOTE_CONCURRENCY": "0"}, wantErr: "REMOTE_CONCURRENCY"},
 		{name: "nextcloud cleanup interval", values: map[string]string{"CARLINA_NEXTCLOUD_CLEANUP_INTERVAL": "30s"}, wantErr: "CLEANUP_INTERVAL"},
-		{name: "nextcloud reconcile interval", values: map[string]string{"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL": "30s"}, wantErr: "RECONCILE_INTERVAL"},
 		{name: "nextcloud scheduler interval", values: map[string]string{"CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL": "500ms"}, wantErr: "SCHEDULER_INTERVAL"},
-		{name: "nextcloud scheduler exceeds reconcile", values: map[string]string{"CARLINA_NEXTCLOUD_RECONCILE_INTERVAL": "1m", "CARLINA_NEXTCLOUD_SCHEDULER_INTERVAL": "2m"}, wantErr: "must not exceed"},
 		{name: "nextcloud schedule batch", values: map[string]string{"CARLINA_NEXTCLOUD_SCHEDULE_BATCH": "0"}, wantErr: "SCHEDULE_BATCH"},
 		{name: "secure cookie over http", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost:8088", "CARLINA_AUTH_COOKIE_SECURE": "true"}, wantErr: "requires an https"},
 		{name: "cookie boolean", values: map[string]string{"CARLINA_AUTH_COOKIE_SECURE": "sometimes"}, wantErr: "true or false"},

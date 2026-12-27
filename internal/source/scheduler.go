@@ -39,6 +39,16 @@ func (repository *Repository) scheduleReconciliations(ctx context.Context, inter
 		return ReconcileScheduleResult{}, fmt.Errorf("read source scheduler database clock: %w", err)
 	}
 	now = now.UTC()
+	// A scan that was planned under a longer interval comes forward.
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_bindings SET next_reconcile_at = $1
+		WHERE source_binding_id IN (
+			SELECT source_binding_id FROM carlina.source_bindings
+			WHERE next_reconcile_at > $1 AND state IN ('active', 'inaccessible')
+			FOR UPDATE SKIP LOCKED
+		)`, now.Add(interval)); err != nil {
+		return ReconcileScheduleResult{}, fmt.Errorf("bring planned source reconciliations forward: %w", err)
+	}
 	rows, err := transaction.Query(ctx, `
 		SELECT binding.source_binding_id::text, binding.authority_revision, binding.reconcile_generation
 		FROM carlina.source_bindings AS binding

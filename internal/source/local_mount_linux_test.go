@@ -116,7 +116,7 @@ func TestLoadLocalRootsRejectsPrivilegedBindAlias(t *testing.T) {
 	if err := os.WriteFile(manifestPath, document, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumFileBytes: 1024}, managed); err == nil {
+	if roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, managed); err == nil {
 		if roots != nil {
 			_ = roots.Close()
 		}
