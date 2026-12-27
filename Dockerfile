@@ -98,7 +98,7 @@ RUN apt-get update && apt-get install --no-install-recommends --yes \
       libarchive13t64 libbrotli1 libexif12 libexpat1 libglib2.0-0t64 libgomp1 \
       libheif1 libheif-plugin-aomenc libheif-plugin-dav1d libheif-plugin-libde265 \
       libhwy1t64 libjpeg62-turbo liblcms2-2 libpng16-16t64 libtiff6 \
-      libwebp7 libwebpdemux2 libwebpmux3 zlib1g \
+      libwebp7 libwebpdemux2 libwebpmux3 rsync zlib1g \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=libvips /out/ /usr/local/
 RUN ldconfig \

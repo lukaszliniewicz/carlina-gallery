@@ -90,6 +90,30 @@ docker compose up --build --detach
 The database is brought up to date at the start. Until the first release, an update
 can also require a new, empty database; the pull request that causes it says so.
 
+## Back up and restore
+
+```sh
+scripts/backup.sh /mnt/backup/gallery
+```
+
+This copies the accounts, albums, tags and settings, the photos uploaded to the
+gallery, and the previews. The gallery keeps running, and the next run with the same
+folder transfers only what is new, so it suits a nightly cron job. The copy also
+contains the passwords the gallery saved and the key to them, so keep it private.
+
+It does not contain your own photo folders, `.env` or `compose.override.yaml`. It
+always shows the latest state: if you want to go back further, let a backup program
+such as restic or Borg keep versions of the folder.
+
+To restore, on the same machine or a new one, put `.env` and `compose.override.yaml`
+back and run this in place of `docker compose up`:
+
+```sh
+scripts/restore.sh /mnt/backup/gallery
+```
+
+It refuses to touch a gallery that already has an account.
+
 ## When something is wrong
 
 `docker compose ps` shows whether both containers are healthy, and
