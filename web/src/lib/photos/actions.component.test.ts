@@ -3,7 +3,7 @@ import { fakeServer, status } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { t } from '../text';
 import { message } from '../ui/message.svelte';
-import { act, only } from './actions';
+import { act, download, only } from './actions';
 import { most, type Outcome } from './changes';
 import { PhotoList } from './list.svelte';
 
@@ -54,6 +54,62 @@ describe('doing something with photos', () => {
     expect(first.id).not.toBe(second.id);
     expect(leave).toHaveBeenCalledOnce();
     expect(message.text).toBe('1 photo moved to the trash. 2 photos stayed where they are, because the gallery may only read that folder.');
+  });
+
+  it('says how far it is while it goes on, also when the connection breaks', async () => {
+    let more!: ReadableStreamDefaultController<Uint8Array>;
+    const say = (text: string) => more.enqueue(new TextEncoder().encode(text));
+    server.on(changes, () => new Response(new ReadableStream({ start: (controller) => { more = controller; } }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    const first = act(list, three, [{ rating: 4 }], t.done.date);
+    await vi.waitFor(() => expect(more).toBeTruthy());
+    say('{"done":1000,"of":3000}\n{"done":2000,');
+    await vi.waitFor(() => expect(message.text).toBe('1,000 of 3,000 photos done'));
+    say('"of":3000}\n');
+    await vi.waitFor(() => expect(message.share).toBeCloseTo(2 / 3));
+    say(JSON.stringify(outcome({ changed: 3 })));
+    more.close();
+    expect(await first).toBe(true);
+    expect([message.text, message.share]).toEqual(['Date of 3 photos changed', undefined]);
+
+    const broken = act(list, three, [{ rating: 5 }], t.done.date);
+    await vi.waitFor(() => expect(server.calls(changes)).toHaveLength(2));
+    await vi.waitFor(() => say('{"done":1000,"of":3000}\n'));
+    more.close();
+    expect(await broken).toBe(false);
+    expect(message.text).toMatch(/^The connection broke/);
+  });
+
+  it('does not take an error at the end of a long change for its result', async () => {
+    server.on(changes, () => new Response('{"done":1000,"of":3000}\n{"error":{"code":"internal_error","message":"the request could not be completed"}}\n', { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    const before = server.calls('GET /api/v1/photos/months').length;
+    expect(await act(list, three, [{ rating: 4 }], t.done.date)).toBe(false);
+    expect(message.text).toBe('This stopped before the end, so some photos may already be changed.');
+    await vi.waitFor(() => expect(server.calls('GET /api/v1/photos/months').length).toBeGreaterThan(before));
+  });
+
+  it('says that an earlier download has to finish first', async () => {
+    server.on('POST /api/v1/photos/archive', status(409, { error: { code: 'archive_running', message: '' } }));
+    await download(three);
+    expect(message.text).toBe('One download is still running. Start this one when it has finished.');
+  });
+
+  it('does not wait for ever when something between it and the server has gone quiet', async () => {
+    let more!: ReadableStreamDefaultController<Uint8Array>;
+    server.on(changes, () => new Response(new ReadableStream({ start: (controller) => { more = controller; } }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const quiet = act(list, three, [{ rating: 4 }], t.done.date);
+      await vi.waitFor(() => expect(more).toBeTruthy());
+      more.enqueue(new TextEncoder().encode('{"done":1000,"of":3000}\n'));
+      await vi.waitFor(() => expect(message.share).toBeCloseTo(1 / 3));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(message.share).toBeCloseTo(1 / 3);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await quiet).toBe(false);
+      expect(message.text).toMatch(/^The connection broke/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('changes nothing on the page when the server has not done it', async () => {

@@ -410,6 +410,10 @@ export const en = {
     undone: 'Everything is as it was before.',
     undoProblem: 'Not everything could be undone. Look at the photos again.',
     problem: 'This did not work. Try again.',
+    working: (done: number, all: number) => `${done.toLocaleString('en-GB')} of ${count(all)} done`,
+    brokenOff: 'The connection broke. The gallery goes on with it, so look again in a moment.',
+    stopped: 'This stopped before the end, so some photos may already be changed.',
+    stillDownloading: 'One download is still running. Start this one when it has finished.',
     otherNumber: 'Photos have been added or removed in the meantime. Look at the number again, and then try once more.',
     tooMany: (most: string) => `No more than ${most} can be chosen one by one. Choose all of them instead, or fewer.`,
     refused: {

@@ -1,5 +1,5 @@
 import { APIError } from '../auth';
-import { ask } from '../request';
+import { ask, follow } from '../request';
 import type { Photo, Question, Selection } from './api';
 
 /** Photos one by one, or all that belong to a selection, with the number that the person has seen. */
@@ -41,7 +41,7 @@ export type Step = Which & { change: Change };
 /** The most photos that can be named one by one. */
 export const most = 10_000;
 
-export const send = (step: Step) => ask<Outcome>('/api/v1/photos/changes', { method: 'POST', body: step });
+export const send = (step: Step, onprogress: (done: number, all: number) => void = () => {}) => follow<Outcome>('/api/v1/photos/changes', step, onprogress);
 
 /** Somebody has added or removed photos since the person saw their number. */
 export const isOtherNumber = (error: unknown) => error instanceof APIError && error.code === 'other_number';

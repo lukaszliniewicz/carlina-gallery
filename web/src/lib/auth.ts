@@ -322,11 +322,8 @@ export function whenRefused(action: () => () => void) {
   sending = action;
 }
 
-export async function requestJSON<T = unknown>(
-  fetcher: Fetcher,
-  input: RequestInfo | URL,
-  init: RequestInit = {}
-): Promise<T> {
+/** Returns only answers that say yes. All others become an `APIError`. */
+export async function request(fetcher: Fetcher, input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const refused = sending();
   const response = await fetcher(input, {
     credentials: 'same-origin',
@@ -348,6 +345,11 @@ export async function requestJSON<T = unknown>(
     if (response.status === 401) refused();
     throw new APIError(message, response.status, code);
   }
+  return response;
+}
+
+export async function requestJSON<T = unknown>(fetcher: Fetcher, input: RequestInfo | URL, init: RequestInit = {}): Promise<T> {
+  const response = await request(fetcher, input, init);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }

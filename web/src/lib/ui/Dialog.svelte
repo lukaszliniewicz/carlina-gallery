@@ -1,6 +1,7 @@
 <!-- A small window above the page for one question. Closing it without an answer changes nothing. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Toast from './Toast.svelte';
 
   let { title, onclose, children }: { title: string; onclose: () => void; children: Snippet } = $props();
 
@@ -15,6 +16,7 @@
     <h2 {id}>{title}</h2>
     {@render children()}
   </div>
+  <Toast />
 </dialog>
 
 <style>
