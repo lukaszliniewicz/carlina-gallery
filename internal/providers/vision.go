@@ -60,7 +60,13 @@ type VisionProvider struct {
 	Key          string `json:"provider_key"`
 	DisplayName  string `json:"display_name"`
 	ConfigDigest string `json:"-"`
+	// Models are the names of those that somebody can choose.
+	Models []string `json:"-"`
 }
+
+// vertexVisionModels are those of Google that answer with a structure, the better one
+// first.
+var vertexVisionModels = []string{"gemini-3.8-flash", "gemini-3.5-flash-lite"}
 
 type vertexVisionRequest struct {
 	Contents         []vertexVisionContent        `json:"contents"`
@@ -131,7 +137,7 @@ func (registry *Registry) VisionProviders() []VisionProvider {
 		}
 		providers = append(providers, VisionProvider{
 			Key: runtime.config.Key, DisplayName: runtime.config.DisplayName,
-			ConfigDigest: runtime.config.configDigest,
+			ConfigDigest: runtime.config.configDigest, Models: vertexVisionModels,
 		})
 	}
 	sort.Slice(providers, func(left, right int) bool {

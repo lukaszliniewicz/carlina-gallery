@@ -194,8 +194,8 @@ func TestAnOrderSaysWhatIsWrongWithIt(t *testing.T) {
 		"the language has to be":           func(order *queue.Order) { order.Language = "Polish language" },
 		`the size of the pictures`:         func(order *queue.Order) { order.Size = "small" },
 		"a trial has from 1":               func(order *queue.Order) { order.Trial = new(int) },
-		"say which provider":               func(order *queue.Order) { order.Writer = &queue.Provider{Model: "model"} },
-		"the name of the model is missing": func(order *queue.Order) { order.Writer = &queue.Provider{Name: "home"} },
+		"say which provider":               func(order *queue.Order) { order.Writer = queue.Writer{Model: "model"} },
+		"the name of the model is missing": func(order *queue.Order) { order.Writer = queue.Writer{Provider: "home"} },
 	} {
 		_, err := f.queue.Forecast(t.Context(), f.UserID, order(change))
 		var problem photolist.InputError
@@ -209,7 +209,7 @@ func TestAnOrderSaysWhatIsWrongWithIt(t *testing.T) {
 func TestTheGalleryDescribesPhotosItself(t *testing.T) {
 	f := open(t)
 	photos := f.photos(2)
-	id := f.add(order(func(order *queue.Order) { order.Writer = &queue.Provider{Name: "home", Model: "small"} }))
+	id := f.add(order(func(order *queue.Order) { order.Writer = queue.Writer{Provider: "home", Model: "small"} }))
 	f.same("photos for a program", len(f.next(f.worker("small"), "", 1).Photos), 0)
 	itself := queue.Worker{Actor: queue.Actor{UserID: f.UserID}, Provider: "home", Model: "small"}
 	batch := f.next(itself, "", 1)
@@ -217,8 +217,27 @@ func TestTheGalleryDescribesPhotosItself(t *testing.T) {
 	f.same("the caption", f.caption(photos[0]), "small: A garden")
 	batch = f.next(itself, "", 1)
 	entry := f.entry(id)
-	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, *entry.Writer), "running [{small  1}] {home small}")
-	f.must(f.queue.Change(t.Context(), f.owner, id, queue.Change{Writer: &queue.Provider{}}))
+	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, entry.Writer), "running [{small   1}] {home small}")
+	f.must(f.queue.Change(t.Context(), f.owner, id, queue.Change{Writer: &queue.Writer{}}))
 	f.same("an answer after the change", f.handIn(itself, batch.Claim, says(1, "A house")), "[stored]")
 	f.same("the entry", f.counts(id), "finished 2: 2 done, 0 skipped, 0 failed")
+}
+
+func TestOneEntryIsLikeThatOfTheList(t *testing.T) {
+	f := open(t)
+	f.photos(1)
+	f.add(order())
+	id := f.add(order(func(order *queue.Order) {
+		order.Name, order.Writer = "Second", queue.Writer{Provider: "home", Model: "small"}
+	}))
+	entry, err := f.queue.Entry(t.Context(), f.UserID, id)
+	f.must(err)
+	f.same("the entry", fmt.Sprintf("%+v", entry), fmt.Sprintf("%+v", f.entry(id)))
+	for name, ask := range map[string][2]string{
+		"of somebody else": {f.AddMember(t, "second", "contributor"), id}, "that is gone": {f.UserID, "00000000-0000-0000-0000-000000000000"}, "of nonsense": {f.UserID, "x"},
+	} {
+		if _, err := f.queue.Entry(t.Context(), ask[0], ask[1]); !errors.Is(err, queue.ErrNotFound) {
+			t.Errorf("an entry %s: %v", name, err)
+		}
+	}
 }

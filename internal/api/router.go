@@ -55,6 +55,7 @@ type Dependencies struct {
 	Tags               tags.Service
 	Albums             Albums
 	PhotoChanges       PhotoChanges
+	Queue              Queue
 	Retention          retention.Service
 	ManagedPurge       managedpurge.Service
 	// Version is that of the gallery, for programs.
@@ -136,6 +137,7 @@ func register(dependencies Dependencies) *routes {
 	registerGalleryAnalysisRoute(mux, dependencies)
 	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
+	registerQueueRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)

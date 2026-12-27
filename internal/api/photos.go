@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 )
 
 // PhotoLists says which photos and folders a person may see.
@@ -28,6 +29,7 @@ type PhotoLists interface {
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 	PlacesOfPhotos(ctx context.Context, userID string) ([]photolist.Town, error)
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
+	Proposed(ctx context.Context, userID string) ([]photolist.Proposed, error)
 	Suggestions(ctx context.Context, userID, text, kind string, selection photolist.Selection) ([]photolist.Suggestion, error)
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
 	Map(ctx context.Context, userID string, selection photolist.Selection, box photolist.Box, zoom int) (photolist.Map, error)
@@ -127,6 +129,12 @@ func registerPhotoRoutes(mux *routes, dependencies Dependencies) {
 // showList answers with what somebody may see, for an address that has only the
 // known parameters.
 func showList(dependencies Dependencies, known []string, read func(request *http.Request, userID string, values url.Values) (any, error)) http.HandlerFunc {
+	return show(dependencies, known, func(request *http.Request, session identity.Session, values url.Values) (any, error) {
+		return read(request, session.User.ID, values)
+	})
+}
+
+func show(dependencies Dependencies, known []string, read func(request *http.Request, session identity.Session, values url.Values) (any, error)) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)
@@ -144,7 +152,7 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 				return
 			}
 		}
-		answer, err := read(request, session.User.ID, values)
+		answer, err := read(request, session, values)
 		if err != nil {
 			writeListError(writer, request, dependencies, err)
 			return
@@ -152,6 +160,9 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 		writeJSON(writer, http.StatusOK, answer)
 	}
 }
+
+// errOnlyLooks is the answer to somebody who may change no photo at all.
+var errOnlyLooks = errors.New("this person may only look at photos")
 
 func writeListError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	wrong, isInput := errors.AsType[photolist.InputError](err)
@@ -161,13 +172,13 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusBadRequest, "invalid_query", wrong.Error())
 	case isUnavailable:
 		writeError(writer, request, http.StatusServiceUnavailable, "search_unavailable", unavailable.Error())
-	case errors.Is(err, photolist.ErrNotFound):
+	case errors.Is(err, photolist.ErrNotFound), errors.Is(err, queue.ErrNotFound):
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 	case errors.Is(err, photochanges.ErrSignedOut):
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
 	case errors.Is(err, errArchiveRunning):
 		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
-	case errors.Is(err, albums.ErrNotAllowed):
+	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:
 		dependencies.Logger.Error("photos", "request_id", requestID(request), "error", err)
