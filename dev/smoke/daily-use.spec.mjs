@@ -276,6 +276,69 @@ test('every page of the settings opens, and the way back leads to the photos', a
   await expect(tiles(page).first()).toBeVisible();
 });
 
+test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {
+  const inside = '/?words=';
+  const names = { all: ['beach', 'cake', 'mountains', 'office'], without: ['beach', 'mountains'] };
+  const found = async (expected) => {
+    for (const name of names.all) {
+      await page.goto(inside + name);
+      if (expected.includes(name)) await expect(tiles(page)).toHaveCount(1);
+      else await expect(page.getByText('No photo has all of this')).toBeVisible();
+    }
+  };
+  const folder = page.getByRole('listitem', { name: 'Family' });
+  const openChoice = async () => {
+    await page.goto('/settings/folders');
+    await folder.getByText('Choose folders').click();
+    await expect(folder.getByRole('checkbox', { name: 'Work', exact: true })).toBeVisible();
+  };
+
+  const remove = async () => {
+    await page.goto('/settings/folders');
+    await expect(button(page, 'Add a folder')).toBeVisible();
+    await expect(page.getByText('Loading…')).toHaveCount(0);
+    if (await folder.count() === 0) return;
+    page.once('dialog', (question) => question.accept());
+    await folder.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(folder).toHaveCount(0);
+  };
+
+  await remove(); // An interrupted run may have left it there.
+  await button(page, 'Add a folder').click();
+  await button(page, 'Family').click();
+  await button(page, 'Add “Family”').click();
+  await expect(folder.getByText('4 photos')).toBeVisible({ timeout: 90_000 });
+  await found(names.all);
+
+  await page.goto(`${inside}cake`);
+  await tiles(page).first().focus();
+  await page.keyboard.press('x');
+  await button(page, 'Favourite').click();
+  await says(page, '1 photo added to the favourites');
+
+  await openChoice();
+  await folder.getByRole('checkbox', { name: 'Work', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('folders.png') });
+  await fits(page);
+  await button(page, 'Save').click();
+  await expect(page.getByRole('dialog').getByText('2 photos will leave the gallery')).toBeVisible();
+  await button(page, 'Take them out').click();
+  await expect(page.getByText('The folders are saved.')).toBeVisible();
+  await found(names.without);
+
+  await openChoice();
+  await button(page, 'Folders in Work').click();
+  await folder.getByRole('checkbox', { name: 'Party', exact: true }).click();
+  await button(page, 'Save').click();
+  await expect(page.getByText('The folders are saved.')).toBeVisible();
+  await found([...names.without, 'cake']);
+  await page.goto('/favourites?words=cake');
+  await expect(tiles(page)).toHaveCount(1);
+
+  await remove();
+  await found([]);
+});
+
 test('nobody sees a photo after signing out', async ({ page }) => {
   const picture = await tiles(page).first().locator('img').evaluate((image) => image.currentSrc);
   await button(page, 'Your account').click();

@@ -196,7 +196,7 @@ class Scope:
             )
         else:
             raise DevError("Environment not initialized; run make dev-up.")
-        for name in ("bin", "logs", "secrets", "fixtures"):
+        for name in ("bin", "logs", "secrets", "fixtures", "photos", "photos/Family"):
             path = self.directory / name
             if path.is_symlink():
                 raise DevError("Development child directory must not be a symlink.")
