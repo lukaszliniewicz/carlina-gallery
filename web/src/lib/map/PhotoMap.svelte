@@ -156,7 +156,7 @@
     border-color: var(--line);
   }
 
-  .dark :global(.maplibregl-ctrl button) {
+  .dark :global(:is(.maplibregl-ctrl button, .maplibregl-ctrl-attrib-button)) {
     filter: invert(1);
   }
 
