@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
@@ -19,6 +20,8 @@ type PhotoLists interface {
 	Folders(ctx context.Context, userID string) ([]photolist.SourceFolder, error)
 	Folder(ctx context.Context, userID, id string) (photolist.Folder, error)
 	Details(ctx context.Context, userID, id string) (photolist.Details, error)
+	Albums(ctx context.Context, userID string) ([]photolist.Album, error)
+	Album(ctx context.Context, userID, id string) (photolist.Album, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 }
 
@@ -88,19 +91,25 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 			}
 		}
 		answer, err := read(request, session.User.ID, values)
-		if wrong, isInput := errors.AsType[photolist.InputError](err); isInput {
-			writeError(writer, request, http.StatusBadRequest, "invalid_query", wrong.Error())
-			return
-		}
-		if errors.Is(err, photolist.ErrNotFound) {
-			writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
-			return
-		}
 		if err != nil {
-			dependencies.Logger.Error("list photos", "request_id", requestID(request), "error", err)
-			writeError(writer, request, http.StatusInternalServerError, "photos_failed", "the photos could not be loaded")
+			writeListError(writer, request, dependencies, err)
 			return
 		}
 		writeJSON(writer, http.StatusOK, answer)
+	}
+}
+
+func writeListError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
+	wrong, isInput := errors.AsType[photolist.InputError](err)
+	switch {
+	case isInput:
+		writeError(writer, request, http.StatusBadRequest, "invalid_query", wrong.Error())
+	case errors.Is(err, photolist.ErrNotFound):
+		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
+	case errors.Is(err, albums.ErrNotAllowed):
+		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
+	default:
+		dependencies.Logger.Error("photos", "request_id", requestID(request), "error", err)
+		writeError(writer, request, http.StatusInternalServerError, "photos_failed", "this did not work")
 	}
 }

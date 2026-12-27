@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
@@ -26,7 +25,7 @@ type Details struct {
 	Caption          string       `json:"caption,omitempty"`
 	Description      *Description `json:"description,omitempty"`
 	Tags             []Tag        `json:"tags"`
-	Albums           []Album      `json:"albums"`
+	Albums           []AlbumName  `json:"albums"`
 	LibraryFavourite bool         `json:"library_favourite"`
 	AddedBy          string       `json:"added_by,omitempty"`
 	May              May          `json:"may"`
@@ -80,11 +79,6 @@ type Tag struct {
 	From string `json:"from"`
 }
 
-type Album struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 // May says what this person can do with the photo.
 type May struct {
 	Change bool `json:"change"`
@@ -97,10 +91,10 @@ type May struct {
 // Details returns everything about a photo, or ErrNotFound if this person may
 // not see it.
 func (repository *Repository) Details(ctx context.Context, userID, id string) (Details, error) {
-	if new(pgtype.UUID).Scan(id) != nil {
+	if !isID(id) {
 		return Details{}, ErrNotFound
 	}
-	details := Details{Tags: []Tag{}, Albums: []Album{}}
+	details := Details{Tags: []Tag{}, Albums: []AlbumName{}}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
 		photos, err := Load(ctx, transaction, userID, []string{id})
 		if err != nil {
@@ -194,10 +188,11 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 		return err
 	}
 	rows, _ = transaction.Query(ctx, `
-		SELECT album.album_id::text, album.name FROM carlina.album_member_states AS member
-		JOIN carlina.album_states AS album ON album.album_id = member.album_id AND NOT album.archived
-		WHERE member.asset_id = $1::uuid AND member.included ORDER BY lower(album.name), album.album_id`, details.Photo.ID)
-	albums, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Album])
+		SELECT album.album_id::text, album.name FROM carlina.album_photos AS member
+		JOIN carlina.albums AS album USING (album_id)
+		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
+		WHERE member.asset_id = $1::uuid AND `+VisibleAlbumSQL+` ORDER BY lower(album.name), album.album_id`, details.Photo.ID, userID)
+	albums, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AlbumName])
 	details.Tags, details.Albums = append(details.Tags, tags...), append(details.Albums, albums...)
 	return err
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +49,8 @@ type Photo struct {
 type Query struct {
 	Selection Selection
 	// Sort is "taken" or "added" with the newest first, "taken_oldest",
-	// "added_oldest" or "name". Nothing means "taken".
+	// "added_oldest", "name" or "album", which is the order by hand in the one album
+	// of the selection. Nothing means "taken".
 	Sort string
 	// Month is a month such as "2024-07", or "none" for photos without a date.
 	Month string
@@ -115,6 +117,7 @@ var orders = map[string]order{
 	"taken_oldest": {"photo.taken_at + CASE photo.taken_from WHEN 'import' THEN interval '4000 years' ELSE interval '0' END", taken.kind, false, &taken},
 	"added_oldest": {added.column, added.kind, false, &added},
 	"name":         {nameKey, "text", false, nil},
+	"album":        {"member.position", "integer", false, nil},
 }
 
 // during matches photos from one moment until another. Either may be open.
@@ -141,10 +144,13 @@ func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 func (repository *Repository) Page(ctx context.Context, userID string, query Query) (Page, error) {
 	order, known := orders[query.Sort]
 	if !known {
-		return Page{}, InputError(`the order has to be "taken", "added" or "name"`)
+		return Page{}, InputError(`the order has to be "taken", "added", "name" or "album"`)
 	}
 	if query.Limit < 1 || query.Limit > maximumLimit {
 		return Page{}, InputError(fmt.Sprintf("the limit has to be from 1 to %d", maximumLimit))
+	}
+	if query.Sort == "album" && query.Selection.album == "" {
+		return Page{}, InputError(`only the photos of one album have the order "album"`)
 	}
 	if query.After != "" && query.Before != "" {
 		return Page{}, InputError(`a list goes on either "after" or "before" a place`)
@@ -162,6 +168,10 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 		}
 		if err := search.month(order, query.Month); err != nil {
 			return err
+		}
+		if query.Sort == "album" {
+			search.from += " JOIN carlina.album_photos AS member ON member.asset_id = photo.asset_id AND member.album_id = " +
+				search.argument(query.Selection.album) + "::uuid"
 		}
 		page.Missing = search.missing
 		places := map[string]any{}
@@ -216,8 +226,8 @@ func (search *search) next(ctx context.Context, order order, place *position, ba
 		arguments = append(arguments, place.value, place.assetID)
 	}
 	rows, _ := search.query(ctx, fmt.Sprintf(`
-		SELECT photo.asset_id::text, %[1]s FROM carlina.listed_photos AS photo
-		WHERE %[2]s ORDER BY %[1]s %[3]s, photo.asset_id %[3]s LIMIT $%[4]d`, order.value, where, direction, number), arguments...)
+		SELECT photo.asset_id::text, %[1]s FROM %[5]s
+		WHERE %[2]s ORDER BY %[1]s %[3]s, photo.asset_id %[3]s LIMIT $%[4]d`, order.value, where, direction, number, search.from), arguments...)
 	if _, err := pgx.ForEachRow(rows, []any{&last.assetID, &last.value}, func() error {
 		ids = append(ids, last.assetID)
 		places[last.assetID] = last.value
@@ -354,7 +364,7 @@ type position struct {
 }
 
 func (position position) text() *string {
-	value, _ := position.value.(string)
+	value := fmt.Sprint(position.value)
 	if moment, isTime := position.value.(time.Time); isTime {
 		value = moment.UTC().Format(time.RFC3339Nano)
 	}
@@ -382,6 +392,13 @@ func (order order) parse(text string) (*position, error) {
 			return nil, wrong
 		}
 		return &position{value, id.String()}, nil
+	}
+	if order.kind == "integer" {
+		number, err := strconv.ParseInt(value, 10, 32)
+		if err != nil {
+			return nil, wrong
+		}
+		return &position{int32(number), id.String()}, nil
 	}
 	moment, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {

@@ -134,22 +134,22 @@ func TestCompileFilterCoversEveryScalarLane(t *testing.T) {
 	after := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
 	filter := Filter{
 		FilenameTerms: []string{"family"}, CaptureAfter: &after,
-		AlbumID: "00000000-0000-4000-8000-000000000201", Favorite: true, RatingMin: 4,
+		Favorite: true, RatingMin: 4,
 		LibraryFavorite: true, LibraryRatingMin: 3, ExactTagNodeIDs: []string{testTag},
 	}
 	compiled, err := CompileFilter(filter, FilterSQLReferences{
 		Filename: "candidate.filename", Capture: "candidate.captured_at", Asset: "candidate.asset_id", Revision: "candidate.revision_id", Library: "candidate.library_id",
-		UserArgument: 1, LibraryArgument: 2, FilenameArguments: [MaxTerms]int{3, 4, 5, 6}, CaptureAfterArgument: 7, AlbumArgument: 8, ExactTagArgument: 9, BranchTagArgument: 10,
+		UserArgument: 1, LibraryArgument: 2, FilenameArguments: [MaxTerms]int{3, 4, 5, 6}, CaptureAfterArgument: 7, ExactTagArgument: 8, BranchTagArgument: 9,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range map[string]string{"predicate": compiled.Predicate, "album CTE": compiled.AlbumCTE, "tag CTE": compiled.TagCTE, "private CTE": compiled.PreferenceCTE, "library CTE": compiled.LibraryPreferenceCTE, "album join": compiled.AlbumJoin, "tag join": compiled.TagJoin, "private join": compiled.PreferenceJoin, "library join": compiled.LibraryPreferenceJoin} {
+	for name, value := range map[string]string{"predicate": compiled.Predicate, "tag CTE": compiled.TagCTE, "private CTE": compiled.PreferenceCTE, "library CTE": compiled.LibraryPreferenceCTE, "tag join": compiled.TagJoin, "private join": compiled.PreferenceJoin, "library join": compiled.LibraryPreferenceJoin} {
 		if value == "" {
 			t.Errorf("missing %s", name)
 		}
 	}
-	if len(compiled.Arguments) != 5 || len(compiled.DynamicArguments) != 3 || !strings.Contains(compiled.Predicate, "$3::text") || !strings.Contains(compiled.Predicate, "$7::timestamptz") {
+	if len(compiled.Arguments) != 4 || len(compiled.DynamicArguments) != 2 || !strings.Contains(compiled.Predicate, "$3::text") || !strings.Contains(compiled.Predicate, "$7::timestamptz") {
 		t.Fatalf("compiled scalar = %+v", compiled)
 	}
 	if _, err := CompileFilter(Filter{Favorite: true}, FilterSQLReferences{}); err == nil {
@@ -160,18 +160,18 @@ func TestCompileFilterCoversEveryScalarLane(t *testing.T) {
 func TestCompileFilterRejectsDuplicateActivePredicatePositions(t *testing.T) {
 	t.Parallel()
 	after := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
-	filter := Filter{FilenameTerms: []string{"family"}, CaptureAfter: &after, AlbumID: "00000000-0000-4000-8000-000000000201", ExactTagNodeIDs: []string{testTag}}
+	filter := Filter{FilenameTerms: []string{"family"}, CaptureAfter: &after, ExactTagNodeIDs: []string{testTag}}
 	references := FilterSQLReferences{
 		Filename: "candidate.filename", Capture: "candidate.captured_at", Asset: "candidate.asset_id", Revision: "candidate.revision_id", Library: "candidate.library_id",
-		UserArgument: 1, LibraryArgument: 2, FilenameArguments: [MaxTerms]int{3}, CaptureAfterArgument: 4, AlbumArgument: 5, ExactTagArgument: 6, BranchTagArgument: 7,
+		UserArgument: 1, LibraryArgument: 2, FilenameArguments: [MaxTerms]int{3}, CaptureAfterArgument: 4, ExactTagArgument: 5, BranchTagArgument: 6,
 	}
 	if _, err := CompileFilter(filter, references); err != nil {
 		t.Fatalf("unique active positions failed: %v", err)
 	}
 	for _, duplicate := range []FilterSQLReferences{
 		func() FilterSQLReferences { value := references; value.CaptureAfterArgument = 3; return value }(),
-		func() FilterSQLReferences { value := references; value.ExactTagArgument = 5; return value }(),
-		func() FilterSQLReferences { value := references; value.BranchTagArgument = 6; return value }(),
+		func() FilterSQLReferences { value := references; value.ExactTagArgument = 4; return value }(),
+		func() FilterSQLReferences { value := references; value.BranchTagArgument = 5; return value }(),
 	} {
 		if _, err := CompileFilter(filter, duplicate); err == nil {
 			t.Fatal("duplicate active position succeeded")
@@ -180,7 +180,7 @@ func TestCompileFilterRejectsDuplicateActivePredicatePositions(t *testing.T) {
 	for _, authorityCollision := range []FilterSQLReferences{
 		func() FilterSQLReferences { value := references; value.UserArgument = 2; return value }(),
 		func() FilterSQLReferences { value := references; value.FilenameArguments[0] = 1; return value }(),
-		func() FilterSQLReferences { value := references; value.AlbumArgument = 2; return value }(),
+		func() FilterSQLReferences { value := references; value.ExactTagArgument = 2; return value }(),
 	} {
 		if _, err := CompileFilter(filter, authorityCollision); err == nil {
 			t.Fatal("authority collision succeeded")
@@ -250,13 +250,13 @@ func TestSelectorTextV8AndClosedV7(t *testing.T) {
 
 func TestCompileTextFilterBindsSetCandidatesAndRejectsMissingLane(t *testing.T) {
 	t.Parallel()
-	filter := Filter{TextTerms: []string{"100%_done", "日本語"}, AlbumID: testTag, ExactTagNodeIDs: []string{testTag}}
-	references := FilterSQLReferences{UserArgument: 1, LibraryArgument: 2, AlbumArgument: 3, ExactTagArgument: 4, BranchTagArgument: 5, TextArgument: 6, Asset: "candidate.asset_id", Revision: "candidate.revision_id", Library: "candidate.library_id"}
+	filter := Filter{TextTerms: []string{"100%_done", "日本語"}, ExactTagNodeIDs: []string{testTag}}
+	references := FilterSQLReferences{UserArgument: 1, LibraryArgument: 2, ExactTagArgument: 3, BranchTagArgument: 4, TextArgument: 5, Asset: "candidate.asset_id", Revision: "candidate.revision_id", Library: "candidate.library_id"}
 	compiled, err := CompileFilter(filter, references)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"unnest($6::text[]) WITH ORDINALITY", "lower(normalize(revision.source_filename, NFC)) LIKE term.pattern", "lower(projection.search_text) LIKE term.pattern", "analysis_projection_current(projection)", "asset.current_revision_id = projection.revision_id", "gallery_effective_analysis_tags(", "scope.library_ids, NULL::uuid, term.pattern", "count(DISTINCT ordinal) = cardinality($6::text[])", "membership.user_id = $1::uuid", "cardinality($2::text[])"} {
+	for _, required := range []string{"unnest($5::text[]) WITH ORDINALITY", "lower(normalize(revision.source_filename, NFC)) LIKE term.pattern", "lower(projection.search_text) LIKE term.pattern", "analysis_projection_current(projection)", "asset.current_revision_id = projection.revision_id", "gallery_effective_analysis_tags(", "scope.library_ids, NULL::uuid, term.pattern", "count(DISTINCT ordinal) = cardinality($5::text[])", "membership.user_id = $1::uuid", "cardinality($2::text[])"} {
 		if !strings.Contains(compiled.TextCTE, required) {
 			t.Errorf("text CTE omitted %q", required)
 		}
@@ -264,17 +264,17 @@ func TestCompileTextFilterBindsSetCandidatesAndRejectsMissingLane(t *testing.T) 
 	if strings.Contains(compiled.TextCTE+compiled.TextJoin, "100%_done") || strings.Contains(compiled.TextCTE, "日本語") || !strings.Contains(compiled.TextJoin, "text_match.revision_id = candidate.revision_id") {
 		t.Fatal("text values leaked into SQL or current revision join omitted")
 	}
-	if len(compiled.DynamicArguments) != 4 || len(compiled.Arguments) != 4 || compiled.Arguments[3].Position != 6 {
+	if len(compiled.DynamicArguments) != 3 || len(compiled.Arguments) != 3 || compiled.Arguments[2].Position != 5 {
 		t.Fatalf("dynamic/bound layout = %#v / %#v", compiled.DynamicArguments, compiled.Arguments)
 	}
-	patterns, ok := compiled.DynamicArguments[3].([]string)
+	patterns, ok := compiled.DynamicArguments[2].([]string)
 	if !ok || strings.Join(patterns, "|") != `%100\%\_done%|%日本語%` {
-		t.Fatalf("bound text patterns = %#v", compiled.DynamicArguments[3])
+		t.Fatalf("bound text patterns = %#v", compiled.DynamicArguments[2])
 	}
 	for _, change := range []func(*FilterSQLReferences){
 		func(r *FilterSQLReferences) { r.TextArgument = 0 },
 		func(r *FilterSQLReferences) { r.TextArgument = r.UserArgument },
-		func(r *FilterSQLReferences) { r.TextArgument = r.AlbumArgument },
+		func(r *FilterSQLReferences) { r.TextArgument = r.ExactTagArgument },
 		func(r *FilterSQLReferences) { r.Revision = "" },
 		func(r *FilterSQLReferences) { r.UserArgument = 0 },
 	} {

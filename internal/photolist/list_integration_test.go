@@ -216,8 +216,8 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"folder":"` + phone + `"}`, `file.folder_id = '` + phone + `'`},
 		{`{"folder":"` + archive + `"}`, "FALSE"},
 		{`{"folder":"` + archive + `","subfolders":true}`, `file.path LIKE '/photos/library-1/Archive/%'`},
-		{`{"album":"` + album + `"}`, `asset.asset_id IN (SELECT asset_id FROM carlina.album_member_states WHERE album_id = '` + album + `')`},
-		{`{"not":{"album":"` + album + `"}}`, `asset.asset_id NOT IN (SELECT asset_id FROM carlina.album_member_states WHERE album_id = '` + album + `')`},
+		{`{"album":"` + album + `"}`, `asset.asset_id IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
+		{`{"not":{"album":"` + album + `"}}`, `asset.asset_id NOT IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
 		{`{"tag":"` + tag + `"}`, fmt.Sprintf(tags, `node_id = '`+tag+`'`)},
 		{`{"tag":"` + tag + `","below":true}`, fmt.Sprintf(tags, `'`+tag+`' = ANY(ancestors || node_id)`)},
 		{`{"tag":"` + tag + `","from":"people"}`, fmt.Sprintf(tags, `node_id = '`+tag+`'`)},
@@ -253,7 +253,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"words":"\"tag 7\""}`, fmt.Sprintf(tags, "label LIKE 'Tag 7%'")},
 		{`{"photos":["` + testlibrary.ID("photo", 1) + `","` + testlibrary.ID("photo", 2999) + `"]}`, `asset.asset_id = '` + testlibrary.ID("photo", 1) + `'`},
 		{`{"any":[{"rating":{"min":5}},{"all":[{"album":"` + album + `"},{"not":{"type":"jpg"}}]}]}`,
-			"COALESCE(" + myStars + ", " + theirStars + `) = 5 OR revision.source_filename NOT LIKE '%.jpg' AND asset.asset_id IN (SELECT asset_id FROM carlina.album_member_states WHERE album_id = '` + album + `')`},
+			"COALESCE(" + myStars + ", " + theirStars + `) = 5 OR revision.source_filename NOT LIKE '%.jpg' AND asset.asset_id IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
 	} {
 		want := visible(t, library.Pool, userID, test.condition)
 		if len(want) == 0 && test.condition != "FALSE" {

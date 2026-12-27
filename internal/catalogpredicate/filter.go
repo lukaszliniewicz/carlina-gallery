@@ -23,7 +23,6 @@ type Filter struct {
 	FilenameTerms            []string   `json:"filename_terms,omitempty"`
 	CaptureAfter             *time.Time `json:"capture_after,omitempty"`
 	CaptureBefore            *time.Time `json:"capture_before,omitempty"`
-	AlbumID                  string     `json:"album_id,omitempty"`
 	Favorite                 bool       `json:"favorite,omitempty"`
 	RatingMin                int        `json:"rating_min,omitempty"`
 	LibraryFavorite          bool       `json:"library_favorite,omitempty"`
@@ -55,7 +54,6 @@ const (
 	HasFilename FeatureMask = 1 << iota
 	HasCaptureBounds
 	HasTags
-	HasAlbum
 	HasPrivatePreferences
 	HasLibraryPreferences
 	HasText
@@ -79,9 +77,6 @@ func (filter Filter) FeatureMask() FeatureMask {
 	if len(filter.ExactTagNodeIDs) != 0 || len(filter.TagBranchNodeIDs) != 0 {
 		mask |= HasTags
 	}
-	if filter.AlbumID != "" {
-		mask |= HasAlbum
-	}
 	if filter.Favorite || filter.RatingMin != 0 {
 		mask |= HasPrivatePreferences
 	}
@@ -100,7 +95,6 @@ func (filter Filter) HasAnalysisPredicates() bool {
 func (filter Filter) HasTextPredicates() bool { return filter.FeatureMask()&HasText != 0 }
 func (filter Filter) HasAnyPredicates() bool  { return filter.FeatureMask() != 0 }
 func (filter Filter) HasTagPredicates() bool  { return filter.FeatureMask()&HasTags != 0 }
-func (filter Filter) HasAlbumPredicate() bool { return filter.FeatureMask()&HasAlbum != 0 }
 func (filter Filter) HasPrivatePreferencePredicates() bool {
 	return filter.FeatureMask()&HasPrivatePreferences != 0
 }
@@ -133,14 +127,6 @@ func NormalizeFilter(filter Filter) (Filter, error) {
 	}
 	if filter.CaptureAfter != nil && filter.CaptureBefore != nil && !filter.CaptureAfter.Before(*filter.CaptureBefore) {
 		return Filter{}, fmt.Errorf("catalog capture range")
-	}
-	albumID := strings.TrimSpace(filter.AlbumID)
-	if albumID != filter.AlbumID {
-		return Filter{}, fmt.Errorf("catalog album identity")
-	}
-	filter.AlbumID = strings.ToLower(albumID)
-	if filter.AlbumID != "" && !uuidPattern.MatchString(filter.AlbumID) {
-		return Filter{}, fmt.Errorf("catalog album identity")
 	}
 	if filter.RatingMin < 0 || filter.RatingMin > 5 {
 		return Filter{}, fmt.Errorf("catalog rating predicate")
@@ -295,7 +281,7 @@ func DigestParts(filter Filter) []string {
 	} else {
 		parts = append(parts, "")
 	}
-	parts = append(parts, filter.AlbumID, strings.Join(filter.ExactTagNodeIDs, "\x1f"), strings.Join(filter.TagBranchNodeIDs, "\x1f"))
+	parts = append(parts, strings.Join(filter.ExactTagNodeIDs, "\x1f"), strings.Join(filter.TagBranchNodeIDs, "\x1f"))
 	if filter.Favorite {
 		parts = append(parts, "1")
 	} else {

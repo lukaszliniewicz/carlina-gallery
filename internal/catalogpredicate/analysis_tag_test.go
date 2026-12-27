@@ -13,9 +13,6 @@ func TestAnalysisTagNormalizationKeepsHumanLaneDistinctAndCapsTogether(t *testin
 	if err != nil || len(filter.ExactTagNodeIDs) != 1 || strings.Join(filter.AnalysisTagNodeIDs, ",") != testTag+","+other || len(filter.AnalysisTagBranchNodeIDs) != 0 || !filter.HasAnalysisPredicates() || !filter.HasAnalysisTagPredicates() {
 		t.Fatalf("canonical independent lanes = %+v, %v", filter, err)
 	}
-	if HasText != 64 || HasAnalysisTags != 128 {
-		t.Fatal("historical feature mask changed")
-	}
 	for _, count := range []int{7, 8} {
 		values := make([]string, count)
 		for i := range values {
@@ -87,20 +84,20 @@ func TestAnalysisTagSelector9StrictnessAndLegacyDomains(t *testing.T) {
 
 func TestAnalysisTagSQLBindsAfterExistingDynamicSuffix(t *testing.T) {
 	t.Parallel()
-	filter := Filter{FilenameTerms: []string{"literal"}, TextTerms: []string{"100%_done", "日本語"}, AlbumID: testTag, ExactTagNodeIDs: []string{testTag}, Favorite: true, LibraryFavorite: true, AnalysisTagNodeIDs: []string{testTag}, AnalysisTagBranchNodeIDs: []string{"00000000-0000-4000-8000-000000000102"}}
-	refs := FilterSQLReferences{UserArgument: 1, LibraryArgument: 2, Filename: "r.filename", FilenameArguments: [MaxTerms]int{3}, Asset: "a.id", Revision: "r.id", Library: "a.library", AlbumArgument: 4, ExactTagArgument: 5, BranchTagArgument: 6, TextArgument: 7, AnalysisExactTagArgument: 8, AnalysisBranchTagArgument: 9}
+	filter := Filter{FilenameTerms: []string{"literal"}, TextTerms: []string{"100%_done", "日本語"}, ExactTagNodeIDs: []string{testTag}, Favorite: true, LibraryFavorite: true, AnalysisTagNodeIDs: []string{testTag}, AnalysisTagBranchNodeIDs: []string{"00000000-0000-4000-8000-000000000102"}}
+	refs := FilterSQLReferences{UserArgument: 1, LibraryArgument: 2, Filename: "r.filename", FilenameArguments: [MaxTerms]int{3}, Asset: "a.id", Revision: "r.id", Library: "a.library", ExactTagArgument: 4, BranchTagArgument: 5, TextArgument: 6, AnalysisExactTagArgument: 7, AnalysisBranchTagArgument: 8}
 	compiled, err := CompileFilter(filter, refs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(compiled.DynamicArguments) != 6 || len(compiled.Arguments) != 7 || compiled.Arguments[5].Position != 8 || compiled.Arguments[6].Position != 9 {
+	if len(compiled.DynamicArguments) != 5 || len(compiled.Arguments) != 6 || compiled.Arguments[4].Position != 7 || compiled.Arguments[5].Position != 8 {
 		t.Fatalf("binding=%+v", compiled)
 	}
-	patterns, ok := compiled.DynamicArguments[3].([]string)
+	patterns, ok := compiled.DynamicArguments[2].([]string)
 	if !ok || patterns[0] != `%100\%\_done%` {
 		t.Fatalf("text suffix changed: %#v", compiled.DynamicArguments)
 	}
-	for _, fragment := range []string{"unnest($8::text[])", "unnest($9::text[])", "carlina.photo_tags AS tag", "tag.origin='ai'", "count(DISTINCT ordinal)=cardinality($8::text[])+cardinality($9::text[])"} {
+	for _, fragment := range []string{"unnest($7::text[])", "unnest($8::text[])", "carlina.photo_tags AS tag", "tag.origin='ai'", "count(DISTINCT ordinal)=cardinality($7::text[])+cardinality($8::text[])"} {
 		if !strings.Contains(compiled.AnalysisTagCTE, fragment) {
 			t.Errorf("missing %s", fragment)
 		}

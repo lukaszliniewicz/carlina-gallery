@@ -77,15 +77,15 @@ func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
 	if err != nil || len(page.Items) != 4 {
 		t.Fatalf("timeline = %+v, %v", page, err)
 	}
-	// Albums and the film strip have a query of their own.
+	// The film strip has a query of its own.
 	items := page.Items
 	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		strip, err := LoadCurrentTimelineItems(ctx, transaction, gallery.UserID, []AlbumItemSource{
+		strip, err := LoadCurrentTimelineItems(ctx, transaction, gallery.UserID, []TimelineItemSource{
 			{AssetID: finished.AssetID, RevisionID: finished.RevisionID, LibraryID: gallery.LibraryID},
 			{AssetID: failed.AssetID, RevisionID: failed.RevisionID, LibraryID: gallery.LibraryID},
 		})
 		if len(strip) != 2 {
-			t.Errorf("album items = %+v", strip)
+			t.Errorf("film strip = %+v", strip)
 		}
 		items = append(items, strip...)
 		return err

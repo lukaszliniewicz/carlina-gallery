@@ -34,7 +34,7 @@ var selectorSorts = map[string]struct{}{
 }
 
 // SelectorDescriptor is safe category-only metadata: no term, date, rating,
-// tag, album, raw predicate JSON, or digest value is retained here.
+// tag, raw predicate JSON, or digest value is retained here.
 type SelectorDescriptor struct {
 	Version  int
 	Form     string
@@ -177,7 +177,7 @@ func DecodeSelectorJSON(raw []byte) (Selector, error) {
 }
 
 func decodeFilterJSON(raw []byte, version int) (Filter, error) {
-	fields := map[string]struct{}{"filename_terms": {}, "capture_after": {}, "capture_before": {}, "album_id": {}, "favorite": {}, "rating_min": {}, "library_favorite": {}, "library_rating_min": {}, "tag_ids": {}, "tag_branch_ids": {}}
+	fields := map[string]struct{}{"filename_terms": {}, "capture_after": {}, "capture_before": {}, "favorite": {}, "rating_min": {}, "library_favorite": {}, "library_rating_min": {}, "tag_ids": {}, "tag_branch_ids": {}}
 	if version >= TextSelectorVersion {
 		fields["text_terms"] = struct{}{}
 	}
@@ -222,12 +222,6 @@ func decodeFilterJSON(raw []byte, version int) (Filter, error) {
 	}
 	if value, present := object["capture_before"]; present {
 		filter.CaptureBefore, err = decodeTime(value)
-		if err != nil {
-			return Filter{}, err
-		}
-	}
-	if value, present := object["album_id"]; present {
-		filter.AlbumID, err = decodeSelectorString(value)
 		if err != nil {
 			return Filter{}, err
 		}

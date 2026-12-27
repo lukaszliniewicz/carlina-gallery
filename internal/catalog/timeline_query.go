@@ -69,8 +69,8 @@ func NewTimelineLocationResultScope(resultID string) (TimelineLocationResultScop
 
 // NewTimelineInternalScope creates a bounded, opaque cursor-domain binding.
 // Domain is a lower-case ASCII token. Parts are caller-owned canonical
-// identity/version/generation values (for example, a smart-album ID,
-// generation, expression version, and expression digest). Empty, malformed,
+// identity/version/generation values (for example, the ID of a
+// result and its digests). Empty, malformed,
 // control-containing, or oversized values are rejected before hashing.
 func NewTimelineInternalScope(domain string, parts ...string) (TimelineInternalScope, error) {
 	if domain == "" || domain != strings.TrimSpace(domain) || len(domain) > maximumTimelineInternalScopeDomainLen {
@@ -379,34 +379,6 @@ func captureDateScopeDigest(ctx context.Context, transaction pgx.Tx, userID stri
 	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
 }
 
-// catalogAlbumCursorAuthorityScopeDigest resolves only the requested album
-// inside the same repeatable-read transaction as its page. Every unauthorized
-// case deliberately maps to one fixed component, so digest differences cannot
-// reveal whether an unknown, foreign, or revoked album identity exists.
-// Archived albums remain readable. An authorized component binds the exact
-// current album state generation, which is advanced by every album mutation.
-func catalogAlbumCursorAuthorityScopeDigest(ctx context.Context, transaction pgx.Tx, userID string, libraryIDs []string, filter CatalogFilter) (string, error) {
-	var component string
-	err := transaction.QueryRow(ctx, `
-		SELECT COALESCE((
-			SELECT 'authorized:' || state.album_id::text || ':' || state.library_id::text || ':' || state.generation::text
-			FROM carlina.album_states AS state
-			JOIN carlina.library_memberships AS membership
-			  ON membership.library_id = state.library_id
-			 AND membership.user_id = $1::uuid
-			 AND membership.state = 'active'
-			JOIN carlina.users AS gallery_user
-			  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-			WHERE state.album_id = $2::uuid
-			  AND (cardinality($3::text[]) = 0 OR state.library_id::text = ANY($3::text[]))
-			LIMIT 1
-		), 'no-authorized-match-v1')`, userID, filter.AlbumID, libraryIDs).Scan(&component)
-	if err != nil {
-		return "", fmt.Errorf("read album cursor scope: %w", err)
-	}
-	return hashCatalogCursorScopeComponent("catalog-album-authority-component-v1", component), nil
-}
-
 func hashCatalogCursorScopeComponent(prefix, component string) string {
 	digest := sha256.Sum256([]byte(prefix + "\x00" + component))
 	return base64.RawURLEncoding.EncodeToString(digest[:])
@@ -417,7 +389,7 @@ func combineCatalogCursorScopeDigests(prefix string, scopes ...string) string {
 }
 
 // catalogCursorAuthorityScopeDigest preserves date-only cursor authority when
-// no dynamic catalog predicate is present. Tag, album, private-preference and
+// no dynamic catalog predicate is present. Tag, private-preference and
 // library-preference predicates each add their own current authority scope in
 // this repeatable-read transaction. Private and library preference epochs are
 // intentionally read and bound separately: a library-only cursor must not be
@@ -427,15 +399,8 @@ func combineCatalogCursorScopeDigests(prefix string, scopes ...string) string {
 func catalogCursorAuthorityScopeDigestWithExpression(ctx context.Context, transaction pgx.Tx, userID string, libraryIDs []string, filter CatalogFilter, expression *CatalogExpression) (string, error) {
 	dateScope, err := captureDateScopeDigest(ctx, transaction, userID, libraryIDs)
 	hasTags := catalogFilterHasTagPredicates(filter) || catalogExpressionHasTags(expression) || filter.HasAnalysisPredicates()
-	if err != nil || (!hasTags && !catalogFilterHasPreferencePredicates(filter) && !catalogFilterHasAlbumPredicate(filter)) {
+	if err != nil || (!hasTags && !catalogFilterHasPreferencePredicates(filter)) {
 		return dateScope, err
-	}
-	if catalogFilterHasAlbumPredicate(filter) {
-		albumScope, albumErr := catalogAlbumCursorAuthorityScopeDigest(ctx, transaction, userID, libraryIDs, filter)
-		if albumErr != nil {
-			return "", albumErr
-		}
-		dateScope = combineCatalogCursorScopeDigests("catalog-album-authority-scope-v1", dateScope, albumScope)
 	}
 	if hasTags {
 		dateScope, err = catalogTagCursorAuthorityScopeDigest(ctx, transaction, userID, libraryIDs, dateScope)
@@ -679,7 +644,7 @@ timeline_items AS (
 	 AND revision.asset_id = asset.asset_id
 	 AND revision.library_id = asset.library_id
 	` + timelineLocationResultMatchJoin(locationResult, "asset.asset_id", "revision.revision_id", "asset.library_id") + `
-	` + catalogAlbumMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogTextMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogAnalysisTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogLibraryPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + `
+	` + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogTextMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogAnalysisTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogLibraryPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + `
 	JOIN carlina.blobs AS current_revision_blob
 	  ON current_revision_blob.blob_id = revision.blob_id
 	 AND current_revision_blob.library_id = revision.library_id
@@ -712,17 +677,12 @@ LIMIT $15`
 // of its filter, whose values begin at $16.
 func timelineMatchCTEs(filter CatalogFilter, expression, location string) string {
 	const first = 16
-	tag := first
-	if catalogFilterHasAlbumPredicate(filter) {
-		tag++
-	}
 	statement := "WITH RECURSIVE "
 	for _, matches := range []string{
 		expression,
 		catalogAnalysisTagMatchCTE(filter, 1, 2, catalogAnalysisTagArgument(filter, first)),
 		catalogTextMatchCTE(filter, 1, 2, catalogTextArgument(filter, first)),
-		catalogAlbumMatchCTE(filter, 1, 2, first),
-		catalogTagMatchCTE(filter, 1, 2, tag, tag+1),
+		catalogTagMatchCTE(filter, 1, 2, first, first+1),
 		catalogPreferenceMatchCTE(filter, 1, 2),
 		catalogLibraryPreferenceMatchCTE(filter, 1, 2),
 		location,
@@ -822,7 +782,7 @@ filename_candidates AS MATERIALIZED (
 	 AND asset.asset_id = revision.asset_id
 	 AND asset.library_id = revision.library_id
 	` + timelineLocationResultMatchJoin(locationResult, "asset.asset_id", "revision.revision_id", "asset.library_id") + `
-	` + catalogAlbumMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogTextMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogAnalysisTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogLibraryPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + `
+	` + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogTextMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogAnalysisTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id") + catalogPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + catalogLibraryPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id") + `
 	JOIN carlina.blobs AS current_revision_blob
 	  ON current_revision_blob.blob_id = revision.blob_id
 	 AND current_revision_blob.library_id = revision.library_id

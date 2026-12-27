@@ -32,6 +32,7 @@ type search struct {
 	transaction pgx.Tx
 	userID      string
 	origins     []origin
+	from        string
 	where       string
 	arguments   []any
 	// missing are the conditions about something that is gone, or that this person
@@ -57,8 +58,8 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 	if err != nil {
 		return nil, fmt.Errorf("read what a person may see: %w", err)
 	}
-	search := &search{transaction: transaction, userID: userID, origins: origins}
-	search.where = search.from(func(origin) bool { return true })
+	search := &search{transaction: transaction, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
+	search.where = search.of(func(origin) bool { return true })
 	if selection.matches != nil {
 		matches, err := selection.matches(ctx, search)
 		if err != nil {
@@ -95,8 +96,8 @@ func (search *search) gone(kind, id string) string {
 	return "FALSE"
 }
 
-// from matches the photos of some origins.
-func (search *search) from(wanted func(origin) bool) string {
+// of matches the photos of some origins.
+func (search *search) of(wanted func(origin) bool) string {
 	return "photo.origin_id = ANY(" + search.argument(search.originIDs(wanted)) + "::uuid[])"
 }
 
@@ -122,7 +123,7 @@ func (search *search) library(_ context.Context, id string) (string, error) {
 	if !slices.Contains(search.libraries(), id) {
 		return search.gone("library", id), nil
 	}
-	return search.from(func(origin origin) bool { return origin.LibraryID == id }), nil
+	return search.of(func(origin origin) bool { return origin.LibraryID == id }), nil
 }
 
 func (search *search) folder(ctx context.Context, id string, subfolders bool) (string, error) {
@@ -144,11 +145,13 @@ func (search *search) folder(ctx context.Context, id string, subfolders bool) (s
 
 func (search *search) album(ctx context.Context, id string) (string, error) {
 	albums, err := search.ids(ctx, `
-		SELECT album_id::text FROM carlina.album_states WHERE album_id = $1::uuid AND library_id = ANY($2::uuid[])`, id, search.libraries())
+		SELECT album.album_id::text FROM carlina.albums AS album
+		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $3::uuid
+		WHERE album.album_id = $1::uuid AND album.library_id = ANY($2::uuid[]) AND `+VisibleAlbumSQL, id, search.libraries(), search.userID)
 	if err != nil || len(albums) == 0 {
 		return search.gone("album", id), err
 	}
-	return exists("album_member_states AS member", "member.asset_id = photo.asset_id AND member.included AND member.album_id = "+search.argument(id)+"::uuid"), nil
+	return exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = "+search.argument(id)+"::uuid"), nil
 }
 
 func (search *search) tag(ctx context.Context, id string, below bool, origin string) (string, error) {
@@ -172,7 +175,7 @@ func (search *search) tagged(tags []string, origin string) string {
 func (search *search) uploader(_ context.Context, id string) (string, error) {
 	uploads := "upload_intents AS upload"
 	return exists(uploads, "upload.asset_id = photo.asset_id AND upload.actor_user_id = "+search.argument(id)+"::uuid") +
-		" OR " + search.from(func(origin origin) bool { return origin.OwnerID == id }) +
+		" OR " + search.of(func(origin origin) bool { return origin.OwnerID == id }) +
 		" AND NOT " + exists(uploads, "upload.asset_id = photo.asset_id"), nil
 }
 

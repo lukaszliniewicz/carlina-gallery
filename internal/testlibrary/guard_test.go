@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -72,6 +71,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			folders, err := photolist.New(pool).Folders(ctx, user)
 			return len(folders), err
 		}, 3},
+		{"photos of an album in its own order", 45000, list(photolist.Query{Limit: 200, Sort: "album", Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
 		{"photos of an album", 45000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
 		{"photos with a tag or one below it", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
@@ -100,14 +100,9 @@ func TestPagesThatRequestsRead(t *testing.T) {
 				sourcemutation.TrashOptions{})
 			return len(page.Items), err
 		}, 60},
-		{"list of albums", 50, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			repository, err := albums.NewRepository(pool)
-			if err != nil {
-				return 0, err
-			}
-			page, err := repository.ListWithCovers(ctx, albums.Actor{UserID: user, SessionID: session, CSRFHash: testlibrary.CSRFHash, RequestID: "guard"},
-				testlibrary.ID("library", 1), "", 100)
-			return len(page.Albums), err
+		{"list of albums", 12000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			albums, err := photolist.New(pool).Albums(ctx, user)
+			return len(albums), err
 		}, 40},
 		{"previews for a page of photos", 4500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
@@ -124,10 +119,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"details of a page of photos", 7500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			var photos []catalog.TimelineItem
 			err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-				wanted := make([]catalog.AlbumItemSource, len(page))
+				wanted := make([]catalog.TimelineItemSource, len(page))
 				for index := range page {
 					n := 1 + index*2000
-					wanted[index] = catalog.AlbumItemSource{AssetID: page[index], RevisionID: testlibrary.ID("version", n), LibraryID: testlibrary.ID("library", libraryOf(n))}
+					wanted[index] = catalog.TimelineItemSource{AssetID: page[index], RevisionID: testlibrary.ID("version", n), LibraryID: testlibrary.ID("library", libraryOf(n))}
 				}
 				var err error
 				photos, err = catalog.LoadCurrentTimelineItems(ctx, transaction, user, wanted)

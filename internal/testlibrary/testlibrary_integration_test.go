@@ -46,7 +46,7 @@ func TestLibraryFitsTogether(t *testing.T) {
 	}
 	for table, least := range map[string]int{
 		"assets": 2000, "source_objects": 1900, "source_folders": 90, "asset_locations": 600, "previews": 4400, "user_tag_states": 700, "photo_tags": 700,
-		"album_member_states": 100, "asset_preference_states": 200, "smart_album_states": 2,
+		"album_photos": 100, "asset_preference_states": 200,
 	} {
 		var count int
 		if err := library.Pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.`+table).Scan(&count); err != nil {

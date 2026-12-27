@@ -146,7 +146,7 @@ func TestViewportAndFilmstripTextSelectorBindings(t *testing.T) {
 	t.Parallel()
 	for _, filter := range []catalogpredicate.Filter{
 		{TextTerms: []string{"100%_done", "日本語"}},
-		{TextTerms: []string{"100%_done"}, FilenameTerms: []string{"filename"}, AlbumID: "00000000-0000-4000-8000-000000000401", ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000101"}, Favorite: true},
+		{TextTerms: []string{"100%_done"}, FilenameTerms: []string{"filename"}, ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000101"}, Favorite: true},
 	} {
 		scope := Scope{
 			CacheKey: "text-selector-scope", UserID: "0dff8b99-590b-420d-97e1-17b44721567f",

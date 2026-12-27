@@ -844,7 +844,7 @@ func currentMapCatalogEpochDigest(ctx context.Context, querier interface {
 			library.time_zone, COALESCE(correction.generation, 0),
 			COALESCE(taxonomy.generation, 0), COALESCE(tags.generation, 0),
 			COALESCE(private_preference.generation, 0), COALESCE(library_preference.generation, 0),
-			COALESCE(album.generation, 0), COALESCE(place.cursor_epoch, 0), COALESCE(analysis.generation, 0)
+			COALESCE(place.cursor_epoch, 0), COALESCE(analysis.generation, 0)
 		FROM carlina.library_memberships AS membership
 		JOIN carlina.users AS gallery_user ON gallery_user.user_id=membership.user_id AND gallery_user.state='active'
 		JOIN carlina.libraries AS library ON library.library_id=membership.library_id
@@ -854,7 +854,6 @@ func currentMapCatalogEpochDigest(ctx context.Context, querier interface {
 		LEFT JOIN carlina.catalog_preference_projection_user_states AS private_preference
 		  ON private_preference.library_id=membership.library_id AND private_preference.user_id=membership.user_id
 		LEFT JOIN carlina.catalog_library_preference_projection_states AS library_preference ON library_preference.library_id=membership.library_id
-		LEFT JOIN carlina.album_library_projection_states AS album ON album.library_id=membership.library_id
 		LEFT JOIN carlina.places_result_library_states AS place ON place.library_id=membership.library_id
 		LEFT JOIN carlina.library_analysis_projection_epochs AS analysis ON analysis.library_id=membership.library_id
 		WHERE membership.user_id=$1::uuid AND membership.state='active'
@@ -870,9 +869,9 @@ func currentMapCatalogEpochDigest(ctx context.Context, querier interface {
 	}
 	for rows.Next() {
 		var libraryID, timeZone string
-		var generations [7]int64
+		var generations [6]int64
 		var analysisGeneration int64
-		if err := rows.Scan(&libraryID, &timeZone, &generations[0], &generations[1], &generations[2], &generations[3], &generations[4], &generations[5], &generations[6], &analysisGeneration); err != nil {
+		if err := rows.Scan(&libraryID, &timeZone, &generations[0], &generations[1], &generations[2], &generations[3], &generations[4], &generations[5], &analysisGeneration); err != nil {
 			return "", fmt.Errorf("scan map catalogue epochs: %w", err)
 		}
 		parts = append(parts, libraryID, timeZone)

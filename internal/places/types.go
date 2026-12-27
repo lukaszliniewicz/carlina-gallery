@@ -205,7 +205,7 @@ func normalizeScope(scope Scope) (Scope, error) {
 	if scope.UserID != "" && !uuidPattern.MatchString(scope.UserID) {
 		return Scope{}, fmt.Errorf("map scope contains an invalid user identity")
 	}
-	if selector.Descriptor().Features&(catalogpredicate.HasAnalysisTags|catalogpredicate.HasText|catalogpredicate.HasTags|catalogpredicate.HasAlbum|catalogpredicate.HasPrivatePreferences|catalogpredicate.HasLibraryPreferences) != 0 && scope.UserID == "" {
+	if selector.Descriptor().Features&(catalogpredicate.HasAnalysisTags|catalogpredicate.HasText|catalogpredicate.HasTags|catalogpredicate.HasPrivatePreferences|catalogpredicate.HasLibraryPreferences) != 0 && scope.UserID == "" {
 		return Scope{}, fmt.Errorf("map scope selector requires a user identity")
 	}
 

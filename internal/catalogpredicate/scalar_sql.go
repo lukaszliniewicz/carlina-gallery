@@ -13,7 +13,7 @@ type FilterSQLReferences struct {
 	UserArgument, LibraryArgument                       int
 	FilenameArguments                                   [MaxTerms]int
 	CaptureAfterArgument, CaptureBeforeArgument         int
-	AlbumArgument, ExactTagArgument, BranchTagArgument  int
+	ExactTagArgument, BranchTagArgument                 int
 	TextArgument                                        int
 	AnalysisExactTagArgument, AnalysisBranchTagArgument int
 }
@@ -21,14 +21,14 @@ type FilterSQLReferences struct {
 // CompiledFilterSQL contains every fragment needed by an active scalar lane.
 // CTEs and joins remain individually composable to preserve callers' existing
 // WITH layout; Predicate covers filename and capture leaves; DynamicArguments
-// is album, human exact/branch arrays, text patterns, then model exact/branch arrays.
+// is human exact/branch arrays, text patterns, then model exact/branch arrays.
 type CompiledFilterSQL struct {
-	PreferenceCTE, LibraryPreferenceCTE, TagCTE, AlbumCTE, TextCTE      string
-	PreferenceJoin, LibraryPreferenceJoin, TagJoin, AlbumJoin, TextJoin string
-	Predicate                                                           string
-	Arguments                                                           []BoundArgument
-	DynamicArguments                                                    []any
-	AnalysisTagCTE, AnalysisTagJoin                                     string
+	PreferenceCTE, LibraryPreferenceCTE, TagCTE, TextCTE     string
+	PreferenceJoin, LibraryPreferenceJoin, TagJoin, TextJoin string
+	Predicate                                                string
+	Arguments                                                []BoundArgument
+	DynamicArguments                                         []any
+	AnalysisTagCTE, AnalysisTagJoin                          string
 }
 
 // BoundArgument records the exact server-owned placeholder position for each
@@ -60,10 +60,6 @@ func CompileFilter(filter Filter, references FilterSQLReferences) (CompiledFilte
 		compiled.TagCTE = tagCTE(references.UserArgument, references.LibraryArgument, references.ExactTagArgument, references.BranchTagArgument)
 		compiled.TagJoin = tagJoin(references.Asset, references.Library)
 	}
-	if normalized.HasAlbumPredicate() {
-		compiled.AlbumCTE = albumCTE(references.UserArgument, references.LibraryArgument, references.AlbumArgument)
-		compiled.AlbumJoin = albumJoin(references.Asset, references.Library)
-	}
 	if normalized.HasTextPredicates() {
 		compiled.TextCTE = textCTE(references.UserArgument, references.LibraryArgument, references.TextArgument)
 		compiled.TextJoin = textJoin(references.Asset, references.Revision, references.Library)
@@ -89,9 +85,6 @@ func boundArguments(filter Filter, references FilterSQLReferences) []BoundArgume
 	}
 	if filter.CaptureBefore != nil {
 		arguments = append(arguments, BoundArgument{Position: references.CaptureBeforeArgument, Value: nullableTime(filter.CaptureBefore)})
-	}
-	if filter.HasAlbumPredicate() {
-		arguments = append(arguments, BoundArgument{Position: references.AlbumArgument, Value: filter.AlbumID})
 	}
 	if filter.HasTagPredicates() {
 		arguments = append(arguments, BoundArgument{Position: references.ExactTagArgument, Value: filter.ExactTagNodeIDs}, BoundArgument{Position: references.BranchTagArgument, Value: filter.TagBranchNodeIDs})
@@ -132,7 +125,7 @@ func validateFilterSQLReferences(filter Filter, references FilterSQLReferences) 
 			return err
 		}
 	}
-	authorityActive := filter.HasPrivatePreferencePredicates() || filter.HasLibraryPreferencePredicates() || filter.HasTagPredicates() || filter.HasAlbumPredicate() || filter.HasAnalysisPredicates()
+	authorityActive := filter.HasPrivatePreferencePredicates() || filter.HasLibraryPreferencePredicates() || filter.HasTagPredicates() || filter.HasAnalysisPredicates()
 	if authorityActive {
 		if err := require(references.Asset != "" && references.Library != "" && references.UserArgument > 0 && references.LibraryArgument > 0 && references.UserArgument != references.LibraryArgument, "authority references"); err != nil {
 			return err
@@ -140,11 +133,6 @@ func validateFilterSQLReferences(filter Filter, references FilterSQLReferences) 
 	}
 	if filter.HasTagPredicates() {
 		if err := require(references.Revision != "" && references.ExactTagArgument > 0 && references.BranchTagArgument > 0, "tag references"); err != nil {
-			return err
-		}
-	}
-	if filter.HasAlbumPredicate() {
-		if err := require(references.AlbumArgument > 0, "album argument"); err != nil {
 			return err
 		}
 	}
@@ -189,11 +177,6 @@ func validateBoundArgumentPositions(filter Filter, references FilterSQLReference
 			return err
 		}
 	}
-	if filter.HasAlbumPredicate() {
-		if err := check(references.AlbumArgument); err != nil {
-			return err
-		}
-	}
 	if filter.HasTagPredicates() {
 		if err := check(references.ExactTagArgument); err != nil {
 			return err
@@ -235,9 +218,6 @@ func scalarPredicate(filter Filter, references FilterSQLReferences) string {
 
 func dynamicArguments(filter Filter) []any {
 	arguments := make([]any, 0, 3)
-	if filter.HasAlbumPredicate() {
-		arguments = append(arguments, filter.AlbumID)
-	}
 	if filter.HasTagPredicates() {
 		arguments = append(arguments, filter.ExactTagNodeIDs, filter.TagBranchNodeIDs)
 	}
@@ -250,8 +230,8 @@ func dynamicArguments(filter Filter) []any {
 	return arguments
 }
 
-// DynamicArguments is the fixed legacy-compatible dynamic suffix: album,
-// then human tag arrays, text patterns, and model tag arrays. Callers with different
+// DynamicArguments is the fixed legacy-compatible dynamic suffix:
+// human tag arrays, text patterns, and model tag arrays. Callers with different
 // placeholder layouts should use CompileFilter's explicit positions instead.
 func DynamicArguments(filter Filter) []any { return dynamicArguments(filter) }
 
@@ -359,32 +339,6 @@ func tagJoin(asset, library string) string {
 	JOIN current_tag_matches AS tag_match
 	  ON tag_match.asset_id = %s
 	 AND tag_match.library_id = %s`, asset, library)
-}
-
-func albumCTE(userArgument, libraryArgument, albumArgument int) string {
-	return fmt.Sprintf(`
-current_album_matches AS (
-	SELECT member.asset_id, member.library_id
-	FROM carlina.album_states AS album
-	JOIN carlina.library_memberships AS membership
-	  ON membership.library_id = album.library_id
-	 AND membership.user_id = $%d::uuid
-	 AND membership.state = 'active'
-	JOIN carlina.users AS gallery_user
-	  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-	JOIN carlina.album_member_states AS member
-	  ON member.album_id = album.album_id
-	 AND member.library_id = album.library_id
-	 AND member.included
-	WHERE album.album_id = $%d::uuid
-	  AND (cardinality($%d::text[]) = 0 OR album.library_id::text = ANY($%d::text[]))
-)`, userArgument, albumArgument, libraryArgument, libraryArgument)
-}
-func albumJoin(asset, library string) string {
-	return `
-	JOIN current_album_matches AS album_match
-	  ON album_match.asset_id = ` + asset + `
-	 AND album_match.library_id = ` + library
 }
 
 // textCTE admits a set per bounded term, then requires every term ordinal.
