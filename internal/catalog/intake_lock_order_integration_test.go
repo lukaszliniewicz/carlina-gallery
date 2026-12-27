@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
@@ -88,20 +90,16 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 	}
 }
 
-func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
+func TestDerivativeDependencyLocksSourceBindingBeforeAsset(t *testing.T) {
 	ctx, _, pool := openSchema59Catalog(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	storeKey := "catalog.derivative-binding-lock." + suffix
-	store, err := storage.NewLocalStore(storeKey, filepath.Join(t.TempDir(), "objects"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	cleanupQueuedSourceVisibilityDerivativeJobs(t, pool, fixture.SourceRevisionID)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	repository, err := New(pool)
 	if err != nil {
 		t.Fatal(err)
 	}
+	scope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
 	var bindingID string
 	if err := pool.QueryRow(ctx, `
 		SELECT source_binding_id::text FROM carlina.source_assets
@@ -126,18 +124,18 @@ func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
 	}
 
 	before := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID)
-	type requestOutcome struct {
-		result DerivativeRequestResult
-		err    error
-	}
 	requestCtx, cancelRequest := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelRequest()
-	done := make(chan requestOutcome, 1)
+	done := make(chan error, 1)
 	go func() {
-		result, requestErr := browser.RequestDerivatives(requestCtx, fixture.UserID, fixture.SourceAssetID, DerivativeRequest{
-			Recipe: "screen", Formats: []string{"jpeg"}, ClientNegotiationVersion: derivativepolicy.Version,
+		done <- pgx.BeginFunc(requestCtx, pool, func(transaction pgx.Tx) error {
+			_, err := EnsureDerivativeDependencyTx(requestCtx, transaction, repository.jobs, DerivativeDependencyRequest{
+				RevisionID: fixture.SourceRevisionID, AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
+				PolicyID: scope.PolicyID, PolicyBindingID: scope.BindingID, PolicyBindingGeneration: scope.Generation,
+				PolicyDefinitionDigest: scope.DefinitionDigest, RecipeKey: "screen", FormatKey: "jpeg",
+			})
+			return err
 		})
-		done <- requestOutcome{result: result, err: requestErr}
 	}()
 	waitForDerivativeSourceBindingWait(t, ctx, pool, blockerPID)
 
@@ -154,41 +152,100 @@ func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
 		t.Fatal(rollbackErr)
 	}
 	if err != nil || probedAssetID != fixture.SourceAssetID {
-		t.Fatalf("derivative request locked asset before source binding: asset=%q error=%v", probedAssetID, err)
+		t.Fatalf("the dependency locked the asset before source binding: asset=%q error=%v", probedAssetID, err)
 	}
 	if err := bindingTx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case outcome := <-done:
-		if outcome.err != nil || !outcome.result.Created || outcome.result.RevisionID != fixture.SourceRevisionID ||
-			outcome.result.Recipe != "screen" || len(outcome.result.Items) != 1 ||
-			outcome.result.Items[0].Format != "jpeg" || outcome.result.Items[0].State != "queued" {
-			t.Fatalf("RequestDerivatives after source binding release = %+v, %v", outcome.result, outcome.err)
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("dependency after source binding release: %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		cancelRequest()
-		t.Fatal("RequestDerivatives did not finish after source binding release")
+		t.Fatal("the dependency did not finish after source binding release")
 	}
 	if got := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID); got != before+1 {
-		t.Fatalf("RequestDerivatives attempts = %d after %d, want exactly one valid screen preview", got, before)
+		t.Fatalf("attempts = %d after %d, want exactly one", got, before)
 	}
-	var queue, kind, state, recipe, format string
-	if err := pool.QueryRow(ctx, `
-		SELECT job.queue, job.kind, job.state, recipe.recipe_key, format.format_key
-		FROM carlina.derivatives AS derivative
-		JOIN carlina.jobs AS job ON job.job_id = derivative.job_id
-		JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-		JOIN carlina.derivative_recipes AS recipe ON recipe.recipe_id = variant.recipe_id
-		JOIN carlina.derivative_formats AS format ON format.format_id = variant.format_id
-		WHERE derivative.revision_id = $1::uuid
-		  AND recipe.recipe_key = 'screen' AND format.format_key = 'jpeg'
-		ORDER BY derivative.generation DESC LIMIT 1
-	`, fixture.SourceRevisionID).Scan(&queue, &kind, &state, &recipe, &format); err != nil {
+}
+
+func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
+	ctx, _, pool := openSchema59Catalog(t)
+	fixture, repository := setupSchema59V3Fixture(t, ctx, pool, "inspection-library-lock")
+	pending := insertSchema54PendingAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID,
+		testsupport.Schema54Suffix("inspection-library-lock"))
+
+	inspectionJob, err := claimCatalogJobByID(ctx, pool, repository.jobs, pending.InspectionJobID,
+		"media", "media.inspect", "inspection-library-lock-worker", time.Minute)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if queue != "media" || kind != "media.derivative" || state != "queued" || recipe != "screen" || format != "jpeg" {
-		t.Fatalf("queued derivative = queue=%q kind=%q state=%q recipe=%q format=%q", queue, kind, state, recipe, format)
+	target, err := repository.LoadInspectionTarget(ctx, inspectionJob.CurrentLease(), pending.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	libraryTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = libraryTx.Rollback(ctx) }()
+	if _, err = libraryTx.Exec(ctx, `SELECT 1 FROM carlina.libraries WHERE library_id=$1::uuid FOR UPDATE`, fixture.LibraryID); err != nil {
+		t.Fatal(err)
+	}
+
+	completion := make(chan error, 1)
+	go func() {
+		_, completeErr := repository.CompleteInspection(ctx, inspectionJob.CurrentLease(), target, media.Inspection{
+			Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
+			Width: 32, Height: 24, Orientation: 1,
+		})
+		completion <- completeErr
+	}()
+
+	blocked := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err = pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM pg_stat_activity
+			WHERE pid<>pg_backend_pid() AND wait_event_type='Lock'
+			  AND query LIKE '%inspection_publication_library_lock%'
+		`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			blocked = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !blocked {
+		t.Fatal("inspection completion did not reach the held library lock")
+	}
+
+	// This exact update follows the source-materialization order observed in
+	// the live deadlock: library first, then the asset.
+	if _, err = libraryTx.Exec(ctx, `
+		UPDATE carlina.assets
+		SET focal_revision=focal_revision+1
+		WHERE asset_id=$1::uuid AND library_id=$2::uuid
+	`, pending.AssetID, fixture.LibraryID); err != nil {
+		t.Fatalf("library-first visibility publication deadlocked: %v", err)
+	}
+	if err = libraryTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-completion:
+		if err != nil {
+			t.Fatalf("inspection completion after library release: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("inspection completion remained blocked after library release")
 	}
 }
 
@@ -415,5 +472,5 @@ func waitForDerivativeSourceBindingWait(t *testing.T, ctx context.Context, pool 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("RequestDerivatives did not wait on the held source-binding lock")
+	t.Fatal("the dependency did not wait on the held source-binding lock")
 }

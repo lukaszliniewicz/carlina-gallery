@@ -30,53 +30,13 @@ func TestDecodeInspectionPayloadIsStrict(t *testing.T) {
 	}
 }
 
-func TestMediaWorkerReapsBackgroundPregenerationWithBoundedLimit(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name        string
-		maximumJobs int
-		wantLimit   int
-	}{
-		{name: "below cap", maximumJobs: 7, wantLimit: 7},
-		{name: "above cap", maximumJobs: 1200, wantLimit: 1000},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			processor := &stubBackgroundPregenerationProcessor{backgroundReapErr: errors.New("stop after recovery call")}
-			worker := &MediaWorker{backgroundPregeneration: processor}
-			_, err := worker.RunOnce(context.Background(), test.maximumJobs)
-			if err == nil || err.Error() != "reap expired background pregeneration: stop after recovery call" {
-				t.Fatalf("RunOnce() error = %v", err)
-			}
-			if len(processor.reapCalls) != 1 || processor.reapCalls[0] != test.wantLimit {
-				t.Fatalf("reaper limits = %v, want [%d]", processor.reapCalls, test.wantLimit)
-			}
-		})
-	}
-}
-
-func TestMediaWorkerRejectsInvalidMaximumBeforeRecovery(t *testing.T) {
+func TestMediaWorkerRejectsAnInvalidMaximum(t *testing.T) {
 	t.Parallel()
 	for _, maximumJobs := range []int{0, 10001} {
-		processor := &stubBackgroundPregenerationProcessor{}
-		worker := &MediaWorker{backgroundPregeneration: processor}
-		if _, err := worker.RunOnce(context.Background(), maximumJobs); err == nil || len(processor.reapCalls) != 0 {
-			t.Fatalf("invalid maximum %d: error=%v recovery calls=%v", maximumJobs, err, processor.reapCalls)
+		if _, err := new(MediaWorker).RunOnce(context.Background(), maximumJobs); err == nil {
+			t.Fatalf("maximum %d was accepted", maximumJobs)
 		}
 	}
-}
-
-type stubBackgroundPregenerationProcessor struct {
-	reapCalls         []int
-	backgroundReapErr error
-}
-
-func (processor *stubBackgroundPregenerationProcessor) ReapExpiredBackgroundPregeneration(_ context.Context, limit int) (int, error) {
-	processor.reapCalls = append(processor.reapCalls, limit)
-	return 0, processor.backgroundReapErr
-}
-
-func (*stubBackgroundPregenerationProcessor) ProcessBackgroundPregeneration(context.Context, jobs.Job) (jobs.State, error) {
-	return "", nil
 }
 
 func TestDecodeDerivativePayloadIsStrict(t *testing.T) {
@@ -98,33 +58,14 @@ func TestDecodeDerivativePayloadIsStrict(t *testing.T) {
 	}
 }
 
-func TestDecodeDerivativeOperationPayloadIsStrict(t *testing.T) {
-	t.Parallel()
-
-	payload, err := decodeDerivativeOperationPayload(json.RawMessage(`{"operation_id":"00000000-0000-4000-8000-000000000001"}`))
-	if err != nil || payload.OperationID == "" {
-		t.Fatalf("decodeDerivativeOperationPayload() = %+v, %v", payload, err)
-	}
-	for _, document := range []string{
-		`{}`,
-		`{"operation_id":"x","extra":true}`,
-		`{"operation_id":"x"}{"operation_id":"y"}`,
-		`[]`,
-	} {
-		if _, err := decodeDerivativeOperationPayload(json.RawMessage(document)); err == nil {
-			t.Errorf("decodeDerivativeOperationPayload(%s) error = nil", document)
-		}
-	}
-}
-
 func TestRunMediaJobsReservesInspectionLaneAheadOfQueuedBackgroundWork(t *testing.T) {
 	testContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var mutex sync.Mutex
 	background := []jobs.Job{
-		{ID: "background-a", Kind: "media.derivative_operation"},
-		{ID: "background-b", Kind: "media.derivative_operation"},
+		{ID: "background-a", Kind: "media.derivative"},
+		{ID: "background-b", Kind: "media.derivative"},
 	}
 	inspectionAvailable := false
 	inspectionPolled := make(chan struct{}, 1)
@@ -208,8 +149,8 @@ func TestRunMediaJobsDoesNotReservePhantomInspectionClaim(t *testing.T) {
 
 	var mutex sync.Mutex
 	background := []jobs.Job{
-		{ID: "background-a", Kind: "media.derivative_operation"},
-		{ID: "background-b", Kind: "media.derivative_operation"},
+		{ID: "background-a", Kind: "media.derivative"},
+		{ID: "background-b", Kind: "media.derivative"},
 	}
 	inspectionPolled := make(chan struct{}, 1)
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
@@ -302,8 +243,8 @@ func TestRunMediaJobsKeepsMaxJobBehaviorAtConcurrencyOne(t *testing.T) {
 	defer cancel()
 
 	queued := []jobs.Job{
-		{ID: "first", Kind: "media.derivative_operation"},
-		{ID: "second", Kind: "media.derivative_operation"},
+		{ID: "first", Kind: "media.derivative"},
+		{ID: "second", Kind: "media.derivative"},
 	}
 	inspectionClaims := 0
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
@@ -347,7 +288,7 @@ func TestRunMediaJobsCancelsInspectionPolling(t *testing.T) {
 			return jobs.Job{}, false, nil
 		}
 		claimedBackground = true
-		return jobs.Job{ID: "background", Kind: "media.derivative_operation"}, true, nil
+		return jobs.Job{ID: "background", Kind: "media.derivative"}, true, nil
 	}
 	started := make(chan struct{}, 1)
 	process := func(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
@@ -374,8 +315,8 @@ func TestRunMediaJobsPreservesProcessingFailureAfterClaimCancellation(t *testing
 	defer cancel()
 
 	queued := []jobs.Job{
-		{ID: "first", Kind: "media.derivative_operation"},
-		{ID: "second", Kind: "media.derivative_operation"},
+		{ID: "first", Kind: "media.derivative"},
+		{ID: "second", Kind: "media.derivative"},
 	}
 	claimCalls := 0
 	claimCancellationObserved := make(chan struct{}, 1)
@@ -445,7 +386,7 @@ func TestRunMediaJobsCleanCancellationAfterSuccessfulDrain(t *testing.T) {
 	claimCalls := 0
 	claim := func(context.Context, bool) (jobs.Job, bool, error) {
 		claimCalls++
-		return jobs.Job{ID: "active", Kind: "media.derivative_operation"}, true, nil
+		return jobs.Job{ID: "active", Kind: "media.derivative"}, true, nil
 	}
 	started := make(chan struct{}, 1)
 	process := func(ctx context.Context, _ jobs.Job, summary *MediaSummary) error {
@@ -482,7 +423,7 @@ func TestRunMediaJobsAccountsConcurrentResults(t *testing.T) {
 	var mutex sync.Mutex
 	queued := make([]jobs.Job, 0, 12)
 	for index := 0; index < 12; index++ {
-		queued = append(queued, jobs.Job{ID: string(rune('a' + index)), Kind: "media.derivative_operation"})
+		queued = append(queued, jobs.Job{ID: string(rune('a' + index)), Kind: "media.derivative"})
 	}
 	claim := func(_ context.Context, inspectionOnly bool) (jobs.Job, bool, error) {
 		if inspectionOnly {

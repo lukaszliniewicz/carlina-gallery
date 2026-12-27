@@ -20,11 +20,9 @@ import (
 
 const (
 	derivativeSchedulingSeed int64 = 0x4465726976417474
-	// Typed-policy preparation operations occupy the closed 700..100 background band.
-	// Exact feature dependencies and visible browser requests must outrank that
-	// backlog while remaining below media inspection (priority 1000).
-	derivativeDependencyPriority  int16 = 800
-	derivativeInteractivePriority int16 = 900
+	// What search and an analysis read comes after the previews of new photos
+	// and before those of older ones.
+	derivativeDependencyPriority int16 = 200
 )
 
 type derivativeRevision struct {
@@ -101,13 +99,10 @@ func requireExecutableDerivativePolicyScope(ctx context.Context, transaction pgx
 }
 
 type derivativeVariant struct {
-	ID                string
-	Priority          int16
-	RecipeKey         string
-	FormatKey         string
-	ServiceLevel      string
-	Ordinal           int16
-	GeneratorContract string
+	ID        string
+	Priority  int16
+	RecipeKey string
+	FormatKey string
 }
 
 // DerivativeDependencyRequest identifies the exact policy variant an
@@ -441,284 +436,6 @@ func (repository *Repository) FailDerivative(ctx context.Context, lease jobs.Lea
 	return job, nil
 }
 
-//lint:ignore U1000 Goes with the old preview schedulers.
-func (repository *Repository) enqueueAutomaticDerivatives(ctx context.Context, transaction pgx.Tx, target InspectionTarget) error {
-	if err := requireCurrentAssetSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID); err != nil {
-		if errors.Is(err, ErrSourceAuthorityLost) {
-			return nil
-		}
-		return fmt.Errorf("check automatic derivative source authority: %w", err)
-	}
-	// V3 deliberately publishes no import-time ordinary derivative work.
-	// Visible requests retain the normal executable-binding path; speculative
-	// policy-controlled pre-generation is a later explicit controller.
-	var activePolicyVersion int
-	err := transaction.QueryRow(ctx, `SELECT policy.version
-		FROM carlina.library_derivative_policy_executable_current AS binding
-		JOIN carlina.derivative_policies AS policy ON policy.policy_id=binding.policy_id AND policy.definition_digest=binding.policy_definition_digest
-		WHERE binding.library_id=$1::uuid`, target.LibraryID).Scan(&activePolicyVersion)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("load automatic derivative policy version: %w", err)
-	}
-	if activePolicyVersion == derivativepolicy.Version {
-		return nil
-	}
-	scope, policy, hasTypedPolicy, err := loadAutomaticDerivativePolicy(ctx, transaction, target.LibraryID)
-	if err != nil {
-		return err
-	}
-	// Schema 54 makes a typed activation pinned to the active runtime the sole
-	// scheduling authority. Inspections still publish their own facts when a
-	// library is pending or legacy, but they fan out no derivative work.
-	if !hasTypedPolicy {
-		return nil
-	}
-
-	source, err := automaticDerivativeSourceFacts(target)
-	if err != nil {
-		return err
-	}
-	plan, err := derivativepolicy.Automatic(source, policy)
-	if err != nil {
-		return fmt.Errorf("plan automatic derivatives: %w", err)
-	}
-	policyVariants, err := loadAutomaticV2Variants(ctx, transaction, scope.PolicyID)
-	if err != nil {
-		return err
-	}
-	variants, err := automaticV2ScheduledVariants(plan, policyVariants)
-	if err != nil {
-		return err
-	}
-	_, err = repository.scheduleAutomaticDerivativeOperation(ctx, transaction, target, scope, variants)
-	return err
-}
-
-// loadAutomaticDerivativePolicy finds the active library policy while
-// holding the library root stable for the scheduling transaction. An absent
-// sidecar means there is no typed policy. Any typed root must
-// have its exact immutable sidecar; a missing or invalid sidecar is a
-// configuration failure, never a permissive fallback.
-func loadAutomaticDerivativePolicy(ctx context.Context, transaction pgx.Tx, libraryID string) (derivativePolicyScope, derivativepolicy.Policy, bool, error) {
-	var definition derivativePolicyDefinitionRow
-	err := transaction.QueryRow(ctx, `
-		SELECT policy.policy_id::text, policy.version, policy.definition_digest,
-			CASE WHEN definition_v3.policy_id IS NOT NULL THEN 3 WHEN definition_v2.policy_id IS NOT NULL THEN 2 END,
-			COALESCE(definition_v3.policy_id::text, definition_v2.policy_id::text),
-			COALESCE(definition_v3.selection_mode, definition_v2.selection_mode),
-			COALESCE(definition_v3.preferred_format, definition_v2.preferred_format),
-			COALESCE(definition_v3.catalogue_format, definition_v2.catalogue_format),
-			COALESCE(definition_v3.jpeg_compatibility, definition_v2.jpeg_compatibility),
-			definition_v2.prewarm_browsing, definition_v2.prewarm_full_screen,
-			COALESCE(definition_v3.fallback_formats, definition_v2.fallback_formats),
-			COALESCE(definition_v3.quality, definition_v2.quality),
-			COALESCE(definition_v3.canonical_definition, definition_v2.canonical_definition),
-			COALESCE(definition_v3.definition_digest, definition_v2.definition_digest),
-			((definition_v3.policy_id IS NOT NULL)::int + (definition_v2.policy_id IS NOT NULL)::int)
-		FROM carlina.libraries AS library
-		JOIN carlina.library_derivative_policy_executable_current AS binding ON binding.library_id = library.library_id
-		JOIN carlina.derivative_policies AS policy
-		  ON policy.policy_id = binding.policy_id
-		 AND policy.definition_digest = binding.policy_definition_digest
-		LEFT JOIN carlina.derivative_policy_v2_definitions AS definition_v2
-		  ON definition_v2.policy_id = policy.policy_id
-		LEFT JOIN carlina.derivative_policy_v3_definitions AS definition_v3
-		  ON definition_v3.policy_id = policy.policy_id
-		WHERE library.library_id = $1::uuid
-		  AND library.derivative_store_id IS NOT NULL
-		FOR SHARE OF library, policy
-	`, libraryID).Scan(
-		&definition.PolicyID, &definition.PolicyVersion, &definition.RootDefinitionDigest, &definition.SidecarVersion,
-		&definition.SidecarPolicyID, &definition.SelectionMode,
-		&definition.PreferredFormat, &definition.CatalogueFormat, &definition.JPEGCompatibility, &definition.PrewarmBrowsing,
-		&definition.PrewarmFullScreen, &definition.FallbackFormats, &definition.Quality, &definition.CanonicalDefinition,
-		&definition.SidecarDigest, &definition.SidecarCount,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, nil
-	}
-	if err != nil {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, fmt.Errorf("load automatic derivative policy: %w", err)
-	}
-	policy, hasTypedPolicy, err := definition.policy()
-	if err != nil {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, err
-	}
-	if hasTypedPolicy && !digestPattern.MatchString(definition.RootDefinitionDigest) {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, invalidAutomaticV2Policy("definition digest is missing or malformed")
-	}
-	scope, err := loadExecutableDerivativePolicyScope(ctx, transaction, libraryID)
-	if err != nil {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, err
-	}
-	if scope.PolicyID != definition.PolicyID || scope.DefinitionDigest != definition.RootDefinitionDigest {
-		return derivativePolicyScope{}, derivativepolicy.Policy{}, false, ErrDerivativeTargetStale
-	}
-	return scope, policy, hasTypedPolicy, nil
-}
-
-func automaticDerivativeSourceFacts(target InspectionTarget) (derivativepolicy.SourceFacts, error) {
-	descriptor, ok := imageformat.Describe(target.SourceFormat)
-	if !ok {
-		return derivativepolicy.SourceFacts{}, fmt.Errorf("automatic v2 source format is invalid")
-	}
-	class := derivativepolicy.ClassUnknown
-	if descriptor.Raw {
-		class = derivativepolicy.ClassCameraRAW
-	}
-	return derivativepolicy.SourceFacts{
-		RevisionID:   target.RevisionID,
-		Format:       target.SourceFormat,
-		Bytes:        target.Bytes,
-		SourceWidth:  target.SourceWidth,
-		SourceHeight: target.SourceHeight,
-		Width:        target.Width,
-		Height:       target.Height,
-		Orientation:  target.Orientation,
-		Alpha:        derivativepolicy.FactUnknown,
-		HDR:          derivativepolicy.FactUnknown,
-		BitDepth:     0,
-		Class:        class,
-		ColorFamily:  derivativepolicy.ColorUnknown,
-		Transfer:     derivativepolicy.TransferUnknown,
-	}, nil
-}
-
-//lint:ignore U1000 Goes with the old preview schedulers.
-func loadAutomaticV2Variants(ctx context.Context, transaction pgx.Tx, policyID string) ([]derivativeVariant, error) {
-	rows, err := transaction.Query(ctx, `
-		SELECT variant.variant_id::text, recipe.recipe_key, format.format_key,
-			variant.generator_contract
-		FROM carlina.derivative_variants AS variant
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		WHERE variant.policy_id = $1::uuid
-		ORDER BY recipe.recipe_key, format.format_key, variant.variant_id
-	`, policyID)
-	if err != nil {
-		return nil, fmt.Errorf("list automatic v2 derivative variants: %w", err)
-	}
-	defer rows.Close()
-	variants := make([]derivativeVariant, 0, 21)
-	for rows.Next() {
-		var variant derivativeVariant
-		if err := rows.Scan(&variant.ID, &variant.RecipeKey, &variant.FormatKey,
-			&variant.GeneratorContract); err != nil {
-			return nil, fmt.Errorf("scan automatic v2 derivative variant: %w", err)
-		}
-		variants = append(variants, variant)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate automatic v2 derivative variants: %w", err)
-	}
-	return variants, nil
-}
-
-// automaticV2ScheduledVariants asserts that the immutable database definition
-// has exactly its versioned closed 7-by-3 or 6-by-3 shape. Stored generation modes
-// and priorities are intentionally ignored: source-aware policy decisions and
-// this closed priority table are the sole automatic scheduling authority.
-func automaticV2ScheduledVariants(plan derivativepolicy.Plan, variants []derivativeVariant) ([]derivativeVariant, error) {
-	expectedDecisions := 21
-	if plan.Version == derivativepolicy.Version {
-		expectedDecisions = 18
-	} else if plan.Version != derivativepolicy.V2Version {
-		return nil, invalidAutomaticV2Policy("planner version is invalid")
-	}
-	if len(plan.Decisions) != expectedDecisions {
-		return nil, invalidAutomaticV2Policy("planner shape is invalid")
-	}
-	if derivativepolicy.RenderContract != media.DerivativeGeneratorContract {
-		return nil, invalidAutomaticV2Policy("planner render contract is unsupported by the media worker")
-	}
-	expected := make(map[string]derivativepolicy.Decision, len(plan.Decisions))
-	for _, decision := range plan.Decisions {
-		key := automaticV2VariantKey(decision.RecipeKey, string(decision.Format))
-		if _, exists := expected[key]; exists || !identifierPattern.MatchString(decision.RecipeKey) ||
-			!identifierPattern.MatchString(string(decision.Format)) {
-			return nil, invalidAutomaticV2Policy("planner contains a duplicate or malformed variant key")
-		}
-		expected[key] = decision
-	}
-	byKey := make(map[string]derivativeVariant, len(variants))
-	for _, variant := range variants {
-		key := automaticV2VariantKey(variant.RecipeKey, variant.FormatKey)
-		if !uuidPattern.MatchString(variant.ID) || !identifierPattern.MatchString(variant.RecipeKey) ||
-			!identifierPattern.MatchString(variant.FormatKey) {
-			return nil, invalidAutomaticV2Policy("stored variant key is malformed")
-		}
-		if variant.GeneratorContract != derivativepolicy.RenderContract {
-			return nil, invalidAutomaticV2Policy("stored variant render contract is unsupported")
-		}
-		if _, known := expected[key]; !known {
-			return nil, invalidAutomaticV2Policy("stored variant does not belong to the versioned planner shape")
-		}
-		if _, duplicate := byKey[key]; duplicate {
-			return nil, invalidAutomaticV2Policy("stored variant key is duplicated")
-		}
-		byKey[key] = variant
-	}
-	if len(byKey) != len(expected) {
-		return nil, invalidAutomaticV2Policy("stored variants do not cover the versioned planner shape")
-	}
-	scheduled := make([]derivativeVariant, 0, 4)
-	for _, decision := range plan.Decisions {
-		variant, ok := byKey[automaticV2VariantKey(decision.RecipeKey, string(decision.Format))]
-		if !ok {
-			return nil, invalidAutomaticV2Policy("planner decision has no stored variant")
-		}
-		if decision.Action != derivativepolicy.ActionGenerate {
-			continue
-		}
-		priority, err := automaticV2JobPriority(decision.RecipeKey)
-		if err != nil {
-			return nil, err
-		}
-		if !automaticDerivativeOperationServiceLevel(string(decision.Service)) {
-			return nil, invalidAutomaticV2Policy("planner automatic service level is unsupported")
-		}
-		variant.Priority = priority
-		variant.ServiceLevel = string(decision.Service)
-		variant.Ordinal = int16(len(scheduled))
-		scheduled = append(scheduled, variant)
-	}
-	return scheduled, nil
-}
-
-func automaticV2VariantKey(recipeKey, formatKey string) string {
-	return recipeKey + "\x00" + formatKey
-}
-
-func automaticV2JobPriority(recipeKey string) (int16, error) {
-	switch recipeKey {
-	case "catalogue":
-		return 700, nil
-	case "dense":
-		return 600, nil
-	case "micro":
-		return 500, nil
-	case "screen":
-		return 400, nil
-	case "lightbox":
-		return 300, nil
-	case "tile":
-		return 200, nil
-	case "zoom":
-		return 100, nil
-	default:
-		return 0, invalidAutomaticV2Policy("planner recipe has no bounded job priority")
-	}
-}
-
-func invalidAutomaticV2Policy(format string, arguments ...any) error {
-	return fmt.Errorf("%w: invalid typed automatic derivative policy: "+format, append([]any{ErrConfigurationConflict}, arguments...)...)
-}
-
 // EnsureDerivativeDependencyTx schedules the exact input derivative required
 // by a semantic run, including lazy/on-demand variants. It returns false only
 // when the snapshotted asset revision is no longer current; configuration or
@@ -826,10 +543,9 @@ func EnsureDerivativeDependencyTx(ctx context.Context, transaction pgx.Tx,
 		return false, err
 	}
 
-	var variant derivativeVariant
-	var policyVersion int
+	variant := derivativeVariant{Priority: derivativeDependencyPriority}
 	err = transaction.QueryRow(ctx, `
-		SELECT variant.variant_id::text, variant.priority, policy.version
+		SELECT variant.variant_id::text
 		FROM carlina.derivative_variants AS variant
 		JOIN carlina.derivative_policies AS policy
 		  ON policy.policy_id = variant.policy_id
@@ -845,27 +561,22 @@ func EnsureDerivativeDependencyTx(ctx context.Context, transaction pgx.Tx,
 		  AND recipe.recipe_key = $6 AND format.format_key = $7
 	`, request.PolicyBindingID, request.LibraryID, request.PolicyBindingGeneration,
 		request.PolicyDefinitionDigest, request.PolicyID, request.RecipeKey, request.FormatKey).
-		Scan(&variant.ID, &variant.Priority, &policyVersion)
+		Scan(&variant.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrConfigurationConflict
 	}
 	if err != nil {
 		return false, fmt.Errorf("load media derivative dependency variant: %w", err)
 	}
-	if policyVersion == derivativepolicy.Version {
-		variant.Priority = derivativeDependencyPriority
-	}
-	if _, _, err := scheduleDerivativeAttempt(ctx, transaction, jobRepository, revision, variant, requestedScope, 0); err != nil {
+	if _, err := scheduleDerivativeAttempt(ctx, transaction, jobRepository, revision, variant, requestedScope); err != nil {
 		return false, fmt.Errorf("schedule media derivative dependency: %w", err)
 	}
 	return true, nil
 }
 
-// scheduleDerivativeAttempt serializes one exact revision/variant/generation
-// identity. This makes ingestion, backfill, and browser-triggered generation
-// converge on one durable job without request stampedes. Reconciliation calls
-// may supersede a terminal unfinished attempt, but never duplicate a live or
-// materialized attempt for the same focal-point revision.
+// scheduleDerivativeAttempt creates the job for one derivative, or keeps the
+// present one when it is still running or has a file. It reports whether it
+// created one.
 func scheduleDerivativeAttempt(
 	ctx context.Context,
 	transaction pgx.Tx,
@@ -873,62 +584,26 @@ func scheduleDerivativeAttempt(
 	revision derivativeRevision,
 	variant derivativeVariant,
 	scope derivativePolicyScope,
-	generation int,
-) (string, bool, error) {
-	result, err := scheduleDerivativeAttemptResultWithPurpose(ctx, transaction, jobRepository, revision, variant, scope, generation, "ordinary")
-	return result.DerivativeID, result.Created, err
-}
-
-// scheduleDerivativeAttemptResult is the private structured form used by the
-// review desired-state domain.  Directness is deliberately derived from the
-// persisted shape, never inferred from a caller's intent.
-func scheduleDerivativeAttemptResult(
-	ctx context.Context,
-	transaction pgx.Tx,
-	jobRepository *jobs.Repository,
-	revision derivativeRevision,
-	variant derivativeVariant,
-	scope derivativePolicyScope,
-	generation int,
-) (derivativeAttemptResult, error) {
-	return scheduleDerivativeAttemptResultWithPurpose(ctx, transaction, jobRepository, revision, variant, scope, generation, "review_desired")
-}
-
-func scheduleDerivativeAttemptResultWithPurpose(
-	ctx context.Context,
-	transaction pgx.Tx,
-	jobRepository *jobs.Repository,
-	revision derivativeRevision,
-	variant derivativeVariant,
-	scope derivativePolicyScope,
-	generation int,
-	purpose string,
-) (derivativeAttemptResult, error) {
-	if purpose != "ordinary" && purpose != "review_desired" {
-		return derivativeAttemptResult{}, ErrConfigurationConflict
-	}
-	if generation < 0 || !uuidPattern.MatchString(scope.BindingID) || scope.Generation < 1 ||
+) (bool, error) {
+	if !uuidPattern.MatchString(scope.BindingID) || scope.Generation < 1 ||
 		!uuidPattern.MatchString(scope.PolicyID) || !digestPattern.MatchString(scope.DefinitionDigest) {
-		return derivativeAttemptResult{}, fmt.Errorf("media derivative generation must not be negative")
+		return false, ErrConfigurationConflict
 	}
 	// Generation is globally unique for a revision/variant in the persisted
 	// schema. The scope is part of idempotency and reuse, never this lock: a
 	// reactivation of the same policy must allocate above historical scopes.
 	if err := lockDerivativeSchedulingIdentity(ctx, transaction, revision.RevisionID, variant.ID); err != nil {
-		return derivativeAttemptResult{}, err
+		return false, err
 	}
-	var latestID string
 	var latestFocalRevision int64
 	var latestHasAvailableBlob bool
 	var latestJobState string
 	var latestJobID string
-	var latestDirect bool
 	err := transaction.QueryRow(ctx, `
-		SELECT derivative.derivative_id::text, derivative.source_focal_revision,
+		SELECT derivative.source_focal_revision,
 			COALESCE(blob.state = 'available', false),
 			COALESCE(job.state, operation_job.state),
-			COALESCE(job.job_id, operation_job.job_id)::text,
-			derivative.operation_id IS NULL
+			COALESCE(job.job_id, operation_job.job_id)::text
 		FROM carlina.derivatives AS derivative
 		LEFT JOIN carlina.blobs AS blob ON blob.blob_id = derivative.blob_id AND blob.library_id = derivative.library_id
 		LEFT JOIN carlina.jobs AS job ON job.job_id = derivative.job_id
@@ -940,34 +615,24 @@ func scheduleDerivativeAttemptResultWithPurpose(
 		ORDER BY derivative.generation DESC
 		LIMIT 1
 	`, revision.RevisionID, variant.ID, scope.BindingID, scope.Generation).Scan(
-		&latestID, &latestFocalRevision, &latestHasAvailableBlob, &latestJobState, &latestJobID, &latestDirect,
+		&latestFocalRevision, &latestHasAvailableBlob, &latestJobState, &latestJobID,
 	)
 	if err == nil {
 		if latestFocalRevision == revision.FocalRevision &&
-			(latestHasAvailableBlob || derivativeOperationLiveJobState(latestJobState)) {
+			(latestHasAvailableBlob || latestJobState == "queued" || latestJobState == "waiting" || latestJobState == "running") {
 			if !latestHasAvailableBlob && latestJobState == "queued" {
 				if _, err := transaction.Exec(ctx, `
 					UPDATE carlina.jobs
 					SET priority = GREATEST(priority, $2), updated_at = clock_timestamp()
 					WHERE job_id = $1::uuid AND state = 'queued'
 				`, latestJobID, variant.Priority); err != nil {
-					return derivativeAttemptResult{}, fmt.Errorf("promote queued media derivative work: %w", err)
+					return false, fmt.Errorf("promote queued media derivative work: %w", err)
 				}
 			}
-			// Any ordinary scheduler that adopts a direct Review-origin attempt
-			// makes it shared work.  The one-way mark prevents a concurrent Review
-			// desired-set cleanup from cancelling a target it no longer exclusively
-			// owns.  Operation members are intentionally excluded by the origin FK.
-			if latestDirect && purpose != "review_desired" {
-				if _, err := transaction.Exec(ctx, `UPDATE carlina.review_pregeneration_origins SET protected_at=COALESCE(protected_at,clock_timestamp()) WHERE derivative_id=$1::uuid`, latestID); err != nil {
-					return derivativeAttemptResult{}, fmt.Errorf("protect adopted review derivative: %w", err)
-				}
-			}
-			return derivativeAttemptResult{DerivativeID: latestID, JobID: latestJobID, Direct: latestDirect}, nil
+			return false, nil
 		}
-	} else if errors.Is(err, pgx.ErrNoRows) {
-	} else {
-		return derivativeAttemptResult{}, fmt.Errorf("read latest media derivative identity: %w", err)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read latest media derivative identity: %w", err)
 	}
 
 	var maximumGeneration int
@@ -976,23 +641,20 @@ func scheduleDerivativeAttemptResultWithPurpose(
 		FROM carlina.derivatives
 		WHERE revision_id = $1::uuid AND variant_id = $2::uuid
 	`, revision.RevisionID, variant.ID).Scan(&maximumGeneration); err != nil {
-		return derivativeAttemptResult{}, fmt.Errorf("read global media derivative generation: %w", err)
+		return false, fmt.Errorf("read global media derivative generation: %w", err)
 	}
 	if maximumGeneration >= 2_147_483_647 {
-		return derivativeAttemptResult{}, ErrConfigurationConflict
+		return false, ErrConfigurationConflict
 	}
-	// Caller-supplied generations are retained only as a lower bound for the
-	// original initial attempt contract. Every new scope still advances above
-	// global history, including inert pre-schema54 rows.
-	generation = maximumGeneration + 1
+	generation := maximumGeneration + 1
 
 	var derivativeID string
 	if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&derivativeID); err != nil {
-		return derivativeAttemptResult{}, fmt.Errorf("allocate media derivative identity: %w", err)
+		return false, fmt.Errorf("allocate media derivative identity: %w", err)
 	}
 	payload, err := json.Marshal(map[string]string{"derivative_id": derivativeID})
 	if err != nil {
-		return derivativeAttemptResult{}, fmt.Errorf("encode media derivative job: %w", err)
+		return false, fmt.Errorf("encode media derivative job: %w", err)
 	}
 	job, err := jobRepository.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
 		Queue: "media", Kind: "media.derivative", Payload: payload,
@@ -1001,7 +663,7 @@ func scheduleDerivativeAttemptResultWithPurpose(
 		MaxAttempts:    5,
 	})
 	if err != nil {
-		return derivativeAttemptResult{}, err
+		return false, err
 	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.derivatives (
@@ -1012,9 +674,9 @@ func scheduleDerivativeAttemptResultWithPurpose(
 		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8::uuid, $9::uuid, $10)
 	`, derivativeID, revision.RevisionID, revision.AssetID, revision.LibraryID,
 		variant.ID, generation, revision.FocalRevision, job.Job.ID, scope.BindingID, scope.Generation); err != nil {
-		return derivativeAttemptResult{}, fmt.Errorf("create media derivative attempt: %w", err)
+		return false, fmt.Errorf("create media derivative attempt: %w", err)
 	}
-	return derivativeAttemptResult{DerivativeID: derivativeID, JobID: job.Job.ID, Created: true, Direct: true}, nil
+	return true, nil
 }
 
 // lockDerivativeSchedulingIdentity is the single transaction lock shared by

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -179,15 +180,6 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if jobState != "succeeded" || strings.Contains(resultDocument, "latitude") || strings.Contains(resultDocument, "19.9375") {
 		t.Fatalf("job state=%s result=%s", jobState, resultDocument)
 	}
-	var historicalOperations int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.derivative_operations WHERE revision_id = $1::uuid
-	`, ingest.RevisionID).Scan(&historicalOperations); err != nil {
-		t.Fatalf("count historical derivative operations: %v", err)
-	}
-	if historicalOperations != 0 {
-		t.Fatalf("historical unvalidated binding scheduled %d derivative operations, want 0", historicalOperations)
-	}
 	activateCurrentWorkerPolicy(t, ctx, pool, bootstrap.Library.ID, suffix)
 
 	derivativeWorker, err := NewMedia(catalogRepository, jobRepository,
@@ -203,16 +195,8 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("catalog.NewBrowserCatalog() error = %v", err)
 	}
-	// These explicit requests exercise ordinary derivative execution under the
-	// current policy; the historical fixture binding above remains non-executable.
-	for _, recipe := range []string{"catalogue", "dense", "tile"} {
-		queued, requestErr := browserCatalog.RequestDerivatives(ctx, viewerID, ingest.AssetID, catalog.DerivativeRequest{
-			Recipe: recipe, Formats: []string{"jpeg"},
-		})
-		if requestErr != nil || !queued.Created || len(queued.Items) != 1 ||
-			queued.Items[0].State != "queued" || queued.Items[0].Derivative != nil {
-			t.Fatalf("RequestDerivatives(%s) = %+v, %v", recipe, queued, requestErr)
-		}
+	for _, recipe := range []string{"catalogue", "dense", "lightbox"} {
+		orderDerivative(t, ctx, pool, jobRepository, ingest.RevisionID, recipe)
 	}
 	prioritizeFixtureDerivativeJobs(t, ctx, pool, ingest.RevisionID, 3)
 	derivativeSummary, err := derivativeWorker.RunOnce(ctx, 3)
@@ -248,37 +232,10 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if invalidDerivativeFacts != 0 {
 		t.Fatalf("invalid completed derivative facts = %d", invalidDerivativeFacts)
 	}
-	page, err := browserCatalog.Timeline(ctx, viewerID, catalog.TimelineOptions{
-		LibraryIDs: []string{bootstrap.Library.ID}, Limit: 10,
-	})
-	if err != nil || len(page.Items) != 1 || page.Items[0].AssetID != ingest.AssetID {
-		t.Fatalf("Timeline() = %+v, %v", page, err)
-	}
-	for _, format := range []string{"jxl", "avif", "jpeg"} {
-		requested, requestErr := browserCatalog.RequestDerivatives(ctx, viewerID, ingest.AssetID, catalog.DerivativeRequest{
-			Recipe: "lightbox", Formats: []string{format}, ClientNegotiationVersion: derivativepolicy.Version,
-		})
-		if requestErr != nil || !requested.Created || len(requested.Items) != 1 || requested.Items[0].Format != format ||
-			requested.Items[0].State != "queued" || requested.Items[0].Derivative != nil {
-			t.Fatalf("RequestDerivatives(lightbox %s) = %+v, %v", format, requested, requestErr)
-		}
-	}
-	prioritizeFixtureDerivativeJobs(t, ctx, pool, ingest.RevisionID, 3)
-	lazySummary, err := derivativeWorker.RunOnce(ctx, 3)
-	if err != nil || lazySummary.Claimed != 3 || lazySummary.Succeeded != 3 {
-		t.Fatalf("RunOnce(lazy derivatives) = %+v, %v", lazySummary, err)
-	}
 	var derivativeID string
-	for _, format := range []string{"jxl", "avif", "jpeg"} {
-		replayed, replayErr := browserCatalog.RequestDerivatives(ctx, viewerID, ingest.AssetID, catalog.DerivativeRequest{
-			Recipe: "lightbox", Formats: []string{format}, ClientNegotiationVersion: derivativepolicy.Version,
-		})
-		if replayErr != nil || replayed.Created || len(replayed.Items) != 1 || replayed.Items[0].Format != format ||
-			replayed.Items[0].State != "ready" || replayed.Items[0].Derivative == nil ||
-			replayed.Items[0].Derivative.Recipe != "lightbox" {
-			t.Fatalf("RequestDerivatives(lightbox replay %s) = %+v, %v", format, replayed, replayErr)
-		}
-		derivativeID = replayed.Items[0].Derivative.ID
+	if err := pool.QueryRow(ctx, `SELECT derivative_id::text FROM carlina.derivatives WHERE revision_id = $1::uuid LIMIT 1`,
+		ingest.RevisionID).Scan(&derivativeID); err != nil {
+		t.Fatal(err)
 	}
 	derivativeAuthorization, err := browserCatalog.AuthorizeDerivative(ctx, viewerID,
 		derivativeID, catalog.ByteRange{Present: true, Start: 0, End: 3})
@@ -388,19 +345,6 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var viewerID string
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO carlina.users (username, display_name)
-		VALUES ($1, 'Worker authority viewer') RETURNING user_id::text
-	`, "worker.authority.viewer."+suffix).Scan(&viewerID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by)
-		VALUES ($1::uuid, $2::uuid, 'viewer', $2::uuid)
-	`, bootstrap.Library.ID, viewerID); err != nil {
-		t.Fatal(err)
-	}
 	originalStore, err := storage.NewLocalStore(originalStoreKey, filepath.Join(t.TempDir(), "originals"))
 	if err != nil {
 		t.Fatal(err)
@@ -452,32 +396,7 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	}
 	authority := attachWorkerSourceAuthority(t, ctx, pool, bootstrap.Library.ID, ingest.AssetID, suffix)
 	activateCurrentWorkerPolicy(t, ctx, pool, bootstrap.Library.ID, suffix)
-	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{originalStore, derivativeStore})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := catalog.DerivativeRequest{Recipe: "lightbox", Formats: []string{"jpeg"}}
-
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp()
-		WHERE source_grant_id = $1::uuid
-	`, authority.SourceGrantID); err != nil {
-		t.Fatal(err)
-	}
-	// RequestDerivatives itself must refuse while authority is revoked.
-	if _, err := browser.RequestDerivatives(ctx, viewerID, ingest.AssetID, request); !errors.Is(err, catalog.ErrNotFound) {
-		t.Fatalf("RequestDerivatives(revoked) error = %v, want ErrNotFound", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_grants SET state = 'active', revoked_at = NULL
-		WHERE source_grant_id = $1::uuid
-	`, authority.SourceGrantID); err != nil {
-		t.Fatal(err)
-	}
-	requested, err := browser.RequestDerivatives(ctx, viewerID, ingest.AssetID, request)
-	if err != nil || !requested.Created || len(requested.Items) != 1 || requested.Items[0].State != "queued" {
-		t.Fatalf("RequestDerivatives(live) = %+v, %v", requested, err)
-	}
+	orderDerivative(t, ctx, pool, jobRepository, ingest.RevisionID, "lightbox")
 	prioritizeFixtureDerivativeJobs(t, ctx, pool, ingest.RevisionID, 1)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp()
@@ -502,10 +421,7 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	`, authority.SourceGrantID); err != nil {
 		t.Fatal(err)
 	}
-	requested, err = browser.RequestDerivatives(ctx, viewerID, ingest.AssetID, request)
-	if err != nil || !requested.Created || len(requested.Items) != 1 || requested.Items[0].State != "queued" {
-		t.Fatalf("RequestDerivatives(reauthorized) = %+v, %v", requested, err)
-	}
+	orderDerivative(t, ctx, pool, jobRepository, ingest.RevisionID, "lightbox")
 	prioritizeFixtureDerivativeJobs(t, ctx, pool, ingest.RevisionID, 1)
 	publicationWorker, err := NewMedia(repository, jobRepository, []storage.ObjectStore{originalStore, derivativeStore}, fixedInspector{}, MediaOptions{
 		WorkerID: "worker-authority-publication", JobTimeout: 30 * time.Second,
@@ -525,6 +441,27 @@ func TestMediaWorkerCancelsDerivativeAfterSourceAuthorityLoss(t *testing.T) {
 	}
 	assertLatestWorkerDerivativeUnpublished(t, ctx, pool, ingest.RevisionID, "lightbox", "jpeg")
 	assertMediaSentinelUnchanged(t, ctx, pool, sentinel.ID)
+}
+
+// orderDerivative asks for a JPEG in the way that search does.
+func orderDerivative(t *testing.T, ctx context.Context, pool *pgxpool.Pool, jobRepository *jobs.Repository, revisionID, recipe string) {
+	t.Helper()
+	request := catalog.DerivativeDependencyRequest{RevisionID: revisionID, RecipeKey: recipe, FormatKey: "jpeg"}
+	if err := pool.QueryRow(ctx, `
+		SELECT revision.asset_id::text, revision.library_id::text, binding.policy_id::text, binding.binding_id::text,
+			binding.generation, binding.policy_definition_digest
+		FROM carlina.asset_revisions AS revision
+		JOIN carlina.library_derivative_policy_executable_current AS binding USING (library_id)
+		WHERE revision.revision_id = $1::uuid`, revisionID).Scan(&request.AssetID, &request.LibraryID, &request.PolicyID,
+		&request.PolicyBindingID, &request.PolicyBindingGeneration, &request.PolicyDefinitionDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		_, err := catalog.EnsureDerivativeDependencyTx(ctx, transaction, jobRepository, request)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type workerSourceAuthority struct {
@@ -565,31 +502,15 @@ func activateCurrentWorkerPolicy(t *testing.T, ctx context.Context, pool *pgxpoo
 	if err != nil {
 		t.Fatalf("create derivative policy repository: %v", err)
 	}
-	status, err := repository.Activate(ctx, derivativepolicy.Actor{
+	if _, err := repository.Activate(ctx, derivativepolicy.Actor{
 		UserID: userID, SessionID: sessionID, CSRFHash: csrfHash,
 		RequestID: "worker-policy-activate-" + suffix,
 	}, derivativepolicy.ActivationInput{
 		LibraryID: libraryID, ExpectedGeneration: 1,
-		Selection: derivativepolicy.Selection{
-			Mode: derivativepolicy.SelectionAdvanced, PreferredFormat: derivativepolicy.FormatJPEG,
-			JPEGCompatibility: derivativepolicy.JPEGCatalogue,
-			FallbackFormats:   []derivativepolicy.OutputFormat{derivativepolicy.FormatJXL, derivativepolicy.FormatAVIF},
-			Quality:           derivativepolicy.QualityBalanced,
-		},
+		Selection:      derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended},
 		IdempotencyKey: "worker-policy-idempotency-" + suffix,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("activate current worker derivative policy: %v", err)
-	}
-	if status.State != derivativepolicy.StateActive || status.Generation != 2 || status.Selection == nil ||
-		status.Selection.Mode != derivativepolicy.SelectionAdvanced ||
-		status.Selection.PreferredFormat != derivativepolicy.FormatJPEG ||
-		status.Selection.JPEGCompatibility != derivativepolicy.JPEGCatalogue ||
-		len(status.Selection.FallbackFormats) != 2 ||
-		status.Selection.FallbackFormats[0] != derivativepolicy.FormatJXL ||
-		status.Selection.FallbackFormats[1] != derivativepolicy.FormatAVIF ||
-		status.Selection.Quality != derivativepolicy.QualityBalanced {
-		t.Fatalf("activated worker derivative policy = %+v", status)
 	}
 }
 
@@ -879,10 +800,6 @@ type revokingDerivativeTransformer struct {
 	revoke func() error
 }
 
-func (transformer revokingDerivativeTransformer) BeginBatch(_ context.Context, source media.DerivativeSource, _ []media.DerivativeBatchTarget) (media.DerivativeBatch, error) {
-	return workerTestDerivativeBatch{source: source, transformer: transformer}, nil
-}
-
 func (transformer revokingDerivativeTransformer) Transform(ctx context.Context, request media.DerivativeRequest) (media.DerivativeOutput, error) {
 	if err := transformer.revoke(); err != nil {
 		return media.DerivativeOutput{}, err
@@ -899,23 +816,6 @@ type fixedInspector struct {
 type fixedDerivativeTransformer struct {
 	sourceFormat imageformat.Format
 }
-
-func (transformer fixedDerivativeTransformer) BeginBatch(_ context.Context, source media.DerivativeSource, _ []media.DerivativeBatchTarget) (media.DerivativeBatch, error) {
-	return workerTestDerivativeBatch{source: source, transformer: transformer}, nil
-}
-
-type workerTestDerivativeBatch struct {
-	source      media.DerivativeSource
-	transformer DerivativeTransformer
-}
-
-func (batch workerTestDerivativeBatch) Transform(ctx context.Context, target media.DerivativeBatchTarget) (media.DerivativeOutput, error) {
-	return batch.transformer.Transform(ctx, media.DerivativeRequest{
-		Source: batch.source, Recipe: target.Recipe, Format: target.Format, Focal: target.Focal,
-	})
-}
-
-func (workerTestDerivativeBatch) Close() error { return nil }
 
 func (transformer fixedDerivativeTransformer) Transform(_ context.Context, request media.DerivativeRequest) (media.DerivativeOutput, error) {
 	if transformer.sourceFormat != imageformat.FormatUnknown && request.Source.Format != transformer.sourceFormat {

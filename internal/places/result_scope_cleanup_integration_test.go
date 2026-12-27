@@ -96,43 +96,12 @@ func TestPlacesResultScopeCleanupAndCompleteMemberDeletion(t *testing.T) {
 	})
 }
 
-// deleteResultScopeFixtureLibrary strips only the setup-generated schema 57/59
-// authority rows that deliberately make ordinary libraries non-deletable. The
-// final library delete runs with all production triggers enabled, so this test
-// still exercises the places-result member FK cascade and its complete-parent
-// deletion trigger. ALTER TABLE and all cleanup stay in one transaction; an
-// early failure rolls every trigger state change back with the transaction.
 func deleteResultScopeFixtureLibrary(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	statements := []struct {
-		query       string
-		withLibrary bool
-	}{
-		{query: `ALTER TABLE carlina.library_background_pregeneration_current DISABLE TRIGGER library_background_pregeneration_current_rewrite_guard`},
-		{query: `ALTER TABLE carlina.library_background_pregeneration_profiles DISABLE TRIGGER library_background_pregeneration_profiles_immutable`},
-		{query: `DELETE FROM carlina.library_background_pregeneration_current WHERE library_id=$1::uuid`, withLibrary: true},
-		{query: `DELETE FROM carlina.library_background_pregeneration_profiles WHERE library_id=$1::uuid`, withLibrary: true},
-		{query: `ALTER TABLE carlina.library_background_pregeneration_current ENABLE TRIGGER library_background_pregeneration_current_rewrite_guard`},
-		{query: `ALTER TABLE carlina.library_background_pregeneration_profiles ENABLE TRIGGER library_background_pregeneration_profiles_immutable`},
-		{query: `DELETE FROM carlina.library_memberships WHERE library_id=$1::uuid`, withLibrary: true},
-		{query: `DELETE FROM carlina.libraries WHERE library_id=$1::uuid`, withLibrary: true},
-	}
-	for _, statement := range statements {
-		var args []any
-		if statement.withLibrary {
-			args = []any{libraryID}
+	for _, table := range []string{"library_memberships", "libraries"} {
+		if _, err := pool.Exec(ctx, `DELETE FROM carlina.`+table+` WHERE library_id=$1::uuid`, libraryID); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, statement.query, args...); err != nil {
-			t.Fatalf("%s: %v", statement.query, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
 	}
 }
 

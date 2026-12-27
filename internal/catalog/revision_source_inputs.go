@@ -393,23 +393,12 @@ func (repository *Repository) PublishReacquiredSourceInput(
 	return nil
 }
 
-const revisionSourceInputWakeOperationLimit = 64
-
 func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx, libraryID, revisionID string) error {
 	_, err := transaction.Exec(ctx, `
-		WITH recent_operations AS MATERIALIZED (
-			SELECT operation.job_id
-			FROM carlina.derivative_operations AS operation
-			WHERE operation.revision_id = $1::uuid AND operation.library_id = $2::uuid
-			ORDER BY operation.created_at DESC, operation.operation_id
-			LIMIT $3
-		), candidates AS (
+		WITH candidates AS (
 			SELECT revision.inspection_job_id AS job_id, 'media.inspect'::text AS kind
 			FROM carlina.asset_revisions AS revision
 			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
-			UNION
-			SELECT operation.job_id, 'media.derivative_operation'::text
-			FROM recent_operations AS operation
 			UNION
 			SELECT preview.job_id, 'media.preview'::text
 			FROM carlina.asset_revisions AS revision
@@ -430,7 +419,7 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 		SET available_at = clock_timestamp(), updated_at = clock_timestamp()
 		FROM locked_jobs
 		WHERE job.job_id = locked_jobs.job_id
-	`, revisionID, libraryID, revisionSourceInputWakeOperationLimit)
+	`, revisionID, libraryID)
 	if err != nil {
 		return fmt.Errorf("wake revision source input consumers: %w", err)
 	}
@@ -560,46 +549,6 @@ func currentMediaJobOwnsRevisionTx(
 			  AND destination_store.state = 'active'
 			  AND variant.generator_contract = $5
 		)`
-	case "media.derivative_operation":
-		query = `SELECT EXISTS (
-			SELECT 1
-			FROM carlina.derivative_operations AS operation
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = operation.revision_id AND revision.asset_id = operation.asset_id
-			 AND revision.library_id = operation.library_id
-			JOIN carlina.assets AS asset ON asset.asset_id = operation.asset_id AND asset.library_id = operation.library_id
-			JOIN carlina.blobs AS source_blob ON source_blob.blob_id = revision.blob_id AND source_blob.library_id = revision.library_id
-			JOIN carlina.stores AS source_store ON source_store.store_id = source_blob.store_id
-			JOIN carlina.libraries AS library ON library.library_id = operation.library_id
-			JOIN carlina.library_derivative_policy_executable_current AS binding
-			  ON binding.library_id = library.library_id
-			 AND binding.binding_id = operation.derivative_policy_binding_id
-			 AND binding.generation = operation.derivative_policy_binding_generation
-			JOIN carlina.stores AS destination_store ON destination_store.store_id = library.derivative_store_id
-			JOIN carlina.derivative_policies AS policy
-			  ON policy.policy_id = binding.policy_id AND policy.definition_digest = binding.policy_definition_digest
-			WHERE operation.job_id = $4::uuid AND operation.revision_id = $1::uuid
-			  AND operation.asset_id = $2::uuid AND operation.library_id = $3::uuid
-			  AND revision.blob_id = operation.source_blob_id AND revision.sha256 = operation.source_sha256
-			  AND revision.state = 'ready' AND asset.state = 'active'
-			  AND asset.current_revision_id = revision.revision_id
-			  AND asset.focal_revision = operation.source_focal_revision
-			  AND source_blob.state = 'available' AND source_store.state IN ('active', 'read_only')
-			  AND destination_store.state = 'active'
-			  AND operation.render_contract = $5
-			  AND policy.policy_id = operation.policy_id AND policy.version = operation.policy_version
-			  AND ((policy.version = 2 AND EXISTS (
-				SELECT 1 FROM carlina.derivative_policy_v2_definitions definition
-				WHERE definition.policy_id = policy.policy_id
-				  AND definition.definition_digest = operation.policy_definition_digest
-				  AND definition.definition ->> 'render_contract' = operation.render_contract
-			  )) OR (policy.version = 3 AND EXISTS (
-				SELECT 1 FROM carlina.derivative_policy_v3_definitions definition
-				WHERE definition.policy_id = policy.policy_id
-				  AND definition.definition_digest = operation.policy_definition_digest
-				  AND definition.definition ->> 'render_contract' = operation.render_contract
-			  )))
-		)`
 	case "media.deep_zoom_pyramid":
 		query = `SELECT EXISTS (
 			SELECT 1
@@ -631,7 +580,7 @@ func currentMediaJobOwnsRevisionTx(
 	default:
 		return false, ErrNotFound
 	}
-	if job.Kind == "media.derivative" || job.Kind == "media.derivative_operation" {
+	if job.Kind == "media.derivative" {
 		err := transaction.QueryRow(ctx, query, target.RevisionID, target.AssetID,
 			target.LibraryID, job.ID, media.DerivativeGeneratorContract).Scan(&owns)
 		return owns, err

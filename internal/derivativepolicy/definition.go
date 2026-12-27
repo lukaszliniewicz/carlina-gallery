@@ -1,56 +1,58 @@
+// Package derivativepolicy describes the older derivatives, which search and AI
+// analyses still read. People see the pictures of the package previews.
 package derivativepolicy
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
 
-// SelectionMode is the closed first-library policy choice. It is intentionally
-// narrower than Policy: callers cannot choose per-recipe dimensions, encoders,
-// or generation matrices.
-type SelectionMode string
-
 const (
-	SelectionRecommended SelectionMode = "recommended"
-	SelectionAdvanced    SelectionMode = "advanced"
+	// Version is the version of a new policy. V2Version is found in older libraries.
+	Version   = 3
+	V2Version = 2
+
+	// RenderContract names the way in which the worker renders. Results of another
+	// one are not reused.
+	RenderContract = "libvips-v1"
+
+	encodingRevision = "avif-balanced-effort4-v1"
 )
 
-const encodingRevisionAVIFBalancedEffort4 = "avif-balanced-effort4-v1"
+var ErrInvalidPlan = errors.New("derivative policy selection is not supported")
 
-// Selection is the typed input accepted from first-library onboarding after
-// the HTTP boundary has rejected unknown and duplicate JSON fields.
+type OutputFormat string
+
+const (
+	FormatJPEG OutputFormat = "jpeg"
+	FormatAVIF OutputFormat = "avif"
+	FormatJXL  OutputFormat = "jxl"
+)
+
+type (
+	SelectionMode     string
+	QualityTier       string
+	JPEGCompatibility string
+)
+
+const SelectionRecommended SelectionMode = "recommended"
+
+// Selection says which policy to build. There is only the recommended one.
 type Selection struct {
-	Mode              SelectionMode
-	PreferredFormat   OutputFormat
-	JPEGCompatibility JPEGCompatibility
-	FallbackFormats   []OutputFormat
-	Quality           QualityTier
+	Mode SelectionMode
 }
 
-// MarshalJSON is the canonical browser/onboarding wire shape for a closed
-// selection. Recommended intentionally remains the minimal one-field choice;
-// advanced selections carry every constrained choice, including an explicit
-// empty fallback list.
-func (selection Selection) MarshalJSON() ([]byte, error) {
-	if selection.Mode == SelectionRecommended {
-		return json.Marshal(struct {
-			Mode SelectionMode `json:"mode"`
-		}{Mode: selection.Mode})
-	}
-	return json.Marshal(struct {
-		Mode              SelectionMode     `json:"mode"`
-		PreferredFormat   OutputFormat      `json:"preferred_format"`
-		JPEGCompatibility JPEGCompatibility `json:"jpeg_compatibility"`
-		FallbackFormats   []OutputFormat    `json:"fallback_formats"`
-		Quality           QualityTier       `json:"quality"`
-	}{
-		Mode: selection.Mode, PreferredFormat: selection.PreferredFormat,
-		JPEGCompatibility: selection.JPEGCompatibility, FallbackFormats: selection.FallbackFormats,
-		Quality: selection.Quality,
-	})
+// Policy is the part of a definition that the database stores in columns.
+type Policy struct {
+	PreferredBrowsingFormat OutputFormat
+	CatalogueFormat         OutputFormat
+	JPEGCompatibility       JPEGCompatibility
+	OnDemandFallbacks       []OutputFormat
+	Quality                 QualityTier
 }
 
 // RecipeSpec is one closed persistent ordinary-derivative output geometry.
@@ -111,43 +113,24 @@ var definitionRecipes = []RecipeSpec{
 	{Key: "screen", Width: 2560, Height: 2560, Fit: "contain", AllowUpscale: false, SortOrder: 60},
 }
 
-var fallbackOrder = []OutputFormat{FormatJXL, FormatAVIF, FormatJPEG}
-
-// Build derives one fully closed v3 definition. The Recommended selection is
-// exact; Advanced accepts only the documented fields and canonical fallback
-// order. It always calls ValidatePolicy before returning a persistence shape.
-func Build(selection Selection) (Definition, error) {
-	policy, err := policyForSelection(selection)
-	if err != nil {
-		return Definition{}, err
-	}
-	encodingRevision := ""
-	if policy.Quality == QualityBalanced {
-		encodingRevision = encodingRevisionAVIFBalancedEffort4
-	}
-	return buildV3Definition(selection, policy, encodingRevision)
+var definitionFormats = []FormatSpec{
+	{Key: FormatJXL, MediaType: "image/jxl", Extension: "jxl", Quality: 88, Effort: 7, HasEffort: true, SortOrder: 10},
+	{Key: FormatAVIF, MediaType: "image/avif", Extension: "avif", Quality: 55, Effort: 4, HasEffort: true, SortOrder: 20},
+	{Key: FormatJPEG, MediaType: "image/jpeg", Extension: "jpg", Quality: 88, Progressive: true, SortOrder: 30},
 }
 
-func buildV3Definition(selection Selection, policy Policy, encodingRevision string) (Definition, error) {
-	if err := ValidatePolicy(policy); err != nil {
-		return Definition{}, err
+// Build returns the definition of a policy. Its digest identifies the policy in
+// existing databases, so the JSON must not change.
+func Build(selection Selection) (Definition, error) {
+	if selection.Mode != SelectionRecommended {
+		return Definition{}, ErrInvalidPlan
 	}
-	if encodingRevision != "" && encodingRevision != encodingRevisionAVIFBalancedEffort4 {
-		return Definition{}, invalid("derivative encoding revision is unsupported")
-	}
-	if encodingRevision != "" && policy.Quality != QualityBalanced {
-		return Definition{}, invalid("derivative encoding revision does not match quality")
+	policy := Policy{
+		PreferredBrowsingFormat: FormatAVIF, CatalogueFormat: FormatJPEG, JPEGCompatibility: "catalogue",
+		OnDemandFallbacks: []OutputFormat{FormatJPEG}, Quality: "balanced",
 	}
 	recipes := append([]RecipeSpec(nil), definitionRecipes...)
-	formats := formatsForQuality(policy.Quality)
-	if encodingRevision == encodingRevisionAVIFBalancedEffort4 {
-		formats = append([]FormatSpec(nil), formats...)
-		for index := range formats {
-			if formats[index].Key == FormatAVIF {
-				formats[index].Effort = 4
-			}
-		}
-	}
+	formats := append([]FormatSpec(nil), definitionFormats...)
 	variants := variantsFor(recipes, formats)
 	canonical, err := json.Marshal(canonicalDefinition{
 		Version:           Version,
@@ -168,79 +151,16 @@ func buildV3Definition(selection Selection, policy Policy, encodingRevision stri
 	}
 	digest := sha256.Sum256(canonical)
 	digestText := hex.EncodeToString(digest[:])
-	name := "Advanced image preparation"
-	if selection.Mode == SelectionRecommended {
-		name = "Recommended adaptive"
-	}
 	return Definition{
-		Mode: selection.Mode, Policy: policy, Key: "v3-" + digestText, Name: name,
+		Mode: selection.Mode, Policy: policy, Key: "v3-" + digestText, Name: "Recommended adaptive",
 		Digest: digestText, CanonicalJSON: canonical, Recipes: recipes, Formats: formats, Variants: variants,
 	}, nil
-}
-
-func policyForSelection(selection Selection) (Policy, error) {
-	switch selection.Mode {
-	case SelectionRecommended:
-		if selection.PreferredFormat != "" || selection.JPEGCompatibility != "" ||
-			len(selection.FallbackFormats) != 0 || selection.Quality != "" {
-			return Policy{}, invalid("recommended selection must not contain advanced choices")
-		}
-		return Recommended(), nil
-	case SelectionAdvanced:
-		if !canonicalFallbacks(selection.FallbackFormats) {
-			return Policy{}, invalid("advanced fallback formats are not in canonical order")
-		}
-		return Policy{
-			Version: Version, PreferredBrowsingFormat: selection.PreferredFormat,
-			CatalogueFormat: selection.PreferredFormat, JPEGCompatibility: selection.JPEGCompatibility,
-			OnDemandFallbacks: append([]OutputFormat(nil), selection.FallbackFormats...), Quality: selection.Quality,
-		}, nil
-	default:
-		return Policy{}, invalid("selection mode is unsupported")
-	}
-}
-
-func canonicalFallbacks(formats []OutputFormat) bool {
-	if len(formats) > 2 {
-		return false
-	}
-	next := 0
-	for _, format := range formats {
-		for next < len(fallbackOrder) && fallbackOrder[next] != format {
-			next++
-		}
-		if next == len(fallbackOrder) {
-			return false
-		}
-		next++
-	}
-	return true
-}
-
-// formatsForQuality is frozen for historical V2 and unmarked V3 definitions.
-// New encodings belong to an explicit canonical revision in buildV3Definition.
-func formatsForQuality(quality QualityTier) []FormatSpec {
-	if quality == QualityMaximum {
-		return []FormatSpec{
-			{Key: FormatJXL, MediaType: "image/jxl", Extension: "jxl", Quality: 95, Effort: 9, HasEffort: true, SortOrder: 10},
-			{Key: FormatAVIF, MediaType: "image/avif", Extension: "avif", Quality: 70, Effort: 8, HasEffort: true, SortOrder: 20},
-			{Key: FormatJPEG, MediaType: "image/jpeg", Extension: "jpg", Quality: 95, Progressive: true, SortOrder: 30},
-		}
-	}
-	return []FormatSpec{
-		{Key: FormatJXL, MediaType: "image/jxl", Extension: "jxl", Quality: 88, Effort: 7, HasEffort: true, SortOrder: 10},
-		{Key: FormatAVIF, MediaType: "image/avif", Extension: "avif", Quality: 55, Effort: 6, HasEffort: true, SortOrder: 20},
-		{Key: FormatJPEG, MediaType: "image/jpeg", Extension: "jpg", Quality: 88, Progressive: true, SortOrder: 30},
-	}
 }
 
 func variantsFor(recipes []RecipeSpec, formats []FormatSpec) []VariantSpec {
 	variants := make([]VariantSpec, 0, len(recipes)*len(formats))
 	for _, recipe := range recipes {
 		for _, format := range formats {
-			// Stored variants remain requestable, while import scheduling is owned
-			// all rows representable but on demand until its photo-level planner
-			// integration owns automatic scheduling.
 			variants = append(variants, VariantSpec{
 				RecipeKey: recipe.Key, Format: format.Key, GenerationMode: "on_demand",
 				Priority: variantPriority(recipe.Key), RenderContract: RenderContract,

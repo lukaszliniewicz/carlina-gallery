@@ -293,7 +293,7 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			t.Fatalf("scope-widening cursor=%v", e)
 		}
 	})
-	for _, scenario := range []string{"missing_old", "conflicting_old", "missing_replacement", "conflicting_replacement", "same_key_other_store", "active_review", "shared_blob"} {
+	for _, scenario := range []string{"missing_old", "conflicting_old", "missing_replacement", "conflicting_replacement", "same_key_other_store", "shared_blob"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newDerivativeReclaimFixture(t, ctx, pool)
 			switch scenario {
@@ -311,13 +311,11 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 				f.replacePhysical(t, f.current.ObjectKey, "conflicting")
 			case "same_key_other_store":
 				mustDerivativeReclaimExec(t, ctx, pool, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) SELECT library_id,original_store_id,'derivative',$2,$3,$4,$5 FROM carlina.libraries WHERE library_id=$1::uuid`, f.library, f.old.ObjectKey, f.old.SHA256, f.old.Bytes, f.old.MediaType)
-			case "active_review":
-				f.pinReview(t)
 			case "shared_blob":
 				f.shareOld(t)
 			}
 			p := f.preview(t)
-			if scenario == "same_key_other_store" || scenario == "active_review" || scenario == "shared_blob" {
+			if scenario == "same_key_other_store" || scenario == "shared_blob" {
 				if p.Candidates != 0 {
 					t.Fatalf("protected preview=%+v", p)
 				}
@@ -369,13 +367,11 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			f.assertBlob(t, f.oldID, "orphaned", false)
 		})
 	}
-	for _, protection := range []string{"review", "replacement_loss", "busy", "focal_change"} {
+	for _, protection := range []string{"replacement_loss", "busy", "focal_change"} {
 		t.Run("resume_new_"+protection, func(t *testing.T) {
 			f := newDerivativeReclaimFixture(t, ctx, pool)
 			f.leaveClaim(t)
 			switch protection {
-			case "review":
-				f.pinReview(t)
 			case "replacement_loss":
 				if e := f.store.Delete(ctx, f.current.ObjectKey); e != nil {
 					t.Fatal(e)
@@ -402,30 +398,9 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 	}
 	t.Run("jpeg_requires_exact_jpeg_replacement", func(t *testing.T) {
 		f := newDerivativeReclaimFixture(t, ctx, pool)
-		tx, e := pool.Begin(ctx)
-		if e != nil {
-			t.Fatal(e)
-		}
-		variants, e := loadAutomaticV2Variants(ctx, tx, f.producer.scope.PolicyID)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if e = tx.Commit(ctx); e != nil {
-			t.Fatal(e)
-		}
-		found := false
-		for _, variant := range variants {
-			if variant.RecipeKey == f.variant.RecipeKey && variant.FormatKey == "avif" {
-				f.variant = variant
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatal("fixture lacks same-recipe AVIF")
-		}
+		f.variant = loadVariant(t, ctx, pool, f.producer.scope.PolicyID, f.variant.RecipeKey, "avif")
 		_, _, _, _ = f.publish(t, "current-avif")
-		if e = f.store.Delete(ctx, f.current.ObjectKey); e != nil {
+		if e := f.store.Delete(ctx, f.current.ObjectKey); e != nil {
 			t.Fatal(e)
 		}
 		mustDerivativeReclaimExec(t, ctx, pool, `UPDATE carlina.blobs SET state='orphaned' WHERE blob_id=$1::uuid`, f.currentID)
@@ -478,30 +453,21 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			t.Fatalf("bounded continuation=%+v error=%v", second, e)
 		}
 	})
-	t.Run("active_direct_and_group_jobs", func(t *testing.T) {
-		for _, group := range []bool{false, true} {
-			f := newDerivativeReclaimFixture(t, ctx, pool)
-			mustDerivativeReclaimExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, f.asset)
-			if group {
-				f.producer.target = inspectionTargetFixture(t, ctx, pool, f.producer.target.RevisionID)
-				if _, e := f.producer.scheduleGroup(); e != nil {
-					t.Fatal(e)
-				}
-			} else {
-				if _, e := f.producer.scheduleDirect(f.variant); e != nil {
-					t.Fatal(e)
-				}
-			}
-			p := f.preview(t)
-			if p.State != "busy" {
-				t.Fatalf("group=%t preview=%+v", group, p)
-			}
-			r := f.execute(t, p)
-			if r.State != "busy" || r.Reclaimed != 0 {
-				t.Fatalf("busy result=%+v", r)
-			}
-			f.assertBlob(t, f.oldID, "available", true)
+	t.Run("active_job", func(t *testing.T) {
+		f := newDerivativeReclaimFixture(t, ctx, pool)
+		mustDerivativeReclaimExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, f.asset)
+		if _, e := f.producer.scheduleDirect(f.variant); e != nil {
+			t.Fatal(e)
 		}
+		p := f.preview(t)
+		if p.State != "busy" {
+			t.Fatalf("preview=%+v", p)
+		}
+		r := f.execute(t, p)
+		if r.State != "busy" || r.Reclaimed != 0 {
+			t.Fatalf("busy result=%+v", r)
+		}
+		f.assertBlob(t, f.oldID, "available", true)
 	})
 	t.Run("synthetic_revision_obsolete_real_publication", func(t *testing.T) {
 		f := newDerivativeReclaimFixture(t, ctx, pool)
@@ -531,144 +497,118 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			t.Fatal("revision fixture/reclamation rewrote old revision or original blob facts")
 		}
 	})
-	for _, group := range []bool{false, true} {
-		t.Run(fmt.Sprintf("actual_admission_during_effect_group_%t", group), func(t *testing.T) {
-			f := newDerivativeReclaimFixture(t, ctx, pool)
-			variant := f.missingVariant(t)
-			entered, release := make(chan struct{}), make(chan struct{})
-			var releaseOnce sync.Once
-			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			defer unblock()
-			blocking := &derivativeReclaimFaultStore{ObjectStore: f.store, guard: f.store, entered: entered, release: release}
-			service, e := NewDerivativeReclaimer(f.producer.repository, blocking)
-			if e != nil {
-				t.Fatal(e)
+	t.Run("actual_admission_during_effect", func(t *testing.T) {
+		f := newDerivativeReclaimFixture(t, ctx, pool)
+		variant := loadVariant(t, ctx, pool, f.producer.scope.PolicyID, "dense", "avif")
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		blocking := &derivativeReclaimFaultStore{ObjectStore: f.store, guard: f.store, entered: entered, release: release}
+		service, e := NewDerivativeReclaimer(f.producer.repository, blocking)
+		if e != nil {
+			t.Fatal(e)
+		}
+		p := f.preview(t)
+		effectDone := make(chan error, 1)
+		go func() {
+			r, e := service.Execute(ctx, DerivativeReclaimRequest{LibraryID: f.library, ConfirmDigest: p.Digest})
+			if e == nil && r.Reclaimed != 1 {
+				e = fmt.Errorf("effect reclaimed=%d", r.Reclaimed)
 			}
-			p := f.preview(t)
-			effectDone := make(chan error, 1)
-			go func() {
-				r, e := service.Execute(ctx, DerivativeReclaimRequest{LibraryID: f.library, ConfirmDigest: p.Digest})
-				if e == nil && r.Reclaimed != 1 {
-					e = fmt.Errorf("effect reclaimed=%d", r.Reclaimed)
-				}
-				effectDone <- e
-			}()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("effect did not pause before unlink")
-			}
-			admissionPID := make(chan uint32, 1)
-			admitted := make(chan error, 1)
-			go func() {
-				tx, e := pool.Begin(ctx)
-				if e != nil {
-					admitted <- e
-					return
-				}
-				defer rollback(tx)
-				admissionPID <- tx.Conn().PgConn().PID()
-				if group {
-					result, e := f.producer.repository.scheduleAutomaticDerivativeOperation(ctx, tx, f.producer.target, f.producer.scope, []derivativeVariant{variant})
-					if e == nil && !result.Created {
-						e = fmt.Errorf("missing grouped variant was not admitted")
-					}
-					if e != nil {
-						admitted <- e
-						return
-					}
-				} else {
-					present, e := EnsureDerivativeDependencyTx(ctx, tx, f.producer.jobs, DerivativeDependencyRequest{
-						RevisionID: f.producer.target.RevisionID, AssetID: f.asset, LibraryID: f.library, PolicyID: f.producer.scope.PolicyID,
-						PolicyBindingID: f.producer.scope.BindingID, PolicyBindingGeneration: f.producer.scope.Generation, PolicyDefinitionDigest: f.producer.scope.DefinitionDigest,
-						RecipeKey: variant.RecipeKey, FormatKey: variant.FormatKey})
-					if e == nil && !present {
-						e = fmt.Errorf("missing direct variant was not admitted")
-					}
-					if e != nil {
-						admitted <- e
-						return
-					}
-				}
-				admitted <- tx.Commit(ctx)
-			}()
-			var pid uint32
-			select {
-			case pid = <-admissionPID:
-			case e := <-admitted:
-				t.Fatalf("admission returned before effect release: %v", e)
-			case <-time.After(5 * time.Second):
-				t.Fatal("admission did not start")
-			}
-			waitForDerivativeReclaimAdmissionLock(t, ctx, pool, pid, admitted)
-			var count int
-			if e = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid AND variant_id=$2::uuid`, f.producer.target.RevisionID, variant.ID).Scan(&count); e != nil {
-				t.Fatal(e)
-			}
-			if count != 0 {
-				t.Fatal("admission published a derivative while deletion held library exclusion")
-			}
-			unblock()
-			select {
-			case e := <-effectDone:
-				if e != nil {
-					t.Fatal(e)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("effect failed to finish after release")
-			}
-			select {
-			case e := <-admitted:
-				if e != nil {
-					t.Fatal(e)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("actual admission did not finish after effect release")
-			}
-			var kind string
-			if e = pool.QueryRow(ctx, `SELECT count(*),min(job.kind) FROM carlina.derivatives derivative LEFT JOIN carlina.derivative_operations operation ON operation.operation_id=derivative.operation_id JOIN carlina.jobs job ON job.job_id=COALESCE(derivative.job_id,operation.job_id) WHERE derivative.revision_id=$1::uuid AND derivative.variant_id=$2::uuid AND job.state='queued'`, f.producer.target.RevisionID, variant.ID).Scan(&count, &kind); e != nil {
-				t.Fatal(e)
-			}
-			wantKind := "media.derivative"
-			if group {
-				wantKind = "media.derivative_operation"
-			}
-			if count != 1 || kind != wantKind {
-				t.Fatalf("durable admission count=%d kind=%s want=%s", count, kind, wantKind)
-			}
+			effectDone <- e
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("effect did not pause before unlink")
+		}
+		admissionPID := make(chan uint32, 1)
+		admitted := make(chan error, 1)
+		go func() {
 			tx, e := pool.Begin(ctx)
 			if e != nil {
+				admitted <- e
+				return
+			}
+			defer rollback(tx)
+			admissionPID <- tx.Conn().PgConn().PID()
+			present, e := EnsureDerivativeDependencyTx(ctx, tx, f.producer.jobs, DerivativeDependencyRequest{
+				RevisionID: f.producer.target.RevisionID, AssetID: f.asset, LibraryID: f.library, PolicyID: f.producer.scope.PolicyID,
+				PolicyBindingID: f.producer.scope.BindingID, PolicyBindingGeneration: f.producer.scope.Generation, PolicyDefinitionDigest: f.producer.scope.DefinitionDigest,
+				RecipeKey: variant.RecipeKey, FormatKey: variant.FormatKey})
+			if e == nil && !present {
+				e = fmt.Errorf("missing direct variant was not admitted")
+			}
+			if e != nil {
+				admitted <- e
+				return
+			}
+			admitted <- tx.Commit(ctx)
+		}()
+		var pid uint32
+		select {
+		case pid = <-admissionPID:
+		case e := <-admitted:
+			t.Fatalf("admission returned before effect release: %v", e)
+		case <-time.After(5 * time.Second):
+			t.Fatal("admission did not start")
+		}
+		waitForDerivativeReclaimAdmissionLock(t, ctx, pool, pid, admitted)
+		var count int
+		if e = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid AND variant_id=$2::uuid`, f.producer.target.RevisionID, variant.ID).Scan(&count); e != nil {
+			t.Fatal(e)
+		}
+		if count != 0 {
+			t.Fatal("admission published a derivative while deletion held library exclusion")
+		}
+		unblock()
+		select {
+		case e := <-effectDone:
+			if e != nil {
 				t.Fatal(e)
 			}
-			if group {
-				replay, e := f.producer.repository.scheduleAutomaticDerivativeOperation(ctx, tx, f.producer.target, f.producer.scope, []derivativeVariant{variant})
-				if e != nil || replay.Created {
-					rollback(tx)
-					t.Fatalf("group replay created=%t error=%v", replay.Created, e)
-				}
-			} else {
-				present, e := EnsureDerivativeDependencyTx(ctx, tx, f.producer.jobs, DerivativeDependencyRequest{RevisionID: f.producer.target.RevisionID, AssetID: f.asset, LibraryID: f.library, PolicyID: f.producer.scope.PolicyID, PolicyBindingID: f.producer.scope.BindingID, PolicyBindingGeneration: f.producer.scope.Generation, PolicyDefinitionDigest: f.producer.scope.DefinitionDigest, RecipeKey: variant.RecipeKey, FormatKey: variant.FormatKey})
-				if e != nil || !present {
-					rollback(tx)
-					t.Fatalf("direct replay present=%t error=%v", present, e)
-				}
-			}
-			if e = tx.Commit(ctx); e != nil {
+		case <-time.After(5 * time.Second):
+			t.Fatal("effect failed to finish after release")
+		}
+		select {
+		case e := <-admitted:
+			if e != nil {
 				t.Fatal(e)
 			}
-			if e = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid AND variant_id=$2::uuid`, f.producer.target.RevisionID, variant.ID).Scan(&count); e != nil {
-				t.Fatal(e)
-			}
-			if count != 1 {
-				t.Fatalf("admission replay duplicated derivatives: %d", count)
-			}
-			f.assertBlob(t, f.oldID, "orphaned", false)
-		})
-	}
+		case <-time.After(5 * time.Second):
+			t.Fatal("actual admission did not finish after effect release")
+		}
+		if e = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives derivative JOIN carlina.jobs job USING(job_id) WHERE derivative.revision_id=$1::uuid AND derivative.variant_id=$2::uuid AND job.state='queued'`, f.producer.target.RevisionID, variant.ID).Scan(&count); e != nil {
+			t.Fatal(e)
+		}
+		if count != 1 {
+			t.Fatalf("queued derivatives=%d, want 1", count)
+		}
+		tx, e := pool.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		present, e := EnsureDerivativeDependencyTx(ctx, tx, f.producer.jobs, DerivativeDependencyRequest{RevisionID: f.producer.target.RevisionID, AssetID: f.asset, LibraryID: f.library, PolicyID: f.producer.scope.PolicyID, PolicyBindingID: f.producer.scope.BindingID, PolicyBindingGeneration: f.producer.scope.Generation, PolicyDefinitionDigest: f.producer.scope.DefinitionDigest, RecipeKey: variant.RecipeKey, FormatKey: variant.FormatKey})
+		if e != nil || !present {
+			rollback(tx)
+			t.Fatalf("direct replay present=%t error=%v", present, e)
+		}
+		if e = tx.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+		if e = pool.QueryRow(ctx, `SELECT count(*) FROM carlina.derivatives WHERE revision_id=$1::uuid AND variant_id=$2::uuid`, f.producer.target.RevisionID, variant.ID).Scan(&count); e != nil {
+			t.Fatal(e)
+		}
+		if count != 1 {
+			t.Fatalf("admission replay duplicated derivatives: %d", count)
+		}
+		f.assertBlob(t, f.oldID, "orphaned", false)
+	})
 	t.Run("busy_resume_releases_library_before_blob_wait", func(t *testing.T) {
 		f := newDerivativeReclaimFixture(t, ctx, pool)
 		f.leaveClaim(t)
-		variant := f.missingVariant(t)
+		variant := loadVariant(t, ctx, pool, f.producer.scope.PolicyID, "dense", "avif")
 		if attempt, e := f.producer.scheduleDirect(variant); e != nil || !attempt.Created {
 			t.Fatalf("busy publication admission created=%t error=%v", attempt.Created, e)
 		}
@@ -807,31 +747,8 @@ func newDerivativeReclaimFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx, e := pool.Begin(ctx)
-	if e != nil {
-		t.Fatal(e)
-	}
-	variants, e := loadAutomaticV2Variants(ctx, tx, scope.PolicyID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = tx.Commit(ctx); e != nil {
-		t.Fatal(e)
-	}
-	var variant derivativeVariant
-	for _, v := range variants {
-		if v.RecipeKey == "catalogue" && v.FormatKey == "jpeg" {
-			variant = v
-			break
-		}
-	}
-	if variant.ID == "" {
-		t.Fatal("fixture lacks exact catalogue JPEG variant")
-	}
-	variant.ServiceLevel = "immediate_catalogue"
-	variant.Priority = 700
-	variant.Ordinal = 0
-	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, target: target, scope: scope, plan: []derivativeVariant{variant}}
+	variant := loadVariant(t, ctx, pool, scope.PolicyID, "catalogue", "jpeg")
+	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, target: target, scope: scope, variant: variant}
 	service, e := NewDerivativeReclaimer(repository, store)
 	if e != nil {
 		t.Fatal(e)
@@ -939,12 +856,6 @@ func (f *derivativeReclaimFixture) replacePhysical(t *testing.T, key, body strin
 	if _, e = f.store.Commit(f.ctx, stage, key); e != nil {
 		t.Fatal(e)
 	}
-}
-func (f *derivativeReclaimFixture) pinReview(t *testing.T) {
-	t.Helper()
-	actor := f.actor
-	mustDerivativeReclaimExec(t, f.ctx, f.pool, `INSERT INTO carlina.review_pregeneration_windows(session_id,generation,expires_at) VALUES($1::uuid,1,clock_timestamp()+interval '10 minutes')`, actor.SessionID)
-	mustDerivativeReclaimExec(t, f.ctx, f.pool, `INSERT INTO carlina.review_pregeneration_claims(session_id,derivative_id,window_generation,expires_at) VALUES($1::uuid,$2::uuid,1,clock_timestamp()+interval '9 minutes')`, actor.SessionID, f.oldDerivative)
 }
 func (f *derivativeReclaimFixture) shareOld(t *testing.T) {
 	t.Helper()
@@ -1064,29 +975,6 @@ func (f *derivativeReclaimFixture) syntheticNextRevision(t *testing.T) {
 	f.producer.target = inspectionTargetFixture(t, f.ctx, f.pool, revisionID)
 }
 
-func (f *derivativeReclaimFixture) missingVariant(t *testing.T) derivativeVariant {
-	t.Helper()
-	tx, e := f.pool.Begin(f.ctx)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer rollback(tx)
-	variants, e := loadAutomaticV2Variants(f.ctx, tx, f.producer.scope.PolicyID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, variant := range variants {
-		if variant.RecipeKey == "dense" && variant.FormatKey == "avif" {
-			variant.Priority = 600
-			variant.ServiceLevel = "browsing"
-			variant.Ordinal = 0
-			return variant
-		}
-	}
-	t.Fatal("fixture lacks missing current dense AVIF variant")
-	return derivativeVariant{}
-}
-
 func waitForDerivativeReclaimAdmissionLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pid uint32, admitted <-chan error) {
 	t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
@@ -1174,34 +1062,9 @@ func newDerivativeReclaimSourceFixture(t *testing.T, ctx context.Context, pool *
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx, e := pool.Begin(ctx)
-	if e != nil {
-		t.Fatal(e)
-	}
-	variants, e := loadAutomaticV2Variants(ctx, tx, scope.PolicyID)
-	if e != nil {
-		rollback(tx)
-		t.Fatal(e)
-	}
-	if e = tx.Commit(ctx); e != nil {
-		t.Fatal(e)
-	}
-	var variant derivativeVariant
-	// The legacy visibility fixture owns a catalogue/JPEG output. Use another
-	// exact variant for both genuine publications, preserving that fixture fact.
-	for _, v := range variants {
-		if v.RecipeKey == "dense" && v.FormatKey == "jpeg" {
-			variant = v
-			break
-		}
-	}
-	if variant.ID == "" {
-		t.Fatal("source fixture lacks dense JPEG variant")
-	}
-	variant.Priority = 600
-	variant.ServiceLevel = "browsing"
-	variant.Ordinal = 0
-	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, fixture: authority, target: target, scope: scope, plan: []derivativeVariant{variant}}
+	// The fixture already has a catalogue JPEG, so both publications use another variant.
+	variant := loadVariant(t, ctx, pool, scope.PolicyID, "dense", "jpeg")
+	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, fixture: authority, target: target, scope: scope, variant: variant}
 	service, e := NewDerivativeReclaimer(repository, store)
 	if e != nil {
 		t.Fatal(e)

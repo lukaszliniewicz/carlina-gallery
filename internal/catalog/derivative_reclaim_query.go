@@ -61,8 +61,6 @@ WHERE blob.library_id=$1::uuid AND blob.blob_id=ANY($3::uuid[]) AND blob.state=$
  AND NOT EXISTS(SELECT 1 FROM carlina.derivative_operations operation_reference WHERE operation_reference.source_blob_id=blob.blob_id)
  AND NOT EXISTS(SELECT 1 FROM carlina.analysis_run_items input JOIN carlina.jobs job ON job.job_id=input.job_id
   WHERE input.derivative_id=derivative.derivative_id AND job.state IN ('queued','waiting','running'))
- AND NOT EXISTS(SELECT 1 FROM carlina.review_pregeneration_claims claim
-  WHERE claim.derivative_id=derivative.derivative_id AND claim.expires_at>clock_timestamp())
  AND NOT EXISTS(
   SELECT 1 FROM carlina.embedding_run_items input JOIN carlina.embedding_runs run ON run.run_id=input.run_id
   JOIN carlina.embedding_spaces space ON space.space_id=run.space_id

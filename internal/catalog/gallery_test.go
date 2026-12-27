@@ -42,15 +42,3 @@ func TestNormalizeByteRange(t *testing.T) {
 		}
 	}
 }
-
-func TestNormalizeRequestedFormats(t *testing.T) {
-	t.Parallel()
-
-	formats, err := normalizeRequestedFormats([]string{" JXL ", "avif", "jxl"})
-	if err != nil || len(formats) != 2 || formats[0] != "avif" || formats[1] != "jxl" {
-		t.Fatalf("normalizeRequestedFormats() = %v, %v", formats, err)
-	}
-	if _, err := normalizeRequestedFormats([]string{"jxl;Q=100"}); !errors.Is(err, ErrUnsupportedDerivativeVariant) {
-		t.Fatalf("normalizeRequestedFormats(invalid) error = %v", err)
-	}
-}

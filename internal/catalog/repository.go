@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,8 +32,6 @@ type Repository struct {
 	// Background reconciliation is intentionally process-local.  The durable
 	// coordinator remains the authority; this cursor merely prevents a small
 	// periodic pass from forever revisiting the first UUIDs.
-	backgroundPregenerationReconcileMu     sync.Mutex
-	backgroundPregenerationReconcileCursor string
 }
 
 // SetCaptureTimezonePublisher installs the worker-only active-policy result

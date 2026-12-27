@@ -710,8 +710,8 @@ func (repository *Repository) lockSourceInputLeaseTx(
 		if job.Kind != "source.materialize" && job.Kind != "source.input" {
 			return jobs.Job{}, ErrInvalidSourceInput
 		}
-	} else if job.Kind != "media.inspect" && job.Kind != "media.preview" && job.Kind != "media.derivative" &&
-		job.Kind != "media.derivative_operation" && job.Kind != "media.deep_zoom_pyramid" {
+	} else if job.Kind != "media.inspect" && job.Kind != "media.preview" &&
+		job.Kind != "media.derivative" && job.Kind != "media.deep_zoom_pyramid" {
 		return jobs.Job{}, ErrInvalidSourceInput
 	}
 	return job, nil
