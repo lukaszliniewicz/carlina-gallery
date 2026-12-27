@@ -9,7 +9,7 @@ describe('getReadiness', () => {
         JSON.stringify({
           status: 'ready',
           checked_at: '2026-08-03T12:00:00Z',
-          checks: [{ name: 'derivative_store', status: 'ok' }]
+          checks: [{ name: 'preview_store', status: 'ok' }]
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
@@ -27,7 +27,7 @@ describe('getReadiness', () => {
       new Response(
         JSON.stringify({
           status: 'not_ready',
-          checks: [{ name: 'derivative_store', status: 'error', message: 'unavailable' }]
+          checks: [{ name: 'preview_store', status: 'error', message: 'unavailable' }]
         }),
         { status: 503, headers: { 'Content-Type': 'application/json' } }
       );

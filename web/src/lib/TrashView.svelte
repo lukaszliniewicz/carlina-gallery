@@ -613,7 +613,7 @@
     stopManagedPurgePolling();
     if (status.state === 'completed') {
       purgeTerminalKind = 'success';
-      purgeTerminalMessage = 'Permanent deletion completed. The catalog and audit tombstone remain; backups may retain copies separately, and derivatives or cache may be reclaimed separately.';
+      purgeTerminalMessage = 'The photo is deleted for good. Its previews follow within about a week. Backups may still have copies.';
       return;
     }
     if (status.state === 'rolled_back') {
@@ -815,7 +815,7 @@
             {#if purgeActionState === 'confirming' || purgeActionState === 'saving'}
               <div class="source-mutation-confirmation purge-confirmation" aria-labelledby="managed-purge-confirm-title">
                 <strong id="managed-purge-confirm-title">Permanently delete this item?</strong>
-                <p>This irreversible action removes all Carlina-managed original versions. The catalog and audit tombstone remain; backups may retain copies separately, and derivatives or cache may be reclaimed separately. This does not control external copies.</p>
+                <p>The gallery deletes the original file and all its earlier versions. This cannot be undone. The previews follow within about a week. Backups and copies in other places are not touched.</p>
                 <label for="managed-purge-acknowledgement">Type <strong>PURGE</strong> to confirm</label>
                 <input id="managed-purge-acknowledgement" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" bind:value={purgeAcknowledgement} disabled={purgeActionState === 'saving'} aria-describedby="managed-purge-help" />
                 <span id="managed-purge-help" class="capture-date-help">The confirmation is single-use and remains only in this page’s memory.</span>

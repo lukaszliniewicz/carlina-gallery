@@ -85,7 +85,7 @@ describe('preparation activity projection', () => {
     expect(detail).toContain('2 queued, 970 cached, 4 being inspected, 960 Catalogue-ready, and 1 failed');
     expect(detail).toContain('can overlap');
     expect(detail).toContain('not a percentage, total, or final-readiness measure');
-    expect(detail).toContain('current metadata and source visibility for ordinary browsing, not derivative readiness');
+    expect(detail).toContain('current metadata and source visibility for ordinary browsing, not that its previews are ready');
   });
 
   it('withholds source-stage counts while refreshing and never treats zero as evidence', () => {
