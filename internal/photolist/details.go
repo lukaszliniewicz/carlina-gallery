@@ -1,0 +1,213 @@
+package photolist
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+)
+
+// Details are what the page of one photo shows. What is not known, or not for
+// this person, has no key.
+type Details struct {
+	Photo Photo `json:"photo"`
+	// TakenFrom is "person" for a correction, "camera", "name" or "file".
+	TakenFrom string `json:"taken_from,omitempty"`
+	// CameraTaken is what the camera wrote, also when a person has corrected it.
+	CameraTaken *string   `json:"camera_taken,omitempty"`
+	Location    *Location `json:"location,omitempty"`
+	Camera      *Camera   `json:"camera,omitempty"`
+	File        File      `json:"file"`
+	// Caption is what a person wrote, or else what the file says.
+	Caption          string       `json:"caption,omitempty"`
+	Description      *Description `json:"description,omitempty"`
+	Tags             []Tag        `json:"tags"`
+	Albums           []Album      `json:"albums"`
+	LibraryFavourite bool         `json:"library_favourite"`
+	AddedBy          string       `json:"added_by,omitempty"`
+	May              May          `json:"may"`
+}
+
+type Location struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	// Exact is false for the middle of the area.
+	Exact bool `json:"exact"`
+	// From is "camera" or "person".
+	From string `json:"from"`
+}
+
+type Camera struct {
+	Make            string   `json:"make,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Lens            string   `json:"lens,omitempty"`
+	FocalLength     *float64 `json:"focal_length,omitempty"`
+	FocalLength35mm *int     `json:"focal_length_35mm,omitempty"`
+	Aperture        *float64 `json:"aperture,omitempty"`
+	// Exposure is in seconds.
+	Exposure *float64 `json:"exposure,omitempty"`
+	ISO      *int     `json:"iso,omitempty"`
+}
+
+type File struct {
+	Type string `json:"type"`
+	Size int64  `json:"size"`
+	// Source is the name of the folder that somebody has chosen.
+	Source string  `json:"source,omitempty"`
+	Folder *InPath `json:"folder,omitempty"`
+}
+
+// InPath is a folder with its path from the source, which is empty for the folder
+// of the source itself.
+type InPath struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+}
+
+type Description struct {
+	Text string `json:"text"`
+	From string `json:"from"`
+}
+
+type Tag struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// From is "person", "ai" or "file".
+	From string `json:"from"`
+}
+
+type Album struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// May says what this person can do with the photo.
+type May struct {
+	Change bool `json:"change"`
+	// Correct is about the date and the place.
+	Correct  bool `json:"correct"`
+	Trash    bool `json:"trash"`
+	Download bool `json:"download"`
+}
+
+// Details returns everything about a photo, or ErrNotFound if this person may
+// not see it.
+func (repository *Repository) Details(ctx context.Context, userID, id string) (Details, error) {
+	if new(pgtype.UUID).Scan(id) != nil {
+		return Details{}, ErrNotFound
+	}
+	details := Details{Tags: []Tag{}, Albums: []Album{}}
+	err := repository.read(ctx, func(transaction pgx.Tx) error {
+		photos, err := Load(ctx, transaction, userID, []string{id})
+		if err != nil {
+			return err
+		}
+		if len(photos) == 0 {
+			return ErrNotFound
+		}
+		details.Photo = photos[0]
+		if err := details.read(ctx, transaction, userID); err != nil {
+			return fmt.Errorf("read the details of a photo: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Details{}, err
+	}
+	return details, nil
+}
+
+// read adds the rest to a photo that this person may see.
+func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID string) error {
+	var camera Camera
+	var latitude, longitude *float64
+	var located Location
+	var folder InPath
+	var source, description string
+	if err := transaction.QueryRow(ctx, `
+		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
+			to_char(revision.captured_local, 'YYYY-MM-DD"T"HH24:MI:SS'),
+			ST_Y(shown.point), ST_X(shown.point), COALESCE(`+exactSQL+`, FALSE), CASE location.source WHEN 'manual' THEN 'person' ELSE 'camera' END,
+			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
+			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
+			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, ''),
+			COALESCE(review.snapshot->>'caption_override', taken_with.description, taken_with.title, ''),
+			COALESCE((
+				SELECT seen.result->'data'->>'text' FROM carlina.analysis_asset_component_heads AS head
+				JOIN carlina.analysis_component_results AS seen ON seen.item_id = head.item_id AND seen.component = head.component
+				WHERE head.asset_id = photo.asset_id AND head.revision_id = photo.revision_id AND head.component = 'caption' AND seen.result->>'status' = 'ok'), ''),
+			COALESCE((SELECT favorite FROM carlina.library_asset_preference_states WHERE asset_id = photo.asset_id), FALSE),
+			COALESCE((
+				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id
+				WHERE upload.asset_id = photo.asset_id LIMIT 1),
+				(SELECT display_name FROM carlina.users WHERE user_id = source_binding.created_by), ''),
+			membership.role <> 'viewer', membership.role IN ('owner', 'manager'),
+			membership.role <> 'viewer' AND (source_asset.asset_id IS NULL OR `+trashableSQL+`)
+		FROM carlina.listed_photos AS photo
+		JOIN carlina.asset_revisions AS revision ON revision.revision_id = photo.revision_id
+		JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = $2::uuid
+		LEFT JOIN carlina.asset_locations AS location ON location.revision_id = photo.revision_id AND `+notHiddenSQL+`
+		LEFT JOIN LATERAL (SELECT `+shownPointSQL+` AS point) AS shown ON location.revision_id IS NOT NULL
+		LEFT JOIN carlina.photo_details AS taken_with ON taken_with.revision_id = photo.revision_id
+		LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = photo.asset_id
+		LEFT JOIN carlina.source_objects AS source_object ON source_object.source_object_id = source_asset.source_object_id
+		LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id
+		LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = photo.folder_id
+		LEFT JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
+		LEFT JOIN carlina.analysis_review_states AS review_state ON review_state.asset_id = photo.asset_id
+		LEFT JOIN carlina.analysis_review_revisions AS review ON review.review_revision_id = review_state.head_id
+		WHERE photo.asset_id = $1::uuid`, details.Photo.ID, userID).Scan(
+		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From,
+		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
+		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption, &description,
+		&details.LibraryFavourite, &details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash); err != nil {
+		return err
+	}
+	details.May.Download = true
+	if latitude != nil && longitude != nil {
+		located.Latitude, located.Longitude = *latitude, *longitude
+		details.Location = &located
+	}
+	if camera != (Camera{}) {
+		details.Camera = &camera
+	}
+	if folder.ID != "" {
+		folder.Path = strings.Trim(strings.TrimPrefix(folder.Path, source), "/")
+		details.File.Source, details.File.Folder = folderName(source), &folder
+	}
+	if description != "" {
+		details.Description = &Description{description, "ai"}
+	}
+	rows, _ := transaction.Query(ctx, `
+		SELECT given.tag_id::text, COALESCE(tag.label, keyword.path[cardinality(keyword.path)]) AS name, given.origin
+		FROM carlina.photo_tags AS given
+		LEFT JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
+		LEFT JOIN carlina.file_keywords AS keyword ON keyword.keyword_id = given.tag_id
+		WHERE given.asset_id = $1::uuid AND (tag.node_id IS NOT NULL OR keyword.keyword_id IS NOT NULL)
+		ORDER BY lower(COALESCE(tag.label, keyword.path[cardinality(keyword.path)])), given.tag_id`, details.Photo.ID)
+	tags, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Tag])
+	if err != nil {
+		return err
+	}
+	rows, _ = transaction.Query(ctx, `
+		SELECT album.album_id::text, album.name FROM carlina.album_member_states AS member
+		JOIN carlina.album_states AS album ON album.album_id = member.album_id AND NOT album.archived
+		WHERE member.asset_id = $1::uuid AND member.included ORDER BY lower(album.name), album.album_id`, details.Photo.ID)
+	albums, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Album])
+	details.Tags, details.Albums = append(details.Tags, tags...), append(details.Albums, albums...)
+	return err
+}
+
+// trashableSQL says whether this person can move the file of a photo to the trash
+// of Nextcloud: it is their account, and the server lets them do it and undo it.
+// Files in a folder on the server are only read.
+const trashableSQL = `(source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
+	AND EXISTS (
+		SELECT FROM carlina.connector_accounts AS account
+		WHERE account.connector_account_id = source_asset.connector_account_id AND account.user_id = membership.user_id
+		  AND account.state = 'active' AND account.server_url = ` + nextcloudsettings.SavedAddressSQL + `
+		  AND account.capabilities #>> '{files,undelete}' = 'true'))`

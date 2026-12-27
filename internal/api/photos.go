@@ -18,6 +18,7 @@ type PhotoLists interface {
 	Months(ctx context.Context, userID string, selection photolist.Selection, sort string) (photolist.Months, error)
 	Folders(ctx context.Context, userID string) ([]photolist.SourceFolder, error)
 	Folder(ctx context.Context, userID, id string) (photolist.Folder, error)
+	Details(ctx context.Context, userID, id string) (photolist.Details, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 }
 
@@ -45,6 +46,10 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 				return nil, err
 			}
 			return lists.Months(request.Context(), userID, selection, values.Get("sort"))
+		}))
+	mux.HandleFunc("GET /api/v1/photos/{photoID}", showList(dependencies, nil,
+		func(request *http.Request, userID string, _ url.Values) (any, error) {
+			return lists.Details(request.Context(), userID, request.PathValue("photoID"))
 		}))
 	mux.HandleFunc("GET /api/v1/places", showList(dependencies, []string{"text"},
 		func(request *http.Request, _ string, values url.Values) (any, error) {

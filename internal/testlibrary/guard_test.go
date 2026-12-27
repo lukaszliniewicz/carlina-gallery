@@ -81,6 +81,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos of an area", 21000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":{"west":15,"south":50,"east":16,"north":51}}`)}), 200},
 		{"photos in a region by its name", 32000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"mazowieckie"}`)}), 200},
 		{"photos of a town", 23000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":%s}`, town)}), 200},
+		{"details of a photo", 200, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			details, err := photolist.New(pool).Details(ctx, user, testlibrary.ID("photo", 3000))
+			return len(details.Tags), err
+		}, 0},
 		{"towns to choose from", 7000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			places, err := photolist.New(pool).Places(ctx, "san")
 			return len(places), err

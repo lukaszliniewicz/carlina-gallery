@@ -448,6 +448,9 @@ func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 				}
 				return page, counted + months.Undated.Photos
 			}
+			if details, err := repository.Details(ctx, viewer, photo.AssetID); err != nil || details.File.Source != "Secret" {
+				t.Fatalf("details %+v, %v", details, err)
+			}
 			if page, counted := read(); len(page.Photos) != 1 || page.Photos[0].ID != photo.AssetID || counted != 1 {
 				t.Fatalf("%+v, %d counted at first", page, counted)
 			}
@@ -464,6 +467,9 @@ func TestAStaleListShowsNothingThatIsNotAllowed(t *testing.T) {
 			page, counted := read()
 			if len(page.Photos) != 0 || page.Next != nil || page.Previous != nil {
 				t.Errorf("shown: %+v", page)
+			}
+			if details, err := repository.Details(ctx, viewer, photo.AssetID); !errors.Is(err, photolist.ErrNotFound) {
+				t.Errorf("details: %+v, %v", details, err)
 			}
 			if test.counted != (counted == 1) {
 				t.Errorf("%d counted", counted)
