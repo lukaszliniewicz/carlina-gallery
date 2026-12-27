@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -98,6 +99,8 @@ type Dependencies struct {
 	SourceMutation            sourcemutation.Service
 	Logger                    *slog.Logger
 	Now                       func() time.Time
+
+	missingPreviews *sync.Map // previews without a file that the log already names
 }
 
 // PlacesResultScopeResolver is the transaction-bound authorization half of a
@@ -151,6 +154,7 @@ func New(dependencies Dependencies) http.Handler {
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
 	}
+	dependencies.missingPreviews = new(sync.Map)
 	if dependencies.MapAccess == nil && dependencies.Identity != nil {
 		dependencies.MapAccess = dependencies.Identity
 	}

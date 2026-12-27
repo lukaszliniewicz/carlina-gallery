@@ -1219,6 +1219,13 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 			switch {
 			case errors.Is(err, catalog.ErrNotFound):
 				writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
+			case errors.Is(err, storage.ErrObjectNotFound):
+				// Every view of the photo asks for the file again.
+				if _, known := dependencies.missingPreviews.LoadOrStore(request.PathValue("derivativeID"), struct{}{}); !known {
+					dependencies.Logger.Warn("preview file is missing", "request_id", requestID(request),
+						"preview_id", request.PathValue("derivativeID"))
+				}
+				writeError(writer, request, http.StatusNotFound, "preview_file_missing", "the file of this preview is missing")
 			case errors.Is(err, storage.ErrRangeNotSatisfiable):
 				writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is not satisfiable")
 			default:
