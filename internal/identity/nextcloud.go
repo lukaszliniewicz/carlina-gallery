@@ -507,12 +507,16 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, ser
 		return ConnectorAccount{}, nil, ErrForbidden
 	}
 
+	// One gallery account at a time can use an account of Nextcloud. Rows of others
+	// who have disconnected it stay theirs, with the folders they had.
 	var identityID, identityUserID, identityState string
 	err = transaction.QueryRow(ctx, `
 		SELECT identity_id::text, user_id::text, state
 		FROM carlina.external_identities
 		WHERE provider = 'nextcloud' AND issuer = $1 AND subject = $2
-		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID).
+		  AND (state = 'linked' OR user_id = NULLIF($3, '')::uuid)
+		ORDER BY state = 'linked' DESC LIMIT 1
+		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID, poll.InitiatorUserID).
 		Scan(&identityID, &identityUserID, &identityState)
 	identityExists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -569,7 +573,9 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, ser
 		SELECT connector_account_id::text, user_id::text
 		FROM carlina.connector_accounts
 		WHERE provider = 'nextcloud' AND server_url = $1 AND external_subject = $2
-		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID).Scan(&connector.ID, &existingUserID)
+		  AND (state <> 'revoked' OR user_id = $3::uuid)
+		ORDER BY state <> 'revoked' DESC LIMIT 1
+		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID, user.ID).Scan(&connector.ID, &existingUserID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ConnectorAccount{}, nil, fmt.Errorf("load Nextcloud connector: %w", err)
 	}

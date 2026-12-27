@@ -41,6 +41,7 @@ type gallery struct {
 	session identity.Session
 	library string
 	account string // of Nextcloud
+	people  *identity.Repository
 	sources *source.Coordinator
 	queue   *jobs.Repository
 	cloud   *source.FakeNextcloud
@@ -76,7 +77,7 @@ func newGalleryIn(t *testing.T, pool *pgxpool.Pool) *gallery {
 		session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}},
 		inspect: func(string) error { return nil }}
 	identities, accountID := source.ConnectAccountForTest(t, pool, g.session)
-	g.account = accountID
+	g.account, g.people = accountID, identities
 	// Nobody wants to wait for the next attempt in a test.
 	if g.queue, err = jobs.New(pool, jobs.Options{LeaseDuration: time.Minute, RetryBase: time.Millisecond, RetryMax: time.Millisecond, ReapLimit: 100}); err != nil {
 		t.Fatal(err)
