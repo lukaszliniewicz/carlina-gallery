@@ -830,22 +830,14 @@ func (coordinator *Coordinator) ActivateSelectionPolicy(ctx context.Context, ses
 	return coordinator.repository.activateSelectionPolicy(ctx, session, grantID, policyID, requestID)
 }
 
-func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identity.Session, grantID,
+// OpenOriginal opens a file for somebody who sees its photo. Files in Nextcloud
+// are read with the account of whoever connected them, as the workers do.
+func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identity.Session, sourceID,
 	objectID string, input OriginalRequest) (Original, error) {
 	if input.Method != http.MethodGet && input.Method != http.MethodHead {
 		return Original{}, ErrInvalidInput
 	}
-	kind, err := coordinator.repository.sourceKind(ctx, grantID)
-	if err != nil {
-		return Original{}, err
-	}
-	if kind == "local_readonly" {
-		return coordinator.openLocalOriginal(ctx, session, grantID, objectID, input)
-	}
-	if kind != "nextcloud_dav" {
-		return Original{}, ErrNotFound
-	}
-	target, err := coordinator.repository.resolveOriginal(ctx, session, grantID, objectID)
+	target, err := coordinator.repository.resolveOriginal(ctx, session, sourceID, objectID)
 	if err != nil {
 		return Original{}, err
 	}
@@ -861,21 +853,16 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if err != nil {
 		return Original{}, err
 	}
-	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, target.ConnectorID)
-	if err != nil {
-		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return Original{}, ErrNotFound
-		}
-		return Original{}, fmt.Errorf("load original connector credential: %w", err)
+	if target.Kind == "local_readonly" {
+		return coordinator.openLocalOriginal(target, input.Method, normalizedRange)
 	}
+	credential, binding, err := coordinator.sourceCredential(ctx, target.sourceAccess)
 	defer clearBytes(credential.AppPassword)
-	if credential.Account.ID != target.ConnectorID || credential.Account.ExternalSubject != target.CanonicalUserID ||
-		credential.Account.State != "active" {
+	if errors.Is(err, ErrNotFound) {
 		return Original{}, ErrNotFound
 	}
-	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return Original{}, err
+		return Original{}, fmt.Errorf("%w: %w", ErrRemote, err)
 	}
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)
@@ -884,7 +871,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		return Original{}, err
 	}
 	reader := davBindingReader{client: binding.DAV(), user: target.CanonicalUserID,
-		login: credential.Account.LoginName, password: credential.AppPassword}
+		login: credential.LoginName, password: credential.AppPassword}
 	response, err := reader.Open(remoteContext, pinnedReadRequest{Method: input.Method, Path: target.Path,
 		ExpectedETag: target.ETag, ExpectedBytes: target.Bytes, Range: normalizedRange})
 	if err != nil {
@@ -892,8 +879,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		cancelRemote()
 		switch {
 		case errors.Is(err, nextcloud.ErrUnauthorized):
-			return Original{}, coordinator.passwordRejected(ctx, sourceAccess{
-				ConnectorID: target.ConnectorID, ConnectorUpdated: credential.Account.UpdatedAt}, binding)
+			return Original{}, coordinator.passwordRejected(ctx, target.sourceAccess, binding)
 		case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVNotFound):
 			return Original{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVPrecondition):

@@ -46,7 +46,7 @@ const (
 		WHERE decision.source_object_id = file.source_object_id AND decision.policy_id = source.active_policy_id) = 'include'`
 
 	// readableSource is true while the gallery may read from a source.
-	readableSource = ownedSource + ` AND ` + connectedSource
+	readableSource = ownedSource + ` AND ` + nextcloudsettings.ConnectedSourceSQL
 
 	// ownedSource: its owner may still add photos to the library.
 	ownedSource = `source.state = 'active' AND EXISTS (
@@ -56,17 +56,6 @@ const (
 			  AND membership.library_id = source.library_id AND membership.state = 'active'
 			  AND membership.role IN ('owner', 'manager', 'contributor')
 		)`
-
-	// connectedSource: a Nextcloud account has a password for the saved server.
-	connectedSource = `(source.kind = 'local_readonly' OR EXISTS (
-			SELECT FROM carlina.source_grants AS source_grant
-			JOIN carlina.connector_accounts AS account ON account.connector_account_id = source_grant.connector_account_id
-			JOIN carlina.connector_credentials AS password ON password.connector_account_id = account.connector_account_id
-			WHERE source_grant.source_grant_id = source.nextcloud_source_grant_id AND source_grant.state = 'active'
-			  AND account.provider = 'nextcloud' AND account.state = 'active' AND account.user_id = source.created_by
-			  AND account.server_url = ` + nextcloudsettings.SavedAddressSQL + `
-			  AND password.secret_kind = 'app_password' AND password.state = 'active'
-		))`
 
 	// importUnderWay is true while an import will still have a result.
 	importUnderWay = `((import.state = 'requested' AND EXISTS (

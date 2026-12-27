@@ -3,14 +3,17 @@
 package source_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -39,7 +42,8 @@ func (g *gallery) open(t *testing.T, session identity.Session, sourceID, photo s
 }
 
 // A folder on the server belongs to the library. A folder in Nextcloud belongs to
-// the person who connected it, and nobody else learns anything about it.
+// the person who connected it. The others see its photos and can have the
+// originals, and learn nothing else about it.
 func TestWhoMayDoWhatWithASource(t *testing.T) {
 	g := newGallery(t)
 	g.save(t, "a.jpg", "server", 0)
@@ -72,7 +76,7 @@ func TestWhoMayDoWhatWithASource(t *testing.T) {
 		_, _, err = g.open(t, person.session, g.server, onServer, source.OriginalRequest{})
 		check("open an original of the library", err, person.sees)
 		_, _, err = g.open(t, person.session, g.nextcloud, inCloud, source.OriginalRequest{})
-		check("open an original of somebody else", err, false)
+		check("open an original of somebody else", err, person.sees)
 		check("scan the folder of the library", g.sources.LookNow(t.Context(), person.session, g.server), person.contributes)
 		check("scan the folder of somebody else", g.sources.LookNow(t.Context(), person.session, g.nextcloud), false)
 		check("import the failed photos of the library", g.sources.RetryFailed(t.Context(), person.session, g.server), person.contributes)
@@ -88,6 +92,85 @@ func TestWhoMayDoWhatWithASource(t *testing.T) {
 			check("disconnect the source of the library", g.sources.RevokeBinding(t.Context(), person.session, g.server, "test"), false)
 		}
 	}
+}
+
+// The file comes from the account of somebody else, so nothing in Nextcloud keeps
+// people away from it. The gallery alone has to.
+func TestAnOriginalOfSomebodyElseIsOnlyForThoseWhoSeeThePhoto(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:photo.jpg", "photo", 0)
+	g.scan(t)
+	photo, viewer := g.photoIn(t, g.nextcloud), g.person(t, "viewer", "user", "viewer")
+	mayOpen := func(when string, may bool) {
+		t.Helper()
+		g.cloud.Requests()
+		content, _, err := g.open(t, viewer, g.nextcloud, photo, source.OriginalRequest{})
+		if may && (err != nil || content != jpegHeader+"photo") {
+			t.Fatalf("%s: %q, %v", when, content, err)
+		}
+		if asked := g.cloud.Requests(); !may && (!errors.Is(err, source.ErrNotFound) && !errors.Is(err, source.ErrForbidden) || len(asked) > 0) {
+			t.Errorf("%s: %q, %v, and Nextcloud was asked for %v", when, content, err, asked)
+		}
+	}
+	mayOpen("at first", true)
+	member := `UPDATE carlina.library_memberships SET state = 'active', revoked_at = NULL WHERE user_id = $1::uuid`
+	left := `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = clock_timestamp() WHERE user_id = $1::uuid`
+	for _, change := range []struct{ when, lose, back, id string }{
+		{"the viewer has left the library", left, member, viewer.User.ID},
+		{"the owner of the folder has left the library", left, member, g.session.User.ID},
+		{"the session has ended", `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'signed_out' WHERE session_id = $1::uuid`,
+			`UPDATE carlina.sessions SET revoked_at = NULL, revocation_reason = NULL WHERE session_id = $1::uuid`, viewer.ID},
+		{"the folder is not chosen any more", `UPDATE carlina.source_selection_decisions SET action = 'exclude' WHERE source_object_id = $1::uuid`,
+			`UPDATE carlina.source_selection_decisions SET action = 'include' WHERE source_object_id = $1::uuid`, photo},
+		{"the account needs another password", `UPDATE carlina.connector_accounts SET state = 'reauthorization_required' WHERE connector_account_id = $1::uuid`,
+			`UPDATE carlina.connector_accounts SET state = 'active' WHERE connector_account_id = $1::uuid`, g.account},
+	} {
+		g.exec(t, change.lose, change.id)
+		mayOpen(change.when, false)
+		g.exec(t, change.back, change.id)
+		mayOpen("no longer: "+change.when, true)
+	}
+	g.setTrashed(t, photo, true)
+	mayOpen("the photo is in the trash", false)
+	g.setTrashed(t, photo, false)
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	mayOpen("the folder is disconnected", false)
+}
+
+// What a download says beforehand has to be what then happens.
+func TestOriginalsOutOfReachAreCounted(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "a.jpg", "server", 0)
+	g.save(t, "cloud:b.jpg", "cloud", 1)
+	g.work(t)
+	viewer := g.person(t, "viewer", "user", "viewer")
+	want := func(when string, unavailable ...string) {
+		t.Helper()
+		number := 2
+		originals, err := photolist.New(g.pool).Originals(t.Context(), viewer.User.ID,
+			photolist.Which{Selection: json.RawMessage(`{"all":[]}`), Expected: &number})
+		var got []string
+		for _, original := range originals {
+			if original.Unavailable {
+				got = append(got, original.Name)
+			}
+		}
+		if err != nil || !slices.Equal(got, unavailable) {
+			t.Errorf("%s, out of reach are %v, %v, want %v", when, got, err, unavailable)
+		}
+	}
+	want("at first")
+	g.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = clock_timestamp(), unavailable_reason = 'no_answer' WHERE source_binding_id = $1::uuid`, g.server)
+	want("without the drive", "a.jpg")
+	g.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = NULL, unavailable_reason = NULL`)
+	// Before the next scan notices it.
+	g.exec(t, `UPDATE carlina.connector_accounts SET state = 'reauthorization_required'`)
+	want("with a password that was refused", "b.jpg")
+	g.exec(t, `UPDATE carlina.connector_accounts SET state = 'active'`)
+	g.exec(t, `UPDATE carlina.settings SET value = value || '{"url": "https://other.example.com"}' WHERE topic = 'nextcloud'`)
+	want("with another server", "b.jpg")
 }
 
 func TestAddingSources(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
 
@@ -101,7 +102,7 @@ type Original struct {
 	// Taken is when the photo was taken, or added if nobody knows. Without a time
 	// zone it is what the clock showed, as UTC.
 	Taken time.Time
-	// Unavailable says that its source cannot be reached.
+	// Unavailable says that its source cannot be reached, whoever asks.
 	Unavailable bool
 }
 
@@ -129,9 +130,10 @@ func (repository *Repository) Originals(ctx context.Context, userID string, whic
 		}
 		rows, _ := search.query(ctx, `
 			SELECT photo.asset_id::text, photo.name, revision.byte_length, CASE photo.taken_from WHEN 'import' THEN photo.added_at
-				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END, source_binding.unavailable_since IS NOT NULL
+				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END,
+				photo.origin_id IN (SELECT source.source_binding_id FROM carlina.source_bindings AS source
+					WHERE source.unavailable_since IS NOT NULL OR NOT `+nextcloudsettings.ConnectedSourceSQL+`)
 			FROM carlina.listed_photos AS photo JOIN carlina.asset_revisions AS revision USING (revision_id)
-			LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = photo.origin_id
 			WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
 		if originals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Original]); err != nil {
 			return fmt.Errorf("read what to download: %w", err)

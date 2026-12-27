@@ -29,6 +29,19 @@ const (
 // when Nextcloud is off.
 const SavedAddressSQL = `(SELECT value->>'url' FROM carlina.settings WHERE topic = 'nextcloud')`
 
+// ConnectedSourceSQL says that the gallery has what it takes to read the files of
+// a "source": they are on this server, or in a Nextcloud account that has a
+// password for the chosen server.
+const ConnectedSourceSQL = `(source.kind = 'local_readonly' OR EXISTS (
+			SELECT FROM carlina.source_grants AS source_grant
+			JOIN carlina.connector_accounts AS account ON account.connector_account_id = source_grant.connector_account_id
+			JOIN carlina.connector_credentials AS password ON password.connector_account_id = account.connector_account_id
+			WHERE source_grant.source_grant_id = source.nextcloud_source_grant_id AND source_grant.state = 'active'
+			  AND account.provider = 'nextcloud' AND account.state = 'active' AND account.user_id = source.created_by
+			  AND account.server_url = ` + SavedAddressSQL + `
+			  AND password.secret_kind = 'app_password' AND password.state = 'active'
+		))`
+
 var (
 	// ErrInvalidAddress means that the address is not that of a server that
 	// speaks HTTPS, or that it says more than which server it is.

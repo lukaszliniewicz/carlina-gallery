@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
@@ -1394,21 +1396,23 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	return authorization, nil
 }
 
+// originalTarget is the file of a photo that somebody wants to have.
 type originalTarget struct {
-	ObjectID        string
-	ConnectorID     string
-	CanonicalUserID string
-	Path            string
-	Name            string
-	MediaType       string
-	ETag            string
-	Bytes           int64
-	ModifiedAt      *time.Time
+	sourceAccess
+	ObjectID   string
+	Path       string
+	Name       string
+	MediaType  string
+	ETag       string
+	Bytes      int64
+	ModifiedAt *time.Time
 }
 
-func (repository *Repository) resolveOriginal(ctx context.Context, session identity.Session, grantID,
+// resolveOriginal finds the file of a photo for somebody who sees the photo.
+// Whose Nextcloud account it is in does not matter.
+func (repository *Repository) resolveOriginal(ctx context.Context, session identity.Session, sourceID,
 	objectID string) (originalTarget, error) {
-	if !uuidPattern.MatchString(grantID) || !uuidPattern.MatchString(objectID) {
+	if !uuidPattern.MatchString(sourceID) || !uuidPattern.MatchString(objectID) {
 		return originalTarget{}, ErrInvalidInput
 	}
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -1421,44 +1425,27 @@ func (repository *Repository) resolveOriginal(ctx context.Context, session ident
 	}
 	var target originalTarget
 	err = transaction.QueryRow(ctx, `
-		SELECT o.source_object_id::text, o.connector_account_id::text, c.external_subject,
-			o.path, o.name, COALESCE(o.media_type, ''), COALESCE(o.etag, ''),
-			COALESCE(o.content_length, -1), o.modified_at
-		FROM carlina.source_objects AS o
-		JOIN carlina.source_grants AS g ON g.source_grant_id = o.source_grant_id
-		JOIN carlina.source_bindings AS binding
-		  ON binding.nextcloud_source_grant_id = g.source_grant_id
-		 AND binding.source_binding_id = g.source_grant_id
-		 AND binding.kind = 'nextcloud_dav'
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		JOIN carlina.source_selection_decisions AS decision
-		  ON decision.source_object_id = o.source_object_id
-		 AND decision.policy_id = policy.policy_id
-		 AND decision.source_binding_id = binding.source_binding_id
-		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		JOIN carlina.library_memberships AS m
-		  ON m.library_id = g.library_id AND m.user_id = c.user_id
-		WHERE g.source_grant_id = $1::uuid AND o.source_object_id = $2::uuid
-		  AND c.user_id = $3::uuid AND g.state = 'active' AND binding.state = 'active' AND c.state = 'active'
-		  AND m.state = 'active' AND o.state = 'active' AND o.mutation_state = 'active'
-		  AND decision.action = 'include'
-		  AND EXISTS (
-			SELECT 1 FROM carlina.connector_credentials AS credential
-			WHERE credential.connector_account_id = c.connector_account_id
-			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-		  )`, grantID, objectID, session.User.ID).Scan(
-		&target.ObjectID, &target.ConnectorID, &target.CanonicalUserID, &target.Path, &target.Name,
-		&target.MediaType, &target.ETag, &target.Bytes, &target.ModifiedAt)
+		SELECT source_object.source_object_id::text, source_object.path, source_object.name, COALESCE(source_object.media_type, ''),
+			COALESCE(source_object.etag, ''), COALESCE(source_object.content_length, -1), source_object.modified_at,
+			`+sourceAccessColumns+`
+		FROM carlina.source_objects AS source_object
+		JOIN carlina.source_bindings AS source ON source.source_binding_id = source_object.source_binding_id
+		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source.source_binding_id
+		JOIN `+access.SourceOwnerSQL+`
+		JOIN carlina.source_selection_decisions AS source_selection_decision
+		  ON source_selection_decision.source_object_id = source_object.source_object_id
+		 AND source_selection_decision.policy_id = source_binding.active_policy_id
+		JOIN carlina.library_memberships AS viewer ON viewer.library_id = source_binding.library_id`+sourceAccessJoins+`
+		WHERE source.source_binding_id = $1::uuid AND source_object.source_object_id = $2::uuid
+		  AND viewer.user_id = $3::uuid AND viewer.state = 'active'
+		  AND `+access.PermittedFileSQL+` AND `+access.PermittedSourceSQL+` AND `+nextcloudsettings.ConnectedSourceSQL,
+		sourceID, objectID, session.User.ID).Scan(append([]any{&target.ObjectID, &target.Path, &target.Name,
+		&target.MediaType, &target.ETag, &target.Bytes, &target.ModifiedAt}, target.columns()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return originalTarget{}, ErrNotFound
 	}
 	if err != nil {
 		return originalTarget{}, fmt.Errorf("resolve source original: %w", err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return originalTarget{}, fmt.Errorf("commit source original resolution: %w", err)
 	}
 	return target, nil
 }
@@ -1550,22 +1537,6 @@ func scanBinding(row rowScanner) (Binding, error) {
 		binding.Status.Unavailable = &Unavailable{Since: *unavailableSince, Reason: unavailableReason}
 	}
 	return binding, nil
-}
-
-// sourceKind is where a source has its files.
-func (repository *Repository) sourceKind(ctx context.Context, sourceID string) (kind string, err error) {
-	if !uuidPattern.MatchString(sourceID) {
-		return "", ErrInvalidInput
-	}
-	err = repository.pool.QueryRow(ctx, `
-		SELECT kind FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, sourceID).Scan(&kind)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the kind of a source: %w", err)
-	}
-	return kind, nil
 }
 
 func normalizeCreateGrant(input CreateGrantInput) (CreateGrantInput, error) {

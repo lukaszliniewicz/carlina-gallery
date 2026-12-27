@@ -178,7 +178,7 @@ func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []
 		SELECT source.source_binding_id::text FROM carlina.source_bindings AS source
 		WHERE `+ownedSource+` AND (source.next_scan_at <= clock_timestamp()
 			OR (source.unavailable_since IS NULL AND source.scan_finished_at < clock_timestamp() - $1::interval)
-			OR (source.unavailable_reason IN ('`+unavailablePassword+`', '`+unavailableOff+`') AND `+connectedSource+`))
+			OR (source.unavailable_reason IN ('`+unavailablePassword+`', '`+unavailableOff+`') AND `+nextcloudsettings.ConnectedSourceSQL+`))
 		ORDER BY source.next_scan_at, source.source_binding_id`, limits.RescanInterval())
 	if err != nil {
 		return 0, nil, fmt.Errorf("find sources to scan: %w", err)
@@ -255,7 +255,7 @@ func (scan *scan) begin(ctx context.Context) error {
 		err := tx.QueryRow(ctx, `
 			SELECT source.library_id::text,
 				source.kind = 'nextcloud_dav' AND COALESCE(source.full_check_at < clock_timestamp() - $2::interval, TRUE),
-				CASE WHEN `+connectedSource+` THEN '' WHEN COALESCE(`+nextcloudsettings.SavedAddressSQL+`, '') = '' THEN '`+unavailableOff+`'
+				CASE WHEN `+nextcloudsettings.ConnectedSourceSQL+` THEN '' WHEN COALESCE(`+nextcloudsettings.SavedAddressSQL+`, '') = '' THEN '`+unavailableOff+`'
 					ELSE '`+unavailablePassword+`' END,
 				`+sourceAccessColumns+`
 			FROM carlina.source_bindings AS source`+sourceAccessJoins+`
