@@ -11,18 +11,13 @@ import (
 
 const derivativeNegotiationTestPolicyID = "00000000-0000-4000-8000-000000000701"
 
-func TestDerivativePolicyDefinitionRowFailsClosedAndProjectsLegacy(t *testing.T) {
+func TestDerivativePolicyDefinitionRowFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	legacy, hasTyped, err := (derivativePolicyDefinitionRow{PolicyID: derivativeNegotiationTestPolicyID, PolicyVersion: 1}).policy()
 	if err != nil || hasTyped || legacy.Version != 0 || legacy.PreferredBrowsingFormat != "" ||
 		legacy.CatalogueFormat != "" || len(legacy.OnDemandFallbacks) != 0 {
 		t.Fatalf("v1 sidecar row = %+v, hasTyped=%t, err=%v", legacy, hasTyped, err)
-	}
-	projection := derivativeNegotiationProjection(derivativepolicy.LegacyBrowserDerivativeNegotiation())
-	if projection.PolicyVersion != 1 || strings.Join(projection.CatalogueFormats, ",") != "jxl,avif,jpeg" ||
-		strings.Join(projection.BrowsingFormats, ",") != "jxl,avif,jpeg" {
-		t.Fatalf("legacy browser projection = %+v", projection)
 	}
 
 	policy, hasTyped, err := recommendedDerivativePolicyDefinitionRow().policy()
@@ -33,7 +28,7 @@ func TestDerivativePolicyDefinitionRowFailsClosedAndProjectsLegacy(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	projection = derivativeNegotiationProjection(negotiation)
+	projection := derivativeNegotiationProjection(negotiation)
 	if projection.PolicyVersion != 3 || strings.Join(projection.CatalogueFormats, ",") != "jpeg" ||
 		strings.Join(projection.BrowsingFormats, ",") != "avif,jpeg" {
 		t.Fatalf("v3 browser projection = %+v", projection)

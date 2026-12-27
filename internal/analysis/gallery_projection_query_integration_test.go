@@ -22,7 +22,7 @@ func TestGalleryAnalysisProjectionTimelineAndFoldersAgainstPostgreSQL(t *testing
 	if e != nil {
 		t.Fatal(e)
 	}
-	browser, e := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{store})
+	browser, e := catalog.NewBrowserCatalogWithOptions(f.pool, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}

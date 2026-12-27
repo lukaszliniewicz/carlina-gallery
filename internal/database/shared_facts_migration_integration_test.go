@@ -43,7 +43,7 @@ func TestMigration95RefusesPopulated94(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ApplyMigrations(ctx, pool)
+	_, err = ApplyMigrationsWithPhases(ctx, pool, nil)
 	var postgres *pgconn.PgError
 	if !errors.As(err, &postgres) || postgres.Code != "55000" || !strings.Contains(postgres.Message, "current-version rebuild") {
 		t.Fatalf("migration95 refusal=%v", err)

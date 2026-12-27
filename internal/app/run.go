@@ -716,19 +716,6 @@ type embeddingProbeRepository interface {
 	RecordSpaceProbe(context.Context, int64, string, string, string, bool) error
 }
 
-func probeEmbeddingProviders(ctx context.Context, repository embeddingProbeRepository,
-	resolver startupRuntimeResolver, logger *slog.Logger,
-) error {
-	snapshot, err := resolver.Resolve(ctx)
-	if errors.Is(err, settings.ErrInactive) {
-		return nil
-	}
-	if err != nil || snapshot.ActivationGeneration < 1 || snapshot.Registry == nil {
-		return search.ErrEmbeddingUnavailable
-	}
-	return probeEmbeddingProviderSnapshot(ctx, repository, snapshot, logger)
-}
-
 func probeEmbeddingProviderSnapshot(ctx context.Context, repository embeddingProbeRepository,
 	snapshot runtimeconfig.Snapshot, logger *slog.Logger,
 ) error {

@@ -109,8 +109,8 @@ func TestCanonicalMediaTypesDoNotTreatAliasesAsPersistedValues(t *testing.T) {
 	if !IsCanonicalMediaType("image/x-carlina-rw2") || IsCanonicalMediaType("image/x-panasonic-rw2") {
 		t.Fatal("RAW persisted type recognition is not canonical")
 	}
-	if !IsSupportedMediaType("image/x-panasonic-rw2") || !IsSupportedMediaType("application/tiff") ||
-		IsSupportedMediaType("image/x-dcraw") {
+	supported := func(value string) bool { _, ok := FromMediaType(value); return ok }
+	if !supported("image/x-panasonic-rw2") || !supported("application/tiff") || supported("image/x-dcraw") {
 		t.Fatal("provider alias recognition is wrong")
 	}
 }

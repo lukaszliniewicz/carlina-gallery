@@ -107,8 +107,8 @@ func TestSettingsCLIImportActivationAndDatabaseBackedDoctor(t *testing.T) {
 	retiredEnvironmentPath := filepath.Join(directory, "retired-manifest-environment-path")
 	configureCLISettingsEnvironment(t, databaseURL, keyPath, retiredEnvironmentPath)
 	t.Setenv("CARLINA_DERIVATIVE_DIRECTORY", derivativeDirectory)
-	build := buildinfo.NewWithProvenance("cli-settings-integration", "test-commit",
-		"intentionally-not-an-adapter-input", "0123456789abcdef0123456789abcdef01234567", buildinfo.SourceStateClean)
+	build := buildinfo.Current("cli-settings-integration", "0123456789abcdef0123456789abcdef01234567",
+		"intentionally-not-an-adapter-input", "false")
 	protected := []string{
 		manifestPath, bearerPath, keyPath, retiredEnvironmentPath,
 		cliSettingsIntegrationBearer, installationKey, cliSettingsKeyID,

@@ -281,12 +281,3 @@ func (gate *OriginGate) Close() error {
 	gate.clearClientsLocked()
 	return nil
 }
-
-func (gate *OriginGate) cacheLen() int {
-	if gate == nil {
-		return 0
-	}
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.lru.Len()
-}

@@ -40,7 +40,7 @@ func TestBrowserDerivativeNegotiationProjectsMixedPoliciesAndRejectsV3RequestsBe
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
 	legacyLibraryID := insertBrowserNegotiationLegacyLibrary(t, ctx, pool, fixture.UserID, fixture.LibraryID, suffix)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

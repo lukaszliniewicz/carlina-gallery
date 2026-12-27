@@ -27,6 +27,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport/sessionpolicy"
 )
 
 // TestPlacesResultPostgreSQLAcceptance exercises the complete schema48 path:
@@ -60,7 +61,7 @@ func TestPlacesResultPostgreSQLAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +387,7 @@ func TestPlacesResultSelectorParityPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +669,7 @@ func newPlacesResultIdentityRepository(t *testing.T, p *pgxpool.Pool) *identity.
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository, err := identity.New(p, hasher, identity.DefaultSessionPolicy())
+	repository, err := identity.New(p, hasher, sessionpolicy.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

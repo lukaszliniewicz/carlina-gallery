@@ -45,7 +45,7 @@ func TestSearchResultPagePostgreSQLAcceptance(t *testing.T) {
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, p, suffix, storeKey)
 	actorSession := insertCatalogSearchResultSession(t, ctx, p, fixture.UserID, suffix)
 	resultID, selectorDigest := insertCatalogSearchResultSnapshot(t, ctx, p, fixture, actorSession, suffix)
-	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

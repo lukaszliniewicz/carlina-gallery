@@ -61,11 +61,6 @@ type Options struct {
 	ChunkThreshold int64
 }
 
-// New constructs the durable browser intake service.
-func New(pool *pgxpool.Pool, ingestor managedIngestor) (*Repository, error) {
-	return NewWithOptions(pool, ingestor, Options{})
-}
-
 // NewWithOptions constructs the complete managed/Nextcloud browser intake.
 func NewWithOptions(pool *pgxpool.Pool, ingestor managedIngestor, options Options) (*Repository, error) {
 	if pool == nil {
@@ -619,10 +614,6 @@ func normalizeRelativeChild(value string) (string, error) {
 
 func managedDestinationID(libraryID string) string {
 	return DestinationKindManagedOriginals + ":" + libraryID
-}
-
-func nextcloudDestinationID(bindingID string) string {
-	return DestinationKindNextcloudDAV + ":" + bindingID
 }
 
 func parseManagedDestinationID(value string) (string, error) {

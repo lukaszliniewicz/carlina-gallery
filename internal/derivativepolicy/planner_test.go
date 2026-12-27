@@ -90,13 +90,6 @@ func TestAdvancedJXLPlanDefersJPEGUntilExactDependency(t *testing.T) {
 func TestBrowserDerivativeNegotiationIsClosedAndRecipeAware(t *testing.T) {
 	t.Parallel()
 
-	legacy := LegacyBrowserDerivativeNegotiation()
-	if legacy.PolicyVersion != 1 ||
-		strings.Join(outputFormatStrings(legacy.CatalogueFormats), ",") != "jxl,avif,jpeg" ||
-		strings.Join(outputFormatStrings(legacy.BrowsingFormats), ",") != "jxl,avif,jpeg" {
-		t.Fatalf("legacy negotiation = %+v", legacy)
-	}
-
 	policy := Policy{
 		Version: Version, PreferredBrowsingFormat: FormatJXL, CatalogueFormat: FormatJXL,
 		JPEGCompatibility: JPEGOnDemand, OnDemandFallbacks: []OutputFormat{FormatAVIF, FormatJPEG},

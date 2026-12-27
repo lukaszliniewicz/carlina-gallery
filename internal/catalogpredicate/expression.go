@@ -70,8 +70,6 @@ func (expression Expression) FeatureMask() FeatureMask {
 	}
 	return mask
 }
-func ExpressionFeatures(expression Expression) FeatureMask { return expression.FeatureMask() }
-
 func NormalizeExpression(expression Expression) (Expression, error) {
 	if expression.Version != ExpressionVersion {
 		return Expression{}, invalidExpression("version")
@@ -155,7 +153,6 @@ func expressionClauseLeaves(clause ExpressionClause) int {
 	}
 	return count
 }
-func ExpressionClauseLeafCount(clause ExpressionClause) int { return expressionClauseLeaves(clause) }
 func invalidExpression(reason string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidExpression, reason)
 }

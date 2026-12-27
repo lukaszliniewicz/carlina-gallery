@@ -63,3 +63,7 @@ func TestNormalizeCreateNextcloudRequest(t *testing.T) {
 		}
 	}
 }
+
+func nextcloudDestinationID(bindingID string) string {
+	return DestinationKindNextcloudDAV + ":" + bindingID
+}

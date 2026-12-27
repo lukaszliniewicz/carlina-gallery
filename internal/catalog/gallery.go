@@ -371,10 +371,6 @@ type BrowserCatalogOptions struct {
 	DerivativeCache *derivativecache.Cache
 }
 
-func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*BrowserCatalog, error) {
-	return NewBrowserCatalogWithOptions(pool, stores, BrowserCatalogOptions{})
-}
-
 func NewBrowserCatalogWithOptions(pool *pgxpool.Pool, stores []storage.ObjectStore, options BrowserCatalogOptions) (*BrowserCatalog, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("browser catalog requires a database pool")

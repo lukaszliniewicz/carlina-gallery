@@ -700,14 +700,6 @@ type davResourceType struct {
 	Collection *struct{} `xml:"collection"`
 }
 
-func (client *Client) parseDAVListing(document []byte, davRoot *url.URL, requestedPath string) ([]DAVEntry, error) {
-	listing, err := client.parseDAVListingDocument(document, davRoot, requestedPath, maxDAVListingEntries, true)
-	if err != nil {
-		return nil, err
-	}
-	return listing.Entries, nil
-}
-
 type davParsedListing struct {
 	Entries  []DAVEntry
 	Paths    []string

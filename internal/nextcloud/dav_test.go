@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -299,4 +300,12 @@ func TestParseDAVListingHandlesTenThousandImagesWithinBounds(t *testing.T) {
 		t.Fatalf("parse 10k DAV listing = %d entries, final=%+v", len(entries), entries[len(entries)-1])
 	}
 	t.Logf("parsed %d bounded DAV responses (%d bytes) in %s", len(entries), document.Len(), time.Since(started))
+}
+
+func (client *Client) parseDAVListing(document []byte, davRoot *url.URL, requestedPath string) ([]DAVEntry, error) {
+	listing, err := client.parseDAVListingDocument(document, davRoot, requestedPath, maxDAVListingEntries, true)
+	if err != nil {
+		return nil, err
+	}
+	return listing.Entries, nil
 }

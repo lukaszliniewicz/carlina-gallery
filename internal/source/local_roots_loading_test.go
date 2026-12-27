@@ -25,7 +25,7 @@ func TestLoadLocalRootsRejectsSymlinkSpecialAndManagedOverlap(t *testing.T) {
 		}
 		_, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: link}})
 		if !errors.Is(err, ErrLocalUnsafe) {
-			t.Fatalf("LoadLocalRoots(symlink) error = %v, want ErrLocalUnsafe", err)
+			t.Fatalf("LoadLocalRootsWithOptions(symlink) error = %v, want ErrLocalUnsafe", err)
 		}
 	})
 	t.Run("symlink ancestor", func(t *testing.T) {
@@ -40,7 +40,7 @@ func TestLoadLocalRootsRejectsSymlinkSpecialAndManagedOverlap(t *testing.T) {
 		}
 		_, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: filepath.Join(aliasParent, "photos")}})
 		if !errors.Is(err, ErrLocalUnsafe) {
-			t.Fatalf("LoadLocalRoots(symlink ancestor) error = %v, want ErrLocalUnsafe", err)
+			t.Fatalf("LoadLocalRootsWithOptions(symlink ancestor) error = %v, want ErrLocalUnsafe", err)
 		}
 	})
 	t.Run("special root", func(t *testing.T) {
@@ -50,14 +50,14 @@ func TestLoadLocalRootsRejectsSymlinkSpecialAndManagedOverlap(t *testing.T) {
 		}
 		_, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: path}})
 		if !errors.Is(err, ErrLocalUnsafe) {
-			t.Fatalf("LoadLocalRoots(special) error = %v, want ErrLocalUnsafe", err)
+			t.Fatalf("LoadLocalRootsWithOptions(special) error = %v, want ErrLocalUnsafe", err)
 		}
 	})
 	t.Run("managed overlap", func(t *testing.T) {
 		root := t.TempDir()
 		_, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}, root)
 		if !errors.Is(err, ErrLocalUnsafe) {
-			t.Fatalf("LoadLocalRoots(overlap) error = %v, want ErrLocalUnsafe", err)
+			t.Fatalf("LoadLocalRootsWithOptions(overlap) error = %v, want ErrLocalUnsafe", err)
 		}
 	})
 }
@@ -134,9 +134,6 @@ func (handle *trackingLocalRootHandle) close() error {
 }
 func (*trackingLocalRootHandle) list(string, int) ([]LocalEntry, error)            { return nil, nil }
 func (*trackingLocalRootHandle) listDirectories(string, int) ([]LocalEntry, error) { return nil, nil }
-func (*trackingLocalRootHandle) validateDirectory(string) (localDirectoryIdentity, error) {
-	return "tracking-directory", nil
-}
 func (handle *trackingLocalRootHandle) openDirectory(string) (localRootHandle, localDirectoryIdentity, error) {
 	return handle, "tracking-directory", nil
 }

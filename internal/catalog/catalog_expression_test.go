@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 )
 
 const (
@@ -72,7 +74,7 @@ func TestNormalizeCatalogExpressionCanonicalizesClausesAndLowersV6Leaves(t *test
 	if !reflect.DeepEqual(normalized, idempotent) {
 		t.Fatalf("normalization was not idempotent:\nfirst=%+v\nsecond=%+v", normalized, idempotent)
 	}
-	filters, err := LowerCatalogExpression(normalized)
+	filters, err := catalogpredicate.LowerExpression(normalized)
 	if err != nil || len(filters) != 2 {
 		t.Fatalf("lowered filters = %+v, %v", filters, err)
 	}
@@ -81,7 +83,7 @@ func TestNormalizeCatalogExpressionCanonicalizesClausesAndLowersV6Leaves(t *test
 			t.Fatalf("expression lowered unsafe v6 fields: %+v", filter)
 		}
 	}
-	if normalized.FeatureMask()&HasTags == 0 || CatalogExpressionFeatures(normalized)&HasTags == 0 {
+	if normalized.FeatureMask()&HasTags == 0 {
 		t.Fatalf("feature mask lacks tags: %b", normalized.FeatureMask())
 	}
 }
@@ -132,11 +134,11 @@ func TestCatalogExpressionReorderedClausesHaveOneCanonicalEncodingAndDigest(t *t
 	}
 	right := left
 	right.Root.AnyOf = []CatalogExpressionClause{left.Root.AnyOf[1], left.Root.AnyOf[0]}
-	leftEncoded, err := EncodeCatalogExpression(left)
+	leftEncoded, err := catalogpredicate.EncodeExpression(left)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightEncoded, err := EncodeCatalogExpression(right)
+	rightEncoded, err := catalogpredicate.EncodeExpression(right)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func expressionUUID(number int) string {
 func TestCatalogExpressionKeepsFilenameTermsLiteralWhenLowered(t *testing.T) {
 	t.Parallel()
 	clause := CatalogExpressionClause{FilenameTerms: []string{"100%_done", "family photos"}}
-	filter, err := LowerCatalogExpressionClause(clause)
+	filter, err := catalogpredicate.LowerExpressionClause(clause)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +219,7 @@ func TestCatalogExpressionStrictCanonicalBase64JSONBoundary(t *testing.T) {
 		{FilenameTerms: []string{"zebra"}},
 		{FilenameTerms: []string{"alpha"}, CaptureAfter: expressionTimePointer(time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("east", 2*60*60)))},
 	}}}
-	encoded, err := EncodeCatalogExpression(expression)
+	encoded, err := catalogpredicate.EncodeExpression(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +271,7 @@ func TestCatalogExpressionCanonicalJSONEscapesCrossLanguageSensitiveBytesAndReje
 	expression := CatalogExpression{Version: 1, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
 		{FilenameTerms: []string{"a<&"}}, {FilenameTerms: []string{"a>&"}},
 	}}}
-	canonical, err := CanonicalCatalogExpressionJSON(expression)
+	canonical, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +309,7 @@ func TestCatalogExpressionCanonicalJSONEscapesCrossLanguageSensitiveBytesAndReje
 		{FilenameTerms: termsForSuffix("a", 35)}, {FilenameTerms: termsForSuffix("b", 35)},
 		{FilenameTerms: termsForSuffix("c", 35)}, {FilenameTerms: termsForSuffix("d", 35)},
 	}}}
-	justUnderCanonical, err := CanonicalCatalogExpressionJSON(justUnder)
+	justUnderCanonical, err := catalogpredicate.CanonicalExpressionJSON(justUnder)
 	if err != nil {
 		t.Fatalf("just-under final canonical JSON was rejected: %v", err)
 	}
@@ -327,14 +329,14 @@ func TestCatalogExpressionMatchesBrowserRFC3339NanoGolden(t *testing.T) {
 	const wantJSON = `{"version":1,"root":{"any_of":[{"capture_after":"2026-08-23T12:00:05.123456789Z"},{"capture_before":"2026-08-23T12:00:06.12Z"}]}}`
 	const wantEncoded = "eyJ2ZXJzaW9uIjoxLCJyb290Ijp7ImFueV9vZiI6W3siY2FwdHVyZV9hZnRlciI6IjIwMjYtMDgtMjNUMTI6MDA6MDUuMTIzNDU2Nzg5WiJ9LHsiY2FwdHVyZV9iZWZvcmUiOiIyMDI2LTA4LTIzVDEyOjAwOjA2LjEyWiJ9XX19"
 
-	canonical, err := CanonicalCatalogExpressionJSON(expression)
+	canonical, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(canonical) != wantJSON {
 		t.Fatalf("canonical JSON = %s, want %s", canonical, wantJSON)
 	}
-	encoded, err := EncodeCatalogExpression(expression)
+	encoded, err := catalogpredicate.EncodeExpression(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,14 +427,14 @@ func TestCatalogExpressionMatchesBrowserUTF8ClauseOrderGolden(t *testing.T) {
 	const wantJSON = `{"version":1,"root":{"any_of":[{"filename_terms":["aa"]},{"filename_terms":["😀aa"]}]}}`
 	const wantEncoded = "eyJ2ZXJzaW9uIjoxLCJyb290Ijp7ImFueV9vZiI6W3siZmlsZW5hbWVfdGVybXMiOlsi7oCAYWEiXX0seyJmaWxlbmFtZV90ZXJtcyI6WyLwn5iAYWEiXX1dfX0"
 
-	canonical, err := CanonicalCatalogExpressionJSON(expression)
+	canonical, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(canonical) != wantJSON {
 		t.Fatalf("canonical JSON = %s, want UTF-8 byte order %s", canonical, wantJSON)
 	}
-	encoded, err := EncodeCatalogExpression(expression)
+	encoded, err := catalogpredicate.EncodeExpression(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +467,7 @@ func TestCatalogExpressionRejectsInvalidDatesAndUUIDs(t *testing.T) {
 }
 
 func FuzzDecodeCatalogExpressionNeverPanics(f *testing.F) {
-	encoded, err := EncodeCatalogExpression(CatalogExpression{Version: 1, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
+	encoded, err := catalogpredicate.EncodeExpression(CatalogExpression{Version: 1, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
 		{FilenameTerms: []string{"one"}}, {FilenameTerms: []string{"two"}},
 	}}})
 	if err != nil {
@@ -480,3 +482,9 @@ func FuzzDecodeCatalogExpressionNeverPanics(f *testing.F) {
 }
 
 func expressionTimePointer(value time.Time) *time.Time { return &value }
+
+// catalogExpressionPredicateSQL is retained for focused compiler tests.
+func catalogExpressionPredicateSQL(expression *CatalogExpression, firstArgument int, filename, capture, asset, revision, library string) (string, []any) {
+	compiled := catalogExpressionCompiledSQL(expression, firstArgument, filename, capture, asset, revision, library)
+	return compiled.CTEs + compiled.Predicate, compiled.Arguments
+}

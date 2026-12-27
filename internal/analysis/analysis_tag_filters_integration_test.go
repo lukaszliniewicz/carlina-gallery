@@ -31,7 +31,7 @@ func TestGalleryAnalysisTagFiltersAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{store})
+	browser, err := catalog.NewBrowserCatalogWithOptions(f.pool, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

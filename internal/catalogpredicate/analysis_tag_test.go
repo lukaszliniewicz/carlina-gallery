@@ -77,9 +77,9 @@ func TestAnalysisTagSelector9StrictnessAndLegacyDomains(t *testing.T) {
 			}
 		}
 	}
-	ai, _ := FilterDigest(Filter{AnalysisTagNodeIDs: []string{testTag}})
-	human, _ := FilterDigest(Filter{ExactTagNodeIDs: []string{testTag}})
-	branch, _ := FilterDigest(Filter{AnalysisTagBranchNodeIDs: []string{testTag}})
+	ai := strings.Join(DigestParts(Filter{AnalysisTagNodeIDs: []string{testTag}}), "\x00")
+	human := strings.Join(DigestParts(Filter{ExactTagNodeIDs: []string{testTag}}), "\x00")
+	branch := strings.Join(DigestParts(Filter{AnalysisTagBranchNodeIDs: []string{testTag}}), "\x00")
 	if ai == human || ai == branch {
 		t.Fatal("lane or exact/branch identity collided")
 	}

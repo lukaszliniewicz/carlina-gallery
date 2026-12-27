@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport/sessionpolicy"
 )
 
 const (
@@ -514,7 +515,7 @@ func (representativePlacesPasswordHasher) Hash([]byte) (string, error) {
 func (representativePlacesPasswordHasher) Verify([]byte, string) (bool, error) { return false, nil }
 
 func newRepresentativeIdentityRepository(pool *pgxpool.Pool) (*identity.Repository, error) {
-	return identity.New(pool, representativePlacesPasswordHasher{}, identity.DefaultSessionPolicy())
+	return identity.New(pool, representativePlacesPasswordHasher{}, sessionpolicy.Default())
 }
 
 func TestRepresentativePlacesScaleConfigClosedByDefault(t *testing.T) {

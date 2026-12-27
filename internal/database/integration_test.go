@@ -52,16 +52,16 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	}
 	latestVersion := available[len(available)-1].Version
 
-	firstRun, err := ApplyMigrations(ctx, pool)
+	firstRun, err := ApplyMigrationsWithPhases(ctx, pool, nil)
 	if err != nil {
-		t.Fatalf("ApplyMigrations() error = %v", err)
+		t.Fatalf("ApplyMigrationsWithPhases() error = %v", err)
 	}
 	if firstRun.CurrentVersion != latestVersion || len(firstRun.Applied) != expectedApplied {
 		t.Fatalf("first run = %+v", firstRun)
 	}
-	secondRun, err := ApplyMigrations(ctx, pool)
+	secondRun, err := ApplyMigrationsWithPhases(ctx, pool, nil)
 	if err != nil {
-		t.Fatalf("second ApplyMigrations() error = %v", err)
+		t.Fatalf("second ApplyMigrationsWithPhases() error = %v", err)
 	}
 	if secondRun.CurrentVersion != latestVersion || len(secondRun.Applied) != 0 {
 		t.Fatalf("second run = %+v, want idempotent no-op", secondRun)
@@ -165,7 +165,7 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	concurrentResults := make(chan error, 2)
 	for range 2 {
 		go func() {
-			result, err := ApplyMigrations(ctx, pool)
+			result, err := ApplyMigrationsWithPhases(ctx, pool, nil)
 			if err == nil && len(result.Applied) != 0 {
 				err = fmt.Errorf("concurrent current-schema run applied migrations: %+v", result.Applied)
 			}
@@ -174,7 +174,7 @@ func TestMigrationAndDoctorAgainstPostgreSQL(t *testing.T) {
 	}
 	for range 2 {
 		if err := <-concurrentResults; err != nil {
-			t.Fatalf("concurrent ApplyMigrations() error = %v", err)
+			t.Fatalf("concurrent ApplyMigrationsWithPhases() error = %v", err)
 		}
 	}
 
@@ -220,8 +220,8 @@ func TestApplyMigrationsAttributesMigration46FailureAndRetries(t *testing.T) {
 		}
 	})
 
-	if _, err := ApplyMigrations(ctx, pool); err == nil {
-		t.Fatal("ApplyMigrations() error = nil, want migration-46 collision")
+	if _, err := ApplyMigrationsWithPhases(ctx, pool, nil); err == nil {
+		t.Fatal("ApplyMigrationsWithPhases() error = nil, want migration-46 collision")
 	} else {
 		if version := failedMigration(err); version != 46 {
 			t.Fatalf("failed migration = %d for error %v", version, err)
@@ -241,9 +241,9 @@ func TestApplyMigrationsAttributesMigration46FailureAndRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	retry, err := ApplyMigrations(ctx, pool)
+	retry, err := ApplyMigrationsWithPhases(ctx, pool, nil)
 	if err != nil {
-		t.Fatalf("ApplyMigrations() retry error = %v", err)
+		t.Fatalf("ApplyMigrationsWithPhases() retry error = %v", err)
 	}
 	latestVersion := available[len(available)-1].Version
 	if retry.CurrentVersion != latestVersion || len(retry.Applied) != len(available)-45 {
@@ -901,7 +901,7 @@ func TestMigration30UpgradesPendingMigration29PolicyWithoutChangingItsScope(t *t
 		t.Fatalf("pending migrations = %+v, want 30 and 31", pending)
 	}
 	if err := applyMigrationsThrough(ctx, pool, 31); err != nil {
-		t.Fatalf("ApplyMigrations(migration 30 upgrade) error = %v", err)
+		t.Fatalf("ApplyMigrationsWithPhases(migration 30 upgrade) error = %v", err)
 	}
 	if upgrade := inspectMigrationsThrough(t, ctx, pool, 31); upgrade.CurrentVersion != 31 || len(upgrade.Pending) != 0 {
 		t.Fatalf("migration 30/31 upgrade = %+v, want schema 31", upgrade)
@@ -976,7 +976,7 @@ func TestMigration15RejectsRefreshTokenUpgrade(t *testing.T) {
 	err = applyMigrationsThrough(ctx, pool, 15)
 	var postgresError *pgconn.PgError
 	if failedMigration(err) != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot upgrade connector refresh_token credentials") {
-		t.Fatalf("ApplyMigrations(refresh-token upgrade) error = %v, want explicit safe rejection", err)
+		t.Fatalf("ApplyMigrationsWithPhases(refresh-token upgrade) error = %v, want explicit safe rejection", err)
 	}
 	plan := inspectMigrationsThrough(t, ctx, pool, 15)
 	if plan.CurrentVersion != 14 || plan.LatestVersion != 15 || len(plan.Pending) != 1 || plan.Pending[0].Version != 15 {
@@ -1014,7 +1014,7 @@ func TestMigration15RejectsMixedRetainedKeyUpgrade(t *testing.T) {
 	err = applyMigrationsThrough(ctx, pool, 15)
 	var postgresError *pgconn.PgError
 	if failedMigration(err) != 15 || !errors.As(err, &postgresError) || postgresError.Code != "55000" || !strings.Contains(postgresError.Message, "cannot infer credential key authority") {
-		t.Fatalf("ApplyMigrations(mixed retained keys) error = %v, want explicit authority-inference rejection", err)
+		t.Fatalf("ApplyMigrationsWithPhases(mixed retained keys) error = %v, want explicit authority-inference rejection", err)
 	}
 	plan := inspectMigrationsThrough(t, ctx, pool, 15)
 	if plan.CurrentVersion != 14 || plan.LatestVersion != 15 || len(plan.Pending) != 1 || plan.Pending[0].Version != 15 {

@@ -35,7 +35,7 @@ func TestBrowserCatalogFoldersListsDirectVisibleSourcePhoto(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestBrowserCatalogFoldersPreservesUnfilteredSourceOrdinals(t *testing.T) {
 	for _, fixture := range fixtures {
 		stores = append(stores, fixture.store)
 	}
-	browser, err := NewBrowserCatalog(pool, stores)
+	browser, err := NewBrowserCatalogWithOptions(pool, stores, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestBrowserCatalogSelectiveFoldersDoNotEnumerateExcludedOrStaleSources(t *t
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

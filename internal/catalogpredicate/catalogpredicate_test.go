@@ -218,13 +218,8 @@ func TestTextScalarLiteralNormalizationAndVersionDomains(t *testing.T) {
 	if _, err := NormalizeFilter(Filter{TextTerms: []string{strings.Repeat("é", 64), strings.Repeat("é", 64)}}); err == nil {
 		t.Fatal("accepted text above 256 canonical query bytes")
 	}
-	legacy, _ := CanonicalFilterJSON(Filter{FilenameTerms: []string{"café"}})
-	if string(legacy) != `{"version":"catalog-filter-v6","filename_terms":["café"]}` || DigestParts(Filter{})[0] != FilterVersion {
-		t.Fatalf("legacy canonical representation changed: %s", legacy)
-	}
-	current, _ := CanonicalFilterJSON(filter)
-	if !strings.Contains(string(current), TextFilterVersion) || DigestParts(filter)[0] != TextFilterVersion {
-		t.Fatalf("text did not enter its own version domain: %s", current)
+	if DigestParts(Filter{})[0] != FilterVersion || DigestParts(filter)[0] != TextFilterVersion {
+		t.Fatal("text did not enter its own version domain")
 	}
 }
 

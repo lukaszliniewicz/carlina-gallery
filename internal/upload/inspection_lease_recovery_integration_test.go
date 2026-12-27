@@ -70,7 +70,7 @@ func newInspectionLeaseFixture(t *testing.T) inspectionLeaseFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploads, err := New(pool, ingestor)
+	uploads, err := NewWithOptions(pool, ingestor, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

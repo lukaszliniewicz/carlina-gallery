@@ -68,7 +68,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := New(pool, ingestor)
+	service, err := NewWithOptions(pool, ingestor, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if _, err := service.Cancel(ctx, owner, first.UploadID, "upload-integration-cancel"); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Cancel(inspecting) error = %v, want ErrUnsupported", err)
 	}
-	readyRaceService, err := New(pool, &readyRacingIngestor{delegate: ingestor, pool: pool})
+	readyRaceService, err := NewWithOptions(pool, &readyRacingIngestor{delegate: ingestor, pool: pool}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

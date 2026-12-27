@@ -71,7 +71,7 @@ func TestSchema54RejectsNewAndFencesHistoricalEmbeddingWorkPostgreSQL(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := catalog.NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -417,7 +417,7 @@ func TestAttachSourceCacheLocksBindingBeforeRevocationGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := source.NewCoordinator(sourceRepository, nil, nil, 1)
+	coordinator, err := source.NewCoordinatorWithOptions(sourceRepository, nil, nil, source.CoordinatorOptions{RemoteConcurrency: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

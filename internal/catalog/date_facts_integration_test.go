@@ -260,7 +260,7 @@ func TestBrowserCatalogProjectsClosedDateFactsWithoutChangingCaptureRanges(t *te
 	mustCatalogVisibilityExec(t, ctx, pool, `
 		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by)
 		VALUES ($1::uuid, $2::uuid, 'viewer', $2::uuid)`, unresolvedFixture.LibraryID, fixture.UserID)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestCaptureTimezonePolicyFencesOwnerSessionAndProjectsOnlyWhenActive(t *tes
 		t.Fatalf("active policy status = %+v, %v", active, err)
 	}
 
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -824,7 +824,7 @@ func TestCaptureTimezoneFrozenWorksetPublishesActiveAndPendingResults(t *testing
 	if frozenLateItems != 0 || pendingLateResults != 1 {
 		t.Fatalf("late fact frozen items=%d pending results=%d, want 0 and 1", frozenLateItems, pendingLateResults)
 	}
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

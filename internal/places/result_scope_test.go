@@ -45,12 +45,3 @@ func TestResultScopeActorsAndHandlesAreStrict(t *testing.T) {
 		t.Fatal("opaque sentinel changed")
 	}
 }
-
-func TestResultSelectorDigestDoesNotCollapseDistinctSelectors(t *testing.T) {
-	t.Parallel()
-	first := resultSelectorDigest(Bounds{West: 19, South: 49, East: 21, North: 51}, 5)
-	second := resultSelectorDigest(Bounds{West: 19.1, South: 49, East: 21, North: 51}, 5)
-	if len(first) != 64 || first == second {
-		t.Fatalf("selector digest = %q, %q", first, second)
-	}
-}

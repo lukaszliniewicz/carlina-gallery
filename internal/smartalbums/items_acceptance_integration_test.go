@@ -28,7 +28,7 @@ func TestSmartAlbumItemsParityAndCursorDomains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalog(fixture.Pool, []storage.ObjectStore{store})
+	browser, err := catalog.NewBrowserCatalogWithOptions(fixture.Pool, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestSmartAlbumItemsTagAndCaptureAuthorityRebinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalog(fixture.Pool, []storage.ObjectStore{store})
+	browser, err := catalog.NewBrowserCatalogWithOptions(fixture.Pool, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

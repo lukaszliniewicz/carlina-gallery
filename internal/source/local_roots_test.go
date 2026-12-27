@@ -378,8 +378,8 @@ func TestLocalRootManifestRejectsNonRegularFile(t *testing.T) {
 	if err := unix.Mkfifo(manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadLocalRoots(manifest); err == nil {
-		t.Fatal("LoadLocalRoots(FIFO manifest) error = nil")
+	if _, err := LoadLocalRootsWithOptions(manifest, LocalRootOptions{}); err == nil {
+		t.Fatal("LoadLocalRootsWithOptions(FIFO manifest) error = nil")
 	}
 }
 
@@ -483,7 +483,7 @@ func TestLocalRootsRejectOverlappingManagedDirectoryAndChangesFingerprint(t *tes
 		t.Fatal(err)
 	}
 	if _, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}, root); err == nil {
-		t.Fatal("LoadLocalRoots(overlap) error = nil")
+		t.Fatal("LoadLocalRootsWithOptions(overlap) error = nil")
 	}
 	first := localRootsForTest(t, root)
 	firstRoot, ok := first.Root("photos")
@@ -514,7 +514,7 @@ func TestLocalRootsAcceptsDisjointManagedDirectoryAfterBackingValidation(t *test
 	}
 	roots, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}, managed)
 	if err != nil {
-		t.Fatalf("LoadLocalRoots(disjoint managed directory) = %v", err)
+		t.Fatalf("LoadLocalRootsWithOptions(disjoint managed directory) = %v", err)
 	}
 	defer roots.Close() //nolint:errcheck
 }
@@ -523,7 +523,7 @@ func localRootsForTest(t *testing.T, root string) *LocalRoots {
 	t.Helper()
 	roots, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}})
 	if err != nil {
-		t.Fatalf("LoadLocalRoots() error = %v", err)
+		t.Fatalf("LoadLocalRootsWithOptions() error = %v", err)
 	}
 	return roots
 }
@@ -538,7 +538,7 @@ func localRootsWithManifest(t *testing.T, entries []LocalRootManifestEntry, mana
 	if err := os.WriteFile(manifest, document, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return LoadLocalRoots(manifest, managed...)
+	return LoadLocalRootsWithOptions(manifest, LocalRootOptions{}, managed...)
 }
 
 type mutableLocalRootHandle struct {
@@ -559,19 +559,11 @@ func (handle *mutableLocalRootHandle) listDirectories(string, int) ([]LocalEntry
 	return nil, nil
 }
 
-func (handle *mutableLocalRootHandle) validateDirectory(path string) (localDirectoryIdentity, error) {
-	if path == "/" || (handle.entry.IsCollection && path == handle.entry.Path) {
-		return "mutable-directory", nil
-	}
-	return "", ErrNotFound
-}
-
 func (handle *mutableLocalRootHandle) openDirectory(path string) (localRootHandle, localDirectoryIdentity, error) {
-	identity, err := handle.validateDirectory(path)
-	if err != nil {
-		return nil, "", err
+	if path == "/" || (handle.entry.IsCollection && path == handle.entry.Path) {
+		return handle, "mutable-directory", nil
 	}
-	return handle, identity, nil
+	return nil, "", ErrNotFound
 }
 
 func (handle *mutableLocalRootHandle) open(path string, expected LocalFilePin) (io.ReadCloser, LocalEntry, error) {

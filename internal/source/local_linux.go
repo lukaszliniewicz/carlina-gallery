@@ -182,19 +182,6 @@ func (root *linuxRootHandle) listDirectories(canonicalPath string, maximumEntrie
 	return result, nil
 }
 
-// validateDirectory is the no-enumeration typed-path authority check. Its
-// openat2 flags are exactly the local-root confinement boundary: a symlink,
-// magic link, mount crossing, replacement, or non-directory cannot become a
-// source root merely because a browser supplied its spelling.
-func (root *linuxRootHandle) validateDirectory(canonicalPath string) (localDirectoryIdentity, error) {
-	selected, identity, err := root.openDirectory(canonicalPath)
-	if err != nil {
-		return "", err
-	}
-	defer selected.close() //nolint:errcheck
-	return identity, nil
-}
-
 // openDirectory retains a descriptor rooted at the selected descendant. The
 // caller must close it after all descendant enumeration and hashing complete;
 // reopening the string path after this point would permit a rename race to

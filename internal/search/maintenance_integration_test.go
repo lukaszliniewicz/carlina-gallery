@@ -719,7 +719,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		coordinator, err := source.NewCoordinator(sourceRepo, nil, nil, 1)
+		coordinator, err := source.NewCoordinatorWithOptions(sourceRepo, nil, nil, source.CoordinatorOptions{RemoteConcurrency: 1})
 		if err != nil {
 			t.Fatal(err)
 		}

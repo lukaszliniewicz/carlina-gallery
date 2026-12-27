@@ -47,12 +47,23 @@ func TestPasswordConcurrencyIsContextBounded(t *testing.T) {
 
 func TestSessionPolicyBounds(t *testing.T) {
 	t.Parallel()
-	if err := validateSessionPolicy(DefaultSessionPolicy()); err != nil {
+	if err := validateSessionPolicy(validSessionPolicy()); err != nil {
 		t.Fatal(err)
 	}
-	invalid := DefaultSessionPolicy()
+	invalid := validSessionPolicy()
 	invalid.AbsoluteTimeout = invalid.IdleTimeout - time.Second
 	if err := validateSessionPolicy(invalid); err == nil {
 		t.Fatal("absolute timeout shorter than idle timeout accepted")
+	}
+}
+
+func validSessionPolicy() SessionPolicy {
+	return SessionPolicy{
+		IdleTimeout:         30 * time.Minute,
+		AbsoluteTimeout:     24 * time.Hour,
+		MapFilterTTL:        5 * time.Minute,
+		PasswordConcurrency: 2,
+		LoginFailureLimit:   5,
+		LoginLockDuration:   15 * time.Minute,
 	}
 }

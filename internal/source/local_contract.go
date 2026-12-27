@@ -155,7 +155,6 @@ type localRootHandle interface {
 	close() error
 	list(canonicalPath string, maximumEntries int) ([]LocalEntry, error)
 	listDirectories(canonicalPath string, maximumEntries int) ([]LocalEntry, error)
-	validateDirectory(canonicalPath string) (localDirectoryIdentity, error)
 	openDirectory(canonicalPath string) (localRootHandle, localDirectoryIdentity, error)
 	open(canonicalPath string, expected LocalFilePin) (io.ReadCloser, LocalEntry, error)
 }
