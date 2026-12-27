@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,8 +29,11 @@ func TestOnlyOneFirstAdministratorIsCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counting := &bootstrapCountingPasswordHasher{delegate: hasher}
-	repository, err := New(pool, counting, bootstrapIntegrationSessionPolicy())
+	counting := &countingPasswordHasher{delegate: hasher}
+	repository, err := New(pool, counting, SessionPolicy{
+		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
+		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,4 +113,18 @@ func TestOnlyOneFirstAdministratorIsCreated(t *testing.T) {
 	if needed, err := repository.NeedsAdministrator(ctx); err != nil || needed {
 		t.Fatalf("the gallery has an administrator: %t, %v", needed, err)
 	}
+}
+
+type countingPasswordHasher struct {
+	delegate  PasswordHasher
+	hashCalls atomic.Int64
+}
+
+func (hasher *countingPasswordHasher) Hash(password []byte) (string, error) {
+	hasher.hashCalls.Add(1)
+	return hasher.delegate.Hash(password)
+}
+
+func (hasher *countingPasswordHasher) Verify(password []byte, encoded string) (bool, error) {
+	return hasher.delegate.Verify(password, encoded)
 }

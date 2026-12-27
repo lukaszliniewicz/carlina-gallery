@@ -28,14 +28,6 @@ var (
 	ErrRateLimited           = errors.New("identity operation is rate limited")
 	ErrFlowExpired           = errors.New("identity flow has expired")
 	ErrUnlinkedIdentity      = errors.New("external identity is not linked")
-	// ErrBootstrapUnavailable deliberately covers an unknown, expired,
-	// consumed, cross-wired, or attempt-exhausted proof/session. Bootstrap
-	// tokens are bearer credentials, so callers must not learn which case
-	// matched.
-	ErrBootstrapUnavailable = errors.New("bootstrap credential is unavailable")
-	// ErrBootstrapPending tells the local operator that a live proof already
-	// exists and must be explicitly rotated. It contains no proof identifier.
-	ErrBootstrapPending = errors.New("a bootstrap proof is already pending")
 )
 
 const (
@@ -166,57 +158,6 @@ type BootstrapInput struct {
 	DisplayName string
 	Email       string
 	Password    []byte
-}
-
-// BootstrapState is the non-secret browser projection of a bootstrap claim.
-// It intentionally never includes a proof or cookie identifier.
-type BootstrapState string
-
-const (
-	BootstrapStateClaimed BootstrapState = "claimed"
-	BootstrapStateExpired BootstrapState = "expired"
-	BootstrapStateClosed  BootstrapState = "closed"
-)
-
-// IssuedBootstrapProof contains the one-time proof shown only to the local
-// operator when it is first issued or explicitly rotated. Proof must never be
-// stored, logged, or returned again after this call.
-type IssuedBootstrapProof struct {
-	Proof     string
-	ExpiresAt time.Time
-}
-
-// BootstrapProofVerificationState is the closed, local-service projection of
-// a protected bootstrap-proof artifact. It deliberately omits the proof,
-// proof hash, identifier, and ledger history.
-type BootstrapProofVerificationState string
-
-const (
-	BootstrapProofVerificationUsable  BootstrapProofVerificationState = "usable"
-	BootstrapProofVerificationPending BootstrapProofVerificationState = "pending"
-	BootstrapProofVerificationClosed  BootstrapProofVerificationState = "closed"
-)
-
-// BootstrapProofVerification is used only by the protected setup recovery
-// bridge to decide whether an already-written local artifact remains usable.
-// It is not a browser or general status API.
-type BootstrapProofVerification struct {
-	State BootstrapProofVerificationState
-}
-
-// BootstrapClaim contains the one-time browser cookie minted after a proof is
-// claimed. Cookie must be put directly into a protected cookie and never be
-// written to a log, URL, or browser storage.
-type BootstrapClaim struct {
-	Cookie    string
-	ExpiresAt time.Time
-}
-
-// BootstrapStatus lets the HTTP layer resume a claimed bootstrap flow after a
-// process restart without exposing token or database state.
-type BootstrapStatus struct {
-	State     BootstrapState
-	ExpiresAt *time.Time
 }
 
 type CreateLocalUserInput struct {
