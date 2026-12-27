@@ -111,6 +111,7 @@
       <dd>{photo.name}</dd>
       <dd>{measures(photo, details?.file.size)}</dd>
       {#if details?.file.folder}<dd>{#if details.file.source}{`${details.file.source}, `}{/if}<a href="/folders/{details.file.folder.id}">{details.file.folder.path}</a></dd>{/if}
+      {#if details?.may.no_download}<dd>{t.photo.noDownload}</dd>{/if}
     </div>
     {#if library}
       <div>

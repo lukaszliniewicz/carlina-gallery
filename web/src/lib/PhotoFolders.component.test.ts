@@ -49,7 +49,8 @@ describe('folders with photos', () => {
               skipped: [{ reason: 'unsupported', count: 5012, examples: ['Holidays/film.mov', 'notes.txt'] }, { reason: 'empty', count: 1, examples: ['a.jpg'] }]
             }
           },
-          { ...source, id: uuid(402), root_path: '/', status: { ...source.status, unavailable: { since: '2024-03-02T09:00:00Z', reason: 'folder_empty' } } }
+          { ...source, id: uuid(402), root_path: '/', status: { ...source.status, unavailable: { since: '2024-03-02T09:00:00Z', reason: 'folder_empty' } } },
+          { ...source, id: uuid(403), root_path: '/Garden', status: { ...source.status, paused: true } }
         ]
       }
     });
@@ -66,6 +67,10 @@ describe('folders with photos', () => {
     const all = within(screen.getByRole('listitem', { name: 'Family archive' }));
     expect(all.getByText(/^Not available since 2 March 2024 at/)).toBeTruthy();
     expect(all.getByText(/a drive is not connected\. The photos that are already here stay visible\./)).toBeTruthy();
+
+    const garden = within(screen.getByRole('listitem', { name: 'Garden' }));
+    expect(garden.getByText(/^The account of the person who added this folder is switched off\. The photos/)).toBeTruthy();
+    expect(garden.queryByRole('button', { name: 'Look now' })).toBeNull();
   });
 
   it('names the photos that failed and tries them again', async () => {

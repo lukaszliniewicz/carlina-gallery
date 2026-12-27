@@ -91,6 +91,7 @@
         </span>
       </label>
 
+      {#if ownNetwork && /^http:/i.test(server.url)}<p class="form-message notice">{t.nextcloudServer.notEncrypted}</p>{/if}
       {#if moves}
         <p class="form-message notice">{t.nextcloudServer.moves(saved!.accounts)}</p>
       {:else if turnsOff}

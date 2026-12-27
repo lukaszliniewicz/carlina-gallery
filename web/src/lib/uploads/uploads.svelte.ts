@@ -20,8 +20,8 @@ export class Upload {
 
 const problems: Record<number, Problem> = { 401: 'signed_out', 403: 'not_allowed', 404: 'not_allowed', 409: 'exists', 413: 'too_large', 422: 'no_photo' };
 
-/** What another try can help with: no connection, too much to do, and trouble on the server. */
-const passes = (error: unknown) => error instanceof APIError && (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500);
+/** What another try can help with: a connection that broke, too much to do, and trouble on the server. */
+const passes = (error: unknown) => error instanceof APIError && (error.status === 0 || error.code === 'upload_interrupted' || error.status === 408 || error.status === 429 || error.status >= 500);
 
 const pause = (milliseconds: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   const ends = setTimeout(resolve, milliseconds);

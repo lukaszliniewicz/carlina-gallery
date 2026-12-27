@@ -8,7 +8,7 @@
   import { untrack } from 'svelte';
   import { innerWidth } from 'svelte/reactivity/window';
   import { keepTrying } from '../keep-trying';
-  import { act, only, originalOf } from '../photos/actions';
+  import { act, download, only, originalOf } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
   import Asking, { type Question } from '../photos/Asking.svelte';
   import type { Change } from '../photos/changes';
@@ -126,6 +126,12 @@
     if (target && (await act(list, target, [change], said))) await changed();
   }
 
+  function save(event: MouseEvent) {
+    if (session.seesAllPlaces()) return; // The link itself is enough.
+    event.preventDefault();
+    if (target) void download(target);
+  }
+
   const favourite = () => photo && run({ favourite: !photo.favourite });
   const trash = () => (trashed ? run({ restore: true }, t.done.restore) : role !== 'viewer' && run({ trash: true }, t.done.trash));
 
@@ -201,7 +207,7 @@
           aria-pressed={photo.favourite} onclick={favourite}
         ><Icon name="heart" /></button>
         <button type="button" aria-label={t.actions.albumLong} title={t.actions.albumLong} onclick={() => (asking = 'album')}><Icon name="album" /></button>
-        <a href={originalOf(photo.id)} download aria-label={t.photo.download} title={t.photo.download}><Icon name="download" /></a>
+        <a href={originalOf(photo.id)} download onclick={save} aria-label={t.photo.download} title={t.photo.download}><Icon name="download" /></a>
       {/if}
       <button
         type="button" aria-label={t.photo.details} title={t.photo.details} aria-pressed={withDetails}

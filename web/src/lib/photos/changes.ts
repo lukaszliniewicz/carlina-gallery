@@ -22,7 +22,7 @@ export type Change =
   | { trash: true }
   | { restore: true };
 
-export type Refusal = 'gone' | 'not_allowed' | 'not_yours' | 'other_nextcloud' | 'other_library' | 'new_tag' | 'read_only' | 'busy';
+export type Refusal = 'gone' | 'not_allowed' | 'not_yours' | 'other_nextcloud' | 'other_library' | 'new_tag' | 'read_only' | 'not_in_trash' | 'busy' | 'changed_since';
 
 export type Outcome = {
   changed: number;
@@ -56,7 +56,7 @@ export const summaryOf = (which: Which, signal?: AbortSignal) =>
 
 /** The address of a ZIP file with the originals. It works once. */
 export const archive = (which: Which) =>
-  ask<{ address?: string; photos: number; unavailable?: number }>('/api/v1/photos/archive', { method: 'POST', body: which });
+  ask<{ address?: string; photos: number; unavailable?: number; place_withheld?: number }>('/api/v1/photos/archive', { method: 'POST', body: which });
 
 export type Suggestion = {
   /** `meaning` is the text itself, for photos that show it. It comes where the gallery can search for that. */
@@ -90,7 +90,7 @@ export function applied(photo: Photo, change: Change, { selection }: Question): 
 /** What this person has moved to the trash or back, as far as it is not simply done. */
 export type Moves = {
   pending: number;
-  problems: { photo: Photo; tried: 'trash' | 'restore'; reason: 'refused' | 'busy' | 'not_allowed' | 'unknown' | 'failed'; at: string }[];
+  problems: { photo: Photo; tried: 'trash' | 'restore'; reason: 'refused' | 'busy' | 'no_trash' | 'not_allowed' | 'unknown' | 'failed'; at: string }[];
 };
 
 export const moves = (signal?: AbortSignal) => ask<Moves>('/api/v1/photos/trash/problems', { signal });

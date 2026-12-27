@@ -8,6 +8,8 @@ export type SourceStatus = {
   checking?: { folders_left: number };
   checked_at?: string;
   unavailable?: { since: string; reason: string };
+  /** The account of whoever added it is switched off. */
+  paused?: boolean;
   photos: number;
   waiting: number;
   failed: number;

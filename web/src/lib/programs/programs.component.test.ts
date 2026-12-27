@@ -111,5 +111,21 @@ describe('what programs have done', () => {
     await user.click(screen.getByRole('button', { name: /^Undo/ }));
     expect(await screen.findByText('Undone')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('says what an undo has left as it is, and keeps what can follow later', async () => {
+    const user = userEvent.setup();
+    server.on('GET /api/v1/changes', { changes: [deed({}), deed({ id: 'e', change: { trash: true } } as Partial<Deed>)] });
+    server.on('POST /api/v1/changes/d/undo', { changed: 22, unchanged: 0, refused: ['1', '2'].map((id) => ({ id, reason: 'changed_since' })), refused_total: 2, pending: false });
+    server.on('POST /api/v1/changes/e/undo', { changed: 23, unchanged: 0, refused: [{ id: '3', reason: 'busy' }], refused_total: 1, pending: true });
+    render(Programs);
+    const [first, second] = await screen.findAllByRole('button', { name: /^Undo/ });
+    await user.click(first);
+    expect(await screen.findByText('Undone')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Somebody has changed 2 photos again since then, and that stays.');
+    await user.click(second);
+    expect(await screen.findByText(/still being moved, so 1 photo could not/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Undo/ })).toHaveLength(1);
   });
 });

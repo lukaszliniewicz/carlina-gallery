@@ -2,6 +2,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { APIError } from '../auth';
+  import { refusalWords } from '../photos/refusals';
   import { locale, t } from '../text';
   import Picture from '../ui/Picture.svelte';
   import { deeds, takeBack, type Deed } from './api';
@@ -12,6 +13,8 @@
   let busy = $state('');
   /** What went wrong, and with which deed. Without one, the list could not be loaded. */
   let problem = $state.raw<{ id?: string; text: string }>();
+  /** What an undo has left as it was, by the deeds. */
+  let left = $state.raw<Record<string, string>>({});
 
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -32,8 +35,11 @@
     busy = id;
     problem = undefined;
     try {
-      await takeBack(id);
-      known = known?.map((deed) => (deed.id === id ? { ...deed, undo: 'done' } : deed));
+      const { refused, refused_total } = await takeBack(id);
+      const reasons = refused.map(({ reason }) => reason);
+      left = { ...left, [id]: refused_total ? refusalWords(reasons, refused_total) : '' };
+      // Photos on their way to the trash or back can follow later.
+      if (!reasons.includes('busy')) known = known?.map((deed) => (deed.id === id ? { ...deed, undo: 'done' } : deed));
     } catch (error) {
       problem = { id, text: error instanceof APIError && error.status === 409 ? t.programs.notUndone : t.done.problem };
     } finally {
@@ -61,6 +67,7 @@
               {#each deed.sample as photo (photo.id)}<a href="/photo/{photo.id}"><Picture {photo} width={64} alt={photo.name} /></a>{/each}
             </div>
           {/if}
+          {#if left[deed.id]}<p class="form-message" role="status">{left[deed.id]}</p>{/if}
           {#if problem?.id === deed.id}<p class="form-message error" role="alert">{problem.text}</p>{/if}
         </li>
       {/each}

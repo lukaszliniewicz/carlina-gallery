@@ -72,7 +72,7 @@
               {/if}
               {#if landmarks.length}<p>{t.descriptions.details.landmarks}: {landmarks.join(', ')}</p>{/if}
               {#if text}<p class="text">{t.descriptions.textIn}: {text}</p>{/if}
-              {#if reason}<p>{reason}</p>{/if}
+              {#if reason}<p>{t.descriptions.reasons[reason] ?? reason}</p>{/if}
               {#if model && at}<p class="quiet">{model}, {time.format(new Date(at))}</p>{/if}
             </div>
           </li>

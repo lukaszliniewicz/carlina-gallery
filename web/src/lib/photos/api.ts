@@ -114,7 +114,7 @@ export type Details = {
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
   added_by?: string;
-  may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean; /** There are others that look like it. */ like?: boolean };
+  may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean; no_download?: 'place_withheld'; /** There are others that look like it. */ like?: boolean };
 };
 
 export const detailsOf = (id: string, signal?: AbortSignal) =>
