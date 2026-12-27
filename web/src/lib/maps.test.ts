@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  boundsOf,
+  findPhotoArea,
   getMap,
   getMapViewport,
   mapFont,
@@ -33,14 +33,33 @@ describe('map API client', () => {
     const layers = [{}, { layout: { 'text-font': ['get', 'font'] } }, { layout: { 'text-font': ['Noto Sans Italic'] } }, { layout: { 'text-font': ['Noto Sans Regular'] } }];
     expect(mapFont(layers)).toEqual(['Noto Sans Regular']);
     expect(mapFont(layers.slice(0, 3))).toEqual(['Noto Sans Italic']);
+    expect(mapFont([{ layout: { 'text-font': ['noto_sans_regular'] } }])).toEqual(['noto_sans_regular']);
     expect(mapFont([])).toEqual(['Open Sans Regular', 'Arial Unicode MS Regular']);
   });
 
-  it('finds the area that contains all photos', () => {
-    const at = (longitude: number, latitude: number) =>
-      ({ geometry: { type: 'Point', coordinates: [longitude, latitude] } }) as MapFeature;
-    expect(boundsOf([at(19, 50), at(-3, 55), at(21, 38)])).toEqual([-3, 38, 21, 55]);
-    expect(boundsOf([])).toBeNull();
+  it('finds the area that contains all photos, also those of a group', async () => {
+    const at = (longitude: number, latitude: number, count = 1) => ({
+      type: 'Feature', id: `${longitude},${latitude}`, geometry: { type: 'Point', coordinates: [longitude, latitude] },
+      properties: { kind: count > 1 ? 'cluster' : 'photo', count, precision: 'exact' }
+    }) satisfies MapFeature;
+    const answers = (...pages: { features: MapFeature[]; truncated?: boolean }[]): Fetcher => async (input) => {
+      const zoom = Number(new URL(String(input), 'http://gallery.test').searchParams.get('zoom'));
+      return Response.json({
+        type: 'FeatureCollection', contract_version: 'places-v1', zoom, bounds: [-180, -85, 180, 85],
+        truncated: false, ...pages[zoom === 3 ? 0 : 1]
+      });
+    };
+
+    // Two photos 10 degrees apart are one group on a map of the world. Its middle is near neither.
+    const near = await findPhotoArea('token', answers({ features: [at(15, 50, 2)] }, { features: [at(10, 50), at(20, 50)] }));
+    expect(near).toEqual({ west: 10, south: 50, east: 20, north: 50 });
+
+    const wide = await findPhotoArea('token', answers({ features: [at(15, 50, 9)] }, { features: [], truncated: true }));
+    expect(wide!.west).toBeLessThan(10);
+    expect(wide!.east).toBeGreaterThan(20);
+
+    expect(await findPhotoArea('token', answers({ features: [] }))).toBeNull();
+    expect(await findPhotoArea('token', answers({ features: [at(1, 1)], truncated: true }))).toBeNull();
   });
 
   it('sends the short-lived filter in a header and validates GeoJSON', async () => {

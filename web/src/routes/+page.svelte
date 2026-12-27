@@ -192,6 +192,8 @@
   let searchMessage = $state('');
   /** The map setting links to Places with a full page load, because a new map server needs a new content policy. */
   let opensPlaces = false;
+  // The browser may only load a map from the server that was chosen when the page was loaded.
+  let mapServerChanged = false;
   let catalogURLReady = false;
   const placesWorkspace = createPlacesWorkspaceController();
 
@@ -403,8 +405,7 @@
       }
       const session = await getSession();
       if (session.authenticated) {
-        adoptAuthenticatedSession(session);
-        if (opensPlaces) await selectView('places');
+        authenticated(session);
       } else {
         const isNew = await administratorNeeded();
         clearPlacesWorkspace();
@@ -423,6 +424,10 @@
   }
 
   async function selectView(view: NavigationID | ViewID) {
+    if (view === 'places' && mapServerChanged) {
+      window.location.assign('/?view=places');
+      return;
+    }
     if (view === 'albums' && !albumsEnabled) return;
     if (view === 'trash' && !trashViewEnabled) return;
     if (view === 'favourites') {
@@ -593,6 +598,9 @@
 
   function authenticated(session: AuthenticatedSession) {
     adoptAuthenticatedSession(session);
+    if (!opensPlaces) return;
+    opensPlaces = false;
+    void selectView('places');
   }
 
   function adoptAuthenticatedSession(session: AuthenticatedSession) {
@@ -1159,7 +1167,7 @@
       {:else if currentView === 'nextcloud-origins' && auth && auth.user.system_role === 'admin' && nextcloudOriginSettingsEnabled}
         <NextcloudOriginSettings {auth} {nextcloudOriginSettingsEnabled} />
       {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
-        <MapSettings {auth} />
+        <MapSettings {auth} onsaved={() => (mapServerChanged = true)} />
       {:else if currentView === 'trash' && authState === 'authenticated' && auth && trashViewEnabled}
         <TrashView
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}

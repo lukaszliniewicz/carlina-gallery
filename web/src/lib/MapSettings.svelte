@@ -3,7 +3,7 @@
   import { APIError, type AuthenticatedSession } from './auth';
   import { getMap, OPEN_FREE_MAP_STYLE, saveMap } from './maps';
 
-  let { auth }: { auth: AuthenticatedSession } = $props();
+  let { auth, onsaved }: { auth: AuthenticatedSession; onsaved?: () => void } = $props();
 
   let choice = $state<'free' | 'own' | 'none'>();
   let address = $state('');
@@ -34,6 +34,7 @@
     try {
       await saveMap(style, auth.csrf_token);
       saved = true;
+      onsaved?.();
     } catch (error) {
       problem = error instanceof APIError && error.code === 'invalid_map_style'
         ? 'This address cannot be used. Enter it in full, starting with https://'

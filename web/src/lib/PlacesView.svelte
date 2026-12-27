@@ -11,7 +11,7 @@
   import { formatCaptureMetadata } from './capture-facts';
   import { formatsForRecipe, initialRequestFormats, nextFallbackFormat } from './derivative-renditions';
   import {
-    boundsOf,
+    findPhotoArea,
     getMap,
     getMapViewport,
     mapFont,
@@ -234,16 +234,17 @@
               incompleteMap = true;
             });
             installPhotoLayers(activeMap);
-            if (!initialRestore) await showAllPhotos(activeMap, signal);
-            if (signal.aborted || componentDisposed || map !== activeMap) return;
             mapState = 'ready';
             message = filterToken || getFilterToken
               ? 'Looking for photos…'
               : 'Sign in to see your photos.';
-            if (filterToken || getFilterToken) void refreshViewport();
-            activeMap.on('moveend', () => {
-              if (filterToken || getFilterToken) void refreshViewport();
-            });
+            if (!filterToken && !getFilterToken) return;
+            activeMap.on('moveend', () => void refreshViewport());
+            // The map is there, so a slow answer here must not count as one that does not load.
+            void (async () => {
+              if (!initialRestore && await showAllPhotos(activeMap, initializationController.signal)) return;
+              if (!componentDisposed && map === activeMap) void refreshViewport();
+            })();
           },
           { signal: initializationController.signal }
         );
@@ -270,17 +271,22 @@
       }
     }
 
-    /** Starts with the part of the world where the photos are. */
-    async function showAllPhotos(activeMap: MapLibreMap, signal: AbortSignal) {
+    /** Goes to the part of the world where the photos are, unless somebody has moved the map already. */
+    async function showAllPhotos(activeMap: MapLibreMap, signal: AbortSignal): Promise<boolean> {
+      let moved = false;
+      activeMap.once('movestart', () => (moved = true));
       try {
         const token = getFilterToken ? await getFilterToken(false, signal) : filterToken;
-        if (!token) return;
-        const world = { west: -180, south: -85, east: 180, north: 85 };
-        const area = boundsOf((await getMapViewport(token, world, 0, fetch, signal)).features);
-        const camera = area && activeMap.cameraForBounds(area, { padding: 60, maxZoom: 10 });
-        if (camera) activeMap.jumpTo(camera);
+        const area = token ? await findPhotoArea(token, fetch, signal) : null;
+        if (moved) return true;
+        if (!area || componentDisposed || map !== activeMap) return false;
+        const camera = activeMap.cameraForBounds([area.west, area.south, area.east, area.north], { padding: 60, maxZoom: 10 });
+        if (!camera) return false;
+        activeMap.jumpTo(camera);
+        return true;
       } catch {
         // The world view that is already there will do.
+        return false;
       }
     }
 

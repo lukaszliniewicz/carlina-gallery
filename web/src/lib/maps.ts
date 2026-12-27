@@ -69,21 +69,55 @@ async function mapChoice(response: Response): Promise<MapChoice> {
   return payload as MapChoice;
 }
 
+// A style can also work a font out, for example with ['get', 'font'].
+const expressions = ['get', 'var', 'concat', 'string', 'to-string', 'upcase', 'downcase', 'coalesce', 'global-state', 'config'];
+
 /** The labels on photo markers need a font that the map's own server offers. */
 export function mapFont(layers: { layout?: object }[]): string[] {
   const fonts = layers
     .map(({ layout }): unknown => (layout as Record<string, unknown> | undefined)?.['text-font'])
     .filter((font): font is string[] =>
-      Array.isArray(font) && font.every((name) => typeof name === 'string') && /^[A-Z]/.test(font[0]));
+      Array.isArray(font) && font.every((name) => typeof name === 'string') && font.length > 0 && !expressions.includes(font[0]));
   return fonts.find(([name]) => !name.includes('Italic')) ?? fonts[0] ?? ['Open Sans Regular', 'Arial Unicode MS Regular'];
 }
 
-/** The smallest area that contains all features, as [west, south, east, north]. */
-export function boundsOf(features: MapFeature[]): [number, number, number, number] | null {
+// The server puts photos into one group that are at most this far apart on the screen.
+const GROUP_PIXELS = 60;
+const TILE_PIXELS = 256;
+
+/**
+ * An area that contains all photos behind the features. A group only says where
+ * its middle is, so its photos can be up to the size of a group away from there.
+ */
+function photoArea(features: MapFeature[], zoom: number): RawMapBounds | null {
   if (!features.length) return null;
-  const longitudes = features.map((feature) => feature.geometry.coordinates[0]);
-  const latitudes = features.map((feature) => feature.geometry.coordinates[1]);
-  return [Math.min(...longitudes), Math.min(...latitudes), Math.max(...longitudes), Math.max(...latitudes)];
+  const group = (360 / 2 ** zoom) * (GROUP_PIXELS / TILE_PIXELS);
+  const area = { west: 180, south: MAX_MERCATOR_LATITUDE, east: -180, north: -MAX_MERCATOR_LATITUDE };
+  for (const { geometry: { coordinates: [longitude, latitude] }, properties } of features) {
+    const margin = properties.kind === 'cluster' ? group : 0;
+    area.west = Math.min(area.west, longitude - margin);
+    area.south = Math.min(area.south, latitude - margin);
+    area.east = Math.max(area.east, longitude + margin);
+    area.north = Math.max(area.north, latitude + margin);
+  }
+  return {
+    west: Math.max(area.west, -180), south: Math.max(area.south, -MAX_MERCATOR_LATITUDE),
+    east: Math.min(area.east, 180), north: Math.min(area.north, MAX_MERCATOR_LATITUDE)
+  };
+}
+
+/** The part of the world where the photos are, or null if there are none. */
+export async function findPhotoArea(filterToken: string, fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<RawMapBounds | null> {
+  let area: RawMapBounds | null = null;
+  // The second look has smaller groups and therefore tells more exactly.
+  for (const zoom of [3, 8]) {
+    const world = { west: -180, south: -85, east: 180, north: 85 };
+    const { features, truncated } = await getMapViewport(filterToken, area ?? world, zoom, fetcher, signal);
+    if (truncated) break;
+    area = photoArea(features, zoom);
+    if (!area) break;
+  }
+  return area;
 }
 
 export async function getMapViewport(

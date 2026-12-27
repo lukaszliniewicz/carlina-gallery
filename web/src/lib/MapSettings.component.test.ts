@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import MapSettings from './MapSettings.svelte';
 import { OPEN_FREE_MAP_STYLE } from './maps';
 import { fakeServer } from '../test/fake-server';
@@ -10,8 +10,9 @@ const settingPath = '/api/v1/admin/settings/map';
 
 function show(current: string, answer: unknown = { style_url: '' }) {
   const server = fakeServer({ 'GET /api/v1/maps/config': { style_url: current }, [`PUT ${settingPath}`]: answer });
-  render(MapSettings, { auth: session() });
-  return { server, user: userEvent.setup() };
+  const onsaved = vi.fn();
+  render(MapSettings, { auth: session(), onsaved });
+  return { server, onsaved, user: userEvent.setup() };
 }
 
 describe('map setting', () => {
@@ -24,7 +25,7 @@ describe('map setting', () => {
   });
 
   it('saves the free map with two clicks and links to it', async () => {
-    const { server, user } = show('');
+    const { server, onsaved, user } = show('');
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('radio', { name: /No map/ }).checked).toBe(true));
 
     await user.click(screen.getByRole('radio', { name: /OpenFreeMap/ }));
@@ -32,6 +33,7 @@ describe('map setting', () => {
 
     const link = await screen.findByRole('link', { name: 'Open the map' });
     expect(link.getAttribute('href')).toBe('/?view=places');
+    expect(onsaved).toHaveBeenCalledOnce();
     expect(server.requests.filter((r) => r.method === 'PUT').map((r) => r.body)).toEqual([{ style_url: OPEN_FREE_MAP_STYLE }]);
   });
 

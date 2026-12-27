@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -48,6 +49,11 @@ func (chosen Map) Validate() error {
 	}
 	if (parsed.Scheme != "https" && parsed.Scheme != "http") || !hostPattern.MatchString(parsed.Host) {
 		return ErrInvalidStyle
+	}
+	if port := parsed.Port(); port != "" {
+		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
+			return ErrInvalidStyle
+		}
 	}
 	return nil
 }

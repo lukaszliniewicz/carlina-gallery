@@ -522,4 +522,12 @@ test('an administrator chooses a map and Places shows it', async ({ page }, test
   await choose(/No map/);
   await page.goto('/?view=places');
   await expect(page.getByRole('button', { name: 'Choose a map', exact: true })).toBeVisible();
+
+  // This page was loaded without a map server, so the browser would refuse the new one.
+  await choose(/OpenFreeMap/);
+  await page.getByRole('navigation').getByRole('button', { name: 'Places', exact: true }).click();
+  await expect(page.locator('.maplibregl-canvas')).toBeVisible();
+  await expect(page.locator('.map-state')).toBeHidden();
+  expect(blocked).toEqual([]);
+  await choose(/No map/);
 });
