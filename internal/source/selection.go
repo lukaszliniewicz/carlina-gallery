@@ -115,62 +115,46 @@ type CompiledSelection struct {
 	rules      []compiledSelectionRule
 }
 
-// NormalizeSelectionPath validates an NFC canonical root-relative path.
-// Whitespace is intentionally preserved: source paths such as "/ Photos" and
-// "/Photos " are distinct filesystem/DAV names rather than input decoration.
+// NormalizeSelectionPath checks a root-relative path and drops the slash at its
+// end. Names stay as they are, because "/ Photos" and "/Photos " are distinct
+// folders and no input decoration.
 func NormalizeSelectionPath(value string) (string, error) {
-	if !utf8.ValidString(value) || value == "" || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") {
-		return "", fmt.Errorf("%w: selection path must be valid UTF-8 and root-relative", ErrInvalidInput)
-	}
-	if strings.Contains(value, "\\") || strings.ContainsRune(value, 0) {
-		return "", fmt.Errorf("%w: selection path contains a forbidden character", ErrInvalidInput)
-	}
-	if value != "/" {
-		value = strings.TrimSuffix(value, "/")
+	if !utf8.ValidString(value) || len(value) > maximumSelectionPathBytes || !strings.HasPrefix(value, "/") ||
+		strings.ContainsRune(value, 0) {
+		return "", fmt.Errorf("%w: selection path must be root-relative valid UTF-8 of at most %d bytes", ErrInvalidInput, maximumSelectionPathBytes)
 	}
 	if value == "/" {
-		return "/", nil
+		return value, nil
 	}
-	segments := strings.Split(strings.TrimPrefix(value, "/"), "/")
-	for index, segment := range segments {
+	value = strings.TrimSuffix(value, "/")
+	for _, segment := range strings.Split(value[1:], "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", fmt.Errorf("%w: selection path contains an invalid segment", ErrInvalidInput)
 		}
-		if containsSelectionControl(segment) {
-			return "", fmt.Errorf("%w: selection path contains a control character", ErrInvalidInput)
-		}
-		segments[index] = norm.NFC.String(segment)
 	}
-	canonical := "/" + strings.Join(segments, "/")
-	if len(canonical) > maximumSelectionPathBytes {
-		return "", fmt.Errorf("%w: canonical selection path exceeds %d bytes", ErrInvalidInput, maximumSelectionPathBytes)
-	}
-	return canonical, nil
+	return value, nil
 }
 
-// RootRelativeSelectionPath converts a canonical DAV absolute path into its
-// canonical path relative to canonicalRoot. The root itself becomes "/"; a
-// descendant keeps a leading slash. It never accepts lexical prefix matches
-// such as /Photos-old under /Photos.
-func RootRelativeSelectionPath(canonicalRoot, canonicalAbsolute string) (string, error) {
-	root, err := nextcloud.NormalizeDAVPath(canonicalRoot)
-	if err != nil || root != canonicalRoot {
-		return "", fmt.Errorf("%w: source root is not a canonical DAV path", ErrInvalidInput)
-	}
-	absolute, err := nextcloud.NormalizeDAVPath(canonicalAbsolute)
-	if err != nil || absolute != canonicalAbsolute {
-		return "", fmt.Errorf("%w: source path is not a canonical DAV path", ErrInvalidInput)
+// RootRelativeSelectionPath gives the place of a file below the chosen folder.
+// The folder itself becomes "/". It never accepts lexical prefix matches such as
+// /Photos-old under /Photos.
+func RootRelativeSelectionPath(root, absolute string) (string, error) {
+	for _, value := range []string{root, absolute} {
+		if canonical, err := nextcloud.NormalizeDAVPath(value); err != nil || canonical != value {
+			return "", fmt.Errorf("%w: source path is not a canonical DAV path", ErrInvalidInput)
+		}
 	}
 	if root == "/" {
-		return NormalizeSelectionPath(absolute)
+		return absolute, nil
 	}
 	if absolute == root {
 		return "/", nil
 	}
-	if !strings.HasPrefix(absolute, root+"/") {
+	relative := strings.TrimPrefix(absolute, root)
+	if relative == absolute || relative[0] != '/' {
 		return "", fmt.Errorf("%w: source path is outside its configured root", ErrInvalidInput)
 	}
-	return NormalizeSelectionPath(strings.TrimPrefix(absolute, root))
+	return relative, nil
 }
 
 // CompileSelection validates and canonicalizes a source-selection definition.
@@ -259,7 +243,8 @@ func (selection *CompiledSelection) Decide(candidate string) (SelectionDecision,
 	if err != nil {
 		return SelectionDecision{}, err
 	}
-	comparison := canonical
+	// A rule applies to a name however its accents are written.
+	comparison := norm.NFC.String(canonical)
 	if selection.definition.CaseMode == SelectionCaseFolded {
 		comparison = foldSelectionString(comparison)
 	}
@@ -313,7 +298,7 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 	pattern := input.Pattern
 	switch matcher {
 	case SelectionMatchExact, SelectionMatchPrefix:
-		pattern, err = NormalizeSelectionPath(pattern)
+		pattern, err = NormalizeSelectionPath(norm.NFC.String(pattern))
 	case SelectionMatchGlob:
 		pattern, err = normalizeSelectionGlob(pattern)
 	case SelectionMatchRegex:
@@ -344,7 +329,7 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 	case SelectionMatchGlob:
 		compiled.regex, err = compileSelectionGlob(pattern)
 	case SelectionMatchRegex:
-		compiled.regex, err = regexp.Compile(pattern)
+		compiled.regex, err = regexp.Compile("(?s)" + pattern) // a name can contain a line break
 	}
 	if err != nil {
 		return SelectionRule{}, compiledSelectionRule{}, fmt.Errorf("%w: selection %s pattern is invalid: %v", ErrInvalidInput, matcher, err)
@@ -417,7 +402,7 @@ func compileSelectionGlob(pattern string) (*regexp.Regexp, error) {
 	expression.WriteByte('^')
 	for _, segment := range segments {
 		if segment == "**" {
-			expression.WriteString(`(?:/.*)?`)
+			expression.WriteString(`(?:/(?s:.*))?`)
 			continue
 		}
 		expression.WriteByte('/')

@@ -54,7 +54,8 @@ func (reader davBindingReader) List(ctx context.Context, directory string) ([]di
 	if err != nil {
 		return nil, 0, err
 	}
-	return convertDAVEntries(entries)
+	discovered, ignored := convertDAVEntries(entries)
+	return discovered, ignored, nil
 }
 
 func (reader davBindingReader) Open(ctx context.Context, request pinnedReadRequest) (pinnedReadResponse, error) {

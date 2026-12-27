@@ -69,7 +69,7 @@ func (servers *Servers) Connect(ctx context.Context) (*Connection, error) {
 			return nil, err
 		}
 		if servers.current != nil {
-			servers.current.httpClient.CloseIdleConnections()
+			servers.current.closeIdleConnections()
 		}
 		servers.server, servers.current = server, client
 	}
@@ -117,7 +117,7 @@ func (servers *Servers) DeletePassword(ctx context.Context, server nextcloudsett
 	if err != nil {
 		return err
 	}
-	defer client.httpClient.CloseIdleConnections()
+	defer client.closeIdleConnections()
 	return client.DeleteAppPassword(ctx, loginName, password)
 }
 
@@ -128,7 +128,7 @@ func (servers *Servers) Test(ctx context.Context, server nextcloudsettings.Serve
 	if err != nil {
 		return "", err
 	}
-	defer client.httpClient.CloseIdleConnections()
+	defer client.closeIdleConnections()
 	return client.Version(ctx)
 }
 
@@ -137,6 +137,6 @@ func (servers *Servers) Close() {
 	servers.mu.Lock()
 	defer servers.mu.Unlock()
 	if servers.current != nil {
-		servers.current.httpClient.CloseIdleConnections()
+		servers.current.closeIdleConnections()
 	}
 }

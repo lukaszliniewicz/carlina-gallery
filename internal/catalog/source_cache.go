@@ -445,11 +445,6 @@ func normalizeSourceCacheRequest(request SourceCacheRequest) (SourceCacheRequest
 	if request.Bytes < 1 {
 		return SourceCacheRequest{}, fmt.Errorf("source cache byte length must be positive")
 	}
-	filename, err := normalizeSourceFilename(request.Filename)
-	if err != nil {
-		return SourceCacheRequest{}, err
-	}
-	request.Filename = filename
 	descriptor, err := imageformat.Resolve(request.Filename, request.MediaType)
 	if err != nil {
 		return SourceCacheRequest{}, err

@@ -71,9 +71,9 @@ func TestDiscoveryFormatContractDAVAndLocal(t *testing.T) {
 		{Path: "/Scan.TIFF", Name: "Scan.TIFF", FileID: "tiff", MediaType: "application/tiff"},
 		{Path: "/installer.dmg", Name: "installer.dmg", FileID: "dmg", MediaType: "application/octet-stream"},
 	}
-	davDiscovered, davIgnored, err := convertDAVEntries(davEntries)
-	if err != nil || davIgnored != 1 {
-		t.Fatalf("convertDAVEntries() = %+v ignored=%d error=%v", davDiscovered, davIgnored, err)
+	davDiscovered, davIgnored := convertDAVEntries(davEntries)
+	if davIgnored != 1 {
+		t.Fatalf("convertDAVEntries() = %+v ignored=%d", davDiscovered, davIgnored)
 	}
 
 	root := t.TempDir()
@@ -103,12 +103,12 @@ func TestDiscoveryFormatContractDAVAndLocal(t *testing.T) {
 		t.Fatalf("local discovery = %#v, want %#v", got, want)
 	}
 
-	conflicting, ignored, err := convertDAVEntries([]nextcloud.DAVEntry{
+	conflicting, ignored := convertDAVEntries([]nextcloud.DAVEntry{
 		{Path: "/Album", Name: "Album", FileID: "directory", IsCollection: true},
 		{Path: "/photo.jpg", Name: "photo.jpg", FileID: "conflict", MediaType: "image/x-nikon-nef"},
 	})
-	if err != nil || ignored != 1 || len(conflicting) != 1 || !conflicting[0].IsCollection {
-		t.Fatalf("conflicting DAV descriptor = %+v ignored=%d error=%v", conflicting, ignored, err)
+	if ignored != 1 || len(conflicting) != 1 || !conflicting[0].IsCollection {
+		t.Fatalf("conflicting DAV descriptor = %+v ignored=%d", conflicting, ignored)
 	}
 }
 

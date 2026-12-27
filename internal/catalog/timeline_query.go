@@ -788,7 +788,7 @@ func decodeTimelineCursor(value, expectedDigest, expectedDateBasis, expectedDire
 	}
 	if expectedSort == timelineSortFilenameAscending {
 		if cursor.CaptureRank != 0 || cursor.Timestamp != "" || cursor.FilenameKey == "" || !utf8.ValidString(cursor.FilenameKey) ||
-			strings.IndexFunc(cursor.FilenameKey, unicode.IsControl) >= 0 || utf8.RuneCountInString(cursor.FilenameKey) > 2048 || len(cursor.FilenameKey) > 8192 {
+			utf8.RuneCountInString(cursor.FilenameKey) > 2048 || len(cursor.FilenameKey) > 8192 {
 			return nil, invalidTimelineQuery("cursor filename")
 		}
 	} else {

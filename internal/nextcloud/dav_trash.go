@@ -461,7 +461,7 @@ func resolveDAVTrashHref(rawHref string, client *Client, trashRoot *url.URL) (st
 		return "", ErrUnexpectedServer
 	}
 	escaped := strings.ToLower(parsed.EscapedPath())
-	if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
+	if strings.Contains(escaped, "%2f") {
 		return "", ErrInvalidResponse
 	}
 	rootPath := strings.TrimSuffix(trashRoot.Path, "/")
@@ -486,8 +486,7 @@ func resolveDAVTrashHref(rawHref string, client *Client, trashRoot *url.URL) (st
 }
 
 func normalizeDAVTrashEntry(href string, property davTrashProperty) (DAVTrashEntry, error) {
-	filename, err := boundedDAVText(property.Filename, maxDAVTrashPropertyBytes)
-	if err != nil || filename == "" || strings.ContainsAny(filename, "/\\") {
+	if !validDAVTrashFilename(property.Filename) {
 		return DAVTrashEntry{}, ErrInvalidResponse
 	}
 	originalPath, err := normalizeDAVTrashOriginalLocation(property.OriginalLocation)
@@ -503,13 +502,17 @@ func normalizeDAVTrashEntry(href string, property davTrashProperty) (DAVTrashEnt
 		return DAVTrashEntry{}, ErrInvalidResponse
 	}
 	return DAVTrashEntry{
-		Href: href, FileID: fileID, Filename: filename, OriginalLocation: originalPath,
+		Href: href, FileID: fileID, Filename: property.Filename, OriginalLocation: originalPath,
 		DeletionTime: deletionTime.UTC(),
 	}, nil
 }
 
+func validDAVTrashFilename(value string) bool {
+	return value != "" && len(value) <= maxDAVTrashPropertyBytes && utf8.ValidString(value) && !strings.ContainsAny(value, "/\x00")
+}
+
 func normalizeDAVTrashOriginalLocation(value string) (string, error) {
-	if len(value) > maxDAVTrashPropertyBytes || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.Contains(value, "\\") {
+	if len(value) > maxDAVTrashPropertyBytes || !utf8.ValidString(value) {
 		return "", ErrInvalidResponse
 	}
 	switch value {
@@ -557,15 +560,10 @@ func parseDAVTrashDeletionTime(value string) (time.Time, error) {
 func validateDAVTrashEntry(entry DAVTrashEntry) error {
 	canonicalHref, err := NormalizeDAVPath(entry.Href)
 	if err != nil || canonicalHref != entry.Href || entry.Href == "/" ||
-		strings.Count(strings.TrimPrefix(entry.Href, "/"), "/") != 0 ||
-		strings.Contains(strings.ToLower(entry.Href), "%2f") || strings.Contains(strings.ToLower(entry.Href), "%5c") {
+		strings.Count(strings.TrimPrefix(entry.Href, "/"), "/") != 0 || !validDAVTrashFilename(entry.Filename) {
 		return ErrInvalidResponse
 	}
 	if err := validateIdentifier(entry.FileID, 512); err != nil {
-		return ErrInvalidResponse
-	}
-	filename, err := boundedDAVText(entry.Filename, maxDAVTrashPropertyBytes)
-	if err != nil || filename == "" || filename != entry.Filename || strings.ContainsAny(filename, "/\\") {
 		return ErrInvalidResponse
 	}
 	if entry.OriginalLocation != "" {

@@ -1,7 +1,6 @@
 package nextcloud
 
 import (
-	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -19,35 +18,30 @@ import (
 	"unicode/utf8"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
-	"golang.org/x/text/unicode/norm"
 )
 
-// MaxDAVDirectoryEntries is the maximum number of raw WebDAV responses that
-// may be retained for one directory listing, including responses that do not
-// project to a supported source object.
-const MaxDAVDirectoryEntries = 50000
+// DAVListingTimeout is how long Nextcloud may take for one folder. It reads the
+// whole folder from its database before it answers, so this grows with the
+// number of files.
+const DAVListingTimeout = 5 * time.Minute
 
 const (
-	maxDAVListingBytes   = 16 << 20
-	maxDAVListingEntries = 20000
-	maxDAVPathBytes      = 4096
-	maxDAVPageEntries    = 1000
-	maxDAVPaginatedBytes = 64 << 20
-	maxDAVPaginatedRows  = MaxDAVDirectoryEntries
-	maxDAVPageRequests   = 50
+	// maxDAVListingBytes protects the memory of the gallery from a server that
+	// does not stop. It is enough for some 300,000 files in one folder.
+	maxDAVListingBytes = 256 << 20
+	// maxDAVPathBytes is what fits into the index of the paths in the database.
+	maxDAVPathBytes = 2048
 )
 
 var (
-	ErrDAVForbidden             = errors.New("Nextcloud DAV object is forbidden")
-	ErrDAVNotFound              = errors.New("Nextcloud DAV object was not found")
-	ErrDAVPrecondition          = errors.New("Nextcloud DAV object changed")
-	ErrDAVRange                 = errors.New("Nextcloud DAV byte range is not satisfiable")
-	errDAVListingOverflow       = errors.New("Nextcloud DAV listing exceeds the unpaged response bound")
-	errDAVPaginationUnavailable = errors.New("Nextcloud DAV pagination is unavailable")
+	ErrDAVForbidden    = errors.New("Nextcloud DAV object is forbidden")
+	ErrDAVNotFound     = errors.New("Nextcloud DAV object was not found")
+	ErrDAVPrecondition = errors.New("Nextcloud DAV object changed")
+	ErrDAVRange        = errors.New("Nextcloud DAV byte range is not satisfiable")
 )
 
-// DAVEntry is a bounded projection of one successful DAV response. Path is a
-// canonical absolute path relative to the authenticated user's Files root.
+// DAVEntry is a bounded projection of one successful DAV response. Path is an
+// absolute path relative to the authenticated user's Files root.
 type DAVEntry struct {
 	Path          string     `json:"path"`
 	Name          string     `json:"name"`
@@ -181,46 +175,37 @@ func (body *observedDAVReadCloser) Close() error {
 	return body.closeErr
 }
 
-// NormalizeDAVPath validates and canonicalizes a user-relative WebDAV path.
-// It intentionally rejects dot segments, empty segments, backslashes, and
-// control characters instead of silently changing their meaning.
+// NormalizeDAVPath checks a path relative to the Files root of a user and drops
+// the slash at its end. Names stay as they are, byte for byte: a space at the
+// end or another way to write an accent makes another file.
 func NormalizeDAVPath(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > maxDAVPathBytes || !utf8.ValidString(value) || !strings.HasPrefix(value, "/") {
+	if len(value) > maxDAVPathBytes || !utf8.ValidString(value) || !strings.HasPrefix(value, "/") ||
+		strings.ContainsRune(value, 0) {
 		return "", fmt.Errorf("DAV path must be an absolute valid Unicode path of at most %d bytes", maxDAVPathBytes)
 	}
-	if strings.Contains(value, "\\") || strings.ContainsRune(value, 0) {
-		return "", fmt.Errorf("DAV path contains a forbidden character")
-	}
-	if value != "/" {
-		value = strings.TrimSuffix(value, "/")
-	}
-	segments := strings.Split(strings.TrimPrefix(value, "/"), "/")
 	if value == "/" {
-		segments = nil
+		return value, nil
 	}
-	for index, segment := range segments {
+	value = strings.TrimSuffix(value, "/")
+	for _, segment := range strings.Split(value[1:], "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", fmt.Errorf("DAV path contains an invalid segment")
 		}
-		for _, character := range segment {
-			if unicode.IsControl(character) {
-				return "", fmt.Errorf("DAV path contains a control character")
-			}
-		}
-		segments[index] = norm.NFC.String(segment)
 	}
-	canonical := "/" + strings.Join(segments, "/")
-	if len(canonical) > maxDAVPathBytes {
-		return "", fmt.Errorf("normalized DAV path exceeds %d bytes", maxDAVPathBytes)
-	}
-	return canonical, nil
+	return value, nil
 }
 
-// ListDAVDirectory performs a cheap Depth-1 PROPFIND against the pinned
-// server. It retries an unpaged size or response-count overflow with
-// Nextcloud's bounded pagination protocol only on supported server versions.
-// It never follows a response href outside the authenticated user's DAV root.
+const davListingPropfindBody = `<?xml version="1.0" encoding="UTF-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+  <d:prop>
+    <d:resourcetype/><d:getetag/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/>
+    <oc:fileid/><oc:permissions/><oc:owner-id/><nc:mount-type/><nc:is-encrypted/>
+  </d:prop>
+</d:propfind>`
+
+// ListDAVDirectory lists a folder of any size: the folder itself first, then
+// what is directly in it. It leaves out entries that make no sense, and those
+// that Nextcloud could not read, but never returns half a folder.
 func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
 	directory string) (entries []DAVEntry, resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.DAVList)
@@ -235,261 +220,36 @@ func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName st
 		return nil, ErrInvalidResponse
 	}
 	davRoot := client.endpoint("remote.php", "dav", "files", userID)
-	target := *davRoot
-	target.Path = strings.TrimSuffix(davRoot.Path, "/") + directory
-	target.RawPath = ""
-	entries, err = client.listDAVDirectoryUnpaged(ctx, &target, davRoot, loginName, password, directory)
-	if !errors.Is(err, errDAVListingOverflow) {
-		return entries, err
-	}
-
-	capabilities, err := client.capabilities(ctx, loginName, password)
-	if err != nil {
-		return nil, err
-	}
-	if !supportsDAVPagination(capabilities) {
-		return nil, errDAVPaginationUnavailable
-	}
-	return client.listDAVDirectoryPaginated(ctx, &target, davRoot, loginName, password, directory)
-}
-
-const davListingPropfindBody = `<?xml version="1.0" encoding="UTF-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
-  <d:prop>
-    <d:resourcetype/><d:getetag/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/>
-    <oc:fileid/><oc:permissions/><oc:owner-id/><nc:mount-type/><nc:is-encrypted/>
-  </d:prop>
-</d:propfind>`
-
-func (client *Client) listDAVDirectoryUnpaged(ctx context.Context, target, davRoot *url.URL,
-	loginName string, password []byte, directory string) ([]DAVEntry, error) {
-	request, err := client.newDAVListingRequest(ctx, target, loginName, password, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := client.httpClient.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("list Nextcloud DAV directory: %w", err)
-	}
-	document, err := readDAVListingResponse(response, maxDAVListingBytes)
-	if err != nil {
-		return nil, err
-	}
-	listing, err := client.parseDAVListingDocument(document, davRoot, directory, maxDAVListingEntries, true)
-	if err != nil {
-		return nil, fmt.Errorf("parse Nextcloud DAV listing: %w", err)
-	}
-	return listing.Entries, nil
-}
-
-type davPaginationRequest struct {
-	offset int
-	token  string
-}
-
-func (client *Client) newDAVListingRequest(ctx context.Context, target *url.URL, loginName string, password []byte,
-	pagination *davPaginationRequest) (*http.Request, error) {
-	request, err := http.NewRequestWithContext(ctx, "PROPFIND", target.String(), strings.NewReader(davListingPropfindBody))
+	request, err := http.NewRequestWithContext(ctx, "PROPFIND", davPathURL(davRoot, directory).String(),
+		strings.NewReader(davListingPropfindBody))
 	if err != nil {
 		return nil, fmt.Errorf("create Nextcloud DAV listing request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/xml; charset=utf-8")
 	request.Header.Set("Depth", "1")
-	if pagination != nil {
-		request.Header.Set("X-NC-Paginate", "true")
-		request.Header.Set("X-NC-Paginate-Count", strconv.Itoa(maxDAVPageEntries))
-		if pagination.token != "" {
-			request.Header.Set("X-NC-Paginate-Token", pagination.token)
-			request.Header.Set("X-NC-Paginate-Offset", strconv.Itoa(pagination.offset))
-		}
-	}
 	client.setAuthenticatedHeaders(request, loginName, password)
-	return request, nil
-}
-
-func readDAVListingResponse(response *http.Response, maximum int) ([]byte, error) {
+	response, err := client.listingClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("list Nextcloud DAV directory: %w", err)
+	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDAVResponseBytes))
-		return nil, ErrUnauthorized
-	}
-	if response.StatusCode == http.StatusForbidden {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDAVResponseBytes))
-		return nil, ErrDAVForbidden
-	}
-	if response.StatusCode == http.StatusNotFound {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDAVResponseBytes))
-		return nil, ErrDAVNotFound
-	}
 	if response.StatusCode != http.StatusMultiStatus {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDAVResponseBytes))
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			return nil, ErrUnauthorized
+		case http.StatusForbidden:
+			return nil, ErrDAVForbidden
+		case http.StatusNotFound:
+			return nil, ErrDAVNotFound
+		}
 		return nil, fmt.Errorf("list Nextcloud DAV directory: unexpected HTTP status %d", response.StatusCode)
 	}
-	document, err := io.ReadAll(io.LimitReader(response.Body, int64(maximum)+1))
+	entries, err = client.parseDAVListing(io.LimitReader(response.Body, maxDAVListingBytes), davRoot, directory)
 	if err != nil {
-		return nil, fmt.Errorf("read Nextcloud DAV listing: %w", err)
-	}
-	if len(document) > maximum {
-		return nil, errDAVListingOverflow
-	}
-	return document, nil
-}
-
-func supportsDAVPagination(capabilities map[string]any) bool {
-	version, ok := capabilities["version"].(map[string]any)
-	if !ok {
-		return false
-	}
-	major, majorOK := version["major"].(int)
-	minor, minorOK := version["minor"].(int)
-	micro, microOK := version["micro"].(int)
-	if !majorOK || !minorOK || !microOK || major < 1 || minor < 0 || micro < 0 {
-		return false
-	}
-	switch major {
-	case 31:
-		return minor > 0 || micro >= 11
-	case 32:
-		return minor > 0 || micro >= 2
-	default:
-		return major >= 33
-	}
-}
-
-func (client *Client) listDAVDirectoryPaginated(ctx context.Context, target, davRoot *url.URL,
-	loginName string, password []byte, directory string) ([]DAVEntry, error) {
-	entries := make([]DAVEntry, 0)
-	seen := make(map[string]struct{})
-	var firstToken string
-	var total int
-	var aggregateBytes int64
-	var aggregateRows int
-	rootSeen, rootCollection := false, false
-	offset := 0
-	for requestCount := 0; offset < total || requestCount == 0; requestCount++ {
-		if requestCount >= maxDAVPageRequests {
-			return nil, ErrInvalidResponse
-		}
-		pagination := &davPaginationRequest{offset: offset}
-		if requestCount > 0 {
-			pagination.token = firstToken
-		}
-		request, err := client.newDAVListingRequest(ctx, target, loginName, password, pagination)
-		if err != nil {
-			return nil, err
-		}
-		response, err := client.httpClient.Do(request)
-		if err != nil {
-			return nil, fmt.Errorf("list Nextcloud DAV directory: %w", err)
-		}
-		document, err := readDAVListingResponse(response, maxDAVListingBytes)
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(document)) > maxDAVPaginatedBytes-aggregateBytes {
-			return nil, ErrInvalidResponse
-		}
-		aggregateBytes += int64(len(document))
-
-		pageTotal, pageToken, err := validateDAVPaginationHeaders(response.Header, requestCount == 0, firstToken, total)
-		if err != nil {
-			return nil, err
-		}
-		if requestCount == 0 {
-			firstToken, total = pageToken, pageTotal
-		}
-		expected := min(maxDAVPageEntries, total-offset)
-		listing, err := client.parseDAVListingDocument(document, davRoot, directory, expected, false)
-		if err != nil {
-			return nil, fmt.Errorf("parse Nextcloud DAV listing page: %w", err)
-		}
-		if listing.RawCount != expected || listing.RawCount < 1 || listing.RawCount > maxDAVPaginatedRows-aggregateRows {
-			return nil, ErrInvalidResponse
-		}
-		aggregateRows += listing.RawCount
-		for _, canonicalPath := range listing.Paths {
-			if _, duplicate := seen[canonicalPath]; duplicate {
-				return nil, ErrInvalidResponse
-			}
-			seen[canonicalPath] = struct{}{}
-			if canonicalPath == directory {
-				rootSeen = true
-			}
-		}
-		for _, entry := range listing.Entries {
-			if entry.Path == directory && entry.IsCollection {
-				rootCollection = true
-			}
-			entries = append(entries, entry)
-		}
-		offset += listing.RawCount
-	}
-	if aggregateRows != total || !rootSeen || !rootCollection {
-		return nil, ErrInvalidResponse
+		return nil, fmt.Errorf("parse Nextcloud DAV listing: %w", err)
 	}
 	return entries, nil
-}
-
-func validateDAVPaginationHeaders(headers http.Header, firstPage bool, firstToken string, firstTotal int) (int, string, error) {
-	paginateValues := headers.Values("X-NC-Paginate")
-	if len(paginateValues) != 1 || !strings.EqualFold(strings.TrimSpace(paginateValues[0]), "true") {
-		return 0, "", ErrInvalidResponse
-	}
-	totalValues := headers.Values("X-NC-Paginate-Total")
-	tokenValues := headers.Values("X-NC-Paginate-Token")
-	if firstPage {
-		if len(totalValues) != 1 || len(tokenValues) != 1 {
-			return 0, "", ErrInvalidResponse
-		}
-		total, err := parseDAVPaginationTotal(totalValues[0])
-		if err != nil || !validDAVPaginationToken(tokenValues[0]) {
-			return 0, "", ErrInvalidResponse
-		}
-		return total, tokenValues[0], nil
-	}
-	if len(totalValues) > 1 || len(tokenValues) > 1 {
-		return 0, "", ErrInvalidResponse
-	}
-	if len(totalValues) == 1 {
-		total, err := parseDAVPaginationTotal(totalValues[0])
-		if err != nil || total != firstTotal {
-			return 0, "", ErrInvalidResponse
-		}
-	}
-	if len(tokenValues) == 1 && (!validDAVPaginationToken(tokenValues[0]) || tokenValues[0] != firstToken) {
-		return 0, "", ErrInvalidResponse
-	}
-	return firstTotal, firstToken, nil
-}
-
-func parseDAVPaginationTotal(value string) (int, error) {
-	if value == "" || len(value) > 5 {
-		return 0, ErrInvalidResponse
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return 0, ErrInvalidResponse
-		}
-	}
-	total, err := strconv.Atoi(value)
-	if err != nil || total < 1 || total > maxDAVPaginatedRows {
-		return 0, ErrInvalidResponse
-	}
-	return total, nil
-}
-
-func validDAVPaginationToken(value string) bool {
-	if len(value) != 32 {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		character := value[index]
-		if !((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') || character == '+' || character == '/') {
-			return false
-		}
-	}
-	return true
 }
 
 // OpenDAVFile opens one immutable, scan-pinned original through the configured
@@ -700,179 +460,75 @@ type davResourceType struct {
 	Collection *struct{} `xml:"collection"`
 }
 
-type davParsedListing struct {
-	Entries  []DAVEntry
-	Paths    []string
-	RawCount int
-}
-
-func (client *Client) parseDAVListingDocument(document []byte, davRoot *url.URL, requestedPath string,
-	retainLimit int, overflowIsSentinel bool) (davParsedListing, error) {
-	var result davParsedListing
-	if retainLimit < 1 {
-		return result, ErrInvalidResponse
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(document))
-	decoder.Strict = true
-	root, err := davMultistatusStart(decoder)
-	if err != nil {
-		return result, ErrInvalidResponse
-	}
-	initialCapacity := min(retainLimit, 256)
-	seen := make(map[string]struct{}, initialCapacity)
-	result.Entries = make([]DAVEntry, 0, initialCapacity)
-	result.Paths = make([]string, 0, initialCapacity)
-	hasSuccessfulResponse := false
+// parseDAVListing reads a listing while it arrives. A listing that ends early is
+// an error, because what is missing in it would count as deleted.
+func (client *Client) parseDAVListing(document io.Reader, davRoot *url.URL, directory string) ([]DAVEntry, error) {
+	decoder := xml.NewDecoder(document)
+	var root *xml.StartElement
+	entries := make([]DAVEntry, 1, 256) // the first is for the folder itself
+	seen := make(map[string]struct{})
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return davParsedListing{}, ErrInvalidResponse
+			return nil, davReadError(err)
 		}
 		switch item := token.(type) {
 		case xml.StartElement:
-			if item.Name.Space == "DAV:" && item.Name.Local == "response" {
-				var response davResponse
-				if err := decoder.DecodeElement(&response, &item); err != nil {
-					return davParsedListing{}, ErrInvalidResponse
+			if root == nil {
+				if item.Name != (xml.Name{Space: "DAV:", Local: "multistatus"}) {
+					return nil, ErrInvalidResponse
 				}
-				result.RawCount++
-				entryPath, err := client.resolveDAVHref(response.Href, davRoot, requestedPath)
-				if err != nil {
-					return davParsedListing{}, err
-				}
-				if _, duplicate := seen[entryPath]; duplicate {
-					return davParsedListing{}, ErrInvalidResponse
-				}
-				seen[entryPath] = struct{}{}
-				if result.RawCount <= retainLimit {
-					result.Paths = append(result.Paths, entryPath)
-				}
-				entry := DAVEntry{Path: entryPath, Name: path.Base(entryPath)}
-				if entryPath == "/" {
-					entry.Name = "/"
-				}
-				hasSuccess := false
-				for _, propstat := range response.Propstats {
-					if !strings.Contains(propstat.Status, " 200 ") {
-						continue
-					}
-					hasSuccess = true
-					if err := mergeDAVProperty(&entry, propstat.Prop); err != nil {
-						return davParsedListing{}, err
-					}
-				}
-				if hasSuccess && result.RawCount <= retainLimit {
-					result.Entries = append(result.Entries, entry)
-				}
-				if hasSuccess {
-					hasSuccessfulResponse = true
-				}
+				root = &item
 				continue
 			}
-			if err := skipDAVXMLElement(decoder); err != nil {
-				return davParsedListing{}, ErrInvalidResponse
+			var response davResponse
+			if err := decoder.DecodeElement(&response, &item); err != nil {
+				return nil, davReadError(err)
+			}
+			entry, ok := client.davEntry(response, davRoot, directory)
+			if !ok {
+				continue
+			}
+			if _, duplicate := seen[entry.Path]; duplicate {
+				continue
+			}
+			seen[entry.Path] = struct{}{}
+			if entry.Path == directory {
+				entries[0] = entry
+			} else {
+				entries = append(entries, entry)
 			}
 		case xml.EndElement:
-			if item.Name != root.Name {
-				return davParsedListing{}, ErrInvalidResponse
+			if !entries[0].IsCollection {
+				return nil, ErrInvalidResponse
 			}
-			if err := validateDAVXMLTail(decoder); err != nil {
-				return davParsedListing{}, ErrInvalidResponse
-			}
-			if result.RawCount == 0 || (overflowIsSentinel && !hasSuccessfulResponse) {
-				return davParsedListing{}, ErrInvalidResponse
-			}
-			if result.RawCount > retainLimit {
-				if overflowIsSentinel {
-					return davParsedListing{}, errDAVListingOverflow
-				}
-				return davParsedListing{}, ErrInvalidResponse
-			}
-			return result, nil
-		case xml.CharData:
-			if !davXMLWhitespace(item) {
-				return davParsedListing{}, ErrInvalidResponse
-			}
-		case xml.Comment, xml.ProcInst:
-			// Comments and processing instructions are harmless within DAV XML.
-		case xml.Directive:
-			return davParsedListing{}, ErrInvalidResponse
-		default:
-			return davParsedListing{}, ErrInvalidResponse
+			return entries, nil
 		}
 	}
 }
 
-func davMultistatusStart(decoder *xml.Decoder) (xml.StartElement, error) {
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return xml.StartElement{}, ErrInvalidResponse
-		}
-		switch item := token.(type) {
-		case xml.StartElement:
-			if item.Name.Space != "DAV:" || item.Name.Local != "multistatus" {
-				return xml.StartElement{}, ErrInvalidResponse
-			}
-			return item, nil
-		case xml.CharData:
-			if !davXMLWhitespace(item) {
-				return xml.StartElement{}, ErrInvalidResponse
-			}
-		case xml.Comment, xml.ProcInst, xml.Directive:
-			// XML preamble comments, declarations, and directives precede the DAV root.
-		default:
-			return xml.StartElement{}, ErrInvalidResponse
-		}
+// davReadError tells a connection that broke from an answer that is no listing.
+func davReadError(err error) error {
+	var syntax *xml.SyntaxError
+	if errors.As(err, &syntax) || errors.Is(err, io.EOF) {
+		return ErrInvalidResponse
 	}
+	return err
 }
 
-func skipDAVXMLElement(decoder *xml.Decoder) error {
-	depth := 1
-	for depth > 0 {
-		token, err := decoder.Token()
-		if err != nil {
-			return ErrInvalidResponse
-		}
-		switch token.(type) {
-		case xml.StartElement:
-			depth++
-		case xml.EndElement:
-			depth--
+func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory string) (DAVEntry, bool) {
+	entryPath, err := client.resolveDAVHref(response.Href, davRoot, directory)
+	if err != nil {
+		return DAVEntry{}, false
+	}
+	entry, found := DAVEntry{Path: entryPath, Name: path.Base(entryPath)}, false
+	for _, propstat := range response.Propstats {
+		if strings.Contains(propstat.Status, " 200 ") {
+			found = true
+			mergeDAVProperty(&entry, propstat.Prop)
 		}
 	}
-	return nil
-}
-
-func validateDAVXMLTail(decoder *xml.Decoder) error {
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return ErrInvalidResponse
-		}
-		switch item := token.(type) {
-		case xml.CharData:
-			if !davXMLWhitespace(item) {
-				return ErrInvalidResponse
-			}
-		case xml.Comment:
-			// XML comments after the document element are permitted.
-		default:
-			return ErrInvalidResponse
-		}
-	}
-}
-
-func davXMLWhitespace(value []byte) bool {
-	for _, character := range value {
-		if character != ' ' && character != '\t' && character != '\r' && character != '\n' {
-			return false
-		}
-	}
-	return true
+	return entry, found
 }
 
 func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requestedPath string) (string, error) {
@@ -888,7 +544,7 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 		return "", ErrUnexpectedServer
 	}
 	escaped := strings.ToLower(parsed.EscapedPath())
-	if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
+	if strings.Contains(escaped, "%2f") {
 		return "", ErrInvalidResponse
 	}
 	decodedPath := parsed.Path
@@ -917,63 +573,44 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 	return canonical, nil
 }
 
-func mergeDAVProperty(entry *DAVEntry, property davProperty) error {
+// mergeDAVProperty takes over what Nextcloud says about a file and leaves out
+// what makes no sense, so that one odd file does not spoil the whole folder.
+func mergeDAVProperty(entry *DAVEntry, property davProperty) {
 	entry.IsCollection = entry.IsCollection || property.ResourceType.Collection != nil
-	if value, err := boundedDAVText(property.FileID, 512); err != nil {
-		return err
-	} else if value != "" {
-		entry.FileID = value
-	}
-	if value, err := boundedDAVText(property.ETag, 1024); err != nil {
-		return err
-	} else if value != "" {
-		entry.ETag = value
-	}
-	if value := strings.TrimSpace(property.ContentType); value != "" {
-		mediaType, _, err := mime.ParseMediaType(strings.ToLower(value))
-		if err != nil || len(mediaType) > 255 || !strings.Contains(mediaType, "/") {
-			return ErrInvalidResponse
+	for _, text := range []struct {
+		target  *string
+		value   string
+		maximum int
+	}{
+		{&entry.FileID, property.FileID, 512},
+		{&entry.ETag, property.ETag, 1024},
+		{&entry.Permissions, property.Permissions, 256},
+		{&entry.OwnerID, property.OwnerID, 512},
+		{&entry.MountType, property.MountType, 128},
+	} {
+		if value, err := boundedDAVText(text.value, text.maximum); err == nil && value != "" {
+			*text.target = value
 		}
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.ToLower(strings.TrimSpace(property.ContentType)))
+	if err == nil && len(mediaType) <= 255 && strings.Contains(mediaType, "/") {
 		entry.MediaType = mediaType
 	}
-	if value := strings.TrimSpace(property.ContentLength); value != "" {
-		length, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || length < 0 {
-			return ErrInvalidResponse
-		}
+	if length, err := strconv.ParseInt(strings.TrimSpace(property.ContentLength), 10, 64); err == nil && length >= 0 {
 		entry.ContentLength = &length
 	}
-	if value := strings.TrimSpace(property.LastModified); value != "" {
-		modified, err := http.ParseTime(value)
-		if err != nil {
-			return ErrInvalidResponse
-		}
+	if modified, err := http.ParseTime(strings.TrimSpace(property.LastModified)); err == nil {
 		modified = modified.UTC()
 		entry.ModifiedAt = &modified
 	}
-	var err error
-	if entry.Permissions, err = boundedDAVText(property.Permissions, 256); err != nil {
-		return err
+	switch strings.ToLower(strings.TrimSpace(property.Encrypted)) {
+	case "1", "true", "yes":
+		encrypted := true
+		entry.Encrypted = &encrypted
+	case "0", "false", "no":
+		encrypted := false
+		entry.Encrypted = &encrypted
 	}
-	if entry.OwnerID, err = boundedDAVText(property.OwnerID, 512); err != nil {
-		return err
-	}
-	if entry.MountType, err = boundedDAVText(property.MountType, 128); err != nil {
-		return err
-	}
-	if value := strings.ToLower(strings.TrimSpace(property.Encrypted)); value != "" {
-		switch value {
-		case "1", "true", "yes":
-			truth := true
-			entry.Encrypted = &truth
-		case "0", "false", "no":
-			falsity := false
-			entry.Encrypted = &falsity
-		default:
-			return ErrInvalidResponse
-		}
-	}
-	return nil
 }
 
 func boundedDAVText(value string, maximum int) (string, error) {

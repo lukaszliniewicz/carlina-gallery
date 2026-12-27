@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
 func TestListDAVDirectoryParsesBoundedNextcloudProperties(t *testing.T) {
@@ -60,32 +65,153 @@ func TestListDAVDirectoryParsesBoundedNextcloudProperties(t *testing.T) {
 	}
 }
 
-func TestListDAVDirectoryRejectsUntrustedResponseHref(t *testing.T) {
-	t.Parallel()
-	tests := []string{
-		"https://attacker.invalid/remote.php/dav/files/user/Photos/a.jpg",
-		"/nextcloud/remote.php/dav/files/other/Photos/a.jpg",
-		"/nextcloud/remote.php/dav/files/user/Photos/nested/a.jpg",
-		"/nextcloud/remote.php/dav/files/user/Photos/a%2Fb.jpg",
+// davListing writes what Nextcloud answers for the folder /Photos of "user".
+func davListing(responses ...string) string {
+	return `<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">` +
+		davListed("/remote.php/dav/files/user/Photos/", `<d:resourcetype><d:collection/></d:resourcetype><oc:fileid>1</oc:fileid>`) +
+		strings.Join(responses, "") + `</d:multistatus>`
+}
+
+func davListed(href, properties string) string {
+	return `<d:response><d:href>` + html.EscapeString(href) + `</d:href><d:propstat><d:prop>` + properties +
+		`</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
+}
+
+func listDAVPhotos(t *testing.T, listing string) ([]DAVEntry, error) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(writer, listing)
+	}))
+	defer server.Close()
+	client, err := newLegacyClient(server.URL, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, href := range tests {
-		href := href
-		t.Run(href, func(t *testing.T) {
-			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-				writer.WriteHeader(http.StatusMultiStatus)
-				_, _ = fmt.Fprintf(writer, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, href)
-			}))
-			defer server.Close()
-			client, err := newLegacyClient(server.URL+"/nextcloud", 5*time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = client.ListDAVDirectory(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), "/Photos")
-			if err == nil {
-				t.Fatal("untrusted href was accepted")
-			}
-		})
+	return client.ListDAVDirectory(t.Context(), "user", "login", []byte(strings.Repeat("s", 32)), "/Photos")
+}
+
+func TestListDAVDirectoryKeepsNamesAsTheyAre(t *testing.T) {
+	t.Parallel()
+	names := []string{"end.jpg ", " start.jpg", "tab\there.jpg", `back\slash.jpg`, "100% #1 a?b&c.jpg", "a%2Fb.jpg",
+		"Cafe\u0301.jpg", "Caf\u00e9.jpg", "new\nline.jpg"}
+	var responses []string
+	for _, name := range names {
+		responses = append(responses, davListed("/remote.php/dav/files/user/Photos/"+url.PathEscape(name), ""))
+	}
+	entries, err := listDAVPhotos(t, davListing(responses...))
+	if err != nil || len(entries) != len(names)+1 {
+		t.Fatalf("listed %d entries, %v", len(entries), err)
+	}
+	for index, name := range names {
+		if entry := entries[index+1]; entry.Name != name || entry.Path != "/Photos/"+name {
+			t.Errorf("%q is listed as %q in %q", name, entry.Name, entry.Path)
+		}
+	}
+
+	// The file has to be found again under the name of the listing.
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		asked = append(asked, strings.TrimPrefix(request.URL.Path, "/remote.php/dav/files/user/Photos/"))
+		writer.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	client, err := newLegacyClient(server.URL, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries[1:] {
+		if _, err := client.OpenDAVFile(t.Context(), "user", "login", []byte(strings.Repeat("s", 32)), DAVFileRequest{
+			Method: http.MethodGet, Path: entry.Path, ExpectedETag: `"1"`, ExpectedBytes: 1,
+		}); !errors.Is(err, ErrDAVNotFound) {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(asked, names) {
+		t.Fatalf("asked for %q, want %q", asked, names)
+	}
+}
+
+// One entry that makes no sense does not spoil the folder. Nothing outside the
+// folder gets in.
+func TestListDAVDirectoryLeavesOutWhatMakesNoSense(t *testing.T) {
+	t.Parallel()
+	const folder = "/remote.php/dav/files/user/Photos/"
+	entries, err := listDAVPhotos(t, davListing(
+		davListed(folder+"first.jpg", `<oc:fileid>2</oc:fileid>`),
+		davListed("https://attacker.example.com"+folder+"a.jpg", ""),
+		davListed("/remote.php/dav/files/other/Photos/a.jpg", ""),
+		davListed(folder+"nested/a.jpg", ""),
+		davListed(folder+"a%2Fb.jpg", ""),
+		davListed(folder+"%2E%2E", ""),
+		davListed(folder+"%FF.jpg", ""),
+		davListed(folder+strings.Repeat("long", 600), ""),
+		davListed(folder+"first.jpg", `<oc:fileid>3</oc:fileid>`),
+		`<d:response><d:href>`+folder+`unreadable.jpg</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:propstat></d:response>`,
+		`<d:sync-token>something new</d:sync-token>`,
+		davListed(folder+"odd.jpg", `<oc:fileid>4</oc:fileid><d:getlastmodified>yesterday</d:getlastmodified><d:getcontentlength>-1</d:getcontentlength><d:getcontenttype>;</d:getcontenttype>`),
+	))
+	if err != nil || len(entries) != 3 || entries[0].Path != "/Photos" || !entries[0].IsCollection {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	if entries[1].Path != "/Photos/first.jpg" || entries[1].FileID != "2" {
+		t.Errorf("the first file = %+v", entries[1])
+	}
+	if odd := entries[2]; odd.Path != "/Photos/odd.jpg" || odd.FileID != "4" || odd.ModifiedAt != nil || odd.ContentLength != nil || odd.MediaType != "" {
+		t.Errorf("the file with odd properties = %+v", odd)
+	}
+}
+
+// What is missing in a listing counts as deleted, so half of one is an error.
+func TestListDAVDirectoryWantsTheWholeListing(t *testing.T) {
+	t.Parallel()
+	valid := davListing(davListed("/remote.php/dav/files/user/Photos/a.jpg", ""))
+	for name, listing := range map[string]string{
+		"nothing":                    "",
+		"another document":           `<html xmlns="http://www.w3.org/1999/xhtml"/>`,
+		"no folder":                  `<d:multistatus xmlns:d="DAV:"></d:multistatus>`,
+		"a file instead of a folder": `<d:multistatus xmlns:d="DAV:">` + davListed("/remote.php/dav/files/user/Photos", "") + `</d:multistatus>`,
+		"an answer that ends early":  strings.TrimSuffix(valid, "</d:multistatus>"),
+		"an entry that ends early":   valid[:len(valid)-60],
+	} {
+		if entries, err := listDAVPhotos(t, listing); entries != nil || !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("%s: %d entries, %v", name, len(entries), err)
+		}
+	}
+}
+
+func TestListDAVDirectoryListsAFolderOfAnySize(t *testing.T) {
+	t.Parallel()
+	const files = 60000
+	responses := make([]string, files)
+	for index := range responses {
+		responses[index] = davListed(fmt.Sprintf("/remote.php/dav/files/user/Photos/%s-%05d.jpg", strings.Repeat("a", 200), index),
+			fmt.Sprintf(`<oc:fileid>%d</oc:fileid>`, index+2))
+	}
+	entries, err := listDAVPhotos(t, davListing(responses...))
+	if err != nil || len(entries) != files+1 || entries[files].FileID != strconv.Itoa(files+1) {
+		t.Fatalf("listed %d entries, %v", len(entries), err)
+	}
+}
+
+// Nextcloud reads the whole folder before it answers. That may take longer than
+// any other request.
+func TestListDAVDirectoryWaitsForALargeFolder(t *testing.T) {
+	t.Parallel()
+	remote := newFakeNextcloud(t, "cloud.example.com")
+	remote.beforeAnswer = func(string) { time.Sleep(1500 * time.Millisecond) }
+	servers := serversFor(t, &fakeSetting{server: nextcloudsettings.Server{URL: "https://cloud.example.com"}}, remote)
+	servers.timeout = time.Second
+	connection, err := servers.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Client.Version(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("another request = %v, want it to give up", err)
+	}
+	// The answer is that there is no such folder.
+	if _, err := connection.Client.ListDAVDirectory(t.Context(), "person", "person", []byte("app-password-0123456789"), "/Photos"); !errors.Is(err, ErrDAVNotFound) {
+		t.Fatalf("list the folder = %v, want an answer", err)
 	}
 }
 
@@ -262,50 +388,14 @@ func TestOpenDAVFileRejectsChangedOrMalformedRemoteState(t *testing.T) {
 
 func TestNormalizeDAVPath(t *testing.T) {
 	t.Parallel()
-	decomposed := "/Photos/Carlina\u0301"
-	canonical, err := NormalizeDAVPath(decomposed + "/")
-	if err != nil || canonical != "/Photos/Carliná" {
-		t.Fatalf("NormalizeDAVPath() = %q, %v", canonical, err)
+	for value, want := range map[string]string{"/": "/", "/Photos/": "/Photos", "/ Photos /Cafe\u0301 ": "/ Photos /Cafe\u0301 "} {
+		if got, err := NormalizeDAVPath(value); err != nil || got != want {
+			t.Errorf("NormalizeDAVPath(%q) = %q, %v", value, got, err)
+		}
 	}
-	for _, value := range []string{"", "relative", "/a//b", "/a/../b", "/a\\b", "/a\x00b"} {
+	for _, value := range []string{"", "relative", "//", "/a//b", "/a/../b", "/a\x00b", "/a\xffb", "/" + strings.Repeat("a", 2048)} {
 		if _, err := NormalizeDAVPath(value); err == nil {
 			t.Errorf("path %q was accepted", value)
 		}
 	}
-}
-
-func TestParseDAVListingHandlesTenThousandImagesWithinBounds(t *testing.T) {
-	t.Parallel()
-	client, err := newLegacyClient("https://cloud.example.test", 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document strings.Builder
-	document.Grow(4 << 20)
-	document.WriteString(`<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">`)
-	document.WriteString(`<d:response><d:href>/remote.php/dav/files/user/Photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>root</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`)
-	for index := 0; index < 10000; index++ {
-		_, _ = fmt.Fprintf(&document, `<d:response><d:href>/remote.php/dav/files/user/Photos/image-%05d.jxl</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontenttype>image/jxl</d:getcontenttype><oc:fileid>%d</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`, index, index+1)
-	}
-	document.WriteString(`</d:multistatus>`)
-	if document.Len() > maxDAVListingBytes {
-		t.Fatalf("representative DAV document is unexpectedly oversized: %d", document.Len())
-	}
-	started := time.Now()
-	entries, err := client.parseDAVListing([]byte(document.String()), client.endpoint("remote.php", "dav", "files", "user"), "/Photos")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 10001 || entries[10000].FileID != "10000" {
-		t.Fatalf("parse 10k DAV listing = %d entries, final=%+v", len(entries), entries[len(entries)-1])
-	}
-	t.Logf("parsed %d bounded DAV responses (%d bytes) in %s", len(entries), document.Len(), time.Since(started))
-}
-
-func (client *Client) parseDAVListing(document []byte, davRoot *url.URL, requestedPath string) ([]DAVEntry, error) {
-	listing, err := client.parseDAVListingDocument(document, davRoot, requestedPath, maxDAVListingEntries, true)
-	if err != nil {
-		return nil, err
-	}
-	return listing.Entries, nil
 }

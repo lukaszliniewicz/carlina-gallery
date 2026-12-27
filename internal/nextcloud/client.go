@@ -62,7 +62,9 @@ type Account struct {
 type Client struct {
 	baseURL    *url.URL
 	httpClient *http.Client
-	userAgent  string
+	// listingClient lets a large folder take its time.
+	listingClient *http.Client
+	userAgent     string
 }
 
 // Version asks the server which Nextcloud it runs. Anybody may ask that.

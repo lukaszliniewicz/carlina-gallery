@@ -585,9 +585,7 @@ func (client *Client) parseDAVUploadObject(document []byte, xHash, userID, reque
 			ContentLength: propstat.Prop.ContentLength, ContentType: propstat.Prop.ContentType,
 			FileID: propstat.Prop.FileID, Permissions: propstat.Prop.Permissions,
 		}
-		if err := mergeDAVProperty(&object.entry, property); err != nil {
-			return davUploadObject{}, ErrInvalidResponse
-		}
+		mergeDAVProperty(&object.entry, property)
 		checksums, err := boundedDAVText(propstat.Prop.Checksums, 4096)
 		if err != nil {
 			return davUploadObject{}, ErrInvalidResponse
