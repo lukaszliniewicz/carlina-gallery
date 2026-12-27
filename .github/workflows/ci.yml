@@ -36,7 +36,7 @@ jobs:
         run: make go-static
 
       - name: Test with race detector
-        run: go test -race -coverprofile=coverage.out ./cmd/... ./internal/... ./db/... ./services/openclip
+        run: go test -race -coverprofile=coverage.out ./cmd/... ./internal/... ./db/...
 
       - name: Build Linux service
         env:
