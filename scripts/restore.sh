@@ -19,7 +19,21 @@ query() {
 
 docker compose stop gallery
 docker compose up --detach --wait database
-if [[ $(query "SELECT to_regclass('carlina.users') IS NOT NULL") == t && $(query "SELECT count(*) FROM carlina.users") != 0 ]]; then
+# Nothing is replaced unless the database has said that there is no account.
+people=unknown
+if started=$(query "SELECT to_regclass('carlina.users') IS NOT NULL"); then
+  if [[ $started == f ]]; then
+    people=0
+  elif [[ $started == t ]]; then
+    people=$(query "SELECT count(*) FROM carlina.users") || people=unknown
+  fi
+fi
+if [[ ! $people =~ ^[0-9]+$ ]]; then
+  docker compose up --detach gallery
+  echo "The database did not say whether this gallery has an account, so nothing was restored. Try again." >&2
+  exit 1
+fi
+if [[ $people != 0 ]]; then
   docker compose up --detach --wait gallery
   echo "This gallery is already in use, so nothing was restored." >&2
   echo "Restore into a new one: set another COMPOSE_PROJECT_NAME and GALLERY_PORT in .env." >&2

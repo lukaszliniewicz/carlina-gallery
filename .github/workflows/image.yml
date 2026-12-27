@@ -70,7 +70,15 @@ jobs:
       - name: Back up, lose everything and restore
         run: |
           scripts/backup.sh "$RUNNER_TEMP/backup"
+          # A copy that fails leaves everything that the former one needs.
+          leftover="$RUNNER_TEMP/backup/data/previews/gone.jpg"
+          touch "$leftover"
+          docker compose stop database
+          if scripts/backup.sh "$RUNNER_TEMP/backup"; then echo "copied a database that was off"; exit 1; fi
+          test -e "$leftover"
+          docker compose up --detach --no-build --wait --wait-timeout 180
           scripts/backup.sh "$RUNNER_TEMP/backup"
+          test ! -e "$leftover"
           docker compose down --volumes
           docker compose up --detach --no-build --wait --wait-timeout 180
           if scripts/backup.sh "$RUNNER_TEMP/backup"; then echo "a new gallery replaced the backup"; exit 1; fi

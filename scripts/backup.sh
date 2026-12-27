@@ -27,17 +27,28 @@ if [[ -e "$key" ]] && ! docker compose exec -T gallery cat /data/credential.key 
   exit 1
 fi
 
-# The database comes first. A photo that arrives after this is in the copy
-# without being used, while the other order could lack a photo that is needed.
-echo "Copying the database..."
+# Status 24 only says that a file was deleted while rsync was reading.
+copy() {
+  docker compose run --rm -T --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --volume "$folder:/backup:z" --entrypoint rsync gallery \
+    --archive --exclude=/uploads --chown="$(id -u):$(id -g)" "$@" /data/ /backup/data/ || [[ $? == 24 ]]
+}
+
 umask 077
 trap 'rm -f "$folder/database.dump.new"' EXIT
-docker compose exec -T database pg_dump --username=gallery --format=custom gallery > "$folder/database.dump.new"
 
+# Somebody can add photos or delete some for good while this runs. The files are
+# therefore copied before and after the database, so that every photo it names is
+# in the copy. Files that the gallery no longer had before all this are not needed
+# by the new database, but by the old one, so they go at the very end.
 echo "Copying photos and previews..."
-docker compose run --rm -T --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
-  --volume "$folder:/backup:z" --entrypoint rsync gallery \
-  --archive --delete --delete-excluded --exclude=/uploads --chown="$(id -u):$(id -g)" /data/ /backup/data/
-
+gone=$(copy --dry-run --delete --out-format='%i|%n' | sed -n 's/^\*deleting *|//p' | grep -v '/$' || true)
+copy
+echo "Copying the database..."
+docker compose exec -T database pg_dump --username=gallery --format=custom gallery > "$folder/database.dump.new"
+copy
 mv "$folder/database.dump.new" "$folder/database.dump"
+if [[ -n $gone ]]; then
+  copy --files-from=- --delete-missing-args <<< "$gone"
+fi
 echo "The backup is in $folder. It contains saved passwords and their key, so keep it private."
