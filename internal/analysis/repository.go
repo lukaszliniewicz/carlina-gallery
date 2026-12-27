@@ -103,15 +103,12 @@ func (g grant) context() AccessContext {
 }
 func lockPrincipal(ctx context.Context, tx pgx.Tx, user, library string) (int64, error) {
 	var revision int64
-	// Installation, library and executable-policy heads precede identities and domain mutexes.
+	// Installation and library precede identities and domain mutexes.
 	if _, e := tx.Exec(ctx, `SELECT 1 FROM carlina.installation WHERE singleton FOR SHARE`); e != nil {
 		return 0, safeDB(e)
 	}
 	if e := require(ctx, tx, `SELECT TRUE FROM carlina.libraries WHERE library_id=$1::uuid FOR SHARE`, library); e != nil {
 		return 0, e
-	}
-	if _, e := tx.Exec(ctx, `SELECT 1 FROM carlina.library_derivative_policy_states s JOIN carlina.library_derivative_policy_bindings b ON b.binding_id=s.current_binding_id AND b.library_id=s.library_id WHERE s.library_id=$1::uuid FOR SHARE OF s,b`, library); e != nil {
-		return 0, safeDB(e)
 	}
 	// Taxonomy writers retain their head before updating membership. Acquire
 	// its shared witness first to avoid the opposite membership→taxonomy order.
@@ -175,7 +172,7 @@ func authorize(ctx context.Context, tx pgx.Tx, actor Actor) (grant, error) {
 	if !ValidDigest(actor.TokenHash) {
 		return g, ErrAccessDenied
 	}
-	e := tx.QueryRow(ctx, `SELECT access_id::text,library_id::text,user_id::text,auth_revision,destination,recipe,expires_at,allow_managed,approved_sources FROM carlina.analysis_access_grants WHERE token_hash=$1`, actor.TokenHash).Scan(&g.AccessID, &g.LibraryID, &g.UserID, &g.AuthRevision, &g.Destination, &g.Recipe, &g.ExpiresAt, &g.AllowManaged, &encoded)
+	e := tx.QueryRow(ctx, `SELECT access_id::text,library_id::text,user_id::text,auth_revision,destination,picture,expires_at,allow_managed,approved_sources FROM carlina.analysis_access_grants WHERE token_hash=$1`, actor.TokenHash).Scan(&g.AccessID, &g.LibraryID, &g.UserID, &g.AuthRevision, &g.Destination, &g.Picture, &g.ExpiresAt, &g.AllowManaged, &encoded)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return g, ErrAccessDenied
 	}
@@ -258,8 +255,8 @@ func issueAccessTx(ctx context.Context, tx pgx.Tx, user string, spec AccessSpec,
 	g := grant{UserID: user, AuthRevision: revision, AllowManaged: spec.AllowManaged, Sources: sources}
 	g.LibraryID = spec.LibraryID
 	g.Destination = spec.Destination
-	g.Recipe = spec.Recipe
-	e = tx.QueryRow(ctx, `INSERT INTO carlina.analysis_access_grants(library_id,user_id,auth_revision,token_hash,destination,recipe,allow_managed,approved_sources,approved_external,expires_at) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb,TRUE,statement_timestamp()+$9*interval '1 second') RETURNING access_id::text,expires_at`, g.LibraryID, user, revision, hash, g.Destination, g.Recipe, g.AllowManaged, jsonBytes(sources), spec.ExpiresInSeconds).Scan(&g.AccessID, &g.ExpiresAt)
+	g.Picture = spec.Picture
+	e = tx.QueryRow(ctx, `INSERT INTO carlina.analysis_access_grants(library_id,user_id,auth_revision,token_hash,destination,picture,allow_managed,approved_sources,approved_external,expires_at) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb,TRUE,statement_timestamp()+$9*interval '1 second') RETURNING access_id::text,expires_at`, g.LibraryID, user, revision, hash, g.Destination, g.Picture, g.AllowManaged, jsonBytes(sources), spec.ExpiresInSeconds).Scan(&g.AccessID, &g.ExpiresAt)
 	if e != nil {
 		return IssuedAccess{}, safeDB(e)
 	}
@@ -275,7 +272,7 @@ func (r *Repository) RevokeAccess(ctx context.Context, user, id string) (AccessC
 	}
 	defer end(tx)
 	var g grant
-	e = tx.QueryRow(ctx, `SELECT access_id::text,library_id::text,destination,recipe,expires_at FROM carlina.analysis_access_grants WHERE access_id=$1::uuid`, id).Scan(&g.AccessID, &g.LibraryID, &g.Destination, &g.Recipe, &g.ExpiresAt)
+	e = tx.QueryRow(ctx, `SELECT access_id::text,library_id::text,destination,picture,expires_at FROM carlina.analysis_access_grants WHERE access_id=$1::uuid`, id).Scan(&g.AccessID, &g.LibraryID, &g.Destination, &g.Picture, &g.ExpiresAt)
 	if e != nil {
 		return AccessContext{}, safeDB(e)
 	}

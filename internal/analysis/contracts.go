@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
@@ -178,10 +179,10 @@ func NormalizeAccess(input AccessSpec) (AccessSpec, error) {
 	if !validText(input.Destination, 1, 128, true) {
 		return AccessSpec{}, ErrInvalidInput
 	}
-	if input.Recipe == "" {
-		input.Recipe = "catalogue"
+	if input.Picture == "" {
+		input.Picture = media.PreviewMedium
 	}
-	if input.Recipe != "catalogue" && input.Recipe != "screen" {
+	if !validPicture(input.Picture) {
 		return AccessSpec{}, ErrInvalidInput
 	}
 	if input.ExpiresInSeconds == 0 {

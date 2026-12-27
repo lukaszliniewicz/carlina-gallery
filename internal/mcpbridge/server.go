@@ -30,11 +30,11 @@ func NewServer(client *Client, buildVersion string) (*mcp.Server, error) {
 	}
 
 	addJSONTool[struct{}](server, client, "context", "Inspect scoped access and limits.", "context")
-	addJSONTool[analysis.AssetListInput](server, client, "assets", "List authorized opaque ready-input identities.", "assets")
-	addJSONTool[analysis.CreateRunInput](server, client, "create_run", "Create a bounded passive run.", "create_run")
+	addJSONTool[analysis.AssetListInput](server, client, "assets", "List authorized photos by opaque identity. A run may contain photos whose input is not ready.", "assets")
+	addJSONTool[analysis.CreateRunInput](server, client, "create_run", "Create a bounded passive run. Missing pictures are made for it.", "create_run")
 	addJSONTool[analysis.RunCommand](server, client, "get_run", "Inspect run progress.", "get_run")
 	addJSONTool[analysis.RunCommand](server, client, "manifest", "Fetch the exact shared instructions and schema.", "manifest")
-	addJSONTool[analysis.ClaimInput](server, client, "claim", "Claim a bounded batch with a replay key.", "claim")
+	addJSONTool[analysis.ClaimInput](server, client, "claim", "Claim a bounded batch with a replay key. An empty batch with the reason waiting means that other photos are in progress or their pictures are still being made.", "claim")
 	addJSONTool[analysis.BatchInput](server, client, "renew", "Extend the exact claim.", "renew")
 	addJSONTool[analysis.BatchInput](server, client, "release", "Return the exact claim.", "release")
 	addImageTool(server, client)

@@ -4,7 +4,7 @@
   import { getTimeline, type TimelineItem } from './gallery';
   import PhotoPicture from './PhotoPicture.svelte';
   import { previewStore } from './previews.svelte';
-  import { analysisLandmarks, analysisOCRStatus, analysisTags, analysisText, cancelAnalysisRun, createAnalysisRun, getAnalysisEligibility, getAnalysisManifest, getAnalysisOptions, getAnalysisResults, getAnalysisRun, listAnalysisRuns, searchAnalysisRun, type AnalysisManifest, type AnalysisOptions, type AnalysisRecipe, type AnalysisResult, type AnalysisRun, type AnalysisSearch, type MediaResolution } from './visual-analysis';
+  import { analysisLandmarks, analysisOCRStatus, analysisTags, analysisText, cancelAnalysisRun, createAnalysisRun, getAnalysisEligibility, getAnalysisManifest, getAnalysisOptions, getAnalysisResults, getAnalysisRun, listAnalysisRuns, searchAnalysisRun, type AnalysisManifest, type AnalysisOptions, type AnalysisPicture, type AnalysisResult, type AnalysisRun, type AnalysisSearch, type MediaResolution } from './visual-analysis';
 
   let { auth, refreshKey = 0 }: { auth: AuthenticatedSession; refreshKey?: number } = $props();
   const libraries = $derived(auth.memberships.filter((m) => m.role === 'owner' || m.role === 'manager'));
@@ -26,7 +26,7 @@
   let modelChoice = $state('gemini-3.8-flash');
   let customModelID = $state('');
   const modelID = $derived(modelChoice === 'custom' ? customModelID : modelChoice);
-  let recipe = $state<AnalysisRecipe>('catalogue');
+  let picture = $state<AnalysisPicture>('medium');
   let resolution = $state<MediaResolution>('high');
   let instructions = $state('');
   let fields = $state(['tags', 'caption', 'ocr', 'landmarks']);
@@ -51,8 +51,6 @@
   let refreshing = false;
   let resultGeneration = 0;
   let createIntent: { signature: string; requestKey: string } | undefined;
-  const chosenPhotos = $derived(photos.filter((photo) => selected.includes(photo.asset_id)));
-  const missing = $derived(chosenPhotos.filter((photo) => { const { medium, large } = previewStore.of(photo); return !(recipe === 'screen' ? large : medium); }).length);
   const active = $derived(current?.run.state === 'active');
   const eligibleSet = $derived(new Set(eligibleIDs));
   const selectablePhotos = $derived(photos.filter((photo) => eligibleSet.has(photo.asset_id) && !previewStore.of(photo).failed));
@@ -72,14 +70,9 @@
   });
   $effect(() => {
     // Approval belongs to the exact destination, selection and requested output.
-    void [libraryID, providerKey, modelID, recipe, resolution, instructions, allowManaged];
+    void [libraryID, providerKey, modelID, picture, resolution, instructions, allowManaged];
     void selected.join(','); void permittedSources.join(','); void fields.join(',');
     untrack(() => { approved = false; });
-  });
-  $effect(() => {
-    // The chosen photos need their pictures before the run can start.
-    const ends = chosenPhotos.map((photo) => previewStore.want(photo, recipe === 'screen' ? 'viewer' : 'card'));
-    return () => ends.forEach((end) => end());
   });
   onMount(() => { poll = setInterval(() => { if (current?.run.state === 'active' && !pending) void refreshRun(); }, 3000); });
   onDestroy(() => { destroyed = true; eligibilityGeneration++; eligibilityController?.abort(); controller?.abort(); if (poll) clearInterval(poll); });
@@ -149,9 +142,9 @@
   }
   function toggle(id: string, checked: boolean) { if (eligibilityState !== 'ready' || !eligibleSet.has(id)) return; selected = checked ? [...selected, id] : selected.filter((v) => v !== id); approved = false; }
   async function start(event: SubmitEvent) {
-    event.preventDefault(); if (pending || eligibilityState !== 'ready' || !selected.every((id) => eligibleSet.has(id)) || !approved || !selected.length || !fields.length || missing) return;
+    event.preventDefault(); if (pending || eligibilityState !== 'ready' || !selected.every((id) => eligibleSet.has(id)) || !approved || !selected.length || !fields.length) return;
     pending = 'create'; errorMessage = ''; message = ''; const id = libraryID; const token = generation;
-    const input = { asset_ids: [...selected], provider_key: providerKey, model_id: modelID, recipe, media_resolution: resolution, max_output_tokens: 4096, components: [...fields], approve_external_processing: approved, allow_managed: allowManaged, source_binding_ids: [...permittedSources], instructions };
+    const input = { asset_ids: [...selected], provider_key: providerKey, model_id: modelID, picture, media_resolution: resolution, max_output_tokens: 4096, components: [...fields], approve_external_processing: approved, allow_managed: allowManaged, source_binding_ids: [...permittedSources], instructions };
     const signature = JSON.stringify({ library_id: id, ...input });
     if (createIntent?.signature !== signature) createIntent = { signature, requestKey: crypto.randomUUID() };
     try {
@@ -241,7 +234,7 @@
       <form onsubmit={start}>
         <div class="analysis-pair">
           <label>Cloud account<select bind:value={providerKey} disabled={Boolean(pending)}>{#each options.providers as provider (provider.provider_key)}<option value={provider.provider_key}>{provider.display_name}</option>{/each}</select></label>
-          <label>Preview size<select bind:value={recipe} onchange={() => { approved = false; }} disabled={Boolean(pending)}><option value="catalogue">Quick preview · up to 768 px</option><option value="screen">Detailed preview · up to 2,560 px</option></select></label>
+          <label>Preview size<select bind:value={picture} onchange={() => { approved = false; }} disabled={Boolean(pending)}><option value="medium">Quick preview · up to 768 px</option><option value="large">Detailed preview · up to 2,560 px</option></select></label>
         </div>
         <fieldset class="analysis-fields" disabled={Boolean(pending)}><legend>Generate</legend>{#each [['tags', 'Tags'], ['caption', 'Descriptions'], ['ocr', 'Visible text'], ['landmarks', 'Landmark suggestions']] as field (field[0])}<label><input type="checkbox" value={field[0]} bind:group={fields} />{field[1]}</label>{/each}</fieldset>
         <details><summary>Model and instructions</summary><div class="analysis-advanced">
@@ -255,12 +248,12 @@
         <div class="analysis-selection-heading"><h3>Choose photos</h3><button type="button" class="secondary-action" onclick={() => { selected = selected.length ? [] : selectablePhotos.slice(0, options?.max_run_items ?? 1000).map((p) => p.asset_id); approved = false; }} disabled={Boolean(pending) || eligibilityState !== 'ready'}>{selected.length ? 'Clear selection' : 'Select eligible shown photos'}</button></div>
         <div class="analysis-photos">{#each photos as photo, index (photo.asset_id)}<label class:chosen={selected.includes(photo.asset_id)} class:outside-scope={eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)}><input type="checkbox" checked={selected.includes(photo.asset_id)} disabled={Boolean(pending) || eligibilityState !== 'ready' || !eligibleSet.has(photo.asset_id) || (!selected.includes(photo.asset_id) && selected.length >= (options.max_run_items ?? 1000))} onchange={(event) => toggle(photo.asset_id, event.currentTarget.checked)} /><span class="analysis-photo"><PhotoPicture {photo} sizes="auto, 180px" fit="contain" /></span><span>Photo {index + 1}{#if eligibilityState === 'ready' && !eligibleSet.has(photo.asset_id)} · outside processing scope{/if}</span></label>{/each}</div>
         {#if photoCursor}<button type="button" class="secondary-action" onclick={morePhotos} disabled={Boolean(pending)}>More photos</button>{/if}
-        <p class="analysis-selection-count">{selected.length} selected{#if missing} · preparing {missing} {missing === 1 ? 'picture' : 'pictures'}{/if}</p>
+        <p class="analysis-selection-count">{selected.length} selected</p>
         <label class="analysis-consent"><input type="checkbox" bind:checked={approved} disabled={Boolean(pending) || eligibilityState !== 'ready' || !selected.length} /><span>Send these selected previews to Google Cloud for analysis. Google charges may apply. Originals and photo locations are excluded.</span></label>
-        <button type="submit" class="primary-action" disabled={Boolean(pending) || eligibilityState !== 'ready' || !approved || !selected.length || !fields.length || !providerKey || missing > 0}>{pending === 'create' ? 'Starting…' : 'Analyze selected photos'}</button>
+        <button type="submit" class="primary-action" disabled={Boolean(pending) || eligibilityState !== 'ready' || !approved || !selected.length || !fields.length || !providerKey}>{pending === 'create' ? 'Starting…' : 'Analyze selected photos'}</button>
       </form>
     {/if}
-    {#if runs.length}<div class="analysis-history"><h3>Recent runs</h3><div class="analysis-run-list">{#each runs as run (run.run.run_id)}<button type="button" class:chosen={current?.run.run_id === run.run.run_id} onclick={() => void showRun(run)}><strong>{run.run.counts.total} photos · {run.model_id}</strong><span>{run.run.state.replaceAll('_', ' ')} · {run.run.recipe === 'screen' ? 'Detailed' : 'Quick'} previews</span></button>{/each}</div></div>{/if}
+    {#if runs.length}<div class="analysis-history"><h3>Recent runs</h3><div class="analysis-run-list">{#each runs as run (run.run.run_id)}<button type="button" class:chosen={current?.run.run_id === run.run.run_id} onclick={() => void showRun(run)}><strong>{run.run.counts.total} photos · {run.model_id}</strong><span>{run.run.state.replaceAll('_', ' ')} · {run.run.picture === 'large' ? 'Detailed' : 'Quick'} previews</span></button>{/each}</div></div>{/if}
     {#if current}<div class="analysis-output" aria-live="polite">
       <div class="analysis-selection-heading"><h3>{current.run.counts.succeeded + current.run.counts.partial} of {current.run.counts.total} photos published</h3>{#if active}<button type="button" class="secondary-action" onclick={cancel} disabled={Boolean(pending)}>Stop run</button>{/if}</div>
       <p>{current.run.counts.running} processing · {current.run.counts.queued} waiting · {current.run.counts.failed} failed{#if current.run.counts.partial} · {current.run.counts.partial} have partial results{/if}</p>

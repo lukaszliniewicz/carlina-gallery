@@ -1,33 +1,41 @@
 package analysis
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"image/jpeg"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 type imageAuthorizer interface {
 	AuthorizeInput(context.Context, Actor, InputRequest) (InputTicket, error)
 }
 
+// pictureStore opens the file of a preview. A file that is gone is
+// storage.ErrObjectNotFound, and the preview is then made again.
+type pictureStore interface {
+	OpenPreviewFile(context.Context, previews.File) (catalog.Delivery, error)
+}
+
 type service struct {
 	*Repository
-	gallery    catalog.GalleryService
+	pictures   pictureStore
 	inputSlots chan struct{}
 }
 
-// NewService shares catalog delivery and its current source/store authority.
-// Image bytes never pass through a model/provider implementation in Gallery.
-func NewService(repository *Repository, gallery catalog.GalleryService) (Service, error) {
-	if repository == nil || gallery == nil {
+// NewService lets an analysis read previews. Image bytes never pass through a
+// model/provider implementation in Gallery.
+func NewService(repository *Repository, pictures pictureStore) (Service, error) {
+	if repository == nil || pictures == nil {
 		return nil, ErrInvalidInput
 	}
-	return &service{Repository: repository, gallery: gallery, inputSlots: make(chan struct{}, 4)}, nil
+	return &service{Repository: repository, pictures: pictures, inputSlots: make(chan struct{}, 4)}, nil
 }
 
 func (s *service) Input(ctx context.Context, actor Actor, input InputRequest) (Image, error) {
@@ -37,53 +45,32 @@ func (s *service) Input(ctx context.Context, actor Actor, input InputRequest) (I
 	default:
 		return Image{}, ErrLimit
 	}
-	return readImage(ctx, s.Repository, s.gallery, actor, input)
+	return readImage(ctx, s.Repository, s.pictures, actor, input)
 }
 
-func readImage(ctx context.Context, authority imageAuthorizer, gallery catalog.GalleryService, actor Actor, input InputRequest) (Image, error) {
+// readImage returns the picture that a claim was given, if it is still the same
+// after it has been read. It returns ErrInputNotReady when the picture has to be
+// made again; the claim is then best released.
+func readImage(ctx context.Context, authority imageAuthorizer, pictures pictureStore, actor Actor, input InputRequest) (Image, error) {
 	ticket, err := authority.AuthorizeInput(ctx, actor, input)
 	if err != nil {
 		return Image{}, err
 	}
-	maximumEdge := 0
-	switch ticket.Recipe {
-	case "catalogue":
-		maximumEdge = 768
-	case "screen":
-		maximumEdge = 2560
-	}
-	if maximumEdge == 0 || ticket.Width < 1 || ticket.Height < 1 || ticket.Bytes < 1 || ticket.Bytes > MaxInputBytes || ticket.SHA256 != input.InputSHA256 || !ValidDigest(ticket.SHA256) {
+	picture := ticket.Picture
+	delivery, err := pictures.OpenPreviewFile(ctx, picture)
+	if errors.Is(err, storage.ErrObjectNotFound) {
 		return Image{}, ErrInputNotReady
 	}
-	authorized, err := gallery.AuthorizeDerivative(ctx, ticket.UserID, ticket.DerivativeID, catalog.ByteRange{})
 	if err != nil {
-		return Image{}, ErrInputNotReady
-	}
-	if authorized.MediaType != "image/jpeg" || authorized.SHA256 != ticket.SHA256 || authorized.Bytes != ticket.Bytes {
-		return Image{}, ErrInputNotReady
-	}
-	delivery, err := gallery.OpenDerivative(ctx, authorized)
-	if err != nil {
-		return Image{}, ErrInputNotReady
-	}
-	if delivery.Reader == nil {
-		return Image{}, ErrInputNotReady
+		return Image{}, fmt.Errorf("open the picture for an analysis: %w", err)
 	}
 	defer delivery.Reader.Close() //nolint:errcheck
-	body, err := io.ReadAll(io.LimitReader(delivery.Reader, MaxInputBytes+1))
-	if err != nil || int64(len(body)) != ticket.Bytes || int64(len(body)) > MaxInputBytes {
-		return Image{}, ErrInputNotReady
+	body, err := io.ReadAll(io.LimitReader(delivery.Reader, picture.Bytes+1))
+	if err != nil {
+		return Image{}, fmt.Errorf("read the picture for an analysis: %w", err)
 	}
-	digest := sha256.Sum256(body)
-	if hex.EncodeToString(digest[:]) != ticket.SHA256 {
-		return Image{}, ErrInputNotReady
-	}
-	config, err := jpeg.DecodeConfig(bytes.NewReader(body))
-	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > maximumEdge || config.Height > maximumEdge {
-		return Image{}, ErrInputNotReady
-	}
-	if ticket.Width != config.Width || ticket.Height != config.Height {
-		return Image{}, ErrInputNotReady
+	if digest := sha256.Sum256(body); hex.EncodeToString(digest[:]) != picture.SHA256 {
+		return Image{}, errors.New("the picture for an analysis is damaged")
 	}
 	current, err := authority.AuthorizeInput(ctx, actor, input)
 	if err != nil {
@@ -92,5 +79,5 @@ func readImage(ctx context.Context, authority imageAuthorizer, gallery catalog.G
 	if current != ticket {
 		return Image{}, ErrConflict
 	}
-	return Image{ItemID: input.ItemID, SHA256: ticket.SHA256, Width: config.Width, Height: config.Height, Data: body}, nil
+	return Image{ItemID: input.ItemID, SHA256: picture.SHA256, Width: picture.Width, Height: picture.Height, Data: body}, nil
 }

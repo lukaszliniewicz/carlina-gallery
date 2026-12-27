@@ -8,18 +8,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"golang.org/x/text/unicode/norm"
 )
 
 // ComponentProvenance describes the immutable model publication beneath a human
 // override. Source on the component itself identifies the effective authority.
 type ComponentProvenance struct {
-	RunID             string    `json:"run_id"`
-	Model             string    `json:"model"`
-	Executor          string    `json:"executor"`
-	PublishedAt       time.Time `json:"published_at"`
-	TaxonomyVersionID string    `json:"taxonomy_version_id"`
-	Recipe            string    `json:"recipe"`
+	RunID             string            `json:"run_id"`
+	Model             string            `json:"model"`
+	Executor          string            `json:"executor"`
+	PublishedAt       time.Time         `json:"published_at"`
+	TaxonomyVersionID string            `json:"taxonomy_version_id"`
+	Picture           media.PreviewSize `json:"picture"`
 }
 
 type GalleryAnalysisTag struct {
@@ -78,7 +79,7 @@ func buildGalleryProjection(heads []galleryComponentHead, review Review) (galler
 	}
 	manifest := Manifest{}
 	for _, head := range heads {
-		if head.Generation < 1 || !ValidUUID(head.Origin.RunID) || !ValidUUID(head.Origin.TaxonomyVersionID) || head.Origin.Model == "" || len(head.Origin.Model) > 128 || head.Origin.PublishedAt.IsZero() || (head.Origin.Executor != "direct" && head.Origin.Executor != "passive") || (head.Origin.Recipe != "catalogue" && head.Origin.Recipe != "screen") {
+		if head.Generation < 1 || !ValidUUID(head.Origin.RunID) || !ValidUUID(head.Origin.TaxonomyVersionID) || head.Origin.Model == "" || len(head.Origin.Model) > 128 || head.Origin.PublishedAt.IsZero() || (head.Origin.Executor != "direct" && head.Origin.Executor != "passive") || !validPicture(head.Origin.Picture) {
 			return p, ErrConflict
 		}
 		if _, duplicate := p.Generations[head.Component]; duplicate {
@@ -130,7 +131,7 @@ func buildGalleryProjection(heads []galleryComponentHead, review Review) (galler
 // refreshGalleryProjection runs only inside the producer's transaction after
 // binding/principal/asset/job locks. It never obtains an epoch before an asset.
 func refreshGalleryProjection(ctx context.Context, tx pgx.Tx, library string, target ReviewTarget) error {
-	rows, e := tx.Query(ctx, `SELECT h.component,h.generation,c.result,r.manifest,r.run_id::text,r.definition->>'model',CASE WHEN d.run_id IS NULL THEN 'passive' ELSE 'direct' END,s.created_at,r.taxonomy_version_id::text,g.recipe
+	rows, e := tx.Query(ctx, `SELECT h.component,h.generation,c.result,r.manifest,r.run_id::text,r.definition->>'model',CASE WHEN d.run_id IS NULL THEN 'passive' ELSE 'direct' END,s.created_at,r.taxonomy_version_id::text,g.picture
  FROM carlina.analysis_asset_component_heads h
  JOIN carlina.analysis_component_results c ON c.item_id=h.item_id AND c.component=h.component
  JOIN carlina.analysis_runs r ON r.run_id=c.run_id AND r.library_id=h.library_id
@@ -145,7 +146,7 @@ func refreshGalleryProjection(ctx context.Context, tx pgx.Tx, library string, ta
 	for rows.Next() {
 		var h galleryComponentHead
 		var result, manifest []byte
-		if e = rows.Scan(&h.Component, &h.Generation, &result, &manifest, &h.Origin.RunID, &h.Origin.Model, &h.Origin.Executor, &h.Origin.PublishedAt, &h.Origin.TaxonomyVersionID, &h.Origin.Recipe); e != nil {
+		if e = rows.Scan(&h.Component, &h.Generation, &result, &manifest, &h.Origin.RunID, &h.Origin.Model, &h.Origin.Executor, &h.Origin.PublishedAt, &h.Origin.TaxonomyVersionID, &h.Origin.Picture); e != nil {
 			rows.Close()
 			return safeDB(e)
 		}

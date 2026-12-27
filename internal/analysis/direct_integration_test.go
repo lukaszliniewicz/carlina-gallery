@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
@@ -35,7 +36,7 @@ func (s directTestInput) Input(ctx context.Context, actor Actor, input InputRequ
 	if err != nil {
 		return Image{}, err
 	}
-	return Image{ItemID: input.ItemID, SHA256: ticket.SHA256, Width: ticket.Width, Height: ticket.Height, Data: []byte("synthetic image")}, nil
+	return Image{ItemID: input.ItemID, SHA256: ticket.Picture.SHA256, Width: ticket.Picture.Width, Height: ticket.Picture.Height, Data: []byte("synthetic image")}, nil
 }
 
 // directTestProviders stands in for the saved AI providers.
@@ -104,7 +105,7 @@ func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 func directReadFixture(t *testing.T) (*analysisFixture, *directService, Run) {
 	t.Helper()
 	f, s := directTestFixture(t, 2)
-	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "direct-read", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "direct-read", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,9 +199,9 @@ func TestDirectObservationBoundToReceiptAndImmutable(t *testing.T) {
 		t.Fatalf("usage=%+v err=%v", out.Usage, err)
 	}
 }
-func TestDirectHumanReadsHideReplacedRevisionAndIgnoreMissingDerivative(t *testing.T) {
+func TestDirectHumanReadsHideReplacedRevisionAndNeedNoPreview(t *testing.T) {
 	f, s, run := directReadFixture(t)
-	_, err := f.pool.Exec(f.ctx, `UPDATE carlina.blobs SET state='orphaned' WHERE blob_id=(SELECT blob_id FROM carlina.derivatives WHERE derivative_id=$1::uuid)`, f.derivatives[0])
+	_, err := f.pool.Exec(f.ctx, `DELETE FROM carlina.previews`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestDirectHumanReadsHideReplacedRevisionAndIgnoreMissingDerivative(t *testi
 
 func TestDirectCreateConcurrentIdempotency(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	input := DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "concurrent", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true}
+	input := DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "concurrent", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true}
 	var before int
 	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM carlina.analysis_access_grants WHERE library_id=$1::uuid`, f.fx.LibraryID).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -282,7 +283,7 @@ func TestDirectRejectsRetrofittingPassiveRun(t *testing.T) {
 }
 func TestDirectWorkerCancellationDoesNotPublish(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "cancel-worker", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "cancel-worker", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +315,7 @@ func TestDirectWorkerCancellationDoesNotPublish(t *testing.T) {
 
 func TestDirectProviderDriftFencesClaimInputAndSubmit(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "provider-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "provider-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +349,7 @@ func TestDirectProviderDriftFencesClaimInputAndSubmit(t *testing.T) {
 
 func TestDirectRevisionDriftFencesInputAndSubmit(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "revision-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "revision-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,7 @@ func TestDirectRevisionDriftFencesInputAndSubmit(t *testing.T) {
 }
 func TestDirectHumanCancelFencesLiveSharedSubmission(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "cancel-human", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	run, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "cancel-human", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +411,7 @@ func TestDirectHumanCancelFencesLiveSharedSubmission(t *testing.T) {
 
 func TestDirectVisionRequestContainsFrozenNodeDefinitions(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "instructions", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Tags}})
+	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "instructions", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Tags}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +457,7 @@ func TestDirectVisionRequestContainsFrozenNodeDefinitions(t *testing.T) {
 
 func TestDirectEgressRechecksItsProviderAfterTokenDelay(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "egress-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "egress-drift", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func TestDirectEgressRechecksItsProviderAfterTokenDelay(t *testing.T) {
 
 func TestDirectWorkerSingleConnectionRemainsAvailableDuringInference(t *testing.T) {
 	f, s := directTestFixture(t, 1)
-	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "single-connection", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "single-connection", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +560,7 @@ func TestDirectWorkerSingleConnectionRemainsAvailableDuringInference(t *testing.
 
 func TestDirectExpiredLeaseDoesNotRetryPaidInference(t *testing.T) {
 	f, s := directTestFixture(t, 2)
-	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "direct-no-retry", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+	created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "direct-no-retry", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +651,7 @@ func TestDirectProviderOutageStopsRemainingWork(t *testing.T) {
 	for _, code := range []string{"provider.rate_limited", "provider.remote_error"} {
 		t.Run(code, func(t *testing.T) {
 			f, s := directTestFixture(t, 2)
-			created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "provider-outage", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+			created, err := s.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "provider-outage", AssetIDs: f.assets, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 			if err != nil {
 				t.Fatal(err)
 			}

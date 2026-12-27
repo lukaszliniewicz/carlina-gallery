@@ -62,7 +62,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 		if ready >= topUpBelow || unfinished >= maximumWaiting {
 			return nil
 		}
-		rows, err := transaction.Query(ctx, topUpQuery, chosen.Round, chosen.LargeInAdvance, maximumRequest)
+		rows, err := transaction.Query(ctx, topUpQuery, chosen.Round, chosen.LargeInAdvance, MaximumRequest)
 		if err != nil {
 			return err
 		}

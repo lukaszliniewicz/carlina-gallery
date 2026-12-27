@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mcpbridge"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
 
 type mcpAccessCommands interface {
@@ -132,7 +133,7 @@ func runMCPIssue(args []string, stdout, stderr io.Writer, dependencies mcpComman
 	destination := flags.String("destination", "", "declared executing framework/model destination")
 	approve := flags.Bool("approve-external-processing", false, "approve stripped JPEGs and analysis metadata for this destination")
 	managed := flags.Bool("allow-managed", false, "approve managed inputs in the selected library")
-	recipe := flags.String("recipe", "catalogue", "exact input profile: catalogue (768 px) or screen (2560 px)")
+	picture := flags.String("picture", "medium", "preview that the analysis gets: medium (768 px) or large (2560 px)")
 	endpoint := flags.String("endpoint", "", "Gallery HTTPS origin or literal loopback HTTP origin")
 	path := flags.String("connection-file", "", "new absolute private connection file; existing files are never overwritten")
 	expires := flags.Duration("expires-in", 24*time.Hour, "access lifetime from five minutes to seven days")
@@ -148,7 +149,7 @@ func runMCPIssue(args []string, stdout, stderr io.Writer, dependencies mcpComman
 	if flags.NArg() != 0 || !analysis.ValidUUID(*actor) || *endpoint == "" || *path == "" || *timeout <= 0 || *timeout > 2*time.Minute || *expires%time.Second != 0 {
 		return analysis.ErrInvalidInput
 	}
-	spec, err := analysis.NormalizeAccess(analysis.AccessSpec{LibraryID: *library, Destination: *destination, ApproveExternal: *approve, AllowManaged: *managed, SourceBindingIDs: sources, Recipe: *recipe, ExpiresInSeconds: int(*expires / time.Second)})
+	spec, err := analysis.NormalizeAccess(analysis.AccessSpec{LibraryID: *library, Destination: *destination, ApproveExternal: *approve, AllowManaged: *managed, SourceBindingIDs: sources, Picture: media.PreviewSize(*picture), ExpiresInSeconds: int(*expires / time.Second)})
 	if err != nil {
 		return analysis.ErrInvalidInput
 	}

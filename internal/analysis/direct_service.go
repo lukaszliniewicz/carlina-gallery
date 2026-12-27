@@ -52,14 +52,14 @@ func normalizeDirect(input DirectRunInput) (DirectRunInput, CreateRunInput, Acce
 	if input.MaxOutputTokens == 0 {
 		input.MaxOutputTokens = 4096
 	}
-	if input.MaxOutputTokens < 256 || input.MaxOutputTokens > 8192 || !ValidKey(input.ProviderKey) || (input.Recipe != "catalogue" && input.Recipe != "screen") {
+	if input.MaxOutputTokens < 256 || input.MaxOutputTokens > 8192 || !ValidKey(input.ProviderKey) || !validPicture(input.Picture) {
 		return input, CreateRunInput{}, AccessSpec{}, ErrInvalidInput
 	}
 	run, err := NormalizeRun(CreateRunInput{RequestKey: input.RequestKey, AssetIDs: input.AssetIDs, Model: input.ModelID, Instructions: input.Instructions, Components: input.Components, BatchSize: 1, MaxInFlight: 1, LeaseSeconds: 300})
 	if err != nil {
 		return input, run, AccessSpec{}, err
 	}
-	spec, err := NormalizeAccess(AccessSpec{LibraryID: input.LibraryID, Destination: "Vertex AI", ApproveExternal: input.ApproveExternal, AllowManaged: input.AllowManaged, SourceBindingIDs: input.SourceBindingIDs, Recipe: input.Recipe, ExpiresInSeconds: 604800})
+	spec, err := NormalizeAccess(AccessSpec{LibraryID: input.LibraryID, Destination: "Vertex AI", ApproveExternal: input.ApproveExternal, AllowManaged: input.AllowManaged, SourceBindingIDs: input.SourceBindingIDs, Picture: input.Picture, ExpiresInSeconds: 604800})
 	if err != nil {
 		return input, run, spec, err
 	}
@@ -534,8 +534,14 @@ func (s *directService) RunWorker(ctx context.Context, workerID string) error {
 		}
 	}
 }
+
+// directWorkerStep looks for runs with something to do. A run whose photos all
+// wait for previews that are being made is left alone.
 func (s *directService) directWorkerStep(ctx context.Context, workerID string) error {
-	rows, err := s.repo.pool.Query(ctx, `SELECT b.run_id::text FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_run_states st ON st.run_id=b.run_id WHERE st.cancelled_at IS NULL AND EXISTS(SELECT 1 FROM carlina.analysis_run_items i JOIN carlina.jobs j ON j.job_id=i.job_id WHERE i.run_id=b.run_id AND j.state IN ('queued','waiting','running')) ORDER BY b.run_id LIMIT 16`)
+	rows, err := s.repo.pool.Query(ctx, `SELECT b.run_id::text FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_run_states st ON st.run_id=b.run_id JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id
+ WHERE st.cancelled_at IS NULL AND EXISTS(SELECT 1 FROM carlina.analysis_run_items i JOIN carlina.jobs j ON j.job_id=i.job_id WHERE i.run_id=b.run_id AND (j.state IN ('queued','running')
+  OR (j.state='waiting' AND (EXISTS(SELECT 1 FROM carlina.previews p WHERE p.revision_id=i.revision_id AND p.size=g.picture)
+   OR NOT EXISTS(SELECT 1 FROM carlina.jobs making WHERE making.idempotency_key='preview:'||i.asset_id AND making.finished_at IS NULL))))) ORDER BY b.run_id LIMIT 16`)
 	if err != nil {
 		return safeDB(err)
 	}
@@ -642,6 +648,12 @@ func (s *directService) directWorkerRun(ctx context.Context, workerID, id string
 	}
 	inputRequest := InputRequest{RunID: id, BatchID: batch.ID, ItemID: item.ID, LeaseToken: item.LeaseToken, InputSHA256: item.InputSHA256}
 	image, err := s.shared.Input(ctx, actor, inputRequest)
+	if errors.Is(err, ErrInputNotReady) {
+		// The file of the preview is gone. It is being made again, and the photo
+		// waits for it like at the start.
+		_, err = s.shared.Release(ctx, actor, BatchInput{RunID: id, BatchID: batch.ID, BatchToken: batch.Token})
+		return err
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			_ = s.repo.directCancel(ctx, id)
@@ -701,7 +713,7 @@ func (s *directService) Manifest(ctx context.Context, actor HumanActor, id strin
 	}
 	defer end(tx)
 	var g grant
-	err = tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.recipe FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Recipe)
+	err = tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.picture FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Picture)
 	if err != nil {
 		return Manifest{}, safeDB(err)
 	}

@@ -6,12 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"image"
-	"image/jpeg"
 	"io"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 type inputAuthorityStub struct {
@@ -30,20 +30,14 @@ func (s *inputAuthorityStub) AuthorizeInput(context.Context, Actor, InputRequest
 	return s.ticket, nil
 }
 
-type imageGalleryStub struct {
-	catalog.GalleryService
+type pictureStoreStub struct {
 	body   []byte
-	ticket InputTicket
+	err    error
 	closed bool
-	opens  int
 }
 
-func (s *imageGalleryStub) AuthorizeDerivative(context.Context, string, string, catalog.ByteRange) (catalog.DerivativeAuthorization, error) {
-	return catalog.DerivativeAuthorization{MediaType: "image/jpeg", SHA256: s.ticket.SHA256, Bytes: s.ticket.Bytes}, nil
-}
-func (s *imageGalleryStub) OpenDerivative(context.Context, catalog.DerivativeAuthorization) (catalog.Delivery, error) {
-	s.opens++
-	return catalog.Delivery{Reader: &closingImageReader{Reader: bytes.NewReader(s.body), closed: &s.closed}, Bytes: s.ticket.Bytes, Length: s.ticket.Bytes}, nil
+func (s *pictureStoreStub) OpenPreviewFile(context.Context, previews.File) (catalog.Delivery, error) {
+	return catalog.Delivery{Reader: &closingImageReader{Reader: bytes.NewReader(s.body), closed: &s.closed}}, s.err
 }
 
 type closingImageReader struct {
@@ -53,45 +47,42 @@ type closingImageReader struct {
 
 func (r *closingImageReader) Close() error { *r.closed = true; return nil }
 
-func imageFixture(t *testing.T, width, height int) (*inputAuthorityStub, *imageGalleryStub, InputRequest) {
-	t.Helper()
-	var body bytes.Buffer
-	if err := jpeg.Encode(&body, image.NewRGBA(image.Rect(0, 0, width, height)), nil); err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(body.Bytes())
-	ticket := InputTicket{UserID: "test-user", DerivativeID: "test-derivative", Recipe: "catalogue", SHA256: hex.EncodeToString(digest[:]), Bytes: int64(body.Len()), Width: width, Height: height}
-	return &inputAuthorityStub{ticket: ticket}, &imageGalleryStub{body: body.Bytes(), ticket: ticket}, InputRequest{ItemID: "opaque-item", InputSHA256: ticket.SHA256}
+func imageFixture() (*inputAuthorityStub, *pictureStoreStub, InputRequest) {
+	body := []byte("a preview")
+	digest := sha256.Sum256(body)
+	picture := previews.File{ID: "preview", SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(body)), Width: 32, Height: 24}
+	return &inputAuthorityStub{ticket: InputTicket{Picture: picture}}, &pictureStoreStub{body: body}, InputRequest{ItemID: "opaque-item", InputSHA256: picture.SHA256}
 }
 func TestReadImageVerifiesExactBytesAndReauthorizes(t *testing.T) {
-	authority, gallery, request := imageFixture(t, 32, 24)
-	got, err := readImage(t.Context(), authority, gallery, Actor{}, request)
-	if err != nil || !bytes.Equal(got.Data, gallery.body) || got.Width != 32 || got.Height != 24 || got.ItemID != request.ItemID || authority.calls != 2 || !gallery.closed {
-		t.Fatalf("delivery failed: err=%v calls=%d closed=%t", err, authority.calls, gallery.closed)
+	authority, pictures, request := imageFixture()
+	got, err := readImage(t.Context(), authority, pictures, Actor{}, request)
+	if err != nil || !bytes.Equal(got.Data, pictures.body) || got.Width != 32 || got.Height != 24 || got.ItemID != request.ItemID || authority.calls != 2 || !pictures.closed {
+		t.Fatalf("delivery failed: err=%v calls=%d closed=%t", err, authority.calls, pictures.closed)
 	}
 }
-func TestReadImageRejectsDriftAndClosesReader(t *testing.T) {
-	for _, name := range []string{"bytes", "geometry", "recipe-edge", "ticket-drift", "revoked"} {
+func TestReadImageRejectsWhatHasChanged(t *testing.T) {
+	unavailable := errors.New("the disk is gone")
+	for name, test := range map[string]struct {
+		change func(*inputAuthorityStub, *pictureStoreStub)
+		want   error
+	}{
+		"other bytes":  {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.body[0] ^= 1 }, nil},
+		"more bytes":   {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.body = append(pictures.body, 1) }, nil},
+		"missing file": {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.err = storage.ErrObjectNotFound }, ErrInputNotReady},
+		"unavailable":  {func(_ *inputAuthorityStub, pictures *pictureStoreStub) { pictures.err = unavailable }, unavailable},
+		"another picture": {func(authority *inputAuthorityStub, _ *pictureStoreStub) {
+			authority.after = func(ticket *InputTicket) error { ticket.Picture.ID = "another"; return nil }
+		}, ErrConflict},
+		"revoked": {func(authority *inputAuthorityStub, _ *pictureStoreStub) {
+			authority.after = func(*InputTicket) error { return ErrAccessDenied }
+		}, ErrAccessDenied},
+	} {
 		t.Run(name, func(t *testing.T) {
-			authority, gallery, request := imageFixture(t, 32, 24)
-			want := ErrInputNotReady
-			switch name {
-			case "bytes":
-				gallery.body[len(gallery.body)-1] ^= 1
-			case "geometry":
-				authority.ticket.Width++
-			case "recipe-edge":
-				authority, gallery, request = imageFixture(t, 769, 1)
-			case "ticket-drift":
-				authority.after = func(ticket *InputTicket) error { ticket.DerivativeID = "changed"; return nil }
-				want = ErrConflict
-			case "revoked":
-				authority.after = func(*InputTicket) error { return ErrAccessDenied }
-				want = ErrAccessDenied
-			}
-			got, err := readImage(t.Context(), authority, gallery, Actor{}, request)
-			if !errors.Is(err, want) || len(got.Data) != 0 || !gallery.closed {
-				t.Fatalf("err=%v want=%v bytes=%d closed=%t", err, want, len(got.Data), gallery.closed)
+			authority, pictures, request := imageFixture()
+			test.change(authority, pictures)
+			got, err := readImage(t.Context(), authority, pictures, Actor{}, request)
+			if err == nil || (test.want != nil && !errors.Is(err, test.want)) || len(got.Data) != 0 || pictures.closed != (pictures.err == nil) {
+				t.Fatalf("err=%v want=%v bytes=%d closed=%t", err, test.want, len(got.Data), pictures.closed)
 			}
 		})
 	}
@@ -101,10 +92,5 @@ func TestInputAdmissionDoesNotStartUnboundedRead(t *testing.T) {
 	s.inputSlots <- struct{}{}
 	if _, err := s.Input(t.Context(), Actor{}, InputRequest{}); !errors.Is(err, ErrLimit) {
 		t.Fatal(err)
-	}
-	authority, gallery, request := imageFixture(t, 32, 24)
-	authority.ticket.Bytes = MaxInputBytes + 1
-	if _, err := readImage(t.Context(), authority, gallery, Actor{}, request); !errors.Is(err, ErrInputNotReady) || gallery.opens != 0 {
-		t.Fatalf("err=%v opens=%d", err, gallery.opens)
 	}
 }

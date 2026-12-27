@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 const (
@@ -59,27 +62,27 @@ type HumanActor struct {
 // external processing when its executing model is remote. Nextcloud bindings
 // require the current connector owner; managed inputs need an explicit opt-in.
 type AccessSpec struct {
-	LibraryID        string   `json:"library_id"`
-	Destination      string   `json:"destination"`
-	ApproveExternal  bool     `json:"approve_external_processing"`
-	AllowManaged     bool     `json:"allow_managed"`
-	SourceBindingIDs []string `json:"source_binding_ids"`
-	Recipe           string   `json:"recipe"`
-	ExpiresInSeconds int      `json:"expires_in_seconds"`
+	LibraryID        string            `json:"library_id"`
+	Destination      string            `json:"destination"`
+	ApproveExternal  bool              `json:"approve_external_processing"`
+	AllowManaged     bool              `json:"allow_managed"`
+	SourceBindingIDs []string          `json:"source_binding_ids"`
+	Picture          media.PreviewSize `json:"picture"`
+	ExpiresInSeconds int               `json:"expires_in_seconds"`
 }
 
 type AccessContext struct {
-	AccessID       string    `json:"access_id"`
-	LibraryID      string    `json:"library_id"`
-	Destination    string    `json:"destination"`
-	Recipe         string    `json:"recipe"`
-	SchemaVersion  string    `json:"schema_version"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	MaxRunItems    int       `json:"max_run_items"`
-	MaxBatchItems  int       `json:"max_batch_items"`
-	MaxInFlight    int       `json:"max_in_flight"`
-	MaxBatchBytes  int64     `json:"max_batch_bytes"`
-	MaxBatchPixels int64     `json:"max_batch_pixels"`
+	AccessID       string            `json:"access_id"`
+	LibraryID      string            `json:"library_id"`
+	Destination    string            `json:"destination"`
+	Picture        media.PreviewSize `json:"picture"`
+	SchemaVersion  string            `json:"schema_version"`
+	ExpiresAt      time.Time         `json:"expires_at"`
+	MaxRunItems    int               `json:"max_run_items"`
+	MaxBatchItems  int               `json:"max_batch_items"`
+	MaxInFlight    int               `json:"max_in_flight"`
+	MaxBatchBytes  int64             `json:"max_batch_bytes"`
+	MaxBatchPixels int64             `json:"max_batch_pixels"`
 }
 
 type IssuedAccess struct {
@@ -126,21 +129,21 @@ type Counts struct {
 }
 
 type Run struct {
-	ID                string      `json:"run_id"`
-	LibraryID         string      `json:"library_id"`
-	Model             string      `json:"model"`
-	Destination       string      `json:"destination"`
-	Recipe            string      `json:"recipe"`
-	State             string      `json:"state"`
-	Generation        int64       `json:"generation"`
-	ManifestHash      string      `json:"manifest_hash"`
-	TaxonomyVersionID string      `json:"taxonomy_version_id"`
-	Components        []Component `json:"components"`
-	BatchSize         int         `json:"batch_size"`
-	MaxInFlight       int         `json:"max_in_flight"`
-	LeaseSeconds      int         `json:"lease_seconds"`
-	Counts            Counts      `json:"counts"`
-	CreatedAt         time.Time   `json:"created_at"`
+	ID                string            `json:"run_id"`
+	LibraryID         string            `json:"library_id"`
+	Model             string            `json:"model"`
+	Destination       string            `json:"destination"`
+	Picture           media.PreviewSize `json:"picture"`
+	State             string            `json:"state"`
+	Generation        int64             `json:"generation"`
+	ManifestHash      string            `json:"manifest_hash"`
+	TaxonomyVersionID string            `json:"taxonomy_version_id"`
+	Components        []Component       `json:"components"`
+	BatchSize         int               `json:"batch_size"`
+	MaxInFlight       int               `json:"max_in_flight"`
+	LeaseSeconds      int               `json:"lease_seconds"`
+	Counts            Counts            `json:"counts"`
+	CreatedAt         time.Time         `json:"created_at"`
 }
 
 type Node struct {
@@ -153,17 +156,17 @@ type Node struct {
 }
 
 type Manifest struct {
-	Version            string          `json:"version"`
-	Hash               string          `json:"hash"`
-	TaxonomyVersionID  string          `json:"taxonomy_version_id"`
-	Instructions       string          `json:"instructions"`
-	Components         []Component     `json:"components"`
-	Nodes              []Node          `json:"allowed_nodes"`
-	ResultSchema       json.RawMessage `json:"result_schema"`
-	Recipe             string          `json:"recipe"`
-	MaximumInputBytes  int64           `json:"maximum_input_bytes"`
-	MaximumBatchBytes  int64           `json:"maximum_batch_bytes"`
-	MaximumBatchPixels int64           `json:"maximum_batch_pixels"`
+	Version            string            `json:"version"`
+	Hash               string            `json:"hash"`
+	TaxonomyVersionID  string            `json:"taxonomy_version_id"`
+	Instructions       string            `json:"instructions"`
+	Components         []Component       `json:"components"`
+	Nodes              []Node            `json:"allowed_nodes"`
+	ResultSchema       json.RawMessage   `json:"result_schema"`
+	Picture            media.PreviewSize `json:"picture"`
+	MaximumInputBytes  int64             `json:"maximum_input_bytes"`
+	MaximumBatchBytes  int64             `json:"maximum_batch_bytes"`
+	MaximumBatchPixels int64             `json:"maximum_batch_pixels"`
 }
 
 type ClaimInput struct {
@@ -214,14 +217,9 @@ type InputRequest struct {
 	InputSHA256 string `json:"input_sha256"`
 }
 
+// InputTicket is the picture that a claim was given.
 type InputTicket struct {
-	UserID       string
-	DerivativeID string
-	Recipe       string
-	SHA256       string
-	Bytes        int64
-	Width        int
-	Height       int
+	Picture previews.File
 }
 
 type Image struct {

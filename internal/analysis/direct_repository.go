@@ -47,9 +47,6 @@ func lockDirectHuman(ctx context.Context, tx pgx.Tx, actor HumanActor, library s
 	if err := require(ctx, tx, `SELECT TRUE FROM carlina.libraries WHERE library_id=$1::uuid FOR SHARE`, library); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM carlina.library_derivative_policy_states s JOIN carlina.library_derivative_policy_bindings b ON b.binding_id=s.current_binding_id AND b.library_id=s.library_id WHERE s.library_id=$1::uuid FOR SHARE OF s,b`, library); err != nil {
-		return safeDB(err)
-	}
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM carlina.taxonomy_states WHERE library_id=$1::uuid FOR SHARE`, library); err != nil {
 		return safeDB(err)
 	}
@@ -91,7 +88,7 @@ func (r *Repository) directCancel(ctx context.Context, runID string) error {
 func directLoad(ctx context.Context, tx pgx.Tx, id string) (DirectRun, error) {
 	var out DirectRun
 	var g grant
-	err := tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.recipe,b.provider_key,b.model_id,b.media_resolution,b.max_output_tokens FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Recipe, &out.ProviderKey, &out.ModelID, &out.MediaResolution, &out.MaxOutputTokens)
+	err := tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.picture,b.provider_key,b.model_id,b.media_resolution,b.max_output_tokens FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Picture, &out.ProviderKey, &out.ModelID, &out.MediaResolution, &out.MaxOutputTokens)
 	if err != nil {
 		return out, safeDB(err)
 	}
@@ -121,7 +118,7 @@ func directPage(ctx context.Context, tx pgx.Tx, actor HumanActor, id, raw, query
 		return nil, cursor, cursorActor, ErrInvalidInput
 	}
 	var g grant
-	err := tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.recipe FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Recipe)
+	err := tx.QueryRow(ctx, `SELECT b.library_id::text,r.access_id::text,g.destination,g.picture FROM carlina.analysis_direct_bindings b JOIN carlina.analysis_runs r ON r.run_id=b.run_id JOIN carlina.analysis_access_grants g ON g.access_id=r.access_id WHERE b.run_id=$1::uuid`, id).Scan(&g.LibraryID, &g.AccessID, &g.Destination, &g.Picture)
 	if err != nil {
 		return nil, cursor, cursorActor, safeDB(err)
 	}

@@ -17,7 +17,7 @@ export type AssetAnalysisReview = { generation: number; input: AssetAnalysisRevi
 export type AssetAnalysis = {
   asset_id: string; revision_id: string; library_id: string; generation: number;
   components: Partial<Record<AssetAnalysisField, AssetAnalysisComponent>>;
-  provenance: Partial<Record<AssetAnalysisField, { run_id: string; model: string; executor: string; published_at: string; taxonomy_version_id: string; recipe: string }>>;
+  provenance: Partial<Record<AssetAnalysisField, { run_id: string; model: string; executor: string; published_at: string; taxonomy_version_id: string; picture: string }>>;
   tags: AssetAnalysisTag[]; blocked_tags: { node_id: string; label: string }[];
   review: AssetAnalysisReview; can_review: boolean;
 };
@@ -54,7 +54,7 @@ function project(value: unknown, assetID: string, revisionID: string): AssetAnal
     if (key === 'landmarks' && (!Array.isArray(entry.data.candidates) || entry.data.candidates.length > 8 || !entry.data.candidates.every((place) => record(place) && text(place.name, 128) && ['direct', 'depiction', 'uncertain'].includes(String(place.context))))) invalid();
   }
   for (const [key, entry] of Object.entries(value.provenance)) {
-    if (!fields.has(key) || !record(entry) || typeof entry.run_id !== 'string' || !uuid.test(entry.run_id) || !text(entry.model, 128) || !text(entry.executor, 64) || typeof entry.published_at !== 'string' || !Number.isFinite(Date.parse(entry.published_at)) || typeof entry.taxonomy_version_id !== 'string' || !uuid.test(entry.taxonomy_version_id) || !text(entry.recipe, 64)) invalid();
+    if (!fields.has(key) || !record(entry) || typeof entry.run_id !== 'string' || !uuid.test(entry.run_id) || !text(entry.model, 128) || !text(entry.executor, 64) || typeof entry.published_at !== 'string' || !Number.isFinite(Date.parse(entry.published_at)) || typeof entry.taxonomy_version_id !== 'string' || !uuid.test(entry.taxonomy_version_id) || !text(entry.picture, 64)) invalid();
   }
   if (!Array.isArray(value.tags) || value.tags.length > 1024 || !value.tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200) && text(tag.facet, 128) && ids(tag.ancestors, 128) && ['model', 'user'].includes(String(tag.source)) && typeof tag.deprecated === 'boolean') || !Array.isArray(value.blocked_tags) || value.blocked_tags.length > 64 || !value.blocked_tags.every((tag) => record(tag) && typeof tag.node_id === 'string' && uuid.test(tag.node_id) && text(tag.label, 200))) invalid();
   const normalizedReview = review(value.review, assetID, revisionID);

@@ -22,8 +22,9 @@ const (
 	priorityRest int16 = 100
 )
 
-// maximumRequest bounds how many jobs one transaction locks.
-const maximumRequest = 200
+// MaximumRequest is how many photos one request may name. It bounds how many jobs
+// one statement locks.
+const MaximumRequest = 200
 
 // State says what the queue does for a photo.
 type State string
@@ -65,8 +66,8 @@ func MakeAgain(ctx context.Context, transaction pgx.Tx, assetIDs []string) (map[
 func request(
 	ctx context.Context, transaction pgx.Tx, assetIDs []string, wanted jobPayload, priority int16, revive bool,
 ) (map[string]State, error) {
-	if len(assetIDs) > maximumRequest {
-		return nil, fmt.Errorf("request previews: more than %d photos", maximumRequest)
+	if len(assetIDs) > MaximumRequest {
+		return nil, fmt.Errorf("request previews: more than %d photos", MaximumRequest)
 	}
 	flags, err := json.Marshal(wanted)
 	if err != nil {

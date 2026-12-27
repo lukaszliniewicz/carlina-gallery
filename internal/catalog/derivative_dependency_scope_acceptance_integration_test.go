@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -232,34 +231,4 @@ func dependencyTestScope(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 		t.Fatal(err)
 	}
 	return scope
-}
-
-func TestAnalysisInputsAreMadeOnce(t *testing.T) {
-	ctx := t.Context()
-	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	store, err := storage.NewLocalStore("catalog.analysis", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "analysis", "catalog.analysis")
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	variantID := derivativeVariantForTest(t, ctx, pool, fixture.PolicyID, "screen", "jpeg")
-	photos := []string{fixture.SourceAssetID, fixture.ManagedAssetID, fixture.UserID}
-	for range 2 {
-		if err := browser.PrepareAnalysisInputs(ctx, fixture.LibraryID, "screen", photos); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, revisionID := range []string{fixture.SourceRevisionID, fixture.ManagedRevisionID} {
-		if got := derivativeAttemptCount(t, ctx, pool, revisionID, variantID); got != 1 {
-			t.Fatalf("%d pictures ordered, want 1", got)
-		}
-	}
 }

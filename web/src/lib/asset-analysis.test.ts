@@ -13,7 +13,7 @@ function details(): AssetAnalysis {
   return {
     asset_id: assetID, revision_id: revisionID, library_id: libraryID, generation: 4,
     components: { caption: { source: 'user', status: 'ok', data: { status: 'ok', text: 'Human description' } }, ocr: { source: 'model', status: 'not_assessed' } },
-    provenance: { caption: { run_id: assetID, taxonomy_version_id: libraryID, model: 'fixture-model', executor: 'passive', published_at: '2026-10-29T12:00:00Z', recipe: 'catalogue' } },
+    provenance: { caption: { run_id: assetID, taxonomy_version_id: libraryID, model: 'fixture-model', executor: 'passive', published_at: '2026-10-29T12:00:00Z', picture: 'medium' } },
     tags: [{ node_id: nodeID, label: 'Garden', facet: 'subject', ancestors: [], source: 'user', deprecated: false }],
     blocked_tags: [], review: { generation: 3, input: input() }, can_review: true
   };

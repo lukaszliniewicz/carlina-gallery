@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 func durationSeconds(n int) time.Duration { return time.Duration(n) * time.Second }
@@ -22,7 +24,7 @@ func loadBatch(ctx context.Context, tx pgx.Tx, run runRecord, id string) (Batch,
 	if e != nil {
 		return b, safeDB(e)
 	}
-	rows, e := tx.Query(ctx, `SELECT i.item_id::text,i.asset_id::text,i.revision_id::text,i.input_sha256,i.input_bytes,i.width,i.height,bi.lease_token::text,bi.lease_expires_at,bi.attempt,j.state='running' AND j.lease_token=bi.lease_token AND j.lease_owner=$3 AND j.attempt_count=bi.attempt AND j.lease_expires_at>clock_timestamp() AND j.cancel_requested_at IS NULL FROM carlina.analysis_batch_items bi JOIN carlina.analysis_run_items i ON i.item_id=bi.item_id AND i.run_id=bi.run_id JOIN carlina.jobs j ON j.job_id=i.job_id WHERE bi.batch_id=$1::uuid AND bi.run_id=$2::uuid ORDER BY i.ordinal`, id, run.ID, b.WorkerID)
+	rows, e := tx.Query(ctx, `SELECT i.item_id::text,i.asset_id::text,i.revision_id::text,bi.input_sha256,bi.input_bytes,bi.width,bi.height,bi.lease_token::text,bi.lease_expires_at,bi.attempt,j.state='running' AND j.lease_token=bi.lease_token AND j.lease_owner=$3 AND j.attempt_count=bi.attempt AND j.lease_expires_at>clock_timestamp() AND j.cancel_requested_at IS NULL FROM carlina.analysis_batch_items bi JOIN carlina.analysis_run_items i ON i.item_id=bi.item_id AND i.run_id=bi.run_id JOIN carlina.jobs j ON j.job_id=i.job_id WHERE bi.batch_id=$1::uuid AND bi.run_id=$2::uuid ORDER BY i.ordinal`, id, run.ID, b.WorkerID)
 	if e != nil {
 		return b, safeDB(e)
 	}
@@ -118,6 +120,9 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 	if run.Cancelled {
 		return Batch{}, ErrConflict
 	}
+	if e = sortOutPicturesTx(ctx, tx, run); e != nil {
+		return Batch{}, e
+	}
 	var inflight int
 	e = tx.QueryRow(ctx, `SELECT count(*) FROM carlina.analysis_batches b WHERE b.run_id=$1::uuid AND b.generation=$2 AND EXISTS(SELECT 1 FROM carlina.analysis_batch_items bi JOIN carlina.jobs j ON j.job_id=bi.job_id WHERE bi.batch_id=b.batch_id AND j.state='running' AND j.lease_token=bi.lease_token AND j.attempt_count=bi.attempt AND j.lease_owner=b.worker_id AND j.lease_expires_at>clock_timestamp() AND j.cancel_requested_at IS NULL)`, run.ID, run.Generation).Scan(&inflight)
 	if e != nil {
@@ -136,7 +141,7 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 	if e != nil {
 		return Batch{}, ErrInvalidInput
 	}
-	claimed := []jobs.Job{}
+	claimed := []claimedItem{}
 	var claimedBytes, claimedPixels int64
 	for n := 0; n < input.Limit; n++ {
 		// A candidate owns a savepoint, so admission refusal consumes no lease,
@@ -158,12 +163,24 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 		if job.Kind != "analysis-asset-v1" {
 			return Batch{}, ErrConflict
 		}
-		item, e := scanFrozen(candidate.QueryRow(ctx, `SELECT `+frozenColumns+` FROM carlina.analysis_run_items i WHERE i.run_id=$1::uuid AND i.job_id=$2::uuid`, run.ID, job.ID))
+		item := claimedItem{job: job}
+		if e = candidate.QueryRow(ctx, `SELECT `+frozenColumns+` FROM carlina.analysis_run_items i WHERE i.run_id=$1::uuid AND i.job_id=$2::uuid`, run.ID, job.ID).Scan(item.columns()...); e != nil {
+			return Batch{}, safeDB(e)
+		}
+		item.picture, e = readyPicture(ctx, candidate, item.RevisionID, run.Picture)
+		if errors.Is(e, ErrInputNotReady) {
+			// Its file has just turned out to be missing. The next claim lets the
+			// photo wait for a new one.
+			if e = candidate.Rollback(ctx); e != nil {
+				return Batch{}, safeDB(e)
+			}
+			break
+		}
 		if e != nil {
 			return Batch{}, e
 		}
-		pixels := int64(item.Width) * int64(item.Height)
-		if item.InputBytes > MaxBatchBytes-claimedBytes || pixels > MaxBatchPixels-claimedPixels {
+		pixels := int64(item.picture.Width) * int64(item.picture.Height)
+		if item.picture.Bytes > MaxBatchBytes-claimedBytes || pixels > MaxBatchPixels-claimedPixels {
 			if e = candidate.Rollback(ctx); e != nil {
 				return Batch{}, safeDB(e)
 			}
@@ -176,8 +193,8 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 		if e = candidate.Commit(ctx); e != nil {
 			return Batch{}, safeDB(e)
 		}
-		claimed = append(claimed, job)
-		claimedBytes += item.InputBytes
+		claimed = append(claimed, item)
+		claimedBytes += item.picture.Bytes
 		claimedPixels += pixels
 	}
 	if len(claimed) == 0 {
@@ -204,21 +221,19 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 	}
 	b.WorkerID = input.WorkerID
 	b.LeaseValid = true
-	for _, job := range claimed {
-		i, e := scanFrozen(tx.QueryRow(ctx, `SELECT `+frozenColumns+` FROM carlina.analysis_run_items i WHERE i.run_id=$1::uuid AND i.job_id=$2::uuid`, run.ID, job.ID))
-		if e != nil {
+	for _, i := range claimed {
+		if e = checkItem(ctx, tx, g, run, i.frozenItem); e != nil {
 			return Batch{}, e
 		}
-		if e = checkItem(ctx, tx, g, run, i); e != nil {
-			return Batch{}, e
-		}
-		_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_batch_items(batch_id,run_id,item_id,job_id,lease_token,attempt,lease_expires_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7)`, b.ID, run.ID, i.ID, job.ID, job.LeaseToken, job.AttemptCount, job.LeaseExpiresAt)
+		_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_batch_items(batch_id,run_id,item_id,job_id,lease_token,attempt,lease_expires_at,preview_id,store_id,input_sha256,input_bytes,width,height)
+ SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8::uuid,store.store_id,$10,$11,$12,$13 FROM carlina.stores store WHERE store.backend_key=$9`, b.ID, run.ID, i.ID, i.job.ID, i.job.LeaseToken, i.job.AttemptCount, i.job.LeaseExpiresAt, i.picture.ID, i.picture.BackendKey, i.picture.SHA256, i.picture.Bytes, i.picture.Width, i.picture.Height)
 		if e != nil {
 			return Batch{}, safeDB(e)
 		}
-		i.LeaseToken = job.LeaseToken
-		i.Attempt = int(job.AttemptCount)
-		i.LeaseExpiresAt = *job.LeaseExpiresAt
+		i.LeaseToken = i.job.LeaseToken
+		i.Attempt = int(i.job.AttemptCount)
+		i.LeaseExpiresAt = *i.job.LeaseExpiresAt
+		i.InputSHA256, i.InputBytes, i.Width, i.Height = i.picture.SHA256, i.picture.Bytes, i.picture.Width, i.picture.Height
 		b.Items = append(b.Items, i.Item)
 	}
 	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_batches(batch_id,run_id,request_key,request_digest,worker_id,batch_token,generation,reason) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)`, b.ID, run.ID, input.RequestKey, digest, b.WorkerID, b.Token, run.Generation, b.Reason)
@@ -230,20 +245,34 @@ func (r *Repository) Claim(ctx context.Context, actor Actor, input ClaimInput) (
 	}
 	return b, nil
 }
-func ownedItem(ctx context.Context, tx pgx.Tx, run runRecord, b Batch, id, token string) (frozenItem, jobs.Lease, error) {
-	var empty frozenItem
+
+// claimedItem is a photo that a worker holds, with the picture it was given. The
+// picture stays the same for the whole claim, even if the preview is replaced
+// meanwhile: its file stays for days.
+type claimedItem struct {
+	frozenItem
+	job     jobs.Job
+	picture previews.File
+}
+
+func ownedItem(ctx context.Context, tx pgx.Tx, run runRecord, b Batch, id, token string) (claimedItem, jobs.Lease, error) {
+	var i claimedItem
 	var lease jobs.Lease
 	if !ValidUUID(id) || !ValidUUID(token) {
-		return empty, lease, ErrLeaseLost
+		return i, lease, ErrLeaseLost
 	}
-	i, e := scanFrozen(tx.QueryRow(ctx, `SELECT `+frozenColumns+` FROM carlina.analysis_run_items i JOIN carlina.analysis_batch_items bi ON bi.item_id=i.item_id AND bi.run_id=i.run_id WHERE bi.batch_id=$1::uuid AND bi.item_id=$2::uuid AND bi.lease_token=$3::uuid AND i.run_id=$4::uuid`, b.ID, id, token, run.ID))
-	if errors.Is(e, ErrNotFound) {
+	picture := &i.picture
+	e := tx.QueryRow(ctx, `SELECT `+frozenColumns+`,bi.preview_id::text,store.backend_key,bi.input_sha256,bi.input_bytes,bi.width,bi.height
+ FROM carlina.analysis_run_items i JOIN carlina.analysis_batch_items bi ON bi.item_id=i.item_id AND bi.run_id=i.run_id JOIN carlina.stores store ON store.store_id=bi.store_id
+ WHERE bi.batch_id=$1::uuid AND bi.item_id=$2::uuid AND bi.lease_token=$3::uuid AND i.run_id=$4::uuid`, b.ID, id, token, run.ID).Scan(append(i.columns(), &picture.ID, &picture.BackendKey, &picture.SHA256, &picture.Bytes, &picture.Width, &picture.Height)...)
+	if errors.Is(e, pgx.ErrNoRows) {
 		return i, lease, ErrLeaseLost
 	}
 	if e != nil {
-		return i, lease, e
+		return i, lease, safeDB(e)
 	}
-	return i, jobs.Lease{JobID: i.JobID, WorkerID: b.WorkerID, Token: token}, nil
+	picture.ObjectKey, e = storage.PreviewObjectKey(picture.ID)
+	return i, jobs.Lease{JobID: i.JobID, WorkerID: b.WorkerID, Token: token}, e
 }
 func verifyBatchToken(b Batch, input BatchInput) error {
 	if len(input.BatchToken) != 43 || b.Token != input.BatchToken {
@@ -307,7 +336,7 @@ func (r *Repository) changeBatch(ctx context.Context, actor Actor, input BatchIn
 		if _, e = jr.LockLiveLeaseTx(ctx, tx, lease); e != nil {
 			return Batch{}, safeDB(e)
 		}
-		if e = checkItem(ctx, tx, g, run, i); e != nil {
+		if e = checkItem(ctx, tx, g, run, i.frozenItem); e != nil {
 			return Batch{}, e
 		}
 		if renew {
@@ -440,7 +469,7 @@ func (r *Repository) AuthorizeInput(ctx context.Context, actor Actor, input Inpu
 	if e != nil {
 		return InputTicket{}, e
 	}
-	if i.InputSHA256 != input.InputSHA256 {
+	if i.picture.SHA256 != input.InputSHA256 {
 		return InputTicket{}, ErrConflict
 	}
 	if e = lockAsset(ctx, tx, g, i.AssetID); e != nil {
@@ -457,13 +486,13 @@ func (r *Repository) AuthorizeInput(ctx context.Context, actor Actor, input Inpu
 	if job.CancelRequestedAt != nil {
 		return InputTicket{}, ErrLeaseLost
 	}
-	if e = checkItem(ctx, tx, g, run, i); e != nil {
+	if e = checkItem(ctx, tx, g, run, i.frozenItem); e != nil {
 		return InputTicket{}, e
 	}
 	if e = commit(ctx, tx); e != nil {
 		return InputTicket{}, e
 	}
-	return InputTicket{UserID: g.UserID, DerivativeID: i.DerivativeID, SHA256: i.InputSHA256, Bytes: i.InputBytes, Width: i.Width, Height: i.Height, Recipe: g.Recipe}, nil
+	return InputTicket{Picture: i.picture}, nil
 }
 func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput) (Submission, error) {
 	if !ValidUUID(input.RunID) || !ValidUUID(input.BatchID) || !ValidKey(input.RequestKey) || len(input.BatchToken) != 43 || len(input.Items) < 1 || len(input.Items) > MaxBatchItems || int64(len(jsonBytes(input))) > MaxRequestBytes {
@@ -533,7 +562,7 @@ func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput)
 		return Submission{}, ErrConflict
 	}
 	type pending struct {
-		i       frozenItem
+		i       claimedItem
 		lease   jobs.Lease
 		raw     map[Component]json.RawMessage
 		results map[Component]ComponentResult
@@ -550,13 +579,13 @@ func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput)
 		if e != nil {
 			return Submission{}, e
 		}
-		if i.InputSHA256 != submitted.InputSHA256 {
+		if i.picture.SHA256 != submitted.InputSHA256 {
 			return Submission{}, ErrConflict
 		}
 		if _, e = jr.LockLiveLeaseTx(ctx, tx, lease); e != nil {
 			return Submission{}, safeDB(e)
 		}
-		if e = checkItem(ctx, tx, g, run, i); e != nil {
+		if e = checkItem(ctx, tx, g, run, i.frozenItem); e != nil {
 			return Submission{}, e
 		}
 		selected = append(selected, pending{i: i, lease: lease, raw: submitted.Components})

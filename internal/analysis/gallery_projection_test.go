@@ -5,10 +5,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
 
 func projectionTestHead(component Component, data any) galleryComponentHead {
-	return galleryComponentHead{Component: component, Generation: 1, Result: ComponentResult{Status: "ok", Source: "model", Data: jsonBytes(data)}, Origin: ComponentProvenance{RunID: "00000000-0000-4000-8000-000000000001", Model: "synthetic-v1", Executor: "passive", PublishedAt: time.Unix(1, 0).UTC(), TaxonomyVersionID: "00000000-0000-4000-8000-000000000002", Recipe: "catalogue"}}
+	return galleryComponentHead{Component: component, Generation: 1, Result: ComponentResult{Status: "ok", Source: "model", Data: jsonBytes(data)}, Origin: ComponentProvenance{RunID: "00000000-0000-4000-8000-000000000001", Model: "synthetic-v1", Executor: "passive", PublishedAt: time.Unix(1, 0).UTC(), TaxonomyVersionID: "00000000-0000-4000-8000-000000000002", Picture: media.PreviewMedium}}
 }
 
 func TestGalleryProjectionEffectiveSearchTextAndRawTags(t *testing.T) {

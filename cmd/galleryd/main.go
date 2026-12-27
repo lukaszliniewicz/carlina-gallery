@@ -88,7 +88,7 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd admin bootstrap --username USER --display-name NAME --password-file PATH [--email EMAIL] [--json]")
 		fmt.Fprintln(stderr, "       galleryd forget-secrets [--yes]")
 		fmt.Fprintln(stderr, "       galleryd mcp serve --connection-file ABSOLUTE_FILE")
-		fmt.Fprintln(stderr, "       galleryd mcp issue --actor-user-id UUID --library-id UUID --destination LABEL --approve-external-processing --endpoint ORIGIN --connection-file ABSOLUTE_FILE [--allow-managed] [--source-binding-id UUID] [--recipe catalogue|screen] [--expires-in DURATION]")
+		fmt.Fprintln(stderr, "       galleryd mcp issue --actor-user-id UUID --library-id UUID --destination LABEL --approve-external-processing --endpoint ORIGIN --connection-file ABSOLUTE_FILE [--allow-managed] [--source-binding-id UUID] [--picture medium|large] [--expires-in DURATION]")
 		fmt.Fprintln(stderr, "       galleryd mcp revoke --actor-user-id UUID --access-id UUID")
 		flags.PrintDefaults()
 	}
