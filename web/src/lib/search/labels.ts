@@ -20,6 +20,9 @@ const named = {
 export type Named = keyof typeof named;
 export const names = Object.keys(named) as Named[];
 
+/** More photos than this fit so badly that nobody wants to see them. */
+const best = 500;
+
 const selections = {
   place: (value) => ({ place: Number(value) }),
   area: (value) => selectionIn(boxOf(value)!),
@@ -29,6 +32,10 @@ const selections = {
   uploader: (value) => ({ uploader: value }),
   folder: (value) => ({ folder: value, subfolders: true }),
   words: (value) => ({ words: value }),
+  /** What a photo shows, in the words of a person */
+  meaning: (value) => ({ meaning: value, best }),
+  /** What looks like another photo */
+  like: (value) => ({ like: value, best }),
   is: (value) => named[value as Named]
 } satisfies Record<string, (value: string) => Selection>;
 
@@ -37,7 +44,7 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', area: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', is: 'photos'
+  place: 'place', area: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 const valid = (kind: Kind, value: string) =>
@@ -73,6 +80,8 @@ export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'l
 export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'is') return t.search.named[value as Named];
   if (kind === 'area') return t.search.area;
+  if (kind === 'like') return t.search.similar;
+  if (kind === 'meaning') return t.search.showing(value);
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {

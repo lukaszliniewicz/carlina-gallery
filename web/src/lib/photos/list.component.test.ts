@@ -87,6 +87,17 @@ describe('list of photos', () => {
     expect(server.calls('GET /api/v1/photos')).toHaveLength(before + 1);
   });
 
+  it('has no months when the best ones come first, and asks only once', async () => {
+    const list = new PhotoList({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning' });
+    server.on('GET /api/v1/photos', { photos: library['2026-08'].toReversed(), next: null });
+    await list.refresh();
+    expect(list.total).toBe(5);
+    expect(list.photosOf(list.blocks[0])!.map(({ id }) => id)).toEqual(library['2026-08'].toReversed().map(({ id }) => id));
+    expect(list.around(library['2026-08'][4].id, 2)!.after).toHaveLength(2);
+    list.want(list.blocks);
+    expect(server.requests.map(({ path, query }) => [path, query.get('sort'), query.get('month')])).toEqual([['/api/v1/photos', 'meaning', null]]);
+  });
+
   it('says when the photos cannot be loaded, and tries again', async () => {
     const list = await opened();
     server.on('GET /api/v1/photos', status(503));

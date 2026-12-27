@@ -87,7 +87,7 @@
     {#if photo.place || details?.location || may?.correct}
       <div>
         <dt><Icon name="place" /><span class="sr-only">{t.photo.place}</span></dt>
-        {#if photo.place || !details?.location}<dd>{photo.place ?? t.photo.noPlace}</dd>{/if}
+        {#if photo.place || !details?.location}<dd>{#if photo.place && details?.location?.place}<a href={alike('place', String(details.location.place))}>{photo.place}</a>{:else}{photo.place ?? t.photo.noPlace}{/if}</dd>{/if}
         {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changePlace} onclick={() => onask('place')}>{t.photo.change}</button></dd>{/if}
         {#if details?.location}<dd>{details.location.latitude.toFixed(5)}, {details.location.longitude.toFixed(5)}</dd>{/if}
         {#if details?.location?.from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
@@ -105,7 +105,7 @@
       <dt><Icon name="file" /><span class="sr-only">{t.photo.file}</span></dt>
       <dd>{photo.name}</dd>
       <dd>{measures(photo, details?.file.size)}</dd>
-      {#if details?.file.folder}<dd>{[details.file.source, details.file.folder.path].filter(Boolean).join(', ')}</dd>{/if}
+      {#if details?.file.folder}<dd>{#if details.file.source}{`${details.file.source}, `}{/if}<a href="/folders/{details.file.folder.id}">{details.file.folder.path}</a></dd>{/if}
     </div>
     {#if details?.albums.length}
       <div>
@@ -140,6 +140,12 @@
           {/each}
           {#if !may?.change}<span class="sr-only">{t.photo.stars(photo.rating ?? 0)}</span>{/if}
         </dd>
+      </div>
+    {/if}
+    {#if details?.may.like}
+      <div>
+        <dt><Icon name="photos" /></dt>
+        <dd><a href={alike('like', photo.id)}>{t.search.similar}</a></dd>
       </div>
     {/if}
     {#if details?.added_by}
