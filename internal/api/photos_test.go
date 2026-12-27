@@ -80,6 +80,15 @@ func (lists *stubPhotoLists) Summary(_ context.Context, userID string, which pho
 	return photolist.Summary{Tags: []photolist.Given{}, Albums: []photolist.Given{}}, lists.err
 }
 
+func (lists *stubPhotoLists) Originals(_ context.Context, userID string, which photolist.Which) ([]photolist.Original, error) {
+	lists.userID = userID
+	var originals []photolist.Original
+	for _, name := range which.Photos {
+		originals = append(originals, photolist.Original{ID: name, Name: name, Bytes: 7, Taken: authTestNow})
+	}
+	return originals, lists.err
+}
+
 func (lists *stubPhotoLists) Places(_ context.Context, text string) ([]placenames.Place, error) {
 	lists.calls++
 	return []placenames.Place{{ID: 1, Name: text, Country: "PL"}}, lists.err

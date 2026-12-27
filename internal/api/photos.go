@@ -29,6 +29,7 @@ type PhotoLists interface {
 	Moves(ctx context.Context, userID string) (photolist.Moves, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
+	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
 }
 
 // PhotoChanges is everything that changes photos.
@@ -94,6 +95,7 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			defer cancel()
 			return dependencies.PhotoChanges.Apply(ctx, sourceMutationActor(session, request), body.Which, change)
 		}))
+	registerPhotoArchiveRoutes(mux, dependencies)
 	mux.HandleFunc("GET /api/v1/places", showList(dependencies, []string{"text"},
 		func(request *http.Request, _ string, values url.Values) (any, error) {
 			places, err := lists.Places(request.Context(), values.Get("text"))
@@ -178,6 +180,8 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 	case errors.Is(err, photochanges.ErrSignedOut):
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
+	case errors.Is(err, errArchiveRunning):
+		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
 	case errors.Is(err, albums.ErrNotAllowed):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:

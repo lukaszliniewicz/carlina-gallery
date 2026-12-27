@@ -281,7 +281,9 @@ func securityHeaders(next http.Handler) http.Handler {
 func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			if recovered := recover(); recovered == http.ErrAbortHandler {
+				panic(recovered) // the server closes the connection
+			} else if recovered != nil {
 				logger.Error("http handler panic", "request_id", requestID(request), "panic", recovered)
 				writeError(writer, request, http.StatusInternalServerError, "internal_error", "the request could not be completed")
 			}

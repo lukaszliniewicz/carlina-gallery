@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -80,6 +81,59 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 		err = OtherNumber(len(ids))
 	}
 	return ids, err
+}
+
+// Original is what a download needs to know about a photo.
+type Original struct {
+	ID, Name string
+	Bytes    int64
+	// Taken is when the photo was taken, or added if nobody knows. Without a time
+	// zone it is what the clock showed, as UTC.
+	Taken time.Time
+}
+
+// Originals returns those of the photos that the person can download now, the
+// oldest first. Photos in the trash cannot be downloaded.
+func (repository *Repository) Originals(ctx context.Context, userID string, which Which) ([]Original, error) {
+	ids, err := which.ids()
+	if err != nil {
+		return nil, err
+	}
+	selection := Selection{matches: photosWith(ids)}
+	if which.Selection != nil {
+		if selection, err = ParseSelection(string(which.Selection)); err != nil {
+			return nil, err
+		}
+		if selection.trash {
+			return nil, InputError("photos in the trash cannot be downloaded")
+		}
+	}
+	var originals []Original
+	err = repository.read(ctx, func(transaction pgx.Tx) error {
+		search, err := newSearch(ctx, transaction, userID, selection)
+		if err != nil {
+			return err
+		}
+		rows, _ := search.query(ctx, `
+			SELECT photo.asset_id::text, photo.name, revision.byte_length, CASE photo.taken_from WHEN 'import' THEN photo.added_at
+				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END
+			FROM carlina.listed_photos AS photo JOIN carlina.asset_revisions AS revision USING (revision_id)
+			WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
+		if originals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Original]); err != nil {
+			return fmt.Errorf("read what to download: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if which.Selection != nil && len(originals) != *which.Expected {
+		return nil, OtherNumber(len(originals))
+	}
+	if len(originals) == 0 {
+		return nil, ErrNotFound
+	}
+	return originals, nil
 }
 
 // A Summary says what some photos have in common.
