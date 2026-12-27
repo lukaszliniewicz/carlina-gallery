@@ -114,21 +114,9 @@ type OnboardingLibraryResult struct {
 	Created    bool       `json:"created"`
 }
 
-// InitialOnboardingStatus is the closed, non-secret progress projection for
-// the fixed first Photos library. AI completion is always a server-derived
-// runtime fact; the only durable browser choice is an explicit skip.
-type InitialOnboardingStatus struct {
-	AIActive  bool `json:"ai_active"`
-	AISkipped bool `json:"ai_skipped"`
-}
-
-// OnboardingService contains only the fixed first-library mutations and
-// status needed by Phase 1C. It prevents the ordinary identity and
-// administration contracts from becoming a generic onboarding state machine.
+// OnboardingService creates the first library.
 type OnboardingService interface {
 	CreateInitialLibrary(context.Context, Session, CreateInitialLibraryInput, string) (OnboardingLibraryResult, error)
-	InitialOnboardingStatus(context.Context, Session) (InitialOnboardingStatus, error)
-	SkipInitialLibraryAI(context.Context, Session, string) (InitialOnboardingStatus, error)
 }
 
 // Session is a validated browser session. CSRFHash is kept server-side and is

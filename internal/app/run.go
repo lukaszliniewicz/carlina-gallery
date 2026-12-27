@@ -344,7 +344,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		Handler: api.New(api.Dependencies{
 			Analysis:       analysisService,
 			DirectAnalysis: directAnalysisService,
-			Config:         cfg, Build: build, Readiness: checker, MapSettings: mapSettings,
+			Config:         cfg, Readiness: checker, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
 			Sources:       sourceService,

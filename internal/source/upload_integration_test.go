@@ -146,19 +146,20 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	destinations, err := coordinator.ListNextcloudUploadDestinations(ctx, session)
-	if err != nil || len(destinations) != 1 || destinations[0].ID != nextcloudUploadDestinationPrefix+grant.Grant.ID {
+	if err != nil || len(destinations) != 1 || destinations[0].LibraryID != libraryID {
 		t.Fatalf("ListNextcloudUploadDestinations() = %+v, %v", destinations, err)
 	}
 	if hidden, listErr := coordinator.ListNextcloudUploadDestinations(ctx, adminSession); listErr != nil || len(hidden) != 0 {
 		t.Fatalf("ListNextcloudUploadDestinations(non-owner contributor) = %+v, %v", hidden, listErr)
 	}
+	destinationID := nextcloudUploadDestinationPrefix + grant.Grant.ID
 	if _, resolveErr := coordinator.ResolveNextcloudUploadTarget(ctx, adminSession, NextcloudUploadTargetInput{
-		DestinationID: destinations[0].ID, RelativeChild: "/", Filename: "Lake.jpg",
+		DestinationID: destinationID, RelativeChild: "/", Filename: "Lake.jpg",
 	}); !errors.Is(resolveErr, ErrNotFound) {
 		t.Fatalf("ResolveNextcloudUploadTarget(non-owner contributor) = %v", resolveErr)
 	}
 	target, err := coordinator.ResolveNextcloudUploadTarget(ctx, session, NextcloudUploadTargetInput{
-		DestinationID: destinations[0].ID, RelativeChild: "/", Filename: "Lake.jpg",
+		DestinationID: destinationID, RelativeChild: "/", Filename: "Lake.jpg",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -167,11 +168,11 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		Path: target.FinalPath, FileID: "upload-file-1", ETag: `"upload-v1"`, Bytes: 42, MediaType: "image/jpeg",
 	}
 	first, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test")
-	if err != nil || !first.Created || first.Materialization.State != "requested" || first.Materialization.JobID == "" {
+	if err != nil || first.Materialization.State != "requested" {
 		t.Fatalf("ReconcileUploadedNextcloudObject(first) = %+v, %v", first, err)
 	}
 	replay, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test")
-	if err != nil || replay.Created || replay.SourceObjectID != first.SourceObjectID || replay.Materialization.ID != first.Materialization.ID {
+	if err != nil || replay.SourceObjectID != first.SourceObjectID || replay.Materialization != first.Materialization {
 		t.Fatalf("ReconcileUploadedNextcloudObject(replay) = %+v, %v", replay, err)
 	}
 	dav.stat.ETag = `"upload-v2"`

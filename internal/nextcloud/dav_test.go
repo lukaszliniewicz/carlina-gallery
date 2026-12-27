@@ -313,7 +313,7 @@ func TestOpenDAVFilePinsIdentityAndSupportsSingleRanges(t *testing.T) {
 	partial, err := client.OpenDAVFile(context.Background(), "canonical.user", "login@example.test",
 		[]byte(strings.Repeat("s", 72)), DAVFileRequest{
 			Method: http.MethodGet, Path: "/Photos/carlina.jxl", ExpectedETag: `"source-v1"`, ExpectedBytes: 10,
-			Range: "bytes=2-5", IfRange: `"source-v1"`,
+			Range: "bytes=2-5",
 		})
 	if err != nil {
 		t.Fatal(err)

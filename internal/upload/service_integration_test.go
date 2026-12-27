@@ -98,9 +98,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if err != nil || len(ownerDestinations) != 1 {
 		t.Fatalf("ListDestinations(owner) = %+v, %v", ownerDestinations, err)
 	}
-	destination := ownerDestinations[0]
-	if destination.ID != managedDestinationID(libraryID) || destination.Kind != DestinationKindManagedOriginals ||
-		destination.LibraryID != libraryID || destination.CanSelectChild || destination.CanCreateChild {
+	if destination := ownerDestinations[0]; destination.Library != libraryID || destination.Folder != "" {
 		t.Fatalf("managed destination = %+v", destination)
 	}
 	viewerDestinations, err := service.ListDestinations(ctx, viewer)
@@ -114,7 +112,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	firstBytes := uploadPNGFixture(t, color.NRGBA{R: 40, G: 120, B: 210, A: 255})
 	request := CreateManagedRequest{
 		MaximumBytes:  1 << 20,
-		DestinationID: destination.ID, Filename: "upload.png", DeclaredMedia: "image/png",
+		DestinationID: managedDestinationID(libraryID), Filename: "upload.png", DeclaredMedia: "image/png",
 		IdempotencyKey: "upload-first", RequestID: "upload-integration-first",
 	}
 	first, err := service.CreateManaged(ctx, owner, request, bytes.NewReader(firstBytes))
@@ -173,7 +171,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 
 	if _, err := service.CreateManaged(ctx, viewer, CreateManagedRequest{
 		MaximumBytes:  1 << 20,
-		DestinationID: destination.ID, Filename: "viewer.png", DeclaredMedia: "image/png", IdempotencyKey: "viewer-first",
+		DestinationID: managedDestinationID(libraryID), Filename: "viewer.png", DeclaredMedia: "image/png", IdempotencyKey: "viewer-first",
 	}, bytes.NewReader(firstBytes)); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("CreateManaged(viewer) error = %v, want ErrForbidden", err)
 	}
@@ -196,7 +194,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 	if _, err := service.CreateManaged(ctx, expired, CreateManagedRequest{
 		MaximumBytes:  1 << 20,
-		DestinationID: destination.ID, Filename: "expired.png", DeclaredMedia: "image/png", IdempotencyKey: "expired-first",
+		DestinationID: managedDestinationID(libraryID), Filename: "expired.png", DeclaredMedia: "image/png", IdempotencyKey: "expired-first",
 	}, bytes.NewReader(firstBytes)); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("CreateManaged(expired) error = %v, want ErrForbidden", err)
 	}
@@ -268,7 +266,6 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 			return nil
 		})}
 	remoteAuthority.destinations = []source.NextcloudUploadDestination{{
-		ID: remoteAuthority.target.DestinationID, Kind: DestinationKindNextcloudDAV,
 		LibraryID: libraryID, LibraryName: "Upload integration",
 	}}
 	spoolDirectory := filepath.Join(t.TempDir(), "remote-spool")

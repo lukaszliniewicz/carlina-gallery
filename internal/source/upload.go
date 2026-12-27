@@ -116,7 +116,6 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 			folderName = "Nextcloud" // everything there, which has no name
 		}
 		destinations = append(destinations, NextcloudUploadDestination{
-			ID: nextcloudUploadDestinationPrefix + bindingID, Kind: "nextcloud_dav",
 			LibraryID: libraryID, LibraryName: libraryName,
 			FolderID: folderID, FolderName: folderName,
 		})
@@ -265,9 +264,7 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	if err := transaction.Commit(ctx); err != nil {
 		return NextcloudUploadReconcileResult{}, fmt.Errorf("commit Nextcloud upload reconciliation: %w", err)
 	}
-	return NextcloudUploadReconcileResult{
-		SourceObjectID: objectID, Materialization: requested.Materialization, Created: requested.Created, Requeued: requested.Requeued,
-	}, nil
+	return NextcloudUploadReconcileResult{SourceObjectID: objectID, Materialization: requested}, nil
 }
 
 // classifyNextcloudUploadReconcileTargetError distinguishes a fresh target

@@ -17,9 +17,9 @@ Early milestone overview (1–28; migration files are the authoritative full set
 3. managed stores, libraries, immutable blobs, assets, revisions, and
    idempotent ingest effects;
 4. media inspection facts and privacy-aware normalized PostGIS locations;
-5. provider-neutral users, sessions, memberships, invitations, per-user
-   connector accounts/credentials, map filters, Nextcloud login flows, and
-   security audit events;
+5. provider-neutral users, sessions, memberships, invitations (removed in 152),
+   per-user connector accounts/credentials, map filters (removed in 149),
+   Nextcloud login flows, and security audit events;
 6. encrypted retry records for remotely issued Nextcloud app passwords that
    must be deleted after an interrupted or rejected local completion;
 7. revision-pinned, leased Nextcloud source scans and the reconciled DAV
@@ -67,7 +67,7 @@ Early milestone overview (1–28; migration files are the authoritative full set
     recipe, format, and variant definitions (removed in 121).
 18. a forward repair for the released Maximum quality v1 policy digest (removed
     in 121).
-19. the durable, owner-scoped optional-AI onboarding skip fact.
+19. the durable, owner-scoped optional-AI onboarding skip fact (removed in 152).
 20. private browser-upload intake intents and immutable upload destination
     snapshots.
 21. resumable, staged Nextcloud DAV browser-upload facts and source links.

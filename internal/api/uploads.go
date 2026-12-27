@@ -66,13 +66,10 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		if !ok {
 			return
 		}
-		if metadata.libraryID != "" {
-			var err error
-			metadata.destinationID, metadata.relativeChild, err = dependencies.Uploads.Locate(request.Context(), session, metadata.libraryID, metadata.folderID)
-			if err != nil {
-				writeUploadError(writer, request, dependencies, "find the folder of an upload", err)
-				return
-			}
+		destinationID, relativeChild, err := dependencies.Uploads.Locate(request.Context(), session, metadata.libraryID, metadata.folderID)
+		if err != nil {
+			writeUploadError(writer, request, dependencies, "find the folder of an upload", err)
+			return
 		}
 		limits, err := dependencies.ImportSettings.Limits(request.Context())
 		if err != nil {
@@ -108,7 +105,7 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		// accidentally reading beyond the same hard boundary.
 		request.Body = http.MaxBytesReader(writer, request.Body, maximumBytes+1)
 		status, err := dependencies.Uploads.Create(operationContext, session, upload.CreateRequest{
-			DestinationID: metadata.destinationID, RelativeChild: metadata.relativeChild,
+			DestinationID: destinationID, RelativeChild: relativeChild,
 			Filename: metadata.filename, DeclaredMedia: metadata.mediaType,
 			IdempotencyKey: metadata.idempotencyKey, RequestID: requestID(request),
 			ContentLength: request.ContentLength, MaximumBytes: maximumBytes,
@@ -166,12 +163,9 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 
 type uploadMetadata struct {
 	libraryID, folderID string
-	// The old pages name the destination and the folder below it instead.
-	destinationID  string
-	relativeChild  string
-	filename       string
-	mediaType      string
-	idempotencyKey string
+	filename            string
+	mediaType           string
+	idempotencyKey      string
 }
 
 func parseUploadMetadata(writer http.ResponseWriter, request *http.Request) (uploadMetadata, bool) {
@@ -195,10 +189,9 @@ func parseUploadMetadata(writer http.ResponseWriter, request *http.Request) (upl
 	}
 	metadata := uploadMetadata{
 		libraryID: query.Get("library"), folderID: query.Get("folder"),
-		destinationID: query.Get("destination_id"), relativeChild: query.Get("relative_child"),
 		filename: query.Get("filename"), mediaType: mediaType, idempotencyKey: keys[0],
 	}
-	if (metadata.destinationID == "") == (metadata.libraryID == "") || metadata.filename == "" || strings.TrimSpace(metadata.idempotencyKey) == "" {
+	if metadata.libraryID == "" || metadata.filename == "" || strings.TrimSpace(metadata.idempotencyKey) == "" {
 		writeUploadInputError(writer, request)
 		return uploadMetadata{}, false
 	}
@@ -208,7 +201,7 @@ func parseUploadMetadata(writer http.ResponseWriter, request *http.Request) (upl
 func uploadQueryIsExact(query url.Values) bool {
 	for key, values := range query {
 		switch key {
-		case "library", "folder", "destination_id", "relative_child", "filename":
+		case "library", "folder", "filename":
 		default:
 			return false
 		}

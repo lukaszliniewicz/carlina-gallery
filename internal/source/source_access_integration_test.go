@@ -17,11 +17,11 @@ import (
 // photoIn returns the ID of the only photo in a source.
 func (g *gallery) photoIn(t *testing.T, sourceID string) string {
 	t.Helper()
-	files, err := g.sources.ListObjects(t.Context(), g.session, sourceID, 10)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the source has %+v, %v, want one photo", files, err)
+	var photos []string
+	if err := g.pool.QueryRow(t.Context(), `SELECT array_agg(source_object_id::text) FROM carlina.source_objects WHERE source_binding_id = $1::uuid`, sourceID).Scan(&photos); err != nil || len(photos) != 1 {
+		t.Fatalf("the source has the photos %v, %v, want one", photos, err)
 	}
-	return files[0].ID
+	return photos[0]
 }
 
 func (g *gallery) open(t *testing.T, session identity.Session, sourceID, photo string, request source.OriginalRequest) (string, source.Original, error) {
@@ -69,23 +69,14 @@ func TestWhoMayDoWhatWithASource(t *testing.T) {
 		if err != nil || (person.sees && (len(sources) != 1 || sources[0].ID != g.server)) || (!person.sees && len(sources) > 0) {
 			t.Errorf("%+v sees the sources %+v, %v", person, sources, err)
 		}
-		files, err := g.sources.ListObjects(t.Context(), person.session, g.server, 10)
-		if err != nil || (len(files) == 1) != person.sees {
-			t.Errorf("%+v sees the files %+v, %v", person, files, err)
-		}
-		if files, err := g.sources.ListObjects(t.Context(), person.session, g.nextcloud, 10); err != nil || len(files) != 0 {
-			t.Errorf("%+v sees the files of somebody else: %+v, %v", person, files, err)
-		}
 		_, _, err = g.open(t, person.session, g.server, onServer, source.OriginalRequest{})
 		check("open an original of the library", err, person.sees)
 		_, _, err = g.open(t, person.session, g.nextcloud, inCloud, source.OriginalRequest{})
 		check("open an original of somebody else", err, false)
 		check("scan the folder of the library", g.sources.LookNow(t.Context(), person.session, g.server), person.contributes)
 		check("scan the folder of somebody else", g.sources.LookNow(t.Context(), person.session, g.nextcloud), false)
-		_, err = g.sources.RequestMaterialization(t.Context(), person.session, g.server, onServer)
-		check("import a photo of the library", err, person.contributes)
-		_, err = g.sources.RequestMaterialization(t.Context(), person.session, g.nextcloud, inCloud)
-		check("import a photo of somebody else", err, false)
+		check("import the failed photos of the library", g.sources.RetryFailed(t.Context(), person.session, g.server), person.contributes)
+		check("import the failed photos of somebody else", g.sources.RetryFailed(t.Context(), person.session, g.nextcloud), false)
 		_, err = g.sources.GetSelection(t.Context(), person.session, g.server)
 		check("see the chosen folders of the library", err, person.manages)
 		_, err = g.sources.GetSelection(t.Context(), person.session, g.nextcloud)

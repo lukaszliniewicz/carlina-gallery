@@ -92,40 +92,6 @@ func TestGalleryDeliverySupportsRangesAndProtectedOriginalNames(t *testing.T) {
 	}
 }
 
-func TestGalleryOriginalRevisionBindingUsesExactCurrentRevisionAndClosesInvalidQueries(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{body: []byte("original bytes"), filename: "carlina.jpg"}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	assetID := authTestUUID(12)
-	revisionID := authTestUUID(13)
-	bound := httptest.NewRecorder()
-	handler.ServeHTTP(bound, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/assets/"+assetID+"/original?revision_id="+revisionID, "", false))
-	if bound.Code != http.StatusOK || gallery.originalRevisionCalls != 1 || gallery.originalRevisionID != revisionID ||
-		bound.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
-		t.Fatalf("bound original status=%d calls=%d revision=%q headers=%v body=%q",
-			bound.Code, gallery.originalRevisionCalls, gallery.originalRevisionID, bound.Header(), bound.Body.String())
-	}
-
-	for _, query := range []string{
-		"?revision_id=" + revisionID + "&revision_id=" + revisionID,
-		"?revision_id=AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
-		"?revision_id=not-a-uuid",
-		"?unrelated=value",
-	} {
-		invalid := httptest.NewRecorder()
-		handler.ServeHTTP(invalid, authenticatedRequest(http.MethodGet,
-			"/api/v1/gallery/assets/"+assetID+"/original"+query, "", false))
-		if invalid.Code != http.StatusNotFound || gallery.originalRevisionCalls != 1 ||
-			!strings.Contains(invalid.Body.String(), "gallery_object_not_found") ||
-			strings.Contains(invalid.Body.String(), "not-a-uuid") || strings.Contains(invalid.Body.String(), "unrelated") {
-			t.Fatalf("invalid original query %q status=%d calls=%d body=%s",
-				query, invalid.Code, gallery.originalRevisionCalls, invalid.Body.String())
-		}
-	}
-}
-
 func TestGalleryOriginalUsesSafeCanonicalMediaTypeAndAttachment(t *testing.T) {
 	t.Parallel()
 
@@ -417,32 +383,24 @@ type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
 
-	body                  []byte
-	filename              string
-	mediaType             string
-	originalRevisionCalls int
-	originalRevisionID    string
-	deepZoomInfo          catalog.DeepZoomInfo
-	deepZoomReclaim       catalog.DeepZoomReclaimResult
-	deepZoomPrepareErr    error
-	deepZoomReclaimErr    error
-	deepZoomInfoErr       error
-	deepZoomPrepareCalls  int
-	deepZoomReclaimCalls  int
-	deepZoomInfoCalls     int
-	deepZoomTileCalls     int
-	deepZoomAssetID       string
-	deepZoomTileRequest   catalog.DeepZoomIIIFRequest
-	deepZoomTileErr       error
+	body                 []byte
+	filename             string
+	mediaType            string
+	deepZoomInfo         catalog.DeepZoomInfo
+	deepZoomReclaim      catalog.DeepZoomReclaimResult
+	deepZoomPrepareErr   error
+	deepZoomReclaimErr   error
+	deepZoomInfoErr      error
+	deepZoomPrepareCalls int
+	deepZoomReclaimCalls int
+	deepZoomInfoCalls    int
+	deepZoomTileCalls    int
+	deepZoomAssetID      string
+	deepZoomTileRequest  catalog.DeepZoomIIIFRequest
+	deepZoomTileErr      error
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {
-	return service.delivery(requested, true), nil
-}
-
-func (service *stubGalleryService) OpenOriginalRevision(_ context.Context, _, _, revisionID string, requested catalog.ByteRange) (catalog.Delivery, error) {
-	service.originalRevisionCalls++
-	service.originalRevisionID = revisionID
 	return service.delivery(requested, true), nil
 }
 

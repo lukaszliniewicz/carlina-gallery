@@ -226,32 +226,10 @@ type SelectionActivationResult struct {
 	Activation       *SelectionActivationWork `json:"activation,omitempty"`
 }
 
-type Object struct {
-	ID              string           `json:"id"`
-	GrantID         string           `json:"grant_id,omitempty"`
-	SourceBindingID string           `json:"source_binding_id"`
-	LibraryID       string           `json:"library_id"`
-	ExternalID      string           `json:"external_id"`
-	IdentityKind    string           `json:"identity_kind"`
-	Path            string           `json:"path"`
-	Name            string           `json:"name"`
-	MediaType       string           `json:"media_type,omitempty"`
-	ETag            string           `json:"etag,omitempty"`
-	ContentLength   *int64           `json:"content_length,omitempty"`
-	ModifiedAt      *time.Time       `json:"modified_at,omitempty"`
-	Permissions     string           `json:"permissions,omitempty"`
-	State           string           `json:"state"`
-	FirstSeenAt     time.Time        `json:"first_seen_at"`
-	UpdatedAt       time.Time        `json:"updated_at"`
-	Materialization *Materialization `json:"materialization,omitempty"`
-}
-
-// OriginalRequest contains the small, sanitized subset of request conditions
-// accepted by the source delivery boundary.
+// OriginalRequest is a GET or HEAD request for an original or a part of it.
 type OriginalRequest struct {
-	Method  string
-	Range   string
-	IfRange string
+	Method string
+	Range  string
 }
 
 // Original is an authorized, scan-pinned upstream response. The API caller
@@ -271,26 +249,12 @@ type Original struct {
 
 // Materialization is the import of one version of a file.
 type Materialization struct {
-	ID              string     `json:"id"`
-	SourceObjectID  string     `json:"source_object_id"`
-	AssetID         string     `json:"asset_id"`
-	LibraryID       string     `json:"library_id"`
-	JobID           string     `json:"job_id"`
-	State           string     `json:"state"`
-	BlobID          string     `json:"blob_id,omitempty"`
-	RevisionID      string     `json:"revision_id,omitempty"`
-	InspectionJobID string     `json:"inspection_job_id,omitempty"`
-	InspectionState string     `json:"inspection_state,omitempty"`
-	FailureCode     string     `json:"failure_code,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
-}
-
-type MaterializationResult struct {
-	Materialization Materialization `json:"materialization"`
-	Created         bool            `json:"created"`
-	Requeued        bool            `json:"requeued"`
+	ID              string
+	AssetID         string
+	State           string
+	RevisionID      string
+	InspectionJobID string
+	InspectionState string
 }
 
 // MaterializationOriginal is an internal-worker stream whose authorization
@@ -374,22 +338,20 @@ type BrowseLocalDirectoryResult struct {
 // opaque stable capability name; it is never a root path, connector ID, DAV
 // URL, or credential reference.
 type NextcloudUploadDestination struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"`
-	LibraryID   string `json:"library_id"`
-	LibraryName string `json:"library_name"`
+	LibraryID   string
+	LibraryName string
 	// The chosen folder. Both are empty before the first scan.
-	FolderID   string `json:"-"`
-	FolderName string `json:"-"`
+	FolderID   string
+	FolderName string
 }
 
 // NextcloudUploadTargetInput is the untrusted, root-relative location chosen
 // by a browser upload. RelativeChild is a directory below the already-bound
 // source root; Filename is exactly one child name.
 type NextcloudUploadTargetInput struct {
-	DestinationID string `json:"destination_id"`
-	RelativeChild string `json:"relative_child"`
-	Filename      string `json:"filename"`
+	DestinationID string
+	RelativeChild string
+	Filename      string
 }
 
 // NextcloudUploadTarget is an internal upload boundary value. It may be
@@ -465,8 +427,6 @@ type NextcloudUploadReconcileResult struct {
 	Publication     NextcloudPublication `json:"-"`
 	SourceObjectID  string               `json:"-"`
 	Materialization Materialization      `json:"-"`
-	Created         bool                 `json:"-"`
-	Requeued        bool                 `json:"-"`
 }
 
 // NextcloudUploadAuthority is deliberately separate from Service so existing
@@ -499,7 +459,5 @@ type Service interface {
 	LookNow(context.Context, identity.Session, string) error
 	RetryFailed(context.Context, identity.Session, string) error
 	ListFailed(context.Context, identity.Session, string) ([]FailedPhoto, error)
-	ListObjects(context.Context, identity.Session, string, int) ([]Object, error)
 	OpenOriginal(context.Context, identity.Session, string, string, OriginalRequest) (Original, error)
-	RequestMaterialization(context.Context, identity.Session, string, string) (MaterializationResult, error)
 }

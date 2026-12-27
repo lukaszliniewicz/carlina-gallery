@@ -21,15 +21,9 @@ type SourceOriginalAuthorization struct {
 	Delivery         Delivery
 }
 
-func (catalog *BrowserCatalog) AuthorizeSourceOriginal(ctx context.Context, userID, assetID,
-	revisionID string, requested ByteRange) (SourceOriginalAuthorization, bool, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(assetID) ||
-		(revisionID != "" && !uuidPattern.MatchString(revisionID)) {
+func (catalog *BrowserCatalog) AuthorizeSourceOriginal(ctx context.Context, userID, assetID string, requested ByteRange) (SourceOriginalAuthorization, bool, error) {
+	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(assetID) {
 		return SourceOriginalAuthorization{}, false, ErrNotFound
-	}
-	arguments := []any{assetID, userID}
-	if revisionID != "" {
-		arguments = append(arguments, revisionID)
 	}
 	var authorization SourceOriginalAuthorization
 	var purpose string
@@ -46,7 +40,7 @@ func (catalog *BrowserCatalog) AuthorizeSourceOriginal(ctx context.Context, user
 				JOIN carlina.source_objects so ON so.source_object_id=sa.source_object_id
 				 AND so.library_id=sa.library_id
 				WHERE sa.asset_id=asset.asset_id AND sa.library_id=asset.library_id), '')
-	`+currentOriginalAuthorizationSQL(revisionID != ""), arguments...).Scan(
+	`+currentOriginalAuthorizationSQL, assetID, userID).Scan(
 		&authorization.RevisionID, &purpose, &authorization.Delivery.SHA256,
 		&authorization.Delivery.Bytes, &authorization.Delivery.MediaType,
 		&authorization.Delivery.Filename, &authorization.SourceModifiedAt,

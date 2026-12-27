@@ -34,7 +34,6 @@ type Dependencies struct {
 	Analysis           analysis.Service
 	DirectAnalysis     analysis.DirectService
 	Config             config.Config
-	Build              buildinfo.Info
 	Readiness          readiness.Provider
 	MapSettings        MapSettings
 	Identity           identity.Service
@@ -91,22 +90,13 @@ func New(dependencies Dependencies) http.Handler {
 		}
 		writeJSON(writer, status, report)
 	})
-	mux.HandleFunc("GET /api/v1/version", func(writer http.ResponseWriter, _ *http.Request) {
-		writeJSON(writer, http.StatusOK, dependencies.Build)
-	})
 	mux.HandleFunc("GET /api/v1/config/public", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{
-			"product_name":              config.ProductName,
-			"environment":               dependencies.Config.Environment,
-			"authentication_enabled":    dependencies.Identity != nil,
 			"nextcloud_linking_enabled": nextcloudEnabled(request, dependencies),
 			"source_management_enabled": dependencies.Identity != nil && dependencies.Sources != nil,
-			"gallery_enabled":           dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":    dependencies.Identity != nil && dependencies.LibrarySearch != nil,
 			"browser_upload_enabled":    dependencies.Identity != nil && dependencies.Uploads != nil,
 			"taxonomy_tags_enabled":     dependencies.Identity != nil && dependencies.Tags != nil,
-			"retention_policy_enabled":  dependencies.Identity != nil && dependencies.Retention != nil,
-			"managed_purge_enabled":     dependencies.Identity != nil && dependencies.ManagedPurge != nil,
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)

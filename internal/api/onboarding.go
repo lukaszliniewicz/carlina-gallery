@@ -14,43 +14,6 @@ import (
 const maxOnboardingLibraryBodyBytes = 1024
 
 func registerOnboardingRoutes(mux *http.ServeMux, dependencies Dependencies) {
-	mux.HandleFunc("GET /api/v1/onboarding/status", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireAdministrator(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		if dependencies.Onboarding == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "onboarding_unavailable", "onboarding is not configured")
-			return
-		}
-		status, err := dependencies.Onboarding.InitialOnboardingStatus(request.Context(), session)
-		if err != nil {
-			writeOnboardingError(writer, request, dependencies, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, status)
-	})
-	mux.HandleFunc("POST /api/v1/onboarding/ai/skip", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireAdministrator(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		if dependencies.Onboarding == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "onboarding_unavailable", "onboarding is not configured")
-			return
-		}
-		if !decodeEmptyOnboardingObject(writer, request) {
-			return
-		}
-		status, err := dependencies.Onboarding.SkipInitialLibraryAI(request.Context(), session, requestID(request))
-		if err != nil {
-			writeOnboardingError(writer, request, dependencies, err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, status)
-	})
 	mux.HandleFunc("POST /api/v1/onboarding/library", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)
@@ -77,37 +40,6 @@ func registerOnboardingRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		}
 		writeJSON(writer, status, result)
 	})
-}
-
-// decodeEmptyOnboardingObject accepts exactly {}. The skip action deliberately
-// has no browser-controlled state or future-step escape hatch.
-func decodeEmptyOnboardingObject(writer http.ResponseWriter, request *http.Request) bool {
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(writer, request, http.StatusUnsupportedMediaType, "json_required", "Content-Type must be application/json")
-		return false
-	}
-	request.Body = http.MaxBytesReader(writer, request.Body, maxOnboardingLibraryBodyBytes)
-	decoder := json.NewDecoder(request.Body)
-	first, err := decoder.Token()
-	if err != nil || first != json.Delim('{') || decoder.More() {
-		writeOnboardingProgressInputError(writer, request)
-		return false
-	}
-	last, err := decoder.Token()
-	if err != nil || last != json.Delim('}') {
-		writeOnboardingProgressInputError(writer, request)
-		return false
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		writeOnboardingProgressInputError(writer, request)
-		return false
-	}
-	return true
-}
-
-func writeOnboardingProgressInputError(writer http.ResponseWriter, request *http.Request) {
-	writeError(writer, request, http.StatusBadRequest, "invalid_onboarding_input", "the request body must contain exactly an empty object")
 }
 
 // decodeOnboardingLibraryInput accepts an object with exactly a name.

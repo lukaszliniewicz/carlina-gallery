@@ -830,19 +830,6 @@ func (coordinator *Coordinator) ActivateSelectionPolicy(ctx context.Context, ses
 	return coordinator.repository.activateSelectionPolicy(ctx, session, grantID, policyID, requestID)
 }
 
-func (coordinator *Coordinator) ListObjects(ctx context.Context, session identity.Session, grantID string,
-	limit int) ([]Object, error) {
-	if limit == 0 {
-		limit = 100
-	}
-	return coordinator.repository.listObjects(ctx, session, grantID, limit)
-}
-
-func (coordinator *Coordinator) RequestMaterialization(ctx context.Context, session identity.Session, sourceID,
-	objectID string) (MaterializationResult, error) {
-	return coordinator.repository.importNow(ctx, session, sourceID, objectID)
-}
-
 func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identity.Session, grantID,
 	objectID string, input OriginalRequest) (Original, error) {
 	if input.Method != http.MethodGet && input.Method != http.MethodHead {
@@ -874,10 +861,6 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if err != nil {
 		return Original{}, err
 	}
-	input.IfRange = strings.TrimSpace(input.IfRange)
-	if len(input.IfRange) > 1024 || strings.ContainsAny(input.IfRange, "\r\n") {
-		return Original{}, ErrInvalidInput
-	}
 	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, target.ConnectorID)
 	if err != nil {
 		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
@@ -903,7 +886,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	reader := davBindingReader{client: binding.DAV(), user: target.CanonicalUserID,
 		login: credential.Account.LoginName, password: credential.AppPassword}
 	response, err := reader.Open(remoteContext, pinnedReadRequest{Method: input.Method, Path: target.Path,
-		ExpectedETag: target.ETag, ExpectedBytes: target.Bytes, Range: normalizedRange, IfRange: input.IfRange})
+		ExpectedETag: target.ETag, ExpectedBytes: target.Bytes, Range: normalizedRange})
 	if err != nil {
 		coordinator.releaseRemote()
 		cancelRemote()

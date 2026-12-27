@@ -116,11 +116,7 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 			managedRows.Close()
 			return nil, fmt.Errorf("scan managed upload destination: %w", err)
 		}
-		destinations = append(destinations, Destination{
-			ID: managedDestinationID(libraryID), Kind: DestinationKindManagedOriginals,
-			Label: libraryName + " · Managed originals", LibraryID: libraryID,
-			CanSelectChild: false, CanCreateChild: false, Library: libraryID,
-		})
+		destinations = append(destinations, Destination{Library: libraryID, libraryName: libraryName})
 	}
 	if err := managedRows.Err(); err != nil {
 		managedRows.Close()
@@ -140,18 +136,13 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 				continue // before the first scan, the gallery has no folder to show
 			}
 			destinations = append(destinations, Destination{
-				ID: destination.ID, Kind: DestinationKindNextcloudDAV,
-				Label: destination.LibraryName + " · Nextcloud", LibraryID: destination.LibraryID,
-				CanSelectChild: true, CanCreateChild: false,
 				Library: destination.LibraryID, Folder: destination.FolderID, Name: destination.FolderName,
+				libraryName: destination.LibraryName,
 			})
 		}
 	}
 	sort.SliceStable(destinations, func(left, right int) bool {
-		if destinations[left].Label != destinations[right].Label {
-			return destinations[left].Label < destinations[right].Label
-		}
-		return destinations[left].ID < destinations[right].ID
+		return destinations[left].libraryName < destinations[right].libraryName
 	})
 	return destinations, nil
 }

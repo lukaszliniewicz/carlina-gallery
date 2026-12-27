@@ -13,15 +13,15 @@ import (
 )
 
 type sourceOriginalAuthorizer interface {
-	AuthorizeSourceOriginal(context.Context, string, string, string, catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error)
+	AuthorizeSourceOriginal(context.Context, string, string, catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error)
 }
 
 func openGalleryOriginal(request *http.Request, dependencies Dependencies, session identity.Session,
-	revisionID string, requestedRange catalog.ByteRange) (catalog.Delivery, error) {
+	requestedRange catalog.ByteRange) (catalog.Delivery, error) {
 	assetID := request.PathValue("assetID")
 	if authorizer, ok := dependencies.Gallery.(sourceOriginalAuthorizer); ok {
 		authorization, external, err := authorizer.AuthorizeSourceOriginal(request.Context(),
-			session.User.ID, assetID, revisionID, requestedRange)
+			session.User.ID, assetID, requestedRange)
 		if err != nil {
 			return catalog.Delivery{}, err
 		}
@@ -55,8 +55,8 @@ func openGalleryOriginal(request *http.Request, dependencies Dependencies, sessi
 			// Do not hold catalog transactions across network work. Recheck the
 			// exact revision and live authority before any response headers/bytes.
 			current, stillExternal, recheckErr := authorizer.AuthorizeSourceOriginal(request.Context(),
-				session.User.ID, assetID, authorization.RevisionID, requestedRange)
-			valid = valid && recheckErr == nil && stillExternal && current.SourceID == authorization.SourceID &&
+				session.User.ID, assetID, requestedRange)
+			valid = valid && recheckErr == nil && stillExternal && current.RevisionID == authorization.RevisionID && current.SourceID == authorization.SourceID &&
 				current.ObjectID == authorization.ObjectID && current.ETag == authorization.ETag &&
 				current.Delivery.SHA256 == delivery.SHA256 && current.Delivery.Bytes == delivery.Bytes &&
 				current.Delivery.Filename == delivery.Filename && current.Delivery.MediaType == delivery.MediaType &&
@@ -75,9 +75,6 @@ func openGalleryOriginal(request *http.Request, dependencies Dependencies, sessi
 			delivery.Reader = original.Body
 			return delivery, nil
 		}
-	}
-	if revisionID != "" {
-		return dependencies.Gallery.OpenOriginalRevision(request.Context(), session.User.ID, assetID, revisionID, requestedRange)
 	}
 	return dependencies.Gallery.OpenOriginal(request.Context(), session.User.ID, assetID, requestedRange)
 }

@@ -77,11 +77,11 @@ define BUILD_EXECUTABLE
 	provenance="$$($(PYTHON) scripts/build_provenance.py --fields)"; \
 	set -- $$provenance; \
 	if [ "$$#" -ne 2 ]; then printf '%s\n' 'Source provenance is unavailable.' >&2; exit 1; fi; \
-	revision=$$1; modified=$$2; \
+	revision=$$1; \
 	pending="$(1).next.$$$$"; \
 	trap 'rm -f -- "$$pending"' 0; \
 	trap 'exit 1' HUP INT TERM; \
-	$(2) $(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS) -X main.commit=$$revision -X main.sourceModified=$$modified" -o "$$pending" ./cmd/galleryd; \
+	$(2) $(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS) -X main.commit=$$revision" -o "$$pending" ./cmd/galleryd; \
 	after="$$($(PYTHON) scripts/build_provenance.py --fields)"; \
 	if [ "$$after" != "$$provenance" ]; then printf '%s\n' 'Source provenance changed during build.' >&2; exit 1; fi; \
 	mv -f -- "$$pending" "$(1)"

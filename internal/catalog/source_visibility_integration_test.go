@@ -47,14 +47,6 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCatalogSourceVisibility(t, ctx, browser, fixture, true)
-	if _, err := browser.OpenOriginalRevision(ctx, fixture.UserID, fixture.SourceAssetID,
-		fixture.SourceRevisionID, ByteRange{Present: true, Start: 128, End: -1}); !errors.Is(err, storage.ErrRangeNotSatisfiable) {
-		t.Fatalf("OpenOriginalRevision(current) error = %v, want range-not-satisfiable after authorization", err)
-	}
-	if _, err := browser.OpenOriginalRevision(ctx, fixture.UserID, fixture.SourceAssetID,
-		fixture.ManagedRevisionID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenOriginalRevision(non-current) error = %v, want ErrNotFound", err)
-	}
 
 	for _, test := range []struct {
 		name    string
@@ -311,10 +303,6 @@ func assertCatalogSourceVisibility(t *testing.T, ctx context.Context, browser *B
 	assertMayOpen(t, browser, fixture.UserID, fixture.SourceAssetID, sourceVisible)
 	if sourceVisible {
 		return
-	}
-	if _, err := browser.OpenOriginalRevision(ctx, fixture.UserID, fixture.SourceAssetID,
-		fixture.SourceRevisionID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenOriginalRevision(source after authority change) error = %v, want ErrNotFound", err)
 	}
 	if _, err := browser.OpenPreview(ctx, fixture.UserID, fixture.SourcePreviewID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenPreview(source after authority change) error = %v, want ErrNotFound", err)

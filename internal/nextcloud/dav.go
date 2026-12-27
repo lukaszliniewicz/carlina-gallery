@@ -69,7 +69,6 @@ type DAVFileRequest struct {
 	ExpectedETag  string
 	ExpectedBytes int64
 	Range         string
-	IfRange       string
 }
 
 // DAVFileResponse exposes only headers that Carlina may relay. The caller owns
@@ -295,9 +294,6 @@ func (client *Client) OpenDAVFile(ctx context.Context, userID, loginName string,
 		strings.ContainsAny(input.Range, "\r\n,")) {
 		return DAVFileResponse{}, ErrInvalidResponse
 	}
-	if input.IfRange != "" && (len(input.IfRange) > 1024 || strings.ContainsAny(input.IfRange, "\r\n")) {
-		return DAVFileResponse{}, ErrInvalidResponse
-	}
 
 	davRoot := client.endpoint("remote.php", "dav", "files", userID)
 	target := *davRoot
@@ -312,9 +308,6 @@ func (client *Client) OpenDAVFile(ctx context.Context, userID, loginName string,
 	request.Header.Set("If-Match", etag)
 	if input.Range != "" {
 		request.Header.Set("Range", input.Range)
-	}
-	if input.IfRange != "" {
-		request.Header.Set("If-Range", input.IfRange)
 	}
 	// Metadata requests use the short client timeout. Original delivery is
 	// bounded by the caller's context so a valid large file is not cut off by

@@ -23,10 +23,9 @@ import (
 )
 
 var (
-	version        = "dev"
-	commit         = "none"
-	buildTime      = "unknown"
-	sourceModified = "unknown"
+	version   = "dev"
+	commit    = "none"
+	buildTime = "unknown"
 )
 
 func main() {
@@ -37,7 +36,7 @@ func main() {
 }
 
 func run() error {
-	build := buildinfo.Current(version, commit, buildTime, sourceModified)
+	build := buildinfo.New(version, commit, buildTime)
 	return runArgs(os.Args[1:], build, os.Stdout, os.Stderr)
 }
 
