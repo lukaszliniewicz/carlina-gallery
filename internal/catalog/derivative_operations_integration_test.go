@@ -205,23 +205,20 @@ func TestDerivativeOperationPublishesDurablyAcrossLeaseRecovery(t *testing.T) {
 	if err != nil || completed.State != jobs.StateSucceeded {
 		t.Fatalf("CompleteDerivativeOperation() = %+v, %v", completed, err)
 	}
-	var readyMembers, readyEvents, operations int
+	var readyMembers, operations int
 	if err := pool.QueryRow(ctx, `
 		SELECT
 			count(*) FILTER (WHERE member.blob_id IS NOT NULL),
-			count(DISTINCT event.event_id),
 			count(DISTINCT operation.operation_id)
 		FROM carlina.derivative_operations AS operation
 		JOIN carlina.derivatives AS member ON member.operation_id = operation.operation_id
-		LEFT JOIN carlina.outbox AS event
-		  ON event.aggregate_id = member.derivative_id::text AND event.topic = 'derivative.ready'
 		WHERE operation.operation_id = $1::uuid
-	`, payload.OperationID).Scan(&readyMembers, &readyEvents, &operations); err != nil {
+	`, payload.OperationID).Scan(&readyMembers, &operations); err != nil {
 		t.Fatal(err)
 	}
-	if readyMembers != resumed.TotalTargets || readyEvents != resumed.TotalTargets || operations != 1 {
-		t.Fatalf("operation effects ready=%d events=%d operations=%d targets=%d",
-			readyMembers, readyEvents, operations, resumed.TotalTargets)
+	if readyMembers != resumed.TotalTargets || operations != 1 {
+		t.Fatalf("operation effects ready=%d operations=%d targets=%d",
+			readyMembers, operations, resumed.TotalTargets)
 	}
 
 	transaction, err = pool.Begin(ctx)

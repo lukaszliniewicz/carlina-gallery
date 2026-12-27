@@ -1,5 +1,4 @@
-// Package jobs provides Carlina Gallery's PostgreSQL-backed durable job queue
-// and transactional outbox.
+// Package jobs provides Carlina Gallery's PostgreSQL-backed durable job queue.
 //
 // A lease token is a fencing token: every heartbeat or terminal transition
 // must present the token returned by Claim. Queue delivery is at least once;

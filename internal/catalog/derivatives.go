@@ -312,14 +312,6 @@ func (repository *Repository) CompleteDerivative(ctx context.Context, lease jobs
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("encode media derivative result: %w", err)
 	}
-	eventDocument, err := json.Marshal(map[string]string{
-		"asset_id": target.AssetID, "library_id": target.LibraryID,
-		"revision_id": target.RevisionID, "derivative_id": target.DerivativeID,
-		"variant_id": target.VariantID,
-	})
-	if err != nil {
-		return jobs.Job{}, fmt.Errorf("encode media derivative event: %w", err)
-	}
 
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -422,13 +414,7 @@ func (repository *Repository) CompleteDerivative(ctx context.Context, lease jobs
 	// Embedding runs predate binding generations and cannot prove that this
 	// output belongs to their exact policy/runtime scope. Do not wake them;
 	// a later embedding-specific migration must carry that authority.
-	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{
-		Result: resultDocument,
-		Events: []jobs.NewEvent{{
-			Topic: "derivative.ready", AggregateType: "derivative", AggregateID: target.DerivativeID,
-			Payload: eventDocument, IdempotencyKey: "media.derivative:" + lease.JobID,
-		}},
-	})
+	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})
 	if err != nil {
 		return jobs.Job{}, err
 	}

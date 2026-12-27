@@ -45,16 +45,6 @@ const (
 	StateDead      State = "dead"
 )
 
-// OutboxState is the durable delivery state of an outbox event.
-type OutboxState string
-
-const (
-	OutboxPending   OutboxState = "pending"
-	OutboxLeased    OutboxState = "leased"
-	OutboxPublished OutboxState = "published"
-	OutboxDead      OutboxState = "dead"
-)
-
 // Options bounds leases, retry delays, and recovery work per claim.
 type Options struct {
 	LeaseDuration time.Duration
@@ -175,57 +165,9 @@ type Failure struct {
 	Retryable bool
 }
 
-// Completion carries a result document and zero or more events to append in
-// the same transaction as the successful job transition.
+// Completion carries the result document of a successful job.
 type Completion struct {
 	Result json.RawMessage
-	Events []NewEvent
-}
-
-// NewEvent is immutable input for a transactional outbox row.
-type NewEvent struct {
-	Topic          string
-	AggregateType  string
-	AggregateID    string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	MaxAttempts    int16
-	AvailableAt    time.Time
-}
-
-// Event is one transactional outbox record.
-type Event struct {
-	ID               int64           `json:"id"`
-	Topic            string          `json:"topic"`
-	AggregateType    string          `json:"aggregate_type"`
-	AggregateID      string          `json:"aggregate_id"`
-	Payload          json.RawMessage `json:"payload"`
-	IdempotencyKey   string          `json:"idempotency_key,omitempty"`
-	State            OutboxState     `json:"state"`
-	MaxAttempts      int16           `json:"max_attempts"`
-	AttemptCount     int16           `json:"attempt_count"`
-	AvailableAt      time.Time       `json:"available_at"`
-	LeaseOwner       string          `json:"lease_owner,omitempty"`
-	LeaseToken       string          `json:"lease_token,omitempty"`
-	LeaseExpiresAt   *time.Time      `json:"lease_expires_at,omitempty"`
-	LastErrorCode    string          `json:"last_error_code,omitempty"`
-	LastErrorMessage string          `json:"last_error_message,omitempty"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
-	PublishedAt      *time.Time      `json:"published_at,omitempty"`
-	DeadAt           *time.Time      `json:"dead_at,omitempty"`
-}
-
-// EventLease identifies one fenced outbox delivery attempt.
-type EventLease struct {
-	EventID  int64  `json:"event_id"`
-	WorkerID string `json:"worker_id"`
-	Token    string `json:"token"`
-}
-
-// CurrentLease returns the fencing identity carried by a leased event.
-func (event Event) CurrentLease() EventLease {
-	return EventLease{EventID: event.ID, WorkerID: event.LeaseOwner, Token: event.LeaseToken}
 }
 
 func normalizeEnqueue(request EnqueueRequest) (EnqueueRequest, error) {
@@ -251,35 +193,6 @@ func normalizeEnqueue(request EnqueueRequest) (EnqueueRequest, error) {
 		return EnqueueRequest{}, fmt.Errorf("max attempts must be between 1 and 100")
 	}
 	return request, nil
-}
-
-func normalizeEvent(event NewEvent) (NewEvent, error) {
-	if err := validateIdentifier("event topic", event.Topic); err != nil {
-		return NewEvent{}, err
-	}
-	if err := validateIdentifier("aggregate type", event.AggregateType); err != nil {
-		return NewEvent{}, err
-	}
-	event.AggregateID = strings.TrimSpace(event.AggregateID)
-	if event.AggregateID == "" || len(event.AggregateID) > 512 {
-		return NewEvent{}, fmt.Errorf("aggregate ID must contain between 1 and 512 bytes")
-	}
-	payload, err := normalizeJSONObject(event.Payload, maxPayloadBytes, true)
-	if err != nil {
-		return NewEvent{}, fmt.Errorf("event payload: %w", err)
-	}
-	event.Payload = payload
-	event.IdempotencyKey = strings.TrimSpace(event.IdempotencyKey)
-	if len(event.IdempotencyKey) > 512 {
-		return NewEvent{}, fmt.Errorf("event idempotency key must not exceed 512 bytes")
-	}
-	if event.MaxAttempts == 0 {
-		event.MaxAttempts = 10
-	}
-	if event.MaxAttempts < 1 || event.MaxAttempts > 100 {
-		return NewEvent{}, fmt.Errorf("event max attempts must be between 1 and 100")
-	}
-	return event, nil
 }
 
 func normalizeFailure(failure Failure) (Failure, error) {

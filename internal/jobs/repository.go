@@ -21,7 +21,7 @@ const jobColumns = `
 
 const claimCommitReconcileTimeout = 5 * time.Second
 
-// Repository owns durable queue and outbox state in one PostgreSQL database.
+// Repository owns durable queue state in one PostgreSQL database.
 type Repository struct {
 	pool    *pgxpool.Pool
 	options Options
@@ -390,7 +390,7 @@ func (repository *Repository) HeartbeatTx(ctx context.Context, transaction pgx.T
 	return job, nil
 }
 
-// Complete commits only queue state and outbox events. Use CompleteTx inside a
+// Complete commits only queue state. Use CompleteTx inside a
 // caller-owned transaction when a domain effect must be atomic with success.
 func (repository *Repository) Complete(ctx context.Context, lease Lease, completion Completion) (Job, error) {
 	transaction, err := repository.pool.Begin(ctx)
@@ -409,7 +409,7 @@ func (repository *Repository) Complete(ctx context.Context, lease Lease, complet
 	return job, nil
 }
 
-// CompleteTx fences success, closes the current attempt, and appends events in
+// CompleteTx fences success, and closes the current attempt in
 // the caller's transaction. A concurrent cancellation causes the transaction
 // to fail before any success state can commit.
 func (repository *Repository) CompleteTx(ctx context.Context, transaction pgx.Tx, lease Lease, completion Completion) (Job, error) {
@@ -443,11 +443,6 @@ func (repository *Repository) CompleteTx(ctx context.Context, transaction pgx.Tx
 	))
 	if err != nil {
 		return Job{}, fmt.Errorf("complete durable job: %w", err)
-	}
-	for _, event := range completion.Events {
-		if _, _, err := repository.AppendEventTx(ctx, transaction, event); err != nil {
-			return Job{}, fmt.Errorf("append completion event: %w", err)
-		}
 	}
 	return job, nil
 }

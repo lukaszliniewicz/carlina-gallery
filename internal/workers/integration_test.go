@@ -178,16 +178,6 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if jobState != "succeeded" || strings.Contains(resultDocument, "latitude") || strings.Contains(resultDocument, "19.9375") {
 		t.Fatalf("job state=%s result=%s", jobState, resultDocument)
 	}
-	var eventTopic, eventPayload string
-	if err := pool.QueryRow(ctx, `
-		SELECT topic, payload::text FROM carlina.outbox
-		WHERE idempotency_key = $1
-	`, "media.inspect:"+ingest.JobID).Scan(&eventTopic, &eventPayload); err != nil {
-		t.Fatalf("read asset-ready event: %v", err)
-	}
-	if eventTopic != "asset.ready" || strings.Contains(eventPayload, "latitude") || strings.Contains(eventPayload, "19.9375") {
-		t.Fatalf("event topic=%s payload=%s", eventTopic, eventPayload)
-	}
 	var historicalOperations int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.derivative_operations WHERE revision_id = $1::uuid
@@ -228,24 +218,20 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil || derivativeSummary.Claimed != 3 || derivativeSummary.Succeeded != 3 {
 		t.Fatalf("RunOnce(derivatives) = %+v, %v", derivativeSummary, err)
 	}
-	var readyDerivatives, derivativeBlobs, derivativeEvents int
+	var readyDerivatives, derivativeBlobs int
 	if err := pool.QueryRow(ctx, `
 		SELECT
 			count(*) FILTER (WHERE derivative.blob_id IS NOT NULL),
-			count(DISTINCT blob.blob_id),
-			count(DISTINCT event.event_id)
+			count(DISTINCT blob.blob_id)
 		FROM carlina.derivatives AS derivative
 		LEFT JOIN carlina.blobs AS blob
 		  ON blob.blob_id = derivative.blob_id AND blob.purpose = 'derivative'
-		LEFT JOIN carlina.outbox AS event
-		  ON event.aggregate_id = derivative.derivative_id::text
-		 AND event.topic = 'derivative.ready'
 		WHERE derivative.revision_id = $1::uuid
-	`, ingest.RevisionID).Scan(&readyDerivatives, &derivativeBlobs, &derivativeEvents); err != nil {
+	`, ingest.RevisionID).Scan(&readyDerivatives, &derivativeBlobs); err != nil {
 		t.Fatalf("read completed derivatives: %v", err)
 	}
-	if readyDerivatives != 3 || derivativeBlobs != 3 || derivativeEvents != 3 {
-		t.Fatalf("derivative effects ready=%d blobs=%d events=%d", readyDerivatives, derivativeBlobs, derivativeEvents)
+	if readyDerivatives != 3 || derivativeBlobs != 3 {
+		t.Fatalf("derivative effects ready=%d blobs=%d", readyDerivatives, derivativeBlobs)
 	}
 	var invalidDerivativeFacts int
 	if err := pool.QueryRow(ctx, `
@@ -795,11 +781,10 @@ func assertLatestWorkerDerivativeUnpublished(t *testing.T, ctx context.Context, 
 	t.Helper()
 	var state string
 	var hasBlob bool
-	var eventCount int
 	var failureCount int16
 	if err := pool.QueryRow(ctx, `
 		SELECT job.state, derivative.blob_id IS NOT NULL,
-			count(event.event_id), job.failure_count
+			job.failure_count
 		FROM carlina.derivatives AS derivative
 		JOIN carlina.jobs AS job ON job.job_id = derivative.job_id
 		JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
@@ -807,17 +792,14 @@ func assertLatestWorkerDerivativeUnpublished(t *testing.T, ctx context.Context, 
 		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
 		JOIN carlina.derivative_formats AS format
 		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		LEFT JOIN carlina.outbox AS event
-		  ON event.aggregate_id = derivative.derivative_id::text AND event.topic = 'derivative.ready'
 		WHERE derivative.revision_id = $1::uuid AND recipe.recipe_key = $2 AND format.format_key = $3
-		GROUP BY derivative.derivative_id, job.state, derivative.blob_id, job.failure_count
 		ORDER BY derivative.generation DESC LIMIT 1
-	`, revisionID, recipeKey, formatKey).Scan(&state, &hasBlob, &eventCount, &failureCount); err != nil {
+	`, revisionID, recipeKey, formatKey).Scan(&state, &hasBlob, &failureCount); err != nil {
 		t.Fatal(err)
 	}
-	if state != string(jobs.StateCancelled) || hasBlob || eventCount != 0 || failureCount != 0 {
-		t.Fatalf("latest derivative state=%s blob=%t events=%d failure_count=%d, want cancelled/unpublished/no-dead-letter",
-			state, hasBlob, eventCount, failureCount)
+	if state != string(jobs.StateCancelled) || hasBlob || failureCount != 0 {
+		t.Fatalf("latest derivative state=%s blob=%t failure_count=%d, want cancelled/unpublished/no-dead-letter",
+			state, hasBlob, failureCount)
 	}
 }
 

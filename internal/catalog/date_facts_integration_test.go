@@ -161,12 +161,13 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 	if _, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection); !errors.Is(err, ErrSourceAuthorityLost) {
 		t.Fatalf("CompleteInspection(changed source) error = %v, want ErrSourceAuthorityLost", err)
 	}
-	var state string
-	var published bool
-	if err := pool.QueryRow(ctx, `SELECT state, EXISTS (
-		SELECT 1 FROM carlina.outbox WHERE idempotency_key=$2
-	) FROM carlina.asset_revisions WHERE revision_id=$1::uuid`, fixture.SourceRevisionID, "media.inspect:"+queued.Job.ID).Scan(&state, &published); err != nil || state != "pending_metadata" || published {
-		t.Fatalf("rejected inspection state=%q published=%t error=%v", state, published, err)
+	var state, jobState string
+	if err := pool.QueryRow(ctx, `SELECT revision.state, job.state
+		FROM carlina.asset_revisions AS revision
+		JOIN carlina.jobs AS job ON job.job_id=$2::uuid
+		WHERE revision.revision_id=$1::uuid`, fixture.SourceRevisionID, queued.Job.ID).Scan(&state, &jobState); err != nil ||
+		state != "pending_metadata" || jobState != string(jobs.StateRunning) {
+		t.Fatalf("rejected inspection state=%q job=%q error=%v", state, jobState, err)
 	}
 	// Restore the matching observation so the successful provenance assertion
 	// goes through current source authority. Do not revoke access to suppress
@@ -219,15 +220,15 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		Scan(&persistedSnapshot); err != nil || persistedSnapshot == nil || !persistedSnapshot.Equal(snapshot) {
 		t.Fatalf("revision source modified snapshot = %v, want %v, error=%v", persistedSnapshot, snapshot, err)
 	}
-	var factDocument, eventDocument string
+	var factDocument, resultDocument string
 	if err := pool.QueryRow(ctx, `
 		SELECT jsonb_agg(to_jsonb(fact))::text FROM carlina.asset_revision_date_facts AS fact
 		WHERE revision_id = $1::uuid`, fixture.SourceRevisionID).Scan(&factDocument); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT payload::text FROM carlina.outbox WHERE idempotency_key = $1`, "media.inspect:"+queued.Job.ID).
-		Scan(&eventDocument); err != nil || strings.Contains(factDocument, "private-marker") || strings.Contains(eventDocument, "private-marker") {
-		t.Fatalf("candidate persistence leaked source text: facts=%q event=%q error=%v", factDocument, eventDocument, err)
+	if err := pool.QueryRow(ctx, `SELECT result::text FROM carlina.jobs WHERE job_id = $1::uuid`, queued.Job.ID).
+		Scan(&resultDocument); err != nil || strings.Contains(factDocument, "private-marker") || strings.Contains(resultDocument, "private-marker") {
+		t.Fatalf("candidate persistence leaked source text: facts=%q result=%q error=%v", factDocument, resultDocument, err)
 	}
 	var managedModifiedAt *time.Time
 	if err := pool.QueryRow(ctx, `SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, fixture.ManagedRevisionID).

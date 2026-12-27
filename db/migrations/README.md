@@ -13,7 +13,7 @@ require PostgreSQL 16+, pgvector, and PostGIS to pass real capability probes.
 Early milestone overview (1–28; migration files are the authoritative full set):
 
 1. stable installation identity;
-2. fenced durable jobs, attempt history, and transactional outbox;
+2. fenced durable jobs, attempt history, and an event table (removed in 103);
 3. managed stores, libraries, immutable blobs, assets, revisions, and
    idempotent ingest effects;
 4. media inspection facts and privacy-aware normalized PostGIS locations;

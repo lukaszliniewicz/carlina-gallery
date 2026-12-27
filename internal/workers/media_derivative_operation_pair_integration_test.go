@@ -457,16 +457,11 @@ func operationPairStageCount(root string, want int) error {
 }
 func operationPairPublished(ctx context.Context, pool *pgxpool.Pool, operation string, ordinal int, want bool) error {
 	var hasBlob bool
-	var events int
-	if err := pool.QueryRow(ctx, `SELECT member.blob_id IS NOT NULL,(SELECT count(*) FROM carlina.outbox event WHERE event.topic='derivative.ready' AND event.aggregate_id=member.derivative_id::text) FROM carlina.derivatives member WHERE member.operation_id=$1::uuid AND member.ordinal=$2`, operation, ordinal).Scan(&hasBlob, &events); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT blob_id IS NOT NULL FROM carlina.derivatives WHERE operation_id=$1::uuid AND ordinal=$2`, operation, ordinal).Scan(&hasBlob); err != nil {
 		return err
 	}
-	wantEvents := 0
-	if want {
-		wantEvents = 1
-	}
-	if hasBlob != want || events != wantEvents {
-		return fmt.Errorf("ordinal%d publication=%t events=%d want=%t/%d", ordinal, hasBlob, events, want, wantEvents)
+	if hasBlob != want {
+		return fmt.Errorf("ordinal%d publication=%t want=%t", ordinal, hasBlob, want)
 	}
 	return nil
 }

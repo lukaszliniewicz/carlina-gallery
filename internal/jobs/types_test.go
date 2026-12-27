@@ -133,14 +133,6 @@ func TestInputValidation(t *testing.T) {
 			},
 			want: "must not exceed",
 		},
-		{
-			name: "event aggregate",
-			run: func() error {
-				_, err := normalizeEvent(NewEvent{Topic: "job.done", AggregateType: "job", AggregateID: ""})
-				return err
-			},
-			want: "aggregate ID",
-		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
