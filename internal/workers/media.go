@@ -44,15 +44,7 @@ type captureDateCandidateBackfillProcessor interface {
 	FailCaptureDateCandidateBackfill(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
 }
 
-// DerivativeTransformer is the narrow native-code boundary used by the media
-// worker after catalog authorization and immutable source resolution.
-type DerivativeTransformer interface {
-	Transform(context.Context, media.DerivativeRequest) (media.DerivativeOutput, error)
-}
-
-// DeepZoomTransformer is a sibling native boundary for a complete bounded
-// IIIF3 pyramid. It intentionally does not alter ordinary derivative or
-// batch-transform semantics.
+// DeepZoomTransformer makes all tiles of one photo.
 type DeepZoomTransformer interface {
 	BeginDeepZoom(context.Context, media.DerivativeSource, media.DeepZoomPlan) (media.DeepZoomPyramid, error)
 }
@@ -63,7 +55,6 @@ type MediaOptions struct {
 	WorkerID                   string
 	JobTimeout                 time.Duration
 	MaximumConcurrentJobs      int
-	DerivativeTransformer      DerivativeTransformer
 	DeepZoomTransformer        DeepZoomTransformer
 	Previews                   *previews.Repository
 	PreviewRenderer            PreviewRenderer
@@ -91,7 +82,6 @@ type MediaWorker struct {
 	jobs                         *jobs.Repository
 	stores                       map[string]storage.ObjectStore
 	inspector                    mediaInspector
-	transformer                  DerivativeTransformer
 	deepZoomTransformer          DeepZoomTransformer
 	decodeBudget                 *semaphore.Weighted
 	inspectionBudget             *semaphore.Weighted
@@ -152,11 +142,6 @@ func NewMedia(
 		options.MaximumDecodeBytes < inspectionDecodeReservationBytes+(512<<20) {
 		return nil, fmt.Errorf("concurrent media decode budget must leave inspection headroom plus one derivative reservation")
 	}
-	if options.DeepZoomTransformer == nil {
-		if transformer, ok := options.DerivativeTransformer.(DeepZoomTransformer); ok {
-			options.DeepZoomTransformer = transformer
-		}
-	}
 	storeMap := make(map[string]storage.ObjectStore, len(stores))
 	for _, store := range stores {
 		if store == nil || strings.TrimSpace(store.BackendKey()) == "" {
@@ -178,9 +163,8 @@ func NewMedia(
 	}
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
-		inspector: inspector, transformer: options.DerivativeTransformer,
-		deepZoomTransformer: options.DeepZoomTransformer,
-		decodeBudget:        decodeBudget, inspectionBudget: inspectionBudget, options: options,
+		inspector: inspector, deepZoomTransformer: options.DeepZoomTransformer,
+		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
 		captureTimezone:              options.CaptureTimezoneReprocessor,
 		captureDateCandidateBackfill: catalogRepository,
 	}
@@ -240,7 +224,7 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			// The general lanes prefer every non-inspection class. If none is
 			// available they borrow inspection work, keeping ingestion throughput
 			// work-conserving without letting a large priority-1000 inspection
-			// backlog starve visible or first-paint derivatives.
+			// backlog starve the previews that somebody is waiting for.
 			job, found, err := worker.jobs.ClaimExcludingKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 			if err != nil {
 				return jobs.Job{}, false, fmt.Errorf("claim media job: %w", err)
@@ -264,8 +248,8 @@ type mediaJobProcessor func(context.Context, jobs.Job, *MediaSummary) error
 
 // runMediaJobs reserves one slot for inspection jobs whenever concurrency is
 // at least two. Background work may occupy only the other slots, so a large
-// derivative waiting on decode admission cannot make a newly queued
-// inspection wait for another derivative to finish. The claimer may lend the
+// photo waiting on decode admission cannot make a newly queued
+// inspection wait for another photo to finish. The claimer may lend the
 // slot to short work. While background work is active and there is neither, the
 // unused inspection lane polls at a bounded cadence.
 func runMediaJobs(
@@ -435,8 +419,6 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 	switch job.Kind {
 	case mediaInspectionJobKind:
 		return worker.processInspection(jobContext, job, summary)
-	case "media.derivative":
-		return worker.processDerivative(jobContext, job, summary)
 	case previews.JobKind:
 		return worker.processPreview(jobContext, job, summary)
 	case mediaDeepZoomPyramidJobKind:
@@ -685,235 +667,6 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	return nil
 }
 
-func (worker *MediaWorker) processDerivative(ctx context.Context, job jobs.Job, summary *MediaSummary) (result error) {
-	lease := job.CurrentLease()
-	payload, err := decodeDerivativePayload(job.Payload)
-	if err != nil {
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.invalid_payload", Message: "media derivative payload is invalid", Retryable: false,
-		}, summary)
-	}
-	if worker.transformer == nil {
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.transformer_unavailable", Message: "media derivative transformer is unavailable", Retryable: true,
-		}, summary)
-	}
-
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	target, err := worker.catalog.LoadDerivativeTarget(jobContext, lease, payload.DerivativeID)
-	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-			return worker.cancelDerivativeForLostSourceAuthority(ctx, lease, summary)
-		}
-		failure := jobs.Failure{Code: "media.target_unavailable", Message: "media derivative target is unavailable", Retryable: true}
-		if errors.Is(err, catalog.ErrNotFound) {
-			failure = jobs.Failure{Code: "media.target_invalid", Message: "media derivative target is invalid", Retryable: false}
-		} else if errors.Is(err, catalog.ErrDerivativeTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
-			failure = jobs.Failure{Code: "media.target_stale", Message: "media derivative target is no longer current", Retryable: false}
-		}
-		return worker.recordDerivativeFailure(ctx, lease, failure, summary)
-	}
-	if !worker.sourceWithinActiveRuntimeLimits(target.SourceWidth, target.SourceHeight) {
-		return worker.recordDerivativeFailure(ctx, lease, activeRuntimeSourceLimitFailure(), summary)
-	}
-	holdContext, finishHold := observability.Start(jobContext, observability.InputHold)
-	sourceInput, err := worker.catalog.AcquireRevisionSourceInput(holdContext, lease, target.RevisionID)
-	holdOutcome := observability.OutcomeForError(err)
-	if err == nil && sourceInput.DeferredJob != nil {
-		holdOutcome = observability.Deferred
-	}
-	finishHold(holdOutcome)
-	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		return worker.recordMediaSourceInputAcquireError(ctx, lease, err, summary,
-			func(failureContext context.Context, failure jobs.Failure) error {
-				return worker.recordDerivativeFailure(failureContext, lease, failure, summary)
-			})
-	}
-	defer releaseMediaSourceInput(&result, worker.catalog, sourceInput.Hold)
-	if sourceInput.DeferredJob != nil {
-		return countMediaFailure(*sourceInput.DeferredJob, summary)
-	}
-	target.SourceBackendKey, target.SourceObjectKey = sourceInput.BackendKey, sourceInput.ObjectKey
-	sourceStore, exists := worker.stores[target.SourceBackendKey]
-	if !exists {
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.store_unavailable", Message: "media source store is not configured on this worker", Retryable: true,
-		}, summary)
-	}
-	destinationStore, exists := worker.stores[target.DestinationBackendKey]
-	if !exists {
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.store_unavailable", Message: "media derivative store is not configured on this worker", Retryable: true,
-		}, summary)
-	}
-	releaseDecode, err := worker.reserveDerivativeDecode(jobContext, target.SourceWidth, target.SourceHeight)
-	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.memory_budget", Message: "media derivative exceeds the configured decode budget", Retryable: false,
-		}, summary)
-	}
-	defer releaseDecode()
-	object, err := sourceStore.Open(jobContext, target.SourceObjectKey, 0, -1)
-	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		failure := jobs.Failure{Code: "media.object_read", Message: "media source object could not be read", Retryable: true}
-		if errors.Is(err, storage.ErrObjectNotFound) {
-			failure = jobs.Failure{Code: "media.object_missing", Message: "media source object is missing", Retryable: false}
-		}
-		return worker.recordDerivativeFailure(ctx, lease, failure, summary)
-	}
-	readerClosed := false
-	defer func() {
-		if !readerClosed {
-			_ = object.Reader.Close()
-		}
-	}()
-	transformContext, finishTransform := observability.Start(jobContext, observability.MediaDerivative)
-	output, transformErr := worker.transformer.Transform(transformContext, media.DerivativeRequest{
-		Source: media.DerivativeSource{
-			Reader: object.Reader, Bytes: target.SourceBytes, SHA256: target.SourceSHA256,
-			Width: target.SourceWidth, Height: target.SourceHeight, Format: target.SourceFormat,
-		},
-		Recipe: target.Recipe, Format: target.Format, Focal: target.Focal,
-	})
-	finishTransform(observability.OutcomeForError(transformErr))
-	sourceCloseErr := object.Reader.Close()
-	readerClosed = true
-	if transformErr == nil && sourceCloseErr != nil {
-		transformErr = &media.DerivativeError{
-			Code: "media.object_read", Message: "media source object could not be read", Retryable: true,
-		}
-	}
-	if transformErr != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		code, message, retryable := media.ClassifyDerivativeError(transformErr)
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: code, Message: message, Retryable: retryable,
-		}, summary)
-	}
-	stageContext, finishStage := observability.Start(jobContext, observability.MediaStage)
-	staged, stageErr := destinationStore.Stage(stageContext, output.Reader, worker.options.MaximumDerivativeBytes)
-	finishStage(observability.OutcomeForError(stageErr))
-	outputCloseErr := output.Reader.Close()
-	if stageErr == nil && outputCloseErr != nil {
-		stageErr = outputCloseErr
-	}
-	if stageErr != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.derivative_store", Message: "media derivative could not be staged", Retryable: true,
-		}, summary)
-	}
-	defer func() {
-		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		_ = destinationStore.Abort(cleanupContext, staged)
-	}()
-	objectKey, err := storage.DerivativeObjectKey(target.LibraryID, target.Format.Key, target.Format.Extension, staged.SHA256)
-	if err != nil {
-		return fmt.Errorf("build media derivative object key: %w", err)
-	}
-	commitContext, finishCommit := observability.Start(jobContext, observability.MediaCommit)
-	committed, err := destinationStore.Commit(commitContext, staged, objectKey)
-	finishCommit(observability.OutcomeForError(err))
-	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.derivative_store", Message: "media derivative could not be committed", Retryable: true,
-		}, summary)
-	}
-	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
-	completed, err := worker.catalog.CompleteDerivative(publishContext, lease, target, catalog.DerivativeArtifact{
-		BackendKey: destinationStore.BackendKey(), ObjectKey: committed.Key,
-		SHA256: staged.SHA256, Bytes: staged.Bytes, MediaType: output.MediaType,
-		Width: output.Width, Height: output.Height, Encoder: output.Encoder,
-		EncoderVersion: output.EncoderVersion, ProfileSHA256: output.ProfileSHA256,
-	})
-	finishPublish(observability.OutcomeForError(err))
-	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-		// The object is immutable and was committed before the catalog rejected
-		// publication. It has no blob reference and is therefore residual GC
-		// work, never a user-visible derivative.
-		summary.UnreferencedDerivativeArtifacts++
-		return worker.cancelDerivativeForLostSourceAuthority(ctx, lease, summary)
-	}
-	if errors.Is(err, jobs.ErrCancellationRequested) {
-		cancelled, cancelErr := worker.jobs.AcknowledgeCancellation(ctx, lease)
-		if cancelErr != nil {
-			return fmt.Errorf("acknowledge media derivative cancellation: %w", cancelErr)
-		}
-		if cancelled.State == jobs.StateCancelled {
-			summary.Cancelled++
-		}
-		return nil
-	}
-	if errors.Is(err, catalog.ErrDerivativeTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
-		return worker.recordDerivativeFailure(ctx, lease, jobs.Failure{
-			Code: "media.target_stale", Message: "media derivative target is no longer current", Retryable: false,
-		}, summary)
-	}
-	if err != nil {
-		if jobContext.Err() != nil {
-			summary.UnreferencedDerivativeArtifacts++
-			return worker.recordDerivativeInterruption(lease, summary)
-		}
-		return fmt.Errorf("complete media derivative: %w", err)
-	}
-	if completed.State != jobs.StateSucceeded {
-		return fmt.Errorf("complete media derivative returned state %q", completed.State)
-	}
-	summary.Succeeded++
-	return nil
-}
-
-func (worker *MediaWorker) cancelDerivativeForLostSourceAuthority(
-	ctx context.Context,
-	lease jobs.Lease,
-	summary *MediaSummary,
-) error {
-	requested, err := worker.jobs.RequestCancellation(ctx, lease.JobID)
-	if err != nil {
-		return fmt.Errorf("request media derivative cancellation after source authority loss: %w", err)
-	}
-	switch requested.State {
-	case jobs.StateRunning:
-		cancelled, acknowledgeErr := worker.jobs.AcknowledgeCancellation(ctx, lease)
-		if acknowledgeErr != nil {
-			return fmt.Errorf("acknowledge media derivative source-authority cancellation: %w", acknowledgeErr)
-		}
-		if cancelled.State != jobs.StateCancelled {
-			return fmt.Errorf("media derivative source-authority cancellation returned state %q", cancelled.State)
-		}
-		summary.Cancelled++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateSucceeded, jobs.StateDead:
-		// A concurrent terminal transition wins; cancellation is intentionally
-		// idempotent and there is no live lease left to acknowledge.
-	default:
-		return fmt.Errorf("media derivative source-authority cancellation returned state %q", requested.State)
-	}
-	return nil
-}
-
 func (worker *MediaWorker) recordInspectionInterruption(lease jobs.Lease, summary *MediaSummary) error {
 	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -943,22 +696,6 @@ func (worker *MediaWorker) recordInspectionFailure(
 		return fmt.Errorf("record media inspection failure returned state %q", job.State)
 	}
 	return nil
-}
-
-func (worker *MediaWorker) recordDerivativeInterruption(lease jobs.Lease, summary *MediaSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return worker.recordDerivativeFailure(cleanupContext, lease, jobs.Failure{
-		Code: "media.worker_stopped", Message: "media worker stopped before completion", Retryable: true,
-	}, summary)
-}
-
-func (worker *MediaWorker) recordDerivativeFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure, summary *MediaSummary) error {
-	job, err := worker.catalog.FailDerivative(ctx, lease, failure)
-	if err != nil {
-		return fmt.Errorf("record media derivative failure: %w", err)
-	}
-	return countMediaFailure(job, summary)
 }
 
 func (worker *MediaWorker) recordGenericFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure, summary *MediaSummary) error {
@@ -995,10 +732,6 @@ type inspectionPayload struct {
 	RevisionID string `json:"revision_id"`
 }
 
-type derivativePayload struct {
-	DerivativeID string `json:"derivative_id"`
-}
-
 func decodeInspectionPayload(document json.RawMessage) (inspectionPayload, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(document)))
 	decoder.DisallowUnknownFields()
@@ -1009,20 +742,6 @@ func decodeInspectionPayload(document json.RawMessage) (inspectionPayload, error
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return inspectionPayload{}, fmt.Errorf("invalid media inspection payload")
-	}
-	return payload, nil
-}
-
-func decodeDerivativePayload(document json.RawMessage) (derivativePayload, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload derivativePayload
-	if err := decoder.Decode(&payload); err != nil || strings.TrimSpace(payload.DerivativeID) == "" {
-		return derivativePayload{}, fmt.Errorf("invalid media derivative payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return derivativePayload{}, fmt.Errorf("invalid media derivative payload")
 	}
 	return payload, nil
 }

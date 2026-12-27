@@ -9,19 +9,22 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
-	ctx, _, pool := openSchema59Catalog(t)
+	ctx, pool := openCatalogDatabase(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	lockFixture := newCatalogSourceCacheLockFixture(t, ctx, pool, suffix, "catalog.cache-share-lock.")
 	fixture := lockFixture.catalog
@@ -90,92 +93,17 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 	}
 }
 
-func TestDerivativeDependencyLocksSourceBindingBeforeAsset(t *testing.T) {
-	ctx, _, pool := openSchema59Catalog(t)
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	storeKey := "catalog.derivative-binding-lock." + suffix
-	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
+func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
+	ctx, pool := openCatalogDatabase(t)
+	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, "inspection-library-lock")
+	if err != nil {
+		t.Fatal(err)
+	}
 	repository, err := New(pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := dependencyTestScope(t, ctx, pool, fixture.LibraryID)
-	var bindingID string
-	if err := pool.QueryRow(ctx, `
-		SELECT source_binding_id::text FROM carlina.source_assets
-		WHERE asset_id = $1::uuid AND library_id = $2::uuid
-	`, fixture.SourceAssetID, fixture.LibraryID).Scan(&bindingID); err != nil {
-		t.Fatal(err)
-	}
-	bindingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = bindingTx.Rollback(context.Background()) }()
-	if err := bindingTx.QueryRow(ctx, `
-		SELECT source_binding_id::text FROM carlina.source_bindings
-		WHERE source_binding_id = $1::uuid FOR UPDATE
-	`, bindingID).Scan(&bindingID); err != nil {
-		t.Fatal(err)
-	}
-	var blockerPID int
-	if err := bindingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
-		t.Fatal(err)
-	}
-
-	before := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID)
-	requestCtx, cancelRequest := context.WithTimeout(ctx, 20*time.Second)
-	defer cancelRequest()
-	done := make(chan error, 1)
-	go func() {
-		done <- pgx.BeginFunc(requestCtx, pool, func(transaction pgx.Tx) error {
-			_, err := EnsureDerivativeDependencyTx(requestCtx, transaction, repository.jobs, DerivativeDependencyRequest{
-				RevisionID: fixture.SourceRevisionID, AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
-				PolicyID: scope.PolicyID, PolicyBindingID: scope.BindingID, PolicyBindingGeneration: scope.Generation,
-				PolicyDefinitionDigest: scope.DefinitionDigest, RecipeKey: "screen", FormatKey: "jpeg",
-			})
-			return err
-		})
-	}()
-	waitForDerivativeSourceBindingWait(t, ctx, pool, blockerPID)
-
-	probe, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var probedAssetID string
-	err = probe.QueryRow(ctx, `
-		SELECT asset_id::text FROM carlina.assets
-		WHERE asset_id = $1::uuid FOR UPDATE NOWAIT
-	`, fixture.SourceAssetID).Scan(&probedAssetID)
-	if rollbackErr := probe.Rollback(ctx); rollbackErr != nil {
-		t.Fatal(rollbackErr)
-	}
-	if err != nil || probedAssetID != fixture.SourceAssetID {
-		t.Fatalf("the dependency locked the asset before source binding: asset=%q error=%v", probedAssetID, err)
-	}
-	if err := bindingTx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("dependency after source binding release: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		cancelRequest()
-		t.Fatal("the dependency did not finish after source binding release")
-	}
-	if got := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID); got != before+1 {
-		t.Fatalf("attempts = %d after %d, want exactly one", got, before)
-	}
-}
-
-func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
-	ctx, _, pool := openSchema59Catalog(t)
-	fixture, repository := setupSchema59V3Fixture(t, ctx, pool, "inspection-library-lock")
-	pending := insertSchema54PendingAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID,
-		testsupport.Schema54Suffix("inspection-library-lock"))
+	pending := insertPendingPhoto(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID)
 
 	inspectionJob, err := claimCatalogJobByID(ctx, pool, repository.jobs, pending.InspectionJobID,
 		"media", "media.inspect", "inspection-library-lock-worker", time.Minute)
@@ -250,7 +178,7 @@ func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
 }
 
 func TestAttachSourceCacheWaitsForLibraryBeforeMembershipGraph(t *testing.T) {
-	ctx, _, pool := openSchema59Catalog(t)
+	ctx, pool := openCatalogDatabase(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	lockFixture := newCatalogSourceCacheLockFixture(t, ctx, pool, suffix, "catalog.cache-library-lock.")
 	fixture := lockFixture.catalog
@@ -451,26 +379,59 @@ func waitForSourceCacheLibraryWait(t *testing.T, ctx context.Context, pool *pgxp
 	t.Fatal("source cache attachment did not wait on the explicit library lock")
 }
 
-func waitForDerivativeSourceBindingWait(t *testing.T, ctx context.Context, pool *pgxpool.Pool, blockerPID int) {
+func openCatalogDatabase(t *testing.T) (context.Context, *pgxpool.Pool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var waiting bool
-		if err := pool.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM pg_stat_activity AS activity
-				WHERE activity.datname = current_database() AND activity.wait_event_type = 'Lock'
-				  AND activity.query LIKE '%FROM carlina.source_assets AS source_asset%'
-				  AND activity.query LIKE '%FOR UPDATE OF binding%'
-				  AND $1::integer = ANY(pg_blocking_pids(activity.pid))
-			)
-		`, blockerPID).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	t.Cleanup(cancel)
+	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{
+		MaxConnections: 8, MinConnections: 2, ConnectTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("the dependency did not wait on the held source-binding lock")
+	t.Cleanup(pool.Close)
+	return ctx, pool
+}
+
+type pendingPhoto struct {
+	AssetID, RevisionID, InspectionJobID, SHA256 string
+}
+
+// insertPendingPhoto adds a photo that has not been read yet.
+func insertPendingPhoto(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, storeID string) pendingPhoto {
+	t.Helper()
+	photo := pendingPhoto{SHA256: strings.Repeat("a", 64)}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var blobID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
+			VALUES ($1::uuid, $2::uuid, 'original', 'pending/photo', $3, 128, 'image/jpeg')
+			RETURNING blob_id::text`, libraryID, storeID, photo.SHA256).Scan(&blobID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text`,
+			libraryID).Scan(&photo.AssetID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO carlina.jobs (queue, kind, priority) VALUES ('media', 'media.inspect', 1000)
+			RETURNING job_id::text`).Scan(&photo.InspectionJobID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO carlina.asset_revisions (
+				asset_id, library_id, blob_id, revision_number, source_filename, media_type, byte_length, sha256, state, inspection_job_id
+			) VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'pending.jpg', 'image/jpeg', 128, $4, 'pending_metadata', $5::uuid)
+			RETURNING revision_id::text`,
+			photo.AssetID, libraryID, blobID, photo.SHA256, photo.InspectionJobID).Scan(&photo.RevisionID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`,
+			photo.AssetID, photo.RevisionID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return photo
 }

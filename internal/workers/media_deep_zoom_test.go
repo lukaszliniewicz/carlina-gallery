@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -197,8 +198,8 @@ func (pyramid fakeWorkerDeepZoomPyramid) Tiles() []media.DeepZoomTile {
 	return append([]media.DeepZoomTile(nil), pyramid.tiles...)
 }
 func (pyramid fakeWorkerDeepZoomPyramid) EncoderVersion() string { return pyramid.version }
-func (pyramid fakeWorkerDeepZoomPyramid) OpenTile(_ context.Context, _ media.DeepZoomTile) (io.ReadCloser, error) {
-	return nil, errors.New("not implemented")
+func (pyramid fakeWorkerDeepZoomPyramid) OpenTile(_ context.Context, tile media.DeepZoomTile) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(deepZoomWorkerCoordinate(tile.ScaleFactor, tile.X, tile.Y))), nil
 }
 func (pyramid fakeWorkerDeepZoomPyramid) Close() error { return nil }
 

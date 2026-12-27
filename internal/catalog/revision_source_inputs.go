@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -517,38 +516,6 @@ func currentMediaJobOwnsRevisionTx(
 			  AND revision.library_id = $3::uuid AND revision.state = 'pending_metadata'
 			  AND revision.inspection_job_id = $4::uuid
 		)`
-	case "media.derivative":
-		query = `SELECT EXISTS (
-			SELECT 1
-			FROM carlina.derivatives AS derivative
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = derivative.revision_id AND revision.asset_id = derivative.asset_id
-			 AND revision.library_id = derivative.library_id
-			JOIN carlina.assets AS asset ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-			JOIN carlina.blobs AS source_blob ON source_blob.blob_id = revision.blob_id AND source_blob.library_id = revision.library_id
-			JOIN carlina.stores AS source_store ON source_store.store_id = source_blob.store_id
-			JOIN carlina.libraries AS library ON library.library_id = revision.library_id
-			JOIN carlina.library_derivative_policy_executable_current AS binding
-			  ON binding.library_id = library.library_id
-			 AND binding.binding_id = derivative.derivative_policy_binding_id
-			 AND binding.generation = derivative.derivative_policy_binding_generation
-			JOIN carlina.stores AS destination_store ON destination_store.store_id = library.derivative_store_id
-			JOIN carlina.derivative_variants AS variant
-			  ON variant.variant_id = derivative.variant_id AND variant.policy_id = binding.policy_id
-			JOIN carlina.derivative_recipes AS recipe
-			  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-			JOIN carlina.derivative_formats AS format
-			  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-			WHERE derivative.job_id = $4::uuid AND derivative.revision_id = $1::uuid
-			  AND derivative.asset_id = $2::uuid AND derivative.library_id = $3::uuid
-			  AND derivative.blob_id IS NULL AND derivative.generation > 0
-			  AND revision.state = 'ready' AND asset.state = 'active'
-			  AND asset.current_revision_id = revision.revision_id
-			  AND asset.focal_revision = derivative.source_focal_revision
-			  AND source_blob.state = 'available' AND source_store.state IN ('active', 'read_only')
-			  AND destination_store.state = 'active'
-			  AND variant.generator_contract = $5
-		)`
 	case "media.deep_zoom_pyramid":
 		query = `SELECT EXISTS (
 			SELECT 1
@@ -579,11 +546,6 @@ func currentMediaJobOwnsRevisionTx(
 		)`
 	default:
 		return false, ErrNotFound
-	}
-	if job.Kind == "media.derivative" {
-		err := transaction.QueryRow(ctx, query, target.RevisionID, target.AssetID,
-			target.LibraryID, job.ID, media.DerivativeGeneratorContract).Scan(&owns)
-		return owns, err
 	}
 	err := transaction.QueryRow(ctx, query, target.RevisionID, target.AssetID, target.LibraryID, job.ID).Scan(&owns)
 	return owns, err

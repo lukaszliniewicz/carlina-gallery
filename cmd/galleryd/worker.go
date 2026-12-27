@@ -297,8 +297,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			MaximumConcurrentJobs: parallelImageJobs,
-			DerivativeTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
-			Previews: previews.New(pool, jobRepository), PreviewRenderer: transformer,
+			Previews:              previews.New(pool, jobRepository), PreviewRenderer: transformer,
+			DeepZoomTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
 			MaximumDecodeBytes:         imageMemoryBytes,
 			MaximumSourcePixels:        maximumImagePixels,
 			MaximumSourceDimension:     maximumImageSide,

@@ -59,10 +59,6 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 			WHERE state IN ('queued','waiting','running') AND job_id IN (
 				SELECT inspection_job_id FROM carlina.asset_revisions
 				WHERE library_id=$1::uuid AND revision_id=$2::uuid
-				UNION SELECT job_id FROM carlina.derivatives
-				WHERE library_id=$1::uuid AND revision_id=$2::uuid
-				UNION SELECT job_id FROM carlina.derivative_operations
-				WHERE library_id=$1::uuid AND revision_id=$2::uuid
 			)
 		`, fixture.LibraryID, fixture.SourceRevisionID)
 		if err != nil {
@@ -170,8 +166,7 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		t.Fatalf("rejected inspection state=%q job=%q error=%v", state, jobState, err)
 	}
 	// Restore the matching observation so the successful provenance assertion
-	// goes through current source authority. Do not revoke access to suppress
-	// derivatives; clean up exact owned queued jobs after the test instead.
+	// goes through current source authority.
 	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=$2
 		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, snapshot); err != nil {
 		t.Fatal(err)

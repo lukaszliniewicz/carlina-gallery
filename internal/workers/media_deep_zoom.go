@@ -56,7 +56,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
 		}
 		if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-			return worker.cancelDerivativeForLostSourceAuthority(ctx, lease, summary)
+			return worker.cancelDeepZoomForLostSourceAuthority(ctx, lease, summary)
 		}
 		failure := jobs.Failure{Code: "media.target_unavailable", Message: "media deep-zoom pyramid target is unavailable", Retryable: true}
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -249,7 +249,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 		}
 		if errors.Is(publishErr, catalog.ErrSourceAuthorityLost) {
 			summary.UnreferencedDerivativeArtifacts++
-			return worker.cancelDerivativeForLostSourceAuthority(ctx, lease, summary)
+			return worker.cancelDeepZoomForLostSourceAuthority(ctx, lease, summary)
 		}
 		if errors.Is(publishErr, catalog.ErrDerivativeTargetStale) || errors.Is(publishErr, catalog.ErrConfigurationConflict) {
 			summary.UnreferencedDerivativeArtifacts++
@@ -282,6 +282,36 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 		return worker.acknowledgeDeepZoomPyramidCancellation(ctx, lease, summary)
 	}
 	return worker.completeDeepZoomPyramid(jobContext, lease, target, summary)
+}
+
+func (worker *MediaWorker) cancelDeepZoomForLostSourceAuthority(
+	ctx context.Context,
+	lease jobs.Lease,
+	summary *MediaSummary,
+) error {
+	requested, err := worker.jobs.RequestCancellation(ctx, lease.JobID)
+	if err != nil {
+		return fmt.Errorf("request media deep-zoom pyramid cancellation after source authority loss: %w", err)
+	}
+	switch requested.State {
+	case jobs.StateRunning:
+		cancelled, acknowledgeErr := worker.jobs.AcknowledgeCancellation(ctx, lease)
+		if acknowledgeErr != nil {
+			return fmt.Errorf("acknowledge media deep-zoom pyramid source-authority cancellation: %w", acknowledgeErr)
+		}
+		if cancelled.State != jobs.StateCancelled {
+			return fmt.Errorf("media deep-zoom pyramid source-authority cancellation returned state %q", cancelled.State)
+		}
+		summary.Cancelled++
+	case jobs.StateCancelled:
+		summary.Cancelled++
+	case jobs.StateSucceeded, jobs.StateDead:
+		// A concurrent terminal transition wins; cancellation is intentionally
+		// idempotent and there is no live lease left to acknowledge.
+	default:
+		return fmt.Errorf("media deep-zoom pyramid source-authority cancellation returned state %q", requested.State)
+	}
+	return nil
 }
 
 // cleanupDeduplicatedDeepZoomObject removes only the newly committed
@@ -464,7 +494,7 @@ func (worker *MediaWorker) completeDeepZoomPyramid(ctx context.Context, lease jo
 		return worker.acknowledgeDeepZoomPyramidCancellation(ctx, lease, summary)
 	}
 	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-		return worker.cancelDerivativeForLostSourceAuthority(ctx, lease, summary)
+		return worker.cancelDeepZoomForLostSourceAuthority(ctx, lease, summary)
 	}
 	if errors.Is(err, catalog.ErrDerivativeTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{

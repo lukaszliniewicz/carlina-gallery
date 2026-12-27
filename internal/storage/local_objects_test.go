@@ -167,13 +167,6 @@ func TestLocalStoreRejectsInvalidKeysRangesAndForeignStages(t *testing.T) {
 	if err != nil || cacheKey != "libraries/"+testLibraryID+"/cache/sha256/aa/aa/"+strings.Repeat("a", 64) {
 		t.Fatalf("CacheObjectKey() = %q, %v", cacheKey, err)
 	}
-	derivativeKey, err := DerivativeObjectKey(testLibraryID, "jxl", "jxl", strings.Repeat("b", 64))
-	if err != nil || derivativeKey != "libraries/"+testLibraryID+"/derivatives/jxl/sha256/bb/bb/"+strings.Repeat("b", 64)+".jxl" {
-		t.Fatalf("DerivativeObjectKey() = %q, %v", derivativeKey, err)
-	}
-	if _, err := DerivativeObjectKey(testLibraryID, "jxl", "../jxl", strings.Repeat("b", 64)); err == nil {
-		t.Fatal("DerivativeObjectKey(invalid extension) error = nil")
-	}
 }
 
 func TestLocalStoreHonorsCancelledContext(t *testing.T) {

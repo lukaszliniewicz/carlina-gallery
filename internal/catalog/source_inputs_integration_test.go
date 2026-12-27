@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -167,7 +168,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 		t.Fatalf("published reservation shape: state=%q sha=%q ready=%v last-used=%v", state, storedDigest, readyAt, lastUsedAt)
 	}
 
-	consumerA := sourceInputIntLease(t, ctx, jobRepository, "physical-"+suffix, "media.derivative", "physical-consumer-a")
+	consumerA := sourceInputIntLease(t, ctx, jobRepository, "physical-"+suffix, "media.preview", "physical-consumer-a")
 	rollbackHoldTx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal("begin rolled-back source input hold")
@@ -298,7 +299,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if _, err := jobRepository.Complete(ctx, consumerProducer, jobs.Completion{}); err != nil {
 		t.Fatalf("complete consumer fixture producer: %v", err)
 	}
-	consumerB := sourceInputIntLease(t, ctx, jobRepository, "consumer-media-"+suffix, "media.derivative", "consumer-b")
+	consumerB := sourceInputIntLease(t, ctx, jobRepository, "consumer-media-"+suffix, "media.preview", "consumer-b")
 	consumerC := sourceInputIntLease(t, ctx, jobRepository, "consumer-media-"+suffix, "media.inspect", "consumer-c")
 	holdB := sourceInputIntHold(t, ctx, pool, repository, consumerB, consumerReservation.InputID)
 	holdC := sourceInputIntHold(t, ctx, pool, repository, consumerC, consumerReservation.InputID)
@@ -494,7 +495,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	if _, err := jobRepository.Complete(ctx, expiredHoldProducer, jobs.Completion{}); err != nil {
 		t.Fatalf("complete expired-hold producer: %v", err)
 	}
-	expiredConsumer := sourceInputIntLease(t, ctx, shortJobs, "expired-hold-media-"+suffix, "media.derivative", "expired-hold-consumer")
+	expiredConsumer := sourceInputIntLease(t, ctx, shortJobs, "expired-hold-media-"+suffix, "media.preview", "expired-hold-consumer")
 	expiredHold := sourceInputIntHold(t, ctx, pool, shortCatalog, expiredConsumer, expiredHoldReservation.InputID)
 	if expiredHold.HoldID == "" {
 		t.Fatal("expired-hold fixture returned empty hold witness")
@@ -590,7 +591,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 	var firstCapHold, lastCapHold SourceInputHold
 	for index := 0; index < 256; index++ {
 		lease := sourceInputIntLease(t, ctx, jobRepository, "hold-cap-media-"+suffix,
-			"media.derivative", fmt.Sprintf("hold-cap-worker-%03d", index))
+			"media.preview", fmt.Sprintf("hold-cap-worker-%03d", index))
 		hold := sourceInputIntHold(t, ctx, pool, repository, lease, holdCapReservation.InputID)
 		if index == 0 {
 			firstCapLease, firstCapHold = lease, hold
@@ -606,7 +607,7 @@ func TestSourceInputReservationsIntegration(t *testing.T) {
 		t.Fatalf("exact live hold replay at cap = %+v, %v; want existing hold %s", replayedCapHold, err, lastCapHold.HoldID)
 	}
 	newCapLease := sourceInputIntLease(t, ctx, jobRepository, "hold-cap-media-"+suffix,
-		"media.derivative", "hold-cap-admission-after-release")
+		"media.preview", "hold-cap-admission-after-release")
 	if _, err := sourceInputIntHoldAttempt(ctx, pool, repository, newCapLease, holdCapReservation.InputID); !errors.Is(err, ErrSourceInputCapacity) {
 		t.Fatalf("new hold at full cap = %v, want ErrSourceInputCapacity", err)
 	}
@@ -696,7 +697,7 @@ func sourceInputIntLease(
 ) jobs.Lease {
 	t.Helper()
 	queue := "source-input." + queueSuffix
-	if kind == "media.derivative" || kind == "media.inspect" || kind == "media.derivative_operation" || kind == "media.deep_zoom_pyramid" {
+	if strings.HasPrefix(kind, "media.") {
 		queue = "media-input." + queueSuffix
 	}
 	key := "source-input:" + queueSuffix + ":" + worker
