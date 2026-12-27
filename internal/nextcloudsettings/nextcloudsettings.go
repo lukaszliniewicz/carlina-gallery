@@ -91,6 +91,8 @@ func (service *Service) SaveServer(ctx context.Context, actor settings.Actor, ch
 			return nil, fmt.Errorf("decode the saved Nextcloud server: %w", err)
 		}
 		if chosen.URL == "" {
+			// The accounts stay at the last address, and so does what is known of it.
+			chosen.OwnNetwork = previous.OwnNetwork
 			return chosen, nil
 		}
 		return chosen, service.accounts.MoveNextcloudAccounts(ctx, transaction, chosen.URL, previous.OwnNetwork)

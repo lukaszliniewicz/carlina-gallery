@@ -359,10 +359,6 @@ func (coordinator *Coordinator) enqueueCredentialCleanup(ctx context.Context, se
 }
 
 func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (int, int, error) {
-	saved, err := coordinator.servers.Connect(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
 	cleanups, err := coordinator.store.LoadPendingNextcloudCredentialCleanups(ctx, limit)
 	if err != nil {
 		return 0, 0, err
@@ -380,10 +376,10 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 			URL: cleanup.ServerURL, OwnNetwork: cleanup.OwnNetwork,
 		}, cleanup.LoginName, cleanup.AppPassword)
 		coordinator.release()
-		if deleteErr != nil && errors.Is(ctx.Err(), context.Canceled) {
-			break // The process stops, which says nothing about the server.
+		if deleteErr != nil && (errors.Is(ctx.Err(), context.Canceled) || errors.Is(deleteErr, nextcloudsettings.ErrSwitchedOff)) {
+			break // The process stops or Nextcloud is off, which says nothing about the server.
 		}
-		if !coordinator.recordCleanup(ctx, saved, cleanup, deleteErr == nil) {
+		if !coordinator.recordCleanup(ctx, cleanup, deleteErr == nil) {
 			failures++
 		}
 	}
@@ -392,7 +388,7 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 
 // recordCleanup stores how an attempt ended, also when it has used up the time
 // of its pass. It reports whether the password is deleted for good.
-func (coordinator *Coordinator) recordCleanup(ctx context.Context, saved connection,
+func (coordinator *Coordinator) recordCleanup(ctx context.Context,
 	cleanup identity.PendingNextcloudCredentialCleanup, deleted bool) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupRecordTimeout)
 	defer cancel()
@@ -404,7 +400,7 @@ func (coordinator *Coordinator) recordCleanup(ctx context.Context, saved connect
 		}
 		return err == nil
 	}
-	if cleanup.ServerURL != saved.URL() && cleanup.AttemptCount+1 >= oldServerAttempts {
+	if cleanup.AttemptCount+1 >= oldServerAttempts && coordinator.isOldServer(ctx, cleanup.ServerURL) {
 		err := coordinator.store.AbandonNextcloudCredentialCleanup(ctx, cleanup.CleanupID)
 		coordinator.logger.Warn("gave up deleting an app password from the old Nextcloud address",
 			"cleanup_id", cleanup.CleanupID, "error", err)
@@ -458,6 +454,13 @@ func clearRetired(credentials []identity.RetiredConnectorCredential) {
 	for index := range credentials {
 		clearBytes(credentials[index].AppPassword)
 	}
+}
+
+// isOldServer looks at the setting again, because somebody can save the old
+// address once more while passwords are being deleted.
+func (coordinator *Coordinator) isOldServer(ctx context.Context, address string) bool {
+	saved, err := coordinator.servers.Connect(ctx)
+	return err == nil && saved.URL() != address
 }
 
 func clearPending(cleanups []identity.PendingNextcloudCredentialCleanup) {

@@ -114,6 +114,37 @@ func TestCoordinatorGivesUpOnTheOldServerOnly(t *testing.T) {
 	}
 }
 
+func TestCoordinatorLooksAtTheSettingAgainBeforeItGivesUp(t *testing.T) {
+	t.Parallel()
+	const oldServer = "https://old.example.test"
+	for _, test := range []struct {
+		name, savedMeanwhile string
+		answer               error
+		want                 string
+	}{
+		{"the old address is saved again", oldServer, errors.New("not reachable"), "retry"},
+		{"Nextcloud is switched off", "", nextcloudsettings.ErrSwitchedOff, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			got := ""
+			client := &fakeProtocol{serverURL: "https://cloud.example.test", deleteErr: test.answer}
+			store := &fakeStore{
+				pending: func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error) {
+					client.serverURL = test.savedMeanwhile
+					return []identity.PendingNextcloudCredentialCleanup{{CleanupID: "cleanup", ServerURL: oldServer,
+						LoginName: "nc-user", AppPassword: []byte("old-app-password"), AttemptCount: oldServerAttempts - 1}}, nil
+				},
+				recordFail: func(context.Context, string, string) error { got += "retry"; return nil },
+				abandon:    func(context.Context, string) error { got += "give up"; return nil },
+			}
+			if _, _, err := newTestCoordinator(t, store, client).cleanupPending(t.Context(), 10); err != nil || got != test.want {
+				t.Fatalf("cleanupPending() = %v, then %q, want %q", err, got, test.want)
+			}
+		})
+	}
+}
+
 // An old server can accept a connection and then say nothing. The password that
 // uses up the time of a pass has had its attempt. The others have not.
 func TestAServerThatHangsDoesNotHoldUpTheOthers(t *testing.T) {
