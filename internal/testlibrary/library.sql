@@ -123,7 +123,7 @@ SELECT dated.*, pg_temp.id('photo', n) AS asset_id, pg_temp.id('version', n) AS 
 FROM (
     SELECT n, placed.source, kind, library_id, owner_id, source_id, policy_id, account_id, placed.folder, path, taken,
         CASE WHEN pg_temp.chance(n, 2) < 0.5 THEN to_char(taken, '"IMG_"YYYYMMDD_HH24MISS_') || n ELSE 'DSC' || lpad(n::text, 6, '0') END || extension AS name,
-        CASE extension WHEN '.jpg' THEN 'image/jpeg' WHEN '.heic' THEN 'image/heic' ELSE 'image/x-canon-cr2' END AS media_type,
+        CASE extension WHEN '.jpg' THEN 'image/jpeg' WHEN '.heic' THEN 'image/heic' ELSE 'image/x-carlina-cr2' END AS media_type,
         -- Where the date comes from: nowhere, the camera with or without its
         -- time zone, or only the file.
         CASE WHEN pg_temp.chance(n, 3) < 0.025 THEN 'none' WHEN pg_temp.chance(n, 3) < 0.47 THEN 'offset'
@@ -203,6 +203,13 @@ INSERT INTO carlina.source_materializations (materialization_id, source_object_i
 SELECT pg_temp.id('fetched', n), file_id, source_id, file.version, asset_id, photo.library_id, import_id, 'cached', blob_id, revision_id, reading_id, now()
 FROM photo JOIN carlina.source_objects AS file ON file.source_object_id = photo.file_id ORDER BY 1;
 
+-- What the camera wrote, and stars in every 20th file.
+INSERT INTO carlina.photo_details (revision_id, library_id, camera_make, camera_model, rating)
+SELECT revision_id, library_id, make, model, CASE WHEN photo.n % 20 = 0 THEN 1 + photo.n % 3 END
+FROM photo JOIN (VALUES (0, 'Canon', 'EOS R6'), (1, 'Canon', 'EOS 80D'), (2, 'Apple', 'iPhone 13'), (3, 'FUJIFILM', 'X-T4')) AS camera (n, make, model)
+    ON camera.n = photo.n % 4
+ORDER BY revision_id;
+
 -- Corrected dates, and a time zone for the first two libraries.
 UPDATE carlina.libraries SET time_zone = 'Europe/Warsaw' WHERE library_id IN (SELECT library_id FROM library WHERE n < 3);
 INSERT INTO carlina.capture_date_correction_revisions (correction_revision_id, asset_id, library_id, generation, operation, observed_revision_id,
@@ -267,6 +274,13 @@ JOIN tag ON tag.library_id = photo.library_id
     AND tag.tag = 1 + floor(CASE WHEN photo.source < 4 THEN 200 ELSE 60 END * power(pg_temp.chance(n, 11 + place), 3))::integer
 WHERE pg_temp.chance(n, 11) < 0.4;
 INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, node_id, 'person' FROM carlina.user_tag_revision_members;
+
+-- Every other photo has been described.
+INSERT INTO carlina.asset_analysis_projections (asset_id, revision_id, library_id, generation, component_generations, review_generation,
+    components, model_tag_node_ids, provenance, search_text)
+SELECT asset_id, revision_id, library_id, 1, '{}', 0, '{}', '{}', '{}',
+    'A ' || (ARRAY['red', 'green', 'white', 'small', 'old'])[1 + n % 5] || ' ' || (ARRAY['garden', 'house', 'boat', 'dog', 'table', 'bridge', 'church'])[1 + n % 7]
+FROM photo WHERE n % 2 = 0 ORDER BY asset_id;
 
 -- 40 albums in the first library, one of them with a 28th of all photos.
 CREATE TEMP TABLE album ON COMMIT DROP AS

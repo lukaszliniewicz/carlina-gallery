@@ -32,7 +32,8 @@ const listed = `
 			WHEN revision.captured_local IS NOT NULL THEN revision.captured_offset_minutes
 			WHEN revision.name_date IS NULL
 				THEN (EXTRACT(EPOCH FROM file.taken_at - revision.source_modified_at AT TIME ZONE 'UTC') / 60)::smallint
-			END AS taken_offset
+			END AS taken_offset,
+		LEAST(2.5, GREATEST(0.5, revision.width::real / revision.height))::real AS proportion
 	FROM carlina.assets AS asset
 	JOIN carlina.libraries AS library ON library.library_id = asset.library_id
 	JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
@@ -50,7 +51,7 @@ const listed = `
 	WHERE asset.state = 'active'
 	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.PermittedFileSQL + ` END`
 
-const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset`
+const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset, proportion`
 
 // refreshLimit is how many photos Repair puts right in one transaction.
 const refreshLimit = 1000

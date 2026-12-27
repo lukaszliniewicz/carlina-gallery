@@ -31,6 +31,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
@@ -99,6 +100,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
 	var timeZoneService identity.TimeZoneService
+	var photoLists api.PhotoLists
 	var onboardingService identity.OnboardingService
 	var nextcloudSettings api.NextcloudSettings
 	var nextcloudService nextcloud.Service
@@ -302,6 +304,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultService = resultRepository
 		searchResultScopes = resultRepository
 		searchResultPool = pool
+		photoLists = photolist.New(pool)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		searchResultCatalog = browserCatalog
 		librarySearch = searchRepository
@@ -449,7 +452,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesFilmstripPool: placesFilmstripPool, PlacesFilmstripCatalog: placesFilmstripCatalog, PlacesResults: placesResultService,
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
-			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService,
+			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
 			Sources:            sourceService,
 			Gallery:            galleryService,
