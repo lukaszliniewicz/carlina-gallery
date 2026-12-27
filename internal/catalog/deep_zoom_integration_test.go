@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -252,6 +254,7 @@ func TestDeepZoomPrepareRecoversPartialPyramidAndClosesRevokedAuthority(t *testi
 	if readErr != nil || closeErr != nil || len(data) == 0 || delivery.MediaType != "image/jpeg" {
 		t.Fatalf("OpenDeepZoomTile() bytes=%q delivery=%+v read=%v close=%v", data, delivery, readErr, closeErr)
 	}
+	assertReadsDoNotWait(t, ctx, pool, browser, fixture.UserID, fixture.SourceAssetID, request)
 	// A later preview-store selection does not strand already-published
 	// tiles: delivery is always resolved from the tile blob's own store.
 	var replacementStoreID string
@@ -324,6 +327,36 @@ func deepZoomTilesWithMatchingOutput(t *testing.T, target DeepZoomPyramidTarget)
 	}
 	t.Fatal("deep zoom fixture needs two equal-size coordinates")
 	return DeepZoomTileTarget{}, DeepZoomTileTarget{}
+}
+
+// assertReadsDoNotWait holds the photo as a worker does that publishes tiles. A
+// read that waited for it, with other rows locked already, would stop both.
+func assertReadsDoNotWait(t *testing.T, ctx context.Context, pool *pgxpool.Pool, browser *BrowserCatalog,
+	userID, assetID string, tile DeepZoomIIIFRequest,
+) {
+	t.Helper()
+	worker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = worker.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := worker.Exec(ctx, `
+		SELECT FROM carlina.assets WHERE asset_id = $1::uuid FOR UPDATE`, assetID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if _, err := browser.DeepZoomInfo(ctx, userID, assetID); err != nil {
+		t.Errorf("DeepZoomInfo() while a worker holds the photo: %v", err)
+	}
+	if _, err := browser.DownloadOptions(ctx, userID, assetID); err != nil {
+		t.Errorf("DownloadOptions() while a worker holds the photo: %v", err)
+	}
+	delivery, err := browser.OpenDeepZoomTile(ctx, userID, assetID, tile)
+	if err != nil {
+		t.Fatalf("OpenDeepZoomTile() while a worker holds the photo: %v", err)
+	}
+	_ = delivery.Reader.Close()
 }
 
 func deepZoomDeclaredRequest(plan DeepZoomPlan, tile DeepZoomTile) DeepZoomIIIFRequest {
