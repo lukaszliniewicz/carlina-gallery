@@ -1,6 +1,6 @@
 // Package sourceconfig owns the small database-authoritative Nextcloud server
-// selection. It contains no connector credential, DAV path, setup-file path,
-// or process-environment fallback.
+// selection. It contains no connector credential, DAV path, or
+// process-environment fallback.
 package sourceconfig
 
 import (
@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 )
 
 var (
@@ -42,40 +41,6 @@ func ReadSupported(ctx context.Context, pool *pgxpool.Pool, legacyEnvironmentOri
 		return Snapshot{}, ErrConflict
 	}
 	return ReadActive(ctx, pool)
-}
-
-// SynchronizeInitial persists the exact protected setup allowlist once. A
-// singleton list is also selected as generation one; an empty or multi-origin
-// list remains deliberately inactive until a future administrator selector is
-// implemented. Exact reruns are idempotent and never change an active choice.
-func SynchronizeInitial(ctx context.Context, pool *pgxpool.Pool, origins []string) error {
-	if ctx == nil || pool == nil || !validOrigins(origins) {
-		return ErrInvalidInput
-	}
-	_, err := database.Retry(ctx, func() (struct{}, error) {
-		return struct{}{}, synchronizeInitialOnce(ctx, pool, origins)
-	})
-	// The PostgreSQL cause stays inside this package.
-	if errors.Is(err, ErrUnavailable) {
-		err = ErrUnavailable
-	}
-	return err
-}
-
-func synchronizeInitialOnce(ctx context.Context, pool *pgxpool.Pool, origins []string) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-
-	if err := SynchronizeInitialTx(ctx, tx, origins); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return nil
 }
 
 // InitializeEmptyIfFreshTx is the authority-aware public migration boundary.
@@ -187,92 +152,6 @@ func validPinnedCurrentSelection(ctx context.Context, tx pgx.Tx, revisionID stri
 	return exact, err
 }
 
-// SynchronizeInitialTx is SynchronizeInitial's transaction-taking form. It is
-// used by setup while the migration advisory lock is held, preventing schema
-// 66 from observing an empty schema-16 bootstrap on a fresh installation.
-func SynchronizeInitialTx(ctx context.Context, tx pgx.Tx, origins []string) error {
-	if ctx == nil || tx == nil || !validOrigins(origins) {
-		return ErrInvalidInput
-	}
-	var initialized bool
-	var generation int64
-	var activeOrigin, revisionID *string
-	if err := tx.QueryRow(ctx, `
-		SELECT nextcloud_authority_initialized,nextcloud_runtime_generation,
-		       nextcloud_runtime_origin,nextcloud_runtime_revision_id::text
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE`).Scan(&initialized, &generation, &activeOrigin, &revisionID); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	stored, err := readAllowedOrigins(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	if initialized {
-		if !equalOrigins(stored, origins) || (generation == 0 && (activeOrigin != nil || revisionID != nil)) || (generation > 0 && (activeOrigin == nil || revisionID == nil)) {
-			return ErrConflict
-		}
-		if generation == 0 {
-			return nil
-		}
-		hasExactPin, err := runtimeOriginPinColumnExists(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrUnavailable, err)
-		}
-		if hasExactPin {
-			exact, err := validPinnedCurrentSelection(ctx, tx, *revisionID, generation, *activeOrigin)
-			if database.IsTransactionConflict(err) {
-				return fmt.Errorf("%w: %w", ErrUnavailable, err)
-			}
-			if err != nil || !exact {
-				return ErrConflict
-			}
-			return nil
-		}
-		if !validExistingSelection(generation, activeOrigin, origins) {
-			return ErrConflict
-		}
-		return nil
-	}
-	if generation != 0 || activeOrigin != nil || revisionID != nil || len(stored) != 0 {
-		return ErrConflict
-	}
-	for index, origin := range origins {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO carlina.nextcloud_allowed_origins (origin, ordinal)
-			VALUES ($1, $2)`, origin, index+1); err != nil {
-			return ErrUnavailable
-		}
-	}
-	if len(origins) == 1 {
-		var revisionID string
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO carlina.nextcloud_runtime_revisions (origin)
-			VALUES ($1)
-			RETURNING revision_id::text, generation`, origins[0]).Scan(&revisionID, &generation); err != nil || generation < 1 {
-			return ErrUnavailable
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.installation
-			SET nextcloud_authority_initialized = true,
-			    nextcloud_runtime_revision_id = $1::uuid,
-			    nextcloud_runtime_generation = $2,
-			    nextcloud_runtime_origin = $3
-			WHERE singleton AND NOT nextcloud_authority_initialized`, revisionID, generation, origins[0]); err != nil {
-			return ErrUnavailable
-		}
-	} else {
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.installation
-			SET nextcloud_authority_initialized = true
-			WHERE singleton AND NOT nextcloud_authority_initialized`); err != nil {
-			return ErrUnavailable
-		}
-	}
-	return nil
-}
-
 // ReadActive reads one internally consistent active pointer and refuses any
 // malformed or unallowlisted database state. It does not cache across calls.
 func ReadActive(ctx context.Context, pool *pgxpool.Pool) (Snapshot, error) {
@@ -377,18 +256,6 @@ func validOrigins(origins []string) bool {
 	}
 	for index, origin := range origins {
 		if !validCanonicalOrigin(origin) || (index > 0 && origins[index-1] >= origin) {
-			return false
-		}
-	}
-	return true
-}
-
-func equalOrigins(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
 			return false
 		}
 	}

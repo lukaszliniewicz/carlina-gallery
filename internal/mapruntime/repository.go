@@ -263,45 +263,11 @@ func (r *Repository) activateOnce(ctx context.Context, actor Actor, input Activa
 	return snapshot, nil
 }
 
-// SynchronizeInitial records exactly one genesis profile. It is intended for
-// setup/migration callers and is deliberately a no-op once any authority has
-// been activated, so an installer retry can never overwrite an administrator
-// successor.
-func (r *Repository) SynchronizeInitial(ctx context.Context, input DocumentInput) (Snapshot, error) {
-	result, err := database.Retry(ctx, func() (Snapshot, error) {
-		return r.synchronizeInitialOnce(ctx, input)
-	})
-	// The PostgreSQL cause stays inside this package.
-	if database.IsTransactionConflict(err) {
-		err = ErrConflict
-	}
-	return result, err
-}
-
-func (r *Repository) synchronizeInitialOnce(ctx context.Context, input DocumentInput) (Snapshot, error) {
-	if ctx == nil || r == nil || r.pool == nil || !input.valid() {
-		return Snapshot{}, ErrInvalidInput
-	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("begin map genesis: %w", err)
-	}
-	defer rollback(tx)
-	snapshot, err := SynchronizeInitialTx(ctx, tx, input)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Snapshot{}, mapDatabaseError(err)
-	}
-	return snapshot, nil
-}
-
-// SynchronizeInitialTx is SynchronizeInitial's transaction-taking form. It
-// is used by migration/setup callers while the process-wide migration
-// advisory lock is held, so a fresh authority cannot be observed between the
-// schema migration and its genesis publication. The caller owns commit and
-// rollback of tx.
+// SynchronizeInitialTx records exactly one genesis profile and does nothing
+// once an administrator has activated another. The migration runs it while it
+// holds the process-wide advisory lock, so a fresh authority cannot be observed
+// between the schema migration and its genesis publication. The caller owns
+// commit and rollback of tx.
 func SynchronizeInitialTx(ctx context.Context, tx pgx.Tx, input DocumentInput) (Snapshot, error) {
 	if ctx == nil || tx == nil || !input.valid() {
 		return Snapshot{}, ErrInvalidInput

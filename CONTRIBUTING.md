@@ -29,9 +29,6 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `services/openclip` | The optional local search model, in Python |
 | `dev` | The development environment and the browser checks |
 
-`internal/setupapply`, `internal/releasepack` and `deploy/systemd` belong to an
-installer that Docker Compose is about to replace. Please leave them alone.
-
 ## Set up and run
 
 You need Linux on amd64 with Docker Engine and Compose, Python 3.12, and the Go

@@ -132,8 +132,8 @@ if grep --fixed-strings --quiet 'meson setup --quiet' "${BUILD_SCRIPT}"; then
   printf '%s\n' 'build script must not use Meson setup --quiet (unsupported on Ubuntu 24.04)' >&2
   exit 1
 fi
-# The release-bound Go runner relies only on this closed status protocol. The
-# builder accepts no caller-supplied path, environment, or verification suite.
+# Callers rely only on this closed status protocol. The builder accepts no
+# caller-supplied path, environment, or verification suite.
 grep --fixed-strings --quiet 'readonly MEDIA_STACK_EXIT_UNCHANGED=10' "${BUILD_SCRIPT}"
 grep --fixed-strings --quiet 'readonly MEDIA_STACK_EXIT_ABSENT=11' "${BUILD_SCRIPT}"
 grep --fixed-strings --quiet 'readonly MEDIA_STACK_EXIT_CONFLICT=12' "${BUILD_SCRIPT}"

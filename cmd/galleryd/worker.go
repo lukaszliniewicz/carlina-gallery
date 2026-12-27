@@ -744,7 +744,7 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 			}
 			// A changed/inactive head is a deliberate clean stop. The worker
 			// cannot hot-adopt new native limits; the operator must restart it
-			// after activation, so systemd's on-failure policy must not loop.
+			// after activation, so a restart-on-failure policy must not loop.
 			if errors.Is(err, mediaruntime.ErrInactive) || errors.Is(err, mediaruntime.ErrStale) {
 				return writeMediaWorkerRuntimeState(stdout, jsonOutput, "stale")
 			}

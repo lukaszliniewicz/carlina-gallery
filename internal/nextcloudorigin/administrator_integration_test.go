@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testpg"
@@ -25,9 +24,7 @@ func TestAdministratorStagePauseResumeAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if _, err = database.ApplyMigrationsWithPhase(ctx, p, 16, func(phaseCtx context.Context, tx pgx.Tx) error {
-		return sourceconfig.InitializeEmptyIfFreshTx(phaseCtx, tx)
-	}); err != nil {
+	if _, err = database.ApplyMigrationsWithPhases(ctx, p, []database.MigrationPhase{{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	var actor Actor
@@ -96,9 +93,7 @@ func TestAdministratorValidationAndActivationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if _, err = database.ApplyMigrationsWithPhase(ctx, p, 16, func(phaseCtx context.Context, tx pgx.Tx) error {
-		return sourceconfig.InitializeEmptyIfFreshTx(phaseCtx, tx)
-	}); err != nil {
+	if _, err = database.ApplyMigrationsWithPhases(ctx, p, []database.MigrationPhase{{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	var actor Actor
@@ -169,22 +164,12 @@ func TestAdministratorValidationAndActivationAgainstPostgreSQL(t *testing.T) {
 	// A routine standalone migration replay runs the same schema-16 phase
 	// under MaxConnections=1. After schema 71, selection is validated through
 	// the exact origin witness rather than the immutable bootstrap allowlist.
-	if _, err = database.ApplyMigrationsWithPhase(ctx, p, 16, sourceconfig.InitializeEmptyIfFreshTx); err != nil {
+	if _, err = database.ApplyMigrationsWithPhases(ctx, p, []database.MigrationPhase{{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("public migration replay after Settings activation: %v", err)
 	}
 	replayedRuntime, err := sourceconfig.ReadActive(ctx, p)
 	if err != nil || replayedRuntime != runtime {
 		t.Fatalf("ReadActive() after public migration replay = %#v, %v; want %#v", replayedRuntime, err, runtime)
-	}
-	// Setup's post-migration authority synchronization carries its sealed
-	// bootstrap history, not the selected runtime origin. It must preserve the
-	// exact newer pin rather than URL-matching it back to that history.
-	if err = sourceconfig.SynchronizeInitial(ctx, p, []string{}); err != nil {
-		t.Fatalf("setup authority replay after Settings activation: %v", err)
-	}
-	setupReplayedRuntime, err := sourceconfig.ReadActive(ctx, p)
-	if err != nil || setupReplayedRuntime != runtime {
-		t.Fatalf("ReadActive() after setup authority replay = %#v, %v; want %#v", setupReplayedRuntime, err, runtime)
 	}
 	// A selected origin may be paused without invalidating its immutable runtime
 	// pin. Maintenance/migration replay must preserve that exact paused member.
@@ -193,11 +178,8 @@ func TestAdministratorValidationAndActivationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pause selected origin: %v", err)
 	}
-	if _, err = database.ApplyMigrationsWithPhase(ctx, p, 16, sourceconfig.InitializeEmptyIfFreshTx); err != nil {
+	if _, err = database.ApplyMigrationsWithPhases(ctx, p, []database.MigrationPhase{{Version: 16, Apply: sourceconfig.InitializeEmptyIfFreshTx}}); err != nil {
 		t.Fatalf("public migration replay while selected origin paused: %v", err)
-	}
-	if err = sourceconfig.SynchronizeInitial(ctx, p, []string{}); err != nil {
-		t.Fatalf("setup authority replay while selected origin paused: %v", err)
 	}
 	actor.RequestID = "validation-resume-selected"
 	active, err = r.Resume(ctx, actor, paused.Authority, LifecycleInput{OriginRevisionID: target.OriginRevisionID, ExpectedLifecycleGeneration: paused.Origins[0].LifecycleGeneration, ExpectedLifecycleState: LifecyclePaused})

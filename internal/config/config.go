@@ -29,10 +29,9 @@ const (
 
 var storeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 
-// Open-vector style paths are serialized verbatim into systemd's
-// EnvironmentFile format and are later compared byte-for-byte by the browser.
-// Keep the grammar deliberately ASCII and exclude quoting/escape characters so
-// the sealed installation authority has one representation in both runtimes.
+// The browser compares open-vector style paths byte for byte. Keep the grammar
+// deliberately ASCII and exclude quoting and escape characters, so that a path
+// has one representation.
 var mapStylePathPattern = regexp.MustCompile(`^/[A-Za-z0-9._~!$&()*+,;=:@/-]+$`)
 var mapDNSNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
@@ -68,8 +67,6 @@ type OpenVectorMapConfig struct {
 }
 
 // Validate checks an open-vector profile independently of how it was loaded.
-// Installation/runtime contract code can use this method when it serializes
-// the same public configuration without reimplementing the safety rules.
 func (profile OpenVectorMapConfig) Validate() error {
 	if err := validateMapStylePath(profile.StylePath); err != nil {
 		return err

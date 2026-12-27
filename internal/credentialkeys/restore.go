@@ -62,15 +62,6 @@ type RestoreVerification struct {
 	VerifiedEnvelopeCount int64 `json:"verified_envelope_count"`
 }
 
-// RecoveryVerification is the redacted result of opening every retained
-// envelope in an ordinary backup/restore snapshot with the configured
-// active-plus-previous keyring. Unlike RestoreVerification, it is valid at
-// generation one and can never authorize retirement.
-type RecoveryVerification struct {
-	Generation            int64 `json:"generation"`
-	VerifiedEnvelopeCount int64 `json:"verified_envelope_count"`
-}
-
 // Retirement is the intentionally redacted result of recording one retired
 // prior key. Replayed is always false: an existing retirement fails closed.
 type Retirement struct {
@@ -101,49 +92,6 @@ type successfulRestoreRewrap struct {
 	jobID        string
 	resultDigest string
 	generation   int64
-}
-
-// VerifyRecovery verifies one restored database without writing a proof or
-// requiring an active-only post-rotation keyring. Callers must separately bind
-// database identity, schema/migration facts, and the authenticated backup
-// manifest. This method has no retirement meaning.
-func (service *Service) VerifyRecovery(ctx context.Context) (RecoveryVerification, error) {
-	if service == nil || service.pool == nil || service.keyring == nil || service.keyring.ActiveKeyID() == "" ||
-		!service.keyring.ContainsKey(service.keyring.ActiveKeyID()) {
-		return RecoveryVerification{}, ErrUnavailable
-	}
-	transaction, err := service.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return RecoveryVerification{}, ErrUnavailable
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			rollback(transaction)
-		}
-	}()
-	value, err := readAuthority(ctx, transaction, "")
-	if err != nil || value.generation < 1 || value.activeKeyID != service.keyring.ActiveKeyID() ||
-		!operatorUUIDPattern.MatchString(value.installationID) {
-		return RecoveryVerification{}, ErrConfigurationMismatch
-	}
-	references, err := retainedReferences(ctx, transaction)
-	if err != nil || missingReferenceCount(references, service.keyring) != 0 {
-		return RecoveryVerification{}, ErrReferencedKeyUnavailable
-	}
-	retired, err := retiredPreviousKeyCount(ctx, transaction, service.keyring.PreviousKeyIDs())
-	if err != nil || retired != 0 {
-		return RecoveryVerification{}, ErrRetiredPreviousKey
-	}
-	verified, err := service.verifyAllRetainedEnvelopes(ctx, transaction)
-	if err != nil {
-		return RecoveryVerification{}, err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return RecoveryVerification{}, ErrUnavailable
-	}
-	committed = true
-	return RecoveryVerification{Generation: value.generation, VerifiedEnvelopeCount: verified}, nil
 }
 
 // VerifyRestoreToFile verifies the entire retained envelope set in one

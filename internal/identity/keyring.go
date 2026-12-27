@@ -100,25 +100,6 @@ func (keyring *CredentialKeyring) PreviousKeyIDs() []string {
 	return append([]string(nil), keyring.previousKeyIDs...)
 }
 
-// VerifyKeyReference proves that one protected key file contains the same
-// material retained under keyID by this already loaded keyring. It exposes
-// neither material nor fingerprints and is intended for protected backup and
-// restore boundaries that must close key-file replacement races.
-func (keyring *CredentialKeyring) VerifyKeyReference(keyID, file string) error {
-	if keyring == nil || keyring.keys == nil || keyID == "" || file == "" {
-		return fmt.Errorf("credential key reference cannot be verified")
-	}
-	expected, ok := keyring.keys[keyID]
-	if !ok || expected == nil {
-		return fmt.Errorf("credential key reference cannot be verified")
-	}
-	candidate, err := LoadCredentialCipher(file, keyID)
-	if err != nil || candidate == nil || subtle.ConstantTimeCompare(expected.materialFingerprint[:], candidate.materialFingerprint[:]) != 1 {
-		return fmt.Errorf("credential key reference cannot be verified")
-	}
-	return nil
-}
-
 func (keyring *CredentialKeyring) ActiveKeyID() string {
 	if keyring == nil || keyring.active == nil {
 		return ""

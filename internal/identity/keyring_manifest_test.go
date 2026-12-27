@@ -53,55 +53,6 @@ func TestLoadCredentialKeyringLoadsOrderedPreviousProtectedKeys(t *testing.T) {
 	}
 }
 
-func TestLoadCredentialKeyReferencesUsesValidatedManifestOrder(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	activePath := writeCredentialKeyTestFile(t, directory, "active.key", 0x41)
-	firstPath := writeCredentialKeyTestFile(t, directory, "first.key", 0x42)
-	secondPath := writeCredentialKeyTestFile(t, directory, "second.key", 0x43)
-	manifestPath := writePreviousCredentialKeyManifest(t, directory, []map[string]string{
-		{"key_id": "previous-2025", "file": firstPath},
-		{"key_id": "previous-2024", "file": secondPath},
-	})
-	references, err := LoadCredentialKeyReferences(activePath, "active-2026", manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []CredentialKeyReference{{KeyID: "active-2026", File: activePath}, {KeyID: "previous-2025", File: firstPath}, {KeyID: "previous-2024", File: secondPath}}
-	if len(references) != len(want) {
-		t.Fatalf("LoadCredentialKeyReferences() = %#v", references)
-	}
-	for index := range want {
-		if references[index] != want[index] {
-			t.Fatalf("LoadCredentialKeyReferences()[%d] = %#v, want %#v", index, references[index], want[index])
-		}
-	}
-}
-
-func TestCredentialKeyringVerifyKeyReference(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	activePath := writeCredentialKeyTestFile(t, directory, "active.key", 0x31)
-	active, err := LoadCredentialCipher(activePath, "credential-active")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring, err := NewCredentialKeyring(active)
-	if err != nil {
-		t.Fatal(err)
-	}
-	copyPath := writeCredentialKeyTestFile(t, directory, "copy.key", 0x31)
-	if err := keyring.VerifyKeyReference("credential-active", copyPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(copyPath, bytes.Repeat([]byte{0x32}, 32), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := keyring.VerifyKeyReference("credential-active", copyPath); err == nil || strings.Contains(err.Error(), copyPath) {
-		t.Fatalf("mismatched reference error = %v", err)
-	}
-}
-
 func TestLoadCredentialKeyringAllowsActiveOnlyCompatibility(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()

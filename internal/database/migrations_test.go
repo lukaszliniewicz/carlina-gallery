@@ -7,37 +7,12 @@ import (
 	"testing/fstest"
 )
 
-func TestMigrationApplyVersionIsSafeAndPreservesIs(t *testing.T) {
+func TestMigrationErrorsKeepTheirCausePrivate(t *testing.T) {
 	sentinel := errors.New("private migration detail")
-	err := &migrationApplyError{version: 58, err: sentinel}
-	version, ok := MigrationApplyVersion(err)
-	if !ok || version != 58 {
-		t.Fatalf("MigrationApplyVersion() = %d, %v", version, ok)
-	}
-	if !errors.Is(err, sentinel) {
-		t.Fatal("migration apply error did not preserve errors.Is")
-	}
-	if strings.Contains(err.Error(), "private migration detail") {
-		t.Fatalf("migration apply error leaked raw detail: %q", err)
-	}
-	for _, version := range []int64{0, -1, int64(^uint32(0)) + 1} {
-		if got, ok := MigrationApplyVersion(&migrationApplyError{version: version, err: sentinel}); ok || got != 0 {
-			t.Fatalf("unsafe version %d yielded %d, %v", version, got, ok)
+	for _, err := range []error{&migrationApplyError{version: 58, err: sentinel}, &migrationPhaseError{err: sentinel}} {
+		if !errors.Is(err, sentinel) || strings.Contains(err.Error(), "private") {
+			t.Fatalf("%T: message %q, keeps its cause: %t", err, err, errors.Is(err, sentinel))
 		}
-	}
-	if got, ok := MigrationApplyVersion(sentinel); ok || got != 0 {
-		t.Fatalf("pre-attempt error yielded %d, %v", got, ok)
-	}
-}
-
-func TestMigrationPhaseErrorIsDistinctAndPrivate(t *testing.T) {
-	sentinel := errors.New("private authority sync detail")
-	err := &migrationPhaseError{err: sentinel}
-	if _, ok := MigrationApplyVersion(err); !MigrationPhaseError(err) || ok {
-		t.Fatal("phase error was not distinguished from a versioned migration")
-	}
-	if !errors.Is(err, sentinel) || strings.Contains(err.Error(), "private authority") {
-		t.Fatalf("phase error disclosure/is contract broken: %v", err)
 	}
 }
 

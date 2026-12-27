@@ -6,7 +6,7 @@ import "os"
 
 // openProtectedCredentialReference is the portability fallback. It refuses a
 // direct or detected-race symbolic link and validates the opened descriptor's
-// identity and type before any read. Unlike the Linux/WSL2 opener, an attacker
+// identity and type before any read. Unlike the Linux opener, an attacker
 // can still race a special file into the os.Open window, so non-Linux support
 // must not be described as atomic no-follow or nonblocking protection.
 func openProtectedCredentialReference(reference string, expected os.FileInfo) (*os.File, os.FileInfo, error) {

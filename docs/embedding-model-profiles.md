@@ -3,9 +3,8 @@
 Searching by what a photo shows needs an embedding model: it turns every photo and
 every search text into a list of numbers, and close numbers mean a close match.
 
-Carlina Gallery can install SigLIP2 for you, which runs on an ordinary processor.
-That is the one I recommend. You can also connect a model that you run yourself.
-Connecting it neither downloads the model nor starts processing photos.
+You run the model yourself and connect Carlina Gallery to it. Connecting it neither
+downloads the model nor starts processing photos.
 
 ## Which models work
 

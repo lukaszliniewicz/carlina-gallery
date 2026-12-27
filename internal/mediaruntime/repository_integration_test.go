@@ -290,7 +290,7 @@ func TestMediaRuntimeArtifactProofMigrationPreservesHistoricalFactsPostgreSQL(t 
 	}
 	defer pool.Close()
 	checkpoint := errors.New("schema99 media runtime fixture checkpoint")
-	if _, err := database.ApplyMigrationsWithPhase(ctx, pool, 99, func(context.Context, pgx.Tx) error { return checkpoint }); !errors.Is(err, checkpoint) {
+	if _, err := database.ApplyMigrationsWithPhases(ctx, pool, []database.MigrationPhase{{Version: 99, Apply: func(context.Context, pgx.Tx) error { return checkpoint }}}); !errors.Is(err, checkpoint) {
 		t.Fatalf("schema99 migration checkpoint error = %v, want checkpoint sentinel", err)
 	}
 	var checkpointVersion int64

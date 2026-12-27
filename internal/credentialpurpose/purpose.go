@@ -78,20 +78,6 @@ func RestoreProof(installationID string, generation int64, activeKeyID string) (
 	return fmt.Sprintf("credential-key:restore-proof:%s:generation:%d:active:%s", installationID, generation, activeKeyID), nil
 }
 
-// BackupManifest returns the purpose for one authenticated protected backup
-// manifest. The backup UUID prevents a valid manifest from being replayed as a
-// different bundle while the installation/key-generation identity binds it to
-// the authority that created it.
-func BackupManifest(installationID, backupID string, generation int64, activeKeyID string) (string, error) {
-	if err := validateCredentialKeyIdentity(installationID, generation, activeKeyID); err != nil {
-		return "", err
-	}
-	if err := validateUUID("backup ID", backupID); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("setup-backup:manifest:%s:backup:%s:generation:%d:active:%s", installationID, backupID, generation, activeKeyID), nil
-}
-
 func validateCredentialKeyIdentity(installationID string, generation int64, activeKeyID string) error {
 	if err := validateUUID("installation ID", installationID); err != nil {
 		return err

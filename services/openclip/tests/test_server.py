@@ -728,7 +728,7 @@ def test_runtime_dependency_policy_pins_patched_transformers_5x_closure() -> Non
     assert "urllib3" not in pins
 
 
-def test_managed_wheel_versions_match_runtime_and_project_requirements() -> None:
+def test_locked_versions_match_project_requirements() -> None:
     root = Path(__file__).resolve().parents[1]
     pins = {
         name.lower().replace("_", "-"): version
@@ -737,12 +737,6 @@ def test_managed_wheel_versions_match_runtime_and_project_requirements() -> None
         for name, separator, version in [line.partition("==")]
         if separator
     }
-    manifest = json.loads((root / "ubuntu-cpu-artifacts.json").read_text(encoding="utf-8"))
-    wheels = manifest["wheels"]
-    actual = {item["package"].lower().replace("_", "-"): item["version"] for item in wheels}
-    assert len(wheels) == len(actual)
-    assert actual == pins
-
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     requirements = project["project"]["dependencies"] + project["build-system"]["requires"]
     for requirement in requirements:

@@ -220,9 +220,9 @@ func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (
 	return output.Bytes(), err
 }
 
-// isolatedExecCommandRunner is deliberately private and fixed: setup-time
-// media qualification must not inherit a root process's shell environment or
-// working directory. It is not a caller-configurable process framework.
+// isolatedExecCommandRunner is deliberately private and fixed: media
+// qualification must not inherit the caller's shell environment or working
+// directory. It is not a caller-configurable process framework.
 type isolatedExecCommandRunner struct{}
 
 func (isolatedExecCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -315,9 +315,8 @@ func ProbeCodecs(ctx context.Context, options DoctorOptions) DoctorReport {
 }
 
 // ProbeCodecsIsolated runs the same bounded codec probe through the fixed C
-// locale, PATH, and working-directory child contract used by setup activation.
-// The supplied command paths remain caller data for ordinary media tooling;
-// setupapply independently derives only its sealed private wrapper paths.
+// locale, PATH, and working directory. The supplied command paths remain caller
+// data.
 func ProbeCodecsIsolated(ctx context.Context, options DoctorOptions) DoctorReport {
 	if strings.TrimSpace(options.Suite) == DoctorSuiteCohort {
 		if reason := cohortTargetProfileProblem(options); reason != "" {
@@ -352,7 +351,7 @@ func invalidCohortOptionsReport(options DoctorOptions, now func() time.Time, rea
 // VIPSHeaderHealthyIsolated verifies the exact private vipsheader wrapper
 // used by the media worker. It accepts only an absolute carlina-vipsheader
 // path, executes its fixed version, inspection, image-facts and JPEG crop/render
-// contracts through the same isolated child contract as setup activation, and
+// contracts through the same isolated child contract as ProbeCodecsIsolated, and
 // returns no process diagnostic.
 func VIPSHeaderHealthyIsolated(ctx context.Context, command string) bool {
 	if ctx == nil || ctx.Err() != nil || !filepath.IsAbs(command) || filepath.Clean(command) != command || filepath.Base(command) != "carlina-vipsheader" {

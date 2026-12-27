@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -19,9 +18,8 @@ import (
 	migrationfs "github.com/lukaszliniewicz/carlina-gallery/db"
 )
 
-// migrationApplyError is intentionally private. It lets a trusted caller
-// recover the exact embedded migration version while keeping the underlying
-// database error out of any diagnostic projection.
+// migrationApplyError keeps the database's own message out of what is printed,
+// because it can quote stored data.
 type migrationApplyError struct {
 	version int64
 	err     error
@@ -32,27 +30,9 @@ type migrationPhaseError struct{ err error }
 func (err *migrationPhaseError) Error() string { return "database migration phase failed" }
 func (err *migrationPhaseError) Unwrap() error { return err.err }
 
-// MigrationPhaseError reports the setup-only in-lock authority callback
-// failure distinctly from a versioned SQL migration failure.
-func MigrationPhaseError(err error) bool {
-	var phaseErr *migrationPhaseError
-	return errors.As(err, &phaseErr) && phaseErr != nil
-}
-
 func (err *migrationApplyError) Error() string { return "database migration apply failed" }
 
 func (err *migrationApplyError) Unwrap() error { return err.err }
-
-// MigrationApplyVersion returns the safe embedded migration version for an
-// error raised while applying one migration. Errors raised before an
-// individual migration transaction is entered return no version.
-func MigrationApplyVersion(err error) (uint32, bool) {
-	var applyErr *migrationApplyError
-	if !errors.As(err, &applyErr) || applyErr == nil || applyErr.version <= 0 || applyErr.version > int64(^uint32(0)) {
-		return 0, false
-	}
-	return uint32(applyErr.version), true
-}
 
 const migrationAdvisoryLock int64 = 0x4361726c696e61
 
@@ -92,7 +72,7 @@ type MigrationRun struct {
 
 // MigrationPhase is a trusted in-lock transaction callback. A phase is
 // invoked after migrations through Version are committed and before the next
-// migration is applied. Ordered phases let setup seed authorities whose
+// migration is applied. Ordered phases let the caller seed authorities whose
 // schema is introduced late in the migration suffix without releasing the
 // process-wide migration advisory lock.
 type MigrationPhase struct {
@@ -231,29 +211,16 @@ func readAppliedMigrations(ctx context.Context, queryer migrationQueryer) ([]App
 // extension capabilities and checksums, then applies each pending migration in
 // its own transaction. It remains suitable for test/internal migration
 // mechanics; production callers which need schema-16 Nextcloud authority must
-// use ApplyMigrationsWithPhase or ApplyMigrationsWithPhases.
+// use ApplyMigrationsWithPhases.
 func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) (MigrationRun, error) {
 	return applyMigrations(ctx, pool, nil)
 }
 
-// ApplyMigrationsWithPhase applies the prefix through phaseVersion, invokes
-// phase on the same advisory-lock-held connection in its own serializable
-// transaction, then applies the remaining suffix.  It exists for the one
-// setup ordering dependency where schema 16 must be seeded before schema 66
-// imports it. Production authority-aware callers must use this phase; ordinary
-// test/internal migration mechanics may continue to use ApplyMigrations.
-func ApplyMigrationsWithPhase(ctx context.Context, pool *pgxpool.Pool, phaseVersion int64, phase func(context.Context, pgx.Tx) error) (MigrationRun, error) {
-	available, err := LoadMigrations()
-	if err != nil || len(available) == 0 || phaseVersion < 1 || phase == nil || phaseVersion > available[len(available)-1].Version {
-		return MigrationRun{}, fmt.Errorf("invalid migration phase")
-	}
-	return applyMigrations(ctx, pool, []MigrationPhase{{Version: phaseVersion, Apply: phase}})
-}
-
-// ApplyMigrationsWithPhases is ApplyMigrations with multiple ordered
-// authority callbacks, all executed on the migration connection while the
-// process-wide advisory lock is held. It is intentionally narrow: callers
-// cannot select a connection or alter migration ordering.
+// ApplyMigrationsWithPhases is ApplyMigrations with ordered callbacks. After
+// the migration of a phase's version it runs the phase in one transaction on the
+// same connection, and only then goes on. The process-wide advisory lock is held
+// throughout, so schema 66 never sees an empty schema-16 authority. Phases also
+// run when nothing is pending and have to accept a repetition.
 func ApplyMigrationsWithPhases(ctx context.Context, pool *pgxpool.Pool, phases []MigrationPhase) (MigrationRun, error) {
 	available, err := LoadMigrations()
 	if err != nil || !validMigrationPhases(phases, available) {
