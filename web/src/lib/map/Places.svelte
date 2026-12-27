@@ -1,22 +1,24 @@
-<!-- Where the photos were taken: the places with most of them by name, and all of them on a map. -->
+<!-- Where the photos were taken, by name and on a map. On a phone there is only room for one of the two. -->
 <script lang="ts">
   import { goto, snapshot } from '$app/navigation';
   import { page } from '$app/state';
   import Bar from '../frame/Bar.svelte';
   import type { Photo } from '../photos/api';
-  import { suggestions, type Suggestion } from '../photos/changes';
   import { PhotoList } from '../photos/list.svelte';
-  import { addressOf, conditionOf, remember } from '../search/labels';
+  import { addressOf, remember } from '../search/labels';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Toast from '../ui/Toast.svelte';
   import Viewer from '../viewer/Viewer.svelte';
-  import { chosenStyle, selectionIn, type Box, type Group } from './api';
+  import { chosenStyle, selectionIn, towns, type Box, type Group, type Town } from './api';
   import PhotoMap, { type Camera } from './PhotoMap.svelte';
+  import PlaceNames from './PlaceNames.svelte';
 
   let style = $state<string>();
   let problem = $state(false);
-  let frequent = $state.raw<Suggestion[]>([]);
+  let known = $state.raw<Town[]>();
+  /** On a phone, whether the names are there instead of the map */
+  let named = $state(false);
   let camera = $state.raw<Camera>();
   let seen = $state.raw<{ photos: number; box: Box }>();
   let map = $state<ReturnType<typeof PhotoMap>>();
@@ -24,16 +26,18 @@
   $effect(() => {
     const under = new AbortController();
     chosenStyle(under.signal).then((found) => (style = found), () => (problem = !under.signal.aborted));
-    // Without these names there is still the map.
-    suggestions('', { kind: 'place' }, under.signal).then((found) => {
-      found.forEach(remember);
-      frequent = found;
-    }, () => {});
+    towns(under.signal).then((found) => {
+      for (const { id, name, region } of found) {
+        remember({ condition: { place: id }, label: name });
+        if (region) remember({ condition: { place: region.id }, label: region.name });
+      }
+      known = found;
+    }, () => (problem = !under.signal.aborted));
     return () => under.abort();
   });
 
   // The way back leads to the same part of the world.
-  snapshot<Camera | undefined>({ id: 'map', capture: () => camera, restore: (before) => (camera = before) });
+  snapshot<{ camera?: Camera; named: boolean }>({ id: 'map', capture: () => ({ camera, named }), restore: (before) => ({ camera, named } = before) });
 
   const addressOfBox = (box: Box) => addressOf('/', [['area', box.join()]]);
 
@@ -64,27 +68,25 @@
   const mayChoose = $derived(session.current?.memberships.some(({ role }) => role === 'owner'));
 </script>
 
-<Bar title={t.pages.places} search />
-<main>
-  {#if frequent.length}
-    <ul>
-      {#each frequent as { label, photos, condition } (label + JSON.stringify(condition))}
-        {@const found = conditionOf(condition)}
-        {#if found}<li><a href={addressOf('/', [found])}>{label}{#if photos}<small>{photos.toLocaleString('en-GB')}</small>{/if}</a></li>{/if}
-      {/each}
-    </ul>
-  {/if}
+<Bar title={t.pages.places} search>
+  {#if style && known?.length}<button class="quiet-action switch" type="button" onclick={() => (named = !named)}>{named ? t.places.onMap : t.places.asList}</button>{/if}
+</Bar>
+<main class={{ beside: style, named }}>
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
+  {#if style === '' && known?.length}
+    <p class="none">
+      {t.places.none} {#if mayChoose}{t.places.noneHelp} <a class="text-action" href="/settings/map">{t.places.choose}</a>{:else}{t.places.noneHelpOthers}{/if}
+    </p>
+  {/if}
+  {#if known && style !== undefined}
+    <div class="names">
+      {#if known.length}<PlaceNames towns={known} />{:else}<h2>{t.places.nowhere}</h2><p>{t.places.nowhereHelp}</p>{/if}
+    </div>
+  {/if}
   {#if style}
     <div class="world">
       <PhotoMap bind:this={map} bind:camera {style} onopen={open} onseen={(photos, box) => (seen = { photos, box })} />
       {#if seen?.photos}<a href={addressOfBox(seen.box)}>{t.places.show(seen.photos)}</a>{/if}
-    </div>
-  {:else if style === ''}
-    <div class="none">
-      <h2>{t.places.none}</h2>
-      <p>{mayChoose ? t.places.noneHelp : t.places.noneHelpOthers}</p>
-      {#if mayChoose}<a class="primary-action" href="/settings/map">{t.places.choose}</a>{/if}
     </div>
   {/if}
 </main>
@@ -92,54 +94,41 @@
 
 <style>
   main {
-    display: flex;
-    flex-direction: column;
-    height: calc(100dvh - var(--bar));
-    gap: 12px;
+    max-width: 1100px;
+    padding: 8px 24px 100px 8px;
   }
 
-  ul {
-    display: flex;
-    flex: none;
-    margin: 0;
-    padding: 0 8px;
-    overflow-x: auto;
-    gap: 8px;
-    list-style: none;
-    scrollbar-width: none;
-  }
-
-  li {
-    flex: none;
-  }
-
-  li a {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    padding: 0 16px;
-    gap: 8px;
-    border-radius: 22px;
-    background: var(--panel);
-    text-decoration: none;
-    white-space: nowrap;
-  }
-
-  li a:hover {
-    background: var(--press);
-  }
-
-  small {
+  .none,
+  .names p {
+    max-width: 62ch;
     color: var(--quiet);
   }
 
-  .form-message {
-    margin: 0 12px;
+  .none {
+    margin-bottom: 24px;
+  }
+
+  /* With a map, the page is as high as the screen, and the names scroll beside it. */
+  .beside {
+    display: grid;
+    grid-template: minmax(0, 1fr) / 320px minmax(0, 1fr);
+    max-width: none;
+    height: calc(100dvh - var(--bar));
+    padding: 0;
+    gap: 12px;
+  }
+
+  .beside .form-message {
+    grid-column: 1 / -1;
+  }
+
+  .beside .names {
+    padding: 4px 12px 40px 8px;
+    overflow-y: auto;
   }
 
   .world {
     position: relative;
-    flex: 1;
     min-height: 0;
   }
 
@@ -158,24 +147,30 @@
     background: var(--panel);
   }
 
-  .none {
-    display: grid;
-    max-width: 46ch;
-    padding: 12vh 8px 0;
-    gap: 12px;
-    justify-items: start;
-  }
-
-  .none p {
-    color: var(--quiet);
+  .switch {
+    display: none;
   }
 
   @media (max-width: 700px) {
     main {
+      padding: 8px 12px 90px;
+    }
+
+    .switch {
+      display: inline-flex;
+    }
+
+    .beside {
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       height: calc(100dvh - var(--bar) - 64px - env(safe-area-inset-bottom));
     }
 
-    .none {
+    .beside.named .world,
+    .beside:not(.named) .names {
+      display: none;
+    }
+
+    .beside .names {
       padding-inline: 12px;
     }
   }

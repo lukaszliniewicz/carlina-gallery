@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeServer } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
@@ -38,22 +39,30 @@ describe('places', () => {
   beforeEach(() => {
     fakeServer({
       'GET /api/v1/maps/config': { style_url: '' },
-      'GET /api/v1/photos/suggestions': { suggestions: [{ kind: 'place', label: 'Hel', condition: { place: 7 }, photos: 1204 }] }
+      'GET /api/v1/photos/places': { places: [
+        { id: 7, name: 'Hel', region: { id: 1, name: 'Pomorskie' }, country: 'PL', photos: 1204 }, { id: 9, name: 'Lazio', country: 'IT', photos: 900 },
+        ...Array.from({ length: 20 }, (_, index) => ({ id: 100 + index, name: `Village ${index}`, region: { id: 1, name: 'Pomorskie' }, country: 'PL', photos: 1 }))
+      ] }
     });
   });
 
   it('have names without a map, and an owner can choose one', async () => {
     session.signedIn(signedIn());
     render(Places);
-    expect((await screen.findByRole('link', { name: /^Hel/ })).getAttribute('href')).toBe('/?place=7');
+    expect((await screen.findByRole('link', { name: 'Hel' })).getAttribute('href')).toBe('/?place=7');
+    expect(screen.getAllByRole('heading').map(({ textContent }) => textContent)).toEqual(expect.arrayContaining(['Poland 1,224', 'Pomorskie 1,224', 'Italy 900', 'Lazio 900']));
+    expect(screen.getByRole('link', { name: 'Poland' }).getAttribute('href')).toBe('/?country=PL');
     expect(await screen.findByRole('link', { name: 'Choose a map' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Village 19' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'and 9 more' }));
+    expect(screen.getByRole('link', { name: 'Village 19' })).toBeTruthy();
   });
 
   it('do not send anybody else to a page that is not for them', async () => {
     const other = signedIn();
     session.signedIn({ ...other, memberships: other.memberships.map((membership) => ({ ...membership, role: 'viewer' as const })) });
     render(Places);
-    expect(await screen.findByText('The owner of the gallery can choose one in the settings.')).toBeTruthy();
+    expect(await screen.findByText(/The owner of the gallery can choose one in the settings\.$/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Choose a map' })).toBeNull();
   });
 });

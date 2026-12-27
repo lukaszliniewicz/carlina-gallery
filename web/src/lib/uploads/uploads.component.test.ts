@@ -107,6 +107,15 @@ describe('uploads', () => {
     expect(uploads.failed[0].problem).toBe('exists');
   });
 
+  it('do not offer another try with a file that the gallery cannot read', async () => {
+    server.on('GET /api/v1/uploads/ready', { upload_id: 'ready', state: 'failed', unreadable: true });
+    render(UploadPanel);
+    uploads.add(files('list.txt'), { library }, limits);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await screen.findByText('The gallery cannot read this kind of file.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
   it('are not offered to people who may only look', async () => {
     const other = signedIn();
     session.signedIn({ ...other, memberships: other.memberships.map((membership) => ({ ...membership, role: 'viewer' as const })) });

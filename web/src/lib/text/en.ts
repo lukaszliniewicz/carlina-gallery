@@ -192,9 +192,16 @@ export const en = {
   roles: {
     owner: 'Owner: may do everything',
     manager: 'May manage the library',
-    contributor: 'May add and change photos',
+    contributor: 'May add photos',
     viewer: 'May look',
     none: 'No access'
+  },
+  roleHelp: {
+    owner: 'Also decides who can see the library and which services may look at its photos.',
+    manager: 'Adds photos, and corrects or deletes any photo of the library.',
+    contributor: 'Adds photos, gives tags to all of them, and corrects or deletes those they have added themselves.',
+    viewer: 'Looks at all photos, with favourites and stars of their own.',
+    none: ''
   },
   precision: { exact: 'Exact places', coarse: 'Rough places', hidden: 'No places' },
 
@@ -336,10 +343,15 @@ export const en = {
   places: {
     show: (photos: number) => `Show ${count(photos)}`,
     group: (place: string | undefined, photos: number) => (place ? `${place}, ${count(photos)}` : count(photos)),
-    none: 'There is no map yet',
-    noneHelp: 'Choose one to see where your photos were taken. There is a free one that needs no account.',
+    none: 'These places could also be on a map.',
+    noneHelp: 'There is a free one that needs no account.',
     noneHelpOthers: 'The owner of the gallery can choose one in the settings.',
     choose: 'Choose a map',
+    more: (towns: number) => `and ${towns} more`,
+    asList: 'As a list',
+    onMap: 'On the map',
+    nowhere: 'No photo has a place yet',
+    nowhereHelp: 'Phones usually write down where a photo was taken. For other photos, choose them and give them a place.',
     noServer: 'The map does not answer. Your photos are still at their places.',
     notHere: 'This browser cannot show the map.',
     map: {
@@ -392,6 +404,7 @@ export const en = {
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',
+    or: 'or',
     gone: 'No longer there',
     all: 'Choose all',
     keep: 'Keep as an album',
@@ -460,11 +473,18 @@ export const en = {
     brokenOff: 'The connection broke. The gallery goes on with it, so look again in a moment.',
     stopped: 'This stopped before the end, so some photos may already be changed.',
     stillDownloading: 'One download is still running. Start this one when it has finished.',
+    incomplete: (missing: number, all: number) =>
+      `The folder of ${missing.toLocaleString('en-GB')} of these ${count(all)} is not available now. The download is without them, and says which ones are missing.`,
+    outOfReach: 'The folder with these photos is not available now, so they cannot be downloaded.',
     otherNumber: 'Photos have been added or removed in the meantime. Look at the number again, and then try once more.',
     tooMany: (most: string) => `No more than ${most} can be chosen one by one. Choose all of them instead, or fewer.`,
     refused: {
       gone: (photos: string) => `${photos} could not be found any more.`,
       not_allowed: (photos: string) => `You may not change ${photos}.`,
+      not_yours: (photos: string) => `Somebody else has added ${photos}. Only they or a manager of the library can do this.`,
+      other_nextcloud: (photos: string) => `${photos} could not be moved. Only the person whose Nextcloud it is can do that.`,
+      other_library: (photos: string) => `${photos} could not be added, because the album belongs to another library.`,
+      new_tag: (photos: string) => `${photos} did not get the tag, because only managers of the library can make a new one.`,
       read_only: (photos: string) => `${photos} could not be moved, because the gallery may only read that folder.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
     }
@@ -504,6 +524,12 @@ export const en = {
     goneHelp: 'It may have been deleted, or it belongs to somebody else.',
     onlyYou: 'Only you',
     smart: 'Fills itself',
+    onlyYouSee: 'Only you see it.',
+    allSee: (library: string) => `Everyone in ${library} sees it.`,
+    fillsWith: (conditions: string) => `It fills itself with: ${conditions}.`,
+    fillsItself: 'It fills itself.',
+    sort: 'Order of the albums',
+    sorts: { photo: 'Newest photo first', created: 'Newest album first', name: 'By name' },
     unavailable: 'Its photos cannot be found right now',
     name: 'Name',
     description: 'Description',
@@ -526,10 +552,25 @@ export const en = {
     none: 'There are no albums yet. Write a name to make the first one.'
   },
 
+  keys: {
+    title: 'Keys',
+    groups: [
+      { name: 'Among the photos', keys: [
+        ['← → ↑ ↓', 'From photo to photo, once Tab has reached one'], ['Enter', 'Open it'], ['X', 'Choose it'], ['Ctrl A', 'Choose all'],
+        ['Delete', 'Move the chosen ones to the trash'], ['Esc', 'Choose none']
+      ] },
+      { name: 'In a photo', keys: [
+        ['← →', 'The one before, and the next'], ['+ −', 'Closer, and further away'], ['F', 'Favourite'], ['I', 'Details'], ['Delete', 'Move it to the trash'], ['Esc', 'Back']
+      ] },
+      { name: 'Everywhere', keys: [['/', 'Search'], ['?', 'This list']] }
+    ]
+  },
+
   tagDialog: {
     title: (photos: string) => `Tags of ${photos}`,
     add: 'Add a tag',
     create: (name: string) => `New tag “${name}”`,
+    unknown: 'There is no tag with this name. Managers of the library can make new ones.',
     present: 'Tags now',
     remove: (tag: string) => `Remove ${tag}`,
     keep: (tag: string) => `Keep ${tag}`

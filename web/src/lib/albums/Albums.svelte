@@ -3,7 +3,7 @@
   import Bar from '../frame/Bar.svelte';
   import { keepTrying } from '../keep-trying';
   import { period } from '../photos/dates';
-  import { t } from '../text';
+  import { locale, t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import Toast from '../ui/Toast.svelte';
   import AlbumForm from './AlbumForm.svelte';
@@ -13,6 +13,35 @@
   let known = $state.raw<Album[]>();
   let problem = $state(false);
   let creating = $state(false);
+
+  /** The server has them by their newest photo. */
+  const orders = {
+    photo: () => 0,
+    created: (one: Album, other: Album) => other.created.localeCompare(one.created),
+    name: (one: Album, other: Album) => one.name.localeCompare(other.name, locale, { numeric: true })
+  };
+  type Order = keyof typeof orders;
+  const remembered = 'order-of-albums';
+  let order = $state<Order>(lastOrder());
+  const sorted = $derived((known ?? []).toSorted(orders[order]));
+
+  function lastOrder(): Order {
+    try {
+      const last = localStorage.getItem(remembered) ?? '';
+      if (Object.hasOwn(orders, last)) return last as Order;
+    } catch {
+      // Without storage nobody remembers.
+    }
+    return 'photo';
+  }
+
+  function remember() {
+    try {
+      localStorage.setItem(remembered, order);
+    } catch {
+      // The next time, it is the usual one again.
+    }
+  }
 
   $effect(() => {
     return keepTrying(albums, (found) => {
@@ -30,8 +59,15 @@
   {#if known && !known.length}
     <div class="none"><h2>{t.albums.none}</h2><p>{t.albums.noneHelp}</p></div>
   {/if}
+  {#if sorted.length > 5}
+    <div class="field">
+      <select aria-label={t.albums.sort} bind:value={order} onchange={remember}>
+        {#each Object.entries(t.albums.sorts) as [value, name] (value)}<option {value}>{name}</option>{/each}
+      </select>
+    </div>
+  {/if}
   <ul>
-    {#each known ?? [] as album (album.id)}
+    {#each sorted as album (album.id)}
       <li>
         <a href="/albums/{album.id}">
           <Cover photos={album.cover} />
@@ -56,6 +92,12 @@
 <style>
   main {
     padding: 8px 24px 100px 8px;
+  }
+
+  .field {
+    width: 240px;
+    max-width: 100%;
+    margin-bottom: 20px;
   }
 
   ul {

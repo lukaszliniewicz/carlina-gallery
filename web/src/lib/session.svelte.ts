@@ -26,10 +26,10 @@ class Session {
   /** The session that is being ended. Somebody can have signed in again before that is done. */
   private leaving?: { token: string; done: Promise<void> };
 
-  /** Who only sees rough places cannot correct them, in one library or in all. */
+  /** Who only sees rough places cannot correct them, in one library or in all. The gallery decides about each photo. */
   mayPlace(library?: string) {
     return this.current?.memberships.some(({ library_id, role, location_precision }) =>
-      (!library || library_id === library) && (role === 'owner' || role === 'manager') && location_precision === 'exact') ?? false;
+      (!library || library_id === library) && role !== 'viewer' && location_precision === 'exact') ?? false;
   }
 
   /** The page tries again by itself, and somebody can ask for that as well. */

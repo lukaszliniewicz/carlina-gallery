@@ -127,6 +127,27 @@
   const photosOn = ({ wall: whole }: Place, { date }: Day) =>
     whole?.days.filter((day) => day.date === date).flatMap(({ tiles }) => tiles.map(({ photo }) => photo)) ?? [];
 
+  /** The arrows lead from one photo to the photo beside, above or below it. */
+  function walk(event: KeyboardEvent) {
+    const way = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+    const from = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-photo]') : null;
+    if (!way || !from || !wall?.contains(from) || event.altKey || event.ctrlKey || event.metaKey) return;
+    const all = [...wall.querySelectorAll<HTMLElement>('[data-photo]')].map((link) => {
+      const { top, left, width: wide } = link.getBoundingClientRect();
+      return { link, top: Math.round(top), left, middle: left + wide / 2 };
+    }).sort((one, other) => one.top - other.top || one.left - other.left);
+    const here = all.findIndex(({ link }) => link === from);
+    let to = all.at(here + way);
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const rows = all.filter(({ top }) => (top - all[here].top) * way > 1);
+      const row = rows.at(way > 0 ? 0 : -1)?.top;
+      const away = ({ middle }: { middle: number }) => Math.abs(middle - all[here].middle);
+      to = rows.filter(({ top }) => top === row).sort((one, other) => away(one) - away(other))[0];
+    } else if (here + way < 0) to = undefined;
+    event.preventDefault();
+    to?.link.focus();
+  }
+
   /** Brings a photo into view if it is not, and the keyboard to it. */
   export async function reveal(photo: string) {
     const found = topOf(places, photo);
@@ -146,7 +167,7 @@
   }
 </script>
 
-<svelte:window onscroll={scrolled} onresize={look} />
+<svelte:window onscroll={scrolled} onresize={look} onkeydown={walk} />
 
 <div class="timeline" style:--row="{frame.row}px" style:--gap="{frame.gap}px">
   <div class="wall" bind:this={wall} bind:clientWidth={width} style:height="{height}px">

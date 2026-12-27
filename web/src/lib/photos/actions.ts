@@ -119,7 +119,9 @@ export async function download(target: Target) {
     return;
   }
   try {
-    fetchFile((await archive(which)).address);
+    const { address, photos, unavailable = 0 } = await archive(which);
+    if (address) fetchFile(address);
+    if (unavailable) message.say(address ? t.done.incomplete(unavailable, photos) : t.done.outOfReach);
   } catch (error) {
     explain(error);
   }

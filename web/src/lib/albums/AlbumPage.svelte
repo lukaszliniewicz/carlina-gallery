@@ -4,8 +4,11 @@
   import Back from '../frame/Back.svelte';
   import Bar from '../frame/Bar.svelte';
   import { keepTrying } from '../keep-trying';
+  import { period } from '../photos/dates';
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
+  import { sentence } from '../search/labels';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import { message } from '../ui/message.svelte';
@@ -36,11 +39,23 @@
   {/if}
 {/snippet}
 
+{#snippet about()}
+  {#if album}
+    {@const its = session.current?.memberships.find(({ library_id }) => library_id === album?.library)?.library_name}
+    {@const fills = sentence(album.fills ?? [])}
+    <p class="about">
+      {#if album.photos}{t.photos.count(album.photos)}{#if album.from && album.until}, {period(album.from, album.until)}{/if}.{/if}
+      {#if album.private}{t.albums.onlyYouSee}{:else if its}{t.albums.allSee(its)}{/if}
+      {#if album.smart}{fills ? t.albums.fillsWith(fills) : t.albums.fillsItself}{/if}
+    </p>
+  {/if}
+{/snippet}
+
 {#if album}
   <!-- Another order is another list. -->
   {#key album.order}
     <Photos
-      question={questionIn(within)} {within} {album} title={album.name} help={album.description} before={back} {end}
+      question={questionIn(within)} {within} {album} title={album.name} help={album.description} above={about} before={back} {end}
       none={album.smart ? t.albums.emptySmart : t.albums.empty} noneHelp={album.smart ? t.albums.emptySmartHelp : t.albums.emptyHelp}
     />
   {/key}
@@ -64,11 +79,20 @@
     gap: 12px;
   }
 
-  main p {
+  main p,
+  .about {
     color: var(--quiet);
   }
 
+  .about {
+    padding: 0 8px 12px;
+  }
+
   @media (max-width: 700px) {
+    .about {
+      padding-inline: 12px;
+    }
+
     .words {
       display: none;
     }

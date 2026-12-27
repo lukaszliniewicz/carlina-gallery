@@ -88,6 +88,7 @@
       >
         {#each roles as role (role)}<option value={role}>{t.roles[role]}</option>{/each}
       </select>
+      {#if t.roleHelp[access[library.library_id] ?? usual]}<p class="hint">{t.roleHelp[access[library.library_id] ?? usual]}</p>{/if}
     </div>
   {/each}
   <label class="choice">

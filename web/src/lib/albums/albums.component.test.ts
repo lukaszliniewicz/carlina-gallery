@@ -12,7 +12,7 @@ import type { Album } from './api';
 
 const [june, july] = [monthOfPhotos('2024-06', 3, 1), monthOfPhotos('2024-07', 3, 1)];
 const album = (more: Partial<Album> = {}): Album => ({
-  id: 'a', name: 'Hel', library: 'photos', private: true, smart: false, order: 'date', photos: 6, from: '2024-06-26', until: '2024-07-28',
+  id: 'a', name: 'Hel', library: 'photos', private: true, smart: false, order: 'date', created: '2024-08-01T10:00:00Z', photos: 6, from: '2024-06-26', until: '2024-07-28',
   cover: [], may: { change: true, hide: true }, ...more
 });
 const ids = () => [...document.querySelectorAll<HTMLElement>('[data-photo]')].map(({ dataset }) => dataset.photo);
@@ -45,6 +45,32 @@ describe('albums', () => {
     expect(one.getAttribute('href')).toBe('/albums/a');
     expect(one.textContent!.replace(/\s+/g, ' ')).toMatch(/6 photos, 26 June – 28 July 2024 Only you/);
     expect(screen.getByRole('link', { name: /All of the sea/ }).textContent!.replace(/\s+/g, ' ')).toMatch(/1 photo Fills itself/);
+  });
+
+  it('can be sorted, and the page remembers how', async () => {
+    const user = userEvent.setup();
+    const some = ['Hel 10', 'Åland', 'Hel 9', 'Zoo', 'Alps', 'Sopot'].map((name, index) => album({ id: String(index), name, created: `2024-08-0${9 - index}T10:00:00Z` }));
+    server.on('GET /api/v1/albums', { albums: [...some].reverse() });
+    const names = () => screen.getAllByRole('listitem').map((item) => item.querySelector('b')!.textContent);
+    const page = render(Albums);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Order of the albums' }), 'By name');
+    expect(names()).toEqual(['Åland', 'Alps', 'Hel 9', 'Hel 10', 'Sopot', 'Zoo']);
+    page.unmount();
+    render(Albums);
+    await waitFor(() => expect(names()[0]).toBe('Åland'));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Order of the albums' }), 'Newest album first');
+    expect(names()[0]).toBe('Hel 10');
+    localStorage.clear();
+  });
+
+  it('say who sees them, and what they fill themselves with', async () => {
+    server.on('GET /api/v1/albums/a', album({ library: signedIn().memberships[0].library_id, private: false, smart: true, photos: 1, from: undefined, until: undefined, fills: [
+      { condition: { place: 7 }, label: 'Sopot' }, { condition: { taken: '2024-summer' }, label: 'Summer 2024' }, { condition: { taken: '2023-07' }, label: 'July 2023', or: true },
+      { condition: { not: { located: true } } }, { condition: { tag: 'x' }, missing: true }
+    ] }));
+    render(AlbumPage, { id: 'a' });
+    const about = await screen.findByText(/^1 photo\. Everyone in/);
+    expect(about.textContent!.replace(/\s+/g, ' ')).toMatch(/It fills itself with: Sopot, Summer 2024 or July 2023, Without a place, No longer there\./);
   });
 
   it('begin with the oldest photo', async () => {

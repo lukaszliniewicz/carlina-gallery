@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import Icon from '../ui/Icon.svelte';
@@ -22,6 +23,7 @@
   /** What some of the photos do not have yet. */
   const others = $derived(found.filter(({ label }) => !added.some((tag) => alike(tag.name, label))
     && !present.some((tag) => tag.photos === count && alike(tag.name, label))));
+  const mayMake = session.current?.memberships.some(({ role }) => role === 'owner' || role === 'manager');
   const isNew = $derived(name && !found.some(({ label }) => alike(label, name)) && !added.some((tag) => alike(tag.name, name)));
 
   $effect(() => {
@@ -58,7 +60,7 @@
     if (!name) return void save();
     const same = others.find(({ label }) => alike(label, name));
     if (same) add(known(same));
-    else if (isNew) add({ value: name, name });
+    else if (isNew && mayMake) add({ value: name, name });
   }
 
   async function save() {
@@ -88,9 +90,10 @@
     <input id="tag" bind:value={text} maxlength="100" autocomplete="off" enterkeyhint="done" />
   </form>
   <div class="tags">
-    {#if isNew}<button type="button" onclick={() => add({ value: name, name })}>{t.tagDialog.create(name)}</button>{/if}
+    {#if isNew && mayMake}<button type="button" onclick={() => add({ value: name, name })}>{t.tagDialog.create(name)}</button>{/if}
     {#each others as tag (tag.condition.tag)}<button type="button" onclick={() => add(known(tag))}>{tag.label}</button>{/each}
   </div>
+  {#if isNew && !mayMake}<p class="hint">{t.tagDialog.unknown}</p>{/if}
   {#if present.length}
     <h3>{t.tagDialog.present}</h3>
     <div class="tags">

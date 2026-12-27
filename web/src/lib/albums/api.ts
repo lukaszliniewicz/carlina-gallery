@@ -1,4 +1,5 @@
 import type { Photo, Selection } from '../photos/api';
+import type { NamedCondition } from '../search/labels';
 import { ask } from '../request';
 
 export type Album = {
@@ -10,6 +11,9 @@ export type Album = {
   private: boolean;
   /** Its photos follow from a selection, so nobody puts them there one by one. */
   smart: boolean;
+  /** What a smart album is made of. Only one album has it, and only for those who may change it. */
+  fills?: NamedCondition[];
+  created: string;
   photos: number;
   /** It is made from what photos show, and the model for that does not answer. */
   unavailable?: boolean;
