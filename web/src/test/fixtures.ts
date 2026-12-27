@@ -75,7 +75,6 @@ const config: PublicConfig = {
   source_management_enabled: false,
   gallery_enabled: true,
   browser_upload_enabled: false,
-  capture_timezone_enabled: false,
   capture_date_correction_enabled: false,
   taxonomy_tags_enabled: false
 };

@@ -57,7 +57,6 @@ export type PublicConfig = {
   source_management_enabled: boolean;
   gallery_enabled: boolean;
   browser_upload_enabled: boolean;
-  capture_timezone_enabled: boolean;
   capture_date_correction_enabled: boolean;
   /** Optional until the schema-63 audited location-authority API is enabled. */
   location_authority_enabled?: boolean;
@@ -186,7 +185,7 @@ export function isPublicConfig(value: unknown): value is PublicConfig {
   const candidate = value as Partial<PublicConfig>;
   const requiredBooleans: Array<keyof PublicConfig> = [
     'authentication_enabled', 'nextcloud_linking_enabled', 'source_management_enabled', 'gallery_enabled',
-    'browser_upload_enabled', 'capture_timezone_enabled',
+    'browser_upload_enabled',
     'capture_date_correction_enabled'
   ];
   if (!requiredBooleans.every((key) => typeof candidate[key] === 'boolean')) return false;

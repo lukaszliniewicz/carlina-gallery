@@ -24,7 +24,9 @@ const photoEntry = {
     filename: 'sea.jpg',
     width: 1200,
     height: 800,
-    captured_at: '2026-08-04T11:00:00Z',
+    captured_local: '2026-08-04T13:00:00',
+    capture_provenance: 'camera',
+    capture_precision: 'second',
     created_at: '2026-08-04T12:00:00Z',
     date_basis: 'capture',
     previews: { small: { id: 'preview-id', width: 540, height: 360 } }
@@ -209,23 +211,6 @@ describe('folders API client', () => {
       ]
     };
     await expect(getFolders({}, async () => response(localRoot))).resolves.toEqual(localRoot);
-  });
-
-  it('accepts an unresolved camera wall timestamp on a folder photograph', async () => {
-    const unresolved = {
-      ...page,
-      entries: [{
-        ...photoEntry,
-        item: {
-          ...photoEntry.item,
-          captured_at: undefined,
-          captured_local: '2026-08-04T11:00:00.125',
-          capture_provenance: 'exif_local_unresolved',
-          date_basis: 'import_fallback'
-        }
-      }]
-    };
-    await expect(getFolders({}, async () => response(unresolved))).resolves.toEqual(unresolved);
   });
 
   it.each([

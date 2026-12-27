@@ -305,8 +305,8 @@ export function smartAlbumExpressionFromCatalogValues(values: {
   if (exact.length + branch.length > MAX_TAG_PREDICATES) return { error: 'Choose no more than eight authorized tag predicates.' };
   const after = values.capture_after ? normalizeUTCInstant(values.capture_after) : undefined;
   const before = values.capture_before ? normalizeUTCInstant(values.capture_before) : undefined;
-  if (values.capture_after && !after) return { error: 'Enter a valid UTC Captured From value.' };
-  if (values.capture_before && !before) return { error: 'Enter a valid UTC Captured Before value.' };
+  if (values.capture_after && !after) return { error: 'Enter a valid Captured From value.' };
+  if (values.capture_before && !before) return { error: 'Enter a valid Captured Before value.' };
   if (after && before && Date.parse(after) >= Date.parse(before)) return { error: 'Captured Before must be later than Captured From.' };
   const sort = values.sort ?? DEFAULT_CATALOG_SORT;
   if (!(CATALOG_SORTS as readonly string[]).includes(sort)) return { error: 'Choose a valid catalogue order.' };
@@ -360,8 +360,8 @@ export function smartAlbumRequestIsCurrent(
 export function smartAlbumExpressionSummary(expression: SmartAlbumExpression, staticAlbumName?: string): string {
   const parts: string[] = [];
   if (expression.filename_terms.length) parts.push(`Filename: ${expression.filename_terms.join(' · ')}`);
-  if (expression.capture_after) parts.push(`From ${formatUTC(expression.capture_after)}`);
-  if (expression.capture_before) parts.push(`Before ${formatUTC(expression.capture_before)}`);
+  if (expression.capture_after) parts.push(`From ${formatClock(expression.capture_after)}`);
+  if (expression.capture_before) parts.push(`Before ${formatClock(expression.capture_before)}`);
   if (expression.exact_tag_node_ids.length) parts.push(`${expression.exact_tag_node_ids.length} exact tag${expression.exact_tag_node_ids.length === 1 ? '' : 's'}`);
   if (expression.tag_branch_node_ids.length) parts.push(`${expression.tag_branch_node_ids.length} tag branch${expression.tag_branch_node_ids.length === 1 ? '' : 'es'}`);
   if (expression.static_album_id) parts.push(`Static album: ${staticAlbumName ?? 'Unavailable album dependency'}`);
@@ -404,8 +404,8 @@ function canonicalExpressionForComparison(expression: SmartAlbumExpression): Sma
   return 'error' in normalized ? expression : normalized;
 }
 
-function formatUTC(value: string): string {
-  return value.replace('T', ' ').replace(/\.000Z$/, ' UTC').replace(/Z$/, ' UTC');
+function formatClock(value: string): string {
+  return value.replace('T', ' ').replace(/(\.000)?Z$/, '');
 }
 
 function uniqueUUIDs(values: string[]): string[] | null {

@@ -149,7 +149,7 @@ describe('catalog-filter-v6 normalization', () => {
     expect(normalizeFilenameQuery('"a\\b c"')).toHaveProperty('error');
   });
 
-  it('converts local inputs to an inclusive/exclusive UTC half-open range', () => {
+  it('sends the clock as it was typed', () => {
     expect(catalogFilterFromInput({
       q: 'mountain',
       captureAfter: '2026-02-03T04:05',
@@ -158,8 +158,8 @@ describe('catalog-filter-v6 normalization', () => {
     })).toMatchObject({
       filter: {
         q: 'mountain',
-        captureAfter: new Date(2026, 1, 3, 4, 5).toISOString(),
-        captureBefore: new Date(2026, 1, 4, 4, 5).toISOString()
+        captureAfter: '2026-02-03T04:05:00.000Z',
+        captureBefore: '2026-02-04T04:05:00.000Z'
       }
     });
     expect(catalogFilterFromInput({ captureAfter: '2026-02-04T04:05', captureBefore: '2026-02-03T04:05' })).toEqual({
@@ -329,7 +329,7 @@ describe('catalog-filter-v7 Boolean expression boundary', () => {
           { captureBefore: '2026-03-01T12:00:00Z' }
         ]
       }
-    })).toEqual({ error: 'Boolean clause capture dates must be valid UTC instants.' });
+    })).toEqual({ error: 'Boolean clause capture dates must be valid dates.' });
   });
 
   it('rejects duplicate-only, empty, mixed, and over-bounded expressions', () => {

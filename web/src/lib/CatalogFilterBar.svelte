@@ -419,7 +419,7 @@
 
   {#if !tagPickerOnly}<p id="catalog-filter-help" class="catalog-filter-help">
     Search matches filenames, published descriptions, visible text, landmark names and current tags. Terms are literal and joined with AND; use double quotes for a phrase. Hidden or corrected fields use the current human choice. Captured from is inclusive; Captured before is exclusive.
-    Times use this device’s time zone and are converted to UTC; unresolved camera wall times never enter these ranges.
+    Times are what a clock showed where the photo was taken.
   </p>{/if}
 
   {#if validationMessage}
