@@ -109,6 +109,8 @@ var rights = map[string]right{
 	"POST /api/v1/queue/tags":                                                      {closed: notYet},
 	"GET /api/v1/admin/users":                                                      {closed: notYet},
 	"GET /api/v1/admin/libraries":                                                  {closed: notYet},
+	"POST /api/v1/admin/libraries":                                                 {closed: notYet},
+	"PUT /api/v1/libraries/{libraryID}/name":                                       {closed: notYet},
 	"PUT /api/v1/admin/libraries/{libraryID}/members/{userID}":                     {closed: notYet},
 	"DELETE /api/v1/admin/libraries/{libraryID}/members/{userID}":                  {closed: notYet},
 	"GET /api/v1/admin/settings/ai":                                                {closed: notYet},

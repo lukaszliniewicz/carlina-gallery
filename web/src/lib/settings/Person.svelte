@@ -28,7 +28,10 @@
   const active = $derived(person.state === 'active');
   const access = $derived(
     libraries.map((library) => ({ library, member: library.members.find(({ user_id }) => user_id === person.id) }))
+      .filter(({ member }) => member || libraries.length === 1)
   );
+  /** Where everybody has a library of their own, most of them have nothing to do with this person. */
+  const others = $derived(libraries.filter((library) => !access.some((one) => one.library === library)));
 
   async function change(act: () => Promise<unknown>, failure = t.people.accessProblem, done = '') {
     if (busy) return;
@@ -127,6 +130,20 @@
         {/if}
       </div>
     {/each}
+    {#if others.length}
+      <div class="field">
+        <label for="{id}-more">{t.people.moreAccess}</label>
+        {#key [refused, others]}
+          <select
+            id="{id}-more" disabled={busy}
+            onchange={({ currentTarget }) => { const library = others.find(({ library_id }) => library_id === currentTarget.value); if (library) void choose(library, 'viewer', 'exact'); }}
+          >
+            <option value="">{t.people.chooseLibrary}</option>
+            {#each others as { library_id, name } (library_id)}<option value={library_id}>{name}</option>{/each}
+          </select>
+        {/key}
+      </div>
+    {/if}
     {#if person.programs !== undefined && person.system_role !== 'admin'}
       {#key refused}
         <label class="choice">

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { APIError, createUser, setMembership, type AuthenticatedSession, type LibraryDirectory, type Membership } from '../auth';
   import { t } from '../text';
+  import { createLibrary } from './accounts';
 
   let { auth, libraries, onadded, oncancel }: {
     auth: AuthenticatedSession;
     libraries: LibraryDirectory[];
-    onadded: (name: string) => void;
+    onadded: (message: string) => void;
     oncancel: () => void;
   } = $props();
 
@@ -14,13 +15,32 @@
   let email = $state('');
   let password = $state('');
   let administrator = $state(false);
+  let own = $state(false);
   let access = $state<Record<string, Membership['role'] | 'none'>>({});
   let busy = $state(false);
   let problem = $state('');
 
   const roles = ['none', 'viewer', 'contributor', 'manager', 'owner'] as const;
+  /** The libraries of other people are their own matter. */
+  const offered = $derived(libraries.length > 1 ? libraries.filter(({ members }) => members.some(({ user_id }) => user_id === auth.user.id)) : libraries);
   /** Somebody who is added is usually meant to use the one library there is. */
-  const usual = $derived(libraries.length === 1 ? 'contributor' : 'none');
+  const usual = $derived(offered.length === 1 ? 'contributor' : 'none');
+
+  /** A library has the name of its owner, unless another one is called that. */
+  function freeName(wanted: string) {
+    const taken = libraries.map((library) => library.name.toLowerCase());
+    let free = wanted;
+    for (let number = 2; taken.includes(free.toLowerCase()); number++) free = `${wanted} ${number}`;
+    return free;
+  }
+
+  async function giveAccess(person: string) {
+    for (const { library_id } of offered) {
+      const role = access[library_id] ?? usual;
+      if (role !== 'none') await setMembership(library_id, person, role, 'exact', auth.csrf_token);
+    }
+    if (own) await createLibrary(freeName(name.trim()), person);
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -38,11 +58,7 @@
         },
         auth.csrf_token
       );
-      for (const { library_id } of libraries) {
-        const role = access[library_id] ?? usual;
-        if (role !== 'none') await setMembership(library_id, person.id, role, 'exact', auth.csrf_token);
-      }
-      onadded(name.trim());
+      onadded(await giveAccess(person.id).then(() => t.people.added(name.trim()), () => t.people.addedOnly(name.trim())));
     } catch (error) {
       const code = error instanceof APIError ? error.code : '';
       problem =
@@ -79,7 +95,7 @@
     <label for="person-email">{t.people.email}</label>
     <input id="person-email" type="email" bind:value={email} maxlength="320" autocomplete="off" />
   </div>
-  {#each libraries as library (library.library_id)}
+  {#each offered as library (library.library_id)}
     <div class="field">
       <label for="access-{library.library_id}">{t.people.access(library.name)}</label>
       <select
@@ -91,6 +107,10 @@
       {#if t.roleHelp[access[library.library_id] ?? usual]}<p class="hint">{t.roleHelp[access[library.library_id] ?? usual]}</p>{/if}
     </div>
   {/each}
+  <label class="choice">
+    <input type="checkbox" bind:checked={own} />
+    <span><strong>{t.libraries.own}</strong><small>{t.libraries.ownHelp}</small></span>
+  </label>
   <label class="choice">
     <input type="checkbox" bind:checked={administrator} />
     <span><strong>{t.people.administrator}</strong><small>{t.people.administratorHelp}</small></span>

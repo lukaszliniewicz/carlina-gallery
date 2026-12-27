@@ -119,6 +119,7 @@ func register(dependencies Dependencies) *routes {
 	registerProgramRoutes(mux, dependencies)
 	registerSetupRoutes(mux, dependencies)
 	registerMembershipAdministrationRoutes(mux, dependencies)
+	registerLibraryRoutes(mux, dependencies)
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
 	registerNextcloudSettingsRoutes(mux, dependencies)

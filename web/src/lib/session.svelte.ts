@@ -67,6 +67,12 @@ class Session {
     previewStore.signedIn(session.csrf_token);
   }
 
+  /** After something has changed what this person may do. */
+  async refresh() {
+    const found = await getSession().catch(() => undefined);
+    if (found?.authenticated && this.phase === 'signed in') this.signedIn(found);
+  }
+
   /** The server does not accept the session any more. */
   expire() {
     if (this.phase !== 'signed in') return;

@@ -85,6 +85,7 @@ export const en = {
     camera: 'Camera',
     file: 'File',
     albums: 'Albums',
+    library: 'Library',
     tags: 'Tags',
     addedBy: 'Added by',
     noDate: 'No date',
@@ -205,7 +206,7 @@ export const en = {
     none: 'No access'
   },
   roleHelp: {
-    owner: 'Also decides who can see the library and which services may look at its photos.',
+    owner: 'Also decides which services may look at the photos, and what the library is called.',
     manager: 'Adds photos, and corrects or deletes any photo of the library.',
     contributor: 'Adds photos, gives tags to all of them, and corrects or deletes those they have added themselves.',
     viewer: 'Looks at all photos, with favourites and stars of their own.',
@@ -422,6 +423,8 @@ export const en = {
     administratorHelp: 'May change the settings of the gallery and the accounts of other people.',
     access: (library: string) => `Access to ${library}`,
     places: (library: string) => `Places in ${library}`,
+    moreAccess: 'Access to another library',
+    chooseLibrary: 'Choose a library',
     you: 'this is you',
     isAdministrator: 'administrator',
     disabled: 'switched off',
@@ -447,7 +450,8 @@ export const en = {
     usernameTaken: 'This username is taken.',
     addProblem: 'The account could not be created. Try again.',
     adding: 'Creating…',
-    added: (name: string) => `${name} can sign in now.`
+    added: (name: string) => `${name} can sign in now.`,
+    addedOnly: (name: string) => `${name} can sign in now, but not all of the access could be given. It is missing below.`
   },
 
   tags: {
@@ -567,6 +571,7 @@ export const en = {
     found: 'Suggestions',
     words: (text: string) => `Everything with “${text}”`,
     showing: (text: string) => `Photos that show “${text}”`,
+    allIn: (library: string) => `Everything in ${library}`,
     addedBy: (person: string) => `Added by ${person}`,
     addedOn: (day: string) => `Added on ${day}`,
     season: (season: 'spring' | 'summer' | 'autumn' | 'winter', year: string) => `${{ spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' }[season]} ${year}`,
