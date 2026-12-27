@@ -68,9 +68,6 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 	if len(args) > 0 && args[0] == "credentials" {
 		return runCredentials(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "setup" {
-		return runSetup(args[1:], stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "mcp" {
 		return runMCP(args[1:], build, stdout, stderr)
 	}
@@ -108,16 +105,6 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 		fmt.Fprintln(stderr, "       galleryd credentials rotate --actor-user-id UUID --expected-generation N --expected-source-key-id KEY --request-id ID [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd credentials verify-restore --proof-file PATH [--timeout DURATION] [--json]")
 		fmt.Fprintln(stderr, "       galleryd credentials retire --actor-user-id UUID --expected-generation N --proof-file PATH --request-id ID [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup apply --release-dir ABSOLUTE_DIR --public-origin ORIGIN --active-key-id ID [--nextcloud-origin ORIGIN] [--data-root ABSOLUTE_DIR] [--listen-origin ORIGIN] [--profile ubuntu-24.04|wsl2] [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup update --release-dir ABSOLUTE_DIR [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup rollback [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup recover [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup repair --yes [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup backup --receipt-file ABSOLUTE_FILE [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup restore --backup-dir ABSOLUTE_DIR --receipt-file ABSOLUTE_FILE --yes [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup restore --clean-host --release-dir ABSOLUTE_CANONICAL_DIR --backup-dir ABSOLUTE_DIR --receipt-file ABSOLUTE_FILE --yes [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup uninstall --yes [--timeout DURATION] [--json]")
-		fmt.Fprintln(stderr, "       galleryd setup check [--json] [--timeout DURATION] [--target auto|current|candidate]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
