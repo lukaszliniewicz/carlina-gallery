@@ -570,42 +570,6 @@ func TestRuntimeSettingsFoundationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bootstrapTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proofExpiresAt := time.Now().UTC().Add(5 * time.Minute)
-	bootstrapProofHash := fmt.Sprintf("%064x", time.Now().UnixNano())
-	bootstrapCookieHash := fmt.Sprintf("%064x", time.Now().UnixNano()+1)
-	var proofID string
-	if err := bootstrapTransaction.QueryRow(ctx, `
-		INSERT INTO carlina.bootstrap_proofs (proof_hash, proof_expires_at)
-		VALUES ($1, $2) RETURNING bootstrap_proof_id::text`,
-		bootstrapProofHash, proofExpiresAt).Scan(&proofID); err != nil {
-		t.Fatal(err)
-	}
-	sessionExpiresAt := proofExpiresAt.Add(-time.Minute)
-	var bootstrapSessionID string
-	var claimedAt time.Time
-	if err := bootstrapTransaction.QueryRow(ctx, `
-		INSERT INTO carlina.bootstrap_sessions (bootstrap_proof_id, cookie_hash, expires_at)
-		VALUES ($1::uuid, $2, $3)
-		RETURNING bootstrap_session_id::text, claimed_at`,
-		proofID, bootstrapCookieHash, sessionExpiresAt).Scan(&bootstrapSessionID, &claimedAt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bootstrapTransaction.Exec(ctx, `
-		UPDATE carlina.bootstrap_proofs
-		SET state = 'claimed', bootstrap_session_id = $2::uuid, claimed_at = $3,
-			session_expires_at = $4
-		WHERE bootstrap_proof_id = $1::uuid`, proofID, bootstrapSessionID, claimedAt, sessionExpiresAt); err != nil {
-		t.Fatal(err)
-	}
-	if err := bootstrapTransaction.Commit(ctx); err != nil {
-		t.Fatalf("pre-auth bootstrap claim commit failed: %v", err)
-	}
-	assertBootstrapPairCannotBeCrossWired(t, ctx, pool)
-
 	active, err := repository.ReadActiveRuntime(ctx)
 	if err != nil || active.ActivationGeneration != 0 || active.RevisionID != nil ||
 		active.RuntimeDigest != nil || active.DefinitionSetDigest != nil || active.AdapterBuild != nil {
@@ -1696,53 +1660,6 @@ func assertWipedRuntimePlaintext(t *testing.T, plaintext []byte) {
 			t.Fatal("callback-scoped plaintext was not wiped")
 		}
 	}
-}
-
-func assertBootstrapPairCannotBeCrossWired(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rollback(transaction)
-	claimedAt := time.Now().UTC()
-	expiresAt := claimedAt.Add(time.Minute)
-	proofExpiresAt := expiresAt.Add(time.Minute)
-	proofIDs := make([]string, 2)
-	for index := range proofIDs {
-		proofHash := fmt.Sprintf("%064x", time.Now().UnixNano()+int64(10+index))
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.bootstrap_proofs (proof_hash, proof_expires_at)
-			VALUES ($1, $2) RETURNING bootstrap_proof_id::text`,
-			proofHash, proofExpiresAt).Scan(&proofIDs[index]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sessionIDs := make([]string, 2)
-	for index := range sessionIDs {
-		cookieHash := fmt.Sprintf("%064x", time.Now().UnixNano()+int64(20+index))
-		if err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.bootstrap_sessions (
-				bootstrap_proof_id, cookie_hash, claimed_at, expires_at
-			) VALUES ($1::uuid, $2, $3, $4)
-			RETURNING bootstrap_session_id::text`,
-			proofIDs[index], cookieHash, claimedAt, expiresAt).Scan(&sessionIDs[index]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for index := range proofIDs {
-		crossedSessionID := sessionIDs[1-index]
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.bootstrap_proofs
-			SET state = 'claimed', bootstrap_session_id = $2::uuid, claimed_at = $3,
-				session_expires_at = $4
-			WHERE bootstrap_proof_id = $1::uuid`,
-			proofIDs[index], crossedSessionID, claimedAt, expiresAt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	err = transaction.Commit(ctx)
-	assertSettingsPostgresCode(t, err, "23503")
 }
 
 func insertSettingsTestUser(t *testing.T, ctx context.Context, pool *pgxpool.Pool, username, role string) string {

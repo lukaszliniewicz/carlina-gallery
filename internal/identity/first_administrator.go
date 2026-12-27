@@ -11,8 +11,16 @@ import (
 
 // NeedsAdministrator reports whether the gallery is new: nobody has an account.
 func (repository *Repository) NeedsAdministrator(ctx context.Context) (bool, error) {
-	hasUsers, err := bootstrapHasUsers(ctx, repository.pool)
-	return !hasUsers, err
+	return needsAdministrator(ctx, repository.pool)
+}
+
+func needsAdministrator(ctx context.Context, queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (needed bool, err error) {
+	if err := queryer.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM carlina.users)`).Scan(&needed); err != nil {
+		return false, fmt.Errorf("look for existing accounts: %w", err)
+	}
+	return needed, nil
 }
 
 // CreateFirstAdministrator creates the administrator of a new gallery and signs
@@ -71,14 +79,14 @@ func createFirstAdministrator[T any](
 			return none, fmt.Errorf("begin first administrator: %w", err)
 		}
 		defer transaction.Rollback(ctx) //nolint:errcheck
-		if err := lockBootstrapAuthority(ctx, transaction); err != nil {
-			return none, err
+		if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('carlina.identity.bootstrap'))`); err != nil {
+			return none, fmt.Errorf("wait for another first administrator: %w", err)
 		}
-		hasUsers, err := bootstrapHasUsers(ctx, transaction)
+		needed, err := needsAdministrator(ctx, transaction)
 		if err != nil {
 			return none, err
 		}
-		if hasUsers {
+		if !needed {
 			return none, ErrAlreadyBootstrapped
 		}
 		user, err := insertLocalUser(ctx, transaction, username, displayName, email, SystemRoleAdmin, passwordHash)
