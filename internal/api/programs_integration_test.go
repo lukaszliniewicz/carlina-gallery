@@ -20,6 +20,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -102,7 +103,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: identity.User{ID: userID}}, "Claude", scopes, 90, "test")
 	check(err)
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
-	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool),
+	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelog.New(pool),
 		PhotoChanges: photochanges.New(pool, lists, moves, tagRepository, logger)}), key
 }
 

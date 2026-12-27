@@ -1,0 +1,225 @@
+//go:build integration
+
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+// send asks with a key, or as the person in a browser without one.
+func (gallery *realGallery) send(key, method, address, body string) *httptest.ResponseRecorder {
+	request := authenticatedRequest(method, address, body, true)
+	if key != "" {
+		request = programRequest(method, address, body)
+		request.Header.Set("Authorization", "Bearer "+key)
+	}
+	response := httptest.NewRecorder()
+	gallery.handler.ServeHTTP(response, request)
+	return response
+}
+
+func (gallery *realGallery) changes(t *testing.T, key string) (changes []changelog.Change) {
+	t.Helper()
+	response := gallery.send(key, http.MethodGet, "/api/v1/changes", "")
+	var page changelog.Page
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("the log: %d %s", response.Code, response.Body)
+	}
+	return page.Changes
+}
+
+// The table of rights has every address that is open to programs. Those that change
+// something write into the log, whichever way the program goes, and the person in a
+// browser does not.
+func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
+	gallery := newRealGallery(t, identity.Scopes[:len(identity.Scopes)-2]...)
+	photo := gallery.own.AssetID
+	answer := gallery.send("", http.MethodPost, "/api/v1/albums", `{"name":"Holiday"}`)
+	album := regexp.MustCompile(`"id":"([^"]+)"`).FindStringSubmatch(answer.Body.String())
+	if album == nil {
+		t.Fatalf("an album: %d %s", answer.Code, answer.Body)
+	}
+	bodies := map[string][2]string{
+		"POST /api/v1/photos/changes":          {`{"photos":["` + photo + `"],"change":{"rating":4}}`, `{"photos":["` + photo + `"],"change":{"rating":3}}`},
+		"POST /api/v1/albums":                  {`{"name":"New"}`, `{"name":"Another"}`},
+		"PATCH /api/v1/albums/{albumID}":       {`{"name":"Sea"}`, `{"name":"Beach"}`},
+		"POST /api/v1/albums/{albumID}/order":  {`{"photos":["` + photo + `"]}`, `{"photos":["` + gallery.inFolder.AssetID + `"]}`},
+		"DELETE /api/v1/albums/{albumID}":      {},
+		"POST /api/v1/changes/{changeID}/undo": {}, // it is noted beside the change
+	}
+	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests"}
+	for pattern, right := range rights {
+		if _, known := bodies[pattern]; right.closed == "" && !strings.HasPrefix(pattern, "GET ") && !known && !slices.Contains(changesNothing, pattern) {
+			t.Errorf("%s: does it change something, and does the log know?", pattern)
+		}
+	}
+	gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`","`+gallery.inFolder.AssetID+`"],"change":{"add_to_album":"`+album[1]+`"}}`)
+	for _, pattern := range []string{"POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}"} {
+		method, address, _ := strings.Cut(pattern, " ")
+		address = strings.Replace(address, "{albumID}", album[1], 1)
+		before := len(gallery.changes(t, ""))
+		if method != http.MethodDelete {
+			if response := gallery.send("", method, address, bodies[pattern][0]); response.Code/100 != 2 || len(gallery.changes(t, "")) != before {
+				t.Errorf("%s by a person: %d %s, %d entries more", pattern, response.Code, response.Body, len(gallery.changes(t, ""))-before)
+			}
+		}
+		if response := gallery.send(gallery.key, method, address, bodies[pattern][1]); response.Code/100 != 2 || len(gallery.changes(t, "")) != before+1 {
+			t.Errorf("%s by a program: %d %s, %d entries more", pattern, response.Code, response.Body, len(gallery.changes(t, ""))-before)
+		}
+	}
+}
+
+func TestALogBelongsToOnePerson(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeOrganise)
+	photo := gallery.own.AssetID
+	connected := func(scopes string) string {
+		t.Helper()
+		var program struct{ Key string }
+		response := gallery.send("", http.MethodPost, "/api/v1/account/programs", `{"name":"Another","scopes":[`+scopes+`],"days":30}`)
+		if err := json.Unmarshal(response.Body.Bytes(), &program); err != nil || program.Key == "" {
+			t.Fatalf("connect: %d %s", response.Code, response.Body)
+		}
+		return program.Key
+	}
+	other, looker := connected(`"organise","correct","files"`), connected(`"view"`)
+	change := func(key, change string) string {
+		t.Helper()
+		var result struct{ ID string }
+		response := gallery.send(key, http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`"],"change":`+change+`}`)
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.ID == "" {
+			t.Fatalf("%s: %d %s", change, response.Code, response.Body)
+		}
+		return result.ID
+	}
+	rated, trashed := change(gallery.key, `{"rating":4}`), change(other, `{"trash":true}`)
+	undo := func(id string) string { return "/api/v1/changes/" + id + "/undo" }
+
+	all := gallery.changes(t, "")
+	if len(all) != 2 || all[0].ID != trashed || all[0].Program.Name != "Another" || all[1].ID != rated || len(all[1].Sample) != 1 || all[1].Sample[0].Name != "own.jpg" {
+		t.Errorf("the person sees %+v", all)
+	}
+	// Its key is not for looking at photos.
+	if own := gallery.changes(t, other); len(own) != 1 || own[0].ID != trashed || len(own[0].Sample) != 0 {
+		t.Errorf("a program sees %+v", own)
+	}
+	for name, test := range map[string]struct {
+		key, method, address string
+		status               int
+	}{
+		"the change of another program":     {gallery.key, http.MethodPost, undo(trashed), http.StatusNotFound},
+		"by a program that only looks":      {looker, http.MethodPost, undo(rated), http.StatusForbidden},
+		"the log for a program that looks":  {looker, http.MethodGet, "/api/v1/changes", http.StatusForbidden},
+		"something that is not in the log":  {gallery.key, http.MethodPost, undo(photo), http.StatusNotFound},
+		"something that is not even an ID":  {gallery.key, http.MethodPost, undo("all"), http.StatusNotFound},
+		"before something else than a page": {"", http.MethodGet, "/api/v1/changes?before=x", http.StatusBadRequest},
+	} {
+		if response := gallery.send(test.key, test.method, test.address, "{}"); response.Code != test.status {
+			t.Errorf("%s: %d %s", name, response.Code, response.Body)
+		}
+	}
+
+	// Another person of the same library signs in, who even administers the gallery.
+	admin := gallery.AddMember(t, "admin", "owner")
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, admin)
+	session := gallery.SignIn(t, admin)
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.sessions SET token_hash = md5(token_hash) || md5(token_hash) WHERE token_hash = $1`, authTestHash(authTestSecret(2)))
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.sessions SET token_hash = $2, csrf_hash = $3 WHERE session_id = $1::uuid`,
+		session.SessionID, authTestHash(authTestSecret(2)), authTestHash(authTestSecret(1)))
+	if theirs := gallery.changes(t, ""); len(theirs) != 0 {
+		t.Errorf("an administrator sees %+v", theirs)
+	}
+	if page := gallery.send("", http.MethodGet, "/api/v1/changes?before="+trashed, ""); strings.Contains(page.Body.String(), rated) {
+		t.Errorf("an administrator sees %s", page.Body)
+	}
+	for _, id := range []string{rated, trashed} {
+		if response := gallery.send("", http.MethodPost, undo(id), "{}"); response.Code != http.StatusNotFound {
+			t.Errorf("an administrator undoes it: %d %s", response.Code, response.Body)
+		}
+	}
+	if own := gallery.changes(t, other); own[0].Undo != "possible" {
+		t.Errorf("the entry is %+v", own[0])
+	}
+
+	// The program takes its change back, as long as its key works.
+	if response := gallery.send(other, http.MethodPost, undo(trashed), "{}"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"changed":1`) {
+		t.Errorf("its own change: %d %s", response.Code, response.Body)
+	}
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'disconnected' WHERE kind = 'program'`)
+	if response := gallery.send(gallery.key, http.MethodPost, undo(rated), "{}"); response.Code != http.StatusUnauthorized {
+		t.Errorf("without a key: %d %s", response.Code, response.Body)
+	}
+}
+
+// What somebody may not see any more is not in their log either.
+func TestTheLogSaysNothingAboutWhatIsHidden(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeOrganise)
+	response := gallery.send(gallery.key, http.MethodPost, "/api/v1/albums", `{"name":"Secret plans"}`)
+	album := regexp.MustCompile(`"id":"([^"]+)"`).FindStringSubmatch(response.Body.String())[1]
+	for _, change := range []string{`{"add_to_album":"` + album + `"}`, `{"favourite":true}`} {
+		gallery.send(gallery.key, http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+gallery.inFolder.AssetID+`"],"change":`+change+`}`)
+	}
+	if text := gallery.send(gallery.key, http.MethodPatch, "/api/v1/albums/"+album, `{"cover":"`+gallery.inFolder.AssetID+`"}`).Body.String(); !strings.Contains(text, `"cover":[]`) {
+		t.Errorf("a program that may not look at photos gets %s", text)
+	}
+	if text := gallery.send("", http.MethodGet, "/api/v1/changes", "").Body.String(); !strings.Contains(text, "folder.jpg") || !strings.Contains(text, `"names":{"`+album+`":"Secret plans"}`) {
+		t.Errorf("before: %s", text)
+	}
+	gallery.WithdrawFolder(t)
+	if text := gallery.send("", http.MethodGet, "/api/v1/changes", "").Body.String(); strings.Contains(text, "folder.jpg") || strings.Count(text, `"photos":1`) != 2 {
+		t.Errorf("without the folder: %s", text)
+	}
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = $1::uuid`, gallery.manager)
+	if text := gallery.send("", http.MethodGet, "/api/v1/changes", "").Body.String(); strings.Contains(text, `"`+album+`":"Secret plans"`) {
+		t.Errorf("as a viewer: %s", text)
+	}
+}
+
+func TestAProgramChangesPhotosAndAlbumsWithTools(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeOrganise)
+	session := connect(t, gallery.handler, gallery.key)
+	photos := []string{gallery.own.AssetID, gallery.inFolder.AssetID}
+	id := func(text string) string {
+		t.Helper()
+		found := regexp.MustCompile(`"id":"([^"]+)"`).FindStringSubmatch(text)
+		if found == nil {
+			t.Fatalf("no ID in %s", text)
+		}
+		return found[1]
+	}
+	check := func(tool string, input map[string]any, want string) string {
+		t.Helper()
+		text, _, _ := use(t, session, tool, input)
+		if !strings.Contains(text, want) {
+			t.Errorf("%s of %v: want %s in %s", tool, input, want, text)
+		}
+		return text
+	}
+	everything := map[string]any{"all": []any{}}
+	check("change_photos", map[string]any{"selection": everything, "expected": 3, "change": map[string]any{"rating": 5}}, "the selection has 2 photos by now")
+	check("change_photos", map[string]any{"photos": photos, "change": map[string]any{"trash": true}}, `not for this, it would need ["files"]`)
+	rated := id(check("change_photos", map[string]any{"selection": everything, "expected": 2, "change": map[string]any{"rating": 5}}, `"changed":2`))
+
+	album := id(check("change_album", map[string]any{"name": "Trip", "description": "To the sea"}, `"description":"To the sea"`))
+	check("change_photos", map[string]any{"photos": photos, "change": map[string]any{"add_to_album": album}}, `"changed":2`)
+	check("change_album", map[string]any{"album": album, "photos": []string{photos[1], photos[0]}, "cover": photos[1]}, `"order":"hand","photos":2`)
+	check("change_album", map[string]any{"album": album, "delete": true}, "The album is deleted.")
+	latest := check("undo_change", map[string]any{}, `"about":"album","change":{"name":"Trip","what":"deleted"}`)
+	check("undo_change", map[string]any{"change": id(latest)}, "This has been taken back.")
+	check("find_photos", map[string]any{"selection": map[string]any{"album": album}, "sort": "album", "limit": 1}, "folder.jpg")
+
+	check("undo_change", map[string]any{"change": rated}, `"changed":2`)
+	if text := check("undo_change", map[string]any{"change": rated}, "changed or taken back since"); strings.Contains(text, dataBegins) {
+		t.Errorf("a second time: %s", text)
+	}
+	check("find_photos", map[string]any{"selection": map[string]any{"rating": map[string]any{"min": 1}}}, `"photos":[]`)
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -48,6 +49,11 @@ func (stub *stubAlbums) Delete(_ context.Context, _ albums.Actor, id string) err
 
 func (stub *stubAlbums) Move(_ context.Context, _ albums.Actor, id string, photoIDs []string, before string) error {
 	stub.last = fmt.Sprintf("move %s %v %q", id, photoIDs, before)
+	return stub.err
+}
+
+func (stub *stubAlbums) TakeBack(_ context.Context, actor albums.Actor, change changelog.Entry) error {
+	stub.last = fmt.Sprintf("take back %s with %q", change.ID, actor.ProgramID)
 	return stub.err
 }
 

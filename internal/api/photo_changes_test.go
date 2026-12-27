@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
@@ -21,10 +22,10 @@ import (
 )
 
 type stubPhotoChanges struct {
-	err   error
-	last  string
-	ended bool
-	steps func(report func(photochanges.Progress))
+	err      error
+	id, last string
+	ended    bool
+	steps    func(report func(photochanges.Progress))
 }
 
 func (stub *stubPhotoChanges) Apply(ctx context.Context, actor photochanges.Actor, which photolist.Which, _ photochanges.Change, report func(photochanges.Progress)) (photochanges.Result, error) {
@@ -36,6 +37,11 @@ func (stub *stubPhotoChanges) Apply(ctx context.Context, actor photochanges.Acto
 		stub.last += fmt.Sprint(" ", *which.Expected)
 	}
 	stub.ended = ctx.Err() != nil || actor.SessionID == "" || actor.CSRFHash == ""
+	return photochanges.Result{ID: stub.id, Changed: 2, Refused: []photochanges.Refusal{}}, stub.err
+}
+
+func (stub *stubPhotoChanges) TakeBack(_ context.Context, actor photochanges.Actor, change changelog.Entry, _ func(photochanges.Progress)) (photochanges.Result, error) {
+	stub.last = "take back " + change.ID + " in " + actor.SessionID
 	return photochanges.Result{Changed: 2, Refused: []photochanges.Refusal{}}, stub.err
 }
 

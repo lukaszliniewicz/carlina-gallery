@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -20,6 +21,7 @@ import (
 // PhotoChanges is everything that changes photos.
 type PhotoChanges interface {
 	Apply(ctx context.Context, actor photochanges.Actor, which photolist.Which, change photochanges.Change, report func(photochanges.Progress)) (photochanges.Result, error)
+	TakeBack(ctx context.Context, actor photochanges.Actor, change changelog.Entry, report func(photochanges.Progress)) (photochanges.Result, error)
 }
 
 const (
@@ -66,22 +68,31 @@ func changePhotos(dependencies Dependencies) http.HandlerFunc {
 		if session.Program != nil && !programMayChange(writer, request, session, body.Which, change) {
 			return
 		}
-		report, finish := func(photochanges.Progress) {}, func() bool { return false }
-		if strings.Contains(request.Header.Get("Accept"), progressType) {
-			report, finish = writeProgress(writer)
-			defer finish()
-		}
-		// Half of a change is worse than one that nobody waits for any more.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
-		defer cancel()
-		actor := photochanges.Actor{UserID: session.User.ID, SessionID: session.ID, CSRFHash: session.CSRFHash, RequestID: requestID(request)}
-		result, err := dependencies.PhotoChanges.Apply(ctx, actor, body.Which, change, report)
-		// After the first line, this only adds the last one. The status stays.
-		if finish() && err != nil {
-			dependencies.Logger.Error("a change of photos failed after a while", "request_id", requestID(request), "error", err)
-		}
-		writeAboutPhotos(writer, request, dependencies, result, err)
+		doInFull(writer, request, dependencies, session, func(ctx context.Context, actor photochanges.Actor, report func(photochanges.Progress)) (photochanges.Result, error) {
+			return dependencies.PhotoChanges.Apply(ctx, actor, body.Which, change, report)
+		})
 	}
+}
+
+// doInFull answers with the result of a change that goes on if nobody waits for it any
+// more, because half of it would be worse. Whoever wants to hears how far it is.
+func doInFull(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, session identity.Session,
+	change func(context.Context, photochanges.Actor, func(photochanges.Progress)) (photochanges.Result, error),
+) {
+	report, finish := func(photochanges.Progress) {}, func() bool { return false }
+	if strings.Contains(request.Header.Get("Accept"), progressType) {
+		report, finish = writeProgress(writer)
+		defer finish()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
+	defer cancel()
+	actor := photochanges.Actor{UserID: session.User.ID, SessionID: session.ID, CSRFHash: session.CSRFHash, RequestID: requestID(request)}
+	result, err := change(ctx, actor, report)
+	// After the first line, this only adds the last one. The status stays.
+	if finish() && err != nil {
+		dependencies.Logger.Error("a change of photos failed after a while", "request_id", requestID(request), "error", err)
+	}
+	writeAboutPhotos(writer, request, dependencies, result, err)
 }
 
 // programMayChange looks at the kind of change. A program also never changes more
@@ -93,7 +104,7 @@ func programMayChange(writer http.ResponseWriter, request *http.Request, session
 	}
 	if which.Expected != nil && *which.Expected > photochanges.MaximumUndo {
 		writeError(writer, request, http.StatusBadRequest, "too_many_photos",
-			fmt.Sprintf("a program changes at most %d photos at a time, so that it can be taken back", photochanges.MaximumUndo))
+			fmt.Sprintf("a program changes at most %d photos at a time, so that it can be taken back. Divide the selection, for example by year, and change one part after the other", photochanges.MaximumUndo))
 		return false
 	}
 	if !slices.Contains(session.Program.Scopes, identity.ScopeTagList) {

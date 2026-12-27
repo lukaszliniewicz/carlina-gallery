@@ -23,12 +23,15 @@ import (
 
 // tools are those of the MCP server by their names, which the table of rights has too.
 var tools = map[string]func(*visit, *mcp.Server, string){
-	"find_photos":     offerTool("Lists photos, the newest first. sum_up_photos counts them.", findPhotos),
-	"look_up":         offerTool("Finds the tags, albums, folders, places, people and cameras of the photos, each with its condition for a selection.", lookUp),
-	"sum_up_photos":   offerTool("Counts photos, all together or by month, tag, album or area.", sumUpPhotos),
-	"get_photos":      offerTool("Says everything about up to 20 photos: date, place, camera, file, caption, description, tags, albums, and what you may do with them.", getPhotos),
-	"view_photos":     offerTool("Shows up to 8 photos.", viewPhotos),
-	"download_photos": offerTool("Gives you the address of an original file, or of a ZIP file with several. Fetch it with the same Authorization header as this server.", downloadPhotos),
+	"find_photos":     offerTool(looks, "Lists photos, the newest first. sum_up_photos counts them.", findPhotos),
+	"look_up":         offerTool(looks, "Finds the tags, albums, folders, places, people and cameras of the photos, each with its condition for a selection.", lookUp),
+	"sum_up_photos":   offerTool(looks, "Counts photos, all together or by month, tag, album or area.", sumUpPhotos),
+	"get_photos":      offerTool(looks, "Says everything about up to 20 photos: date, place, camera, file, caption, description, tags, albums, and what you may do with them.", getPhotos),
+	"view_photos":     offerTool(looks, "Shows up to 8 photos.", viewPhotos),
+	"download_photos": offerTool(looks, "Gives you the address of an original file, or of a ZIP file with several. Fetch it with the same Authorization header as this server.", downloadPhotos),
+	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),
+	"undo_change":     offerTool(changes, "Takes back one of your own changes, or lists them. What somebody has changed again since then stays.", undoChange),
+	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
 }
 
 const (

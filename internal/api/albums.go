@@ -19,6 +19,7 @@ type Albums interface {
 	Change(ctx context.Context, actor albums.Actor, id string, change albums.Change) error
 	Delete(ctx context.Context, actor albums.Actor, id string) error
 	Move(ctx context.Context, actor albums.Actor, id string, photoIDs []string, before string) error
+	TakeBack(ctx context.Context, actor albums.Actor, change changelog.Entry) error
 }
 
 const maximumAlbumBody = 1 << 20

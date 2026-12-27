@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -107,6 +108,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var tagsService tags.Service
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
+	var changeLog *changelog.Repository
 	var describing *queue.Service
 	var describer *workers.DescribingWorker
 	var retentionService retention.Service
@@ -236,6 +238,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		photoLists = lists
 		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		photoChanges = changes
+		changeLog = changelog.New(pool)
 		describing = queue.New(pool, lists, changes)
 		describer = workers.NewDescribing(describing, aiSettings, previewRepository, previewStore, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
@@ -313,7 +316,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	}
 	if repairPhotoList != nil {
 		defer inBackground(func(ctx context.Context) {
-			runPhotoListRepairs(ctx, repairPhotoList, 24*time.Hour, logger)
+			runUpkeep(ctx, repairPhotoList, changeLog.Forget, 24*time.Hour, logger)
 		})()
 	}
 	if describer != nil {
@@ -369,6 +372,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			Tags:         tagsService,
 			Albums:       albumChanges,
 			PhotoChanges: photoChanges,
+			ChangeLog:    changeLog,
 			Queue:        describing,
 
 			Retention:    retentionService,
@@ -479,14 +483,18 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 	})
 }
 
-// runPhotoListRepairs compares the list of photos with the photos at the start and
-// once a day. Nothing should be wrong, so a number in the log is a bug.
-func runPhotoListRepairs(ctx context.Context, repair func(context.Context) (int, error), interval time.Duration, logger *slog.Logger) {
+// runUpkeep compares the list of photos with the photos at the start and once a day.
+// Nothing should be wrong, so a number in the log is a bug. It also forgets what
+// programs have changed long ago.
+func runUpkeep(ctx context.Context, repair func(context.Context) (int, error), forget func(context.Context) error, interval time.Duration, logger *slog.Logger) {
 	every(ctx, interval, func() {
 		if repaired, err := repair(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("compare the list of photos", "error", err)
 		} else if repaired != 0 {
 			logger.Warn("the list of photos was wrong and has been corrected", "photos", repaired)
+		}
+		if err := forget(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("forget old changes of programs", "error", err)
 		}
 	})
 }
