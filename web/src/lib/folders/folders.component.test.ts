@@ -28,6 +28,18 @@ describe('folders', () => {
     expect(second.textContent).toContain('on the server');
   });
 
+  it('can be connected when there are none, by those who may', async () => {
+    session.config = { ...session.config!, source_management_enabled: true };
+    fakeServer({ 'GET /api/v1/folders': { folders: [] } });
+    const page = render(Folders);
+    expect((await screen.findByRole('link', { name: 'Add a folder with photos' })).getAttribute('href')).toBe('/settings/folders');
+    page.unmount();
+    session.signedIn(signedIn({ memberships: [{ ...signedIn().memberships[0], role: 'viewer' }] }));
+    render(Folders);
+    expect(await screen.findByRole('heading', { name: 'No folder is connected' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Add a folder with photos' })).toBeNull();
+  });
+
   it('open by themselves when there is only one', async () => {
     fakeServer({ 'GET /api/v1/folders': { folders: [source] } });
     render(Folders);

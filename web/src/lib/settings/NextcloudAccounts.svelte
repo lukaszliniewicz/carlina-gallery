@@ -64,6 +64,7 @@
               <p><strong>{name(account)}</strong><span>{new URL(account.server_url).host}</span></p>
               <button class="secondary-action" type="button" onclick={() => (asking = account.id)}>{t.myAccount.disconnect}</button>
             </div>
+            {#if account.state !== 'active'}<p class="form-message error">{t.myAccount.refused}</p>{/if}
           {/if}
         </li>
       {/each}

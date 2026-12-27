@@ -214,6 +214,7 @@ export const en = {
     nextcloudHelp: 'With a connected account you can sign in through Nextcloud and add folders from it.',
     connect: 'Connect Nextcloud',
     connected: (name: string) => `${name} is connected.`,
+    refused: 'Nextcloud does not accept the password of the gallery any more, so no new photos arrive. Connect the account once more.',
     connectProblem: 'Nextcloud did not say which account it is. Try again.',
     disconnect: 'Disconnect',
     disconnectQuestion: (name: string) => `Disconnect ${name}?`,
@@ -459,6 +460,8 @@ export const en = {
 
   folders: {
     kinds: { nextcloud: 'in Nextcloud', server: 'on the server' },
+    none: 'No folder is connected',
+    noneHelp: 'The gallery can show the photos of folders that you already have, in Nextcloud or on the server. The files stay where they are.',
     path: 'Folders above',
     back: 'All folders',
     backTo: (folder: string) => `Back to ${folder}`,
@@ -502,7 +505,7 @@ export const en = {
     group: (place: string | undefined, photos: number) => (place ? `${place}, ${count(photos)}` : count(photos)),
     none: 'These places could also be on a map.',
     noneHelp: 'There is a free one that needs no account.',
-    noneHelpOthers: 'The owner of the gallery can choose one in the settings.',
+    noneHelpOthers: 'An administrator can choose one in the settings.',
     choose: 'Choose a map',
     more: (towns: number) => `and ${towns} more`,
     asList: 'As a list',

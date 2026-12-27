@@ -71,7 +71,7 @@
     try {
       show(await settingsRequest<SavedServer>('nextcloud', { method: 'PUT', csrfToken: auth.csrf_token, body: server }));
       success = saved?.url
-        ? 'Saved. Everyone can now connect their account under Account and libraries.'
+        ? 'Saved. Everyone can now connect their account under My account.'
         : 'Saved. The gallery no longer uses Nextcloud.';
     } catch (error) {
       problem = settingsProblem(error, problems, 'The server could not be saved. Try again.');

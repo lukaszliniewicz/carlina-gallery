@@ -1,6 +1,6 @@
 <!-- A walk through the folders of an account or of the server. The folder that is open is the chosen one. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { APIError } from './auth';
   import { listFolders, type FolderList, type FolderOrigin } from './sources';
   import Icon from './ui/Icon.svelte';
@@ -66,6 +66,14 @@
     }
   }
 
+  /** The button of the folder is gone, so the keyboard goes on from the name of the folder. */
+  async function enter(event: MouseEvent & { currentTarget: HTMLElement }, wanted: string) {
+    const picker = event.currentTarget.closest('.picker');
+    await open(wanted);
+    await tick();
+    if (document.activeElement === document.body) picker?.querySelector<HTMLElement>('[aria-current]')?.focus();
+  }
+
   async function more() {
     const turn = ++latest;
     busy = true;
@@ -107,7 +115,7 @@
   {/if}
   <ul>
     {#each folders as folder (folder.path)}
-      <li><button type="button" onclick={() => open(folder.path)}><Icon name="folder" />{folder.name}</button></li>
+      <li><button type="button" onclick={(event) => enter(event, folder.path)}><Icon name="folder" />{folder.name}</button></li>
     {/each}
     {#if next}<li><button type="button" disabled={busy} onclick={more}>Show more folders</button></li>{/if}
   </ul>

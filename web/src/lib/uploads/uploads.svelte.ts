@@ -112,16 +112,24 @@ class Uploads {
   private async look() {
     if (this.looking) return;
     this.looking = true;
+    let wait = 1500;
     while (this.reading().length) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, wait));
       const before = this.done;
-      await Promise.all(this.reading().map(async (upload) => {
-        const status = await statusOf(upload.id!).catch(() => undefined);
-        if (status?.state === 'ready') upload.state = 'done';
-        else if (status?.state === 'conflict') this.fail(upload, 'exists');
-        else if (status?.state === 'failed' || status?.state === 'cancelled') this.fail(upload, status.unreadable ? 'no_photo' : 'unknown');
+      const asked = this.reading();
+      await Promise.all(asked.map(async (upload) => {
+        try {
+          const { state, unreadable } = await statusOf(upload.id!);
+          if (state === 'ready') upload.state = 'done';
+          else if (state === 'conflict') this.fail(upload, 'exists');
+          else if (state === 'failed' || state === 'cancelled') this.fail(upload, unreadable ? 'no_photo' : 'unknown');
+        } catch (error) {
+          if (error instanceof APIError && [403, 404].includes(error.status)) this.fail(upload, 'unknown');
+        }
       }));
       if (this.done > before) void refreshLists();
+      // While nothing happens, the server is busy or away.
+      wait = asked.some(({ state }) => state !== 'reading') ? 1500 : Math.min(wait * 1.5, 10_000);
     }
     this.looking = false;
   }

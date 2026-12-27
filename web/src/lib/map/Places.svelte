@@ -65,7 +65,7 @@
     };
   });
 
-  const mayChoose = $derived(session.current?.memberships.some(({ role }) => role === 'owner'));
+  const mayChoose = $derived(session.current?.user.system_role === 'admin');
 </script>
 
 <Bar title={t.pages.places} search>

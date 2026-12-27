@@ -46,7 +46,7 @@ describe('places', () => {
     });
   });
 
-  it('have names without a map, and an owner can choose one', async () => {
+  it('have names without a map, and an administrator can choose one', async () => {
     session.signedIn(signedIn());
     render(Places);
     expect((await screen.findByRole('link', { name: 'Hel' })).getAttribute('href')).toBe('/?place=7');
@@ -60,9 +60,9 @@ describe('places', () => {
 
   it('do not send anybody else to a page that is not for them', async () => {
     const other = signedIn();
-    session.signedIn({ ...other, memberships: other.memberships.map((membership) => ({ ...membership, role: 'viewer' as const })) });
+    session.signedIn({ ...other, user: { ...other.user, system_role: 'user' } });
     render(Places);
-    expect(await screen.findByText(/The owner of the gallery can choose one in the settings\.$/)).toBeTruthy();
+    expect(await screen.findByText(/An administrator can choose one in the settings\.$/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Choose a map' })).toBeNull();
   });
 });
