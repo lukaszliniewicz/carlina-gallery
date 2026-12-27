@@ -277,11 +277,15 @@ const selectionActivationRelativePathSQL = `CASE WHEN root='/' THEN object.path 
  WHEN left(object.path,length(root)+1)=root||'/' THEN substring(object.path FROM length(root)+1) ELSE NULL END`
 
 func selectionActivationCoverage(ctx context.Context, tx pgx.Tx, work lockedSelectionActivation) (bool, error) {
+	// The decisions of a new policy are not in the planner's statistics yet. It
+	// expects one row and would compare every object with every decision. OFFSET 0
+	// keeps this a lookup by primary key for each object.
 	var complete bool
 	err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM carlina.source_objects object
  CROSS JOIN (SELECT CASE WHEN kind='local_readonly' THEN COALESCE(NULLIF(local_root_path,''),'/') ELSE root_reference END root
  FROM carlina.source_bindings WHERE source_binding_id=$1::uuid) roots
- LEFT JOIN carlina.source_selection_decisions candidate ON candidate.source_object_id=object.source_object_id AND candidate.policy_id=$2::uuid
+ LEFT JOIN LATERAL (SELECT decision.source_object_id, decision.normalized_path FROM carlina.source_selection_decisions decision
+ WHERE decision.source_object_id=object.source_object_id AND decision.policy_id=$2::uuid OFFSET 0) candidate ON TRUE
  WHERE object.source_binding_id=$1::uuid AND object.state='active' AND object.mutation_state='active'
  AND (candidate.normalized_path IS DISTINCT FROM (`+selectionActivationRelativePathSQL+`) OR candidate.source_object_id IS NULL))`, work.BindingID, work.PolicyID).Scan(&complete)
 	return complete, err
