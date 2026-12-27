@@ -77,7 +77,7 @@ func TestMigration127JoinsTheHistoriesOfAllVersions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyMigrations(ctx, pool); err != nil {
+	if err := applyMigrationsThrough(ctx, pool, 127); err != nil {
 		t.Fatal(err)
 	}
 

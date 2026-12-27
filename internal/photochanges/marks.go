@@ -2,7 +2,6 @@ package photochanges
 
 import (
 	"context"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -52,7 +51,6 @@ func (mark *rating) apply(ctx context.Context, batch *batch) error {
 // change of a mark has an entry in a history, and the state follows the last one.
 type markTables struct {
 	states, entries, entryID, head string
-	epochs                         string
 	// Own marks have the person in a column.
 	person, personValue, ofPerson string
 }
@@ -61,13 +59,11 @@ var (
 	ownMarks = markTables{
 		states: "carlina.asset_preference_states", entries: "carlina.asset_preference_revisions",
 		entryID: "asset_preference_revision_id", head: "head_asset_preference_revision_id",
-		epochs: "carlina.catalog_preference_projection_user_states",
 		person: "scope_user_id, ", personValue: "@person::uuid, ", ofPerson: " AND state.scope_user_id = @person::uuid",
 	}
 	libraryMarks = markTables{
 		states: "carlina.library_asset_preference_states", entries: "carlina.library_asset_preference_revisions",
 		entryID: "library_asset_preference_revision_id", head: "head_library_asset_preference_revision_id",
-		epochs: "carlina.catalog_library_preference_projection_states",
 	}
 )
 
@@ -107,10 +103,9 @@ func (batch *batch) changeMarks(ctx context.Context, tables markTables, set func
 		INSERT INTO ` + tables.states + ` (` + tables.person + `asset_id, library_id)
 		SELECT ` + tables.personValue + `asset_id, library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[])
 		ON CONFLICT DO NOTHING`, `
-		INSERT INTO ` + tables.entries + ` (` + tables.person + `asset_id, library_id, observed_revision_id, generation, operation,
+		INSERT INTO ` + tables.entries + ` (` + tables.person + `asset_id, library_id, observed_revision_id, generation,
 			favorite, rating, supersedes_revision_id, ` + entryColumns + `)
 		SELECT ` + tables.personValue + `asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1,
-			CASE WHEN wanted.favourite OR wanted.stars IS NOT NULL THEN 'set' ELSE 'clear' END,
 			wanted.favourite, wanted.stars, state.` + tables.head + `, ` + entryValues + `
 		FROM unnest(@photos::uuid[], @favourites::boolean[], @stars::smallint[]) AS wanted (asset_id, favourite, stars)
 		JOIN carlina.assets AS asset ON asset.asset_id = wanted.asset_id
@@ -119,31 +114,13 @@ func (batch *batch) changeMarks(ctx context.Context, tables markTables, set func
 			favorite = entry.favorite, rating = entry.rating, updated_at = clock_timestamp()
 		FROM ` + tables.entries + ` AS entry
 		WHERE state.asset_id = ANY(@photos::uuid[])` + tables.ofPerson + `
-		  AND entry.asset_id = state.asset_id AND entry.created_by_user_id = @person::uuid AND entry.generation = state.generation + 1`, `
-		INSERT INTO ` + tables.epochs + ` (` + strings.Replace(tables.person, "scope_", "", 1) + `library_id)
-		SELECT DISTINCT ` + tables.personValue + `library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[])
-		ON CONFLICT DO NOTHING`, `
-		UPDATE ` + tables.epochs + ` AS state SET generation = generation + 1, updated_at = clock_timestamp()
-		WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]))` + strings.Replace(tables.ofPerson, "scope_", "", 1),
+		  AND entry.asset_id = state.asset_id AND entry.created_by_user_id = @person::uuid AND entry.generation = state.generation + 1`,
 	} {
 		if _, err := batch.Exec(ctx, statement, arguments); err != nil {
 			return err
 		}
 	}
-	if tables == ownMarks {
-		return nil
-	}
-	// The database asks for a line for each photo here.
-	_, err := batch.Exec(ctx, `
-		INSERT INTO carlina.audit_events (actor_user_id, actor_session_id, library_id, event_type, subject_type, subject_id, outcome, request_id, details)
-		SELECT entry.created_by_user_id, entry.created_by_session_id, entry.library_id, 'library_asset_preference.' || entry.operation,
-			'library_asset_preference', entry.asset_id::text, 'success', entry.request_id,
-			jsonb_build_object('operation', entry.operation, 'generation', entry.generation, 'catalog_library_preference_projection_generation', epoch.generation)
-		FROM carlina.library_asset_preference_states AS state
-		JOIN carlina.library_asset_preference_revisions AS entry ON entry.library_asset_preference_revision_id = state.head_library_asset_preference_revision_id
-		JOIN carlina.catalog_library_preference_projection_states AS epoch ON epoch.library_id = entry.library_id
-		WHERE state.asset_id = ANY(@photos::uuid[])`, arguments)
-	return err
+	return nil
 }
 
 func equal[T comparable](one, other *T) bool {

@@ -4,15 +4,15 @@ package workers
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -46,36 +46,21 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tagged, err := tags.NewRepository(f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ratings, err := librarypreferences.NewRepository(f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	photo := f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"Places", "Berlin"}, {"Holiday"}}, Rating: new(4)})
 	f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"places", "berlin"}}, Rating: new(-1)})
 
-	// keywords returns the IDs of the keywords that a search finds.
-	keywords := func(search string) (paths []string, ids map[string]string) {
-		t.Helper()
-		page, err := tagged.FileKeywords(ctx, tags.Actor(person), f.LibraryID, search)
-		if err != nil || page.More {
-			t.Fatalf("keywords = %+v, %v", page, err)
-		}
-		ids = make(map[string]string)
-		for _, keyword := range page.Keywords {
-			paths, ids[keyword.Label] = append(paths, fmt.Sprint(keyword.Path)), keyword.NodeID
-		}
-		return paths, ids
+	// ids has the keywords by their name.
+	ids := map[string]string{}
+	rows, _ := f.pool.Query(ctx, `SELECT array_to_string(path, '/'), keyword_id::text FROM carlina.file_keywords WHERE library_id = $1::uuid`, f.LibraryID)
+	var path, id string
+	if _, err := pgx.ForEachRow(rows, []any{&path, &id}, func() error {
+		ids[path] = id
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	all, ids := keywords("")
-	if want := []string{"[Holiday]", "[Places]", "[Places Berlin]"}; !slices.Equal(all, want) {
-		t.Fatalf("keywords = %q, want %q", all, want)
-	}
-	if found, _ := keywords("BERL"); !slices.Equal(found, []string{"[Places Berlin]"}) {
-		t.Errorf("search for a keyword = %q", found)
+	if all := slices.Sorted(maps.Keys(ids)); !slices.Equal(all, []string{"Holiday", "Places", "Places/Berlin"}) {
+		t.Fatalf("keywords = %q", all)
 	}
 	count := func(name, selection string, want int) {
 		t.Helper()
@@ -88,7 +73,7 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 			t.Errorf("%s finds %d photos, %v, want %d", name, len(page.Photos), err, want)
 		}
 	}
-	berlin, holiday := `{"tag":"`+ids["Berlin"]+`"}`, `{"tag":"`+ids["Holiday"]+`"}`
+	berlin, holiday := `{"tag":"`+ids["Places/Berlin"]+`"}`, `{"tag":"`+ids["Holiday"]+`"}`
 	placesBelow := `{"tag":"` + ids["Places"] + `","below":true}`
 	count("the keyword", berlin, 2)
 	count("a general keyword on its own", `{"tag":"`+ids["Places"]+`"}`, 0)
@@ -115,7 +100,7 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	}
 	// Somebody removes a keyword. It stays away when the file changes.
 	if _, err := descriptions.WriteReview(ctx, analysis.HumanActor(person), analysis.ReviewInput{
-		AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "remove", BlockedNodeIDs: []string{ids["Berlin"]},
+		AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "remove", BlockedNodeIDs: []string{ids["Places/Berlin"]},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,50 +110,11 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 		t.Errorf("tags after the file changed = %q and %d removed", labels, blocked)
 	}
 	count("a keyword that is gone", holiday, 0)
-	if status, err := tagged.UserTagStatus(ctx, tags.Actor(person), photo.AssetID); err != nil || status.Generation != 0 || len(status.Tags) != 0 {
-		t.Errorf("tags of people = %+v, %v", status, err)
-	}
-
 	testsupport.CheckPhotoTags(t, f.pool)
 
-	// The stars of the file count until a person rates the photo.
-	generation := int64(0)
-	rate := func(operation librarypreferences.Operation, favourite bool, rating *int) {
-		t.Helper()
-		status, err := ratings.ApplyPreference(ctx, librarypreferences.Actor(person), librarypreferences.PreferenceInput{
-			AssetID: photo.AssetID, ExpectedRevisionID: photo.RevisionID, ExpectedGeneration: generation, Operation: operation,
-			Favorite: favourite, Rating: rating, IdempotencyKey: fmt.Sprint("rating-", generation),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		generation = status.Generation
-	}
-	fromFile := func(want int) {
-		t.Helper()
-		status, err := ratings.PreferenceStatus(ctx, librarypreferences.Actor(person), photo.AssetID)
-		got := 0
-		if status.FileRating != nil {
-			got = *status.FileRating
-		}
-		if err != nil || got != want {
-			t.Errorf("stars of the file = %d, %v, want %d", got, err, want)
-		}
-	}
-	fromFile(5)
-	fiveStars := `{"rating":{"min":5,"of":"library"}}`
-	count("five stars in the file", fiveStars, 1)
-	count("a favourite with stars", `{"all":[`+fiveStars+`,{"favourite":"library"}]}`, 0)
-	rate(librarypreferences.Set, true, nil)
-	fromFile(5)
-	count("a favourite with stars", `{"all":[`+fiveStars+`,{"favourite":"library"}]}`, 1)
-	rate(librarypreferences.Set, true, new(2))
-	fromFile(0)
-	count("five stars after a person gave two", `{"rating":{"min":3,"of":"library"}}`, 0)
-	count("two stars from a person", `{"rating":{"min":2,"of":"library"}}`, 1)
-	photo = f.readAgain(t, photo, photodetails.Details{Rating: new(5)})
-	fromFile(0)
-	rate(librarypreferences.Clear, false, nil)
-	fromFile(0)
-	count("stars after a person took them away", `{"rating":{"min":1,"of":"library"}}`, 0)
+	stars := `{"rating":{"min":5,"of":"library"}}`
+	count("five stars in the file", stars, 1)
+	photo = f.readAgain(t, photo, photodetails.Details{Rating: new(2)})
+	count("five stars in the file that has two now", stars, 0)
+	count("two stars in the file", `{"rating":{"min":2,"of":"library"}}`, 1)
 }

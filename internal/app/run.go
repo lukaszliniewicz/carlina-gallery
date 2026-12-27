@@ -16,7 +16,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -24,8 +23,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
@@ -34,7 +31,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
@@ -103,13 +99,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var uploadService upload.Service
-	var captureDateService capturedate.Service
-	var locationAuthorityService locationauthority.Service
 	var tagsService tags.Service
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
-	var preferencesService preferences.Service
-	var libraryPreferencesService librarypreferences.Service
 	var retentionService retention.Service
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
@@ -150,32 +142,12 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare source mutation repository: %w", sourceMutationErr)
 		}
 		sourceMutationService = sourceMutationRepository
-		captureDateRepository, captureDateErr := capturedate.NewRepository(pool)
-		if captureDateErr != nil {
-			return fmt.Errorf("prepare capture date correction repository: %w", captureDateErr)
-		}
-		captureDateService = captureDateRepository
-		locationAuthorityRepository, locationAuthorityErr := locationauthority.NewRepository(pool)
-		if locationAuthorityErr != nil {
-			return fmt.Errorf("prepare location authority repository: %w", locationAuthorityErr)
-		}
-		locationAuthorityService = locationAuthorityRepository
 		tagsRepository, tagsErr := tags.NewRepository(pool)
 		if tagsErr != nil {
 			return fmt.Errorf("prepare taxonomy and user tags repository: %w", tagsErr)
 		}
 		tagsService = tagsRepository
 		albumChanges = albums.NewRepository(pool)
-		preferencesRepository, preferencesErr := preferences.NewRepository(pool)
-		if preferencesErr != nil {
-			return fmt.Errorf("prepare preferences repository: %w", preferencesErr)
-		}
-		preferencesService = preferencesRepository
-		libraryPreferencesRepository, libraryPreferencesErr := librarypreferences.NewRepository(pool)
-		if libraryPreferencesErr != nil {
-			return fmt.Errorf("prepare library preferences repository: %w", libraryPreferencesErr)
-		}
-		libraryPreferencesService = libraryPreferencesRepository
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
 		if catalogErr != nil {
@@ -383,15 +355,11 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 			AISettings: aiSettings,
 
-			Uploads:           uploadService,
-			CaptureDate:       captureDateService,
-			LocationAuthority: locationAuthorityService,
+			Uploads: uploadService,
 
-			Tags:               tagsService,
-			Albums:             albumChanges,
-			PhotoChanges:       photoChanges,
-			Preferences:        preferencesService,
-			LibraryPreferences: libraryPreferencesService,
+			Tags:         tagsService,
+			Albums:       albumChanges,
+			PhotoChanges: photoChanges,
 
 			Retention:      retentionService,
 			ManagedPurge:   managedPurgeService,

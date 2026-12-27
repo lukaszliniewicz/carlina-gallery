@@ -94,7 +94,7 @@ func registerManagedPurgeRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	statusPath := "/api/v1/gallery/assets/{assetID}/managed-purge"
 	mux.HandleFunc("GET "+statusPath, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
-		if !preferenceBodylessRequest(request) {
+		if !bodylessRequest(request) {
 			writeManagedPurgeInputError(writer, request)
 			return
 		}

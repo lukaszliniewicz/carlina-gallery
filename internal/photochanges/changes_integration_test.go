@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -492,4 +493,116 @@ func TestAnEndedSessionChangesNothing(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Somebody loses their rights at the moment in which they change a photo. The
+// change waits for that, and then nothing happens.
+func TestRightsThatEndMeanwhile(t *testing.T) {
+	for name, end := range map[string]string{
+		"the session":        `UPDATE carlina.sessions SET revoked_at = now(), revocation_reason = 'logout' WHERE user_id = $1::uuid`,
+		"the membership":     `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1::uuid`,
+		"the right to write": `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = $1::uuid`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := open(t)
+			photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"}).AssetID
+			manager := photochanges.Actor(f.SignIn(t, f.AddMember(t, "manager", "manager")))
+			f.apply(f.owner, `{"add_tags":["Sea"]}`, photo)
+			before := f.everything()
+			ending, err := f.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ending.Rollback(t.Context()) //nolint:errcheck
+			if _, err := ending.Exec(t.Context(), end, manager.UserID); err != nil {
+				t.Fatal(err)
+			}
+			changes := []string{`{"library_favourite":true}`, `{"remove_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"none":true}}`}
+			var group sync.WaitGroup
+			for _, change := range changes {
+				group.Go(func() {
+					result, err := f.try(manager, change, photo)
+					if signedOut := errors.Is(err, photochanges.ErrSignedOut); signedOut != (name == "the session") || !signedOut && (err != nil || result.RefusedTotal != 1) {
+						t.Errorf("%s: %+v, %v", change, result, err)
+					}
+				})
+			}
+			waiting := ""
+			for start := time.Now(); waiting != fmt.Sprint(len(changes)) && time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
+				waiting = f.query(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+			}
+			if waiting != fmt.Sprint(len(changes)) {
+				t.Errorf("%s changes wait", waiting)
+			}
+			if err := ending.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			group.Wait()
+			f.sameAs("the rights have ended", before)
+		})
+	}
+}
+
+// What people have done to a photo stays in its history, whatever a statement says.
+func TestTheHistoryOfAPhotoStays(t *testing.T) {
+	f := open(t)
+	photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"}).AssetID
+	for _, change := range []string{
+		`{"favourite":true}`, `{"library_favourite":true}`, `{"add_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"latitude":50,"longitude":20}}`,
+	} {
+		f.apply(f.owner, change, photo)
+	}
+	before := f.everything()
+	for _, statement := range []string{
+		`UPDATE carlina.asset_preference_revisions SET favorite = FALSE`,
+		`DELETE FROM carlina.asset_preference_revisions`,
+		`UPDATE carlina.asset_preference_states SET favorite = FALSE`,
+		`UPDATE carlina.asset_preference_states SET generation = 2`,
+		`DELETE FROM carlina.asset_preference_states`,
+		`UPDATE carlina.library_asset_preference_revisions SET favorite = FALSE`,
+		`DELETE FROM carlina.library_asset_preference_revisions`,
+		`UPDATE carlina.library_asset_preference_states SET favorite = FALSE`,
+		`UPDATE carlina.library_asset_preference_states SET generation = 2`,
+		`DELETE FROM carlina.library_asset_preference_states`,
+		`UPDATE carlina.capture_date_correction_revisions SET captured_local = '2002-02-03'`,
+		`DELETE FROM carlina.capture_date_correction_revisions`,
+		`UPDATE carlina.capture_date_correction_states SET generation = 2`,
+		`UPDATE carlina.capture_date_correction_states SET active_correction_revision_id = NULL`,
+		`UPDATE carlina.asset_location_authority_revisions SET release_policy = 'hidden'`,
+		`DELETE FROM carlina.asset_location_authority_revisions`,
+		`UPDATE carlina.asset_location_authority_states SET generation = 2`,
+		`UPDATE carlina.user_tag_revisions SET request_id = 'other'`,
+		`DELETE FROM carlina.user_tag_revisions`,
+		`DELETE FROM carlina.user_tag_revision_members`,
+		`INSERT INTO carlina.user_tag_revision_members (user_tag_revision_id, asset_id, library_id, node_id)
+		SELECT user_tag_revision_id, asset_id, library_id, (SELECT node_id FROM carlina.active_tags WHERE label = 'animal') FROM carlina.user_tag_revisions`,
+		`DELETE FROM carlina.user_tag_states`,
+	} {
+		if _, err := f.pool.Exec(t.Context(), statement); err == nil {
+			t.Errorf("the database has let this through: %s", statement)
+		}
+	}
+	f.sameAs("the history", before)
+}
+
+// Stars in the file count until somebody gives the photo others. The heart of the
+// library has nothing to do with them.
+func TestTheStarsOfAFile(t *testing.T) {
+	f := open(t)
+	photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"})
+	testsupport.Exec(t, f.pool, `INSERT INTO carlina.photo_details (revision_id, library_id, rating) VALUES ($1::uuid, $2::uuid, 4)`, photo.RevisionID, f.LibraryID)
+	stars := func(after string, want int) {
+		t.Helper()
+		page, err := photolist.New(f.pool).Page(t.Context(), f.UserID, photolist.Query{Limit: 10})
+		if err != nil || len(page.Photos) != 1 || page.Photos[0].Rating != want {
+			t.Errorf("after %s: %+v, %v, want %d stars", after, page.Photos, err, want)
+		}
+	}
+	stars("nothing", 4)
+	f.takeBack(f.owner, f.apply(f.owner, `{"library_favourite":true}`, photo.AssetID).Undo)
+	stars("a heart that was taken back", 4)
+	f.apply(f.owner, `{"rating":2}`, photo.AssetID)
+	stars("two stars", 2)
+	f.apply(f.owner, `{"rating":null}`, photo.AssetID)
+	stars("no stars", 4)
 }

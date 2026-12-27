@@ -197,34 +197,6 @@ func decodeExactJSONBool(raw json.RawMessage) (bool, bool) {
 	}
 }
 
-func decodeExactJSONStringArray(raw json.RawMessage) ([]string, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	first, err := decoder.Token()
-	if err != nil || first != json.Delim('[') {
-		return nil, false
-	}
-	values := make([]string, 0, 2)
-	for decoder.More() {
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, false
-		}
-		decoded, ok := decodeExactJSONString(value)
-		if !ok {
-			return nil, false
-		}
-		values = append(values, decoded)
-	}
-	last, err := decoder.Token()
-	if err != nil || last != json.Delim(']') {
-		return nil, false
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, false
-	}
-	return values, true
-}
-
 func writeOnboardingError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	switch {
 	case errors.Is(err, identity.ErrInvalidInput):

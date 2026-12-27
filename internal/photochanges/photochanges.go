@@ -175,8 +175,6 @@ type rules struct {
 	// arrived is for changes that the database refuses for a photo that is on its
 	// way back from the trash. They wait until it is there.
 	arrived bool
-	// epoch is a table with a row for each library that is locked before photos.
-	epoch string
 }
 
 // who may do something, apart from everybody who sees the photo.
@@ -211,13 +209,12 @@ type entry struct {
 // named are the arguments of a statement, with those that every history wants.
 func (entry entry) named(arguments pgx.NamedArgs) pgx.NamedArgs {
 	arguments["person"], arguments["session"], arguments["request"] = entry.actor.UserID, entry.actor.SessionID, entry.actor.RequestID
-	arguments["key"], arguments["digest"] = entry.key, entry.digest
 	return arguments
 }
 
 const (
-	entryColumns = `created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256`
-	entryValues  = `@person::uuid, @session::uuid, @request, @key, @digest`
+	entryColumns = `created_by_user_id, created_by_session_id, request_id`
+	entryValues  = `@person::uuid, @session::uuid, @request`
 )
 
 // outcome is what one transaction has done.
@@ -358,17 +355,6 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		ORDER BY source_binding_id FOR `+strength, ids); err != nil {
 		return err
 	}
-	const libraries = `(SELECT library_id FROM carlina.assets WHERE asset_id = ANY($1::uuid[]))`
-	if rules.epoch != "" {
-		if _, err := batch.Exec(ctx, `
-			INSERT INTO `+rules.epoch+` (library_id) SELECT * FROM `+libraries+` AS library ORDER BY library_id ON CONFLICT DO NOTHING`, ids); err != nil {
-			return err
-		}
-		if _, err := batch.Exec(ctx, `
-			SELECT FROM `+rules.epoch+` WHERE library_id IN `+libraries+` ORDER BY library_id FOR UPDATE`, ids); err != nil {
-			return err
-		}
-	}
 	var live bool
 	if err := batch.QueryRow(ctx, `
 		SELECT TRUE FROM carlina.sessions AS session JOIN carlina.users AS person ON person.user_id = session.user_id
@@ -381,7 +367,9 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		return err
 	}
 	if _, err := batch.Exec(ctx, `
-		SELECT FROM carlina.library_memberships WHERE user_id = $2::uuid AND library_id IN `+libraries+` ORDER BY library_id FOR SHARE`,
+		SELECT FROM carlina.library_memberships WHERE user_id = $2::uuid AND library_id IN (
+			SELECT library_id FROM carlina.assets WHERE asset_id = ANY($1::uuid[]))
+		ORDER BY library_id FOR SHARE`,
 		ids, batch.actor.UserID); err != nil {
 		return err
 	}

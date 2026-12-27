@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,7 +22,6 @@ var (
 const (
 	maximumTaxonomyNodes = 512
 	maximumTaxonomyDepth = 8
-	maximumUserTags      = 64
 	maximumHistory       = 50
 	maximumIdempotency   = 512
 )
@@ -109,34 +107,8 @@ func slugFor(nodes []TaxonomyNode, parentID, id, label string) (string, error) {
 	return free, nil
 }
 
-func canonicalNodeIDs(values []string) ([]string, error) {
-	if len(values) > maximumUserTags {
-		return nil, ErrInvalidInput
-	}
-	result := make([]string, len(values))
-	for index, value := range values {
-		var err error
-		if result[index], err = normalizeUUID(value); err != nil {
-			return nil, err
-		}
-	}
-	sort.Strings(result)
-	for index := 1; index < len(result); index++ {
-		if result[index] == result[index-1] {
-			return nil, ErrInvalidInput
-		}
-	}
-	return result, nil
-}
-
 func taxonomyDigest(input TaxonomyInput) string {
 	value := fmt.Sprintf("library=%s\x00generation=%d\x00operation=%s\x00node=%s\x00parent=%s\x00label=%s\x00restore=%s", input.LibraryID, input.ExpectedGeneration, input.Operation, input.NodeID, input.ParentNodeID, input.Label, input.RestoreVersionID)
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
-}
-
-func tagDigest(input UserTagInput) string {
-	value := fmt.Sprintf("asset=%s\x00revision=%s\x00generation=%d\x00taxonomy_generation=%d\x00operation=%s\x00nodes=%s\x00restore=%s", input.AssetID, input.RevisionID, input.ExpectedGeneration, input.ExpectedTaxonomyGeneration, input.Operation, strings.Join(input.NodeIDs, ","), input.RestoreRevisionID)
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }

@@ -215,10 +215,10 @@ ORDER BY revision_id;
 
 -- Corrected dates, and a time zone for the first two libraries.
 UPDATE carlina.libraries SET time_zone = 'Europe/Warsaw' WHERE library_id IN (SELECT library_id FROM library WHERE n < 3);
-INSERT INTO carlina.capture_date_correction_revisions (correction_revision_id, asset_id, library_id, generation, operation, observed_revision_id,
-    captured_local, resolved_at, offset_minutes, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('corrected date', photo.n), asset_id, library_id, 1, 'set', revision_id, taken - interval '1 year',
-    (taken - interval '1 year' - interval '2 hours') AT TIME ZONE 'UTC', 120, user_id, session_id, 'library', 'library', repeat('a', 64)
+INSERT INTO carlina.capture_date_correction_revisions (correction_revision_id, asset_id, library_id, generation, observed_revision_id,
+    captured_local, resolved_at, offset_minutes, created_by_user_id, created_by_session_id, request_id)
+SELECT pg_temp.id('corrected date', photo.n), asset_id, library_id, 1, revision_id, taken - interval '1 year',
+    (taken - interval '1 year' - interval '2 hours') AT TIME ZONE 'UTC', 120, user_id, session_id, 'library'
 FROM photo, person WHERE photo.n % 230 = 0 AND photo.source < 3 AND person.n = 1;
 INSERT INTO carlina.capture_date_correction_states (asset_id, library_id, generation, head_correction_revision_id, active_correction_revision_id)
 SELECT asset_id, library_id, 1, correction_revision_id, correction_revision_id FROM carlina.capture_date_correction_revisions WHERE request_id = 'library';
@@ -263,10 +263,10 @@ SELECT library_id, node_id, 'library.tag-' || tag FROM tag;
 UPDATE carlina.taxonomy_states AS state SET generation = generation + 1, active_taxonomy_version_id = pg_temp.id('tags', library.n)
 FROM library WHERE library.library_id = state.library_id;
 -- Four photos in ten have up to four tags, mostly the same few.
-INSERT INTO carlina.user_tag_revisions (user_tag_revision_id, asset_id, observed_revision_id, library_id, generation, operation, taxonomy_version_id, taxonomy_generation,
-    created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('tagging', photo.n), asset_id, revision_id, library_id, 1, 'set', active_taxonomy_version_id, state.generation,
-    user_id, session_id, 'library', 'library', repeat('a', 64)
+INSERT INTO carlina.user_tag_revisions (user_tag_revision_id, asset_id, observed_revision_id, library_id, generation, taxonomy_version_id, taxonomy_generation,
+    created_by_user_id, created_by_session_id, request_id)
+SELECT pg_temp.id('tagging', photo.n), asset_id, revision_id, library_id, 1, active_taxonomy_version_id, state.generation,
+    user_id, session_id, 'library'
 FROM photo JOIN carlina.taxonomy_states AS state USING (library_id), person WHERE pg_temp.chance(photo.n, 11) < 0.4 AND person.n = 2;
 INSERT INTO carlina.user_tag_states (asset_id, library_id, generation, head_user_tag_revision_id, active_user_tag_revision_id)
 SELECT asset_id, library_id, 1, user_tag_revision_id, user_tag_revision_id FROM carlina.user_tag_revisions WHERE request_id = 'library';
@@ -312,17 +312,17 @@ FROM library, person, (VALUES
 WHERE library.n = 1 AND person.n = 2;
 
 -- Favourites and ratings, of the first two people and of the library.
-INSERT INTO carlina.asset_preference_revisions (asset_preference_revision_id, asset_id, library_id, scope_user_id, observed_revision_id, generation, operation,
-    favorite, rating, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('preference of ' || person.n, photo.n), asset_id, library_id, user_id, revision_id, 1, 'set',
-    photo.n % 43 = 0, CASE WHEN photo.n % 17 = 0 THEN 1 + photo.n % 5 END, user_id, session_id, 'library', 'library', repeat('a', 64)
+INSERT INTO carlina.asset_preference_revisions (asset_preference_revision_id, asset_id, library_id, scope_user_id, observed_revision_id, generation,
+    favorite, rating, created_by_user_id, created_by_session_id, request_id)
+SELECT pg_temp.id('preference of ' || person.n, photo.n), asset_id, library_id, user_id, revision_id, 1,
+    photo.n % 43 = 0, CASE WHEN photo.n % 17 = 0 THEN 1 + photo.n % 5 END, user_id, session_id, 'library'
 FROM photo, person WHERE person.n < 3 AND photo.source < 4 AND (photo.n % 43 = 0 OR photo.n % 17 = 0);
 INSERT INTO carlina.asset_preference_states (asset_id, library_id, scope_user_id, generation, head_asset_preference_revision_id, favorite, rating)
 SELECT asset_id, library_id, scope_user_id, 1, asset_preference_revision_id, favorite, rating FROM carlina.asset_preference_revisions WHERE request_id = 'library';
-INSERT INTO carlina.library_asset_preference_revisions (library_asset_preference_revision_id, asset_id, library_id, observed_revision_id, generation, operation,
-    favorite, rating, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('library preference', photo.n), asset_id, library_id, revision_id, 1, 'set',
-    photo.n % 90 = 0, CASE WHEN photo.n % 14 = 0 THEN 1 + photo.n % 5 END, user_id, session_id, 'library', 'library', repeat('a', 64)
+INSERT INTO carlina.library_asset_preference_revisions (library_asset_preference_revision_id, asset_id, library_id, observed_revision_id, generation,
+    favorite, rating, created_by_user_id, created_by_session_id, request_id)
+SELECT pg_temp.id('library preference', photo.n), asset_id, library_id, revision_id, 1,
+    photo.n % 90 = 0, CASE WHEN photo.n % 14 = 0 THEN 1 + photo.n % 5 END, user_id, session_id, 'library'
 FROM photo, person WHERE person.n = 2 AND photo.source < 4 AND (photo.n % 90 = 0 OR photo.n % 14 = 0);
 INSERT INTO carlina.library_asset_preference_states (asset_id, library_id, generation, head_library_asset_preference_revision_id, favorite, rating)
 SELECT asset_id, library_id, 1, library_asset_preference_revision_id, favorite, rating FROM carlina.library_asset_preference_revisions WHERE request_id = 'library';

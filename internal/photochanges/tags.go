@@ -351,9 +351,9 @@ func (batch *batch) writeTags(ctx context.Context, own map[string][]string) erro
 		FROM unnest(@within::uuid[], @given::uuid[]) AS given (entry_id, tag_id)
 		JOIN unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id) ON entry.id = given.entry_id
 		JOIN carlina.assets AS asset ON asset.asset_id = entry.asset_id`, `
-		INSERT INTO carlina.user_tag_revisions (user_tag_revision_id, asset_id, library_id, observed_revision_id, generation, operation,
+		INSERT INTO carlina.user_tag_revisions (user_tag_revision_id, asset_id, library_id, observed_revision_id, generation,
 			taxonomy_version_id, taxonomy_generation, supersedes_revision_id, ` + entryColumns + `)
-		SELECT entry.id, asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1, 'set',
+		SELECT entry.id, asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1,
 			taxonomy.active_taxonomy_version_id, taxonomy.generation, state.head_user_tag_revision_id, ` + entryValues + `
 		FROM unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id)
 		JOIN carlina.assets AS asset ON asset.asset_id = entry.asset_id
@@ -361,11 +361,7 @@ func (batch *batch) writeTags(ctx context.Context, own map[string][]string) erro
 		JOIN carlina.taxonomy_states AS taxonomy ON taxonomy.library_id = asset.library_id`, `
 		UPDATE carlina.user_tag_states AS state SET generation = state.generation + 1, head_user_tag_revision_id = entry.id,
 			active_user_tag_revision_id = entry.id, updated_at = clock_timestamp()
-		FROM unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id) WHERE state.asset_id = entry.asset_id`, `
-		INSERT INTO carlina.catalog_tag_projection_library_states (library_id)
-		SELECT DISTINCT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]) ON CONFLICT DO NOTHING`, `
-		UPDATE carlina.catalog_tag_projection_library_states SET generation = generation + 1, updated_at = clock_timestamp()
-		WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]))`,
+		FROM unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id) WHERE state.asset_id = entry.asset_id`,
 	} {
 		if _, err := batch.Exec(ctx, statement, arguments); err != nil {
 			return err
