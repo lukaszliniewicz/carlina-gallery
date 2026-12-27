@@ -861,15 +861,14 @@ func currentMapCatalogEpochDigest(ctx context.Context, querier interface {
 }, userID string, libraryIDs []string, textActive bool) (string, error) {
 	rows, err := querier.Query(ctx, `
 		SELECT membership.library_id::text,
-			COALESCE(capture_policy.generation, 0), COALESCE(correction.generation, 0), COALESCE(backfill.cursor_epoch, 0),
+			library.time_zone, COALESCE(correction.generation, 0),
 			COALESCE(taxonomy.generation, 0), COALESCE(tags.generation, 0),
 			COALESCE(private_preference.generation, 0), COALESCE(library_preference.generation, 0),
 			COALESCE(album.generation, 0), COALESCE(place.cursor_epoch, 0), COALESCE(analysis.generation, 0)
 		FROM carlina.library_memberships AS membership
 		JOIN carlina.users AS gallery_user ON gallery_user.user_id=membership.user_id AND gallery_user.state='active'
-		LEFT JOIN carlina.capture_timezone_policy_states AS capture_policy ON capture_policy.library_id=membership.library_id
+		JOIN carlina.libraries AS library ON library.library_id=membership.library_id
 		LEFT JOIN carlina.capture_date_correction_library_states AS correction ON correction.library_id=membership.library_id
-		LEFT JOIN carlina.capture_date_candidate_backfill_library_states AS backfill ON backfill.library_id=membership.library_id
 		LEFT JOIN carlina.taxonomy_states AS taxonomy ON taxonomy.library_id=membership.library_id
 		LEFT JOIN carlina.catalog_tag_projection_library_states AS tags ON tags.library_id=membership.library_id
 		LEFT JOIN carlina.catalog_preference_projection_user_states AS private_preference
@@ -885,23 +884,23 @@ func currentMapCatalogEpochDigest(ctx context.Context, querier interface {
 		return "", fmt.Errorf("read map catalogue epochs: %w", err)
 	}
 	defer rows.Close()
-	parts := []string{"map-catalog-authority-v2", capturedate.EffectiveSelectorVersion}
+	parts := []string{"map-catalog-authority-v3", capturedate.EffectiveSelectorVersion}
 	if textActive {
 		parts = append(parts, "catalog-analysis-projection-scope-v1")
 	}
 	for rows.Next() {
-		var libraryID string
-		var generations [9]int64
+		var libraryID, timeZone string
+		var generations [7]int64
 		var analysisGeneration int64
-		if err := rows.Scan(&libraryID, &generations[0], &generations[1], &generations[2], &generations[3], &generations[4], &generations[5], &generations[6], &generations[7], &generations[8], &analysisGeneration); err != nil {
+		if err := rows.Scan(&libraryID, &timeZone, &generations[0], &generations[1], &generations[2], &generations[3], &generations[4], &generations[5], &generations[6], &analysisGeneration); err != nil {
 			return "", fmt.Errorf("scan map catalogue epochs: %w", err)
 		}
-		parts = append(parts, libraryID)
+		parts = append(parts, libraryID, timeZone)
 		for _, generation := range generations {
 			parts = append(parts, fmt.Sprintf("%d", generation))
 		}
 		if textActive {
-			witness := catalogpredicate.TextAuthorityWitness{LibraryID: libraryID, AnalysisGeneration: analysisGeneration, TaxonomyGeneration: generations[3], TagGeneration: generations[4]}
+			witness := catalogpredicate.TextAuthorityWitness{LibraryID: libraryID, AnalysisGeneration: analysisGeneration, TaxonomyGeneration: generations[1], TagGeneration: generations[2]}
 			parts = append(parts, witness.DigestParts()...)
 		}
 	}

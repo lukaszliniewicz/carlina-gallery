@@ -27,17 +27,8 @@ type TimelineOptions struct {
 	LibraryIDs []string
 	Limit      int
 	Cursor     string
-	// CaptureFactProjection is an explicit compatibility gate. Older browser
-	// decoders keep the v1 item shape until they opt into these extra fields.
-	CaptureFactProjection bool
-	// CaptureFactProjectionV2 permits policy-derived provenance and canonical
-	// timezone only with the exact v2 header; v1 retains its frozen shape.
-	CaptureFactProjectionV2 bool
-	// CaptureFactProjectionV3 permits the user-correction authority and its
-	// explicit fixed UTC offset. Absent, v1, and v2 projections stay frozen.
-	CaptureFactProjectionV3 bool
-	DateBasis               string
-	Direction               string
+	DateBasis  string
+	Direction  string
 	// Sort is the closed successor ordering vocabulary. An absent value derives
 	// from the legacy DateBasis/Direction pair.
 	Sort   string
@@ -66,19 +57,17 @@ type TimelinePage struct {
 }
 
 type TimelineItem struct {
-	AssetID     string     `json:"asset_id"`
-	RevisionID  string     `json:"revision_id"`
-	LibraryID   string     `json:"library_id"`
-	LibraryName string     `json:"library_name"`
-	Filename    string     `json:"filename"`
-	Width       int        `json:"width"`
-	Height      int        `json:"height"`
-	CapturedAt  *time.Time `json:"captured_at,omitempty"`
-	// CapturedLocal is a camera wall timestamp formatted without a timezone.
-	// It is present only through the explicit date-fact projection.
-	CapturedLocal        string       `json:"captured_local,omitempty"`
+	AssetID     string `json:"asset_id"`
+	RevisionID  string `json:"revision_id"`
+	LibraryID   string `json:"library_id"`
+	LibraryName string `json:"library_name"`
+	Filename    string `json:"filename"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	// CapturedLocal is what a clock showed where the photo was taken.
+	CapturedLocal string `json:"captured_local,omitempty"`
+	// CaptureProvenance is correction, camera, name or file.
 	CaptureProvenance    string       `json:"capture_provenance,omitempty"`
-	CaptureTimezone      string       `json:"capture_timezone,omitempty"`
 	CapturePrecision     string       `json:"capture_precision,omitempty"`
 	CaptureOffsetMinutes *int16       `json:"capture_offset_minutes,omitempty"`
 	CreatedAt            time.Time    `json:"created_at"`

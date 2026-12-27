@@ -63,21 +63,18 @@ func TestCompleteInspectionRequiresCurrentSourceAuthorityPostgreSQL(t *testing.T
 				t.Fatalf("CompleteInspection() error = %v, want ErrSourceAuthorityLost", err)
 			}
 			var revisionState, inspectionVersion, jobState string
-			var dateFacts int
 			if err := pool.QueryRow(ctx, `
-				SELECT revision.state, COALESCE(revision.inspection_version, ''), job.state,
-					(SELECT count(*) FROM carlina.asset_revision_date_facts AS fact
-					 WHERE fact.revision_id=revision.revision_id)
+				SELECT revision.state, COALESCE(revision.inspection_version, ''), job.state
 				FROM carlina.asset_revisions AS revision
 				JOIN carlina.jobs AS job ON job.job_id=revision.inspection_job_id
 				WHERE revision.revision_id=$1::uuid`, prepared.target.RevisionID).Scan(
-				&revisionState, &inspectionVersion, &jobState, &dateFacts); err != nil {
+				&revisionState, &inspectionVersion, &jobState); err != nil {
 				t.Fatal(err)
 			}
 			if revisionState != "pending_metadata" || inspectionVersion != "" ||
-				jobState != string(jobs.StateRunning) || dateFacts != 0 {
-				t.Fatalf("rejected source inspection effects: revision=%q inspection=%q job=%q date_facts=%d",
-					revisionState, inspectionVersion, jobState, dateFacts)
+				jobState != string(jobs.StateRunning) {
+				t.Fatalf("rejected source inspection effects: revision=%q inspection=%q job=%q",
+					revisionState, inspectionVersion, jobState)
 			}
 		})
 	}
@@ -179,7 +176,7 @@ func prepareInspectionAuthorityPublication(t *testing.T, ctx context.Context, po
 			UPDATE carlina.asset_revisions
 			SET blob_id=$2::uuid, state='pending_metadata', inspection_job_id=$3::uuid,
 				source_width=NULL, source_height=NULL, width=NULL, height=NULL,
-				orientation=NULL, captured_at=NULL, captured_local=NULL,
+				orientation=NULL, captured_local=NULL,
 				captured_offset_minutes=NULL, inspection_version=NULL,
 				inspection_error_code=NULL, inspection_warnings='{}'::text[], inspected_at=NULL
 			WHERE revision_id=$1::uuid`, revisionID, sourceBlobID, queued.Job.ID); err != nil {
@@ -190,7 +187,7 @@ func prepareInspectionAuthorityPublication(t *testing.T, ctx context.Context, po
 			UPDATE carlina.asset_revisions
 			SET state='pending_metadata', inspection_job_id=$2::uuid,
 				source_width=NULL, source_height=NULL, width=NULL, height=NULL,
-				orientation=NULL, captured_at=NULL, captured_local=NULL,
+				orientation=NULL, captured_local=NULL,
 				captured_offset_minutes=NULL, inspection_version=NULL,
 				inspection_error_code=NULL, inspection_warnings='{}'::text[], inspected_at=NULL
 			WHERE revision_id=$1::uuid`, revisionID, queued.Job.ID); err != nil {

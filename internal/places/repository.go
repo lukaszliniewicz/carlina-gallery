@@ -99,7 +99,7 @@ func queryViewportRows(ctx context.Context, querier viewportQuerier, scope Scope
 		if err := result.Scan(
 			&row.CellX, &row.CellY, &row.Count, &row.Longitude, &row.Latitude,
 			&row.Precision, &row.LocationRevision, &row.AssetID, &row.RevisionID,
-			&row.LibraryID, &row.CapturedAt, &row.Width, &row.Height,
+			&row.LibraryID, &row.Width, &row.Height,
 		); err != nil {
 			return nil, fmt.Errorf("scan authorized map viewport: %w", err)
 		}
@@ -122,7 +122,6 @@ type viewportRow struct {
 	AssetID          sql.NullString
 	RevisionID       sql.NullString
 	LibraryID        sql.NullString
-	CapturedAt       sql.NullTime
 	Width            sql.NullInt64
 	Height           sql.NullInt64
 }
@@ -138,10 +137,6 @@ func (row viewportRow) feature(cacheKey string, zoom int) Feature {
 		properties.Kind = "photo"
 		properties.AssetID = row.AssetID.String
 		properties.RevisionID = row.RevisionID.String
-		if row.CapturedAt.Valid {
-			capturedAt := row.CapturedAt.Time.UTC()
-			properties.CapturedAt = &capturedAt
-		}
 		if row.Width.Valid {
 			properties.Width = int(row.Width.Int64)
 		}
@@ -356,7 +351,6 @@ WITH RECURSIVE permissions AS (
 		location.revision_id,
 		location.library_id,
 		location.location_revision,
-		capture_effective.captured_at,
 		revision.width,
 		revision.height,
 		CASE
@@ -421,7 +415,6 @@ WITH RECURSIVE permissions AS (
 		min(asset_id::text) AS asset_id,
 		min(revision_id::text) AS revision_id,
 		min(library_id::text) AS library_id,
-		min(captured_at) AS captured_at,
 		min(width) AS width,
 		min(height) AS height
 	FROM cells
@@ -435,7 +428,6 @@ SELECT
 	CASE WHEN item_count = 1 THEN asset_id END,
 	CASE WHEN item_count = 1 THEN revision_id END,
 	CASE WHEN item_count = 1 THEN library_id END,
-	CASE WHEN item_count = 1 THEN captured_at END,
 	CASE WHEN item_count = 1 THEN width END,
 	CASE WHEN item_count = 1 THEN height END
 FROM grouped

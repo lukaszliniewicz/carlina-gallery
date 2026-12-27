@@ -131,10 +131,9 @@ func TestSmartAlbumItemsTagAndCaptureAuthorityRebinding(t *testing.T) {
 	}
 	firstAsset, firstRevision := insertSmartCatalogAsset(t, ctx, fixture, "tagged-alpha.jpg", time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))
 	secondAsset, secondRevision := insertSmartCatalogAsset(t, ctx, fixture, "tagged-beta.jpg", time.Date(2026, 8, 4, 0, 0, 0, 0, time.UTC))
-	unresolvedAsset, unresolvedRevision := insertSmartCatalogAsset(t, ctx, fixture, "20260329-0230.jpg", time.Date(2026, 8, 5, 0, 0, 0, 0, time.UTC))
-	if _, err := fixture.Pool.Exec(ctx, `UPDATE carlina.asset_revisions SET captured_at=NULL WHERE revision_id=$1::uuid`, unresolvedRevision); err != nil {
-		t.Fatal(err)
-	}
+	// In many places nobody's clock showed this time, because summer began. The
+	// camera did.
+	nightAsset, _ := insertSmartCatalogAsset(t, ctx, fixture, "20260329-0230.jpg", time.Date(2026, 3, 29, 2, 30, 0, 0, time.UTC))
 
 	tagRepository, err := tags.NewRepository(fixture.Pool)
 	if err != nil {
@@ -175,31 +174,9 @@ func TestSmartAlbumItemsTagAndCaptureAuthorityRebinding(t *testing.T) {
 		t.Fatalf("tag cursor after current tag head advance = %v, want ErrCursor", err)
 	}
 
-	// An unresolved local wall time must remain descriptive and cannot enter a
-	// UTC range. The smart expression's UTC range therefore excludes this row.
-	unresolvedLocal := time.Date(2026, 3, 29, 2, 30, 0, 0, time.UTC)
-	if _, err := fixture.Pool.Exec(ctx, `INSERT INTO carlina.asset_revision_date_facts(revision_id,asset_id,library_id,source,rule_version,status,confidence,captured_local) VALUES($1::uuid,$2::uuid,$3::uuid,'exif','exif-original-v1','unresolved_local','camera_reported',$4)`, unresolvedRevision, unresolvedAsset, fixture.Library, unresolvedLocal); err != nil {
-		t.Fatal(err)
-	}
-	allItems, err := browser.Timeline(ctx, fixture.Owner.UserID, catalog.TimelineOptions{LibraryIDs: []string{fixture.Library}, CaptureFactProjection: true, Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var unresolvedSeen bool
-	for _, item := range allItems.Items {
-		if item.AssetID == unresolvedAsset {
-			unresolvedSeen = true
-			if item.CapturedAt != nil || item.CapturedLocal != unresolvedLocal.Format("2006-01-02T15:04:05") {
-				t.Fatalf("unresolved item projection = %+v", item)
-			}
-		}
-	}
-	if !unresolvedSeen {
-		t.Fatalf("unresolved asset %s was not visible in descriptive Timeline projection", unresolvedAsset)
-	}
 	after := time.Date(2026, 3, 29, 2, 0, 0, 0, time.UTC)
 	before := after.Add(time.Hour)
-	localSmart, err := smartRepository.Apply(ctx, fixture.Owner, Input{LibraryID: fixture.Library, Operation: Create, Name: "Unresolved range", Expression: Expression{CaptureAfter: &after, CaptureBefore: &before, Sort: SortCaptureOldest}, IdempotencyKey: "smart-items-unresolved-range"})
+	localSmart, err := smartRepository.Apply(ctx, fixture.Owner, Input{LibraryID: fixture.Library, Operation: Create, Name: "Between two and three", Expression: Expression{CaptureAfter: &after, CaptureBefore: &before, Sort: SortCaptureOldest}, IdempotencyKey: "smart-items-unresolved-range"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,13 +184,8 @@ func TestSmartAlbumItemsTagAndCaptureAuthorityRebinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range localPage.Items {
-		if item.AssetID == firstAsset || item.AssetID == unresolvedAsset {
-			t.Fatalf("unresolved local wall time entered UTC range: %+v", item)
-		}
-	}
-	if len(localPage.Items) != 0 {
-		t.Fatalf("UTC range unexpectedly matched rows with no resolved instant: %+v", localPage.Items)
+	if len(localPage.Items) != 1 || localPage.Items[0].AssetID != nightAsset {
+		t.Fatalf("photos between two and three = %+v", localPage.Items)
 	}
 }
 
@@ -223,8 +195,7 @@ func insertSmartCatalogAsset(t *testing.T, ctx context.Context, fixture smartAlb
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.Pool.Exec(ctx, `UPDATE carlina.asset_revisions SET captured_at=$2 WHERE revision_id=$1::uuid`, photo.RevisionID, capturedAt); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, fixture.Pool, `
+		UPDATE carlina.asset_revisions SET captured_local = $2::timestamptz AT TIME ZONE 'UTC' WHERE revision_id = $1::uuid`, photo.RevisionID, capturedAt)
 	return photo.AssetID, photo.RevisionID
 }

@@ -574,7 +574,7 @@ func TestBrowserCatalogFilenamePhraseParsesAndFiltersTimelineAndFolders(t *testi
 func setTimelineFixtureDates(t *testing.T, ctx context.Context, pool *pgxpool.Pool, assetID string, createdAt time.Time, capturedAt *time.Time) {
 	t.Helper()
 	testsupport.Exec(t, pool, `UPDATE carlina.assets SET created_at = $2 WHERE asset_id = $1::uuid`, assetID, createdAt)
-	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET captured_at = $2 WHERE asset_id = $1::uuid`, assetID, capturedAt)
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET captured_local = $2::timestamptz AT TIME ZONE 'UTC' WHERE asset_id = $1::uuid`, assetID, capturedAt)
 }
 
 func timePointer(value time.Time) *time.Time { return &value }

@@ -184,14 +184,12 @@ func TestCompleteInspectionChecksSourceAuthorityAfterWaitingPostgreSQL(t *testin
 			}
 			assertInspectionPublicationState(t, ctx, pool, prepared, "running", "pending_metadata")
 			var inspectionVersion string
-			var dateFacts int
-			if err := pool.QueryRow(ctx, `SELECT COALESCE(revision.inspection_version, ''),
-				(SELECT count(*) FROM carlina.asset_revision_date_facts AS fact WHERE fact.revision_id=revision.revision_id)
-				FROM carlina.asset_revisions AS revision WHERE revision.revision_id=$1::uuid`, prepared.target.RevisionID).Scan(&inspectionVersion, &dateFacts); err != nil {
+			if err := pool.QueryRow(ctx, `SELECT COALESCE(inspection_version, '') FROM carlina.asset_revisions WHERE revision_id=$1::uuid`,
+				prepared.target.RevisionID).Scan(&inspectionVersion); err != nil {
 				t.Fatal(err)
 			}
-			if inspectionVersion != "" || dateFacts != 0 {
-				t.Fatalf("revoked inspection published facts: version=%q date_facts=%d", inspectionVersion, dateFacts)
+			if inspectionVersion != "" {
+				t.Fatalf("revoked inspection was published: version=%q", inspectionVersion)
 			}
 		})
 	}

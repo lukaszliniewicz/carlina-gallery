@@ -57,7 +57,7 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		Items: []catalog.TimelineItem{{
 			AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
 			LibraryName: "Photos", Filename: "carlina.jpg", Width: 1200, Height: 800,
-			CapturedLocal: "2026-08-04T12:34:56.125", CaptureProvenance: "exif_offset",
+			CapturedLocal: "2026-08-04T12:34:56.125", CaptureProvenance: "camera",
 			CreatedAt: authTestNow, Previews: previews.Set{Small: &previews.Preview{ID: authTestUUID(11), Width: 540, Height: 360}},
 		}},
 	}}
@@ -69,12 +69,12 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		t.Fatalf("unauthorized status=%d calls=%d", unauthorized.Code, gallery.timelineCalls)
 	}
 
-	fullRequest := authenticatedRequest(http.MethodGet,
+	request := authenticatedRequest(http.MethodGet,
 		"/api/v1/gallery/timeline?library_id="+authTestUUID(10)+"&limit=25&cursor=cursor"+
 			"&date_basis=import&direction=oldest&after=2026-08-01T10%3A00%3A00Z&before=2026-08-02T10%3A00%3A00Z"+
 			"&source_kind=nextcloud_dav&source_id="+authTestUUID(12)+"&folder=%2FTrips%2F2026%2F&location=present", "", false)
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, fullRequest)
+	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || gallery.timelineCalls != 1 || gallery.timelineUserID != identityService.session.User.ID ||
 		gallery.timelineOptions.Limit != 25 || gallery.timelineOptions.Cursor != "cursor" ||
 		len(gallery.timelineOptions.LibraryIDs) != 1 || gallery.timelineOptions.DateBasis != "import" ||
@@ -83,8 +83,7 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		gallery.timelineOptions.Location != "present" || gallery.timelineOptions.After == nil || gallery.timelineOptions.Before == nil ||
 		!strings.Contains(response.Body.String(), "carlina.jpg") ||
 		!strings.Contains(response.Body.String(), `"previews":{"small":{"id":"`+authTestUUID(11)+`","width":540,"height":360}}`) ||
-		!strings.Contains(response.Body.String(), `"capture_provenance":"exif_offset"`) ||
-		!strings.Contains(response.Body.String(), `"captured_local":"2026-08-04T12:34:56.125"`) {
+		!strings.Contains(response.Body.String(), `"captured_local":"2026-08-04T12:34:56.125","capture_provenance":"camera"`) {
 		t.Fatalf("timeline status=%d calls=%d user=%s options=%+v body=%s",
 			response.Code, gallery.timelineCalls, gallery.timelineUserID, gallery.timelineOptions, response.Body.String())
 	}
@@ -521,36 +520,6 @@ func TestGalleryFoldersRequiresSessionForwardsScopeAndRejectsMalformedQueries(t 
 	}
 	if gallery.foldersCalls != 1 {
 		t.Fatalf("invalid queries called Folders %d times", gallery.foldersCalls)
-	}
-}
-
-func TestGalleryFoldersShowCaptureFacts(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{
-		Sources:     []catalog.FolderSource{},
-		Path:        "/Trips",
-		Breadcrumbs: []catalog.FolderBreadcrumb{{Name: "Trips", Path: "/Trips"}},
-		Entries: []catalog.FolderEntry{{
-			Kind: "photo", Name: "carlina.jpg", Path: "/Trips/carlina.jpg",
-			Item: &catalog.TimelineItem{
-				AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
-				LibraryName: "Photos", Filename: "carlina.jpg", Width: 1200, Height: 800,
-				CapturedLocal: "2026-08-04T12:34:56", CaptureProvenance: "exif_local_unresolved",
-				CreatedAt: authTestNow, DateBasis: "import",
-			},
-		}},
-	}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/folders?source_id=" + authTestUUID(12) + "&path=%2FTrips"
-
-	captureFacts := httptest.NewRecorder()
-	handler.ServeHTTP(captureFacts, authenticatedRequest(http.MethodGet, path, "", false))
-	if captureFacts.Code != http.StatusOK || gallery.foldersCalls != 1 ||
-		!strings.Contains(captureFacts.Body.String(), `"capture_provenance":"exif_local_unresolved"`) ||
-		!strings.Contains(captureFacts.Body.String(), `"captured_local":"2026-08-04T12:34:56"`) {
-		t.Fatalf("capture facts folders status=%d calls=%d options=%+v body=%s",
-			captureFacts.Code, gallery.foldersCalls, gallery.folderOptions, captureFacts.Body.String())
 	}
 }
 

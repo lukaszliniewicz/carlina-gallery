@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -261,15 +260,6 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	captureTimezoneResolver, err := capturetime.NewProductionResolver()
-	if err != nil {
-		return fmt.Errorf("prepare capture timezone resolver: %w", err)
-	}
-	captureTimezoneRepository, err := capturetime.NewRepository(pool, captureTimezoneResolver, jobRepository)
-	if err != nil {
-		return fmt.Errorf("prepare capture timezone policy repository: %w", err)
-	}
-	catalogRepository.SetCaptureTimezonePublisher(captureTimezoneRepository)
 	worker, err := workers.NewMedia(
 		catalogRepository,
 		jobRepository,
@@ -280,10 +270,9 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 			MaximumConcurrentJobs: parallelImageJobs,
 			Previews:              previews.New(pool, jobRepository), PreviewRenderer: renderer,
 			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,
-			MaximumDecodeBytes:         imageMemoryBytes,
-			MaximumSourcePixels:        maximumImagePixels,
-			MaximumSourceDimension:     maximumImageSide,
-			CaptureTimezoneReprocessor: captureTimezoneRepository,
+			MaximumDecodeBytes:     imageMemoryBytes,
+			MaximumSourcePixels:    maximumImagePixels,
+			MaximumSourceDimension: maximumImageSide,
 		},
 	)
 	if err != nil {

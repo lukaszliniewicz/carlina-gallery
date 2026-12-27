@@ -121,7 +121,7 @@ func TestVIPSInspectorAllowsAbsentOptionalHeaderFields(t *testing.T) {
 	result, err := inspector.Inspect(context.Background(), InspectionSource{
 		Reader: bytes.NewReader(source), Bytes: int64(len(source)), SHA256: hex.EncodeToString(digest[:]), Format: imageformat.FormatJPEG,
 	})
-	if err != nil || result.Orientation != 1 || result.CaptureDate != nil || result.Details.Location != nil {
+	if err != nil || result.Orientation != 1 || result.CapturedLocal != nil || result.Details.Location != nil {
 		t.Fatalf("result = %+v error = %v", result, err)
 	}
 }

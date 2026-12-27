@@ -1,44 +1,31 @@
 package catalog
 
-import "github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
+import (
+	"github.com/jackc/pgx/v5/pgtype"
 
-// Keep catalogue's established private names byte-identical for existing SQL
-// assembly and cursor domains; capturedate now owns the shared definition.
-const effectiveCaptureDateSelectorVersion = capturedate.EffectiveSelectorVersion
-const effectiveCaptureDateSelectorSQL = capturedate.EffectiveSelectorSQL
+	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
+)
 
-// captureFactProjectionV1Allowed retains the exact released v1 vocabulary.
-// Header v1 used to omit policy-derived facts entirely; source and filename
-// candidates must receive the same treatment until they opt into v2.
-func captureFactProjectionV1Allowed(provenance string) bool {
-	switch provenance {
-	case "exif_offset", "exif_local_unresolved", "legacy_resolved":
-		return true
-	default:
-		return false
-	}
+const (
+	effectiveCaptureDateSelectorVersion = capturedate.EffectiveSelectorVersion
+	effectiveCaptureDateSelectorSQL     = capturedate.EffectiveSelectorSQL
+)
+
+// captureDate has the columns of the selector, without captured_at. All are NULL
+// for a photo without a date.
+type captureDate struct {
+	local             pgtype.Timestamp
+	source, precision pgtype.Text
+	offset            pgtype.Int2
 }
 
-// captureFactProjectionV2Allowed freezes the released v2 vocabulary. A user
-// correction still changes effective ordering and captured_at, but its new
-// descriptive fields are visible only to an explicit v3 reader.
-func captureFactProjectionV2Allowed(provenance string) bool {
-	switch provenance {
-	case "exif_offset", "exif_local_unresolved", "legacy_resolved",
-		"exif_timezone_resolved", "filename_timezone_resolved", "source_modified",
-		"exif_timezone_ambiguous", "exif_timezone_nonexistent", "filename_local_unresolved":
-		return true
-	default:
-		return false
+func (date captureDate) addTo(item *TimelineItem) {
+	if !date.local.Valid {
+		return
 	}
-}
-
-func captureFactProjectionAllowed(provenance string, v2, v3 bool) bool {
-	if v3 {
-		return provenance == "user_correction" || captureFactProjectionV2Allowed(provenance)
+	item.CapturedLocal = date.local.Time.Format("2006-01-02T15:04:05.999999999")
+	item.CaptureProvenance, item.CapturePrecision = date.source.String, date.precision.String
+	if date.offset.Valid {
+		item.CaptureOffsetMinutes = &date.offset.Int16
 	}
-	if v2 {
-		return captureFactProjectionV2Allowed(provenance)
-	}
-	return captureFactProjectionV1Allowed(provenance)
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -99,6 +98,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var identityService identity.Service
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
+	var timeZoneService identity.TimeZoneService
 	var onboardingService identity.OnboardingService
 	var nextcloudSettings api.NextcloudSettings
 	var nextcloudService nextcloud.Service
@@ -115,7 +115,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var uploadService upload.Service
-	var captureTimezoneService capturetime.Service
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
 	var tagsService tags.Service
@@ -151,10 +150,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		settingRecords := settings.NewRecords(pool)
 		mapSettings = mapsettings.New(settingRecords)
 		importSettings = importsettings.New(settingRecords)
-		captureTimezoneResolver, resolverErr := capturetime.NewProductionResolver()
-		if resolverErr != nil {
-			return fmt.Errorf("prepare capture timezone resolver: %w", resolverErr)
-		}
 		credentialCipher, credentialErr := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
 		if credentialErr != nil {
 			return credentialErr
@@ -168,11 +163,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare source mutation repository: %w", sourceMutationErr)
 		}
 		sourceMutationService = sourceMutationRepository
-		captureTimezoneRepository, captureTimezoneErr := capturetime.NewRepository(pool, captureTimezoneResolver, jobRepository)
-		if captureTimezoneErr != nil {
-			return fmt.Errorf("prepare capture timezone policy repository: %w", captureTimezoneErr)
-		}
-		captureTimezoneService = captureTimezoneRepository
 		captureDateRepository, captureDateErr := capturedate.NewRepository(pool)
 		if captureDateErr != nil {
 			return fmt.Errorf("prepare capture date correction repository: %w", captureDateErr)
@@ -265,6 +255,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		identityService = identityRepository
 		firstAdministratorService = identityRepository
 		administrationService = identityRepository
+		timeZoneService = identityRepository
 		onboardingService = identityRepository
 		retentionRepository, retentionErr := retention.NewRepository(pool)
 		if retentionErr != nil {
@@ -458,7 +449,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			PlacesFilmstripPool: placesFilmstripPool, PlacesFilmstripCatalog: placesFilmstripCatalog, PlacesResults: placesResultService,
 			PlacesResultScopes: placesResultScopes,
 			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
-			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService,
+			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
 			Sources:            sourceService,
 			Gallery:            galleryService,
@@ -469,7 +460,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			AISettings: aiSettings,
 
 			Uploads:           uploadService,
-			CaptureTimezone:   captureTimezoneService,
 			CaptureDate:       captureDateService,
 			LocationAuthority: locationAuthorityService,
 

@@ -607,9 +607,10 @@ func insertMapAsset(t *testing.T, ctx context.Context, pool mapTestPool, library
 		t.Fatalf("insert map photo: %v", err)
 	}
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.asset_revisions SET captured_at = '2026-08-04T10:34:56Z' WHERE revision_id = $1::uuid`, photo.RevisionID); err != nil {
+		UPDATE carlina.asset_revisions SET captured_local = '2026-08-04T10:34:56' WHERE revision_id = $1::uuid`, photo.RevisionID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, photo.AssetID)
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.asset_locations (
 			revision_id, asset_id, library_id, source, source_revision, point, release_policy

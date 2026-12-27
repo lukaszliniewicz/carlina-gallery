@@ -95,12 +95,11 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	}
 	prioritizeFixtureMediaJob(t, ctx, pool, ingest.JobID)
 	capturedLocal := time.Date(2026, 8, 4, 12, 34, 56, 125_000_000, time.UTC)
-	capturedAt := time.Date(2026, 8, 4, 10, 34, 56, 125_000_000, time.UTC)
 	offset := int16(120)
 	inspector := fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{
 		Version:     media.InspectionVersion,
 		SourceWidth: 24, SourceHeight: 16, Width: 16, Height: 24, Orientation: 6,
-		CapturedAt: &capturedAt, CapturedLocal: &capturedLocal, CapturedOffsetMinutes: &offset,
+		CapturedLocal: &capturedLocal, CapturedOffsetMinutes: &offset,
 		Warnings: []string{"test_warning"},
 		Details:  photodetails.Details{Location: &photodetails.Location{Latitude: 50.05833333333333, Longitude: 19.9375, AltitudeM: new(250.3)}},
 	}}
@@ -118,28 +117,27 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 
 	var revisionState, inspectionVersion string
 	var sourceWidth, sourceHeight, width, height, orientation int
-	var storedCapturedAt time.Time
 	var storedCapturedLocal time.Time
 	var storedOffset int16
 	var warnings []string
 	if err := pool.QueryRow(ctx, `
 		SELECT state, source_width, source_height, width, height, orientation,
-			captured_at, captured_local, captured_offset_minutes,
+			captured_local, captured_offset_minutes,
 			inspection_version, inspection_warnings
 		FROM carlina.asset_revisions WHERE revision_id = $1::uuid
 	`, ingest.RevisionID).Scan(
 		&revisionState, &sourceWidth, &sourceHeight, &width, &height, &orientation,
-		&storedCapturedAt, &storedCapturedLocal, &storedOffset, &inspectionVersion, &warnings,
+		&storedCapturedLocal, &storedOffset, &inspectionVersion, &warnings,
 	); err != nil {
 		t.Fatalf("read completed revision: %v", err)
 	}
 	if revisionState != "ready" || sourceWidth != 24 || sourceHeight != 16 || width != 16 || height != 24 ||
 		orientation != 6 || inspectionVersion != media.InspectionVersion || storedOffset != 120 ||
-		!storedCapturedAt.Equal(capturedAt) || !storedCapturedLocal.Equal(capturedLocal) ||
+		!storedCapturedLocal.Equal(capturedLocal) ||
 		len(warnings) != 1 || warnings[0] != "test_warning" {
-		t.Fatalf("revision facts state=%s source=%dx%d display=%dx%d orientation=%d captured=%v/%v offset=%d version=%s warnings=%v",
+		t.Fatalf("revision facts state=%s source=%dx%d display=%dx%d orientation=%d captured=%v offset=%d version=%s warnings=%v",
 			revisionState, sourceWidth, sourceHeight, width, height, orientation,
-			storedCapturedAt, storedCapturedLocal, storedOffset, inspectionVersion, warnings)
+			storedCapturedLocal, storedOffset, inspectionVersion, warnings)
 	}
 	var sourceLongitude, sourceLatitude float64
 	if err := pool.QueryRow(ctx, `

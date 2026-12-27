@@ -220,10 +220,7 @@ func TestManagedInspectionLeaseRecoveryPostgreSQL(t *testing.T) {
 		if _, err = f.catalog.CompleteInspection(f.ctx, f.claimed.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}); !errors.Is(err, jobs.ErrLeaseLost) {
 			t.Fatalf("stale completion error=%v", err)
 		}
-		var facts int
-		if err = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM carlina.asset_revision_date_facts WHERE revision_id=$1::uuid`, f.upload.RevisionID).Scan(&facts); err != nil || facts != 0 {
-			t.Fatalf("stale attempt facts=%d,%v", facts, err)
-		}
+
 		if _, err = f.pool.Exec(f.ctx, `UPDATE carlina.jobs SET available_at=clock_timestamp() WHERE job_id=$1::uuid`, f.claimed.ID); err != nil {
 			t.Fatal(err)
 		}

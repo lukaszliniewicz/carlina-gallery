@@ -66,42 +66,12 @@ type Inspection struct {
 	Width        int
 	Height       int
 	Orientation  int
-	// CaptureDate is the one normalized DateTimeOriginal candidate extracted
-	// by this inspector. It intentionally contains no raw metadata value.
-	CaptureDate *CaptureDateCandidate
-	// CapturedAt, CapturedLocal, and CapturedOffsetMinutes mirror CaptureDate
-	// for the narrow existing worker contract. Catalog persistence treats
-	// CaptureDate as authoritative and accepts these only when an older test
-	// worker supplies no candidate at all.
-	CapturedAt            *time.Time
+	// CapturedLocal is what the clock of the camera showed. Its location means
+	// nothing.
 	CapturedLocal         *time.Time
 	CapturedOffsetMinutes *int16
 	Warnings              []string
 	Details               photodetails.Details
-}
-
-const (
-	CaptureDateRuleEXIFOriginalV1 = "exif-original-v1"
-
-	CaptureDateStatusResolved        = "resolved"
-	CaptureDateStatusUnresolvedLocal = "unresolved_local"
-	CaptureDateStatusRejected        = "rejected"
-
-	CaptureDateRejectionDateTimeInvalid = "capture_datetime_invalid"
-	CaptureDateRejectionOffsetInvalid   = "capture_offset_invalid"
-)
-
-// CaptureDateCandidate is a bounded, versioned outcome of one allowlisted
-// EXIF DateTimeOriginal parse. A local timestamp is deliberately a wall time:
-// it never carries a synthetic timezone. RejectionCode is bounded and never
-// contains the source metadata value.
-type CaptureDateCandidate struct {
-	RuleVersion   string
-	Status        string
-	CapturedLocal *time.Time
-	ResolvedAt    *time.Time
-	OffsetMinutes *int16
-	RejectionCode string
 }
 
 // InspectionError is safe to persist in a durable job. Message never includes
@@ -285,7 +255,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 			values[field] = value
 		}
 	}
-	captureDate, captureWarnings := parseCaptureMetadata(values)
+	clock, offset, captureWarnings := parseCaptureMetadata(values)
 	details, err := readDetails(inputPath, source, descriptor.Raw, headerFields, blocks)
 	if err != nil {
 		return Inspection{}, err
@@ -296,20 +266,16 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 	}
 
 	inspection := Inspection{
-		Version:      InspectionVersion,
-		SourceWidth:  width,
-		SourceHeight: height,
-		Width:        displayWidth,
-		Height:       displayHeight,
-		Orientation:  orientation,
-		CaptureDate:  captureDate,
-		Warnings:     normalizeInspectionWarnings(captureWarnings),
-		Details:      details,
-	}
-	if captureDate != nil {
-		inspection.CapturedAt = captureDate.ResolvedAt
-		inspection.CapturedLocal = captureDate.CapturedLocal
-		inspection.CapturedOffsetMinutes = captureDate.OffsetMinutes
+		Version:               InspectionVersion,
+		SourceWidth:           width,
+		SourceHeight:          height,
+		Width:                 displayWidth,
+		Height:                displayHeight,
+		Orientation:           orientation,
+		CapturedLocal:         clock,
+		CapturedOffsetMinutes: offset,
+		Warnings:              normalizeInspectionWarnings(captureWarnings),
+		Details:               details,
 	}
 	if source.Then != nil {
 		copied, err := os.Open(inputPath)

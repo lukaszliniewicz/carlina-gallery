@@ -32,11 +32,6 @@ type FolderOptions struct {
 	Cursor     string
 	Filter     CatalogFilter
 	Expression *CatalogExpression
-	// CaptureFactProjection is deliberately opt-in to preserve older browser
-	// folder-item decoders during a rolling server/UI deployment.
-	CaptureFactProjection   bool
-	CaptureFactProjectionV2 bool
-	CaptureFactProjectionV3 bool
 }
 
 type FolderPage struct {
@@ -163,7 +158,7 @@ func (catalog *BrowserCatalog) Folders(ctx context.Context, userID string, optio
 	if err != nil {
 		return FolderPage{}, err
 	}
-	entries, hasMore, err := catalog.folderEntries(ctx, transaction, userID, normalized.LibraryIDs, normalized.SourceID, normalized.Path, normalized.Filter, normalized.Expression, cursor, normalized.Limit, normalized.CaptureFactProjection, normalized.CaptureFactProjectionV2, normalized.CaptureFactProjectionV3)
+	entries, hasMore, err := catalog.folderEntries(ctx, transaction, userID, normalized.LibraryIDs, normalized.SourceID, normalized.Path, normalized.Filter, normalized.Expression, cursor, normalized.Limit)
 	if err != nil {
 		return FolderPage{}, err
 	}
@@ -186,12 +181,6 @@ func (catalog *BrowserCatalog) Folders(ctx context.Context, userID string, optio
 }
 
 func normalizeFolderOptions(options FolderOptions) (FolderOptions, error) {
-	if options.CaptureFactProjectionV3 {
-		options.CaptureFactProjectionV2 = true
-	}
-	if options.CaptureFactProjectionV2 {
-		options.CaptureFactProjection = true
-	}
 	if options.Limit == 0 {
 		options.Limit = 60
 	}
@@ -392,8 +381,7 @@ visible_source_assets AS (
 		library.name, revision.source_filename, revision.width, revision.height,
 		capture_effective.captured_at, asset.created_at,
 		capture_effective.captured_local, capture_effective.capture_provenance,
-		capture_effective.capture_timezone, capture_effective.precision,
-		capture_effective.offset_minutes,
+		capture_effective.precision, capture_effective.offset_minutes,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
 		filtered.source_id, filtered.kind, filtered.normalized_path
 	FROM filtered_authorized_source_assets AS filtered
@@ -531,8 +519,7 @@ visible_source_assets AS (
 		library.name, revision.source_filename, revision.width, revision.height,
 		capture_effective.captured_at, asset.created_at,
 		capture_effective.captured_local, capture_effective.capture_provenance,
-		capture_effective.capture_timezone, capture_effective.precision,
-		capture_effective.offset_minutes,
+		capture_effective.precision, capture_effective.offset_minutes,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
 		filtered.source_id, filtered.kind, filtered.normalized_path
 	FROM filtered_authorized_source_assets AS filtered
@@ -700,7 +687,6 @@ WHERE source_id = $3::text
 
 func (catalog *BrowserCatalog) folderEntries(ctx context.Context, transaction pgx.Tx, userID string,
 	libraryIDs []string, sourceID, path string, filter CatalogFilter, expression *CatalogExpression, cursor *folderCursor, limit int,
-	captureFactProjection, captureFactProjectionV2, captureFactProjectionV3 bool,
 ) ([]FolderEntry, bool, error) {
 	var rank any
 	var name, assetID any
@@ -739,9 +725,8 @@ all_entries AS (
 	SELECT 0 AS kind_rank, 'folder'::text AS kind, name, path, photo_count,
 		''::text AS asset_id, NULL::text AS revision_id, NULL::text AS library_id,
 		NULL::text AS library_name, NULL::text AS filename, NULL::integer AS width,
-		NULL::integer AS height, NULL::timestamptz AS captured_at,
-		NULL::timestamptz AS created_at, NULL::timestamp without time zone AS captured_local,
-		NULL::text AS capture_provenance, NULL::text AS capture_timezone, NULL::text AS precision,
+		NULL::integer AS height, NULL::timestamptz AS created_at, NULL::timestamp without time zone AS captured_local,
+		NULL::text AS capture_provenance, NULL::text AS precision,
 		NULL::smallint AS offset_minutes,
 		NULL::timestamptz AS sort_at
 	FROM folder_entries
@@ -749,12 +734,12 @@ all_entries AS (
 	SELECT 1 AS kind_rank, 'photo'::text AS kind, tail AS name,
 		normalized_path AS path, 0::bigint AS photo_count,
 		asset_id, revision_id, library_id, name AS library_name, source_filename, width, height,
-		captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
+		created_at, captured_local, capture_provenance, precision, offset_minutes, sort_at
 	FROM descendants
 	WHERE position('/' IN tail) = 0 AND tail <> ''
 )
 SELECT kind_rank, kind, name, path, photo_count, asset_id, revision_id, library_id, library_name,
-	filename, width, height, captured_at, created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at
+	filename, width, height, created_at, captured_local, capture_provenance, precision, offset_minutes, sort_at
 FROM all_entries
 WHERE $5::integer IS NULL
    OR (kind_rank, name, asset_id) > ($5::integer, $6::text, $7::text)
@@ -767,7 +752,7 @@ LIMIT $8
 	defer rows.Close()
 	entries := make([]FolderEntry, 0, limit+1)
 	for rows.Next() {
-		entry, err := scanFolderEntry(rows, captureFactProjection, captureFactProjectionV2, captureFactProjectionV3)
+		entry, err := scanFolderEntry(rows)
 		if err != nil {
 			return nil, false, err
 		}
@@ -786,7 +771,7 @@ LIMIT $8
 	return entries, hasMore, nil
 }
 
-func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjectionV2, captureFactProjectionV3 bool) (FolderEntry, error) {
+func scanFolderEntry(rows pgx.Rows) (FolderEntry, error) {
 	var (
 		kindRank            int
 		photoCount          int64
@@ -796,17 +781,12 @@ func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjection
 		libraryName         pgtype.Text
 		filename            pgtype.Text
 		width, height       pgtype.Int4
-		capturedAt          pgtype.Timestamptz
-		capturedLocal       pgtype.Timestamp
-		captureProvenance   pgtype.Text
-		captureTimezone     pgtype.Text
-		capturePrecision    pgtype.Text
-		captureOffset       pgtype.Int2
+		date                captureDate
 		createdAt, sortAt   pgtype.Timestamptz
 	)
 	if err := rows.Scan(&kindRank, &entry.Kind, &entry.Name, &entry.Path, &photoCount,
 		&assetID, &revisionID, &libraryID, &libraryName, &filename, &width, &height,
-		&capturedAt, &createdAt, &capturedLocal, &captureProvenance, &captureTimezone, &capturePrecision, &captureOffset, &sortAt); err != nil {
+		&createdAt, &date.local, &date.source, &date.precision, &date.offset, &sortAt); err != nil {
 		return FolderEntry{}, fmt.Errorf("scan folder entry: %w", err)
 	}
 	if kindRank == 0 && entry.Kind == "folder" {
@@ -822,31 +802,10 @@ func scanFolderEntry(rows pgx.Rows, captureFactProjection, captureFactProjection
 		Filename: filename.String, Width: int(width.Int32), Height: int(height.Int32), CreatedAt: createdAt.Time,
 		SortAt: sortAt.Time, DateBasis: timelineItemDateImportFallback, CaptureRank: 1,
 	}
-	if capturedAt.Valid {
-		captured := capturedAt.Time
-		item.CapturedAt = &captured
-		item.DateBasis = timelineItemDateCapture
-		item.CaptureRank = 0
+	if date.local.Valid {
+		item.DateBasis, item.CaptureRank = timelineItemDateCapture, 0
 	}
-	projectionAllowed := captureProvenance.Valid && captureFactProjectionAllowed(
-		captureProvenance.String, captureFactProjectionV2, captureFactProjectionV3,
-	)
-	if captureFactProjection && capturedLocal.Valid && projectionAllowed {
-		item.CapturedLocal = capturedLocal.Time.Format("2006-01-02T15:04:05.999999999")
-	}
-	if captureFactProjection && projectionAllowed {
-		item.CaptureProvenance = captureProvenance.String
-	}
-	if captureFactProjectionV2 && projectionAllowed && captureTimezone.Valid {
-		item.CaptureTimezone = captureTimezone.String
-	}
-	if captureFactProjectionV2 && projectionAllowed && capturePrecision.Valid {
-		item.CapturePrecision = capturePrecision.String
-	}
-	if captureFactProjectionV3 && projectionAllowed && captureOffset.Valid {
-		offset := captureOffset.Int16
-		item.CaptureOffsetMinutes = &offset
-	}
+	date.addTo(&item)
 	entry.Item = &item
 	return entry, nil
 }

@@ -311,13 +311,6 @@ func TestAttachSourceCacheRejectsRescanModifiedAtChangeBeforePublication(t *test
 		!after.InspectionJobNull || after.SourceJobState != string(jobs.StateRunning) {
 		t.Fatalf("stale modified-at source cache state = %+v", after)
 	}
-	var dateFactCount int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.asset_revision_date_facts
-		WHERE asset_id = $1::uuid
-	`, fixture.SourceAssetID).Scan(&dateFactCount); err != nil || dateFactCount != 0 {
-		t.Fatalf("stale modified-at date facts = %d, error=%v; want 0", dateFactCount, err)
-	}
 }
 
 func TestAttachSourceCacheLocksBindingBeforeRevocationGraph(t *testing.T) {

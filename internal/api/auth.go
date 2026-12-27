@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -470,4 +471,13 @@ func clearSecret(value []byte) {
 	for index := range value {
 		value[index] = 0
 	}
+}
+
+func decodeExactInt64(raw json.RawMessage) (int64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.ContainsAny(raw, ".eE") || bytes.Equal(raw, []byte("-0")) {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	return value, err == nil
 }

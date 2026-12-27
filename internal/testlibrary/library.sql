@@ -72,8 +72,7 @@ CREATE TEMP TABLE dropped_index ON COMMIT DROP AS
 SELECT index.indexrelid::regclass::text AS name, pg_get_indexdef(index.indexrelid) AS definition
 FROM pg_index AS index JOIN pg_class AS relation ON relation.oid = index.indrelid
 WHERE relation.relnamespace = 'carlina'::regnamespace AND relation.relname = ANY(ARRAY[
-        'assets', 'asset_revisions', 'blobs', 'jobs', 'previews', 'asset_revision_date_facts', 'asset_locations',
-        'capture_timezone_policy_results', 'source_assets', 'source_objects', 'source_materializations',
+        'assets', 'asset_revisions', 'blobs', 'jobs', 'previews', 'asset_locations', 'source_assets', 'source_objects', 'source_materializations',
         'source_folders', 'source_selection_decisions', 'user_tag_states', 'user_tag_revisions', 'user_tag_revision_members', 'photo_tags'])
     AND NOT EXISTS (SELECT FROM pg_constraint WHERE conindid = index.indexrelid)
     AND NOT EXISTS (SELECT FROM pg_depend WHERE refobjid = index.indexrelid);
@@ -180,11 +179,11 @@ UNION ALL
 SELECT import_id, 'source', 'source.materialize', 'succeeded', '{}', now() FROM photo WHERE kind <> 'uploaded';
 INSERT INTO carlina.asset_revisions (revision_id, asset_id, library_id, blob_id, revision_number, source_filename, source_modified_at,
     media_type, byte_length, sha256, state, width, height, source_width, source_height, orientation, inspection_version, inspected_at,
-    inspection_job_id, captured_at, captured_local, captured_offset_minutes)
-SELECT revision_id, asset_id, library_id, blob_id, 1, name, modified AT TIME ZONE 'UTC',
+    inspection_job_id, captured_local, captured_offset_minutes, name_date)
+SELECT revision_id, asset_id, library_id, blob_id, 1, name, CASE WHEN date_kind <> 'none' THEN modified AT TIME ZONE 'UTC' END,
     media_type, bytes, pg_temp.hash(n), 'ready', width, height, width, height, 1, 'library', now(),
-    reading_id, CASE date_kind WHEN 'offset' THEN (taken - interval '2 hours') AT TIME ZONE 'UTC' END,
-    CASE WHEN date_kind IN ('offset', 'local') THEN taken END, CASE date_kind WHEN 'offset' THEN 120 END
+    reading_id, CASE WHEN date_kind IN ('offset', 'local') THEN taken END, CASE date_kind WHEN 'offset' THEN 120 END,
+    CASE WHEN date_kind <> 'none' AND name LIKE 'IMG%' THEN taken END
 FROM photo, LATERAL (SELECT CASE WHEN n % 4 = 0 THEN 3000 ELSE 4000 END AS width, CASE WHEN n % 4 = 0 THEN 4000 ELSE 3000 END AS height) AS size
 ORDER BY revision_id;
 INSERT INTO carlina.source_objects (source_object_id, source_grant_id, connector_account_id, library_id, external_id, identity_kind,
@@ -204,26 +203,8 @@ INSERT INTO carlina.source_materializations (materialization_id, source_object_i
 SELECT pg_temp.id('fetched', n), file_id, source_id, file.version, asset_id, photo.library_id, import_id, 'cached', blob_id, revision_id, reading_id, now()
 FROM photo JOIN carlina.source_objects AS file ON file.source_object_id = photo.file_id ORDER BY 1;
 
--- Dates. The first two libraries have a time zone for cameras that know none.
-INSERT INTO carlina.asset_revision_date_facts (revision_id, asset_id, library_id, source, rule_version, status, confidence, captured_local, resolved_at, offset_minutes, precision)
-SELECT revision_id, asset_id, library_id, 'source', 'source-modified-v1', 'resolved', 'source_reported', NULL, modified AT TIME ZONE 'UTC', NULL, 'second'
-FROM photo WHERE date_kind <> 'none'
-UNION ALL
-SELECT revision_id, asset_id, library_id, 'exif', 'exif-original-v1', CASE date_kind WHEN 'offset' THEN 'resolved' ELSE 'unresolved_local' END, 'camera_reported',
-    taken, CASE date_kind WHEN 'offset' THEN (taken - interval '2 hours') AT TIME ZONE 'UTC' END, CASE date_kind WHEN 'offset' THEN 120 END, NULL
-FROM photo WHERE date_kind IN ('offset', 'local')
-UNION ALL
-SELECT revision_id, asset_id, library_id, 'filename', 'filename-date-v1', 'unresolved_local', 'filename_structured', taken, NULL, NULL, 'second'
-FROM photo WHERE date_kind <> 'none' AND name LIKE 'IMG%';
-INSERT INTO carlina.capture_timezone_policy_revisions (policy_revision_id, library_id, generation, canonical_zone, tzdata_version, resolver_version,
-    created_by_user_id, created_by_session_id, request_id, interpretation_scope)
-SELECT pg_temp.id('time zone', library.n), library_id, 1, 'Europe/Warsaw', '2026a', 'go-v1', user_id, session_id, 'library', 'exif-filename-v2'
-FROM library, person WHERE library.n < 3 AND person.n = 2;
-INSERT INTO carlina.capture_timezone_policy_states (library_id, generation, active_policy_revision_id)
-SELECT library_id, 1, pg_temp.id('time zone', n) FROM library WHERE n < 3;
-INSERT INTO carlina.capture_timezone_policy_results (policy_revision_id, fact_revision_id, asset_id, library_id, source, rule_version, status, captured_local, resolved_at, offset_seconds)
-SELECT pg_temp.id('time zone', library.n), revision_id, asset_id, library_id, source, rule_version, 'resolved', captured_local, captured_local AT TIME ZONE 'Europe/Warsaw', 3600
-FROM carlina.asset_revision_date_facts JOIN library USING (library_id) WHERE status = 'unresolved_local' AND library.n < 3;
+-- Corrected dates, and a time zone for the first two libraries.
+UPDATE carlina.libraries SET time_zone = 'Europe/Warsaw' WHERE library_id IN (SELECT library_id FROM library WHERE n < 3);
 INSERT INTO carlina.capture_date_correction_revisions (correction_revision_id, asset_id, library_id, generation, operation, observed_revision_id,
     captured_local, resolved_at, offset_minutes, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
 SELECT pg_temp.id('corrected date', photo.n), asset_id, library_id, 1, 'set', revision_id, taken - interval '1 year',

@@ -20,7 +20,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -61,6 +60,7 @@ type Dependencies struct {
 	Identity                identity.Service
 	FirstAdministrator      FirstAdministratorService
 	Admin                   identity.AdministrationService
+	TimeZones               identity.TimeZoneService
 	Onboarding              identity.OnboardingService
 	Nextcloud               nextcloud.Service
 	NextcloudSettings       NextcloudSettings
@@ -75,7 +75,6 @@ type Dependencies struct {
 	LibrarySearch           LibrarySearch
 	AISettings              AISettings
 	Uploads                 upload.Service
-	CaptureTimezone         capturetime.Service
 	CaptureDate             capturedate.Service
 	LocationAuthority       locationauthority.Service
 	Tags                    tags.Service
@@ -179,7 +178,6 @@ func New(dependencies Dependencies) http.Handler {
 			"gallery_enabled":                 dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":          dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
 			"browser_upload_enabled":          dependencies.Identity != nil && dependencies.Uploads != nil,
-			"capture_timezone_enabled":        dependencies.Identity != nil && dependencies.CaptureTimezone != nil,
 			"capture_date_correction_enabled": dependencies.Identity != nil && dependencies.CaptureDate != nil,
 			"location_authority_enabled":      dependencies.Identity != nil && dependencies.LocationAuthority != nil,
 			"taxonomy_tags_enabled":           dependencies.Identity != nil && dependencies.Tags != nil,
@@ -215,7 +213,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerLibrarySearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
-	registerCaptureTimezoneRoutes(mux, dependencies)
+	registerTimeZoneRoutes(mux, dependencies)
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
 	registerLocationAuthorityRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)
