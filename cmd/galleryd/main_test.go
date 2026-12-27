@@ -134,14 +134,7 @@ func TestRunDoctorRejectsMissingAndUnknownTargets(t *testing.T) {
 		{name: "jobs non-positive timeout", args: []string{"jobs", "--timeout", "0s"}, want: "must be positive"},
 		{name: "blank command", args: []string{"media", "--vips-command", "  "}, want: "must not be empty"},
 		{name: "missing LibRaw command value", args: []string{"media", "--libraw-capabilities-command"}, want: "flag needs an argument"},
-		{name: "invalid media suite", args: []string{"media", "--suite", "huge"}, want: "quick, release, or cohort"},
-		{name: "cohort low iterations", args: []string{"media", "--suite", "cohort", "--iterations", "0"}, want: "between 1 and 20"},
-		{name: "cohort high iterations", args: []string{"media", "--suite", "cohort", "--iterations", "21"}, want: "between 1 and 20"},
-		{name: "cohort flags require suite", args: []string{"media", "--suite", "quick", "--include-lightbox"}, want: "require --suite cohort"},
-		{name: "cohort raw flag requires suite", args: []string{"media", "--raw-fixture", "/private/input.nef"}, want: "require --suite cohort"},
-		{name: "cohort target profile requires suite", args: []string{"media", "--cohort-target-profile", "recommended"}, want: "--cohort-target-profile require --suite cohort"},
-		{name: "invalid cohort target profile", args: []string{"media", "--suite", "cohort", "--cohort-target-profile", "secret-profile"}, want: "--cohort-target-profile must be recommended or browsing-jpeg"},
-		{name: "browsing JPEG excludes lightbox", args: []string{"media", "--suite", "cohort", "--cohort-target-profile", "browsing-jpeg", "--include-lightbox"}, want: "--include-lightbox cannot be combined with --cohort-target-profile browsing-jpeg"},
+		{name: "invalid media suite", args: []string{"media", "--suite", "huge"}, want: "quick or release"},
 	}
 
 	for _, test := range tests {
@@ -150,35 +143,6 @@ func TestRunDoctorRejectsMissingAndUnknownTargets(t *testing.T) {
 			err := runDoctor(test.args, &bytes.Buffer{}, &bytes.Buffer{})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
-		})
-	}
-}
-
-func TestRunMediaDoctorCohortTargetProfileErrorsAreExact(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{
-			name: "invalid value",
-			args: []string{"media", "--suite", "cohort", "--cohort-target-profile", "private-profile"},
-			want: "--cohort-target-profile must be recommended or browsing-jpeg",
-		},
-		{
-			name: "browsing JPEG lightbox conflict",
-			args: []string{"media", "--suite", "cohort", "--cohort-target-profile", "browsing-jpeg", "--include-lightbox"},
-			want: "--include-lightbox cannot be combined with --cohort-target-profile browsing-jpeg",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := runDoctor(test.args, &bytes.Buffer{}, &bytes.Buffer{})
-			if err == nil || err.Error() != test.want {
-				t.Fatalf("error = %v, want %q", err, test.want)
 			}
 		})
 	}

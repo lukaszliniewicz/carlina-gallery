@@ -9,17 +9,17 @@ import (
 	"testing"
 )
 
-const validImageFactsJSON = `{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.5","width":120,"height":80,"bands":3,"pages":1,"icc_profile":true}`
+const validImageFactsJSON = `{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.8","width":120,"height":80,"bands":3,"pages":1,"icc_profile":true}`
 
 func TestParseImageFactsAcceptsClosedContractAndByteBoundary(t *testing.T) {
 	t.Parallel()
 	for _, contents := range []string{
 		validImageFactsJSON,
-		`{"icc_profile":false,"pages":1,"bands":8,"height":80,"width":120,"encoder_version":"vips-8.18.5","contract":"libvips-image-facts-v1"}`,
+		`{"icc_profile":false,"pages":1,"bands":8,"height":80,"width":120,"encoder_version":"vips-8.18.8","contract":"libvips-image-facts-v1"}`,
 		validImageFactsJSON + strings.Repeat(" ", 4096-len(validImageFactsJSON)),
 	} {
 		facts, err := parseImageFacts([]byte(contents))
-		if err != nil || facts.Width != 120 || facts.Height != 80 || facts.Pages != 1 || facts.EncoderVersion != "vips-8.18.5" {
+		if err != nil || facts.Width != 120 || facts.Height != 80 || facts.Pages != 1 || facts.EncoderVersion != "vips-8.18.8" {
 			t.Fatalf("parseImageFacts(%d bytes) = %+v, %v", len(contents), facts, err)
 		}
 	}
@@ -33,7 +33,7 @@ func TestParseImageFactsRejectsMissingNullAndWrongTypes(t *testing.T) {
 		wrong string
 	}{
 		{key: "contract", value: `"libvips-image-facts-v1"`, wrong: "1"},
-		{key: "encoder_version", value: `"vips-8.18.5"`, wrong: "false"},
+		{key: "encoder_version", value: `"vips-8.18.8"`, wrong: "false"},
 		{key: "width", value: "120", wrong: `"120"`},
 		{key: "height", value: "80", wrong: "80.0"},
 		{key: "bands", value: "3", wrong: "[]"},
@@ -72,7 +72,7 @@ func TestParseImageFactsRejectsContractDriftAndUnboundedFacts(t *testing.T) {
 		"duplicate":            strings.Replace(validImageFactsJSON, `"width":120`, `"width":120,"width":120`, 1),
 		"escaped duplicate":    strings.Replace(validImageFactsJSON, `"width":120`, `"width":120,"\u0077idth":120`, 1),
 		"contract":             strings.Replace(validImageFactsJSON, "libvips-image-facts-v1", "libvips-image-facts-v2", 1),
-		"version":              strings.Replace(validImageFactsJSON, "vips-8.18.5", "vips-8.18.6", 1),
+		"version":              strings.Replace(validImageFactsJSON, "vips-8.18.8", "8.18.8", 1),
 		"zero width":           strings.Replace(validImageFactsJSON, `"width":120`, `"width":0`, 1),
 		"negative height":      strings.Replace(validImageFactsJSON, `"height":80`, `"height":-1`, 1),
 		"integer overflow":     strings.Replace(validImageFactsJSON, `"width":120`, `"width":999999999999999999999999`, 1),
@@ -195,7 +195,7 @@ func TestDerivativeFactsRetainSourceOutputAndProfileChecks(t *testing.T) {
 		{name: "output recipe width", mode: "decode", replaceFrom: `"width":100`, replaceTo: `"width":101`, want: "media.derivative_dimensions"},
 		{name: "output recipe height", mode: "decode", replaceFrom: `"height":67`, replaceTo: `"height":101`, want: "media.derivative_dimensions"},
 		{name: "output profile", mode: "decode", replaceFrom: `"icc_profile":true`, replaceTo: `"icc_profile":false`, want: "media.derivative_profile"},
-		{name: "output version drift", mode: "decode", replaceFrom: "vips-8.18.5", replaceTo: "vips-8.18.6", want: "media.tool_invalid"},
+		{name: "malformed output version", mode: "decode", replaceFrom: "vips-8.18.8", replaceTo: "8.18.8", want: "media.tool_invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base := &batchCommandRunner{}

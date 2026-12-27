@@ -10,11 +10,10 @@ import (
 )
 
 const (
-	imageFactsContract       = "libvips-image-facts-v1"
-	jpegCropRenderContract   = "libvips-jpeg-crop-render-v1"
-	imageFactsEncoderVersion = "vips-8.18.5"
-	maximumImageFactsBytes   = 4096
-	maximumImageFactsAxis    = 2147483647
+	imageFactsContract     = "libvips-image-facts-v1"
+	jpegCropRenderContract = "libvips-jpeg-crop-render-v1"
+	maximumImageFactsBytes = 4096
+	maximumImageFactsAxis  = 2147483647
 )
 
 type imageFacts struct {
@@ -78,7 +77,7 @@ func parseImageFacts(contents []byte) (imageFacts, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return invalid()
 	}
-	if facts.Contract != imageFactsContract || facts.EncoderVersion != imageFactsEncoderVersion ||
+	if facts.Contract != imageFactsContract || !safeVIPSVersion.MatchString(facts.EncoderVersion) ||
 		facts.Width < 1 || facts.Height < 1 || facts.Width > maximumImageFactsAxis || facts.Height > maximumImageFactsAxis ||
 		facts.Bands < 1 || facts.Bands > 8 || facts.Pages != 1 {
 		return invalid()

@@ -74,7 +74,7 @@ func runArgs(args []string, build buildinfo.Info, stdout io.Writer, stderr io.Wr
 	showVersion := flags.Bool("version", false, "print build information and exit")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: galleryd [--version]")
-		fmt.Fprintln(stderr, "       galleryd doctor media [--json] [--suite quick|release|cohort] [--iterations 1..20] [--raw-fixture ABSOLUTE_FILE] [--include-lightbox] [--cohort-target-profile recommended|browsing-jpeg] [--vips-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--timeout DURATION]")
+		fmt.Fprintln(stderr, "       galleryd doctor media [--json] [--suite quick|release] [--vips-command PATH] [--libraw-capabilities-command PATH] [--icc-profile PATH] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd doctor database [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd doctor jobs [--json] [--timeout DURATION]")
 		fmt.Fprintln(stderr, "       galleryd doctor embeddings [--json] [--timeout DURATION]")
@@ -196,11 +196,7 @@ func runMediaDoctor(args []string, stdout io.Writer, stderr io.Writer) error {
 	jsonOutput := flags.Bool("json", false, "write the report as JSON")
 	vipsCommand := flags.String("vips-command", "vips", "libvips command path")
 	libRawCapabilitiesCommand := flags.String("libraw-capabilities-command", "", "private LibRaw capabilities command path")
-	suite := flags.String("suite", media.DoctorSuiteRelease, "probe suite: quick, release, or cohort")
-	iterations := flags.Int("iterations", 3, "cohort iterations (1..20)")
-	rawFixture := flags.String("raw-fixture", "", "cohort-only absolute RAW fixture path")
-	includeLightbox := flags.Bool("include-lightbox", false, "cohort-only: include the 1440-pixel lightbox target")
-	cohortTargetProfile := flags.String("cohort-target-profile", media.CohortTargetProfileRecommended, "cohort targets: recommended or browsing-jpeg")
+	suite := flags.String("suite", media.DoctorSuiteRelease, "probe suite: quick or release")
 	iccProfile := flags.String("icc-profile", "", "bounded sRGB ICC profile path; release suite auto-discovers common system profiles")
 	timeout := flags.Duration("timeout", 5*time.Minute, "overall probe timeout")
 	if err := flags.Parse(args); err != nil {
@@ -212,26 +208,8 @@ func runMediaDoctor(args []string, stdout io.Writer, stderr io.Writer) error {
 	if strings.TrimSpace(*vipsCommand) == "" {
 		return fmt.Errorf("--vips-command must not be empty")
 	}
-	if *suite != media.DoctorSuiteQuick && *suite != media.DoctorSuiteRelease && *suite != media.DoctorSuiteCohort {
-		return fmt.Errorf("--suite must be quick, release, or cohort")
-	}
-	if !media.ValidCohortTargetProfile(*cohortTargetProfile) {
-		return fmt.Errorf("--cohort-target-profile must be recommended or browsing-jpeg")
-	}
-	cohortOnly := false
-	flags.Visit(func(current *flag.Flag) {
-		if current.Name == "iterations" || current.Name == "raw-fixture" || current.Name == "include-lightbox" || current.Name == "cohort-target-profile" {
-			cohortOnly = true
-		}
-	})
-	if *suite != media.DoctorSuiteCohort && cohortOnly {
-		return fmt.Errorf("--iterations, --raw-fixture, --include-lightbox, and --cohort-target-profile require --suite cohort")
-	}
-	if *suite == media.DoctorSuiteCohort && *cohortTargetProfile == media.CohortTargetProfileBrowsingJPEG && *includeLightbox {
-		return fmt.Errorf("--include-lightbox cannot be combined with --cohort-target-profile browsing-jpeg")
-	}
-	if *suite == media.DoctorSuiteCohort && !media.ValidCohortIterations(*iterations) {
-		return fmt.Errorf("--iterations must be between 1 and 20 for --suite cohort")
+	if *suite != media.DoctorSuiteQuick && *suite != media.DoctorSuiteRelease {
+		return fmt.Errorf("--suite must be quick or release")
 	}
 	if *timeout <= 0 {
 		return fmt.Errorf("--timeout must be positive")
@@ -245,10 +223,6 @@ func runMediaDoctor(args []string, stdout io.Writer, stderr io.Writer) error {
 		Timeout:                   *timeout,
 		Suite:                     *suite,
 		ICCProfile:                *iccProfile,
-		CohortIterations:          *iterations,
-		CohortRawFixture:          *rawFixture,
-		CohortIncludeLightbox:     *includeLightbox,
-		CohortTargetProfile:       *cohortTargetProfile,
 	})
 
 	if *jsonOutput {

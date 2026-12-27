@@ -361,7 +361,7 @@ func TestVIPSDerivativeBatchFusesJPEGCoversIntoSixCommands(t *testing.T) {
 		if index == 0 {
 			wantHeight = 67
 		}
-		if output.Width != wantWidth || output.Height != wantHeight || output.EncoderVersion != expectedVIPSVersion ||
+		if output.Width != wantWidth || output.Height != wantHeight || output.EncoderVersion != testVIPSVersion ||
 			output.MediaType != "image/jpeg" || output.ProfileSHA256 != transformer.profileDigest || reader.reads != readsAfterStage {
 			t.Fatalf("Transform(%d) output=%+v source reads=%d", index, output, reader.reads)
 		}
@@ -482,7 +482,7 @@ func TestVIPSDerivativeFusedJPEGRejectsInvalidNativeResultsAndCleansUp(t *testin
 		nativeError, cancel  bool
 	}{
 		{name: "malformed facts", from: `"bands":3`, to: `"unexpected":3`, want: "media.tool_invalid"},
-		{name: "wrong version", from: "vips-8.18.5", to: "vips-8.18.6", want: "media.tool_invalid"},
+		{name: "malformed version", from: "vips-8.18.8", to: "8.18.8", want: "media.tool_invalid"},
 		{name: "missing ICC", from: `"icc_profile":true`, to: `"icc_profile":false`, want: "media.derivative_profile"},
 		{name: "oversized dimensions", from: `"width":80`, to: `"width":101`, want: "media.derivative_dimensions"},
 		{name: "native error", nativeError: true, want: "media.derivative_encode"},
@@ -708,7 +708,7 @@ func TestVIPSDerivativeDirectJPEGContainUsesThreeCommands(t *testing.T) {
 	}
 	outputFacts := runner.commands[2].args
 	if outputFacts[3] != "1024" || outputFacts[4] != "100" || outputFacts[5] != "100" ||
-		output.EncoderVersion != "vips-8.18.5" || reader.reads != readsAfterStage {
+		output.EncoderVersion != "vips-8.18.8" || reader.reads != readsAfterStage {
 		t.Fatalf("output facts=%v encoder=%q source reads=%d, want %d", outputFacts, output.EncoderVersion, reader.reads, readsAfterStage)
 	}
 	if err := output.Reader.Close(); err != nil {
@@ -986,7 +986,7 @@ func (runner *batchCommandRunner) Run(ctx context.Context, command string, args 
 			if err := os.WriteFile(args[16], []byte("encoded output"), 0o600); err != nil {
 				return nil, err
 			}
-			return []byte(`{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.5","width":` +
+			return []byte(`{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.8","width":` +
 				strconv.Itoa(width) + `,"height":` + strconv.Itoa(height) + `,"bands":3,"pages":1,"icc_profile":true}`), nil
 		}
 		if len(args) != 7 || args[0] != "--image-facts-json-v1" || !filepath.IsAbs(args[6]) {
@@ -1022,7 +1022,7 @@ func (runner *batchCommandRunner) Run(ctx context.Context, command string, args 
 		if width > maximumWidth || height > maximumHeight {
 			return nil, errors.New("image facts geometry bound exceeded")
 		}
-		return []byte(`{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.5","width":` +
+		return []byte(`{"contract":"libvips-image-facts-v1","encoder_version":"vips-8.18.8","width":` +
 			strconv.Itoa(width) + `,"height":` + strconv.Itoa(height) + `,"bands":3,"pages":1,"icc_profile":true}`), nil
 	}
 	if len(args) == 0 {
