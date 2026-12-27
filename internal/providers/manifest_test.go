@@ -64,7 +64,7 @@ func TestOptionalModelTransportsRequireLiteralLoopback(t *testing.T) {
 func TestDeploymentManifestExampleUsesVerifiedProfiles(t *testing.T) {
 	t.Parallel()
 
-	document, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd",
+	document, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples",
 		"embedding-providers.json.example"))
 	if err != nil {
 		t.Fatalf("read deployment manifest example: %v", err)
@@ -331,7 +331,7 @@ func testManifest(endpoint string, kind search.ProviderKind) Manifest {
 
 func loadStandaloneExample(t *testing.T, filename string) Manifest {
 	t.Helper()
-	manifest, err := LoadManifest(filepath.Join("..", "..", "deploy", "systemd", filename))
+	manifest, err := LoadManifest(filepath.Join("..", "..", "docs", "examples", filename))
 	if err != nil {
 		t.Fatalf("strict load/normalize %s: %v", filename, err)
 	}
@@ -344,7 +344,7 @@ func loadStandaloneExample(t *testing.T, filename string) Manifest {
 func TestCPUOnlyExamplePreservesQualifiedReference(t *testing.T) {
 	t.Parallel()
 	cpu := loadStandaloneExample(t, "embedding-providers.cpu.json.example")
-	combined, err := LoadManifest(filepath.Join("..", "..", "deploy", "systemd", "embedding-providers.json.example"))
+	combined, err := LoadManifest(filepath.Join("..", "..", "docs", "examples", "embedding-providers.json.example"))
 	if err != nil {
 		t.Fatal(err)
 	}

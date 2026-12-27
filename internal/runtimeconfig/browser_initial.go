@@ -49,7 +49,7 @@ func (service *Service) StageBrowserRuntimeInitial(ctx context.Context, actorUse
 
 // initialBrowserRuntimeVertexDocument is intentionally a closed profile rather
 // than a browser-provided provider document. Its semantic content is kept in
-// lockstep with deploy/systemd/embedding-providers.json.example and converted
+// lockstep with docs/examples/embedding-providers.json.example and converted
 // through the usual runtime-document canonicalizer before persistence.
 func initialBrowserRuntimeVertexDocument(secretSlotID string) (settings.CanonicalDocument, error) {
 	manifest := providers.Manifest{

@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/iccprofile"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimecontract"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
 	"golang.org/x/sys/unix"
 )
 
@@ -147,7 +147,7 @@ func captureRuntimeArtifacts(ctx context.Context, opts RuntimeArtifactOptions, c
 	if err := c.configure(opts); err != nil {
 		return "", errRuntimeArtifacts
 	}
-	c.record("carlina-native-artifact-proof", "v1", runtimecontract.MediaStackIdentity)
+	c.record("carlina-native-artifact-proof", "v1", mediaruntime.MediaStackIdentity)
 	c.record(append([]string{"environment"}, nativeRuntimeEnvironment()...)...)
 	c.record("loader-environment", "LD_LIBRARY_PATH="+c.libraryPath)
 	if err := c.preload(); err != nil {
@@ -237,7 +237,7 @@ func (c *artifactCapture) configure(opts RuntimeArtifactOptions) error {
 	bin := filepath.Dir(opts.VIPSCommand)
 	stack := filepath.Dir(bin)
 	root := filepath.Dir(stack)
-	if filepath.Base(root) != "prefix" || filepath.Base(bin) != "bin" || filepath.Base(stack) != runtimecontract.MediaStackIdentity ||
+	if filepath.Base(root) != "prefix" || filepath.Base(bin) != "bin" || filepath.Base(stack) != mediaruntime.MediaStackIdentity ||
 		opts.VIPSCommand != filepath.Join(bin, "carlina-vips") ||
 		opts.VIPSHeaderCommand != filepath.Join(bin, "carlina-vipsheader") ||
 		opts.LibRawCapabilitiesCommand != filepath.Join(bin, "carlina-libraw-capabilities") {
@@ -252,7 +252,7 @@ func (c *artifactCapture) configure(opts RuntimeArtifactOptions) error {
 		return errRuntimeArtifacts
 	}
 	c.prefix = canonical
-	c.vipsRoot = filepath.Join(canonical, runtimecontract.MediaStackIdentity)
+	c.vipsRoot = filepath.Join(canonical, mediaruntime.MediaStackIdentity)
 	c.lookups = append(c.lookups, artifactLookup{path: root, canonical: canonical, version: version})
 	c.libraryPath = strings.Join([]string{
 		filepath.Join(c.vipsRoot, "lib/x86_64-linux-gnu"),

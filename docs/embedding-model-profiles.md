@@ -11,8 +11,8 @@ Connecting it neither downloads the model nor starts processing photos.
 
 | Model | Kind of connection | Template |
 |---|---|---|
-| Qwen3-VL-Embedding 2B | `llama_cpp`: the `/embeddings` address of llama.cpp | [Qwen](../deploy/systemd/embedding-profile.qwen-vulkan.json.example) |
-| EmbeddingGemma 2 | `openai_multimodal`: `/v1/embeddings` with images | [EmbeddingGemma 2](../deploy/systemd/embedding-profile.gemma2-vulkan.json.example) |
+| Qwen3-VL-Embedding 2B | `llama_cpp`: the `/embeddings` address of llama.cpp | [Qwen](examples/embedding-profile.qwen-vulkan.json.example) |
+| EmbeddingGemma 2 | `openai_multimodal`: `/v1/embeddings` with images | [EmbeddingGemma 2](examples/embedding-profile.gemma2-vulkan.json.example) |
 | Another image model | One of the two above | Start from the closest template |
 
 Both named models have only had short tests with a small set of photos. An

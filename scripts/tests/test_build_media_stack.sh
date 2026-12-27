@@ -7,7 +7,7 @@ readonly TEST_DIR
 REPOSITORY_ROOT="$(CDPATH='' cd -- "${TEST_DIR}/../.." && pwd)"
 readonly REPOSITORY_ROOT
 readonly BUILD_SCRIPT="${REPOSITORY_ROOT}/scripts/build-media-stack.sh"
-readonly MEDIA_WORKER_UNIT="${REPOSITORY_ROOT}/deploy/systemd/carlina-gallery-media-worker.service"
+readonly COMPOSE_FILE="${REPOSITORY_ROOT}/dev/compose.yaml"
 readonly PRIVATE_VIPS_BIN="/opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin"
 
 CARLINA_MEDIA_STACK_ROOT=/srv/nc-gallery/derivatives/never-consume \
@@ -153,6 +153,7 @@ if grep --extended-regexp --quiet 'CARLINA_MEDIA_STACK_ROOT|STACK_ROOT|/srv/nc-g
   exit 1
 fi
 
-grep --fixed-strings --quiet -- "--vips-command ${PRIVATE_VIPS_BIN}/carlina-vips" "${MEDIA_WORKER_UNIT}"
-grep --fixed-strings --quiet -- "--vipsheader-command ${PRIVATE_VIPS_BIN}/carlina-vipsheader" "${MEDIA_WORKER_UNIT}"
+for command in carlina-vips carlina-vipsheader carlina-libraw-capabilities; do
+  grep --line-regexp --fixed-strings --quiet -- "      - ${PRIVATE_VIPS_BIN}/${command}" "${COMPOSE_FILE}"
+done
 printf 'build-media-stack invariants passed\n'

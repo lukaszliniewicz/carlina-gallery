@@ -17,7 +17,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimecontract"
 )
 
 const (
@@ -117,7 +116,7 @@ func runMediaRuntimeStage(args []string, stdout io.Writer, stderr io.Writer) err
 	profile, err := repository.StageProfile(ctx, mediaruntime.Actor{
 		UserID: strings.TrimSpace(*actorUserID), RequestID: mediaRuntimeStageRequestID,
 	}, mediaruntime.ProfileInput{
-		MediaStackIdentity: runtimecontract.MediaStackIdentity,
+		MediaStackIdentity: mediaruntime.MediaStackIdentity,
 		Limits:             limits,
 	})
 	if err != nil {
@@ -468,7 +467,7 @@ func normalizeMediaRuntimeValidation(profileID string, report media.DoctorReport
 		artifactDigest = ""
 	}
 	return mediaruntime.ValidationInput{
-		ProfileID: profileID, ExpectedMediaStackIdentity: runtimecontract.MediaStackIdentity,
+		ProfileID: profileID, ExpectedMediaStackIdentity: mediaruntime.MediaStackIdentity,
 		Status: status, Facts: facts, ArtifactDigest: artifactDigest,
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mediaruntime"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimecontract"
 )
 
 func TestNormalizeMediaRuntimeValidationRequiresExactReleaseFacts(t *testing.T) {
@@ -31,7 +30,7 @@ func TestNormalizeMediaRuntimeValidationRequiresExactReleaseFacts(t *testing.T) 
 	if input.Status != "ok" || !input.Facts.ReleaseSuiteSuccess || !input.Facts.RAWQualified {
 		t.Fatalf("normalized input = %+v, want successful closed facts", input)
 	}
-	if input.ExpectedMediaStackIdentity != runtimecontract.MediaStackIdentity {
+	if input.ExpectedMediaStackIdentity != mediaruntime.MediaStackIdentity {
 		t.Fatalf("stack identity = %q, want fixed runtime contract identity", input.ExpectedMediaStackIdentity)
 	}
 	encoded, err := json.Marshal(projectMediaRuntimeValidation(mediaruntime.Validation{
