@@ -35,7 +35,7 @@ const (
 
 func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
 		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
@@ -837,6 +837,11 @@ func exerciseSelectionActivation50000(t *testing.T, ctx context.Context, pool *p
 		t.Fatalf("dense activation candidate already has %d decisions before activation", candidateDecisionsBefore)
 	}
 
+	// Statistics from just before the activation are the worst case: they know
+	// every object and no decision of the new policy.
+	if _, err := pool.Exec(ctx, "ANALYZE carlina.source_objects, carlina.source_selection_decisions"); err != nil {
+		t.Fatal(err)
+	}
 	activationStarted := time.Now()
 	activation, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.ID, policy.Policy.ID,
 		"dense-dav-activation-50k")
@@ -850,8 +855,10 @@ func exerciseSelectionActivation50000(t *testing.T, ctx context.Context, pool *p
 	}
 	t.Logf("selection_activation_50k elapsed_ms=%d evaluated=%d included=%d excluded=%d rules=128",
 		elapsed.Milliseconds(), activation.Evaluation.Evaluated, activation.Evaluation.Included, activation.Evaluation.Excluded)
-	if elapsed > 15*time.Second {
-		t.Fatalf("dense 50k successful activation took %s, want at most 15s", elapsed)
+	// A shared machine with the race detector needs about 15 seconds. A plan that
+	// compares everything with everything needs minutes.
+	if elapsed > 30*time.Second {
+		t.Fatalf("dense 50k successful activation took %s, want at most 30s", elapsed)
 	}
 	wantEvaluation := SelectionEvaluation{
 		Included: qualifiedObjects, Excluded: targetObjects - qualifiedObjects,
