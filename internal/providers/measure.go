@@ -78,12 +78,13 @@ func Measure(ctx context.Context, config ProviderConfig, credential []byte) (Spa
 	}
 	space.AttestationSHA256 = vectorFingerprint(text)
 	space.AttestationImageSHA256 = vectorFingerprint(image)
+	space.Reference = &Reference{Text: text, Image: image}
 	if err := normalizeSpace(config.Key, config.Kind, &space); err != nil {
 		return SpaceConfig{}, err
 	}
 	// Asking again shows whether the answers are stable enough to recognise the
 	// model by, and whether another picture makes a difference.
-	if err := probeAttestation(ctx, runtime, space); err != nil {
+	if _, err := probeAttestation(ctx, runtime, space, false); err != nil {
 		var refused *ProviderError
 		if errors.As(err, &refused) && refused.Code == "provider.attestation_mismatch" {
 			return SpaceConfig{}, &ProviderError{Code: "provider.unstable_answers", Err: ErrProviderResponse}

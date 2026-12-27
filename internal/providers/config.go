@@ -52,9 +52,14 @@ type SpaceConfig struct {
 	DocumentInstruction string          `json:"document_instruction,omitempty"`
 	// AttestationText is a fixed, non-sensitive canary embedded during a health
 	// probe. It binds otherwise mutable remote model aliases to a known output.
+	// The hashes belong to the identity of the vectors and match the answers
+	// only on the processor that they were computed on.
 	AttestationText        string `json:"attestation_text,omitempty"`
 	AttestationSHA256      string `json:"attestation_sha256,omitempty"`
 	AttestationImageSHA256 string `json:"attestation_image_sha256,omitempty"`
+	// Reference holds the answers that the model gave when it was connected.
+	// Later answers have to be close to them.
+	Reference *Reference `json:"reference,omitempty"`
 
 	preprocessingDigest string
 	definitionDigest    string
