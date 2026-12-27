@@ -116,10 +116,6 @@ func knownInitialBaselineLifecycleAction(action initialBaselineLifecycleAction) 
 	}
 }
 
-func runInitialBaselineSystemctl(ctx context.Context, action initialBaselineLifecycleAction, timeout time.Duration, execute func(context.Context, *exec.Cmd) error) error {
-	return runInitialBaselineSystemctlUnits(ctx, runtimecontract.InitialBaselineLifecycleUnits(), action, timeout, execute)
-}
-
 func runInitialBaselineSystemctlFor(ctx context.Context, document setup.InstallationDocument, action initialBaselineLifecycleAction, timeout time.Duration, execute func(context.Context, *exec.Cmd) error) error {
 	units, err := runtimecontract.InitialBaselineLifecycleUnitsFor(document)
 	if err != nil {
@@ -160,10 +156,6 @@ func runInitialBaselineCommand(_ context.Context, command *exec.Cmd) error {
 		return errors.New("systemctl unavailable")
 	}
 	return command.Run()
-}
-
-func initialBaselineSystemctlArgs(action initialBaselineLifecycleAction) ([]string, bool) {
-	return initialBaselineSystemctlArgsForUnits(runtimecontract.InitialBaselineLifecycleUnits(), action)
 }
 
 func initialBaselineSystemctlArgsForUnits(units []string, action initialBaselineLifecycleAction) ([]string, bool) {
