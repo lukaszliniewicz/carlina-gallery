@@ -17,9 +17,7 @@ reviews:
   review_status: true
   collapse_walkthrough: true
   auto_review:
-    enabled: true
-    auto_incremental_review: false
-    drafts: false
+    enabled: false
 
   # Generated files.
   path_filters:
