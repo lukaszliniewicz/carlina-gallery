@@ -14,7 +14,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 type embeddingDoctorReport struct {
@@ -56,35 +55,19 @@ func runEmbeddingDoctor(args []string, stdout io.Writer, stderr io.Writer) error
 	defer stop()
 	ctx, cancel := context.WithTimeout(rootContext, *timeout)
 	defer cancel()
-	dependencies, err := openRuntimeDependencies(ctx, cfg, jobs.Options{})
+	dependencies, err := openEmbeddingDependencies(ctx, cfg, jobs.Options{})
 	if err != nil {
 		return err
 	}
 	defer dependencies.Close()
-	snapshot, err := dependencies.resolver.Resolve(ctx)
-	if errors.Is(err, settings.ErrInactive) {
-		return errEmbeddingRuntimeInactive
-	}
+	results, err := dependencies.ai.CheckAll(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("check the AI providers: %w", err)
 	}
-	spaces, err := dependencies.search.ListSpaces(ctx)
-	if err != nil {
-		return fmt.Errorf("list embedding spaces: %w", err)
+	if len(results) == 0 {
+		return errors.New("no AI provider is connected: an administrator can connect one in the settings")
 	}
-	report := embeddingDoctorReport{CheckedAt: time.Now().UTC(), Spaces: make([]providers.ProbeResult, 0, len(spaces))}
-	for _, space := range spaces {
-		result := snapshot.Registry.Probe(ctx, space)
-		report.Spaces = append(report.Spaces, result)
-		problem := ""
-		if !result.Healthy {
-			problem = "provider_failed"
-		}
-		if err := dependencies.search.RecordSpaceProbe(ctx, space.ID,
-			result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest, problem); err != nil {
-			return fmt.Errorf("record embedding space probe: %w", err)
-		}
-	}
+	report := embeddingDoctorReport{CheckedAt: time.Now().UTC(), Spaces: results}
 	if *jsonOutput {
 		if err := writeJSON(stdout, report); err != nil {
 			return fmt.Errorf("write embeddings doctor JSON: %w", err)

@@ -1,3 +1,4 @@
+// Package settings keeps what an administrator edits in the web interface.
 package settings
 
 import (
@@ -5,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,8 +16,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 )
 
-// Records keeps what an administrator edits in the web interface: one record
-// per topic, in effect as soon as it is saved.
+// ErrForbidden means that the person is not, or is no longer, a signed-in administrator.
+var ErrForbidden = errors.New("settings operation is not permitted")
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// Records holds one record per topic, in effect as soon as it is saved.
 type Records struct {
 	pool *pgxpool.Pool
 }
@@ -61,44 +69,109 @@ func readRecord(ctx context.Context, database rowQuerier, topic, lock string, ta
 	return nil
 }
 
-// Write replaces the record of a topic. The audit entry names the topic and
-// leaves out the value, which can hold a private address.
-func (records *Records) Write(ctx context.Context, actor Actor, topic string, record any) error {
-	return records.WriteWith(ctx, actor, topic, record, func(context.Context, pgx.Tx) error { return nil })
+// Version grows with every save of a topic. It is 0 before the first one.
+func (records *Records) Version(ctx context.Context, topic string) (int64, error) {
+	var version int64
+	err := records.pool.QueryRow(ctx, `
+		SELECT COALESCE(max(version), 0) FROM carlina.settings WHERE topic = $1`, topic).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("read the version of the %s settings: %w", topic, err)
+	}
+	return version, nil
 }
 
-// WriteWith is Write for a setting that other tables depend on: what change
-// does is saved together with the record, or not at all. The row of the record
-// is locked before change runs. Change may run more than once.
-func (records *Records) WriteWith(ctx context.Context, actor Actor, topic string, record any,
-	change func(context.Context, pgx.Tx) error,
+// Write replaces the record of a topic.
+func (records *Records) Write(ctx context.Context, actor Actor, topic string, record any) error {
+	return records.Change(ctx, actor, topic, func(context.Context, pgx.Tx, []byte) (any, error) {
+		return record, nil
+	})
+}
+
+// Change replaces the record of a topic by what the callback makes of the
+// current one, an empty object before the first save. Other saves of the topic
+// wait meanwhile. The callback can use the transaction for tables that have to
+// agree with the record, and runs again when the transaction has to be repeated.
+// The audit entry names the topic and leaves out the value, which can hold a
+// private address.
+func (records *Records) Change(ctx context.Context, actor Actor, topic string,
+	change func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error),
 ) error {
-	value, err := json.Marshal(record)
-	if err != nil {
-		return fmt.Errorf("encode %s settings: %w", topic, err)
-	}
-	_, err = database.Retry(ctx, func() (struct{}, error) {
+	_, err := database.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, pgx.BeginFunc(ctx, records.pool, func(transaction pgx.Tx) error {
-			if err := requireAdminLocked(ctx, transaction, actor.UserID); err != nil {
-				return err
-			}
-			if err := requireCurrentAdministratorSessionLocked(ctx, transaction, actor.UserID, actor.SessionID); err != nil {
+			if err := requireAdministrator(ctx, transaction, actor); err != nil {
 				return err
 			}
 			if _, err := transaction.Exec(ctx, `
-				INSERT INTO carlina.settings (topic, value, updated_by)
-				VALUES ($1, $2, $3::uuid)
-				ON CONFLICT (topic) DO UPDATE
-				SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = statement_timestamp()`,
-				topic, value, actor.UserID); err != nil {
-				return fmt.Errorf("save %s settings: %w", topic, err)
+				INSERT INTO carlina.settings (topic, value) VALUES ($1, '{}') ON CONFLICT (topic) DO NOTHING`,
+				topic); err != nil {
+				return fmt.Errorf("prepare %s settings: %w", topic, err)
 			}
-			if err := change(ctx, transaction); err != nil {
+			var current []byte
+			if err := transaction.QueryRow(ctx, `
+				SELECT value FROM carlina.settings WHERE topic = $1 FOR UPDATE`, topic).Scan(&current); err != nil {
+				return fmt.Errorf("lock %s settings: %w", topic, err)
+			}
+			record, err := change(ctx, transaction, current)
+			if err != nil {
 				return err
 			}
-			return insertAuditWithSession(ctx, transaction, actor.UserID, actor.SessionID,
-				"settings.changed", "settings", topic, actor.RequestID, map[string]any{})
+			value, err := json.Marshal(record)
+			if err != nil {
+				return fmt.Errorf("encode %s settings: %w", topic, err)
+			}
+			if _, err := transaction.Exec(ctx, `
+				UPDATE carlina.settings
+				SET value = $2, version = version + 1, updated_by = $3::uuid, updated_at = statement_timestamp()
+				WHERE topic = $1`, topic, value, actor.UserID); err != nil {
+				return fmt.Errorf("save %s settings: %w", topic, err)
+			}
+			if _, err := transaction.Exec(ctx, `
+				INSERT INTO carlina.audit_events (
+					actor_user_id, actor_session_id, event_type, subject_type, subject_id, outcome, request_id, details
+				) VALUES ($1::uuid, $2::uuid, 'settings.changed', 'settings', $3, 'success', NULLIF($4, ''), '{}')`,
+				actor.UserID, actor.SessionID, topic, auditRequestID(actor.RequestID)); err != nil {
+				return fmt.Errorf("record settings audit event: %w", err)
+			}
+			return nil
 		})
 	})
 	return err
+}
+
+// requireAdministrator holds the account and the session until the end of the
+// transaction, so that nobody loses the role or signs out in the middle of it.
+func requireAdministrator(ctx context.Context, transaction pgx.Tx, actor Actor) error {
+	if !uuidPattern.MatchString(actor.UserID) || !uuidPattern.MatchString(actor.SessionID) {
+		return ErrForbidden
+	}
+	var authRevision int64
+	err := transaction.QueryRow(ctx, `
+		SELECT auth_revision FROM carlina.users
+		WHERE user_id = $1::uuid AND state = 'active' AND system_role = 'admin'
+		FOR SHARE`, actor.UserID).Scan(&authRevision)
+	if err == nil {
+		err = transaction.QueryRow(ctx, `
+			SELECT auth_revision FROM carlina.sessions
+			WHERE session_id = $1::uuid AND user_id = $2::uuid AND auth_revision = $3 AND revoked_at IS NULL
+				AND idle_expires_at > clock_timestamp() AND absolute_expires_at > clock_timestamp()
+			FOR SHARE`, actor.SessionID, actor.UserID, authRevision).Scan(&authRevision)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrForbidden
+	}
+	if err != nil {
+		return fmt.Errorf("authorize settings administrator: %w", err)
+	}
+	return nil
+}
+
+func auditRequestID(value string) string {
+	value = strings.TrimSpace(value)
+	if !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\t") {
+		return ""
+	}
+	if runes := []rune(value); len(runes) > 128 {
+		value = string(runes[:128])
+	}
+	return value
 }

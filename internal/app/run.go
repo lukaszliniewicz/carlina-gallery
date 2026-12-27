@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
@@ -34,9 +35,9 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/smartalbums"
@@ -45,7 +46,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
-	"golang.org/x/sync/errgroup"
 )
 
 // Run starts galleryd and blocks until the context is cancelled or the HTTP
@@ -112,9 +112,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var searchResultPool api.SearchResultTransactionPool
 	var searchResultCatalog api.SearchResultTimelineCatalog
 	var embeddingAdministration search.AdministrationService
-	var embeddingRepository *search.Repository
-	var embeddingRuntimeResolver *runtimeconfig.Resolver
-	var runtimeSettingsService *runtimeconfig.Service
+	var aiSettings *aisettings.Service
 	var uploadService upload.Service
 	var captureTimezoneService capturetime.Service
 	var captureDateService capturedate.Service
@@ -211,19 +209,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare photo surface preferences repository: %w", photoSurfacePreferencesErr)
 		}
 		photoSurfacePreferencesService = photoSurfacePreferencesRepository
-		settingsRepository, settingsErr := settings.NewRepository(pool, credentialCipher)
-		if settingsErr != nil {
-			return fmt.Errorf("prepare runtime settings repository: %w", settingsErr)
-		}
-		runtimeResolver, resolverErr := runtimeconfig.NewResolver(settingsRepository, runtimeconfig.AdapterContract)
-		if resolverErr != nil {
-			return fmt.Errorf("prepare active embedding runtime: %w", resolverErr)
-		}
-		// Settings that cannot be used must not keep the gallery from starting: an
-		// administrator can put them right in the running app.
-		if _, err := runtimeResolver.Registry(ctx); err != nil {
-			logger.Error("search by meaning is off because its settings cannot be used", "error", err)
-		}
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
 		if catalogErr != nil {
@@ -237,10 +222,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		analysisService, analysisErr = analysis.NewService(analysisRepository, browserCatalog)
 		if analysisErr != nil {
 			return fmt.Errorf("prepare analysis service: %w", analysisErr)
-		}
-		directAnalysisService, analysisErr = analysis.NewDirectService(analysisRepository, analysisService, runtimeResolver, logger)
-		if analysisErr != nil {
-			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
 		}
 		smartAlbumsRepository, smartAlbumsErr := smartalbums.NewRepositoryWithCatalog(pool, browserCatalog)
 		if smartAlbumsErr != nil {
@@ -317,21 +298,26 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if searchErr != nil {
 			return fmt.Errorf("prepare semantic-search repository: %w", searchErr)
 		}
-		runtimeSettingsService, searchErr = runtimeconfig.NewService(settingsRepository, searchRepository, runtimeconfig.AdapterContract)
-		if searchErr != nil {
-			return fmt.Errorf("prepare runtime settings service: %w", searchErr)
+		aiSettings = aisettings.New(pool, credentialCipher, searchRepository)
+		// Settings that cannot be used must not keep the gallery from starting: an
+		// administrator can put them right in the running app.
+		if _, err := aiSettings.Registry(ctx); err != nil {
+			logger.Error("search by meaning is off because its settings cannot be used", "error", err)
 		}
 		// Health is intentionally fail-closed across an API-process restart. The
 		// checks run asynchronously so a slow provider cannot delay the listener.
 		if searchErr = searchRepository.MarkSpacesUnverified(ctx); searchErr != nil {
 			return fmt.Errorf("reset embedding provider health: %w", searchErr)
 		}
-		semanticSearchService, searchErr = search.NewService(searchRepository, runtimeResolver)
+		directAnalysisService, analysisErr = analysis.NewDirectService(analysisRepository, analysisService, aiSettings, logger)
+		if analysisErr != nil {
+			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
+		}
+		semanticSearchService, searchErr = search.NewService(searchRepository, aiSettings)
 		if searchErr != nil {
 			return fmt.Errorf("prepare semantic-search service: %w", searchErr)
 		}
-		embeddingRuntimeResolver = runtimeResolver
-		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository, runtimeResolver)
+		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository, aiSettings)
 		if resultErr != nil {
 			return fmt.Errorf("prepare Search result repository: %w", resultErr)
 		}
@@ -340,7 +326,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultPool = pool
 		searchResultCatalog = browserCatalog
 		embeddingAdministration = searchRepository
-		embeddingRepository = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
 		nextcloudSettings = chosenNextcloud
 		nextcloudServers, nextcloudErr := nextcloud.NewServers(chosenNextcloud, cfg.NextcloudRequestTimeout)
@@ -451,13 +436,12 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			<-purgeCleanupDone
 		}()
 	}
-	if embeddingRuntimeResolver != nil && embeddingRepository != nil {
+	if aiSettings != nil {
 		probeContext, probeCancel := context.WithCancel(context.Background())
 		probeDone := make(chan struct{})
 		go func() {
 			defer close(probeDone)
-			runEmbeddingProbeLoop(probeContext, embeddingRepository, embeddingRuntimeResolver,
-				cfg.EmbeddingProbeInterval, logger)
+			runAIProviderChecks(probeContext, aiSettings, cfg.EmbeddingProbeInterval, logger)
 		}()
 		defer func() {
 			probeCancel()
@@ -510,7 +494,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			SearchResultScopes: searchResultScopes, SearchResultPool: searchResultPool,
 			SearchResultCatalog: searchResultCatalog, EmbeddingAdmin: embeddingAdministration,
 
-			RuntimeSettings: runtimeSettingsService,
+			AISettings: aiSettings,
 
 			Uploads:           uploadService,
 			CaptureTimezone:   captureTimezoneService,
@@ -586,103 +570,33 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	return nil
 }
 
-type embeddingProbeRepository interface {
-	ListSpaces(context.Context) ([]search.Space, error)
-	RecordSpaceProbe(context.Context, string, string, string, string) error
+type aiProviderChecker interface {
+	CheckAll(context.Context) ([]providers.ProbeResult, error)
 }
 
-func probeEmbeddingProviderSnapshot(ctx context.Context, repository embeddingProbeRepository,
-	snapshot runtimeconfig.Snapshot, logger *slog.Logger,
-) error {
-	spaces, err := repository.ListSpaces(ctx)
-	if err != nil {
-		return err
-	}
-	group, groupContext := errgroup.WithContext(ctx)
-	group.SetLimit(2)
-	for _, space := range spaces {
-		space := space
-		group.Go(func() error {
-			result := snapshot.Registry.Probe(groupContext, space)
-			problem := ""
+// runAIProviderChecks tries the connected providers now and then every interval.
+// A provider that somebody connects in between was tested when it was saved.
+func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		results, err := checker.CheckAll(ctx)
+		if err != nil && ctx.Err() == nil {
+			logger.Error("check the AI providers", "error", err)
+		}
+		for _, result := range results {
 			if result.Healthy {
-				logger.Debug("embedding provider probe succeeded", "provider", result.ProviderKey,
+				logger.Debug("AI provider works", "provider", result.ProviderKey,
 					"kind", result.Kind, "dimension", result.Dimension, "latency_ms", result.LatencyMS)
-			} else {
-				problem = "provider_failed"
-				logger.Warn("embedding provider probe failed", "provider", result.ProviderKey,
+			} else if result.Code != "" {
+				logger.Warn("AI provider does not work", "provider", result.ProviderKey,
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}
-			return repository.RecordSpaceProbe(groupContext, space.ID,
-				result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest, problem)
-		})
-	}
-	return group.Wait()
-}
-
-const embeddingRuntimeObservationInterval = 5 * time.Second
-
-func runEmbeddingProbeLoop(ctx context.Context, repository *search.Repository,
-	resolver startupRuntimeResolver, interval time.Duration, logger *slog.Logger,
-) {
-	healthTicker := time.NewTicker(interval)
-	defer healthTicker.Stop()
-	authorityTicker := time.NewTicker(embeddingRuntimeObservationInterval)
-	defer authorityTicker.Stop()
-	runEmbeddingProbeLoopTicks(ctx, repository, resolver, healthTicker.C, authorityTicker.C, logger)
-}
-
-// runEmbeddingProbeLoopTicks keeps authority observation and provider probing in
-// one sequential loop. The observed generation records an attempted cycle, not
-// provider health: same-generation retries belong to the configured health tick.
-func runEmbeddingProbeLoopTicks(ctx context.Context, repository embeddingProbeRepository,
-	resolver startupRuntimeResolver, healthTicks, authorityTicks <-chan time.Time, logger *slog.Logger,
-) {
-	var observedGeneration int64
-	cycle := func(periodic bool) {
-		snapshot, err := resolver.Resolve(ctx)
-		if errors.Is(err, settings.ErrInactive) {
-			observedGeneration = 0
-			return
 		}
-		if err != nil || snapshot.ActivationGeneration < 1 || snapshot.Registry == nil {
-			// Five-second observations must not turn an unavailable runtime into a
-			// repeated error stream. Preserve the bounded health-cycle report.
-			if periodic {
-				logEmbeddingProbeCycleError(ctx, logger, search.ErrEmbeddingUnavailable)
-			}
-			return
-		}
-		if !periodic && snapshot.ActivationGeneration == observedGeneration {
-			return
-		}
-		observedGeneration = snapshot.ActivationGeneration
-		logEmbeddingProbeCycleError(ctx, logger, probeEmbeddingProviderSnapshot(ctx, repository, snapshot, logger))
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	cycle(true)
-	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-healthTicks:
-			cycle(true)
-		case <-authorityTicks:
-			cycle(false)
+		case <-ticker.C:
 		}
-	}
-}
-
-func logEmbeddingProbeCycleError(ctx context.Context, logger *slog.Logger, err error) {
-	if err == nil || ctx.Err() != nil {
-		return
-	}
-	if errors.Is(err, search.ErrConflict) {
-		logger.Debug("an embedding provider was changed during its health cycle")
-	} else {
-		logger.Error("embedding provider health cycle failed", "error", err)
 	}
 }
 
@@ -879,10 +793,4 @@ func runManagedPurgeCleanupLoop(ctx context.Context, cleaner managedPurgeConfirm
 			runPass()
 		}
 	}
-}
-
-// startupRuntimeResolver keeps the startup decision independently testable
-// without making resolver implementation details part of app's public API.
-type startupRuntimeResolver interface {
-	Resolve(context.Context) (runtimeconfig.Snapshot, error)
 }

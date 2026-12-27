@@ -19,7 +19,7 @@ func TestHTTPRejectionHintsAreClosedAndRedacted(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 	defer server.Close()
-	err := providerJSONRequest(context.Background(), newProviderHTTPClient(time.Second), http.MethodGet, server.URL, "secret-token", nil, nil)
+	err := providerJSONRequest(context.Background(), newProviderHTTPClient(ProviderConfig{timeout: time.Second}), http.MethodGet, server.URL, "secret-token", nil, nil)
 	var p *ProviderError
 	if !errors.As(err, &p) || p.Code != "provider.request_rejected" || p.HTTPStatus != 400 {
 		t.Fatalf("provider error mismatch")
@@ -57,7 +57,7 @@ func TestRejectionHintsMalformedOversizedAndStatusWhitelist(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"status":"INVALID_ARGUMENT","message":"quota`+strings.Repeat("x", 65536)+`"}}`)
 	}))
 	defer server.Close()
-	err := providerJSONRequest(context.Background(), newProviderHTTPClient(time.Second), http.MethodGet, server.URL, "", nil, nil)
+	err := providerJSONRequest(context.Background(), newProviderHTTPClient(ProviderConfig{timeout: time.Second}), http.MethodGet, server.URL, "", nil, nil)
 	var p *ProviderError
 	if !errors.As(err, &p) {
 		t.Fatal("missing provider error")

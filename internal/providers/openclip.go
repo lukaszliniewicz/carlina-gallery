@@ -42,29 +42,12 @@ type openCLIPEmbeddingResponse struct {
 	} `json:"data"`
 }
 
-func newOpenCLIPAdapter(config ProviderConfig) (adapter, string, error) {
-	bearer := ""
-	var err error
-	if config.APIKeyFile != "" {
-		bearer, err = readSecretLine(config.APIKeyFile)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	identity := bearerCredentialIdentity(config, bearer)
-	return &openCLIPAdapter{client: newProviderHTTPClient(config.timeout), bearer: bearer}, identity, nil
-}
-
-func newOpenCLIPAdapterFromBearer(config ProviderConfig, material []byte) (adapter, string, error) {
-	bearer, err := normalizeBearerCredentialMaterial(material)
+func newOpenCLIPAdapter(config ProviderConfig, credential []byte) (adapter, string, error) {
+	bearer, identity, err := bearerCredential(config.Kind, credential)
 	if err != nil {
 		return nil, "", err
 	}
-	identity := bearerCredentialIdentityBytes(config, bearer)
-	// The HTTP header API necessarily retains this one string copy for the
-	// lifetime of the adapter. The mutable source buffer is wiped by
-	// NewRegistryWithCredentials before it returns.
-	return &openCLIPAdapter{client: newProviderHTTPClient(config.timeout), bearer: string(bearer)}, identity, nil
+	return &openCLIPAdapter{client: newProviderHTTPClient(config), bearer: bearer}, identity, nil
 }
 
 func (adapter *openCLIPAdapter) probe(ctx context.Context, provider ProviderConfig,
@@ -75,13 +58,14 @@ func (adapter *openCLIPAdapter) probe(ctx context.Context, provider ProviderConf
 		provider.Endpoint+"/v1/models", adapter.bearer, nil, &response); err != nil {
 		return 0, err
 	}
+	names := make([]string, 0, len(response.Models))
 	for _, model := range response.Models {
 		if model.ID == space.ModelID && model.Revision == space.ModelRevision {
 			return model.Dimension, nil
 		}
+		names = append(names, model.ID)
 	}
-	return 0, &ProviderError{Code: "provider.model_unavailable", Retryable: false,
-		Err: ErrProviderUnavailable}
+	return 0, modelNotFound(names)
 }
 
 func (adapter *openCLIPAdapter) embedImage(ctx context.Context, provider ProviderConfig,

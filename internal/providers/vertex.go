@@ -10,11 +10,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -81,30 +80,17 @@ type vertexEmbeddingResponse struct {
 	Truncated bool `json:"truncated"`
 }
 
-func newVertexAdapter(config ProviderConfig) (adapter, string, error) {
-	credential, err := loadVertexCredential(config.CredentialFile)
-	if err != nil {
-		return nil, "", err
-	}
-	return newVertexAdapterForCredential(config, credential)
-}
-
-func newVertexAdapterFromMaterial(config ProviderConfig, material []byte) (adapter, string, error) {
-	if len(material) < 2 || len(material) > 128<<10 {
-		return nil, "", errors.New("Vertex credential material is outside its size bounds")
+func newVertexAdapter(config ProviderConfig, material []byte) (adapter, string, error) {
+	if len(material) < 2 || len(material) > 16_000 {
+		return nil, "", fmt.Errorf("%w: it is outside its size bounds", ErrInvalidCredential)
 	}
 	credential, err := parseVertexCredential(material)
 	if err != nil {
 		return nil, "", err
 	}
-	return newVertexAdapterForCredential(config, credential)
-}
-
-func newVertexAdapterForCredential(config ProviderConfig, credential vertexCredential) (adapter, string, error) {
-	identity := vertexCredentialIdentity(credential)
 	return &vertexAdapter{
-		client: newProviderHTTPClient(config.timeout), credential: credential, now: time.Now,
-	}, identity, nil
+		client: newProviderHTTPClient(config), credential: credential, now: time.Now,
+	}, vertexCredentialIdentity(credential), nil
 }
 
 func vertexCredentialIdentity(credential vertexCredential) string {
@@ -114,77 +100,33 @@ func vertexCredentialIdentity(credential vertexCredential) string {
 		[]byte(credential.PrivateKeyID), publicKey)
 }
 
-func loadVertexCredential(path string) (vertexCredential, error) {
-	contents, err := readProtectedFile(path, 128<<10)
-	if err != nil {
-		return vertexCredential{}, err
-	}
-	defer clear(contents)
-	return parseVertexCredential(contents)
-}
-
 func parseVertexCredential(contents []byte) (vertexCredential, error) {
 	var document vertexCredentialFile
 	if err := json.Unmarshal(contents, &document); err != nil {
-		return vertexCredential{}, errors.New("Vertex credential material is not valid JSON")
+		return vertexCredential{}, fmt.Errorf("%w: it is not valid JSON", ErrInvalidCredential)
 	}
 	if document.Type != "service_account" || !googleProjectPattern.MatchString(document.ProjectID) ||
 		!strings.Contains(document.ClientEmail, "@") || len(document.ClientEmail) > 320 ||
 		document.PrivateKeyID == "" || len(document.PrivateKeyID) > 256 || document.TokenURI != googleTokenURI {
-		return vertexCredential{}, errors.New("Vertex credential material has invalid service-account metadata")
+		return vertexCredential{}, fmt.Errorf("%w: it has invalid service-account metadata", ErrInvalidCredential)
 	}
 	block, _ := pem.Decode([]byte(document.PrivateKey))
 	if block == nil || block.Type != "PRIVATE KEY" {
-		return vertexCredential{}, errors.New("Vertex credential material has an invalid private key")
+		return vertexCredential{}, fmt.Errorf("%w: it has an invalid private key", ErrInvalidCredential)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	clear(block.Bytes)
 	if err != nil {
-		return vertexCredential{}, errors.New("Vertex credential material has an invalid private key")
+		return vertexCredential{}, fmt.Errorf("%w: it has an invalid private key", ErrInvalidCredential)
 	}
 	privateKey, ok := parsed.(*rsa.PrivateKey)
 	if !ok || privateKey.N.BitLen() < 2048 {
-		return vertexCredential{}, errors.New("Vertex credential material private key must be RSA-2048 or stronger")
+		return vertexCredential{}, fmt.Errorf("%w: its private key must be RSA-2048 or stronger", ErrInvalidCredential)
 	}
 	return vertexCredential{
 		ProjectID: document.ProjectID, ClientEmail: document.ClientEmail,
 		PrivateKeyID: document.PrivateKeyID, PrivateKey: privateKey,
 	}, nil
-}
-
-func readProtectedFile(path string, maximum int64) ([]byte, error) {
-	pathInfo, err := os.Lstat(path)
-	if err != nil {
-		return nil, errors.New("inspect provider credential reference")
-	}
-	if pathInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("provider credential reference must not be a symbolic link")
-	}
-	if !pathInfo.Mode().IsRegular() || pathInfo.Size() < 2 || pathInfo.Size() > maximum || pathInfo.Mode().Perm()&0007 != 0 {
-		return nil, errors.New("provider credential reference must be a bounded non-world-accessible regular file")
-	}
-	file, info, err := openProviderRegularReference(path, pathInfo)
-	if err != nil {
-		if errors.Is(err, errProviderReferenceNotRegular) {
-			return nil, errors.New("provider credential reference must be a bounded non-world-accessible regular file")
-		}
-		if errors.Is(err, errProviderReferenceChanged) {
-			return nil, errors.New("provider credential reference changed while opening")
-		}
-		return nil, errors.New("open provider credential reference")
-	}
-	defer file.Close()
-	if !info.Mode().IsRegular() || info.Size() < 2 || info.Size() > maximum || info.Mode().Perm()&0007 != 0 {
-		return nil, errors.New("provider credential reference must be a bounded non-world-accessible regular file")
-	}
-	contents, err := readBoundedProviderContents(file, maximum)
-	if err != nil {
-		if errors.Is(err, errProviderReferenceOversized) {
-			return nil, errors.New("provider credential reference exceeds its size limit")
-		}
-		return nil, errors.New("read provider credential reference")
-	}
-	return contents, nil
 }
 
 func (adapter *vertexAdapter) probe(ctx context.Context, provider ProviderConfig,
@@ -271,16 +213,16 @@ func (adapter *vertexAdapter) accessToken(ctx context.Context) (string, error) {
 	request.Header.Set("User-Agent", "carlina-gallery-embedding/1")
 	response, err := adapter.client.Do(request)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "", &ProviderError{Code: "provider.timeout", Retryable: true, Err: err}
-		}
-		return "", &ProviderError{Code: "provider.authentication", Retryable: true,
-			Err: ErrProviderUnavailable}
+		return "", transportError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-		return "", &ProviderError{Code: "provider.authentication", Retryable: response.StatusCode >= 500,
+		if response.StatusCode >= 500 {
+			return "", &ProviderError{Code: "provider.remote_error", HTTPStatus: response.StatusCode,
+				Retryable: true, Err: ErrProviderUnavailable}
+		}
+		return "", &ProviderError{Code: "provider.authentication", Retryable: false,
 			Err: ErrProviderUnavailable}
 	}
 	var tokenResponse struct {

@@ -4,16 +4,12 @@ package identity
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
@@ -47,16 +43,6 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		_, _ = pool.Exec(cleanupContext, `
-			UPDATE carlina.installation
-			SET runtime_configuration_activation_generation = 0,
-				runtime_configuration_revision_id = NULL,
-				runtime_configuration_digest = NULL,
-				runtime_configuration_definition_set_digest = NULL
-			WHERE singleton`)
-		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.runtime_configuration_activations WHERE actor_user_id IN (SELECT user_id FROM carlina.users WHERE username IN ($1, $2))`, username, otherUsername)
-		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.runtime_configuration_validations WHERE created_by IN (SELECT user_id FROM carlina.users WHERE username IN ($1, $2))`, username, otherUsername)
-		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.runtime_configuration_revisions WHERE created_by IN (SELECT user_id FROM carlina.users WHERE username IN ($1, $2))`, username, otherUsername)
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.libraries WHERE library_key = $1`, initialLibraryKey)
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.audit_events WHERE request_id LIKE $1`, requestPrefix+"%")
 		_, _ = pool.Exec(cleanupContext, `DELETE FROM carlina.users WHERE username IN ($1, $2)`, username, otherUsername)
@@ -200,14 +186,18 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("revoked SkipInitialLibraryAI() = %v, want unauthenticated", err)
 	}
 
-	activateRuntimeForInitialOnboardingProgress(t, ctx, pool, admin.ID)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO carlina.embedding_provider_profiles (provider_key, kind, display_name, config_digest, state)
+		VALUES ('onboarding-test', 'openclip', 'Onboarding test', repeat('a', 64), 'active')`); err != nil {
+		t.Fatal(err)
+	}
 	status, err = repository.InitialOnboardingStatus(ctx, sessionOne)
 	if err != nil || status != (InitialOnboardingStatus{AIActive: true}) {
-		t.Fatalf("active-runtime onboarding status = %+v, %v; want derived active only", status, err)
+		t.Fatalf("onboarding status with a provider = %+v, %v; want derived active only", status, err)
 	}
 	activeReplay, err := repository.SkipInitialLibraryAI(ctx, sessionTwo, requestPrefix+"-active-skip")
 	if err != nil || activeReplay != (InitialOnboardingStatus{AIActive: true}) {
-		t.Fatalf("active-runtime SkipInitialLibraryAI() = %+v, %v; want derived active only", activeReplay, err)
+		t.Fatalf("SkipInitialLibraryAI() with a provider = %+v, %v; want derived active only", activeReplay, err)
 	}
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.audit_events
@@ -215,7 +205,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if skipAudits != 1 {
-		t.Fatalf("active-runtime skip produced audit count %d, want no new skip record", skipAudits)
+		t.Fatalf("skipping with a provider produced audit count %d, want no new skip record", skipAudits)
 	}
 
 	if _, err := pool.Exec(ctx, `UPDATE carlina.users SET auth_revision = auth_revision + 1 WHERE user_id = $1::uuid`, admin.ID); err != nil {
@@ -223,62 +213,5 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	}
 	if _, err := repository.InitialOnboardingStatus(ctx, sessionTwo); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("stale InitialOnboardingStatus() = %v, want unauthenticated", err)
-	}
-}
-
-func activateRuntimeForInitialOnboardingProgress(t *testing.T, ctx context.Context, pool *pgxpool.Pool, actorUserID string) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	canonicalDocument := `{"domain":"initial-onboarding-progress-test"}`
-	secretMaterialSetDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(`{"domain":"carlina.runtime-secret-material-set.v1","materials":[]}`)))
-	definitionSetDigest := strings.Repeat("a", 64)
-	var revisionID, revisionDigest, storedSecretMaterialSetDigest string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.runtime_configuration_revisions (
-			schema_version, document, canonical_document, document_digest,
-			secret_material_set_digest, created_by
-		) VALUES (
-			1, $1::jsonb, $1, encode(sha256(convert_to($1::text, 'UTF8')), 'hex'), $2, $3::uuid
-		) RETURNING revision_id::text, document_digest, secret_material_set_digest
-	`, canonicalDocument, secretMaterialSetDigest, actorUserID).Scan(&revisionID, &revisionDigest, &storedSecretMaterialSetDigest); err != nil {
-		t.Fatal(err)
-	}
-	var validationID int64
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.runtime_configuration_validations (
-			revision_id, revision_digest, secret_material_set_digest, definition_set_digest,
-			adapter_build, status, safe_details, created_by
-		) VALUES ($1::uuid, $2, $3, $4, 'onboarding-test', 'ok', '{"code":"test"}'::jsonb, $5::uuid)
-		RETURNING validation_id
-	`, revisionID, revisionDigest, storedSecretMaterialSetDigest, definitionSetDigest, actorUserID).Scan(&validationID); err != nil {
-		t.Fatal(err)
-	}
-	var generation int64
-	if err := transaction.QueryRow(ctx, `SELECT COALESCE(max(activation_generation), 0) + 1 FROM carlina.runtime_configuration_activations`).Scan(&generation); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.runtime_configuration_activations (
-			activation_generation, validation_id, revision_id, revision_digest,
-			secret_material_set_digest, definition_set_digest, actor_user_id
-		) VALUES ($1, $2, $3::uuid, $4, $5, $6, $7::uuid)
-	`, generation, validationID, revisionID, revisionDigest, storedSecretMaterialSetDigest, definitionSetDigest, actorUserID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.installation
-		SET runtime_configuration_activation_generation = $1,
-			runtime_configuration_revision_id = $2::uuid,
-			runtime_configuration_digest = $3,
-			runtime_configuration_definition_set_digest = $4
-		WHERE singleton`, generation, revisionID, revisionDigest, definitionSetDigest); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
 	}
 }

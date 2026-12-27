@@ -35,7 +35,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/smartalbums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -75,7 +74,7 @@ type Dependencies struct {
 	SearchResultPool        SearchResultTransactionPool
 	SearchResultCatalog     SearchResultTimelineCatalog
 	EmbeddingAdmin          search.AdministrationService
-	RuntimeSettings         RuntimeSettingsService
+	AISettings              AISettings
 	Uploads                 upload.Service
 	CaptureTimezone         capturetime.Service
 	CaptureDate             capturedate.Service
@@ -187,7 +186,6 @@ func New(dependencies Dependencies) http.Handler {
 			"source_management_enabled":               dependencies.Identity != nil && dependencies.Sources != nil,
 			"gallery_enabled":                         dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":                  dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
-			"runtime_settings_enabled":                dependencies.Identity != nil && dependencies.RuntimeSettings != nil,
 			"browser_upload_enabled":                  dependencies.Identity != nil && dependencies.Uploads != nil,
 			"capture_timezone_enabled":                dependencies.Identity != nil && dependencies.CaptureTimezone != nil,
 			"capture_date_correction_enabled":         dependencies.Identity != nil && dependencies.CaptureDate != nil,
@@ -222,7 +220,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerGalleryRoutes(mux, dependencies)
 	registerSearchResultRoutes(mux, dependencies)
 	registerSemanticSearchRoutes(mux, dependencies)
-	registerRuntimeSettingsRoutes(mux, dependencies)
+	registerAISettingsRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
 	registerCaptureTimezoneRoutes(mux, dependencies)
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
@@ -253,18 +251,6 @@ func New(dependencies Dependencies) http.Handler {
 	handler = recoverPanics(dependencies.Logger, handler)
 	handler = requestIDs(handler)
 	return handler
-}
-
-// RuntimeSettingsService is the deliberately narrow browser-facing runtime
-// settings contract. It prevents HTTP handlers from reaching raw revisions,
-// documents, credential slots, or credential material in settings.
-type RuntimeSettingsService interface {
-	BrowserStatus(context.Context, string, string) (runtimeconfig.BrowserStatus, error)
-	BrowserRevision(context.Context, string, string, string) (runtimeconfig.BrowserRevision, error)
-	StageBrowserRuntimeInitial(context.Context, string, string, string, []byte, string) (runtimeconfig.BrowserRevision, error)
-	StageBrowser(context.Context, string, string, runtimeconfig.BrowserStageInput, string) (runtimeconfig.BrowserRevision, error)
-	ValidateBrowser(context.Context, string, string, string, string) (runtimeconfig.BrowserValidationResult, error)
-	ActivateBrowser(context.Context, string, string, int64, string, int64, string, string) (runtimeconfig.BrowserActivationResult, error)
 }
 
 type contextKey string

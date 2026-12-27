@@ -1,0 +1,202 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
+)
+
+type stubAISettings struct {
+	provider  aisettings.Provider
+	err       error
+	calls     []string
+	actor     settings.Actor
+	connected aisettings.NewProvider
+	changed   aisettings.ProviderChange
+}
+
+func (stub *stubAISettings) Providers(context.Context) ([]aisettings.Provider, error) {
+	stub.calls = append(stub.calls, "list")
+	return []aisettings.Provider{stub.provider}, stub.err
+}
+
+func (stub *stubAISettings) Connect(_ context.Context, actor settings.Actor, input aisettings.NewProvider) (aisettings.Provider, error) {
+	stub.calls, stub.actor, stub.connected = append(stub.calls, "connect"), actor, input
+	return stub.provider, stub.err
+}
+
+func (stub *stubAISettings) Change(_ context.Context, actor settings.Actor, key string, input aisettings.ProviderChange) (aisettings.Provider, error) {
+	stub.calls, stub.actor, stub.changed = append(stub.calls, "change "+key), actor, input
+	return stub.provider, stub.err
+}
+
+func (stub *stubAISettings) Remove(_ context.Context, actor settings.Actor, key string) error {
+	stub.calls, stub.actor = append(stub.calls, "remove "+key), actor
+	return stub.err
+}
+
+func (stub *stubAISettings) Check(_ context.Context, key string) (aisettings.Provider, error) {
+	stub.calls = append(stub.calls, "check "+key)
+	return stub.provider, stub.err
+}
+
+const (
+	aiSettingsPath  = "/api/v1/admin/settings/ai"
+	aiProviderPath  = aiSettingsPath + "/providers/model-1"
+	aiConnectBody   = `{"kind":"openai_multimodal","endpoint":"https://models.example.com","credential":"secret-key","model":{"id":"model"}}`
+	aiProviderShape = `{"key":"model-1","kind":"openai_multimodal","name":"Model","endpoint":"https://models.example.com","has_credential":true,"timeout_seconds":60,"can_describe":false,"models":[{"space_id":"space","name":"Model","model":"model","dimension":768,"state":"ready","problem":""}]}`
+)
+
+func aiSettingsHandler(t *testing.T, role string, service AISettings, log *bytes.Buffer) http.Handler {
+	t.Helper()
+	return New(Dependencies{
+		Config: config.Config{WebDirectory: t.TempDir()}, Identity: authenticatedStub(role), AISettings: service,
+		Logger: slog.New(slog.NewTextHandler(log, nil)),
+	})
+}
+
+func TestAIProvidersBelongToAdministrators(t *testing.T) {
+	t.Parallel()
+	service := &stubAISettings{}
+	var log bytes.Buffer
+	admin := aiSettingsHandler(t, identity.SystemRoleAdmin, service, &log)
+	member := aiSettingsHandler(t, identity.SystemRoleUser, service, &log)
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, aiSettingsPath, ""},
+		{http.MethodPost, aiSettingsPath + "/providers", aiConnectBody},
+		{http.MethodPut, aiProviderPath, `{"name":"Model","endpoint":"","timeout_seconds":60}`},
+		{http.MethodDelete, aiProviderPath, ""},
+		{http.MethodPost, aiProviderPath + "/check", ""},
+	} {
+		attempts := map[string]struct {
+			handler http.Handler
+			request *http.Request
+			want    int
+		}{
+			"signed out": {admin, httptest.NewRequest(route.method, route.path, strings.NewReader(route.body)), http.StatusUnauthorized},
+			"a member":   {member, authenticatedRequest(route.method, route.path, route.body, true), http.StatusForbidden},
+		}
+		if route.method != http.MethodGet {
+			attempts["no CSRF token"] = struct {
+				handler http.Handler
+				request *http.Request
+				want    int
+			}{admin, authenticatedRequest(route.method, route.path, route.body, false), http.StatusForbidden}
+		}
+		for name, attempt := range attempts {
+			response := httptest.NewRecorder()
+			attempt.handler.ServeHTTP(response, attempt.request)
+			if response.Code != attempt.want || response.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s %s, %s: %d, want %d", route.method, route.path, name, response.Code, attempt.want)
+			}
+		}
+	}
+	if len(service.calls) != 0 {
+		t.Fatalf("refused requests reached the settings: %v", service.calls)
+	}
+}
+
+func TestAnAdministratorManagesAIProviders(t *testing.T) {
+	t.Parallel()
+	var service stubAISettings
+	if err := json.Unmarshal([]byte(aiProviderShape), &service.provider); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	handler := aiSettingsHandler(t, identity.SystemRoleAdmin, &service, &log)
+	for _, step := range []struct {
+		method, path, body, call string
+		want                     int
+		answer                   string
+	}{
+		{http.MethodGet, aiSettingsPath, "", "list", http.StatusOK, `{"providers":[` + aiProviderShape + `]}`},
+		{http.MethodPost, aiSettingsPath + "/providers", aiConnectBody, "connect", http.StatusCreated, aiProviderShape},
+		{http.MethodPut, aiProviderPath, `{"name":"Other","endpoint":"https://other.example.com","timeout_seconds":90}`, "change model-1", http.StatusOK, aiProviderShape},
+		{http.MethodPost, aiProviderPath + "/check", "", "check model-1", http.StatusOK, aiProviderShape},
+		{http.MethodDelete, aiProviderPath, "", "remove model-1", http.StatusNoContent, ""},
+	} {
+		service.calls = nil
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(step.method, step.path, step.body, true))
+		if response.Code != step.want || len(service.calls) != 1 || service.calls[0] != step.call ||
+			strings.TrimSpace(response.Body.String()) != step.answer {
+			t.Fatalf("%s %s: %d %v %s", step.method, step.path, response.Code, service.calls, response.Body)
+		}
+	}
+	if service.connected.Kind != search.ProviderOpenAIMultimodal || service.connected.Credential != "secret-key" ||
+		service.connected.Model == nil || service.connected.Model.ID != "model" || service.connected.Model.QueryInstruction != nil {
+		t.Fatalf("connected = %+v", service.connected)
+	}
+	if want := (aisettings.ProviderChange{Name: "Other", Endpoint: "https://other.example.com", TimeoutSeconds: 90}); service.changed != want {
+		t.Fatalf("changed = %+v", service.changed)
+	}
+	if service.actor.UserID == "" || service.actor.SessionID == "" || service.actor.RequestID == "" {
+		t.Fatalf("actor = %+v", service.actor)
+	}
+	if strings.Contains(log.String(), "secret-key") {
+		t.Fatal("the key is in the log")
+	}
+
+	service.calls = nil
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, aiSettingsPath+"/providers", `{"kind":"vertex","key":"mine"}`, true))
+	if response.Code != http.StatusBadRequest || len(service.calls) != 0 {
+		t.Fatalf("an unknown field: %d %v", response.Code, service.calls)
+	}
+}
+
+func TestAIProviderErrorsSayWhatToDo(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		err    error
+		status int
+		code   string
+		models string
+	}{
+		{aisettings.ErrInvalid, http.StatusBadRequest, "invalid_provider", "null"},
+		{aisettings.ErrNotFound, http.StatusNotFound, "provider_not_found", "null"},
+		{aisettings.ErrAlreadyConnected, http.StatusConflict, "provider_already_connected", "null"},
+		{aisettings.ErrChangedMeanwhile, http.StatusConflict, "provider_changed", "null"},
+		{aisettings.ErrCredentialRequired, http.StatusUnprocessableEntity, "credential_required", "null"},
+		{&aisettings.TestError{Problem: aisettings.ProblemRejectedKey}, http.StatusUnprocessableEntity, "provider_rejected_key", "null"},
+		{&aisettings.TestError{Problem: aisettings.ProblemModelNotFound, Models: []string{"a", "b"}}, http.StatusUnprocessableEntity, "provider_model_not_found", `["a","b"]`},
+		{&aisettings.TestError{Problem: aisettings.ProblemModelNotFound}, http.StatusUnprocessableEntity, "provider_model_not_found", `[]`},
+		{settings.ErrForbidden, http.StatusForbidden, "administrator_required", "null"},
+		{errors.New("connection lost"), http.StatusServiceUnavailable, "ai_settings_unavailable", "null"},
+	} {
+		var log bytes.Buffer
+		handler := aiSettingsHandler(t, identity.SystemRoleAdmin, &stubAISettings{err: test.err}, &log)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, aiSettingsPath+"/providers", aiConnectBody, true))
+		var answer struct {
+			Error struct {
+				Code    string          `json:"code"`
+				Message string          `json:"message"`
+				Models  json.RawMessage `json:"models"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		models := string(answer.Error.Models)
+		if models == "" {
+			models = "null"
+		}
+		if response.Code != test.status || answer.Error.Code != test.code || models != test.models || answer.Error.Message == "" ||
+			strings.Contains(response.Body.String(), "connection lost") {
+			t.Errorf("%v: %d %s", test.err, response.Code, response.Body)
+		}
+	}
+}

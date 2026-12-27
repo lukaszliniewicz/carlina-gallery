@@ -157,7 +157,7 @@ func (registry *Registry) GenerateVision(ctx context.Context, providerKey, expec
 		return VisionResponse{}, &ProviderError{Code: "provider.not_configured", Retryable: false,
 			Err: ErrProviderNotConfigured}
 	}
-	if runtime.config.Location != "global" || runtime.config.Endpoint != "" || runtime.config.APIKeyFile != "" {
+	if runtime.config.Location != "global" || runtime.config.Endpoint != "" {
 		return VisionResponse{}, &ProviderError{Code: "provider.config_invalid", Retryable: false,
 			Err: ErrProviderUnavailable}
 	}

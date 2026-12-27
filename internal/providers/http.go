@@ -3,29 +3,32 @@ package providers
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"os"
+	"net/netip"
+	"strings"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/safedial"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
 const maximumProviderResponseBytes = 4 << 20
 
-const minimumBearerSecretBytes = 32
-
-var (
-	errProviderReferenceOversized  = errors.New("provider reference exceeds its size limit")
-	errProviderReferenceChanged    = errors.New("provider reference changed while opening")
-	errProviderReferenceNotRegular = errors.New("provider reference is not a regular file")
-	errProviderReferenceOpen       = errors.New("open provider reference descriptor")
-)
-
-func newProviderHTTPClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: min(timeout, 10*time.Second), KeepAlive: 30 * time.Second}
+// newProviderHTTPClient connects to one provider. Encrypted connections may go
+// anywhere. Plain HTTP stays on this machine and its own networks, or anybody on
+// the way could read the photos and the key.
+func newProviderHTTPClient(config ProviderConfig) *http.Client {
+	timeout := config.timeout
+	// Google's fixed addresses, for which there is no endpoint, are encrypted too.
+	encrypted := config.Endpoint == "" || strings.HasPrefix(config.Endpoint, "https://")
+	dialer := safedial.Dialer{Allowed: func(address netip.Addr) bool {
+		return encrypted || address.IsLoopback() || safedial.OwnNetwork(address)
+	}}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
@@ -46,133 +49,30 @@ func newProviderHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-func readSecretLine(path string) (string, error) {
-	material, err := readProviderBearerFile(path)
-	if err != nil {
-		return "", err
+// bearerCredential reads the optional key of an HTTP provider. The returned
+// string stays in the adapter; the bytes stay with the caller, who clears them.
+func bearerCredential(kind search.ProviderKind, credential []byte) (bearer, identity string, err error) {
+	material := bytes.TrimSpace(credential)
+	if len(credential) > 4096 || bytes.ContainsAny(material, "\r\n\x00") {
+		return "", "", fmt.Errorf("%w: it must be one line of at most 4096 bytes", ErrInvalidCredential)
 	}
-	defer clear(material)
-	// Legacy file adapters still retain the bearer as a string for their
-	// lifetime. New import and runtime paths use the byte-oriented APIs below
-	// so this compatibility conversion cannot leak into either boundary.
-	return string(material), nil
+	return string(material), privateCredentialIdentity("api-bearer:"+string(kind), material), nil
 }
 
-// readProviderBearerFile reads one protected legacy bearer file into mutable
-// memory. The caller owns the returned buffer and must overwrite it. It is
-// deliberately shared by the legacy importer and file-backed compatibility
-// adapters so their protected-file and single-line semantics cannot drift.
-//
-// Errors intentionally omit the path and operating-system error text: those
-// values are operator-local references and do not belong in logs or status
-// surfaces.
-func readProviderBearerFile(path string) ([]byte, error) {
-	return readProviderBearerFileWithMinimum(path, 0o007, minimumBearerSecretBytes)
-}
-
-func readProviderBearerFileWithMinimum(path string, forbidden os.FileMode, minimum int) ([]byte, error) {
-	pathInfo, err := os.Lstat(path)
-	if err != nil {
-		return nil, errors.New("inspect provider secret reference")
+// transportError says why there was no answer. All of these can pass without a
+// change to the photo, so none of them ends its work for good.
+func transportError(err error) error {
+	code, cause := "provider.unavailable", ErrProviderUnavailable
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		code, cause = "provider.timeout", err
+	case errors.Is(err, safedial.ErrRefused):
+		code = "provider.insecure_address"
+	case errors.As(err, &certificate):
+		code = "provider.certificate"
 	}
-	if pathInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("provider secret reference must not be a symbolic link")
-	}
-	if !pathInfo.Mode().IsRegular() || pathInfo.Size() < 1 || pathInfo.Size() > 4096 || pathInfo.Mode().Perm()&forbidden != 0 {
-		return nil, errors.New("provider secret reference must be a non-world-accessible regular file of at most 4096 bytes")
-	}
-	file, info, err := openProviderRegularReference(path, pathInfo)
-	if err != nil {
-		if errors.Is(err, errProviderReferenceNotRegular) {
-			return nil, errors.New("provider secret reference must be a non-world-accessible regular file of at most 4096 bytes")
-		}
-		if errors.Is(err, errProviderReferenceChanged) {
-			return nil, errors.New("provider secret reference changed while opening")
-		}
-		return nil, errors.New("open provider secret reference")
-	}
-	defer file.Close()
-	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 4096 || info.Mode().Perm()&forbidden != 0 {
-		return nil, errors.New("provider secret reference must be a non-world-accessible regular file of at most 4096 bytes")
-	}
-	contents, err := readBoundedProviderContents(file, 4096)
-	if err != nil {
-		if errors.Is(err, errProviderReferenceOversized) {
-			return nil, errors.New("provider secret reference exceeds its size limit")
-		}
-		return nil, errors.New("read provider secret reference")
-	}
-	normalized, err := normalizeBearerCredentialMaterialWithMinimum(contents, minimum)
-	if err != nil {
-		clear(contents)
-		return nil, fmt.Errorf("provider secret reference must contain one line of at least %d bytes", minimum)
-	}
-	return normalized, nil
-}
-
-func readBoundedProviderContents(reader io.Reader, maximum int64) ([]byte, error) {
-	contents, err := io.ReadAll(io.LimitReader(reader, maximum+1))
-	if err != nil {
-		clear(contents)
-		return nil, err
-	}
-	if int64(len(contents)) > maximum {
-		clear(contents)
-		return nil, errProviderReferenceOversized
-	}
-	return contents, nil
-}
-
-func validateBearerSecret(secret string) error {
-	if secret == "" {
-		return fmt.Errorf("provider secret reference must contain one line of at least %d bytes", minimumBearerSecretBytes)
-	}
-	material := []byte(secret)
-	defer clear(material)
-	if _, err := normalizeBearerCredentialMaterial(material); err != nil {
-		return fmt.Errorf("provider secret reference must contain one line of at least %d bytes", minimumBearerSecretBytes)
-	}
-	return nil
-}
-
-// normalizeBearerCredentialMaterial applies the exact single-line semantics
-// used by protected bearer files to resolver-provided bytes. An absent slice
-// is the explicit optional-bearer value for HTTP adapters; non-empty material
-// is bounded before trimming so it cannot exceed the file-reader contract.
-// The returned slice aliases material and must not outlive the caller's
-// ownership of it.
-func normalizeBearerCredentialMaterial(material []byte) ([]byte, error) {
-	return normalizeBearerCredentialMaterialWithMinimum(material, minimumBearerSecretBytes)
-}
-
-func normalizeBearerCredentialMaterialWithMinimum(material []byte, minimum int) ([]byte, error) {
-	if len(material) == 0 {
-		return nil, nil
-	}
-	if len(material) > 4096 {
-		return nil, fmt.Errorf("provider credential material exceeds its size limit")
-	}
-	normalized := bytes.TrimSpace(material)
-	if len(normalized) < minimum || bytes.ContainsAny(normalized, "\r\n\x00") {
-		return nil, fmt.Errorf("provider credential material must contain one line of at least %d bytes", minimum)
-	}
-	// Keep the canonical material at the beginning of its caller-owned buffer
-	// and erase removed whitespace. This makes the file and in-memory paths
-	// agree while allowing either owner to wipe the complete allocation.
-	copy(material, normalized)
-	clear(material[len(normalized):])
-	material = material[:len(normalized)]
-	return material, nil
-}
-
-func bearerCredentialIdentity(config ProviderConfig, bearer string) string {
-	material := []byte(bearer)
-	defer clear(material)
-	return bearerCredentialIdentityBytes(config, material)
-}
-
-func bearerCredentialIdentityBytes(config ProviderConfig, bearer []byte) string {
-	return privateCredentialIdentity("api-bearer:"+string(config.Kind), bearer)
+	return &ProviderError{Code: code, Retryable: true, Err: cause}
 }
 
 func providerJSONRequest(ctx context.Context, client *http.Client, method, endpoint,
@@ -233,10 +133,7 @@ func providerJSONRequestWithLimitAndAuthorize(ctx context.Context, client *http.
 			}
 			return &ProviderError{Code: "provider.redirect_refused", HTTPStatus: response.StatusCode, Err: ErrProviderUnavailable}
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return &ProviderError{Code: "provider.timeout", Retryable: true, Err: err}
-		}
-		return &ProviderError{Code: "provider.unavailable", Retryable: true, Err: ErrProviderUnavailable}
+		return transportError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
@@ -277,10 +174,4 @@ func providerJSONRequestWithLimitAndAuthorize(ctx context.Context, client *http.
 		return &ProviderError{Code: "provider.response_oversized", Retryable: false, Err: ErrProviderResponse}
 	}
 	return nil
-}
-
-func clear(value []byte) {
-	for index := range value {
-		value[index] = 0
-	}
 }

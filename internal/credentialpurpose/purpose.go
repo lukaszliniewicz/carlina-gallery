@@ -9,18 +9,18 @@ import (
 // to this gallery.
 const KeyCheck = "installation:key-check"
 
-var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+var (
+	uuidPattern        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	providerKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
+)
 
-// RuntimeMaterial returns the purpose for one immutable runtime secret
-// material version.
-func RuntimeMaterial(slotID string, materialVersion int64) (string, error) {
-	if err := validateUUID("runtime secret slot ID", slotID); err != nil {
-		return "", err
+// AIProvider returns the purpose for the key of one AI provider. The address is
+// part of it, so a kept key can only be opened for the address it was entered for.
+func AIProvider(providerKey, endpoint string) (string, error) {
+	if !providerKeyPattern.MatchString(providerKey) {
+		return "", fmt.Errorf("AI provider key is not valid")
 	}
-	if err := validatePositive("runtime secret material version", materialVersion); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("runtime-secret:%s:material:%d", slotID, materialVersion), nil
+	return "ai-provider:" + providerKey + ":" + endpoint, nil
 }
 
 // NextcloudFlow returns the purpose for one pending Nextcloud Login Flow poll
@@ -53,13 +53,6 @@ func NextcloudCleanup(cleanupID string) (string, error) {
 func validateUUID(name, value string) error {
 	if !uuidPattern.MatchString(value) {
 		return fmt.Errorf("%s must be a lowercase UUID", name)
-	}
-	return nil
-}
-
-func validatePositive(name string, value int64) error {
-	if value <= 0 {
-		return fmt.Errorf("%s must be positive", name)
 	}
 	return nil
 }

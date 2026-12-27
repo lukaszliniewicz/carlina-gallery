@@ -1,17 +1,14 @@
 package credentialpurpose
 
-import (
-	"math"
-	"testing"
-)
+import "testing"
 
 const validUUID = "018f0c6e-6e55-7c68-91cc-9f50c5f09ba8"
 
 var (
-	_ func(string, int64) (string, error) = RuntimeMaterial
-	_ func(string) (string, error)        = NextcloudFlow
-	_ func(string) (string, error)        = NextcloudConnector
-	_ func(string) (string, error)        = NextcloudCleanup
+	_ func(string, string) (string, error) = AIProvider
+	_ func(string) (string, error)         = NextcloudFlow
+	_ func(string) (string, error)         = NextcloudConnector
+	_ func(string) (string, error)         = NextcloudCleanup
 )
 
 func TestConstructorsReturnExactPurposes(t *testing.T) {
@@ -23,9 +20,9 @@ func TestConstructorsReturnExactPurposes(t *testing.T) {
 		want string
 	}{
 		{
-			name: "runtime material",
-			got:  func() (string, error) { return RuntimeMaterial(validUUID, 1) },
-			want: "runtime-secret:018f0c6e-6e55-7c68-91cc-9f50c5f09ba8:material:1",
+			name: "AI provider",
+			got:  func() (string, error) { return AIProvider("search-service", "https://models.example.com:8443") },
+			want: "ai-provider:search-service:https://models.example.com:8443",
 		},
 		{
 			name: "Nextcloud flow",
@@ -57,7 +54,7 @@ func TestConstructorsReturnExactPurposes(t *testing.T) {
 	}
 }
 
-func TestConstructorsRejectInvalidIdentifiersAndBounds(t *testing.T) {
+func TestConstructorsRejectInvalidIdentifiers(t *testing.T) {
 	t.Parallel()
 
 	invalidUUIDs := []string{
@@ -69,9 +66,6 @@ func TestConstructorsRejectInvalidIdentifiersAndBounds(t *testing.T) {
 		" 018f0c6e-6e55-7c68-91cc-9f50c5f09ba8",
 	}
 	for _, identifier := range invalidUUIDs {
-		if _, err := RuntimeMaterial(identifier, 1); err == nil {
-			t.Errorf("RuntimeMaterial(%q, 1) error = nil", identifier)
-		}
 		if _, err := NextcloudFlow(identifier); err == nil {
 			t.Errorf("NextcloudFlow(%q) error = nil", identifier)
 		}
@@ -83,9 +77,10 @@ func TestConstructorsRejectInvalidIdentifiersAndBounds(t *testing.T) {
 		}
 	}
 
-	for _, version := range []int64{math.MinInt64, -1, 0} {
-		if _, err := RuntimeMaterial(validUUID, version); err == nil {
-			t.Errorf("RuntimeMaterial(valid UUID, %d) error = nil", version)
+	// A colon in the key could make it look like another provider's address.
+	for _, key := range []string{"", "Search", "1st", "search:https"} {
+		if _, err := AIProvider(key, "https://models.example.com"); err == nil {
+			t.Errorf("AIProvider(%q) error = nil", key)
 		}
 	}
 }

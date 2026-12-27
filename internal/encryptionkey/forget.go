@@ -42,14 +42,11 @@ func Forget(ctx context.Context, pool *pgxpool.Pool, check func(context.Context,
 		query string
 	}{
 		{nil, `UPDATE carlina.installation SET encryption_key_check = NULL WHERE singleton`},
+		// The empty rows stay: they show that a key is missing.
 		{&forgotten.APIKeys, `
-			UPDATE carlina.runtime_secret_slots
-			SET state = 'unset', active_material_version = NULL, slot_revision = slot_revision + 1,
-				updated_at = clock_timestamp()
-			WHERE state = 'set'`},
-		{nil, `
-			UPDATE carlina.runtime_secret_materials SET nonce = NULL, ciphertext = NULL
+			UPDATE carlina.ai_provider_credentials SET nonce = NULL, ciphertext = NULL
 			WHERE ciphertext IS NOT NULL`},
+		{nil, `UPDATE carlina.settings SET version = version + 1 WHERE topic = 'ai'`},
 		{&forgotten.LoginFlows, `
 			UPDATE carlina.nextcloud_login_flows
 			SET state = 'cancelled', completed_at = clock_timestamp(), nonce = NULL, poll_token_ciphertext = NULL

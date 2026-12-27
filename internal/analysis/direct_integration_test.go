@@ -6,48 +6,24 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
-
-type directTestTransport struct{}
-
-func (directTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	var body string
-	switch req.URL.Host {
-	case "oauth2.googleapis.com":
-		body = `{"access_token":"synthetic-token","token_type":"Bearer","expires_in":3600}`
-	case "aiplatform.googleapis.com":
-		vector := make([]int, 128)
-		vector[0] = 1
-		b, _ := json.Marshal(map[string]any{"embedding": map[string]any{"values": vector}})
-		body = string(b)
-	default:
-		return nil, fmt.Errorf("unexpected test host")
-	}
-	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-}
 
 type directTestInput struct {
 	Service
@@ -61,91 +37,60 @@ func (s directTestInput) Input(ctx context.Context, actor Actor, input InputRequ
 	}
 	return Image{ItemID: input.ItemID, SHA256: ticket.SHA256, Width: ticket.Width, Height: ticket.Height, Data: []byte("synthetic image")}, nil
 }
+
+// directTestProviders stands in for the saved AI providers.
+type directTestProviders struct{ registry *providers.Registry }
+
+func (connected directTestProviders) Registry(context.Context) (*providers.Registry, error) {
+	return connected.registry, nil
+}
+
+// connectDirectTestProvider saves a Vertex provider with a new key, as the
+// settings do after a test that has passed.
+func connectDirectTestProvider(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string) *providers.Registry {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := json.Marshal(map[string]string{"type": "service_account", "project_id": "carlina-test-project", "private_key_id": "test-key", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded})), "client_email": "test@carlina-test-project.iam.gserviceaccount.com", "token_uri": "https://oauth2.googleapis.com/token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, _ := providers.Builtin(search.ProviderVertex)
+	config.Key = key
+	config.Spaces[0].Key = key
+	registry := providers.NewRegistry()
+	if err := registry.Add(config, credential); err != nil {
+		t.Fatal(err)
+	}
+	jobRepository, err := jobs.New(pool, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchRepository, err := search.NewRepository(pool, jobRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, spaces := registry.Definitions(key)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return searchRepository.SaveProviderTx(ctx, tx, definition, spaces)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return registry
+}
+
 func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 	t.Helper()
 	f := newAnalysisFixture(t, n)
-	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	jr, err := jobs.New(f.pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	settingsRepo, err := settings.NewRepository(f.pool, cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	searchRepo, err := search.NewRepository(f.pool, jr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const build = "direct.integration.v1"
-	runtimeSvc, err := runtimeconfig.NewService(settingsRepo, searchRepo, build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pk, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential, _ := json.Marshal(map[string]string{"type": "service_account", "project_id": "carlina-test-project", "private_key_id": "test-key", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk})), "client_email": "test@carlina-test-project.iam.gserviceaccount.com", "token_uri": "https://oauth2.googleapis.com/token"})
-	clear(pk)
-	const providerKey = "direct-test-vertex"
-	slotHash := sha256.Sum256([]byte("carlina.embedding-runtime.slot.v1\x00" + providerKey))
-	slotKey := "embedding.provider." + hex.EncodeToString(slotHash[:])
-	encodedVector := make([]byte, 128*4)
-	binary.LittleEndian.PutUint32(encodedVector, 100000)
-	fingerprint := sha256.Sum256(encodedVector)
-	attestation := hex.EncodeToString(fingerprint[:])
-	space := providers.SpaceConfig{Key: "direct-test-space", Version: 1, DisplayName: "Synthetic test space", ModelID: "gemini-embedding-2", ModelRevision: "synthetic-test-v1", Dimension: 128, NativeDimension: 128, AdapterContract: "direct-test-v1", Preprocessing: json.RawMessage(`{"test":true}`), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", AttestationText: "synthetic", AttestationSHA256: attestation, AttestationImageSHA256: attestation}
-	config := providers.ProviderConfig{Key: providerKey, Kind: search.ProviderVertex, DisplayName: "Synthetic Vertex", Location: "global", RequestTimeout: "1m0s", MaxImageBytes: 16 << 20, Spaces: []providers.SpaceConfig{space}}
-	manifest := providers.Manifest{Version: 1, Generation: 1, Providers: []providers.ProviderConfig{config}}
-	registry, err := providers.NewRegistryWithCredentials(manifest, []providers.ProviderCredential{{ProviderKey: providerKey, Kind: search.ProviderVertex, VertexServiceAccountJSON: append([]byte(nil), credential...)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = providers.SetIntegrationHTTPTransport(registry, directTestTransport{}); err != nil {
-		t.Fatal(err)
-	}
-	_, ps, spaces := registry.Definitions()
-	def := spaces[0]
-	sd := search.Space{ProviderKey: providerKey, ProviderKind: search.ProviderVertex, ProviderConfigDigest: ps[0].ConfigDigest, Key: def.Key, Version: def.Version, DisplayName: def.DisplayName, ModelID: def.ModelID, ModelRevision: def.ModelRevision, Dimension: def.Dimension, NativeDimension: def.NativeDimension, AdapterContract: def.AdapterContract, PreprocessingDigest: def.PreprocessingDigest, InputRecipeKey: def.InputRecipeKey, InputFormatKey: def.InputFormatKey, DefinitionDigest: def.DefinitionDigest}
-	if probe := registry.Probe(f.ctx, sd); !probe.Healthy {
-		t.Fatalf("synthetic provider probe failed: %s", probe.Code)
-	}
-	definitionDigest, err := search.DefinitionSetDigest(ps, spaces)
-	if err != nil {
-		t.Fatal(err)
-	}
-	staged, err := settingsRepo.StageRuntimeImport(f.ctx, f.fx.Actor.UserID, settings.StageRuntimeImportInput{SchemaVersion: runtimeconfig.SchemaVersion, Slots: []settings.RuntimeImportSecretSlotInput{{Key: slotKey, Purpose: "embedding.runtime.vertex", Kind: "service_account", Plaintext: credential}}, BuildDocument: func(slots map[string]string) (settings.CanonicalDocument, error) {
-		return runtimeconfig.CanonicalizeDocument(runtimeconfig.Document{Domain: runtimeconfig.DocumentDomain, SchemaVersion: runtimeconfig.SchemaVersion, Providers: []runtimeconfig.Provider{{Key: providerKey, Kind: search.ProviderVertex, DisplayName: config.DisplayName, Location: config.Location, RequestTimeout: config.RequestTimeout, MaxImageBytes: config.MaxImageBytes, CredentialSlotID: slots[slotKey], Spaces: []runtimeconfig.Space{{Key: space.Key, Version: space.Version, DisplayName: space.DisplayName, ModelID: space.ModelID, ModelRevision: space.ModelRevision, Dimension: space.Dimension, NativeDimension: space.NativeDimension, AdapterContract: space.AdapterContract, Preprocessing: space.Preprocessing, InputRecipeKey: space.InputRecipeKey, InputFormatKey: space.InputFormatKey, AttestationText: space.AttestationText, AttestationSHA256: space.AttestationSHA256, AttestationImageSHA256: space.AttestationImageSHA256}}}}})
-	}}, "direct-fixture-stage")
-	clear(credential)
-	if err != nil {
-		t.Fatalf("fixture stage: %v", err)
-	}
-	validation, err := settingsRepo.RecordValidation(f.ctx, f.fx.Actor.UserID, settings.RecordValidationInput{RevisionID: staged.Revision.ID, AdapterBuild: build, Status: "ok", DefinitionSetDigest: definitionDigest, Details: settings.ValidationDetails{Code: "runtime.ready"}}, "direct-fixture-validation")
-	if err != nil {
-		t.Fatalf("fixture record validation: %v", err)
-	}
-	var generation int64
-	if err = f.pool.QueryRow(f.ctx, `SELECT runtime_configuration_activation_generation FROM carlina.installation WHERE singleton`).Scan(&generation); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = runtimeSvc.Activate(f.ctx, f.fx.Actor.UserID, f.fx.Actor.SessionID, generation, staged.Revision.ID, validation.ID, "synthetic fixture", "direct-fixture-activate"); err != nil {
-		t.Fatalf("fixture activate: %v", err)
-	}
-	resolver, err := runtimeconfig.NewResolver(settingsRepo, build)
-	if err != nil {
-		t.Fatal(err)
-	}
+	registry := connectDirectTestProvider(t, f.ctx, f.pool, "direct-test-vertex")
 	shared := directTestInput{Service: &service{Repository: f.repo}, repo: f.repo}
-	out, err := NewDirectService(f.repo, shared, resolver, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	out, err := NewDirectService(f.repo, shared, directTestProviders{registry}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +100,7 @@ func directTestFixture(t *testing.T, n int) (*analysisFixture, *directService) {
 	}
 	return f, s
 }
+
 func directReadFixture(t *testing.T) (*analysisFixture, *directService, Run) {
 	t.Helper()
 	f, s := directTestFixture(t, 2)
@@ -516,12 +462,14 @@ func TestDirectEgressRechecksItsProviderAfterTokenDelay(t *testing.T) {
 	}
 	checked, dispatched := false, false
 	s.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
-		if _, e := f.pool.Exec(ctx, `UPDATE carlina.embedding_provider_profiles SET config_digest=repeat('f',64) WHERE provider_key='direct-test-vertex'`); e != nil {
-			return providers.VisionResponse{}, e
-		}
 		if request.AuthorizeEgress == nil {
 			t.Fatal("missing authority callback")
 		}
+		connectDirectTestProvider(t, ctx, f.pool, "another-vertex")
+		if e := request.AuthorizeEgress(ctx); e != nil {
+			t.Fatalf("another provider stopped the work: %v", e)
+		}
+		connectDirectTestProvider(t, ctx, f.pool, "direct-test-vertex")
 		checked = true
 		if e := request.AuthorizeEgress(ctx); e != nil {
 			return providers.VisionResponse{}, e
@@ -559,20 +507,7 @@ func TestDirectWorkerSingleConnectionRemainsAvailableDuringInference(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	settingsRepo, err := settings.NewRepository(pool, cipher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolver, err := runtimeconfig.NewResolver(settingsRepo, "direct.integration.v1")
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.repo = repo
-	s.connected = resolver
 	s.shared = directTestInput{Service: &service{Repository: repo}, repo: repo}
 	entered := make(chan struct{})
 	release := make(chan struct{})

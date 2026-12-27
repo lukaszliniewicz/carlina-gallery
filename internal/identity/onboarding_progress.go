@@ -144,8 +144,7 @@ func readInitialOnboardingAIStatus(ctx context.Context, transaction pgx.Tx, libr
 		return InitialOnboardingStatus{}, fmt.Errorf("read initial onboarding AI skip: %w", err)
 	}
 	if active {
-		// An old deferred row is harmless but never competes with the authoritative
-		// runtime pointer in the browser contract.
+		// Somebody who skipped this step and connected a provider later has done it.
 		skipped = false
 	}
 	return InitialOnboardingStatus{AIActive: active, AISkipped: skipped}, nil
@@ -153,16 +152,9 @@ func readInitialOnboardingAIStatus(ctx context.Context, transaction pgx.Tx, libr
 
 func initialOnboardingAIActive(ctx context.Context, transaction pgx.Tx) (bool, error) {
 	var active bool
-	err := transaction.QueryRow(ctx, `
-		SELECT runtime_configuration_activation_generation > 0
-		FROM carlina.installation
-		WHERE singleton
-		FOR SHARE`).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrOnboardingUnavailable
-	}
-	if err != nil {
-		return false, fmt.Errorf("read active runtime for initial onboarding: %w", err)
+	if err := transaction.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM carlina.embedding_provider_profiles WHERE state <> 'disabled')`).Scan(&active); err != nil {
+		return false, fmt.Errorf("look for an AI provider for initial onboarding: %w", err)
 	}
 	return active, nil
 }

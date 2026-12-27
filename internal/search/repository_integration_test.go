@@ -9,12 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -24,389 +25,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
-
-func TestEmbeddingManifestGenerationFencesDefinitionSet(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	providerA1 := ProviderDefinition{
-		Key: "manifest-a." + suffix, Kind: ProviderOpenCLIP,
-		DisplayName:  "Manifest A generation 1 " + suffix,
-		ConfigDigest: strings.Repeat("1", 64),
-		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	providerB := ProviderDefinition{
-		Key: "manifest-b." + suffix, Kind: ProviderLlamaCPP,
-		DisplayName:  "Manifest B " + suffix,
-		ConfigDigest: strings.Repeat("2", 64),
-		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	spaceA := SpaceDefinition{
-		ProviderKey: providerA1.Key, Key: "manifest-space-a." + suffix, Version: 1,
-		DisplayName: "Manifest space A " + suffix, ModelID: "manifest-model-a",
-		ModelRevision: "manifest-revision-a", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "manifest-test-v1", PreprocessingDigest: strings.Repeat("3", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
-		DefinitionDigest: hexDigest("manifest-space-a:" + suffix),
-	}
-	spaceB := SpaceDefinition{
-		ProviderKey: providerB.Key, Key: "manifest-space-b." + suffix, Version: 1,
-		DisplayName: "Manifest space B " + suffix, ModelID: "manifest-model-b",
-		ModelRevision: "manifest-revision-b", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "manifest-test-v1", PreprocessingDigest: strings.Repeat("4", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
-		DefinitionDigest: hexDigest("manifest-space-b:" + suffix),
-	}
-
-	generation1 := nextEmbeddingManifestGeneration(t, ctx, pool)
-	if spaces, syncErr := repository.SyncDefinitions(ctx, generation1,
-		[]ProviderDefinition{providerA1, providerB}, []SpaceDefinition{spaceA, spaceB}); syncErr != nil || len(spaces) != 2 {
-		t.Fatalf("SyncDefinitions(generation 1) = %+v, %v", spaces, syncErr)
-	}
-	providerA2 := providerA1
-	providerA2.DisplayName = "Manifest A generation 2 " + suffix
-	providerA2.ConfigDigest = strings.Repeat("5", 64)
-	generation2 := generation1 + 1
-	providers2 := []ProviderDefinition{providerA2, providerB}
-	spaces2 := []SpaceDefinition{spaceA, spaceB}
-	if spaces, syncErr := repository.SyncDefinitions(ctx, generation2, providers2, spaces2); syncErr != nil || len(spaces) != 2 {
-		t.Fatalf("SyncDefinitions(generation 2) = %+v, %v", spaces, syncErr)
-	}
-	wantDigest2, err := canonicalDefinitionSetDigest(providers2, spaces2)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	assertDefinitionState := func(wantGeneration int64, wantDigest, wantProviderADigest,
-		wantProviderBState, wantSpaceBState string,
-	) {
-		t.Helper()
-		var generation int64
-		var digest, providerADigest, providerBState, spaceBState string
-		if err := pool.QueryRow(ctx, `
-			SELECT installation.embedding_manifest_generation,
-				installation.embedding_manifest_digest,
-				provider_a.config_digest,
-				provider_b.state,
-				space_b.state
-			FROM carlina.installation AS installation
-			JOIN carlina.embedding_provider_profiles AS provider_a
-				ON provider_a.provider_key = $1
-			JOIN carlina.embedding_provider_profiles AS provider_b
-				ON provider_b.provider_key = $2
-			JOIN carlina.embedding_spaces AS space_b
-				ON space_b.provider_id = provider_b.provider_id
-				AND space_b.space_key = $3 AND space_b.version = 1
-			WHERE installation.singleton
-		`, providerA1.Key, providerB.Key, spaceB.Key).Scan(
-			&generation, &digest, &providerADigest, &providerBState, &spaceBState); err != nil {
-			t.Fatalf("read embedding definition state: %v", err)
-		}
-		if generation != wantGeneration || digest != wantDigest || providerADigest != wantProviderADigest ||
-			providerBState != wantProviderBState || spaceBState != wantSpaceBState {
-			t.Fatalf("definition state = generation %d digest %q provider A %q provider B %q space B %q",
-				generation, digest, providerADigest, providerBState, spaceBState)
-		}
-	}
-	assertDefinitionState(generation2, wantDigest2, providerA2.ConfigDigest, "unavailable", "unavailable")
-
-	if _, syncErr := repository.SyncDefinitions(ctx, generation1,
-		[]ProviderDefinition{providerA1, providerB}, spaces2); !errors.Is(syncErr, ErrConflict) {
-		t.Fatalf("late generation 1 error = %v, want ErrConflict", syncErr)
-	}
-	assertDefinitionState(generation2, wantDigest2, providerA2.ConfigDigest, "unavailable", "unavailable")
-
-	if spaces, syncErr := repository.SyncDefinitions(ctx, generation2,
-		[]ProviderDefinition{providerB, providerA2}, []SpaceDefinition{spaceB, spaceA}); syncErr != nil || len(spaces) != 2 {
-		t.Fatalf("reordered idempotent generation 2 = %+v, %v", spaces, syncErr)
-	}
-	for name, changedProviders := range map[string][]ProviderDefinition{
-		"display name": func() []ProviderDefinition {
-			changed := append([]ProviderDefinition(nil), providers2...)
-			changed[0].DisplayName = "Equivocating display " + suffix
-			return changed
-		}(),
-		"capabilities": func() []ProviderDefinition {
-			changed := append([]ProviderDefinition(nil), providers2...)
-			changed[0].Capabilities = json.RawMessage(`{"image":false,"text":true}`)
-			return changed
-		}(),
-	} {
-		t.Run("same generation changed "+name, func(t *testing.T) {
-			if _, syncErr := repository.SyncDefinitions(ctx, generation2, changedProviders, spaces2); !errors.Is(syncErr, ErrConflict) {
-				t.Fatalf("SyncDefinitions() error = %v, want ErrConflict", syncErr)
-			}
-		})
-	}
-	assertDefinitionState(generation2, wantDigest2, providerA2.ConfigDigest, "unavailable", "unavailable")
-
-	generation3 := generation2 + 1
-	if spaces, syncErr := repository.SyncDefinitions(ctx, generation3,
-		[]ProviderDefinition{providerA2}, []SpaceDefinition{spaceA}); syncErr != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions(generation 3 removal) = %+v, %v", spaces, syncErr)
-	}
-	wantDigest3, err := canonicalDefinitionSetDigest([]ProviderDefinition{providerA2}, []SpaceDefinition{spaceA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDefinitionState(generation3, wantDigest3, providerA2.ConfigDigest, "disabled", "retired")
-	if _, syncErr := repository.SyncDefinitions(ctx, generation2, providers2, spaces2); !errors.Is(syncErr, ErrConflict) {
-		t.Fatalf("late generation 2 resurrection error = %v, want ErrConflict", syncErr)
-	}
-	if _, syncErr := repository.SyncDefinitions(ctx, generation3, providers2, spaces2); !errors.Is(syncErr, ErrConflict) {
-		t.Fatalf("same-generation re-add error = %v, want ErrConflict", syncErr)
-	}
-	assertDefinitionState(generation3, wantDigest3, providerA2.ConfigDigest, "disabled", "retired")
-
-	generation4 := generation3 + 1
-	if spaces, syncErr := repository.SyncDefinitions(ctx, generation4, providers2, spaces2); syncErr != nil || len(spaces) != 2 {
-		t.Fatalf("SyncDefinitions(generation 4 re-add) = %+v, %v", spaces, syncErr)
-	}
-	wantDigest4, err := canonicalDefinitionSetDigest(providers2, spaces2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDefinitionState(generation4, wantDigest4, providerA2.ConfigDigest, "unavailable", "unavailable")
-}
-
-func TestSyncDefinitionsTxReturnsDigestAndMatchesWrapperSpaces(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	provider := ProviderDefinition{
-		Key: "tx-sync." + suffix, Kind: ProviderOpenCLIP, DisplayName: "Transaction sync " + suffix,
-		ConfigDigest: strings.Repeat("a", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	space := SpaceDefinition{
-		ProviderKey: provider.Key, Key: "space." + suffix, Version: 1,
-		DisplayName: "Transaction sync space " + suffix, ModelID: "tx-sync-model",
-		ModelRevision: "tx-sync-revision", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "tx-sync-v1", PreprocessingDigest: strings.Repeat("b", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: hexDigest("tx-sync:" + suffix),
-	}
-	wantDigest, err := DefinitionSetDigest([]ProviderDefinition{provider}, []SpaceDefinition{space})
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation := nextEmbeddingManifestGeneration(t, ctx, pool)
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := repository.SyncDefinitionsTx(ctx, transaction, generation,
-		[]ProviderDefinition{provider}, []SpaceDefinition{space}, nil)
-	if err != nil {
-		_ = transaction.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if result.DefinitionSetDigest != wantDigest || len(result.ConfiguredSpaceIDs) != 1 ||
-		!uuidPattern.MatchString(result.ConfiguredSpaceIDs[0]) {
-		_ = transaction.Rollback(ctx)
-		t.Fatalf("SyncDefinitionsTx() result = %+v, want digest %q and one UUID", result, wantDigest)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	configured, err := repository.SyncDefinitions(ctx, generation+1,
-		[]ProviderDefinition{provider}, []SpaceDefinition{space})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configured) != 1 || configured[0].ID != result.ConfiguredSpaceIDs[0] {
-		t.Fatalf("SyncDefinitions() spaces = %+v, want configured ID %q", configured, result.ConfiguredSpaceIDs[0])
-	}
-}
-
-func TestSyncDefinitionsTxHookRunsBetweenInstallationAndProviderLocksAndRollsBack(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 8, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	provider := ProviderDefinition{
-		Key: "tx-hook." + suffix, Kind: ProviderOpenCLIP, DisplayName: "Transaction hook " + suffix,
-		ConfigDigest: strings.Repeat("c", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	space := SpaceDefinition{
-		ProviderKey: provider.Key, Key: "space." + suffix, Version: 1,
-		DisplayName: "Transaction hook space " + suffix, ModelID: "tx-hook-model",
-		ModelRevision: "tx-hook-revision", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "tx-hook-v1", PreprocessingDigest: strings.Repeat("d", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: hexDigest("tx-hook:" + suffix),
-	}
-	initialDigest, err := DefinitionSetDigest([]ProviderDefinition{provider}, []SpaceDefinition{space})
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation := nextEmbeddingManifestGeneration(t, ctx, pool)
-	if _, err := repository.SyncDefinitions(ctx, generation, []ProviderDefinition{provider}, []SpaceDefinition{space}); err != nil {
-		t.Fatal(err)
-	}
-	duplicateProvider := provider
-	duplicateProvider.Key = "tx-hook-duplicate." + suffix
-	duplicateProvider.DisplayName = "Transaction hook duplicate " + suffix
-	duplicateSpace := space
-	duplicateSpace.ProviderKey = duplicateProvider.Key
-	duplicateSpace.Key = "duplicate-space." + suffix
-	invalidHookCalls := 0
-	invalidTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = repository.SyncDefinitionsTx(ctx, invalidTransaction, generation+1,
-		[]ProviderDefinition{provider, duplicateProvider}, []SpaceDefinition{space, duplicateSpace},
-		func(context.Context, database.Transaction) error {
-			invalidHookCalls++
-			return nil
-		})
-	if !errors.Is(err, ErrInvalidInput) || invalidHookCalls != 0 {
-		_ = invalidTransaction.Rollback(ctx)
-		t.Fatalf("duplicate digest SyncDefinitionsTx() = %v with %d hook calls, want ErrInvalidInput before hook", err, invalidHookCalls)
-	}
-	if err := invalidTransaction.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	changedProvider := provider
-	changedProvider.ConfigDigest = strings.Repeat("e", 64)
-	hookError := errors.New("hook failed deliberately")
-	fencedHookCalls := 0
-	fencedTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = repository.SyncDefinitionsTx(ctx, fencedTransaction, generation,
-		[]ProviderDefinition{changedProvider}, []SpaceDefinition{space}, func(context.Context, database.Transaction) error {
-			fencedHookCalls++
-			return nil
-		})
-	if !errors.Is(err, ErrConflict) || fencedHookCalls != 0 {
-		_ = fencedTransaction.Rollback(ctx)
-		t.Fatalf("fenced SyncDefinitionsTx() = %v with %d hook calls, want ErrConflict before hook", err, fencedHookCalls)
-	}
-	if err := fencedTransaction.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	hookCalls := 0
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = repository.SyncDefinitionsTx(ctx, transaction, generation+1,
-		[]ProviderDefinition{changedProvider}, []SpaceDefinition{space}, func(ctx context.Context, _ database.Transaction) error {
-			hookCalls++
-			installationProbe, probeErr := pool.Begin(ctx)
-			if probeErr != nil {
-				return probeErr
-			}
-			defer func() { _ = installationProbe.Rollback(ctx) }()
-			var installationID string
-			probeErr = installationProbe.QueryRow(ctx, `
-				SELECT installation_id::text FROM carlina.installation WHERE singleton FOR UPDATE NOWAIT
-			`).Scan(&installationID)
-			var pgError *pgconn.PgError
-			if !errors.As(probeErr, &pgError) || pgError.Code != "55P03" {
-				return fmt.Errorf("installation lock probe = %v, want lock_not_available", probeErr)
-			}
-
-			providerProbe, probeErr := pool.Begin(ctx)
-			if probeErr != nil {
-				return probeErr
-			}
-			defer func() { _ = providerProbe.Rollback(ctx) }()
-			var providerID string
-			if probeErr := providerProbe.QueryRow(ctx, `
-				SELECT provider_id::text
-				FROM carlina.embedding_provider_profiles
-				WHERE provider_key = $1
-				FOR UPDATE NOWAIT
-			`, provider.Key).Scan(&providerID); probeErr != nil {
-				return fmt.Errorf("provider lock probe = %w, want unlocked provider", probeErr)
-			}
-			return hookError
-		})
-	if !errors.Is(err, hookError) {
-		_ = transaction.Rollback(ctx)
-		t.Fatalf("SyncDefinitionsTx() error = %v, want hook error", err)
-	}
-	if hookCalls != 1 {
-		_ = transaction.Rollback(ctx)
-		t.Fatalf("hook calls = %d, want 1", hookCalls)
-	}
-	if err := transaction.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	var storedGeneration int64
-	var storedDigest, storedProviderDigest string
-	var spaceCount int
-	if err := pool.QueryRow(ctx, `
-		SELECT installation.embedding_manifest_generation,
-			installation.embedding_manifest_digest,
-			provider.config_digest,
-			(SELECT count(*) FROM carlina.embedding_spaces AS space WHERE space.provider_id = provider.provider_id)
-		FROM carlina.installation AS installation
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_key = $1
-		WHERE installation.singleton
-	`, provider.Key).Scan(&storedGeneration, &storedDigest, &storedProviderDigest, &spaceCount); err != nil {
-		t.Fatal(err)
-	}
-	if storedGeneration != generation || storedDigest != initialDigest || storedProviderDigest != provider.ConfigDigest || spaceCount != 1 {
-		t.Fatalf("rollback state = generation %d digest %q provider digest %q spaces %d",
-			storedGeneration, storedDigest, storedProviderDigest, spaceCount)
-	}
-}
 
 func TestEmbeddingWaitWakesOnDerivativePublication(t *testing.T) {
 	databaseURL := testdb.URL(t)
@@ -433,7 +51,7 @@ func TestEmbeddingWaitWakesOnDerivativePublication(t *testing.T) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	fixture := insertEmbeddingFixture(t, ctx, pool, "wait."+suffix)
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
 		Key: "wait." + suffix, Kind: ProviderOpenCLIP, DisplayName: "Wait " + suffix,
 		ConfigDigest: strings.Repeat("8", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 	}}, []SpaceDefinition{{
@@ -444,7 +62,7 @@ func TestEmbeddingWaitWakesOnDerivativePublication(t *testing.T) {
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("wait:" + suffix),
 	}})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
 		strings.Repeat("8", 64), hexDigest("wait:"+suffix), ""); err != nil {
@@ -640,7 +258,7 @@ func TestEmbeddingWaitFailsForTerminalDerivativeOperationMembers(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	fixture := insertEmbeddingFixture(t, ctx, pool, "operation-wait."+suffix)
 	policyID, variantID, definitionDigest := installEmbeddingOperationTestPolicy(t, ctx, pool, fixture, suffix)
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
 		Key: "operation-wait." + suffix, Kind: ProviderOpenCLIP,
 		DisplayName: "Operation wait " + suffix, ConfigDigest: strings.Repeat("8", 64),
 		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
@@ -652,7 +270,7 @@ func TestEmbeddingWaitFailsForTerminalDerivativeOperationMembers(t *testing.T) {
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("operation-wait:" + suffix),
 	}})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
 		strings.Repeat("8", 64), hexDigest("operation-wait:"+suffix), ""); err != nil {
@@ -845,10 +463,9 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
 		DefinitionDigest: hexDigest("digest-fence:" + suffix),
 	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerA}, []SpaceDefinition{spaceDefinition})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerA}, []SpaceDefinition{spaceDefinition})
 	if err != nil || len(spaces) != 1 || spaces[0].ProviderConfigDigest != providerA.ConfigDigest {
-		t.Fatalf("SyncDefinitions(A) = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders(A) = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
 		providerA.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
@@ -893,32 +510,53 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	another, anotherSpace := providerA, spaceDefinition
 	another.Key, another.ConfigDigest = "another."+suffix, strings.Repeat("d", 64)
 	anotherSpace.ProviderKey, anotherSpace.DefinitionDigest = another.Key, hexDigest("another:"+suffix)
-	if _, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerA, another}, []SpaceDefinition{spaceDefinition, anotherSpace}); err != nil {
+	if _, err := saveTestProviders(ctx, repository, []ProviderDefinition{another}, []SpaceDefinition{anotherSpace}); err != nil {
 		t.Fatal(err)
 	}
 	if err := authorize(); err != nil {
 		t.Fatalf("sending a photo after another provider was connected: %v", err)
 	}
+	if err := retireTestProvider(ctx, repository, another.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorize(); err != nil {
+		t.Fatalf("sending a photo after another provider was removed: %v", err)
+	}
 	providerB := providerA
 	providerB.ConfigDigest = strings.Repeat("c", 64)
-	resynced, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerB}, []SpaceDefinition{spaceDefinition})
-	if err != nil || len(resynced) != 1 || resynced[0].ProviderConfigDigest != providerB.ConfigDigest {
-		t.Fatalf("SyncDefinitions(B) = %+v, %v", resynced, err)
+	vector := make([]float32, 128)
+	vector[0] = 1
+	complete := func() error {
+		return repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest, vector)
 	}
-	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
-		providerB.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
+	// A result that arrives while the provider is being changed waits for the
+	// change and is then refused.
+	change, err := pool.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer change.Rollback(ctx) //nolint:errcheck
+	var changing int
+	if err := change.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&changing); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.SaveProviderTx(ctx, change, providerB, []SpaceDefinition{spaceDefinition}); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan error, 1)
+	go func() { published <- complete() }()
+	waitSharedFactBlock(t, ctx, repository, changing)
+	if err := change.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-published; !errors.Is(err, ErrProviderConfigChanged) {
+		t.Fatalf("a result during the change: %v, want ErrProviderConfigChanged", err)
 	}
 	if err := authorize(); !errors.Is(err, ErrProviderConfigChanged) {
 		t.Fatalf("sending a photo to the former destination: %v", err)
 	}
-	vector := make([]float32, 128)
-	vector[0] = 1
-	if err := repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload,
-		input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
-		t.Fatalf("CompleteAsset(A after B) error = %v, want ErrProviderConfigChanged", err)
+	if err := complete(); !errors.Is(err, ErrProviderConfigChanged) {
+		t.Fatalf("a result after the change: %v, want ErrProviderConfigChanged", err)
 	}
 	var stored int
 	if err := pool.QueryRow(ctx, `
@@ -969,6 +607,16 @@ func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	inputB, err := repository.BeginAsset(ctx, reclaimed.CurrentLease(), payload)
 	if err != nil || inputB.Space.ProviderConfigDigest != providerB.ConfigDigest {
 		t.Fatalf("BeginAsset(B) = %+v, %v", inputB, err)
+	}
+	if err := retireTestProvider(ctx, repository, providerB.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.AuthorizeAssetEgress(ctx, reclaimed.CurrentLease(), payload,
+		inputB.Space.ProviderConfigDigest); !errors.Is(err, ErrProviderConfigChanged) {
+		t.Fatalf("sending a photo to a removed provider: %v", err)
+	}
+	if _, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerB}, []SpaceDefinition{spaceDefinition}); err != nil {
+		t.Fatal(err)
 	}
 	if err := repository.CompleteAsset(ctx, reclaimed.CurrentLease(), payload,
 		inputB.Space.ProviderConfigDigest, vector); err != nil {
@@ -1039,10 +687,9 @@ func TestEmbeddingCreatorRevocationCancelsBuildingWork(t *testing.T) {
 		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
 		DefinitionDigest: hexDigest("creator-revoke:" + suffix),
 	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition}, []SpaceDefinition{spaceDefinition})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerDefinition}, []SpaceDefinition{spaceDefinition})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
 		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
@@ -1212,13 +859,12 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		PreprocessingDigest: strings.Repeat("f", 64), InputRecipeKey: "catalogue",
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("ordering:" + suffix),
 	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition}, []SpaceDefinition{spaceDefinition})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerDefinition}, []SpaceDefinition{spaceDefinition})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
-	if spaces[0].State != "unavailable" {
-		t.Fatalf("new embedding space state = %q, want unavailable before probe", spaces[0].State)
+	if spaces[0].State != "active" {
+		t.Fatalf("new embedding space state = %q, want active after its test", spaces[0].State)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
 		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
@@ -1532,8 +1178,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	secondSpaceDefinition.Version = 2
 	secondSpaceDefinition.DisplayName = "Ordering alternate space " + suffix
 	secondSpaceDefinition.DefinitionDigest = hexDigest("ordering-alternate:" + suffix)
-	configured, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition},
+	configured, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerDefinition},
 		[]SpaceDefinition{spaceDefinition, secondSpaceDefinition})
 	if err != nil || len(configured) != 2 {
 		t.Fatalf("add second provider space = %+v, %v", configured, err)
@@ -1563,8 +1208,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	}
 	updatedProviderDefinition := providerDefinition
 	updatedProviderDefinition.ConfigDigest = strings.Repeat("d", 64)
-	_, err = repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{updatedProviderDefinition},
+	_, err = saveTestProviders(ctx, repository, []ProviderDefinition{updatedProviderDefinition},
 		[]SpaceDefinition{spaceDefinition, secondSpaceDefinition})
 	if err != nil {
 		t.Fatalf("change provider configuration: %v", err)
@@ -1577,26 +1221,16 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		updatedProviderDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("current provider probe: %v", err)
 	}
-	providerDefinition = updatedProviderDefinition
-	configured, err = repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition},
-		[]SpaceDefinition{spaceDefinition, secondSpaceDefinition})
-	if err != nil {
+	if _, err := saveTestProviders(ctx, repository, []ProviderDefinition{updatedProviderDefinition}, []SpaceDefinition{spaceDefinition}); err != nil {
 		t.Fatal(err)
 	}
-	for _, candidate := range configured {
-		if candidate.ID == spaces[0].ID && candidate.State != "active" {
-			t.Fatalf("definition resync reset healthy space to %q", candidate.State)
-		}
-		if candidate.ID == alternateID && candidate.State != "unavailable" {
-			t.Fatalf("definition resync reset failed space to %q", candidate.State)
-		}
+	library := SearchOptions{LibraryIDs: []string{fixture.LibraryID}}
+	before, err := repository.ActiveScopes(ctx, fixture.UserID, library)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("ActiveScopes(connected) = %+v, %v", before, err)
 	}
-
-	listed, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition}, nil)
-	if err != nil || len(listed) != 0 {
-		t.Fatalf("retire space definitions = %+v, %v", listed, err)
+	if err := retireTestProvider(ctx, repository, providerDefinition.Key); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := repository.CreateRun(ctx, CreateRunRequest{AllowManaged: true, ApproveExternalProcessing: true,
 		LibraryID: fixture.LibraryID, SpaceID: spaces[0].ID, CreatedBy: fixture.UserID,
@@ -1606,8 +1240,15 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if _, err := repository.ActivateRun(ctx, fixture.UserID, oldRun.ID, "integration-retired-activate"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("ActivateRun(retired space) error = %v, want ErrConflict", err)
 	}
-	if _, err := repository.ActiveScopes(ctx, fixture.UserID, SearchOptions{LibraryIDs: []string{fixture.LibraryID}}); !errors.Is(err, ErrEmbeddingUnavailable) {
+	if _, err := repository.ActiveScopes(ctx, fixture.UserID, library); !errors.Is(err, ErrEmbeddingUnavailable) {
 		t.Fatalf("ActiveScopes(retired space) error = %v, want ErrEmbeddingUnavailable", err)
+	}
+	if _, err := saveTestProviders(ctx, repository, []ProviderDefinition{updatedProviderDefinition}, []SpaceDefinition{spaceDefinition}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repository.ActiveScopes(ctx, fixture.UserID, library)
+	if err != nil || len(after) != 1 || after[0].RunID != before[0].RunID || after[0].Space.ID != before[0].Space.ID {
+		t.Fatalf("ActiveScopes(connected again) = %+v, %v, want run %s", after, err, before[0].RunID)
 	}
 }
 
@@ -1649,11 +1290,10 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 		PreprocessingDigest: strings.Repeat("6", 64), InputRecipeKey: "catalogue",
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("cross-b:" + suffix),
 	}
-	configured, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{providerDefinition},
+	configured, err := saveTestProviders(ctx, repository, []ProviderDefinition{providerDefinition},
 		[]SpaceDefinition{spaceA, spaceB})
 	if err != nil || len(configured) != 2 {
-		t.Fatalf("SyncDefinitions(cross-space) = %+v, %v", configured, err)
+		t.Fatalf("saveTestProviders(cross-space) = %+v, %v", configured, err)
 	}
 	spaceIDs := make(map[string]string, 2)
 	for _, configuredSpace := range configured {
@@ -1816,7 +1456,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	fixture := insertEmbeddingFixture(t, ctx, pool, suffix)
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{{
 		Key: "clip." + suffix, Kind: ProviderOpenCLIP, DisplayName: "CLIP " + suffix,
 		ConfigDigest: strings.Repeat("a", 64), Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 	}}, []SpaceDefinition{{
@@ -1827,7 +1467,7 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 		InputFormatKey: "jpeg", DefinitionDigest: strings.Repeat("c", 64),
 	}})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	listedSpaces, err := repository.ListSpaces(ctx)
 	if err != nil || len(listedSpaces) == 0 {
@@ -2004,10 +1644,9 @@ func TestSearchExactRequiresLiveSourceAuthorityForUsersAndAdmins(t *testing.T) {
 		PreprocessingDigest: strings.Repeat("b", 64), InputRecipeKey: "catalogue",
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("search-authority:" + suffix),
 	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest,
 		spaceDefinition.DefinitionDigest, ""); err != nil {
@@ -2266,10 +1905,9 @@ func prepareSourceAuthorityEmbeddingWork(t *testing.T, ctx context.Context, pool
 		PreprocessingDigest: strings.Repeat("b", 64), InputRecipeKey: "catalogue",
 		InputFormatKey: "jpeg", DefinitionDigest: hexDigest("embedding-authority:" + suffix),
 	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
 	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
@@ -2897,46 +2535,34 @@ func completeEmbeddingJob(t *testing.T, ctx context.Context, repository *Reposit
 	}
 }
 
-func nextEmbeddingManifestGeneration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int64 {
-	t.Helper()
-	// Search integration tests deliberately run serially. This helper reads the
-	// next global generation outside SyncDefinitions' transaction and must not
-	// be used from t.Parallel tests.
-	var generation int64
-	if err := pool.QueryRow(ctx, `
-		SELECT embedding_manifest_generation + 1
-		FROM carlina.installation
-		WHERE singleton
-	`).Scan(&generation); err != nil {
-		t.Fatalf("read next embedding manifest generation: %v", err)
-	}
-	return generation
-}
-
-// activateRuntimeForSearchTest writes the minimum valid runtime activation
-// chain needed to exercise search's activation-generation publication fence.
-// The search integration suite is serial; resetRuntimeActivationForSearchTest
-// restores its legacy direct-manifest baseline after the calling test.
-// saveTestProviders makes these providers the connected ones and their spaces
-// usable, as after a check that has passed.
+// saveTestProviders connects providers as the settings do after a test that has
+// passed, and returns their spaces.
 func saveTestProviders(ctx context.Context, repository *Repository,
 	providers []ProviderDefinition, spaces []SpaceDefinition,
 ) ([]Space, error) {
-	var generation int64
-	if err := repository.pool.QueryRow(ctx, `
-		SELECT embedding_manifest_generation + 1 FROM carlina.installation WHERE singleton`).Scan(&generation); err != nil {
-		return nil, err
-	}
-	configured, err := repository.SyncDefinitions(ctx, generation, providers, spaces)
-	if err != nil {
-		return nil, err
-	}
-	for _, space := range configured {
-		if err := repository.RecordSpaceProbe(ctx, space.ID, space.ProviderConfigDigest, space.DefinitionDigest, ""); err != nil {
+	for _, provider := range providers {
+		var own []SpaceDefinition
+		for _, space := range spaces {
+			if space.ProviderKey == provider.Key {
+				own = append(own, space)
+			}
+		}
+		if err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+			return repository.SaveProviderTx(ctx, transaction, provider, own)
+		}); err != nil {
 			return nil, err
 		}
 	}
-	return configured, nil
+	listed, err := repository.ListSpaces(ctx)
+	return slices.DeleteFunc(listed, func(space Space) bool {
+		return !slices.ContainsFunc(providers, func(provider ProviderDefinition) bool { return provider.Key == space.ProviderKey })
+	}), err
+}
+
+func retireTestProvider(ctx context.Context, repository *Repository, key string) error {
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		return repository.RetireProviderTx(ctx, transaction, key)
+	})
 }
 
 func hexDigest(value string) string {

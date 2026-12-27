@@ -60,32 +60,12 @@ type llamaEmbeddingResponseItem struct {
 	Embedding json.RawMessage `json:"embedding"`
 }
 
-func newLlamaCPPAdapter(config ProviderConfig) (adapter, string, error) {
-	bearer := ""
-	var err error
-	if config.APIKeyFile != "" {
-		var material []byte
-		material, err = readProviderBearerFileWithMinimum(config.APIKeyFile, 0o007, 1)
-		if err != nil {
-			return nil, "", err
-		}
-		bearer = string(material)
-		clear(material)
-	}
-	identity := bearerCredentialIdentity(config, bearer)
-	return &llamaCPPAdapter{client: newProviderHTTPClient(config.timeout), bearer: bearer}, identity, nil
-}
-
-func newLlamaCPPAdapterFromBearer(config ProviderConfig, material []byte) (adapter, string, error) {
-	bearer, err := normalizeBearerCredentialMaterialWithMinimum(material, 1)
+func newLlamaCPPAdapter(config ProviderConfig, credential []byte) (adapter, string, error) {
+	bearer, identity, err := bearerCredential(config.Kind, credential)
 	if err != nil {
 		return nil, "", err
 	}
-	identity := bearerCredentialIdentityBytes(config, bearer)
-	// The HTTP header API necessarily retains this one string copy for the
-	// lifetime of the adapter. The mutable source buffer is wiped by
-	// NewRegistryWithCredentials before it returns.
-	return &llamaCPPAdapter{client: newProviderHTTPClient(config.timeout), bearer: string(bearer)}, identity, nil
+	return &llamaCPPAdapter{client: newProviderHTTPClient(config), bearer: bearer}, identity, nil
 }
 
 func (adapter *llamaCPPAdapter) probe(ctx context.Context, provider ProviderConfig,
@@ -103,13 +83,18 @@ func (adapter *llamaCPPAdapter) probe(ctx context.Context, provider ProviderConf
 	}
 	foundModel := false
 	multimodal := false
+	names := make([]string, 0, len(routerModels.Models))
 	for _, model := range routerModels.Models {
+		names = append(names, model.Name)
 		if model.Name == space.ModelID || model.Model == space.ModelID {
 			foundModel = true
 			for _, capability := range model.Capabilities {
 				multimodal = multimodal || capability == "multimodal"
 			}
 		}
+	}
+	if !foundModel {
+		return 0, modelNotFound(names)
 	}
 	dimension := 0
 	for _, model := range openAIModels.Data {
@@ -121,7 +106,7 @@ func (adapter *llamaCPPAdapter) probe(ctx context.Context, provider ProviderConf
 	if err != nil {
 		return 0, err
 	}
-	if !foundModel || !multimodal || !props.Modalities.Vision || dimension < 1 {
+	if !multimodal || !props.Modalities.Vision || dimension < 1 {
 		return 0, &ProviderError{Code: "provider.capability_mismatch", Retryable: false,
 			Err: ErrProviderUnavailable}
 	}

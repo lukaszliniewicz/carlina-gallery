@@ -29,7 +29,7 @@ func TestProviderHTTPFailureStatusAndRedirectAreSafe(t *testing.T) {
 		path, code string
 		status     int
 	}{{"/denied", "provider.authentication", 403}, {"/redirect", "provider.redirect_refused", 307}} {
-		err := providerJSONRequest(context.Background(), newProviderHTTPClient(time.Second), http.MethodGet, server.URL+test.path, "secret-token", nil, nil)
+		err := providerJSONRequest(context.Background(), newProviderHTTPClient(ProviderConfig{timeout: time.Second}), http.MethodGet, server.URL+test.path, "secret-token", nil, nil)
 		var p *ProviderError
 		if !errors.As(err, &p) || p.Code != test.code || p.HTTPStatus != test.status || !errors.Is(err, ErrProviderUnavailable) {
 			t.Fatalf("status error=%v", err)

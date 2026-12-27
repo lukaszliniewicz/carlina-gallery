@@ -1,0 +1,437 @@
+// Package aisettings keeps the AI providers that an administrator has connected.
+// They are one saved record, in effect at once in every process, and their keys
+// are encrypted in a table of their own.
+package aisettings
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
+)
+
+const (
+	topic = "ai"
+
+	maximumNameLength        = 100
+	maximumModelIDLength     = 200
+	maximumInstructionLength = 2000
+
+	// TestTimeout limits a whole test of a provider, which takes several requests.
+	// A model on a slow computer may first have to be loaded.
+	TestTimeout = 5 * time.Minute
+)
+
+var (
+	ErrInvalid            = errors.New("the provider settings are not valid")
+	ErrNotFound           = errors.New("the provider is not connected")
+	ErrAlreadyConnected   = errors.New("the model is already connected")
+	ErrCredentialRequired = errors.New("the key of the provider has to be entered again")
+	ErrChangedMeanwhile   = errors.New("the provider was changed while it was being tested")
+)
+
+// TestError says why a provider did not pass its test.
+type TestError struct {
+	Problem Problem
+	// Models are the names that the provider offers, if it has no model with the
+	// requested one.
+	Models []string
+}
+
+func (err *TestError) Error() string {
+	return "the provider did not pass its test: " + string(err.Problem)
+}
+
+// Provider is what an administrator sees of a connected provider. Its key is
+// never part of it.
+type Provider struct {
+	Key            string              `json:"key"`
+	Kind           search.ProviderKind `json:"kind"`
+	Name           string              `json:"name"`
+	Endpoint       string              `json:"endpoint"`
+	HasCredential  bool                `json:"has_credential"`
+	TimeoutSeconds int                 `json:"timeout_seconds"`
+	CanDescribe    bool                `json:"can_describe"`
+	Models         []Model             `json:"models"`
+}
+
+type Model struct {
+	SpaceID   string  `json:"space_id"`
+	Name      string  `json:"name"`
+	Model     string  `json:"model"`
+	Dimension int     `json:"dimension"`
+	State     State   `json:"state"`
+	Problem   Problem `json:"problem"`
+}
+
+// State is what the last check of a model showed.
+type State string
+
+const (
+	StateReady       State = "ready"
+	StateChecking    State = "checking"
+	StateUnavailable State = "unavailable"
+)
+
+// NewProvider describes a provider to connect. Only the kind is always needed:
+// the address for everything but Google, the model for everything but the search
+// service and Google, whose models are known.
+type NewProvider struct {
+	Kind           search.ProviderKind `json:"kind"`
+	Name           string              `json:"name"`
+	Endpoint       string              `json:"endpoint"`
+	TimeoutSeconds int                 `json:"timeout_seconds"`
+	Credential     Secret              `json:"credential"`
+	Model          *NewModel           `json:"model"`
+}
+
+// NewModel names a model. Instructions that are left out are those that the
+// model was last connected with.
+type NewModel struct {
+	ID                  string  `json:"id"`
+	QueryInstruction    *string `json:"query_instruction"`
+	DocumentInstruction *string `json:"document_instruction"`
+}
+
+// ProviderChange replaces what can be changed of a connected provider. Without a
+// credential the kept key stays.
+type ProviderChange struct {
+	Name           string `json:"name"`
+	Endpoint       string `json:"endpoint"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	Credential     Secret `json:"credential"`
+}
+
+// Secret is a key that somebody typed. It stays out of logs and answers.
+type Secret string
+
+func (Secret) String() string               { return "(hidden)" }
+func (Secret) GoString() string             { return "(hidden)" }
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"(hidden)"`), nil }
+
+type record struct {
+	Providers []providers.ProviderConfig `json:"providers"`
+}
+
+func (saved record) find(key string) int {
+	return slices.IndexFunc(saved.Providers, func(provider providers.ProviderConfig) bool { return provider.Key == key })
+}
+
+func (saved record) hasModel(kind search.ProviderKind, modelID string) bool {
+	return slices.ContainsFunc(saved.Providers, func(provider providers.ProviderConfig) bool {
+		return provider.Kind == kind && slices.ContainsFunc(provider.Spaces, func(space providers.SpaceConfig) bool {
+			return space.ModelID == modelID
+		})
+	})
+}
+
+// Service reads, tests and saves the connected providers, and uses them.
+type Service struct {
+	pool    *pgxpool.Pool
+	cipher  *identity.CredentialCipher
+	records *settings.Records
+	search  *search.Repository
+
+	mutex  sync.Mutex
+	latest *connected
+}
+
+func New(pool *pgxpool.Pool, cipher *identity.CredentialCipher, searchRepository *search.Repository) *Service {
+	return &Service{pool: pool, cipher: cipher, records: settings.NewRecords(pool), search: searchRepository}
+}
+
+// connected is one saved version of the providers, ready for use.
+type connected struct {
+	version  int64
+	record   record
+	keys     map[string]storedKey
+	registry *providers.Registry
+	problems map[string]Problem // of the providers that are not in the registry
+}
+
+// current returns the providers as they are saved now. It asks the database for
+// the version every time and rebuilds the providers only when it has changed.
+func (service *Service) current(ctx context.Context) (*connected, error) {
+	version, err := service.records.Version(ctx, topic)
+	if err != nil {
+		return nil, err
+	}
+	service.mutex.Lock()
+	latest := service.latest
+	service.mutex.Unlock()
+	if latest != nil && latest.version == version {
+		return latest, nil
+	}
+	fresh, err := service.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if service.latest == nil || service.latest.version < fresh.version {
+		service.latest = fresh
+	}
+	return fresh, nil
+}
+
+func (service *Service) load(ctx context.Context) (*connected, error) {
+	// One statement, so that the keys belong to the providers read with them.
+	rows, err := service.pool.Query(ctx, `
+		SELECT setting.version, setting.value, credential.provider_key, credential.nonce, credential.ciphertext
+		FROM carlina.settings AS setting
+		LEFT JOIN carlina.ai_provider_credentials AS credential ON true
+		WHERE setting.topic = $1`, topic)
+	if err != nil {
+		return nil, fmt.Errorf("read the AI providers: %w", err)
+	}
+	fresh := &connected{keys: map[string]storedKey{}, problems: map[string]Problem{}, registry: providers.NewRegistry()}
+	var version int64
+	var value []byte
+	var providerKey *string
+	var nonce, ciphertext []byte
+	if _, err := pgx.ForEachRow(rows, []any{&version, &value, &providerKey, &nonce, &ciphertext}, func() error {
+		if fresh.version == 0 {
+			fresh.version = version
+			if err := json.Unmarshal(value, &fresh.record); err != nil {
+				return err
+			}
+		}
+		if providerKey != nil {
+			fresh.keys[*providerKey] = storedKey{nonce: slices.Clone(nonce), ciphertext: slices.Clone(ciphertext)}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the AI providers: %w", err)
+	}
+
+	// A provider that cannot be used is left out. The others go on.
+	for _, provider := range fresh.record.Providers {
+		var credential []byte
+		stored, hasKey := fresh.keys[provider.Key]
+		if hasKey {
+			if credential, err = service.openKey(provider, stored); err != nil {
+				stored.lost = true
+				fresh.keys[provider.Key] = stored
+			}
+		}
+		if stored.lost || !hasKey && provider.Kind == search.ProviderVertex {
+			fresh.problems[provider.Key] = ProblemCredentialRequired
+		} else if err := fresh.registry.Add(provider, credential); err != nil {
+			fresh.problems[provider.Key] = ProblemFailed
+		}
+		clear(credential)
+	}
+	return fresh, nil
+}
+
+// Registry returns the providers that can be used now.
+func (service *Service) Registry(ctx context.Context) (*providers.Registry, error) {
+	current, err := service.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return current.registry, nil
+}
+
+// EmbedText turns a query into a vector with the providers as they are now.
+func (service *Service) EmbedText(ctx context.Context, space search.Space, text string) ([]float32, error) {
+	registry, err := service.Registry(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", search.ErrEmbeddingUnavailable, err)
+	}
+	return registry.EmbedText(ctx, space, text)
+}
+
+// EmbedImage turns a photo into a vector with the providers as they are now.
+func (service *Service) EmbedImage(ctx context.Context, space search.Space, mediaType string, data []byte) ([]float32, error) {
+	registry, err := service.Registry(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", search.ErrEmbeddingUnavailable, err)
+	}
+	return registry.EmbedImage(ctx, space, mediaType, data)
+}
+
+// Providers lists the connected providers and how their last check went.
+func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
+	current, err := service.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	spaces, err := service.search.CheckedSpaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]Provider, 0, len(current.record.Providers))
+	for _, config := range current.record.Providers {
+		stored, hasKey := current.keys[config.Key]
+		timeout, _ := time.ParseDuration(config.RequestTimeout)
+		provider := Provider{
+			Key: config.Key, Kind: config.Kind, Name: config.DisplayName, Endpoint: config.Endpoint,
+			HasCredential: hasKey && !stored.lost, TimeoutSeconds: int(timeout / time.Second),
+			CanDescribe: config.Kind == search.ProviderVertex, Models: make([]Model, 0, len(config.Spaces)),
+		}
+		for _, space := range config.Spaces {
+			model := Model{Name: space.DisplayName, Model: space.ModelID, Dimension: space.Dimension, State: StateChecking}
+			index := slices.IndexFunc(spaces, func(checked search.CheckedSpace) bool {
+				return checked.ProviderKey == config.Key && checked.Key == space.Key && checked.Version == space.Version
+			})
+			if index >= 0 {
+				model.SpaceID = spaces[index].ID
+				switch {
+				case spaces[index].Works:
+					model.State = StateReady
+				case spaces[index].Checked:
+					model.State, model.Problem = StateUnavailable, Problem(spaces[index].Problem)
+				}
+			}
+			if problem, broken := current.problems[config.Key]; broken {
+				model.State, model.Problem = StateUnavailable, problem
+			}
+			provider.Models = append(provider.Models, model)
+		}
+		result = append(result, provider)
+	}
+	return result, nil
+}
+
+func (service *Service) provider(ctx context.Context, key string) (Provider, error) {
+	all, err := service.Providers(ctx)
+	if err != nil {
+		return Provider{}, err
+	}
+	for _, provider := range all {
+		if provider.Key == key {
+			return provider, nil
+		}
+	}
+	return Provider{}, ErrNotFound
+}
+
+// Check tries one provider again and returns it with the outcome.
+func (service *Service) Check(ctx context.Context, key string) (Provider, error) {
+	if _, err := service.check(ctx, key); err != nil {
+		return Provider{}, err
+	}
+	return service.provider(ctx, key)
+}
+
+// CheckAll tries every connected provider and saves the outcomes.
+func (service *Service) CheckAll(ctx context.Context) ([]providers.ProbeResult, error) {
+	return service.check(ctx, "")
+}
+
+func (service *Service) check(ctx context.Context, key string) ([]providers.ProbeResult, error) {
+	current, err := service.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" && current.record.find(key) < 0 {
+		return nil, ErrNotFound
+	}
+	spaces, err := service.search.ListSpaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		spaces = slices.DeleteFunc(spaces, func(space search.Space) bool { return space.ProviderKey != key })
+	}
+	results := make([]providers.ProbeResult, len(spaces))
+	group, groupContext := errgroup.WithContext(ctx)
+	group.SetLimit(2)
+	for index, space := range spaces {
+		group.Go(func() error {
+			result := providers.ProbeResult{ProviderKey: space.ProviderKey, Kind: space.ProviderKind, Code: "provider.unusable"}
+			problem, broken := current.problems[space.ProviderKey]
+			if !broken {
+				testContext, cancel := context.WithTimeout(groupContext, TestTimeout)
+				result = current.registry.Probe(testContext, space)
+				cancel()
+				problem = problemFor(result.Code)
+			}
+			results[index] = result
+			if err := groupContext.Err(); err != nil {
+				return err
+			}
+			switch result.Code {
+			case "provider.not_configured", "provider.config_mismatch", "provider.space_mismatch":
+				return nil // Changed since the providers were read, so this says nothing about it.
+			}
+			err := service.search.RecordSpaceProbe(groupContext, space.ID,
+				space.ProviderConfigDigest, space.DefinitionDigest, string(problem))
+			if errors.Is(err, search.ErrConflict) || errors.Is(err, search.ErrNotFound) {
+				return nil // Changed or removed during the check.
+			}
+			return err
+		})
+	}
+	return results, group.Wait()
+}
+
+// normalized checks what somebody typed and returns the provider to test.
+func (input NewProvider) normalized() (providers.ProviderConfig, error) {
+	config, builtin := providers.Builtin(input.Kind)
+	if builtin != (input.Model == nil) {
+		return providers.ProviderConfig{}, ErrInvalid
+	}
+	if !builtin {
+		id := strings.TrimSpace(input.Model.ID)
+		if id == "" || len(id) > maximumModelIDLength || !printable(id) {
+			return providers.ProviderConfig{}, ErrInvalid
+		}
+		config = providers.ProviderConfig{
+			Kind: input.Kind, DisplayName: shortened(id, maximumNameLength), RequestTimeout: "60s",
+			Spaces: []providers.SpaceConfig{{ModelID: id}},
+		}
+	}
+	name, timeout := input.Name, input.TimeoutSeconds
+	if strings.TrimSpace(name) == "" {
+		name = config.DisplayName
+	}
+	if timeout == 0 {
+		preset, _ := time.ParseDuration(config.RequestTimeout)
+		timeout = int(preset / time.Second)
+	}
+	return withTransport(config, name, input.Endpoint, timeout)
+}
+
+// withTransport replaces what can be changed later.
+func withTransport(config providers.ProviderConfig, name, endpoint string, timeoutSeconds int) (providers.ProviderConfig, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > maximumNameLength || !printable(name) ||
+		timeoutSeconds < 1 || timeoutSeconds > 300 {
+		return providers.ProviderConfig{}, ErrInvalid
+	}
+	endpoint, err := providers.NormalizeEndpoint(config.Kind, endpoint)
+	if err != nil {
+		return providers.ProviderConfig{}, ErrInvalid
+	}
+	config.DisplayName, config.Endpoint = name, endpoint
+	config.RequestTimeout = (time.Duration(timeoutSeconds) * time.Second).String()
+	return config, nil
+}
+
+func printable(text string) bool {
+	return utf8.ValidString(text) && strings.IndexFunc(text, func(character rune) bool { return !unicode.IsPrint(character) }) < 0
+}
+
+func shortened(text string, limit int) string {
+	if characters := []rune(text); len(characters) > limit {
+		return string(characters[:limit])
+	}
+	return text
+}

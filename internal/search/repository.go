@@ -2,13 +2,10 @@ package search
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,416 +26,144 @@ func NewRepository(pool *pgxpool.Pool, jobRepository *jobs.Repository) (*Reposit
 	return &Repository{pool: pool, jobs: jobRepository}, nil
 }
 
-type canonicalProviderDefinition struct {
-	RequiresDisclosure bool            `json:"requires_disclosure"`
-	Key                string          `json:"key"`
-	Kind               ProviderKind    `json:"kind"`
-	DisplayName        string          `json:"display_name"`
-	ConfigDigest       string          `json:"config_digest"`
-	Capabilities       json.RawMessage `json:"capabilities"`
-}
-
-type canonicalSpaceDefinition struct {
-	ProviderKey         string `json:"provider_key"`
-	Key                 string `json:"key"`
-	Version             int    `json:"version"`
-	DisplayName         string `json:"display_name"`
-	ModelID             string `json:"model_id"`
-	ModelRevision       string `json:"model_revision"`
-	Dimension           int    `json:"dimension"`
-	NativeDimension     int    `json:"native_dimension"`
-	AdapterContract     string `json:"adapter_contract"`
-	PreprocessingDigest string `json:"preprocessing_digest"`
-	InputRecipeKey      string `json:"input_recipe_key"`
-	InputFormatKey      string `json:"input_format_key"`
-	QueryInstruction    string `json:"query_instruction"`
-	DocumentInstruction string `json:"document_instruction"`
-	DefinitionDigest    string `json:"definition_digest"`
-}
-
-// canonicalDefinitionSetDigest binds every value reconciled by
-// SyncDefinitions while making manifest array order irrelevant. The versioned
-// domain deliberately excludes the monotonic manifest generation: a set may
-// be republished at a higher generation, but one generation may name only one
-// exact normalized set.
-func canonicalDefinitionSetDigest(providers []ProviderDefinition, spaces []SpaceDefinition) (string, error) {
-	providers = append([]ProviderDefinition(nil), providers...)
-	spaces = append([]SpaceDefinition(nil), spaces...)
-	sort.Slice(providers, func(left, right int) bool {
-		return providers[left].Key < providers[right].Key
-	})
-	sort.Slice(spaces, func(left, right int) bool {
-		if spaces[left].ProviderKey != spaces[right].ProviderKey {
-			return spaces[left].ProviderKey < spaces[right].ProviderKey
-		}
-		if spaces[left].Key != spaces[right].Key {
-			return spaces[left].Key < spaces[right].Key
-		}
-		return spaces[left].Version < spaces[right].Version
-	})
-	canonicalProviders := make([]canonicalProviderDefinition, 0, len(providers))
-	for _, provider := range providers {
-		if provider.Kind != ProviderOpenCLIP {
-			provider.RequiresDisclosure = true
-		}
-		canonicalProviders = append(canonicalProviders, canonicalProviderDefinition(provider))
-	}
-	canonicalSpaces := make([]canonicalSpaceDefinition, 0, len(spaces))
-	for _, space := range spaces {
-		canonicalSpaces = append(canonicalSpaces, canonicalSpaceDefinition(space))
-	}
-	payload, err := json.Marshal(struct {
-		Domain    string                        `json:"domain"`
-		Providers []canonicalProviderDefinition `json:"providers"`
-		Spaces    []canonicalSpaceDefinition    `json:"spaces"`
-	}{
-		Domain:    "carlina.embedding-definition-set.v1",
-		Providers: canonicalProviders,
-		Spaces:    canonicalSpaces,
-	})
+// SaveProviderTx makes a provider that has just passed its test, and the given
+// spaces of it, available for new work. Other spaces of this provider retire
+// and keep their vectors. Other providers are left alone, so their work goes on.
+func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pgx.Tx,
+	provider ProviderDefinition, spaces []SpaceDefinition,
+) error {
+	provider, err := normalizeProviderDefinition(provider)
 	if err != nil {
-		return "", fmt.Errorf("canonicalize embedding definition set: %w", err)
+		return err
 	}
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:]), nil
-}
-
-type preparedDefinitionSet struct {
-	providers           []ProviderDefinition
-	spaces              []SpaceDefinition
-	definitionSetDigest string
-}
-
-// DefinitionSetDigest validates and normalizes an embedding definition set
-// before returning its order-independent canonical digest. It performs no
-// database access, so runtime configuration validation can use the same
-// compatibility fence that SyncDefinitionsTx records.
-func DefinitionSetDigest(providers []ProviderDefinition, spaces []SpaceDefinition) (string, error) {
-	prepared, err := prepareDefinitionSet(providers, spaces)
-	if err != nil {
-		return "", err
-	}
-	return prepared.definitionSetDigest, nil
-}
-
-func prepareDefinitionSet(providers []ProviderDefinition, spaces []SpaceDefinition) (preparedDefinitionSet, error) {
-	normalizedProviders := make([]ProviderDefinition, 0, len(providers))
-	providerKeys := make(map[string]struct{}, len(providers))
-	for _, definition := range providers {
-		normalized, err := normalizeProviderDefinition(definition)
-		if err != nil {
-			return preparedDefinitionSet{}, err
-		}
-		if _, duplicate := providerKeys[normalized.Key]; duplicate {
-			return preparedDefinitionSet{}, fmt.Errorf("%w: duplicate provider key", ErrInvalidInput)
-		}
-		providerKeys[normalized.Key] = struct{}{}
-		normalizedProviders = append(normalizedProviders, normalized)
-	}
-	normalizedSpaces := make([]SpaceDefinition, 0, len(spaces))
-	spaceKeys := make(map[string]struct{}, len(spaces))
-	definitionDigests := make(map[string]struct{}, len(spaces))
-	for _, definition := range spaces {
-		normalized, err := normalizeSpaceDefinition(definition)
-		if err != nil {
-			return preparedDefinitionSet{}, err
-		}
-		if _, exists := providerKeys[normalized.ProviderKey]; !exists {
-			return preparedDefinitionSet{}, fmt.Errorf("%w: space references an unknown provider", ErrInvalidInput)
-		}
-		identity := normalized.ProviderKey + ":" + normalized.Key + ":" + fmt.Sprint(normalized.Version)
-		if _, duplicate := spaceKeys[identity]; duplicate {
-			return preparedDefinitionSet{}, fmt.Errorf("%w: duplicate embedding space", ErrInvalidInput)
-		}
-		if _, duplicate := definitionDigests[normalized.DefinitionDigest]; duplicate {
-			return preparedDefinitionSet{}, fmt.Errorf("%w: duplicate embedding definition digest", ErrInvalidInput)
-		}
-		spaceKeys[identity] = struct{}{}
-		definitionDigests[normalized.DefinitionDigest] = struct{}{}
-		normalizedSpaces = append(normalizedSpaces, normalized)
-	}
-	definitionSetDigest, err := canonicalDefinitionSetDigest(normalizedProviders, normalizedSpaces)
-	if err != nil {
-		return preparedDefinitionSet{}, err
-	}
-	return preparedDefinitionSet{
-		providers:           normalizedProviders,
-		spaces:              normalizedSpaces,
-		definitionSetDigest: definitionSetDigest,
-	}, nil
-}
-
-// DefinitionSyncHook runs inside a caller-owned definition-sync transaction
-// after the installation manifest fence is locked and before any embedding
-// provider profile is locked or changed. It must not commit or roll back the
-// supplied transaction.
-type DefinitionSyncHook func(context.Context, database.Transaction) error
-
-// DefinitionSyncResult describes the immutable definition-set fence and the
-// configured space identities reconciled by SyncDefinitionsTx. Space IDs are
-// available without issuing a separate read outside the caller's transaction.
-type DefinitionSyncResult struct {
-	DefinitionSetDigest string
-	ConfiguredSpaceIDs  []string
-}
-
-func (repository *Repository) SyncDefinitions(ctx context.Context, manifestGeneration int64,
-	providers []ProviderDefinition, spaces []SpaceDefinition,
-) ([]Space, error) {
-	if manifestGeneration < 1 {
-		return nil, fmt.Errorf("%w: embedding manifest generation must be positive", ErrInvalidInput)
-	}
-	if _, err := DefinitionSetDigest(providers, spaces); err != nil {
-		return nil, err
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin embedding definition sync: %w", err)
-	}
-	defer rollback(transaction)
-	result, err := repository.SyncDefinitionsTx(ctx, transaction, manifestGeneration, providers, spaces, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit embedding definition sync: %w", err)
-	}
-	if len(result.ConfiguredSpaceIDs) == 0 {
-		return []Space{}, nil
-	}
-	return repository.listSpaces(ctx, result.ConfiguredSpaceIDs)
-}
-
-// SyncDefinitionsTx reconciles an embedding manifest inside a caller-owned
-// transaction. It neither starts nor finishes that transaction and does not
-// list configured spaces outside it; callers own rollback/commit after this
-// method returns.
-func (repository *Repository) SyncDefinitionsTx(ctx context.Context, transaction database.Transaction,
-	manifestGeneration int64, providers []ProviderDefinition, spaces []SpaceDefinition, hook DefinitionSyncHook,
-) (DefinitionSyncResult, error) {
-	if manifestGeneration < 1 {
-		return DefinitionSyncResult{}, fmt.Errorf("%w: embedding manifest generation must be positive", ErrInvalidInput)
-	}
-	prepared, err := prepareDefinitionSet(providers, spaces)
-	if err != nil {
-		return DefinitionSyncResult{}, err
-	}
-	if transaction == nil {
-		return DefinitionSyncResult{}, fmt.Errorf("embedding definition sync requires a transaction")
-	}
-	// The API process and embedding worker may start together. Serialize the
-	// definition reconciliation so neither process can retire rows while the
-	// other is restoring the same manifest.
-	if _, err := transaction.Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtextextended('carlina.embedding-definitions', 0))
-	`); err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("lock embedding definition sync: %w", err)
-	}
-	// The manifest generation fences the complete normalized definition set,
-	// including omissions. Per-provider and per-space digests remain the
-	// narrower runtime and probe fences; this global value is used only during
-	// reconciliation so an old replica cannot roll back a newer manifest.
-	var storedManifestGeneration int64
-	var storedDefinitionSetDigest string
+	// Everything that touches a provider and its spaces locks the provider first.
+	var providerID string
 	if err := transaction.QueryRow(ctx, `
-		SELECT embedding_manifest_generation, embedding_manifest_digest
-		FROM carlina.installation
-		WHERE singleton
-		FOR UPDATE
-	`).Scan(&storedManifestGeneration, &storedDefinitionSetDigest); err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("lock embedding manifest generation: %w", err)
+		INSERT INTO carlina.embedding_provider_profiles (
+			provider_key, kind, display_name, config_digest, capabilities, requires_disclosure,
+			state, last_probe_at, last_probe_status
+		) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'active', clock_timestamp(), 'ok')
+		ON CONFLICT (provider_key) DO UPDATE
+		SET kind = EXCLUDED.kind, display_name = EXCLUDED.display_name, config_digest = EXCLUDED.config_digest,
+			capabilities = EXCLUDED.capabilities, requires_disclosure = EXCLUDED.requires_disclosure,
+			state = EXCLUDED.state, last_probe_at = EXCLUDED.last_probe_at,
+			last_probe_status = EXCLUDED.last_probe_status,
+			last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
+		RETURNING provider_id::text
+	`, provider.Key, provider.Kind, provider.DisplayName, provider.ConfigDigest,
+		[]byte(provider.Capabilities), provider.RequiresDisclosure).Scan(&providerID); err != nil {
+		return fmt.Errorf("save embedding provider %q: %w", provider.Key, err)
 	}
-	if manifestGeneration < storedManifestGeneration {
-		return DefinitionSyncResult{}, fmt.Errorf("%w: embedding manifest generation %d is older than applied generation %d",
-			ErrConflict, manifestGeneration, storedManifestGeneration)
-	}
-	if manifestGeneration == storedManifestGeneration && prepared.definitionSetDigest != storedDefinitionSetDigest {
-		return DefinitionSyncResult{}, fmt.Errorf("%w: embedding manifest generation %d has conflicting definitions",
-			ErrConflict, manifestGeneration)
-	}
-	if hook != nil {
-		if err := hook(ctx, transaction); err != nil {
-			return DefinitionSyncResult{}, fmt.Errorf("run embedding definition sync hook: %w", err)
-		}
-	}
-	// RecordSpaceProbe locks provider profiles before changing a space. Take all
-	// existing provider locks before this sync can touch any spaces so stale-row
-	// retirement uses the same provider -> space ordering.
-	if err := lockEmbeddingProvidersForDefinitionSync(ctx, transaction); err != nil {
-		return DefinitionSyncResult{}, err
-	}
-	providerIDs := make(map[string]string, len(prepared.providers))
-	providerNeedsProbe := make(map[string]bool, len(prepared.providers))
-	for _, definition := range prepared.providers {
-		var providerID, storedDigest, storedState string
-		var storedKind ProviderKind
-		err := transaction.QueryRow(ctx, `
-			SELECT provider_id::text, kind, config_digest, state
-			FROM carlina.embedding_provider_profiles
-			WHERE provider_key = $1
-			FOR UPDATE
-		`, definition.Key).Scan(&providerID, &storedKind, &storedDigest, &storedState)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = transaction.QueryRow(ctx, `
-				INSERT INTO carlina.embedding_provider_profiles (
-					provider_key, kind, display_name, config_digest, capabilities, requires_disclosure, state
-				) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'unavailable')
-				RETURNING provider_id::text
-			`, definition.Key, definition.Kind, definition.DisplayName, definition.ConfigDigest,
-				[]byte(definition.Capabilities), definition.RequiresDisclosure).Scan(&providerID)
-			providerNeedsProbe[definition.Key] = true
-		} else if err == nil {
-			if storedKind != definition.Kind {
-				return DefinitionSyncResult{}, fmt.Errorf("%w: embedding provider %q cannot change adapter kind", ErrConflict, definition.Key)
-			}
-			resetHealth := storedDigest != definition.ConfigDigest || storedState == "disabled"
-			state := storedState
-			if resetHealth {
-				state = "unavailable"
-			}
-			_, err = transaction.Exec(ctx, `
-				UPDATE carlina.embedding_provider_profiles
-				SET display_name = $2, config_digest = $3, capabilities = $4::jsonb,
-					state = $5, requires_disclosure = $7,
-					last_probe_at = CASE WHEN $6 THEN NULL ELSE last_probe_at END,
-					last_probe_status = CASE WHEN $6 THEN NULL ELSE last_probe_status END,
-					last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
-				WHERE provider_id = $1::uuid
-			`, providerID, definition.DisplayName, definition.ConfigDigest,
-				[]byte(definition.Capabilities), state, resetHealth, definition.RequiresDisclosure)
-			providerNeedsProbe[definition.Key] = resetHealth
-		}
+	spaceIDs := make([]string, 0, len(spaces))
+	for _, space := range spaces {
+		space, err := normalizeSpaceDefinition(space)
 		if err != nil {
-			return DefinitionSyncResult{}, fmt.Errorf("sync embedding provider %q: %w", definition.Key, err)
+			return err
 		}
-		providerIDs[definition.Key] = providerID
-	}
-	configuredSpaceIDs := make([]string, 0, len(prepared.spaces))
-	for _, definition := range prepared.spaces {
-		providerID := providerIDs[definition.ProviderKey]
-		var spaceID, storedDigest, storedDisplayName, storedState string
-		err := transaction.QueryRow(ctx, `
-			INSERT INTO carlina.embedding_spaces (
+		if space.ProviderKey != provider.Key {
+			return fmt.Errorf("%w: space belongs to another provider", ErrInvalidInput)
+		}
+		var spaceID string
+		err = transaction.QueryRow(ctx, `
+			INSERT INTO carlina.embedding_spaces AS stored (
 				provider_id, space_key, version, display_name, model_id,
 				model_revision, dimension, native_dimension, adapter_contract,
 				preprocessing_digest, input_recipe_key, input_format_key,
-				query_instruction, document_instruction,
-				definition_digest,
-				state
+				query_instruction, document_instruction, definition_digest, state
 			) VALUES (
-				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-				'unavailable'
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'active'
 			)
-			ON CONFLICT (provider_id, space_key, version) DO NOTHING
-			RETURNING space_id::text, definition_digest, display_name, state
-		`, providerID, definition.Key, definition.Version, definition.DisplayName,
-			definition.ModelID, definition.ModelRevision, definition.Dimension,
-			definition.NativeDimension, definition.AdapterContract,
-			definition.PreprocessingDigest, definition.InputRecipeKey, definition.InputFormatKey,
-			definition.QueryInstruction,
-			definition.DocumentInstruction, definition.DefinitionDigest).Scan(
-			&spaceID, &storedDigest, &storedDisplayName, &storedState)
+			ON CONFLICT (provider_id, space_key, version) DO UPDATE
+			SET state = 'active', problem = '', last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
+			WHERE stored.definition_digest = EXCLUDED.definition_digest
+			RETURNING space_id::text
+		`, providerID, space.Key, space.Version, space.DisplayName,
+			space.ModelID, space.ModelRevision, space.Dimension,
+			space.NativeDimension, space.AdapterContract,
+			space.PreprocessingDigest, space.InputRecipeKey, space.InputFormatKey,
+			space.QueryInstruction, space.DocumentInstruction, space.DefinitionDigest).Scan(&spaceID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = transaction.QueryRow(ctx, `
-				SELECT space_id::text, definition_digest, display_name, state
-				FROM carlina.embedding_spaces
-				WHERE provider_id = $1::uuid AND space_key = $2 AND version = $3
-				FOR UPDATE
-			`, providerID, definition.Key, definition.Version).Scan(
-				&spaceID, &storedDigest, &storedDisplayName, &storedState)
+			return fmt.Errorf("%w: embedding space %q version %d has a different definition",
+				ErrConflict, space.Key, space.Version)
 		}
 		if err != nil {
-			return DefinitionSyncResult{}, fmt.Errorf("sync embedding space %q: %w", definition.Key, err)
+			return fmt.Errorf("save embedding space %q: %w", space.Key, err)
 		}
-		if storedDigest != definition.DefinitionDigest {
-			return DefinitionSyncResult{}, fmt.Errorf("%w: embedding space %q version %d has a different immutable definition",
-				ErrConflict, definition.Key, definition.Version)
-		}
-		if storedDisplayName != definition.DisplayName {
-			return DefinitionSyncResult{}, fmt.Errorf("%w: embedding space %q version %d has a different immutable display name",
-				ErrConflict, definition.Key, definition.Version)
-		}
-		state := storedState
-		if storedState == "retired" || providerNeedsProbe[definition.ProviderKey] {
-			state = "unavailable"
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.embedding_spaces
-			SET state = $2, last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
-			WHERE space_id = $1::uuid
-		`, spaceID, state); err != nil {
-			return DefinitionSyncResult{}, fmt.Errorf("restore configured embedding space %q: %w", definition.Key, err)
-		}
-		configuredSpaceIDs = append(configuredSpaceIDs, spaceID)
-	}
-	configuredProviderKeys := make([]string, 0, len(prepared.providers))
-	for _, definition := range prepared.providers {
-		configuredProviderKeys = append(configuredProviderKeys, definition.Key)
+		spaceIDs = append(spaceIDs, spaceID)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_spaces
 		SET state = 'retired', updated_at = clock_timestamp()
-		WHERE NOT (space_id::text = ANY($1::text[])) AND state <> 'retired'
-	`, configuredSpaceIDs); err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("retire stale embedding spaces: %w", err)
+		WHERE provider_id = $1::uuid AND NOT (space_id::text = ANY($2::text[])) AND state <> 'retired'
+	`, providerID, spaceIDs); err != nil {
+		return fmt.Errorf("retire former spaces of embedding provider %q: %w", provider.Key, err)
 	}
+	for _, spaceID := range spaceIDs {
+		if err := retryAutomaticActivationsTx(ctx, transaction, spaceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RetireProviderTx stops the use of a provider. Its spaces and vectors stay, so
+// that they count again when somebody connects the same model later.
+func (repository *Repository) RetireProviderTx(ctx context.Context, transaction pgx.Tx, providerKey string) error {
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_provider_profiles
 		SET state = 'disabled', updated_at = clock_timestamp()
-		WHERE NOT (provider_key = ANY($1::text[])) AND state <> 'disabled'
-	`, configuredProviderKeys); err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("disable stale embedding providers: %w", err)
+		WHERE provider_key = $1 AND state <> 'disabled'
+	`, providerKey); err != nil {
+		return fmt.Errorf("disable embedding provider %q: %w", providerKey, err)
 	}
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_provider_profiles AS provider
-		SET state = 'unavailable', updated_at = clock_timestamp()
-		WHERE provider.provider_key = ANY($1::text[])
-		  AND NOT EXISTS (
-			SELECT 1 FROM carlina.embedding_spaces AS space
-			WHERE space.provider_id = provider.provider_id AND space.state <> 'retired'
-		  )
-	`, configuredProviderKeys); err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("mark empty embedding providers unavailable: %w", err)
-	}
-	result, err := transaction.Exec(ctx, `
-		UPDATE carlina.installation
-		SET embedding_manifest_generation = $1,
-			embedding_manifest_digest = $2
-		WHERE singleton
-	`, manifestGeneration, prepared.definitionSetDigest)
-	if err != nil {
-		return DefinitionSyncResult{}, fmt.Errorf("record embedding manifest generation: %w", err)
-	}
-	if result.RowsAffected() != 1 {
-		return DefinitionSyncResult{}, fmt.Errorf("record embedding manifest generation: installation singleton is missing")
-	}
-	return DefinitionSyncResult{
-		DefinitionSetDigest: prepared.definitionSetDigest,
-		ConfiguredSpaceIDs:  append([]string{}, configuredSpaceIDs...),
-	}, nil
-}
-
-func lockEmbeddingProvidersForDefinitionSync(ctx context.Context, transaction database.Transaction) error {
-	rows, err := transaction.Query(ctx, `
-		SELECT provider_id
-		FROM carlina.embedding_provider_profiles
-		ORDER BY provider_id
-		FOR UPDATE
-	`)
-	if err != nil {
-		return fmt.Errorf("lock embedding providers for definition sync: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var providerID string
-		if err := rows.Scan(&providerID); err != nil {
-			return fmt.Errorf("scan embedding provider lock: %w", err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate embedding provider locks: %w", err)
+		UPDATE carlina.embedding_spaces AS space
+		SET state = 'retired', updated_at = clock_timestamp()
+		FROM carlina.embedding_provider_profiles AS provider
+		WHERE provider.provider_id = space.provider_id AND provider.provider_key = $1 AND space.state <> 'retired'
+	`, providerKey); err != nil {
+		return fmt.Errorf("retire spaces of embedding provider %q: %w", providerKey, err)
 	}
 	return nil
+}
+
+// RememberedSpaces lists the spaces that a provider has or ever had, the latest
+// first.
+func (repository *Repository) RememberedSpaces(ctx context.Context, providerKey string) ([]RememberedSpace, error) {
+	rows, err := repository.pool.Query(ctx, `
+		SELECT space.version, space.query_instruction, space.document_instruction, space.definition_digest
+		FROM carlina.embedding_spaces AS space
+		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
+		WHERE provider.provider_key = $1
+		ORDER BY space.last_seen_at DESC, space.version DESC
+	`, providerKey)
+	if err != nil {
+		return nil, fmt.Errorf("list remembered embedding spaces: %w", err)
+	}
+	remembered, err := pgx.CollectRows(rows, pgx.RowToStructByPos[RememberedSpace])
+	if err != nil {
+		return nil, fmt.Errorf("read remembered embedding spaces: %w", err)
+	}
+	return remembered, nil
+}
+
+// CheckedSpaces lists the connected spaces with the outcome of their last check.
+func (repository *Repository) CheckedSpaces(ctx context.Context) ([]CheckedSpace, error) {
+	rows, err := repository.pool.Query(ctx, `
+		SELECT space.space_id::text, provider.provider_key, space.space_key, space.version,
+			space.state = 'active' AND provider.state = 'active', provider.last_probe_at IS NOT NULL, space.problem
+		FROM carlina.embedding_spaces AS space
+		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
+		WHERE provider.state <> 'disabled' AND space.state <> 'retired'
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list checked embedding spaces: %w", err)
+	}
+	spaces, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CheckedSpace])
+	if err != nil {
+		return nil, fmt.Errorf("read checked embedding spaces: %w", err)
+	}
+	return spaces, nil
 }
 
 // MarkSpacesUnverified closes every space until the first check after a start
@@ -644,13 +369,6 @@ func (repository *Repository) ListProviders(ctx context.Context) ([]ProviderProf
 }
 
 func (repository *Repository) ListSpaces(ctx context.Context) ([]Space, error) {
-	return repository.listSpaces(ctx, nil)
-}
-
-func (repository *Repository) listSpaces(ctx context.Context, ids []string) ([]Space, error) {
-	if ids == nil {
-		ids = []string{}
-	}
 	rows, err := repository.pool.Query(ctx, `
 		SELECT space.space_id::text, provider.provider_id::text, provider.provider_key,
 			provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
@@ -662,10 +380,9 @@ func (repository *Repository) listSpaces(ctx context.Context, ids []string) ([]S
 		FROM carlina.embedding_spaces AS space
 		JOIN carlina.embedding_provider_profiles AS provider
 		  ON provider.provider_id = space.provider_id
-		WHERE (cardinality($1::text[]) = 0 OR space.space_id::text = ANY($1::text[]))
-		  AND provider.state <> 'disabled' AND space.state <> 'retired'
+		WHERE provider.state <> 'disabled' AND space.state <> 'retired'
 		ORDER BY space.display_name, space.version DESC, space.space_id
-	`, ids)
+	`)
 	if err != nil {
 		return nil, fmt.Errorf("list embedding spaces: %w", err)
 	}
@@ -769,7 +486,7 @@ func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.T
 		return "", err
 	}
 	// Source locks precede the destination lock. Recheck the exact config read
-	// above so a concurrent manifest sync cannot change the approval envelope.
+	// above so a concurrent change of the provider cannot change the approval envelope.
 	var lockedDigest string
 	if err := transaction.QueryRow(ctx, `SELECT provider.config_digest FROM carlina.embedding_spaces space
  JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id

@@ -33,7 +33,7 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 	defer tx.Rollback(ctx) //nolint:errcheck
 
 	const server = "https://cloud.example.test"
-	var userID, accountID, credentialID, flowID, cleanupID, slotID string
+	var userID, accountID, credentialID, flowID, cleanupID, providerKey string
 	insert := func(id *string, query string, arguments ...any) {
 		t.Helper()
 		if err := tx.QueryRow(ctx, query, arguments...).Scan(id); err != nil {
@@ -57,20 +57,15 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 			(server_url, own_network, login_name, secret_hash, reason, nonce, ciphertext)
 		VALUES ($1, false, 'values', repeat('b', 64), 'values_test', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
 		RETURNING cleanup_id::text`, server)
-	insert(&slotID, `
-		INSERT INTO carlina.runtime_secret_slots (slot_key, purpose, kind, created_by)
-		VALUES ('values-test', 'embedding.api_key', 'api_key', $1::uuid) RETURNING secret_slot_id::text`, userID)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO carlina.runtime_secret_materials (secret_slot_id, material_version, purpose, nonce, ciphertext, created_by)
-		VALUES ($1::uuid, 1, 'embedding.api_key', repeat('n', 12)::bytea, repeat('c', 17)::bytea, $2::uuid)`, slotID, userID); err != nil {
-		t.Fatal(err)
-	}
+	insert(&providerKey, `
+		INSERT INTO carlina.ai_provider_credentials (provider_key, nonce, ciphertext)
+		VALUES ('values-test', repeat('n', 12)::bytea, repeat('c', 17)::bytea) RETURNING provider_key`)
 
 	const (
 		credential = `UPDATE carlina.connector_credentials SET `
 		flow       = `UPDATE carlina.nextcloud_login_flows SET `
 		cleanup    = `UPDATE carlina.nextcloud_credential_cleanups SET `
-		material   = `UPDATE carlina.runtime_secret_materials SET `
+		providers  = `UPDATE carlina.ai_provider_credentials SET `
 		noValue    = `nonce = NULL, ciphertext = NULL`
 		value      = `nonce = repeat('m', 12)::bytea, ciphertext = repeat('d', 17)::bytea`
 	)
@@ -91,14 +86,9 @@ func TestEncryptedValuesFollowTheStateOfTheirRow(t *testing.T) {
 		{"finish a clean-up", cleanupID, cleanup + `state = 'deleted', completed_at = clock_timestamp(), ` + noValue + ` WHERE cleanup_id = $1::uuid`, ""},
 		{"finished clean-up back to pending", cleanupID, cleanup + `state = 'pending', completed_at = NULL, ` + value + ` WHERE cleanup_id = $1::uuid`, "55000"},
 
-		{"another value for a material", slotID, material + value + ` WHERE secret_slot_id = $1::uuid`, "55000"},
-		{"another purpose for a material", slotID, material + `purpose = 'analysis.api_key' WHERE secret_slot_id = $1::uuid`, "55000"},
-		{"half a value for a material", slotID, material + `ciphertext = NULL WHERE secret_slot_id = $1::uuid`, "23514"},
-		{"delete a material", slotID, `DELETE FROM carlina.runtime_secret_materials WHERE secret_slot_id = $1::uuid`, "55000"},
-		{"clear a material", slotID, material + noValue + ` WHERE secret_slot_id = $1::uuid`, ""},
-		{"fill a cleared material", slotID, material + value + ` WHERE secret_slot_id = $1::uuid`, "55000"},
-		{"new material without a value", slotID, `INSERT INTO carlina.runtime_secret_materials (secret_slot_id, material_version, purpose, created_by)
-			SELECT secret_slot_id, 2, purpose, created_by FROM carlina.runtime_secret_slots WHERE secret_slot_id = $1::uuid`, "55000"},
+		{"half a value for an AI provider", providerKey, providers + `ciphertext = NULL WHERE provider_key = $1`, "23514"},
+		{"clear the value of an AI provider", providerKey, providers + noValue + ` WHERE provider_key = $1`, ""},
+		{"fill a cleared AI provider", providerKey, providers + value + ` WHERE provider_key = $1`, ""},
 	} {
 		var code string
 		var rows int64
