@@ -191,7 +191,7 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.sessions(user_id,token_hash,csrf_hash,auth_revision,idle_expires_at,absolute_expires_at) VALUES($1::uuid,md5($2)||md5($2||'token'),md5($2)||md5($2||'csrf'),1,clock_timestamp()+interval '1 hour',clock_timestamp()+interval '1 hour') RETURNING session_id::text`, fixture.UserID, suffix).Scan(&fixture.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	var providerID, definitionDigest, policyID string
+	var providerID, definitionDigest string
 	providerKey := "search-result-scale-provider." + suffix
 	spaceKey := "search-result-scale-space." + suffix
 	spaceDigest := sha256.Sum256([]byte("search-result-scale-space:" + suffix))
@@ -202,18 +202,13 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.embedding_spaces(provider_id,space_key,version,display_name,model_id,model_revision,dimension,native_dimension,adapter_contract,preprocessing_digest,input_recipe_key,input_format_key,definition_digest,state) VALUES($1::uuid,$2,1,$3,'scale-model','scale-revision',$4,$4,'scale-v1',repeat('2',64),'catalogue','jpeg',$5,'active') RETURNING space_id::text`, providerID, spaceKey, "Scale space "+suffix, dimension, definitionDigest).Scan(&fixture.SpaceID); err != nil {
 		t.Fatal(err)
 	}
-	var policyBindingID, policyBindingDigest string
-	var policyBindingGeneration int64
-	if err := tx.QueryRow(ctx, `SELECT state.policy_id::text,state.current_binding_id::text,state.generation,state.policy_definition_digest FROM carlina.library_derivative_policy_states AS state WHERE state.library_id=$1::uuid`, fixture.LibraryID).Scan(&policyID, &policyBindingID, &policyBindingGeneration, &policyBindingDigest); err != nil {
-		t.Fatal(err)
-	}
 	// This synthetic query-plan corpus bypasses publication triggers because it
-	// does not run the worker pipeline. It still stores current fact and member
-	// identities with exact input, revision, policy, job, and lease witnesses.
+	// does not run the worker pipeline. Its vectors still name their photo, run and
+	// job.
 	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = 'replica'`); err != nil {
 		t.Fatalf("enter synthetic query-plan fixture mode: %v", err)
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.embedding_runs(library_id,space_id,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,dimension,generation,state,enumeration_complete,targets_snapshotted_at,total_items,succeeded_items,finished_at,created_by) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,1,'ready',true,clock_timestamp(),$8,$8,clock_timestamp(),$9::uuid) RETURNING run_id::text`, fixture.LibraryID, fixture.SpaceID, policyID, policyBindingID, policyBindingGeneration, policyBindingDigest, dimension, count, fixture.UserID).Scan(&fixture.RunID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.embedding_runs(library_id,space_id,dimension,generation,state,enumeration_complete,targets_snapshotted_at,total_items,succeeded_items,finished_at,created_by) VALUES($1::uuid,$2::uuid,$3,1,'ready',true,clock_timestamp(),$4,$4,clock_timestamp(),$5::uuid) RETURNING run_id::text`, fixture.LibraryID, fixture.SpaceID, dimension, count, fixture.UserID).Scan(&fixture.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE search_result_scale_ids(n integer PRIMARY KEY,asset_id uuid NOT NULL,revision_id uuid NOT NULL,inspect_job_id uuid NOT NULL,embedding_job_id uuid NOT NULL,lease_token uuid NOT NULL,fact_id uuid NOT NULL) ON COMMIT DROP`); err != nil {
@@ -244,13 +239,13 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 	if _, err := tx.Exec(ctx, `UPDATE carlina.assets AS asset SET current_revision_id=ids.revision_id FROM search_result_scale_ids AS ids WHERE asset.asset_id=ids.asset_id`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_run_items(run_id,library_id,space_id,generation_token,asset_id,revision_id,job_id,state,finished_at,input_sha256,input_byte_length,input_focal_revision,processing_eligible) SELECT $1::uuid,$2::uuid,$3::uuid,run.generation_token,ids.asset_id,ids.revision_id,ids.embedding_job_id,'succeeded',clock_timestamp(),repeat('a',64),128,asset.focal_revision,true FROM search_result_scale_ids AS ids JOIN carlina.embedding_runs AS run ON run.run_id=$1::uuid JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.RunID, fixture.LibraryID, fixture.SpaceID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_run_items(run_id,library_id,space_id,generation_token,asset_id,revision_id,job_id,state,finished_at,processing_eligible) SELECT $1::uuid,$2::uuid,$3::uuid,run.generation_token,ids.asset_id,ids.revision_id,ids.embedding_job_id,'succeeded',clock_timestamp(),true FROM search_result_scale_ids AS ids JOIN carlina.embedding_runs AS run ON run.run_id=$1::uuid`, fixture.RunID, fixture.LibraryID, fixture.SpaceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_facts(fact_id,library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,origin_actor_id,origin_processing_scope,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest) SELECT ids.fact_id,$1::uuid,$2::uuid,ids.asset_id,ids.revision_id,$3,$4::vector,repeat('a',64),128,asset.focal_revision,$5::uuid,ids.embedding_job_id,ids.lease_token,$6::uuid,jsonb_build_object('fixture','synthetic-managed-local-query-plan'),repeat('1',64),$7::uuid,$8::uuid,$9,$10 FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.LibraryID, fixture.SpaceID, dimension, searchResultScaleVectorLiteralN(dimension), fixture.RunID, fixture.UserID, policyID, policyBindingID, policyBindingGeneration, policyBindingDigest); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.embedding_facts(fact_id,library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,origin_run_id,origin_job_id,origin_lease_token,origin_actor_id,origin_processing_scope,provider_config_digest) SELECT ids.fact_id,$1::uuid,$2::uuid,ids.asset_id,ids.revision_id,$3,$4::vector,repeat('a',64),$5::uuid,ids.embedding_job_id,ids.lease_token,$6::uuid,jsonb_build_object('fixture','synthetic-managed-local-query-plan'),repeat('1',64) FROM search_result_scale_ids AS ids`, fixture.LibraryID, fixture.SpaceID, dimension, searchResultScaleVectorLiteralN(dimension), fixture.RunID, fixture.UserID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision) SELECT $1::uuid,$2::uuid,$3::uuid,ids.asset_id,ids.revision_id,$4,ids.fact_id,ids.embedding_job_id,ids.lease_token,repeat('a',64),128,asset.focal_revision FROM search_result_scale_ids AS ids JOIN carlina.assets AS asset ON asset.asset_id=ids.asset_id`, fixture.RunID, fixture.LibraryID, fixture.SpaceID, dimension); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token) SELECT $1::uuid,$2::uuid,$3::uuid,ids.asset_id,ids.revision_id,$4,ids.fact_id,ids.embedding_job_id,ids.lease_token FROM search_result_scale_ids AS ids`, fixture.RunID, fixture.LibraryID, fixture.SpaceID, dimension); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_embedding_bindings(library_id,run_id,space_id,activated_by) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, fixture.LibraryID, fixture.RunID, fixture.SpaceID, fixture.UserID); err != nil {
@@ -272,21 +267,11 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 		  ON fact.fact_id=member.fact_id AND fact.library_id=member.library_id
 		 AND fact.space_id=member.space_id AND fact.asset_id=member.asset_id
 		 AND fact.revision_id=member.revision_id AND fact.dimension=member.dimension
-		 AND fact.input_sha256=member.input_sha256 AND fact.input_byte_length=member.input_byte_length
 		JOIN carlina.embedding_spaces AS space
 		  ON space.space_id=member.space_id AND space.dimension=member.dimension
 		JOIN carlina.embedding_runs AS run
 		  ON run.run_id=member.run_id AND run.library_id=member.library_id
-		 AND run.space_id=member.space_id AND run.derivative_policy_id=fact.derivative_policy_id
-		 AND run.derivative_policy_binding_id=fact.derivative_policy_binding_id
-		 AND run.derivative_policy_binding_generation=fact.derivative_policy_binding_generation
-		 AND run.derivative_policy_definition_digest=fact.derivative_policy_definition_digest
-		JOIN carlina.library_derivative_policy_bindings AS policy_binding
-		  ON policy_binding.binding_id=fact.derivative_policy_binding_id
-		 AND policy_binding.library_id=fact.library_id
-		 AND policy_binding.generation=fact.derivative_policy_binding_generation
-		 AND policy_binding.policy_id=fact.derivative_policy_id
-		 AND policy_binding.policy_definition_digest=fact.derivative_policy_definition_digest
+		 AND run.space_id=member.space_id
 		JOIN carlina.library_embedding_bindings AS binding
 		  ON binding.library_id=member.library_id AND binding.run_id=member.run_id
 		 AND binding.space_id=member.space_id
@@ -294,9 +279,6 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 		  ON item.run_id=member.run_id AND item.library_id=member.library_id
 		 AND item.space_id=member.space_id AND item.asset_id=member.asset_id
 		 AND item.revision_id=member.revision_id AND item.job_id=member.publication_job_id
-		 AND item.input_sha256=member.input_sha256
-		 AND item.input_byte_length=member.input_byte_length
-		 AND item.input_focal_revision=member.input_focal_revision
 		JOIN carlina.assets AS asset
 		  ON asset.asset_id=member.asset_id AND asset.library_id=member.library_id
 		 AND asset.current_revision_id=member.revision_id

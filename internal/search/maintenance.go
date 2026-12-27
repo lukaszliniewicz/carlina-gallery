@@ -44,18 +44,6 @@ type cpuMaintenanceIntent struct {
 	NextCheckAt                           time.Time
 }
 
-func lockCPUMaintenanceLibraryTx(ctx context.Context, tx pgx.Tx, libraryID string) error {
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM carlina.installation WHERE singleton FOR SHARE`); err != nil {
-		return err
-	}
-	var id string
-	if err := tx.QueryRow(ctx, `SELECT library_id::text FROM carlina.libraries WHERE library_id=$1::uuid FOR UPDATE`, libraryID).Scan(&id); errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	} else {
-		return err
-	}
-}
-
 func readCPUMaintenanceTx(ctx context.Context, tx pgx.Tx, libraryID string, lock bool) (cpuMaintenanceIntent, error) {
 	var m cpuMaintenanceIntent
 	suffix := ""
@@ -105,7 +93,7 @@ func (repository *Repository) SetCPUMaintenance(ctx context.Context, request Set
 		return CPUMaintenance{}, err
 	}
 	defer rollback(tx)
-	if err := lockCPUMaintenanceLibraryTx(ctx, tx, request.LibraryID); err != nil {
+	if err := lockSearchLibraryTx(ctx, tx, request.LibraryID); err != nil {
 		return CPUMaintenance{}, err
 	}
 	if err := authorizeLibraryManagement(ctx, tx, request.ActorID, request.LibraryID); err != nil {
@@ -118,9 +106,6 @@ func (repository *Repository) SetCPUMaintenance(ctx context.Context, request Set
 		}
 		if building {
 			return CPUMaintenance{}, ErrConflict
-		}
-		if _, err := lockNewEmbeddingScopeTx(ctx, tx, request.LibraryID); err != nil {
-			return CPUMaintenance{}, err
 		}
 	}
 	m, err := readCPUMaintenanceTx(ctx, tx, request.LibraryID, true)
@@ -261,7 +246,8 @@ func cancelMaintenanceRunTx(ctx context.Context, tx pgx.Tx, run managedRun) erro
 	return err
 }
 
-// The derivative-policy prelock already holds installation/library/binding.
+// lockCPUMaintenanceRunTx reports whether the upkeep still wants a run that it
+// started. Runs that a person started have no upkeep.
 func lockCPUMaintenanceRunTx(ctx context.Context, tx pgx.Tx, runID string) (bool, error) {
 	var generation *int64
 	var libraryID string
@@ -290,26 +276,27 @@ func (m *cpuMaintenanceIntent) noticeChange(now time.Time) {
 
 // countChangedPhotosTx counts the photos that a new run would add to run runID
 // or leave out. A photo that the run tried and could not index is not a change,
-// so it cannot start a run again and again, unless its picture or its source
-// is another one since. After a change of the preview policy every photo counts.
+// so it cannot start a run again and again, unless it has another revision or
+// source since, or finally got the preview that could not be made at the time.
 //
 // The first part compares two tables. Whether a photo may be read takes about
 // ten, so LIMIT 1 makes PostgreSQL ask that for one found photo at a time; it
 // would otherwise work it out for the whole library. Above changedPhotosLimit
 // the exact number does not matter.
-func countChangedPhotosTx(ctx context.Context, tx pgx.Tx, libraryID, runID string, scope embeddingPolicyScope) (int64, error) {
+func countChangedPhotosTx(ctx context.Context, tx pgx.Tx, libraryID, runID string) (int64, error) {
 	var count int64
 	err := tx.QueryRow(ctx, `WITH unknown AS MATERIALIZED (
  SELECT photo.asset_id FROM carlina.assets photo WHERE photo.library_id=$2::uuid AND photo.state='active'
- AND NOT EXISTS(SELECT 1 FROM carlina.embedding_run_items item JOIN carlina.embedding_runs run ON run.run_id=item.run_id
+ AND NOT EXISTS(SELECT 1 FROM carlina.embedding_run_items item
   WHERE item.run_id=$1::uuid AND item.asset_id=photo.asset_id AND item.revision_id=photo.current_revision_id
   AND item.source_attachment_generation=photo.source_attachment_generation
-  AND run.derivative_policy_binding_id=$3::uuid AND run.derivative_policy_binding_generation=$4))
+  AND (item.error_code IS DISTINCT FROM '`+PictureFailedCode+`'
+   OR NOT EXISTS(SELECT 1 FROM carlina.previews picture WHERE picture.revision_id=item.revision_id AND picture.size='medium'))))
  SELECT (SELECT count(*) FROM (SELECT FROM unknown CROSS JOIN LATERAL (
-  SELECT `+embeddingRunTargetsSQL+` AND asset.asset_id=unknown.asset_id LIMIT 1) target LIMIT $5) targets)
+  SELECT `+embeddingRunTargetsSQL+` AND asset.asset_id=unknown.asset_id LIMIT 1) target LIMIT $3) targets)
  + (SELECT count(*) FROM carlina.assets photo JOIN carlina.embedding_run_items item ON item.asset_id=photo.asset_id
   WHERE photo.library_id=$2::uuid AND photo.state<>'active' AND item.run_id=$1::uuid)`,
-		runID, libraryID, scope.BindingID, scope.Generation, changedPhotosLimit).Scan(&count)
+		runID, libraryID, changedPhotosLimit).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count photos changed since the last search index: %w", err)
 	}
@@ -376,14 +363,8 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 		return false, err
 	}
 	defer rollback(tx)
-	if err := lockCPUMaintenanceLibraryTx(ctx, tx, libraryID); err != nil {
+	if err := lockSearchLibraryTx(ctx, tx, libraryID); err != nil {
 		return false, err
-	}
-	// Lock the executable binding before intent, but unavailable/stale policies
-	// must still allow safe bookkeeping and cancellation.
-	scope, scopeErr := lockNewEmbeddingScopeTx(ctx, tx, libraryID)
-	if scopeErr != nil && !errors.Is(scopeErr, ErrConflict) && !errors.Is(scopeErr, ErrRunFenced) {
-		return false, scopeErr
 	}
 	m, err := readCPUMaintenanceTx(ctx, tx, libraryID, true)
 	if err != nil {
@@ -465,7 +446,7 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 			return pause("build_cancelled")
 		}
 	}
-	if scopeErr != nil || providerState != "active" || spaceState != "active" {
+	if providerState != "active" || spaceState != "active" {
 		_, err = tx.Exec(ctx, `UPDATE carlina.embedding_cpu_maintenance SET state='waiting',reason='provider_unavailable' WHERE library_id=$1::uuid`, libraryID)
 		if err != nil {
 			return false, err
@@ -481,7 +462,7 @@ func (repository *Repository) reconcileCPULibrary(ctx context.Context, libraryID
 	var checkTook time.Duration
 	if !building && m.CurrentRunID != "" {
 		started := time.Now()
-		changed, err := countChangedPhotosTx(ctx, tx, libraryID, m.CurrentRunID, scope)
+		changed, err := countChangedPhotosTx(ctx, tx, libraryID, m.CurrentRunID)
 		if err != nil {
 			return false, err
 		}
@@ -567,7 +548,7 @@ func (repository *Repository) retireCPUMaintenanceHistoryTx(ctx context.Context,
 	return nil
 }
 
-// Manual lifecycle cancellation must also work after a policy is deactivated.
+// lockCPULifecycleTx locks what a person's command about a run changes.
 func lockCPULifecycleTx(ctx context.Context, tx pgx.Tx, runID string) error {
 	var libraryID string
 	if err := tx.QueryRow(ctx, `SELECT library_id::text FROM carlina.embedding_runs WHERE run_id=$1::uuid`, runID).Scan(&libraryID); errors.Is(err, pgx.ErrNoRows) {
@@ -575,7 +556,7 @@ func lockCPULifecycleTx(ctx context.Context, tx pgx.Tx, runID string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := lockCPUMaintenanceLibraryTx(ctx, tx, libraryID); err != nil {
+	if err := lockSearchLibraryTx(ctx, tx, libraryID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `SELECT 1 FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid FOR UPDATE`, libraryID)

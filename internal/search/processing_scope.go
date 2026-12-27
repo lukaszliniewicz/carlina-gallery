@@ -137,32 +137,16 @@ func insertEmbeddingSourcesTx(ctx context.Context, tx pgx.Tx, runID, libraryID s
 	return nil
 }
 
-// The caller has locked the derivative scope. Acquire all enrolled bindings in
-// deterministic order before provider/run/item/job/asset locks. Stale source
-// generations remain item-level neutral exclusions, not provider failures.
-func prelockEmbeddingProcessingTx(ctx context.Context, tx pgx.Tx, runID string) (bool, error) {
-	rows, err := tx.Query(ctx, `SELECT binding.source_binding_id FROM carlina.embedding_run_source_scopes scope
+// lockRunSourcesTx locks the sources of a run in a fixed order. A source that
+// was changed since only takes its own photos out of the run.
+func lockRunSourcesTx(ctx context.Context, tx pgx.Tx, runID string) error {
+	_, err := tx.Exec(ctx, `SELECT FROM carlina.embedding_run_source_scopes scope
  JOIN carlina.source_bindings binding ON binding.source_binding_id=scope.source_binding_id AND binding.library_id=scope.library_id
  WHERE scope.run_id=$1::uuid ORDER BY binding.source_binding_id FOR SHARE OF binding`, runID)
 	if err != nil {
-		return false, fmt.Errorf("prelock embedding source scopes: %w", err)
+		return fmt.Errorf("lock sources of an embedding run: %w", err)
 	}
-	for rows.Next() {
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	var current bool
-	err = tx.QueryRow(ctx, `SELECT run.processing_scope_version=1 AND (NOT (run.disclosure_approved OR provider.requires_disclosure) OR run.processing_provider_config_digest=provider.config_digest)
- AND (NOT provider.requires_disclosure OR run.disclosure_approved)
- FROM carlina.embedding_runs run JOIN carlina.embedding_spaces space ON space.space_id=run.space_id
- JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id WHERE run.run_id=$1::uuid`, runID).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrNotFound
-	}
-	return current, err
+	return nil
 }
 
 func processingItemEligibleTx(ctx context.Context, tx pgx.Tx, runID, assetID, libraryID, revisionID string, requireEligible bool) (bool, error) {

@@ -69,10 +69,10 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		}
 		cancelProcessingRun(t, ctx, work, run)
 	})
-	t.Run("purpose exclusion precedes all derivative work", func(t *testing.T) {
+	t.Run("purpose exclusion comes before any request for a preview", func(t *testing.T) {
 		work := makeWork(t, "exclude")
 		setEmbeddingPurpose(t, ctx, pool, work, source.SelectionExclude)
-		mustSearchAuthorityExec(t, ctx, pool, `DELETE FROM carlina.derivatives WHERE asset_id=$1::uuid`, work.sourcePayload.AssetID)
+		mustSearchAuthorityExec(t, ctx, pool, `DELETE FROM carlina.previews WHERE asset_id=$1::uuid`, work.sourcePayload.AssetID)
 		var before, after int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.jobs WHERE queue='media'`).Scan(&before); err != nil {
 			t.Fatal(err)
@@ -127,7 +127,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 				case "completion":
 					vector := make([]float32, input.Space.Dimension)
 					vector[0] = 1
-					err = work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector)
+					err = work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input, vector)
 				}
 				if !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("%s %s ABA error=%v", cause, phase, err)
@@ -197,7 +197,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
 		go func() {
-			done <- work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector)
+			done <- work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input, vector)
 		}()
 		blocked := false
 		deadline := time.Now().Add(3 * time.Second)
@@ -237,7 +237,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		}
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input.Space.ProviderConfigDigest, vector); err != nil {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, input, vector); err != nil {
 			t.Fatal(err)
 		}
 		finishAuthorityManagedEmbedding(t, ctx, work)
@@ -303,7 +303,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_provider_profiles SET config_digest=repeat('f',64) WHERE provider_id=$1::uuid`, work.run.Space.ProviderID)
 		vector := make([]float32, old.Space.Dimension)
 		vector[0] = 1
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, old.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, old, vector); !errors.Is(err, ErrProviderConfigChanged) {
 			t.Fatalf("old job config was accepted: %v", err)
 		}
 		current, err := work.repository.BeginAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload)
@@ -313,7 +313,7 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		if err := work.repository.AuthorizeAssetEgress(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, current.Space.ProviderConfigDigest); err != nil {
 			t.Fatal(err)
 		}
-		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, current.Space.ProviderConfigDigest, vector); err != nil {
+		if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, current, vector); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -322,6 +322,17 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_provider_profiles SET requires_disclosure=true WHERE provider_id=$1::uuid`, work.run.Space.ProviderID)
 		if _, err := work.repository.BeginAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload); !errors.Is(err, jobs.ErrCancellationRequested) {
 			t.Fatalf("local approval leaked into remote destination: %v", err)
+		}
+	})
+	t.Run("a run that nobody works on ends with its approval", func(t *testing.T) {
+		work := makeWork(t, "outdated")
+		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_provider_profiles SET requires_disclosure=true WHERE provider_id=$1::uuid`, work.run.Space.ProviderID)
+		if ended, err := work.repository.WakeReadyInputs(ctx, 100); err != nil || ended != 1 {
+			t.Fatalf("ended runs=%d %v", ended, err)
+		}
+		run, err := work.repository.GetRun(ctx, work.fixture.UserID, work.run.ID)
+		if err != nil || run.State != RunFailed || run.FailedItems != 2 {
+			t.Fatalf("outdated run=%+v %v", run, err)
 		}
 	})
 	t.Run("local external processing needs library owner", func(t *testing.T) {

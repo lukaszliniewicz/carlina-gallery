@@ -380,9 +380,9 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		forceStart(t, fixture.LibraryID)
 		reconcile(t)
 		m := status(t, fixture)
-		// This scenario exercises in-flight leaf work; changed inputs require leaves.
+		// Without new revisions the run would only take over vectors.
 		for _, assetID := range fixture.AssetIDs {
-			publishReuseDerivative(t, ctx, pool, assetID, hexDigest(t.Name()+assetID), 64)
+			replaceReuseRevision(t, ctx, pool, assetID)
 		}
 		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
 		var payload AssetPayload
@@ -405,7 +405,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		}
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
-		if err := repo.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
+		if err := repo.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input, vector); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
 			t.Fatalf("paused publication=%v", err)
 		}
 		var vectors int
@@ -496,9 +496,9 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		forceStart(t, fixture.LibraryID)
 		reconcile(t)
 		m = status(t, fixture)
-		// This scenario exercises in-flight leaf work; changed inputs require leaves.
+		// Without new revisions the run would only take over vectors.
 		for _, assetID := range fixture.AssetIDs {
-			publishReuseDerivative(t, ctx, pool, assetID, hexDigest(t.Name()+assetID), 64)
+			replaceReuseRevision(t, ctx, pool, assetID)
 		}
 		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
 		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, "provider_failed"); err != nil {
@@ -914,9 +914,9 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		forceStart(t, fixture.LibraryID)
 		reconcile(t)
 		m := status(t, fixture)
-		// This scenario exercises in-flight leaf work; changed inputs require leaves.
+		// Without new revisions the run would only take over vectors.
 		for _, assetID := range fixture.AssetIDs {
-			publishReuseDerivative(t, ctx, pool, assetID, hexDigest(t.Name()+assetID), 64)
+			replaceReuseRevision(t, ctx, pool, assetID)
 		}
 		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
 		inputs := make([]EmbeddingInput, len(assetJobs))
@@ -937,7 +937,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		for index, job := range assetJobs {
 			v := make([]float32, inputs[index].Space.Dimension)
 			v[0] = 1
-			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payloads[index], inputs[index].Space.ProviderConfigDigest, v); err != nil {
+			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payloads[index], inputs[index], v); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1014,9 +1014,9 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		forceStart(t, work.fixture.LibraryID)
 		reconcile(t)
 		m := status(t, work.fixture)
-		// This scenario exercises in-flight leaf work; changed inputs require leaves.
+		// Without new revisions the run would only take over vectors.
 		for _, assetID := range work.fixture.AssetIDs {
-			publishReuseDerivative(t, ctx, pool, assetID, hexDigest(t.Name()+assetID), 64)
+			replaceReuseRevision(t, ctx, pool, assetID)
 		}
 		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
 		if len(assetJobs) != 1 {
@@ -1110,7 +1110,7 @@ func completeCPUMaintenanceJobs(t *testing.T, ctx context.Context, repo *Reposit
 		if err != nil {
 			t.Fatal(err)
 		}
-		reused, err := repo.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
+		reused, err := repo.TryReuseAsset(ctx, job.CurrentLease(), payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1121,7 +1121,7 @@ func completeCPUMaintenanceJobs(t *testing.T, ctx context.Context, repo *Reposit
 			} else {
 				v[1] = 1
 			}
-			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest, v); err != nil {
+			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payload, input, v); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -11,21 +11,17 @@ import (
 )
 
 type managedRun struct {
-	ID                      string
-	LibraryID               string
-	SpaceID                 string
-	DerivativePolicyID      string
-	PolicyBindingID         string
-	PolicyBindingGeneration int64
-	PolicyDefinitionDigest  string
-	GenerationToken         string
-	Generation              int64
-	CreatedBy               string
-	State                   RunState
-	TotalItems              int
-	SucceededItems          int
-	FailedItems             int
-	SkippedItems            int
+	ID              string
+	LibraryID       string
+	SpaceID         string
+	GenerationToken string
+	Generation      int64
+	CreatedBy       string
+	State           RunState
+	TotalItems      int
+	SucceededItems  int
+	FailedItems     int
+	SkippedItems    int
 }
 
 func (repository *Repository) CancelRun(ctx context.Context, actorID, runID, requestID string) (Run, error) {
@@ -277,16 +273,13 @@ func lockManagedRun(ctx context.Context, transaction pgx.Tx, runID string) (mana
 	var run managedRun
 	err := transaction.QueryRow(ctx, `
 		SELECT run_id::text, library_id::text, space_id::text,
-			derivative_policy_id::text, COALESCE(derivative_policy_binding_id::text,''),
-			COALESCE(derivative_policy_binding_generation,0),
-			COALESCE(derivative_policy_definition_digest,''), generation_token::text, generation, created_by::text,
+			generation_token::text, generation, created_by::text,
 			state, total_items, succeeded_items,
 			failed_items, skipped_items
 		FROM carlina.embedding_runs
 		WHERE run_id = $1::uuid
 		FOR UPDATE
-	`, runID).Scan(&run.ID, &run.LibraryID, &run.SpaceID, &run.DerivativePolicyID,
-		&run.PolicyBindingID, &run.PolicyBindingGeneration, &run.PolicyDefinitionDigest,
+	`, runID).Scan(&run.ID, &run.LibraryID, &run.SpaceID,
 		&run.GenerationToken, &run.Generation, &run.CreatedBy,
 		&run.State, &run.TotalItems,
 		&run.SucceededItems, &run.FailedItems,

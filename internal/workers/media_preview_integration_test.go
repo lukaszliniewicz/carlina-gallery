@@ -95,6 +95,14 @@ func (f *previewFixture) RenderPreviews(
 // photo adds a photo with a file and asks for its previews.
 func (f *previewFixture) photo(t *testing.T) testsupport.Photo {
 	t.Helper()
+	photo := f.unseenPhoto(t)
+	f.request(t, photo)
+	return photo
+}
+
+// unseenPhoto adds a photo with a file that nobody has looked at.
+func (f *previewFixture) unseenPhoto(t *testing.T) testsupport.Photo {
+	t.Helper()
 	f.photos++
 	name := fmt.Sprintf("photo-%d.jpg", f.photos)
 	content := []byte("the original of " + name)
@@ -109,7 +117,6 @@ func (f *previewFixture) photo(t *testing.T) testsupport.Photo {
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.request(t, photo)
 	return photo
 }
 

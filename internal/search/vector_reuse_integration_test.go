@@ -7,19 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
-// Repository fixtures describe synthetic inputs; worker tests verify actual bytes.
-func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
+// The previews of these tests have no files; the tests of the worker read real ones.
+func TestEmbeddingVectorReusePostgreSQL(t *testing.T) {
 	dsn := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
@@ -41,7 +42,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		t.Helper()
 		key := "reuse." + hexDigest(suffix + t.Name())[:16]
 		fixture := insertEmbeddingFixture(t, ctx, pool, key)
-		return fixture, insertSchema54SearchDefinitions(t, ctx, pool, repository, key)
+		return fixture, insertTestSpace(t, ctx, pool, repository, key)
 	}
 	begin := func(t *testing.T, job jobs.Job) (AssetPayload, EmbeddingInput) {
 		t.Helper()
@@ -75,19 +76,16 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		}
 		assertReuseActiveRun(t, ctx, repository, fixture, baseline.ID)
 
-		// A new focal selection which produces identical JPEG bytes can reuse.
-		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, fixture.AssetIDs[0])
-		publishReuseDerivative(t, ctx, pool, fixture.AssetIDs[0], "", 0)
 		successor, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, true)
 		assertReuseActiveRun(t, ctx, repository, fixture, baseline.ID)
 		for _, job := range assetJobs {
-			payload, input := begin(t, job)
-			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
+			payload, _ := begin(t, job)
+			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload)
 			if err != nil || !reused {
 				t.Fatalf("unchanged reuse=%t %v", reused, err)
 			}
 			// A retry after success cannot increment either counter again.
-			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); reused || err == nil {
+			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload); reused || err == nil {
 				t.Fatalf("duplicate publication=%t %v", reused, err)
 			}
 		}
@@ -95,26 +93,10 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		if err != nil || run.State != RunReady || run.SucceededItems != 2 || run.ReusedItems != 2 || !run.Active || run.FailedItems != 0 || run.SkippedItems != 0 {
 			t.Fatalf("successor=%+v %v", run, err)
 		}
-		var identical, provenance, currentFocal int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE successor.fact_id=donor.fact_id AND successor.embedding_id<>donor.embedding_id),count(*) FILTER(WHERE successor.reused_from_run_id=donor.run_id),count(*) FILTER(WHERE successor.input_focal_revision=asset.focal_revision)
- FROM carlina.asset_embeddings successor JOIN carlina.asset_embeddings donor ON donor.run_id=$2::uuid AND donor.asset_id=successor.asset_id
- JOIN carlina.assets asset ON asset.asset_id=successor.asset_id WHERE successor.run_id=$1::uuid`, run.ID, baseline.ID).Scan(&identical, &provenance, &currentFocal); err != nil {
-			t.Fatal(err)
-		}
-		if identical != 2 || provenance != 2 || currentFocal != 2 {
-			t.Fatalf("copy witnesses=%d %d %d", identical, provenance, currentFocal)
-		}
-		// A third run chooses the highest compatible generation deterministically.
-		third, thirdJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
-		for _, job := range thirdJobs {
-			payload, input := begin(t, job)
-			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); err != nil || !reused {
-				t.Fatalf("third reuse=%t %v", reused, err)
-			}
-		}
-		var latest int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.asset_embeddings WHERE run_id=$1::uuid AND reused_from_run_id=$2::uuid`, third.ID, successor.ID).Scan(&latest); err != nil || latest != 2 {
-			t.Fatalf("latest donor=%d %v", latest, err)
+		var shared int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.asset_embeddings successor JOIN carlina.asset_embeddings donor USING(fact_id)
+ WHERE successor.run_id=$1::uuid AND donor.run_id=$2::uuid`, run.ID, baseline.ID).Scan(&shared); err != nil || shared != 2 {
+			t.Fatalf("shared vectors=%d %v", shared, err)
 		}
 		purgeReuseRun(t, ctx, repository, jobRepository, fixture, baseline.ID)
 		scope, err := activeScope(ctx, repository, fixture.UserID, fixture.LibraryID)
@@ -128,111 +110,118 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 			t.Fatalf("independent copy after donor purge: %d %v", len(results), err)
 		}
 	})
-	t.Run("only changed bytes require computation", func(t *testing.T) {
+	t.Run("only a new revision needs a new vector", func(t *testing.T) {
 		fixture, spaceID := fixtureFor(t)
 		buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, true)
-		publishReuseDerivative(t, ctx, pool, fixture.AssetIDs[0], hexDigest(t.Name()), 65)
-		newAsset, newRevision := cloneReuseAsset(t, ctx, pool, fixture.AssetIDs[1])
-		fixture.AssetIDs = append(fixture.AssetIDs, newAsset)
-		fixture.RevisionIDs = append(fixture.RevisionIDs, newRevision)
+		// Another preview, or none at all, changes nothing.
+		insertTestPreview(t, ctx, pool, fixture.RevisionIDs[0])
+		mustSearchAuthorityExec(t, ctx, pool, `DELETE FROM carlina.previews WHERE revision_id=$1::uuid`, fixture.RevisionIDs[1])
+		added, addedRevision := cloneReuseAsset(t, ctx, pool, fixture.AssetIDs[1])
+		fixture.AssetIDs = append(fixture.AssetIDs, added)
+		fixture.RevisionIDs = append(fixture.RevisionIDs, addedRevision)
 		run, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
-		computed := 0
 		for _, job := range assetJobs {
-			payload, input := begin(t, job)
-			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
-			if err != nil {
+			var payload AssetPayload
+			if err := json.Unmarshal(job.Payload, &payload); err != nil {
 				t.Fatal(err)
 			}
-			if payload.AssetID == fixture.AssetIDs[0] || payload.AssetID == newAsset {
-				if reused {
-					t.Fatal("new or changed input reused")
-				}
-				computed++
-				vector := make([]float32, 128)
-				vector[0] = 1
-				if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest, vector); err != nil {
-					t.Fatal(err)
-				}
-			} else if !reused {
-				t.Fatal("unchanged input recomputed")
+			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload)
+			if err != nil || reused == (payload.AssetID == added) {
+				t.Fatalf("photo %s reused=%t %v, new photo %s", payload.AssetID, reused, err, added)
+			}
+			if !reused {
+				completeEmbeddingJob(t, ctx, repository, fixture, job)
 			}
 		}
 		got, err := repository.GetRun(ctx, fixture.UserID, run.ID)
-		if err != nil || computed != 2 || got.ReusedItems != 1 || got.SucceededItems != 3 {
-			t.Fatalf("incremental accounting=%+v computed=%d %v", got, computed, err)
+		if err != nil || got.ReusedItems != 2 || got.SucceededItems != 3 {
+			t.Fatalf("run=%+v %v", got, err)
 		}
 	})
-	for _, change := range []string{"sha", "length", "revision", "space", "purging", "purged", "building", "cancelled"} {
-		t.Run("donor mismatch "+change, func(t *testing.T) {
+	// A vector is as good whatever became of the run that asked for it.
+	for _, state := range []string{"building", "cancelled", "purging"} {
+		t.Run("vectors of a run that is "+state, func(t *testing.T) {
 			fixture, spaceID := fixtureFor(t)
-			var donor Run
-			if change == "building" || change == "cancelled" {
-				var donorJobs []jobs.Job
-				donor, donorJobs = expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
-				completeEmbeddingJob(t, ctx, repository, fixture, donorJobs[0])
-				if change == "cancelled" {
-					if _, err := repository.CancelRun(ctx, fixture.UserID, donor.ID, "cancel-donor"); err != nil {
-						t.Fatal(err)
-					}
+			donor, donorJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
+			completeEmbeddingJob(t, ctx, repository, fixture, donorJobs[0])
+			if state == "cancelled" {
+				if _, err := repository.CancelRun(ctx, fixture.UserID, donor.ID, "cancel-donor"); err != nil {
+					t.Fatal(err)
 				}
-			} else {
-				donor = buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
 			}
-			switch change {
-			case "sha":
-				for _, assetID := range fixture.AssetIDs {
-					publishReuseDerivative(t, ctx, pool, assetID, hexDigest(assetID+change), 64)
+			successor, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
+			if state == "purging" {
+				if _, err := repository.PurgeRun(ctx, fixture.UserID, donor.ID, "purging-donor"); err != nil {
+					t.Fatal(err)
 				}
+			}
+			reused := 0
+			for _, job := range assetJobs {
+				payload, _ := begin(t, job)
+				taken, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if taken {
+					reused++
+				}
+			}
+			if reused != 1 {
+				t.Fatalf("reused %d vectors, want the finished one", reused)
+			}
+			if state == "purging" {
+				finishReusePurge(t, ctx, repository, jobRepository)
+			}
+			var left int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.asset_embeddings WHERE run_id=$1::uuid`, successor.ID).Scan(&left); err != nil || left != 1 {
+				t.Fatalf("vectors of the successor=%d %v", left, err)
+			}
+			for _, run := range []Run{successor, donor} {
+				if run.ID == donor.ID && state != "building" {
+					continue
+				}
+				if _, err := repository.CancelRun(ctx, fixture.UserID, run.ID, "reuse-cleanup"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	for _, change := range []string{"revision", "space", "purged"} {
+		t.Run("no vector for another "+change, func(t *testing.T) {
+			fixture, spaceID := fixtureFor(t)
+			donor := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
+			switch change {
 			case "revision":
 				for index, assetID := range fixture.AssetIDs {
 					fixture.RevisionIDs[index] = replaceReuseRevision(t, ctx, pool, assetID)
 				}
 			case "space":
-				spaceID = insertSchema54SearchDefinitions(t, ctx, pool, repository, "reuse.space."+hexDigest(t.Name() + suffix)[:12])
+				spaceID = insertTestSpace(t, ctx, pool, repository, "reuse.space."+hexDigest(t.Name() + suffix)[:12])
 			}
 			successor, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
-			if change == "purging" || change == "purged" {
-				if change == "purged" {
-					purgeReuseRun(t, ctx, repository, jobRepository, fixture, donor.ID)
-				} else if _, err := repository.PurgeRun(ctx, fixture.UserID, donor.ID, "purging-donor"); err != nil {
-					t.Fatal(err)
-				}
+			if change == "purged" {
+				purgeReuseRun(t, ctx, repository, jobRepository, fixture, donor.ID)
 			}
 			for _, job := range assetJobs {
-				payload, input := begin(t, job)
-				if change == "length" {
-					// Catalog content addressing forbids two blobs with the same SHA
-					// and different lengths. Isolate the candidate length predicate
-					// using a synthetic current execution witness instead.
-					mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_run_items SET input_byte_length=input_byte_length+1 WHERE run_id=$1::uuid AND asset_id=$2::uuid`, successor.ID, payload.AssetID)
-				}
-				if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); err != nil || reused {
-					t.Fatalf("ineligible donor %s reused=%t %v", change, reused, err)
+				payload, _ := begin(t, job)
+				if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload); err != nil || reused {
+					t.Fatalf("reused=%t %v", reused, err)
 				}
 			}
 			assertUnpublished(t, successor.ID)
 			if _, err := repository.CancelRun(ctx, fixture.UserID, successor.ID, "mismatch-cleanup"); err != nil {
 				t.Fatal(err)
 			}
-			if change == "building" {
-				if _, err := repository.CancelRun(ctx, fixture.UserID, donor.ID, "building-cleanup"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if change == "purging" {
-				finishReusePurge(t, ctx, repository, jobRepository)
-			}
 		})
 	}
-	for _, fence := range []string{"lease", "cancelled", "generation", "provider", "revision", "focal"} {
+	for _, fence := range []string{"lease", "cancelled", "generation", "revision"} {
 		t.Run("current authority "+fence, func(t *testing.T) {
 			fixture, spaceID := fixtureFor(t)
 			buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
 			run, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
 			job := assetJobs[0]
-			payload, input := begin(t, job)
+			payload, _ := begin(t, job)
 			lease := job.CurrentLease()
-			digest := input.Space.ProviderConfigDigest
 			want := ErrRunFenced
 			switch fence {
 			case "lease":
@@ -244,17 +233,11 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				}
 			case "generation":
 				payload.GenerationToken = "00000000-0000-4000-8000-000000000001"
-			case "provider":
-				digest = strings.Repeat("0", 64)
-				want = ErrProviderConfigChanged
 			case "revision":
 				replaceReuseRevision(t, ctx, pool, payload.AssetID)
 				want = ErrEmbeddingTargetOld
-			case "focal":
-				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, payload.AssetID)
-				want = ErrEmbeddingTargetOld
 			}
-			if reused, err := repository.TryReuseAsset(ctx, lease, payload, digest); reused || !errors.Is(err, want) {
+			if reused, err := repository.TryReuseAsset(ctx, lease, payload); reused || !errors.Is(err, want) {
 				t.Fatalf("fence %s=%t %v want %v", fence, reused, err, want)
 			}
 			assertUnpublished(t, run.ID)
@@ -282,13 +265,12 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 					job, payload = candidate, p
 				}
 			}
-			input, err := work.repository.BeginAsset(ctx, job.CurrentLease(), payload)
-			if err != nil {
+			if _, err := work.repository.BeginAsset(ctx, job.CurrentLease(), payload); err != nil {
 				t.Fatal(err)
 			}
 			if withdrawal == "source revocation" {
 				revokeSearchSourceGrant(t, ctx, pool, work.authority.SourceGrantID)
-				if reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); reused || !errors.Is(err, ErrSourceAuthorityLost) {
+				if reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload); reused || !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("revoked reuse=%t %v", reused, err)
 				}
 			} else {
@@ -303,7 +285,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				advanceEmbeddingPurposeTx(t, ctx, writer, work, "")
 				done := make(chan error, 1)
 				go func() {
-					reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
+					reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload)
 					if reused {
 						done <- errors.New("stale purpose reused")
 					} else {
@@ -376,35 +358,10 @@ func finishReusePurge(t *testing.T, ctx context.Context, repository *Repository,
 	}
 }
 
-// Publish a fresh derivative generation, preserving all prior immutable inputs.
-// Empty digest/zero length retain the donor's bytes/length respectively.
-func publishReuseDerivative(t *testing.T, ctx context.Context, pool *pgxpool.Pool, assetID, digest string, length int64) {
+// insertTestPreview gives a revision another medium preview.
+func insertTestPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var blobID string
-	if digest != "" || length != 0 {
-		err = tx.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type)
- SELECT blob.library_id,blob.store_id,'derivative','reuse/'||gen_random_uuid()::text,COALESCE(NULLIF($2,''),blob.sha256),COALESCE(NULLIF($3::bigint,0),blob.byte_length),blob.media_type
- FROM carlina.derivatives derivative JOIN carlina.blobs blob ON blob.blob_id=derivative.blob_id
- WHERE derivative.asset_id=$1::uuid ORDER BY derivative.generation DESC LIMIT 1 RETURNING blob_id::text`, assetID, digest, length).Scan(&blobID)
-	} else {
-		err = tx.QueryRow(ctx, `SELECT blob_id::text FROM carlina.derivatives WHERE asset_id=$1::uuid ORDER BY generation DESC LIMIT 1`, assetID).Scan(&blobID)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = tx.Exec(ctx, `WITH job AS (INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.derivative','succeeded','{}',clock_timestamp()) RETURNING job_id)
- INSERT INTO carlina.derivatives(revision_id,asset_id,library_id,variant_id,generation,source_focal_revision,job_id,blob_id,output_width,output_height,encoder,encoder_version,color_profile_sha256,completed_at,derivative_policy_binding_id,derivative_policy_binding_generation)
- SELECT asset.current_revision_id,old.asset_id,old.library_id,old.variant_id,old.generation+1,asset.focal_revision,job.job_id,$2::uuid,old.output_width,old.output_height,old.encoder,old.encoder_version,old.color_profile_sha256,clock_timestamp(),old.derivative_policy_binding_id,old.derivative_policy_binding_generation
- FROM carlina.derivatives old JOIN carlina.assets asset ON asset.asset_id=old.asset_id CROSS JOIN job WHERE old.asset_id=$1::uuid ORDER BY old.generation DESC LIMIT 1`, assetID, blobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return testsupport.InsertPreview(ctx, tx, revisionID, "medium") }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -420,12 +377,12 @@ func replaceReuseRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		t.Fatal(err)
 	}
 	mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID)
-	publishReuseDerivative(t, ctx, pool, assetID, "", 0)
+	insertTestPreview(t, ctx, pool, revisionID)
 	return revisionID
 }
 
-// The new asset deliberately shares exact input bytes with an existing asset;
-// asset identity is still required for reuse.
+// The new photo has the same original as an existing one. It still needs a vector
+// of its own.
 func cloneReuseAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, donorAssetID string) (string, string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -446,10 +403,7 @@ func cloneReuseAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dono
 	if _, err := tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `WITH job AS (INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.derivative','succeeded','{}',clock_timestamp()) RETURNING job_id)
- INSERT INTO carlina.derivatives(revision_id,asset_id,library_id,variant_id,source_focal_revision,job_id,blob_id,output_width,output_height,encoder,encoder_version,color_profile_sha256,completed_at,derivative_policy_binding_id,derivative_policy_binding_generation)
- SELECT $3::uuid,$2::uuid,old.library_id,old.variant_id,1,job.job_id,old.blob_id,old.output_width,old.output_height,old.encoder,old.encoder_version,old.color_profile_sha256,clock_timestamp(),old.derivative_policy_binding_id,old.derivative_policy_binding_generation
- FROM carlina.derivatives old CROSS JOIN job WHERE old.asset_id=$1::uuid ORDER BY old.generation DESC LIMIT 1`, donorAssetID, assetID, revisionID); err != nil {
+	if err := testsupport.InsertPreview(ctx, tx, revisionID, "medium"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

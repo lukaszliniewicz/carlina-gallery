@@ -18,6 +18,7 @@ const (
 	PriorityOpen int16 = 900 // somebody looks at the picture
 	PriorityNext int16 = 850 // the neighbours of an open photo
 	PriorityNew  int16 = 300 // a photo that was just imported
+	PriorityAI   int16 = 150 // search by meaning or an analysis waits for it
 	priorityRest int16 = 100
 )
 

@@ -63,12 +63,35 @@ func ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string)
 	return sets, nil
 }
 
-// File is where a preview lies.
+// File is a finished preview and where it lies.
 type File struct {
+	ID         string
+	Width      int
+	Height     int
 	BackendKey string
 	ObjectKey  string
 	SHA256     string
 	Bytes      int64
+}
+
+// Find returns the picture of a revision in one size, or ErrNotFound. The caller
+// has made sure that the photo may be read.
+func Find(ctx context.Context, transaction pgx.Tx, revisionID string, size media.PreviewSize) (File, error) {
+	var file File
+	err := transaction.QueryRow(ctx, `
+		SELECT preview.preview_id::text, preview.width, preview.height,
+			store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
+		FROM carlina.previews AS preview
+		JOIN carlina.stores AS store ON store.store_id = preview.store_id
+		WHERE preview.revision_id = $1::uuid AND preview.size = $2`, revisionID, size).Scan(
+		&file.ID, &file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	if err != nil {
+		return File{}, fmt.Errorf("find preview: %w", err)
+	}
+	return file, nil
 }
 
 // Authorize returns the file of a preview if this user may see the photo now.
@@ -77,9 +100,9 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(previewID) {
 		return File{}, ErrNotFound
 	}
-	var file File
+	file := File{ID: previewID}
 	err := repository.pool.QueryRow(ctx, `
-		SELECT store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
+		SELECT preview.width, preview.height, store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
 		FROM carlina.previews AS preview
 		JOIN carlina.stores AS store ON store.store_id = preview.store_id AND store.state IN ('active', 'read_only')
 		JOIN carlina.library_memberships AS membership
@@ -88,7 +111,7 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
 		JOIN `+currentPhoto+` ON asset.asset_id = preview.asset_id AND revision.revision_id = preview.revision_id
 		WHERE preview.preview_id = $1::uuid AND `+mayHavePreviews, previewID, userID).Scan(
-		&file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
+		&file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return File{}, ErrNotFound
 	}

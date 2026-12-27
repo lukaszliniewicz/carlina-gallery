@@ -11,14 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
-type expansionAsset struct {
-	AssetID    string
-	RevisionID string
-}
+// PictureFailedCode marks a photo whose preview could not be made. It counts as
+// changed once it has a preview after all.
+const PictureFailedCode = "embedding.input_failed"
 
 // embeddingRunTargetsSQL selects the photos that belong into run $1 of library
 // $2. The check for photos that no run has seen uses the same words, because a
@@ -55,49 +55,12 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		return ExpansionResult{}, fmt.Errorf("begin embedding run expansion: %w", err)
 	}
 	defer rollback(transaction)
-	if err := lockSharedFactLibraryTx(ctx, transaction, payload.RunID); err != nil {
-		return ExpansionResult{}, err
-	}
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
-	if err != nil {
-		return ExpansionResult{}, embeddingWorkFence(err)
-	}
-	factsUsable, err := lockSharedFactProviderTx(ctx, transaction, payload.RunID)
+	run, err := repository.lockWorkTx(ctx, transaction, payload, true)
 	if err != nil {
 		return ExpansionResult{}, err
-	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
-	if err != nil {
-		return ExpansionResult{}, err
-	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return ExpansionResult{}, ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
-		return ExpansionResult{}, err
-	}
-	if !scoped {
-		if err := embeddingScopeCancellation(ctx, transaction, repository, run); err != nil && !errors.Is(err, jobs.ErrCancellationRequested) {
-			return ExpansionResult{}, err
-		}
-		if err := transaction.Commit(ctx); err != nil {
-			return ExpansionResult{}, fmt.Errorf("commit schema54 embedding run fence: %w", err)
-		}
-		return ExpansionResult{}, jobs.ErrCancellationRequested
 	}
 	if err := requireBuildLeaseTx(ctx, transaction, lease, payload); err != nil {
 		return ExpansionResult{}, err
-	}
-	var inputRecipeKey, inputFormatKey string
-	if err := transaction.QueryRow(ctx, `
-		SELECT input_recipe_key, input_format_key
-		FROM carlina.embedding_spaces
-		WHERE space_id = $1::uuid
-		FOR SHARE
-	`, run.SpaceID).Scan(&inputRecipeKey, &inputFormatKey); errors.Is(err, pgx.ErrNoRows) {
-		return ExpansionResult{}, ErrRunFenced
-	} else if err != nil {
-		return ExpansionResult{}, fmt.Errorf("load embedding input definition: %w", err)
 	}
 	var snapshotAt sql.NullTime
 	var enumerationComplete bool
@@ -143,7 +106,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		}
 	}
 	rows, err := transaction.Query(ctx, `
-		SELECT asset_id::text, revision_id::text
+		SELECT asset_id::text
 		FROM carlina.embedding_run_items
 		WHERE run_id = $1::uuid AND generation_token = $2::uuid AND state = 'pending'
 		ORDER BY asset_id
@@ -152,80 +115,42 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 	if err != nil {
 		return ExpansionResult{}, fmt.Errorf("page current embedding targets: %w", err)
 	}
-	targets := make([]expansionAsset, 0, limit+1)
-	for rows.Next() {
-		var target expansionAsset
-		if err := rows.Scan(&target.AssetID, &target.RevisionID); err != nil {
-			rows.Close()
-			return ExpansionResult{}, fmt.Errorf("scan embedding target: %w", err)
-		}
-		targets = append(targets, target)
+	assetIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return ExpansionResult{}, fmt.Errorf("page current embedding targets: %w", err)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return ExpansionResult{}, fmt.Errorf("iterate embedding targets: %w", err)
-	}
-	rows.Close()
-	hasMore := len(targets) > limit
+	hasMore := len(assetIDs) > limit
 	if hasMore {
-		targets = targets[:limit]
+		assetIDs = assetIDs[:limit]
 	}
-	candidates, err := loadExpansionFactsTx(ctx, transaction, run, targets, inputRecipeKey, inputFormatKey)
+	targets, err := loadExpansionTargetsTx(ctx, transaction, run.managedRun, assetIDs)
 	if err != nil {
 		return ExpansionResult{}, err
 	}
-	shared := make([]expansionFact, 0, len(targets))
+	shared := make([]expansionTarget, 0, len(assetIDs))
 	createdItems := 0
-	for _, target := range targets {
-		candidate, found := candidates[target.AssetID]
-		eligible := found && candidate.Eligible
-		if eligible && candidate.SourceBound {
-			eligible, err = processingItemEligibleTx(ctx, transaction, run.ID, target.AssetID, run.LibraryID, target.RevisionID, false)
+	for _, assetID := range assetIDs {
+		target := targets[assetID]
+		eligible := target.Eligible
+		if eligible && target.SourceBound {
+			eligible, err = processingItemEligibleTx(ctx, transaction, run.ID, assetID, run.LibraryID, target.RevisionID, false)
 			if err != nil {
 				return ExpansionResult{}, err
 			}
 		}
 		if !eligible {
-			if err := repository.skipPendingAssetForSourceAuthorityTx(ctx, transaction, run, target); err != nil {
+			if err := skipPendingAssetTx(ctx, transaction, run.managedRun, assetID); err != nil {
 				return ExpansionResult{}, err
 			}
 			continue
 		}
-		if factsUsable && candidate.FactID != "" && digestPattern.MatchString(candidate.SHA) && candidate.ByteLength > 0 {
-			shared = append(shared, candidate)
+		if run.usable() && target.FactID != "" {
+			shared = append(shared, target)
 			continue
-		}
-		if _, err := transaction.Exec(ctx, `UPDATE carlina.embedding_run_items SET processing_eligible=true WHERE run_id=$1::uuid AND asset_id=$2::uuid AND state='pending'`, run.ID, target.AssetID); err != nil {
-			return ExpansionResult{}, err
-		}
-		if _, err := catalog.EnsureDerivativeDependencyTx(ctx, transaction, repository.jobs,
-			catalog.DerivativeDependencyRequest{
-				RevisionID: target.RevisionID, AssetID: target.AssetID, LibraryID: run.LibraryID,
-				PolicyID: run.DerivativePolicyID, PolicyBindingID: run.PolicyBindingID,
-				PolicyBindingGeneration: run.PolicyBindingGeneration,
-				PolicyDefinitionDigest:  run.PolicyDefinitionDigest, RecipeKey: inputRecipeKey,
-				FormatKey: inputFormatKey,
-			}); err != nil {
-			if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-				if err := repository.skipPendingAssetForSourceAuthorityTx(ctx, transaction, run, target); err != nil {
-					return ExpansionResult{}, err
-				}
-				continue
-			}
-			if errors.Is(err, catalog.ErrDerivativeTargetStale) {
-				if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-					return ExpansionResult{}, fenceErr
-				}
-				if commitErr := transaction.Commit(ctx); commitErr != nil {
-					return ExpansionResult{}, fmt.Errorf("commit stale embedding run fence: %w", commitErr)
-				}
-				return ExpansionResult{}, jobs.ErrCancellationRequested
-			}
-			return ExpansionResult{}, fmt.Errorf("ensure embedding input derivative: %w", err)
 		}
 		assetPayload, _ := json.Marshal(AssetPayload{
 			RunID: run.ID, GenerationToken: run.GenerationToken,
-			AssetID: target.AssetID, RevisionID: target.RevisionID,
+			AssetID: assetID, RevisionID: target.RevisionID,
 		})
 		enqueued, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
 			Queue: Queue, Kind: JobKindEmbedAsset, Payload: assetPayload, Priority: 0,
@@ -237,10 +162,9 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		}
 		command, err := transaction.Exec(ctx, `
 			UPDATE carlina.embedding_run_items
-			SET state = 'queued', job_id = $5::uuid, updated_at = clock_timestamp()
-			WHERE run_id = $1::uuid AND generation_token = $2::uuid
-			  AND asset_id = $3::uuid AND revision_id = $4::uuid AND state = 'pending'
-		`, run.ID, run.GenerationToken, target.AssetID, target.RevisionID, enqueued.Job.ID)
+			SET state = 'queued', job_id = $4::uuid, processing_eligible = true, updated_at = clock_timestamp()
+			WHERE run_id = $1::uuid AND generation_token = $2::uuid AND asset_id = $3::uuid AND state = 'pending'
+		`, run.ID, run.GenerationToken, assetID, enqueued.Job.ID)
 		if err != nil {
 			return ExpansionResult{}, fmt.Errorf("schedule embedding run item: %w", err)
 		}
@@ -249,8 +173,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		}
 		createdItems++
 	}
-	reusedItems, err := publishExpansionFactsTx(ctx, transaction, run, lease, shared)
-	if err != nil {
+	if err := shareVectorsTx(ctx, transaction, run.managedRun, lease, shared); err != nil {
 		return ExpansionResult{}, err
 	}
 	complete := !hasMore
@@ -263,13 +186,13 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 		return ExpansionResult{}, fmt.Errorf("advance embedding run enumeration: %w", err)
 	}
 	result := ExpansionResult{
-		RunID: run.ID, CreatedItems: createdItems, ReusedItems: reusedItems, EnumerationComplete: complete,
+		RunID: run.ID, CreatedItems: createdItems, ReusedItems: len(shared), EnumerationComplete: complete,
 	}
 	if hasMore {
 		continuationPayload, _ := json.Marshal(payload)
 		enqueued, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
 			Queue: Queue, Kind: JobKindBuildRun, Payload: continuationPayload, Priority: 10,
-			IdempotencyKey: "embedding.run_build:" + run.ID + ":" + run.GenerationToken + ":after:" + targets[len(targets)-1].AssetID,
+			IdempotencyKey: "embedding.run_build:" + run.ID + ":" + run.GenerationToken + ":after:" + assetIDs[len(assetIDs)-1],
 			MaxAttempts:    5,
 		})
 		if err != nil {
@@ -292,22 +215,16 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 	return result, nil
 }
 
-// skipPendingAssetForSourceAuthorityTx closes the narrow expansion-to-
-// dependency race. The target was live when the snapshot query ran, but the
-// dependency helper observed that its source authority disappeared before it
-// could schedule media work. There is no durable asset job yet, so complete
-// the item directly and retain the normal run counter/finalization invariant.
-func (repository *Repository) skipPendingAssetForSourceAuthorityTx(ctx context.Context,
-	transaction pgx.Tx, run managedRun, target expansionAsset,
-) error {
+// skipPendingAssetTx leaves a photo out that may not be read any more. It has no
+// job yet, so the numbers of the run are kept right here.
+func skipPendingAssetTx(ctx context.Context, transaction pgx.Tx, run managedRun, assetID string) error {
 	command, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_run_items
 		SET state = 'skipped', finished_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND revision_id = $3::uuid
-		  AND generation_token = $4::uuid AND state = 'pending'
-	`, run.ID, target.AssetID, target.RevisionID, run.GenerationToken)
+		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND generation_token = $3::uuid AND state = 'pending'
+	`, run.ID, assetID, run.GenerationToken)
 	if err != nil {
-		return fmt.Errorf("skip source-revoked pending embedding item: %w", err)
+		return fmt.Errorf("skip pending embedding item: %w", err)
 	}
 	if command.RowsAffected() != 1 {
 		return ErrRunFenced
@@ -317,14 +234,14 @@ func (repository *Repository) skipPendingAssetForSourceAuthorityTx(ctx context.C
 		SET skipped_items = skipped_items + 1, updated_at = clock_timestamp()
 		WHERE run_id = $1::uuid AND generation_token = $2::uuid AND state = 'building'
 	`, run.ID, run.GenerationToken); err != nil {
-		return fmt.Errorf("increment source-revoked embedding skip count: %w", err)
+		return fmt.Errorf("increment embedding skip count: %w", err)
 	}
 	return nil
 }
 
 // currentAssetSourceAuthorityTx is the worker-time source authority predicate.
 // Keep the source graph in access.CurrentAssetSourceVisibilitySQL so reads,
-// derivative scheduling, and provider egress cannot diverge over time.
+// previews, and provider egress cannot diverge over time.
 // Persisted source, general/purpose and attachment generations make revoke/restore
 // terminal for this item. In-flight external requests cannot be recalled.
 func (repository *Repository) currentAssetSourceAuthorityTx(ctx context.Context, transaction pgx.Tx,
@@ -357,6 +274,68 @@ func (repository *Repository) currentAssetSourceAuthorityTx(ctx context.Context,
 	return processingItemEligibleTx(ctx, transaction, runID, assetID, libraryID, revisionID, true)
 }
 
+// requireAssetWorkTx makes sure that a job still belongs to the worker, and that
+// its photo has the same revision, is not in the trash and may still be read.
+func (repository *Repository) requireAssetWorkTx(ctx context.Context, transaction pgx.Tx,
+	lease jobs.Lease, payload AssetPayload, libraryID string,
+) error {
+	var leaseLive, itemRunning, current bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM carlina.jobs
+			WHERE job_id = $1::uuid AND queue = 'embedding' AND kind = 'embedding.asset'
+			  AND state = 'running' AND lease_owner = $2 AND lease_token = $3::uuid
+			  AND lease_expires_at > clock_timestamp()
+		), EXISTS (
+			SELECT FROM carlina.embedding_run_items
+			WHERE run_id = $4::uuid AND asset_id = $5::uuid AND revision_id = $6::uuid
+			  AND generation_token = $7::uuid AND job_id = $1::uuid AND state = 'running'
+		), EXISTS (
+			SELECT FROM carlina.assets AS asset
+			JOIN carlina.asset_revisions AS revision
+			  ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id
+			WHERE asset.asset_id = $5::uuid AND asset.library_id = $8::uuid
+			  AND asset.current_revision_id = $6::uuid
+			  AND asset.state = 'active' AND revision.state = 'ready'
+		)
+	`, lease.JobID, lease.WorkerID, lease.Token, payload.RunID, payload.AssetID, payload.RevisionID,
+		payload.GenerationToken, libraryID).Scan(&leaseLive, &itemRunning, &current); err != nil {
+		return fmt.Errorf("check embedding work: %w", err)
+	}
+	switch {
+	case !leaseLive:
+		return jobs.ErrLeaseLost
+	case !itemRunning:
+		return ErrRunFenced
+	case !current:
+		return ErrEmbeddingTargetOld
+	}
+	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction,
+		payload.RunID, payload.AssetID, libraryID, payload.RevisionID)
+	if err != nil {
+		return err
+	}
+	if !authorized {
+		return ErrSourceAuthorityLost
+	}
+	return nil
+}
+
+func startItemTx(ctx context.Context, transaction pgx.Tx, lease jobs.Lease, payload AssetPayload) error {
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.embedding_run_items
+		SET state = 'running', updated_at = clock_timestamp()
+		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND revision_id = $3::uuid
+		  AND generation_token = $4::uuid AND job_id = $5::uuid AND state = 'queued'
+	`, payload.RunID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID); err != nil {
+		return fmt.Errorf("start embedding run item: %w", err)
+	}
+	return nil
+}
+
+// BeginAsset returns the picture and the model for a photo. If the photo has no
+// medium preview yet, it asks for one, lets the job wait and returns
+// ErrPictureMissing. The worker then has nothing more to do with this job.
 func (repository *Repository) BeginAsset(ctx context.Context, lease jobs.Lease,
 	payload AssetPayload,
 ) (EmbeddingInput, error) {
@@ -368,104 +347,24 @@ func (repository *Repository) BeginAsset(ctx context.Context, lease jobs.Lease,
 		return EmbeddingInput{}, fmt.Errorf("begin embedding asset work: %w", err)
 	}
 	defer rollback(transaction)
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
+	run, err := repository.lockWorkTx(ctx, transaction, payload.run(), false)
 	if err != nil {
 		return EmbeddingInput{}, err
 	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
-	if err != nil {
+	if err := startItemTx(ctx, transaction, lease, payload); err != nil {
 		return EmbeddingInput{}, err
 	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return EmbeddingInput{}, ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
+	if err := repository.requireAssetWorkTx(ctx, transaction, lease, payload, run.LibraryID); err != nil {
 		return EmbeddingInput{}, err
 	}
-	if !scoped {
-		if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-			return EmbeddingInput{}, fenceErr
-		}
-		if commitErr := transaction.Commit(ctx); commitErr != nil {
-			return EmbeddingInput{}, fmt.Errorf("commit schema54 embedding asset fence: %w", commitErr)
-		}
-		return EmbeddingInput{}, jobs.ErrCancellationRequested
-	}
-	var leaseLive bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.jobs
-			WHERE job_id = $1::uuid AND queue = 'embedding' AND kind = 'embedding.asset'
-			  AND state = 'running' AND lease_owner = $2 AND lease_token = $3::uuid
-			  AND lease_expires_at > clock_timestamp()
-		)
-	`, lease.JobID, lease.WorkerID, lease.Token).Scan(&leaseLive); err != nil {
-		return EmbeddingInput{}, fmt.Errorf("verify embedding job lease: %w", err)
-	}
-	if !leaseLive {
-		return EmbeddingInput{}, jobs.ErrLeaseLost
-	}
-	command, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_run_items
-		SET state = 'running', updated_at = clock_timestamp()
-		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND revision_id = $3::uuid
-		  AND generation_token = $4::uuid AND job_id = $5::uuid
-		  AND state IN ('queued', 'running')
-	`, payload.RunID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID)
-	if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("start embedding run item: %w", err)
-	}
-	if command.RowsAffected() != 1 {
-		return EmbeddingInput{}, ErrRunFenced
-	}
-	var current bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = asset.current_revision_id
-			 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-			WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
-			  AND asset.current_revision_id = $3::uuid
-			  AND asset.state = 'active' AND revision.state = 'ready'
-		)
-	`, payload.AssetID, run.LibraryID, payload.RevisionID).Scan(&current); err != nil {
-		return EmbeddingInput{}, fmt.Errorf("verify current embedding target: %w", err)
-	}
-	if !current {
-		return EmbeddingInput{}, ErrEmbeddingTargetOld
-	}
-	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction,
-		run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
-	if err != nil {
-		return EmbeddingInput{}, err
-	}
-	if !authorized {
-		return EmbeddingInput{}, ErrSourceAuthorityLost
-	}
-	input := EmbeddingInput{
-		RunID: payload.RunID, GenerationToken: payload.GenerationToken,
-		AssetID: payload.AssetID, RevisionID: payload.RevisionID, LibraryID: run.LibraryID,
-	}
-	var providerState, spaceState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT provider.state, space.state
-		FROM carlina.embedding_spaces AS space
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-		WHERE space.space_id = $1::uuid
-		FOR SHARE OF provider, space
-	`, run.SpaceID).Scan(&providerState, &spaceState); errors.Is(err, pgx.ErrNoRows) {
-		return EmbeddingInput{}, ErrRunFenced
-	} else if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("check embedding work space health: %w", err)
-	}
-	if providerState == "disabled" || spaceState == "retired" {
+	if run.retired() {
 		return EmbeddingInput{}, ErrEmbeddingRetired
 	}
-	if providerState != "active" || spaceState != "active" {
+	if !run.usable() {
 		return EmbeddingInput{}, ErrEmbeddingUnavailable
 	}
-	spaceRows, err := transaction.Query(ctx, `
+	var input EmbeddingInput
+	input.Space, err = scanSpace(transaction.QueryRow(ctx, `
 		SELECT space.space_id::text, provider.provider_id::text, provider.provider_key,
 			provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
 			space.model_id, space.model_revision, space.dimension, space.native_dimension,
@@ -476,76 +375,16 @@ func (repository *Repository) BeginAsset(ctx context.Context, lease jobs.Lease,
 		FROM carlina.embedding_spaces AS space
 		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
 		WHERE space.space_id = $1::uuid
-	`, run.SpaceID)
+	`, run.SpaceID))
 	if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("query embedding work space: %w", err)
+		return EmbeddingInput{}, fmt.Errorf("read embedding work space: %w", err)
 	}
-	if !spaceRows.Next() {
-		spaceRows.Close()
-		return EmbeddingInput{}, ErrInputUnavailable
-	}
-	input.Space, err = scanSpace(spaceRows)
-	spaceRows.Close()
-	if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("scan embedding work space: %w", err)
-	}
-	err = transaction.QueryRow(ctx, `
-		SELECT store.backend_key, blob.object_key, blob.byte_length, blob.media_type, blob.sha256, asset.focal_revision
-		FROM carlina.derivatives AS derivative
-		JOIN carlina.assets AS asset
-		  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-		 AND asset.current_revision_id = derivative.revision_id
-		 AND asset.focal_revision = derivative.source_focal_revision
-		JOIN carlina.blobs AS blob
-		  ON blob.blob_id = derivative.blob_id AND blob.library_id = derivative.library_id
-		 AND blob.purpose = 'derivative' AND blob.state = 'available'
-		JOIN carlina.stores AS store ON store.store_id = blob.store_id
-		JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-		JOIN carlina.derivative_recipes AS recipe
-		  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-		JOIN carlina.derivative_formats AS format
-		  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-		JOIN carlina.library_derivative_policy_executable_current AS binding
-		  ON binding.library_id = derivative.library_id
-		 AND binding.binding_id = derivative.derivative_policy_binding_id
-		 AND binding.generation = derivative.derivative_policy_binding_generation
-		 AND binding.binding_id = $7::uuid AND binding.generation = $8
-		 AND binding.policy_id = variant.policy_id AND binding.policy_definition_digest = $9::character(64)
-		WHERE derivative.revision_id = $1::uuid AND derivative.asset_id = $2::uuid
-		  AND derivative.library_id = $3::uuid AND derivative.blob_id IS NOT NULL
-		  AND variant.policy_id = $4::uuid
-		  AND recipe.recipe_key = $5 AND format.format_key = $6
-		  AND store.state IN ('active', 'read_only')
-		ORDER BY derivative.generation DESC, derivative.completed_at DESC
-		LIMIT 1
-	`, payload.RevisionID, payload.AssetID, run.LibraryID, run.DerivativePolicyID,
-		input.Space.InputRecipeKey, input.Space.InputFormatKey, run.PolicyBindingID,
-		run.PolicyBindingGeneration, run.PolicyDefinitionDigest).Scan(
-		&input.BackendKey, &input.ObjectKey, &input.ByteLength, &input.MediaType, &input.SHA256, &input.FocalRevision,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return EmbeddingInput{}, ErrInputUnavailable
+	input.Picture, err = previews.Find(ctx, transaction, payload.RevisionID, media.PreviewMedium)
+	if errors.Is(err, previews.ErrNotFound) {
+		return EmbeddingInput{}, repository.waitForPicture(ctx, transaction, lease, payload)
 	}
 	if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("select embedding input derivative: %w", err)
-	}
-	command, err = transaction.Exec(ctx, `
-		UPDATE carlina.embedding_run_items AS item
-		SET input_sha256 = $6::character(64), input_byte_length = $7,
-			input_focal_revision = $8, updated_at = clock_timestamp()
-		WHERE item.run_id = $1::uuid AND item.asset_id = $2::uuid AND item.revision_id = $3::uuid
-		  AND item.generation_token = $4::uuid AND item.job_id = $5::uuid AND item.state = 'running'
-		  AND EXISTS (SELECT 1 FROM carlina.jobs AS job WHERE job.job_id = item.job_id
-		    AND job.queue = 'embedding' AND job.kind = 'embedding.asset' AND job.state = 'running'
-		    AND job.lease_owner = $9 AND job.lease_token = $10::uuid
-		    AND job.lease_expires_at > clock_timestamp())
-	`, run.ID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID,
-		input.SHA256, input.ByteLength, input.FocalRevision, lease.WorkerID, lease.Token)
-	if err != nil {
-		return EmbeddingInput{}, fmt.Errorf("capture embedding input witness: %w", err)
-	}
-	if command.RowsAffected() != 1 {
-		return EmbeddingInput{}, jobs.ErrLeaseLost
+		return EmbeddingInput{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return EmbeddingInput{}, fmt.Errorf("commit embedding asset start: %w", err)
@@ -553,12 +392,48 @@ func (repository *Repository) BeginAsset(ctx context.Context, lease jobs.Lease,
 	return input, nil
 }
 
-// AuthorizeAssetEgress is the final provider-neutral check after the worker
-// has verified exact derivative bytes and immediately before it submits them
-// to any embedding provider. It intentionally does not retain a transaction
-// through network I/O: that would neither revoke an in-flight request nor make
-// external egress transactional. The digest names the destination and the key
-// that the worker is about to use.
+// waitForPicture asks for the previews of a photo, lets its job wait and commits.
+// It always returns an error: ErrPictureMissing when all of that worked.
+// WakeReadyInputs finds the job again.
+func (repository *Repository) waitForPicture(ctx context.Context, transaction pgx.Tx, lease jobs.Lease, payload AssetPayload) error {
+	states, err := previews.Request(ctx, transaction, []string{payload.AssetID}, false, previews.PriorityAI)
+	if err != nil {
+		return err
+	}
+	state, possible := states[payload.AssetID]
+	if !possible {
+		return ErrSourceAuthorityLost
+	}
+	if state == previews.Failed {
+		return ErrPictureFailed
+	}
+	if _, err := repository.jobs.WaitTx(ctx, transaction, lease, jobs.Failure{
+		Code: "embedding.input_pending", Message: "the preview of the photo is not ready yet",
+	}); err != nil {
+		return err
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.embedding_run_items SET state = 'waiting', updated_at = clock_timestamp()
+		WHERE job_id = $1::uuid AND state = 'running'`, lease.JobID); err != nil {
+		return fmt.Errorf("let an embedding run item wait: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit embedding asset wait: %w", err)
+	}
+	return ErrPictureMissing
+}
+
+// PictureLost replaces a preview whose file is not in its store. BeginAsset then
+// lets the photo wait for the new one.
+func (repository *Repository) PictureLost(ctx context.Context, previewID string) error {
+	return previews.New(repository.pool, repository.jobs).MissingFile(ctx, previewID)
+}
+
+// AuthorizeAssetEgress is the last check before the picture leaves for a
+// provider. It does not keep a transaction open while the picture is on its way:
+// that would neither stop a request that has been sent nor make it part of the
+// transaction. The digest names the destination and the key that the worker is
+// about to use.
 func (repository *Repository) AuthorizeAssetEgress(ctx context.Context, lease jobs.Lease,
 	payload AssetPayload, providerConfigDigest string,
 ) error {
@@ -570,94 +445,15 @@ func (repository *Repository) AuthorizeAssetEgress(ctx context.Context, lease jo
 		return fmt.Errorf("begin embedding provider egress authorization: %w", err)
 	}
 	defer rollback(transaction)
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
+	run, err := repository.lockWorkTx(ctx, transaction, payload.run(), false)
 	if err != nil {
 		return err
 	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
-	if err != nil {
-		return err
-	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
-		return err
-	}
-	if !scoped {
-		if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-			return fenceErr
-		}
-		if commitErr := transaction.Commit(ctx); commitErr != nil {
-			return fmt.Errorf("commit schema54 embedding egress fence: %w", commitErr)
-		}
-		return jobs.ErrCancellationRequested
-	}
-	var leaseLive bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.jobs
-			WHERE job_id = $1::uuid AND queue = 'embedding' AND kind = 'embedding.asset'
-			  AND state = 'running' AND lease_owner = $2 AND lease_token = $3::uuid
-			  AND lease_expires_at > clock_timestamp()
-		)
-	`, lease.JobID, lease.WorkerID, lease.Token).Scan(&leaseLive); err != nil {
-		return fmt.Errorf("verify embedding provider egress lease: %w", err)
-	}
-	if !leaseLive {
-		return jobs.ErrLeaseLost
-	}
-	var providerCurrent bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT provider.config_digest = $2 AND provider.state <> 'disabled' AND space.state <> 'retired'
-		FROM carlina.embedding_spaces AS space
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-		WHERE space.space_id = $1::uuid
-	`, run.SpaceID, providerConfigDigest).Scan(&providerCurrent); err != nil {
-		return fmt.Errorf("verify embedding provider egress destination: %w", err)
-	}
-	if !providerCurrent {
+	if run.ProviderConfigDigest != providerConfigDigest || run.retired() {
 		return ErrProviderConfigChanged
 	}
-	var itemLive bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM carlina.embedding_run_items AS item
-			WHERE item.run_id = $1::uuid AND item.asset_id = $2::uuid
-			  AND item.revision_id = $3::uuid AND item.generation_token = $4::uuid
-			  AND item.job_id = $5::uuid AND item.state = 'running'
-		)
-	`, payload.RunID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID).Scan(&itemLive); err != nil {
-		return fmt.Errorf("verify embedding provider egress item: %w", err)
-	}
-	if !itemLive {
-		return ErrRunFenced
-	}
-	var current bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = asset.current_revision_id
-			 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-			WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
-			  AND asset.current_revision_id = $3::uuid
-			  AND asset.state = 'active' AND revision.state = 'ready'
-		)
-	`, payload.AssetID, run.LibraryID, payload.RevisionID).Scan(&current); err != nil {
-		return fmt.Errorf("verify current embedding provider egress target: %w", err)
-	}
-	if !current {
-		return ErrEmbeddingTargetOld
-	}
-	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction,
-		run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
-	if err != nil {
+	if err := repository.requireAssetWorkTx(ctx, transaction, lease, payload, run.LibraryID); err != nil {
 		return err
-	}
-	if !authorized {
-		return ErrSourceAuthorityLost
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit embedding provider egress authorization: %w", err)
@@ -665,175 +461,10 @@ func (repository *Repository) AuthorizeAssetEgress(ctx context.Context, lease jo
 	return nil
 }
 
-// WaitAsset atomically parks an embedding job whose configured derivative is
-// not ready. It rechecks readiness under the same advisory lock used by media
-// publication, so a derivative cannot become ready in the gap between the
-// check and the waiting transition. The boolean is false when the caller
-// should retry BeginAsset immediately with its still-live lease.
-func (repository *Repository) WaitAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload,
-) (jobs.Job, bool, error) {
-	if err := validateAssetPayload(payload); err != nil {
-		return jobs.Job{}, false, err
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return jobs.Job{}, false, fmt.Errorf("begin embedding input wait: %w", err)
-	}
-	defer rollback(transaction)
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
-	if err != nil {
-		return jobs.Job{}, false, err
-	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
-	if err != nil {
-		return jobs.Job{}, false, err
-	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return jobs.Job{}, false, ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
-		return jobs.Job{}, false, err
-	}
-	if !scoped {
-		if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-			return jobs.Job{}, false, fenceErr
-		}
-		if commitErr := transaction.Commit(ctx); commitErr != nil {
-			return jobs.Job{}, false, fmt.Errorf("commit schema54 embedding wait fence: %w", commitErr)
-		}
-		return jobs.Job{}, false, jobs.ErrCancellationRequested
-	}
-	var targetCurrent bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = asset.current_revision_id
-			 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-			WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
-			  AND asset.current_revision_id = $3::uuid
-			  AND asset.state = 'active' AND revision.state = 'ready'
-		)
-	`, payload.AssetID, run.LibraryID, payload.RevisionID).Scan(&targetCurrent); err != nil {
-		return jobs.Job{}, false, fmt.Errorf("verify current embedding wait target: %w", err)
-	}
-	if !targetCurrent {
-		return jobs.Job{}, false, ErrEmbeddingTargetOld
-	}
-	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction,
-		run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
-	if err != nil {
-		return jobs.Job{}, false, err
-	}
-	if !authorized {
-		return jobs.Job{}, false, ErrSourceAuthorityLost
-	}
-	var inputRecipeKey, inputFormatKey string
-	if err := transaction.QueryRow(ctx, `
-		SELECT input_recipe_key, input_format_key
-		FROM carlina.embedding_spaces WHERE space_id = $1::uuid
-	`, run.SpaceID).Scan(&inputRecipeKey, &inputFormatKey); errors.Is(err, pgx.ErrNoRows) {
-		return jobs.Job{}, false, ErrRunFenced
-	} else if err != nil {
-		return jobs.Job{}, false, fmt.Errorf("load embedding wait input definition: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtextextended('carlina.embedding-input:' || $1, 0))
-	`, payload.RevisionID); err != nil {
-		return jobs.Job{}, false, fmt.Errorf("lock embedding input readiness: %w", err)
-	}
-	var ready bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM carlina.derivatives AS derivative
-			JOIN carlina.assets AS asset
-			  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-			 AND asset.current_revision_id = derivative.revision_id
-			 AND asset.focal_revision = derivative.source_focal_revision
-			JOIN carlina.blobs AS blob
-			  ON blob.blob_id = derivative.blob_id AND blob.library_id = derivative.library_id
-			 AND blob.purpose = 'derivative' AND blob.state = 'available'
-			JOIN carlina.stores AS store ON store.store_id = blob.store_id
-			JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-			JOIN carlina.derivative_recipes AS recipe
-			  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-			JOIN carlina.derivative_formats AS format
-			  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-			JOIN carlina.library_derivative_policy_executable_current AS binding
-			  ON binding.library_id = derivative.library_id
-		 AND binding.binding_id = derivative.derivative_policy_binding_id
-		 AND binding.generation = derivative.derivative_policy_binding_generation
-		 AND binding.binding_id = $6::uuid AND binding.generation = $7
-		 AND binding.policy_id = variant.policy_id AND binding.policy_definition_digest = $8::character(64)
-			JOIN carlina.embedding_spaces AS space ON space.space_id = $5::uuid
-			WHERE derivative.revision_id = $1::uuid AND derivative.asset_id = $2::uuid
-			  AND derivative.library_id = $3::uuid AND derivative.blob_id IS NOT NULL
-			  AND variant.policy_id = $4::uuid
-			  AND recipe.recipe_key = space.input_recipe_key
-			  AND format.format_key = space.input_format_key
-			  AND store.state IN ('active', 'read_only')
-		)
-	`, payload.RevisionID, payload.AssetID, run.LibraryID, run.DerivativePolicyID,
-		run.SpaceID, run.PolicyBindingID, run.PolicyBindingGeneration,
-		run.PolicyDefinitionDigest).Scan(&ready); err != nil {
-		return jobs.Job{}, false, fmt.Errorf("recheck embedding input readiness: %w", err)
-	}
-	if ready {
-		if err := transaction.Commit(ctx); err != nil {
-			return jobs.Job{}, false, fmt.Errorf("commit embedding input recheck: %w", err)
-		}
-		return jobs.Job{}, false, nil
-	}
-	current, ensureErr := catalog.EnsureDerivativeDependencyTx(ctx, transaction, repository.jobs,
-		catalog.DerivativeDependencyRequest{
-			RevisionID: payload.RevisionID, AssetID: payload.AssetID, LibraryID: run.LibraryID,
-			PolicyID: run.DerivativePolicyID, PolicyBindingID: run.PolicyBindingID,
-			PolicyBindingGeneration: run.PolicyBindingGeneration,
-			PolicyDefinitionDigest:  run.PolicyDefinitionDigest, RecipeKey: inputRecipeKey,
-			FormatKey: inputFormatKey,
-		})
-	if ensureErr != nil {
-		if errors.Is(ensureErr, catalog.ErrSourceAuthorityLost) {
-			return jobs.Job{}, false, ErrSourceAuthorityLost
-		}
-		return jobs.Job{}, false, fmt.Errorf("%w: %v", ErrInputConfiguration, ensureErr)
-	}
-	if !current {
-		return jobs.Job{}, false, ErrEmbeddingTargetOld
-	}
-	job, err := repository.jobs.WaitTx(ctx, transaction, lease, jobs.Failure{
-		Code: "embedding.input_pending", Message: "embedding input derivative is not available yet",
-	})
-	if err != nil {
-		return jobs.Job{}, false, err
-	}
-	command, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_run_items
-		SET state = 'waiting', updated_at = clock_timestamp()
-		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND revision_id = $3::uuid
-		  AND generation_token = $4::uuid AND job_id = $5::uuid
-		  AND state IN ('queued', 'running')
-	`, payload.RunID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID)
-	if err != nil {
-		return jobs.Job{}, false, fmt.Errorf("park embedding run item: %w", err)
-	}
-	if command.RowsAffected() != 1 {
-		return jobs.Job{}, false, ErrRunFenced
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return jobs.Job{}, false, fmt.Errorf("commit embedding input wait: %w", err)
-	}
-	return job, true, nil
-}
-
-// reconcileTerminalEmbeddingWorkTx repairs domain state after generic queue
-// recovery or a terminal derivative dependency. The queue deliberately knows
-// nothing about embedding runs, so this reconciliation is the domain-side half
-// of lease-expiry recovery. Runs are locked first, followed by jobs and items,
-// matching cancellation and normal worker completion.
+// reconcileTerminalEmbeddingWorkTx brings runs into line with jobs that the queue
+// has given up or cancelled on its own, for example after a worker died. The
+// queue knows nothing about runs. Runs are locked first, then jobs and items, as
+// everywhere else.
 func (repository *Repository) reconcileTerminalEmbeddingWorkTx(ctx context.Context,
 	transaction pgx.Tx, limit int,
 ) (int64, error) {
@@ -857,87 +488,6 @@ func (repository *Repository) reconcileTerminalEmbeddingWorkTx(ctx context.Conte
 				WHERE item.run_id = run.run_id
 				  AND item.state IN ('queued', 'waiting', 'running')
 				  AND job.state IN ('dead', 'cancelled')
-			)
-			OR EXISTS (
-				SELECT 1
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS job ON job.job_id = item.job_id
-				WHERE item.run_id = run.run_id AND item.state = 'waiting'
-				  AND job.state = 'waiting'
-				  AND (
-					NOT EXISTS (
-						SELECT 1 FROM carlina.assets AS asset
-						WHERE asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-						  AND asset.current_revision_id = item.revision_id AND asset.state = 'active'
-					)
-					OR EXISTS (
-						SELECT 1
-						FROM carlina.derivatives AS derivative
-						JOIN carlina.assets AS asset
-						  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-						 AND asset.current_revision_id = derivative.revision_id
-						JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-						JOIN carlina.derivative_recipes AS recipe
-						  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-						JOIN carlina.derivative_formats AS format
-						  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-						JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-						WHERE derivative.revision_id = item.revision_id AND derivative.asset_id = item.asset_id
-						  AND derivative.library_id = item.library_id
-						  AND variant.policy_id = run.derivative_policy_id
-						  AND recipe.recipe_key = space.input_recipe_key AND format.format_key = space.input_format_key
-						  AND asset.focal_revision <> derivative.source_focal_revision
-						)
-					  )
-				)
-			OR EXISTS (
-				SELECT 1
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS job ON job.job_id = item.job_id
-				WHERE item.run_id = run.run_id AND item.state = 'waiting'
-				  AND job.state = 'waiting'
-				  AND EXISTS (
-					SELECT 1
-					FROM carlina.assets AS asset
-					JOIN carlina.asset_revisions AS revision
-					  ON revision.revision_id = asset.current_revision_id
-					 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-					JOIN carlina.blobs AS current_revision_blob
-					  ON current_revision_blob.blob_id = revision.blob_id
-					 AND current_revision_blob.library_id = revision.library_id
-					WHERE asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-					  AND asset.current_revision_id = item.revision_id
-					  AND asset.state = 'active' AND revision.state = 'ready'
-					  AND NOT `+access.CurrentAssetSourceVisibilitySQL+`
-				  )
-			)
-				OR EXISTS (
-				SELECT 1
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS waiting ON waiting.job_id = item.job_id
-				JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-				WHERE item.run_id = run.run_id AND item.state = 'waiting'
-				  AND waiting.state = 'waiting'
-				  AND EXISTS (
-					SELECT 1 FROM carlina.derivatives AS derivative
-					JOIN carlina.assets AS asset
-					  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-					 AND asset.current_revision_id = derivative.revision_id
-					JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-					JOIN carlina.derivative_recipes AS recipe
-					  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-					JOIN carlina.derivative_formats AS format
-					  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-					LEFT JOIN carlina.jobs AS legacy_media_job ON legacy_media_job.job_id = derivative.job_id
-					LEFT JOIN carlina.derivative_operations AS derivative_operation
-					  ON derivative_operation.operation_id = derivative.operation_id
-					LEFT JOIN carlina.jobs AS operation_media_job
-					  ON operation_media_job.job_id = derivative_operation.job_id
-					WHERE derivative.revision_id = item.revision_id AND derivative.asset_id = item.asset_id
-					  AND derivative.library_id = item.library_id AND variant.policy_id = run.derivative_policy_id
-					  AND recipe.recipe_key = space.input_recipe_key AND format.format_key = space.input_format_key
-					  AND COALESCE(legacy_media_job.state, operation_media_job.state) IN ('dead', 'cancelled')
-				  )
 			)
 		  )
 		ORDER BY run.updated_at, run.run_id
@@ -1035,156 +585,6 @@ func (repository *Repository) reconcileTerminalEmbeddingWorkTx(ctx context.Conte
 			return 0, fmt.Errorf("reconcile terminal embedding asset jobs: %w", err)
 		}
 		changed := command.RowsAffected()
-
-		command, err = transaction.Exec(ctx, `
-			WITH unauthorized AS (
-				SELECT job.job_id
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS job ON job.job_id = item.job_id
-				WHERE item.run_id = $1::uuid AND item.state = 'waiting'
-				  AND job.state = 'waiting'
-				  AND EXISTS (
-					SELECT 1
-					FROM carlina.assets AS asset
-					JOIN carlina.asset_revisions AS revision
-					  ON revision.revision_id = asset.current_revision_id
-					 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-					JOIN carlina.blobs AS current_revision_blob
-					  ON current_revision_blob.blob_id = revision.blob_id
-					 AND current_revision_blob.library_id = revision.library_id
-					WHERE asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-					  AND asset.current_revision_id = item.revision_id
-					  AND asset.state = 'active' AND revision.state = 'ready'
-					  AND NOT `+access.CurrentAssetSourceVisibilitySQL+`
-				  )
-				FOR UPDATE OF job
-			), completed AS (
-				UPDATE carlina.jobs AS job
-				SET state = 'succeeded', result = '{"embedded":false,"skipped":true,"reason":"source_authority_lost"}'::jsonb,
-					last_error_code = NULL, last_error_message = NULL,
-					finished_at = clock_timestamp(), updated_at = clock_timestamp()
-				FROM unauthorized
-				WHERE job.job_id = unauthorized.job_id AND job.state = 'waiting'
-				RETURNING job.job_id
-			)
-			UPDATE carlina.embedding_run_items AS item
-			SET state = 'skipped', finished_at = clock_timestamp(), updated_at = clock_timestamp()
-			FROM completed
-			WHERE item.job_id = completed.job_id AND item.state = 'waiting'
-		`, run.ID)
-		if err != nil {
-			return 0, fmt.Errorf("reconcile source-revoked waiting embedding targets: %w", err)
-		}
-		changed += command.RowsAffected()
-
-		command, err = transaction.Exec(ctx, `
-			WITH stale AS (
-				SELECT job.job_id
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS job ON job.job_id = item.job_id
-				WHERE item.run_id = $1::uuid AND item.state = 'waiting'
-				  AND job.state = 'waiting'
-				  AND (
-					NOT EXISTS (
-						SELECT 1 FROM carlina.assets AS asset
-						WHERE asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-						  AND asset.current_revision_id = item.revision_id AND asset.state = 'active'
-					)
-					OR EXISTS (
-						SELECT 1 FROM carlina.derivatives AS derivative
-						JOIN carlina.assets AS asset
-						  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-						 AND asset.current_revision_id = derivative.revision_id
-						JOIN carlina.embedding_runs AS run ON run.run_id = item.run_id
-						JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-						JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-						JOIN carlina.derivative_recipes AS recipe
-						  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-						JOIN carlina.derivative_formats AS format
-						  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-						WHERE derivative.revision_id = item.revision_id AND derivative.asset_id = item.asset_id
-						  AND derivative.library_id = item.library_id AND variant.policy_id = run.derivative_policy_id
-						  AND recipe.recipe_key = space.input_recipe_key AND format.format_key = space.input_format_key
-						  AND asset.focal_revision <> derivative.source_focal_revision
-					)
-				  )
-				FOR UPDATE OF job
-			), completed AS (
-				UPDATE carlina.jobs AS job
-				SET state = 'succeeded', result = '{"embedded":false,"skipped":true,"reason":"revision_changed"}'::jsonb,
-					last_error_code = NULL, last_error_message = NULL,
-					finished_at = clock_timestamp(), updated_at = clock_timestamp()
-				FROM stale
-				WHERE job.job_id = stale.job_id AND job.state = 'waiting'
-				RETURNING job.job_id
-			)
-			UPDATE carlina.embedding_run_items AS item
-			SET state = 'skipped', finished_at = clock_timestamp(), updated_at = clock_timestamp()
-			FROM completed
-			WHERE item.job_id = completed.job_id AND item.state = 'waiting'
-		`, run.ID)
-		if err != nil {
-			return 0, fmt.Errorf("reconcile stale waiting embedding targets: %w", err)
-		}
-		changed += command.RowsAffected()
-
-		command, err = transaction.Exec(ctx, `
-			WITH failed_dependency AS (
-				SELECT waiting.job_id
-				FROM carlina.embedding_run_items AS item
-				JOIN carlina.jobs AS waiting ON waiting.job_id = item.job_id
-				JOIN carlina.embedding_runs AS run ON run.run_id = item.run_id
-				JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-				WHERE item.run_id = $1::uuid AND item.state = 'waiting'
-				  AND waiting.state = 'waiting'
-				  AND EXISTS (
-					SELECT 1
-					FROM carlina.derivatives AS derivative
-					JOIN carlina.assets AS asset
-					  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-					 AND asset.current_revision_id = derivative.revision_id
-					 AND asset.focal_revision = derivative.source_focal_revision
-					JOIN carlina.derivative_variants AS variant
-					  ON variant.variant_id = derivative.variant_id
-					 AND variant.policy_id = run.derivative_policy_id
-					JOIN carlina.derivative_recipes AS recipe
-					  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-					JOIN carlina.derivative_formats AS format
-					  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-					LEFT JOIN carlina.jobs AS legacy_media_job ON legacy_media_job.job_id = derivative.job_id
-					LEFT JOIN carlina.derivative_operations AS derivative_operation
-					  ON derivative_operation.operation_id = derivative.operation_id
-					LEFT JOIN carlina.jobs AS operation_media_job
-					  ON operation_media_job.job_id = derivative_operation.job_id
-					WHERE derivative.revision_id = item.revision_id
-					  AND derivative.asset_id = item.asset_id
-					  AND derivative.library_id = item.library_id
-					  AND recipe.recipe_key = space.input_recipe_key
-					  AND format.format_key = space.input_format_key
-					  AND COALESCE(legacy_media_job.state, operation_media_job.state) IN ('dead', 'cancelled')
-				  )
-				FOR UPDATE OF waiting
-			), failed AS (
-				UPDATE carlina.jobs AS waiting
-				SET state = 'dead', failure_count = LEAST(failure_count + 1, max_attempts),
-					last_error_code = 'embedding.input_failed',
-					last_error_message = 'embedding input derivative failed permanently',
-					finished_at = clock_timestamp(), updated_at = clock_timestamp()
-				FROM failed_dependency
-				WHERE waiting.job_id = failed_dependency.job_id AND waiting.state = 'waiting'
-				RETURNING waiting.job_id
-			)
-			UPDATE carlina.embedding_run_items AS item
-			SET state = 'failed', error_code = 'embedding.input_failed',
-				error_message = 'embedding input derivative failed permanently',
-				finished_at = clock_timestamp(), updated_at = clock_timestamp()
-			FROM failed
-			WHERE item.job_id = failed.job_id AND item.state = 'waiting'
-		`, run.ID)
-		if err != nil {
-			return 0, fmt.Errorf("reconcile failed embedding input derivatives: %w", err)
-		}
-		changed += command.RowsAffected()
 		if changed == 0 || run.State != RunBuilding {
 			reconciled += changed
 			continue
@@ -1213,345 +613,204 @@ func (repository *Repository) reconcileTerminalEmbeddingWorkTx(ctx context.Conte
 	return reconciled, nil
 }
 
-// WakeReadyInputs reconciles terminal queue/domain mismatches and is the
-// safety net for event-driven derivative wakeups. It recovers after crashes or
-// manual database repair without turning dependency waits into polling retries.
+// WakeReadyInputs ends runs that nobody else would end, and puts the photos back
+// into the queue that waited for a preview. The worker calls it before it looks
+// for work.
+//
+// A photo wakes up when its preview is there, and also when nobody makes one any
+// more: BeginAsset then finds out whether the preview failed, the photo is gone
+// or its source was withdrawn.
 func (repository *Repository) WakeReadyInputs(ctx context.Context, limit int) (int64, error) {
 	if limit < 1 || limit > 10_000 {
 		return 0, ErrInvalidInput
 	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin embedding input reconciliation: %w", err)
-	}
-	defer rollback(transaction)
-	var fencedUnscoped int64
-	if installed, err := schema54ActivationInstalled(ctx, transaction); err != nil {
-		return 0, err
-	} else if installed {
-		fenced, fenceErr := repository.fenceUnscopedRunsTx(ctx, transaction, limit)
-		if fenceErr != nil {
-			return 0, fenceErr
-		}
-		fencedUnscoped = fenced
-		scopedInstalled, scopeErr := schema55EmbeddingScopeInstalled(ctx, transaction)
-		if scopeErr != nil {
-			return 0, scopeErr
-		}
-		if !scopedInstalled {
-			if err := transaction.Commit(ctx); err != nil {
-				return 0, fmt.Errorf("commit schema54 embedding work fence: %w", err)
-			}
-			return fenced, nil
-		}
-		// Continue only for schema55-scoped runs. Unscoped historical rows have
-		// just been terminalized; exact current scope is rechecked below before
-		// a waiting job can be woken.
-	}
-	reconciled, err := repository.reconcileTerminalEmbeddingWorkTx(ctx, transaction, limit)
+	ended, err := repository.endOutdatedRuns(ctx, limit)
 	if err != nil {
 		return 0, err
 	}
-	command, err := transaction.Exec(ctx, `
-		WITH ready AS (
-			SELECT job.job_id
-			FROM carlina.jobs AS job
-			JOIN carlina.embedding_run_items AS item ON item.job_id = job.job_id
-			JOIN carlina.embedding_runs AS run
-			  ON run.run_id = item.run_id AND run.library_id = item.library_id
-			 AND run.space_id = item.space_id
-			JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-			JOIN carlina.library_derivative_policy_executable_current AS binding
-			  ON binding.library_id=run.library_id
-			 AND binding.binding_id=run.derivative_policy_binding_id
-			 AND binding.generation=run.derivative_policy_binding_generation
-			 AND binding.policy_id=run.derivative_policy_id
-			 AND binding.policy_definition_digest=run.derivative_policy_definition_digest
-			WHERE job.queue = 'embedding' AND job.kind = 'embedding.asset'
-			  AND job.state = 'waiting' AND job.last_error_code = 'embedding.input_pending'
-			  AND item.state = 'waiting' AND run.state = 'building'
-			  AND item.generation_token = run.generation_token
-			  AND EXISTS (
-				SELECT 1
-				FROM carlina.assets AS asset
-				JOIN carlina.asset_revisions AS revision
-				  ON revision.revision_id = asset.current_revision_id
-				 AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-				JOIN carlina.blobs AS current_revision_blob
-				  ON current_revision_blob.blob_id = revision.blob_id
-				 AND current_revision_blob.library_id = revision.library_id
-				WHERE asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-				  AND asset.current_revision_id = item.revision_id
-				  AND asset.state = 'active' AND revision.state = 'ready'
-				  AND `+access.CurrentAssetSourceVisibilitySQL+`
-			  )
-			  AND EXISTS (
-				SELECT 1
-				FROM carlina.derivatives AS derivative
-				JOIN carlina.assets AS asset
-				  ON asset.asset_id = derivative.asset_id AND asset.library_id = derivative.library_id
-				 AND asset.current_revision_id = derivative.revision_id
-				 AND asset.focal_revision = derivative.source_focal_revision
-				JOIN carlina.blobs AS blob
-				  ON blob.blob_id = derivative.blob_id AND blob.library_id = derivative.library_id
-				 AND blob.purpose = 'derivative' AND blob.state = 'available'
-				JOIN carlina.stores AS store ON store.store_id = blob.store_id
-				JOIN carlina.derivative_variants AS variant ON variant.variant_id = derivative.variant_id
-				JOIN carlina.derivative_recipes AS recipe
-				  ON recipe.recipe_id = variant.recipe_id AND recipe.policy_id = variant.policy_id
-				JOIN carlina.derivative_formats AS format
-				  ON format.format_id = variant.format_id AND format.policy_id = variant.policy_id
-				WHERE derivative.revision_id = item.revision_id
-				  AND derivative.asset_id = item.asset_id
-				  AND derivative.library_id = item.library_id
-				  AND derivative.blob_id IS NOT NULL
-				  AND derivative.derivative_policy_binding_id=run.derivative_policy_binding_id
-				  AND derivative.derivative_policy_binding_generation=run.derivative_policy_binding_generation
-				  AND variant.policy_id = run.derivative_policy_id
-				  AND recipe.recipe_key = space.input_recipe_key
-				  AND format.format_key = space.input_format_key
-				  AND store.state IN ('active', 'read_only')
-			  )
-			ORDER BY job.created_at, job.job_id
-			FOR UPDATE OF job SKIP LOCKED
-			LIMIT $1
-		), woken AS (
-			UPDATE carlina.jobs AS job
-			SET state = 'queued', available_at = clock_timestamp(),
-				last_error_code = NULL, last_error_message = NULL,
-				updated_at = clock_timestamp()
-			FROM ready
-			WHERE job.job_id = ready.job_id AND job.state = 'waiting'
-			RETURNING job.job_id
-		)
-		UPDATE carlina.embedding_run_items AS item
-		SET state = 'queued', updated_at = clock_timestamp()
-		FROM woken
-		WHERE item.job_id = woken.job_id AND item.state = 'waiting'
-	`, limit)
+	var changed int64
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if changed, err = repository.reconcileTerminalEmbeddingWorkTx(ctx, transaction, limit); err != nil {
+			return err
+		}
+		command, err := transaction.Exec(ctx, `
+			WITH ready AS (
+				SELECT job.job_id
+				FROM carlina.embedding_run_items AS item
+				JOIN carlina.jobs AS job ON job.job_id = item.job_id AND job.state = 'waiting'
+				WHERE item.state = 'waiting' AND (
+					EXISTS (
+						SELECT FROM carlina.previews AS picture
+						WHERE picture.revision_id = item.revision_id AND picture.size = 'medium'
+					) OR NOT EXISTS (
+						SELECT FROM carlina.jobs AS making
+						WHERE making.idempotency_key = 'preview:' || item.asset_id AND making.finished_at IS NULL
+					)
+				)
+				LIMIT $1
+				FOR UPDATE OF job SKIP LOCKED
+			), woken AS (
+				UPDATE carlina.jobs AS job
+				SET state = 'queued', available_at = clock_timestamp(),
+					last_error_code = NULL, last_error_message = NULL, updated_at = clock_timestamp()
+				FROM ready WHERE job.job_id = ready.job_id
+				RETURNING job.job_id
+			)
+			UPDATE carlina.embedding_run_items AS item
+			SET state = 'queued', updated_at = clock_timestamp()
+			FROM woken WHERE item.job_id = woken.job_id
+		`, limit)
+		if err != nil {
+			return fmt.Errorf("wake photos that have a preview: %w", err)
+		}
+		changed += command.RowsAffected()
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("wake ready embedding inputs: %w", err)
+		return 0, err
 	}
-	if err := transaction.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit embedding input reconciliation: %w", err)
-	}
-	return fencedUnscoped + reconciled + command.RowsAffected(), nil
+	return ended + changed, nil
 }
 
-func (repository *Repository) CompleteAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, providerConfigDigest string, vector []float32,
-) error {
-	_, err := repository.completeAsset(ctx, lease, payload, providerConfigDigest, vector, false)
-	return err
-}
-
-// TryReuseAsset publishes only an exact proven input match under all current
-// completion fences. A miss leaves the item and its live job unchanged.
-func (repository *Repository) TryReuseAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, providerConfigDigest string,
-) (bool, error) {
-	return repository.completeAsset(ctx, lease, payload, providerConfigDigest, nil, true)
-}
-
-func (repository *Repository) completeAsset(ctx context.Context, lease jobs.Lease,
-	payload AssetPayload, providerConfigDigest string, vector []float32, reuse bool,
-) (bool, error) {
+// TryReuseAsset takes over the vector that the revision already has in this
+// space. It reports false, and changes nothing, when there is none.
+func (repository *Repository) TryReuseAsset(ctx context.Context, lease jobs.Lease, payload AssetPayload) (bool, error) {
 	if err := validateAssetPayload(payload); err != nil {
 		return false, err
 	}
-	if !digestPattern.MatchString(providerConfigDigest) {
-		return false, ErrInvalidInput
+	var known bool
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM carlina.embedding_runs AS run
+			JOIN carlina.embedding_facts AS fact ON fact.space_id = run.space_id
+			WHERE run.run_id = $1::uuid AND fact.revision_id = $2::uuid
+		)`, payload.RunID, payload.RevisionID).Scan(&known); err != nil {
+		return false, fmt.Errorf("look for an existing embedding vector: %w", err)
+	}
+	if !known {
+		return false, nil
 	}
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
-		return false, fmt.Errorf("begin embedding asset completion: %w", err)
+		return false, fmt.Errorf("begin embedding vector reuse: %w", err)
 	}
 	defer rollback(transaction)
-	if err := lockSharedFactLibraryTx(ctx, transaction, payload.RunID); err != nil {
-		return false, err
-	}
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
+	run, err := repository.lockWorkTx(ctx, transaction, payload.run(), true)
 	if err != nil {
 		return false, err
 	}
-	// The provider is locked before the run and until the vector is committed,
-	// so that no result of a changed provider can be published.
-	var currentProviderConfigDigest string
-	err = transaction.QueryRow(ctx, `
-		SELECT provider.config_digest
-		FROM carlina.embedding_runs AS run
-		JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-		JOIN carlina.embedding_provider_profiles AS provider
-		  ON provider.provider_id = space.provider_id
-		WHERE run.run_id = $1::uuid
-		FOR SHARE OF provider
-	`, payload.RunID).Scan(&currentProviderConfigDigest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrRunFenced
+	if !run.usable() {
+		return false, nil // BeginAsset tells the worker what happens to the job.
 	}
-	if err != nil {
-		return false, fmt.Errorf("lock embedding completion provider configuration: %w", err)
-	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
-	if err != nil {
+	if err := startItemTx(ctx, transaction, lease, payload); err != nil {
 		return false, err
 	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return false, ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
+	if err := repository.requireAssetWorkTx(ctx, transaction, lease, payload, run.LibraryID); err != nil {
 		return false, err
 	}
-	if !scoped {
-		if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-			return false, fenceErr
-		}
-		if commitErr := transaction.Commit(ctx); commitErr != nil {
-			return false, fmt.Errorf("commit schema54 embedding completion fence: %w", commitErr)
-		}
-		return false, jobs.ErrCancellationRequested
+	published, err := publishVectorTx(ctx, transaction, run.managedRun, lease, payload)
+	if err != nil || !published {
+		return false, err
 	}
-	if currentProviderConfigDigest != providerConfigDigest {
-		return false, ErrProviderConfigChanged
+	return true, repository.finishAssetTx(ctx, transaction, lease, payload, true)
+}
+
+// CompleteAsset publishes the vector that the provider made from the picture.
+// From then on it belongs to the revision and the model, whatever happens to the
+// picture.
+func (repository *Repository) CompleteAsset(ctx context.Context, lease jobs.Lease,
+	payload AssetPayload, input EmbeddingInput, vector []float32,
+) error {
+	if err := validateAssetPayload(payload); err != nil {
+		return err
 	}
-	var current bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.assets
-			WHERE asset_id = $1::uuid AND library_id = $2::uuid
-			  AND current_revision_id = $3::uuid AND state = 'active'
+	transaction, err := repository.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin embedding asset completion: %w", err)
+	}
+	defer rollback(transaction)
+	run, err := repository.lockWorkTx(ctx, transaction, payload.run(), true)
+	if err != nil {
+		return err
+	}
+	if run.ProviderConfigDigest != input.Space.ProviderConfigDigest {
+		return ErrProviderConfigChanged
+	}
+	if err := repository.requireAssetWorkTx(ctx, transaction, lease, payload, run.LibraryID); err != nil {
+		return err
+	}
+	dimension, err := runDimension(ctx, transaction, run.ID)
+	if err != nil {
+		return err
+	}
+	normalized, err := normalizeVector(vector, dimension)
+	if err != nil {
+		return err
+	}
+	// Another run may have published a vector of this revision in the meantime.
+	// The first one stays.
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.embedding_facts (
+			library_id, space_id, asset_id, revision_id, dimension, embedding, input_sha256,
+			origin_run_id, origin_job_id, origin_lease_token, provider_config_digest,
+			origin_actor_id, origin_processing_scope
 		)
-	`, payload.AssetID, run.LibraryID, payload.RevisionID).Scan(&current); err != nil {
-		return false, fmt.Errorf("recheck embedding target revision: %w", err)
+		SELECT library_id, space_id, $2::uuid, $3::uuid, dimension, $4::vector, $5::character(64),
+			run_id, $6::uuid, $7::uuid, $8::character(64),
+			created_by, carlina.embedding_fact_processing_origin(run_id, $2::uuid)
+		FROM carlina.embedding_runs WHERE run_id = $1::uuid
+		ON CONFLICT (space_id, revision_id) DO NOTHING
+	`, run.ID, payload.AssetID, payload.RevisionID, vectorLiteral(normalized), input.Picture.SHA256,
+		lease.JobID, lease.Token, run.ProviderConfigDigest); err != nil {
+		return fmt.Errorf("store embedding vector: %w", err)
 	}
-	if !current {
-		return false, ErrEmbeddingTargetOld
-	}
-	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction,
-		run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
+	published, err := publishVectorTx(ctx, transaction, run.managedRun, lease, payload)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if !authorized {
-		return false, ErrSourceAuthorityLost
+	if !published {
+		return ErrRunFenced
 	}
-	// Source eligibility holds the current asset's share lock through commit.
-	// Re-read its focal value with the exact execution witness after that lock.
-	var sha *string
-	var byteLength, focalRevision *int64
-	var currentFocalRevision int64
-	var leaseLive bool
-	err = transaction.QueryRow(ctx, `
-		SELECT item.input_sha256, item.input_byte_length, item.input_focal_revision,
-			asset.focal_revision, EXISTS (SELECT 1 FROM carlina.jobs AS job
-			  WHERE job.job_id = item.job_id AND job.queue = 'embedding' AND job.kind = 'embedding.asset'
-			    AND job.state = 'running' AND job.lease_owner = $6 AND job.lease_token = $7::uuid
-			    AND job.lease_expires_at > clock_timestamp())
-		FROM carlina.embedding_run_items AS item
-		JOIN carlina.assets AS asset ON asset.asset_id = item.asset_id AND asset.library_id = item.library_id
-		WHERE item.run_id = $1::uuid AND item.asset_id = $2::uuid AND item.revision_id = $3::uuid
-		  AND item.generation_token = $4::uuid AND item.job_id = $5::uuid AND item.state = 'running'
-	`, run.ID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID,
-		lease.WorkerID, lease.Token).Scan(&sha, &byteLength, &focalRevision, &currentFocalRevision, &leaseLive)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrRunFenced
-	}
-	if err != nil {
-		return false, fmt.Errorf("read embedding input witness: %w", err)
-	}
-	if !leaseLive {
-		return false, jobs.ErrLeaseLost
-	}
-	if sha == nil || byteLength == nil || focalRevision == nil || !digestPattern.MatchString(*sha) || *byteLength <= 0 || *focalRevision < 0 {
-		return false, ErrInputUnavailable
-	}
-	if currentFocalRevision != *focalRevision {
-		return false, ErrEmbeddingTargetOld
-	}
-	if reuse {
-		command, err := transaction.Exec(ctx, `
- INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
- SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,donor.dimension,donor.fact_id,
- $6::uuid,$7::uuid,$8::character(64),$9,$10,donor.run_id
- FROM carlina.asset_embeddings donor JOIN carlina.embedding_runs ready ON ready.run_id=donor.run_id
- WHERE donor.library_id=$2::uuid AND donor.space_id=$3::uuid AND donor.asset_id=$4::uuid AND donor.revision_id=$5::uuid
- AND donor.input_sha256=$8::character(64) AND donor.input_byte_length=$9 AND donor.run_id<>$1::uuid
- AND ready.state IN('ready','ready_partial') ORDER BY ready.generation DESC,donor.run_id DESC LIMIT 1`,
-			run.ID, run.LibraryID, run.SpaceID, payload.AssetID, payload.RevisionID, lease.JobID, lease.Token, *sha, *byteLength, *focalRevision)
-		if err != nil {
-			return false, fmt.Errorf("reuse asset embedding fact: %w", err)
-		}
-		if command.RowsAffected() == 0 {
-			return false, nil
-		}
-	} else {
-		dimension, err := runDimension(ctx, transaction, run.ID)
-		if err != nil {
-			return false, err
-		}
-		normalized, err := normalizeVector(vector, dimension)
-		if err != nil {
-			return false, err
-		}
-		_, err = transaction.Exec(ctx, `WITH fact AS (
- INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,
- origin_focal_revision,origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,
- derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,
- origin_actor_id,origin_processing_scope)
- SELECT library_id,space_id,$2::uuid,$3::uuid,dimension,$4::vector,$5::character(64),$6,$7,run_id,$8::uuid,$9::uuid,$10::character(64),
- derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,
- created_by,carlina.embedding_fact_processing_origin(run_id,$2::uuid)
- FROM carlina.embedding_runs WHERE run_id=$1::uuid RETURNING *)
- INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision)
- SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,
- input_sha256,input_byte_length,origin_focal_revision FROM fact`,
-			run.ID, payload.AssetID, payload.RevisionID, vectorLiteral(normalized), *sha, *byteLength, *focalRevision, lease.JobID, lease.Token, providerConfigDigest)
-		if err != nil {
-			return false, fmt.Errorf("store immutable embedding fact and membership: %w", err)
-		}
-	}
+	return repository.finishAssetTx(ctx, transaction, lease, payload, false)
+}
+
+// finishAssetTx ends the work for a photo whose vector has just been published,
+// and commits. The job comes last: the database lets it succeed only with a
+// published vector.
+func (repository *Repository) finishAssetTx(ctx context.Context, transaction pgx.Tx,
+	lease jobs.Lease, payload AssetPayload, reused bool,
+) error {
 	command, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_run_items
-		SET state = 'succeeded', finished_at = clock_timestamp(),
-			updated_at = clock_timestamp()
-		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND revision_id = $3::uuid
-		  AND generation_token = $4::uuid AND job_id = $5::uuid
-		  AND state = 'running'
-	`, run.ID, payload.AssetID, payload.RevisionID, payload.GenerationToken, lease.JobID)
+		SET state = 'succeeded', finished_at = clock_timestamp(), updated_at = clock_timestamp()
+		WHERE run_id = $1::uuid AND asset_id = $2::uuid AND job_id = $3::uuid AND state = 'running'
+	`, payload.RunID, payload.AssetID, lease.JobID)
 	if err != nil {
-		return false, fmt.Errorf("complete embedding run item: %w", err)
+		return fmt.Errorf("complete embedding run item: %w", err)
 	}
 	if command.RowsAffected() != 1 {
-		return false, ErrRunFenced
+		return ErrRunFenced
 	}
-	// The vector and item success are published under the still-running exact
-	// lease. Queue success is deliberately the final acknowledgement; schema55
-	// also enforces this ordering for direct SQL.
 	if _, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{
 		Result: json.RawMessage(`{"embedded":true}`),
 	}); err != nil {
-		return false, err
-	}
-	reusedCount := 0
-	if reuse {
-		reusedCount = 1
+		return err
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_runs
-		SET succeeded_items = succeeded_items + 1, reused_items = reused_items + $2, updated_at = clock_timestamp()
+		SET succeeded_items = succeeded_items + 1, reused_items = reused_items + $2::boolean::integer,
+			updated_at = clock_timestamp()
 		WHERE run_id = $1::uuid
-	`, run.ID, reusedCount); err != nil {
-		return false, fmt.Errorf("increment embedding success count: %w", err)
+	`, payload.RunID, reused); err != nil {
+		return fmt.Errorf("increment embedding success count: %w", err)
 	}
-	if err := repository.maybeFinalizeRunTx(ctx, transaction, run.ID); err != nil {
-		return false, err
+	if err := repository.maybeFinalizeRunTx(ctx, transaction, payload.RunID); err != nil {
+		return err
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit embedding asset completion: %w", err)
+		return fmt.Errorf("commit embedding asset completion: %w", err)
 	}
-	return true, nil
+	return nil
 }
 
 // DeferAsset puts an item back into the queue after its provider was changed. It keeps the domain item and durable job
@@ -1574,37 +833,16 @@ func (repository *Repository) deferAsset(ctx context.Context, lease jobs.Lease, 
 		return jobs.Job{}, fmt.Errorf("begin embedding provider handoff: %w", err)
 	}
 	defer rollback(transaction)
-	scoped, err := prelockEmbeddingWorkScopeTx(ctx, transaction, payload.RunID)
+	run, err := repository.lockWorkTx(ctx, transaction, payload.run(), false)
 	if err != nil {
 		return jobs.Job{}, err
 	}
-	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
+	authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction, run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
 	if err != nil {
 		return jobs.Job{}, err
 	}
-	if run.State != RunBuilding || run.GenerationToken != payload.GenerationToken {
-		return jobs.Job{}, ErrRunFenced
-	}
-	if err := enforceRunCreatorAuthorizationTx(ctx, transaction, run); err != nil {
-		return jobs.Job{}, err
-	}
-	if !scoped {
-		if fenceErr := embeddingScopeCancellation(ctx, transaction, repository, run); fenceErr != nil && !errors.Is(fenceErr, jobs.ErrCancellationRequested) {
-			return jobs.Job{}, fenceErr
-		}
-		if commitErr := transaction.Commit(ctx); commitErr != nil {
-			return jobs.Job{}, fmt.Errorf("commit schema54 embedding handoff fence: %w", commitErr)
-		}
-		return jobs.Job{}, jobs.ErrCancellationRequested
-	}
-	{
-		authorized, err := repository.currentAssetSourceAuthorityTx(ctx, transaction, run.ID, payload.AssetID, run.LibraryID, payload.RevisionID)
-		if err != nil {
-			return jobs.Job{}, err
-		}
-		if !authorized {
-			return jobs.Job{}, ErrSourceAuthorityLost
-		}
+	if !authorized {
+		return jobs.Job{}, ErrSourceAuthorityLost
 	}
 	failure := jobs.Failure{Code: "embedding.provider_config_changed", Message: "embedding provider configuration changed during work", Retryable: true}
 	if unavailable {
@@ -1834,7 +1072,12 @@ func (repository *Repository) PurgeChunk(ctx context.Context, lease jobs.Lease,
 		return false, 0, fmt.Errorf("begin embedding purge chunk: %w", err)
 	}
 	defer rollback(transaction)
-	if err := lockSharedFactLibraryTx(ctx, transaction, payload.RunID); err != nil {
+	var libraryID string
+	if err := transaction.QueryRow(ctx, `
+		SELECT library_id::text FROM carlina.embedding_runs WHERE run_id = $1::uuid`, payload.RunID).Scan(&libraryID); err != nil {
+		return false, 0, embeddingWorkFence(err)
+	}
+	if err := lockSearchLibraryTx(ctx, transaction, libraryID); err != nil {
 		return false, 0, err
 	}
 	run, err := lockEmbeddingWorkRunTx(ctx, transaction, payload.RunID)
@@ -2009,7 +1252,7 @@ func validateRunPayload(payload RunPayload) error {
 }
 
 func validateAssetPayload(payload AssetPayload) error {
-	if err := validateRunPayload(RunPayload{RunID: payload.RunID, GenerationToken: payload.GenerationToken}); err != nil {
+	if err := validateRunPayload(payload.run()); err != nil {
 		return err
 	}
 	if !uuidPattern.MatchString(payload.AssetID) || !uuidPattern.MatchString(payload.RevisionID) {

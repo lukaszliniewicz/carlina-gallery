@@ -184,25 +184,13 @@ func insertCatalogSearchResultSnapshot(t *testing.T, ctx context.Context, p *pgx
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(generation),0)+1 FROM carlina.embedding_runs WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(&generation); err != nil {
 		t.Fatal(err)
 	}
-	var policyBindingID, policyDefinitionDigest string
-	var policyBindingGeneration int64
-	if err := tx.QueryRow(ctx, `
-		SELECT binding_id::text, generation, policy_definition_digest
-		FROM carlina.library_derivative_policy_executable_current
-		WHERE library_id=$1::uuid`, fixture.LibraryID).Scan(
-		&policyBindingID, &policyBindingGeneration, &policyDefinitionDigest); err != nil {
-		t.Fatal(err)
-	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.embedding_runs(
-			library_id,space_id,derivative_policy_id,derivative_policy_binding_id,
-			derivative_policy_binding_generation,derivative_policy_definition_digest,
-			dimension,generation,state,enumeration_complete,targets_snapshotted_at,total_items,created_by,
+			library_id,space_id,dimension,generation,state,enumeration_complete,targets_snapshotted_at,total_items,created_by,
 			processing_scope_version,allow_managed,disclosure_approved,processing_provider_config_digest)
-		VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,128,$7,'building',true,clock_timestamp(),2,$8::uuid,1,true,true,$9)
+		VALUES($1::uuid,$2::uuid,128,$3,'building',true,clock_timestamp(),2,$4::uuid,1,true,true,$5)
 		RETURNING run_id::text
-	`, fixture.LibraryID, spaceID, fixture.PolicyID, policyBindingID, policyBindingGeneration,
-		policyDefinitionDigest, generation, fixture.UserID, providerConfigDigest).Scan(&runID); err != nil {
+	`, fixture.LibraryID, spaceID, generation, fixture.UserID, providerConfigDigest).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
 	// This fixture exercises result reads rather than an embedding worker, but
@@ -238,26 +226,24 @@ func insertCatalogSearchResultSnapshot(t *testing.T, ctx context.Context, p *pgx
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO carlina.embedding_run_items(
 				run_id,library_id,space_id,generation_token,asset_id,revision_id,job_id,state,
-				source_attachment_generation,processing_source_binding_id,processing_eligible,input_sha256,input_byte_length,input_focal_revision)
+				source_attachment_generation,processing_source_binding_id,processing_eligible)
 			SELECT run.run_id,run.library_id,run.space_id,run.generation_token,asset.asset_id,$5::uuid,$6::uuid,'running',
-				asset.source_attachment_generation,NULLIF($7::text,'')::uuid,true,revision.sha256,revision.byte_length,asset.focal_revision
+				asset.source_attachment_generation,NULLIF($7::text,'')::uuid,true
 			FROM carlina.embedding_runs AS run
 			JOIN carlina.assets AS asset ON asset.asset_id=$4::uuid AND asset.library_id=run.library_id
- JOIN carlina.asset_revisions revision ON revision.revision_id=$5::uuid AND revision.asset_id=asset.asset_id AND revision.library_id=asset.library_id
 			WHERE run.run_id=$1::uuid AND run.library_id=$2::uuid AND run.space_id=$3::uuid`,
 			runID, fixture.LibraryID, spaceID, item.assetID, item.revisionID, jobID, item.sourceBindingID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `WITH fact AS(INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,
- origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,origin_actor_id,origin_processing_scope)
- SELECT item.library_id,item.space_id,item.asset_id,item.revision_id,run.dimension,$3::vector,item.input_sha256,item.input_byte_length,item.input_focal_revision,
- item.run_id,item.job_id,$4::uuid,provider.config_digest,
- run.derivative_policy_id,run.derivative_policy_binding_id,run.derivative_policy_binding_generation,run.derivative_policy_definition_digest,run.created_by,carlina.embedding_fact_processing_origin(item.run_id,item.asset_id)
+		if _, err := tx.Exec(ctx, `WITH fact AS(INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,
+ origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,origin_actor_id,origin_processing_scope)
+ SELECT item.library_id,item.space_id,item.asset_id,item.revision_id,run.dimension,$3::vector,repeat('a',64),
+ item.run_id,item.job_id,$4::uuid,provider.config_digest,run.created_by,carlina.embedding_fact_processing_origin(item.run_id,item.asset_id)
  FROM carlina.embedding_run_items item JOIN carlina.embedding_runs run ON run.run_id=item.run_id
  JOIN carlina.embedding_spaces space ON space.space_id=item.space_id JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id
  WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid RETURNING *)
- INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision)
- SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,input_sha256,input_byte_length,origin_focal_revision FROM fact`, runID, item.assetID, catalogSearchVectorLiteral(), leaseToken); err != nil {
+ INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token)
+ SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token FROM fact`, runID, item.assetID, catalogSearchVectorLiteral(), leaseToken); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `

@@ -24,10 +24,10 @@ type embeddingWorkRepository interface {
 	ExpandRun(context.Context, jobs.Lease, search.RunPayload, int) (search.ExpansionResult, error)
 	BeginAsset(context.Context, jobs.Lease, search.AssetPayload) (search.EmbeddingInput, error)
 	AuthorizeAssetEgress(context.Context, jobs.Lease, search.AssetPayload, string) error
-	WaitAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, bool, error)
+	PictureLost(context.Context, string) error
 	WakeReadyInputs(context.Context, int) (int64, error)
-	CompleteAsset(context.Context, jobs.Lease, search.AssetPayload, string, []float32) error
-	TryReuseAsset(context.Context, jobs.Lease, search.AssetPayload, string) (bool, error)
+	CompleteAsset(context.Context, jobs.Lease, search.AssetPayload, search.EmbeddingInput, []float32) error
+	TryReuseAsset(context.Context, jobs.Lease, search.AssetPayload) (bool, error)
 	DeferAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, error)
 	DeferUnavailableAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, error)
 	SkipAsset(context.Context, jobs.Lease, search.AssetPayload, string) error
@@ -72,6 +72,7 @@ type EmbeddingWorker struct {
 	provider   EmbeddingProvider
 	stores     map[string]storage.ObjectStore
 	options    EmbeddingOptions
+	nextWake   time.Time
 }
 
 func NewEmbedding(repository embeddingWorkRepository, jobRepository embeddingJobRepository,
@@ -139,8 +140,13 @@ func (worker *EmbeddingWorker) RunOnce(ctx context.Context, maximumJobs int) (Em
 			return summary, fmt.Errorf("reconcile CPU embedding maintenance: %w", err)
 		}
 	}
-	if _, err := worker.repository.WakeReadyInputs(ctx, min(maximumJobs, 1000)); err != nil {
-		return summary, fmt.Errorf("reconcile ready embedding inputs: %w", err)
+	// With 120,000 photos that wait for a preview, this takes a second. It then
+	// happens less often, so that it never takes more than a tenth of the time.
+	if started := time.Now(); !started.Before(worker.nextWake) {
+		if _, err := worker.repository.WakeReadyInputs(ctx, min(maximumJobs, 1000)); err != nil {
+			return summary, fmt.Errorf("reconcile ready embedding inputs: %w", err)
+		}
+		worker.nextWake = started.Add(10 * time.Since(started))
 	}
 	for summary.Claimed < maximumJobs {
 		if err := ctx.Err(); err != nil {
@@ -219,231 +225,144 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 	}
 	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
 	defer cancel()
-	input, err := worker.repository.BeginAsset(jobContext, job.CurrentLease(), payload)
-	if errors.Is(err, search.ErrInputUnavailable) {
-		waitingJob, waiting, waitErr := worker.repository.WaitAsset(jobContext, job.CurrentLease(), payload)
-		if waitErr != nil {
-			switch {
-			case errors.Is(waitErr, search.ErrRunFenced), errors.Is(waitErr, jobs.ErrCancellationRequested), errors.Is(waitErr, jobs.ErrLeaseLost):
-				return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-			case errors.Is(waitErr, search.ErrEmbeddingTargetOld):
-				if skipErr := worker.repository.SkipAsset(ctx, job.CurrentLease(), payload, "revision_changed"); skipErr != nil {
-					if errors.Is(skipErr, search.ErrRunFenced) || errors.Is(skipErr, jobs.ErrCancellationRequested) || errors.Is(skipErr, jobs.ErrLeaseLost) {
-						return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-					}
-					return fmt.Errorf("skip stale waiting embedding target: %w", skipErr)
-				}
-				summary.Succeeded++
-				return nil
-			case errors.Is(waitErr, search.ErrSourceAuthorityLost):
-				return worker.skipSourceAuthority(jobContext, job.CurrentLease(), payload, summary)
-			case errors.Is(waitErr, search.ErrInputConfiguration), errors.Is(waitErr, search.ErrEmbeddingRetired):
-				return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-					Code: "embedding.input_unproducible", Message: "embedding input derivative cannot be produced", Retryable: false,
-				}, summary)
-			}
-			return fmt.Errorf("park pending embedding input: %w", waitErr)
-		}
-		if waiting {
-			if waitingJob.State != jobs.StateWaiting {
-				return fmt.Errorf("embedding input wait returned state %q", waitingJob.State)
-			}
-			summary.Waiting++
-			return nil
-		}
-		// The derivative became ready between the initial lookup and the
-		// serialized wait check; retry once while this lease remains live.
-		input, err = worker.repository.BeginAsset(jobContext, job.CurrentLease(), payload)
+	reused, err := worker.repository.TryReuseAsset(jobContext, job.CurrentLease(), payload)
+	if err == nil && !reused {
+		err = worker.embedAsset(ctx, jobContext, job.CurrentLease(), payload)
 	}
-	switch {
-	case err == nil:
-	case errors.Is(err, search.ErrSourceAuthorityLost):
-		return worker.skipSourceAuthority(jobContext, job.CurrentLease(), payload, summary)
-	case errors.Is(err, search.ErrEmbeddingTargetOld):
-		if err := worker.repository.SkipAsset(ctx, job.CurrentLease(), payload, "revision_changed"); err != nil {
-			if errors.Is(err, search.ErrRunFenced) || errors.Is(err, jobs.ErrCancellationRequested) || errors.Is(err, jobs.ErrLeaseLost) {
-				return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-			}
-			return fmt.Errorf("skip stale embedding target: %w", err)
-		}
-		summary.Succeeded++
-		return nil
-	case errors.Is(err, search.ErrRunFenced) || errors.Is(err, jobs.ErrCancellationRequested) || errors.Is(err, jobs.ErrLeaseLost):
-		return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-	case errors.Is(err, search.ErrEmbeddingUnavailable):
-		return worker.deferUnavailableAsset(job.CurrentLease(), payload, summary)
-	case errors.Is(err, search.ErrEmbeddingRetired):
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.space_retired", Message: "embedding provider or space is no longer configured", Retryable: false,
-		}, summary)
-	case errors.Is(err, search.ErrInputUnavailable):
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.input_race", Message: "embedding input readiness changed during handoff", Retryable: true,
-		}, summary)
-	case jobContext.Err() != nil:
-		return worker.recordAssetInterruption(job.CurrentLease(), payload, summary)
-	default:
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.target_unavailable", Message: "embedding target could not be loaded", Retryable: true,
-		}, summary)
-	}
-	if input.ByteLength < 1 || input.ByteLength > worker.options.MaximumBytes {
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.input_size", Message: "embedding input exceeds worker size bounds", Retryable: false,
-		}, summary)
-	}
-	store, exists := worker.stores[input.BackendKey]
-	if !exists {
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.store_unavailable", Message: "embedding input store is not configured", Retryable: true,
-		}, summary)
-	}
-	object, err := store.Open(jobContext, input.ObjectKey, 0, -1)
 	if err != nil {
-		failure := jobs.Failure{Code: "embedding.object_read", Message: "embedding input could not be read", Retryable: true}
-		if errors.Is(err, storage.ErrObjectNotFound) {
-			failure = jobs.Failure{Code: "embedding.object_missing", Message: "embedding input object is missing", Retryable: false}
-		}
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, failure, summary)
-	}
-	data, readErr := io.ReadAll(io.LimitReader(object.Reader, worker.options.MaximumBytes+1))
-	closeErr := object.Reader.Close()
-	if readErr == nil && closeErr != nil {
-		readErr = closeErr
-	}
-	if readErr != nil || int64(len(data)) != input.ByteLength || int64(len(data)) > worker.options.MaximumBytes {
-		clearBytes(data)
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.object_read", Message: "embedding input could not be read completely", Retryable: true,
-		}, summary)
-	}
-	if !embeddingInputIntegrityValid(data, input.SHA256) {
-		clearBytes(data)
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload, jobs.Failure{
-			Code: "embedding.object_integrity", Message: "embedding input object failed its integrity check", Retryable: false,
-		}, summary)
-	}
-	reused, reuseErr := worker.repository.TryReuseAsset(jobContext, job.CurrentLease(), payload,
-		input.Space.ProviderConfigDigest)
-	if reuseErr != nil {
-		clearBytes(data)
-		return worker.handleAssetCompletionError(ctx, jobContext, job.CurrentLease(), payload, reuseErr, summary)
+		return worker.endAsset(ctx, jobContext, job.CurrentLease(), payload, err, summary)
 	}
 	if reused {
-		clearBytes(data)
-		summary.Succeeded++
 		summary.Reused++
-		return nil
 	}
-	if err := worker.repository.AuthorizeAssetEgress(jobContext, job.CurrentLease(), payload,
-		input.Space.ProviderConfigDigest); err != nil {
-		clearBytes(data)
-		switch {
-		case errors.Is(err, search.ErrProviderConfigChanged):
-			return worker.deferProviderConfigChange(job.CurrentLease(), payload, summary)
-		case errors.Is(err, search.ErrSourceAuthorityLost):
-			return worker.skipSourceAuthority(jobContext, job.CurrentLease(), payload, summary)
-		case errors.Is(err, search.ErrEmbeddingTargetOld):
-			if skipErr := worker.repository.SkipAsset(ctx, job.CurrentLease(), payload, "revision_changed"); skipErr != nil {
-				if errors.Is(skipErr, search.ErrRunFenced) || errors.Is(skipErr, jobs.ErrCancellationRequested) || errors.Is(skipErr, jobs.ErrLeaseLost) {
-					return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-				}
-				return fmt.Errorf("skip stale pre-egress embedding target: %w", skipErr)
-			}
-			summary.Succeeded++
-			return nil
-		case errors.Is(err, search.ErrRunFenced), errors.Is(err, jobs.ErrCancellationRequested), errors.Is(err, jobs.ErrLeaseLost):
-			return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-		case jobContext.Err() != nil:
-			return worker.recordAssetInterruption(job.CurrentLease(), payload, summary)
-		default:
-			return fmt.Errorf("authorize embedding provider egress: %w", err)
-		}
-	}
-	egressContext := providers.WithEmbeddingEgressAuthorization(jobContext, func(ctx context.Context) error {
-		return worker.repository.AuthorizeAssetEgress(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
-	})
-	vector, embedErr := worker.provider.EmbedImage(egressContext, input.Space, input.MediaType, data)
-	clearBytes(data)
-	if embedErr != nil {
-		switch {
-		case errors.Is(embedErr, search.ErrSourceAuthorityLost):
-			return worker.skipSourceAuthority(jobContext, job.CurrentLease(), payload, summary)
-		case errors.Is(embedErr, search.ErrEmbeddingTargetOld):
-			if err := worker.repository.SkipAsset(ctx, job.CurrentLease(), payload, "revision_changed"); err != nil {
-				if errors.Is(err, search.ErrRunFenced) || errors.Is(err, jobs.ErrCancellationRequested) || errors.Is(err, jobs.ErrLeaseLost) {
-					return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-				}
-				return fmt.Errorf("skip changed final-send embedding target: %w", err)
-			}
-			summary.Succeeded++
-			return nil
-		case errors.Is(embedErr, search.ErrRunFenced), errors.Is(embedErr, jobs.ErrCancellationRequested):
-			return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-		case errors.Is(embedErr, jobs.ErrLeaseLost):
-			return worker.acknowledgeCancellation(job.CurrentLease(), summary)
-		}
-		if errors.Is(embedErr, search.ErrProviderConfigChanged) || errors.Is(embedErr, providers.ErrProviderConfigMismatch) ||
-			errors.Is(embedErr, providers.ErrProviderNotConfigured) {
-			return worker.deferProviderConfigChange(job.CurrentLease(), payload, summary)
-		}
-		if jobContext.Err() != nil {
-			return worker.recordAssetInterruption(job.CurrentLease(), payload, summary)
-		}
-		if errors.Is(embedErr, search.ErrEmbeddingUnavailable) {
-			return worker.deferUnavailableAsset(job.CurrentLease(), payload, summary)
-		}
-		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload,
-			classifyEmbeddingProviderError(embedErr), summary)
-	}
-	if err := worker.repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-		input.Space.ProviderConfigDigest, vector); err != nil {
-		clearVector(vector)
-		return worker.handleAssetCompletionError(ctx, jobContext, job.CurrentLease(), payload, err, summary)
-	}
-	clearVector(vector)
 	summary.Succeeded++
 	return nil
 }
 
-// handleAssetCompletionError keeps local reuse and provider completion under
-// the same terminal, handoff and lease-fencing behavior.
-func (worker *EmbeddingWorker) handleAssetCompletionError(ctx, jobContext context.Context, lease jobs.Lease,
-	payload search.AssetPayload, err error, summary *EmbeddingSummary,
-) error {
-	if errors.Is(err, search.ErrProviderConfigChanged) {
-		return worker.deferProviderConfigChange(lease, payload, summary)
+// embeddingFailure is an error with the code that the job keeps.
+type embeddingFailure struct{ jobs.Failure }
+
+func (failure *embeddingFailure) Error() string { return failure.Code }
+
+// embedAsset sends the picture of a photo to the provider and publishes the
+// vector.
+func (worker *EmbeddingWorker) embedAsset(ctx, jobContext context.Context, lease jobs.Lease, payload search.AssetPayload) error {
+	input, data, err := worker.loadPicture(jobContext, lease, payload)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, search.ErrSourceAuthorityLost) {
-		return worker.skipSourceAuthority(jobContext, lease, payload, summary)
+	defer clearBytes(data)
+	authorize := func(ctx context.Context) error {
+		return worker.repository.AuthorizeAssetEgress(ctx, lease, payload, input.Space.ProviderConfigDigest)
 	}
-	if errors.Is(err, search.ErrEmbeddingTargetOld) {
-		if skipErr := worker.repository.SkipAsset(ctx, lease, payload, "revision_changed"); skipErr != nil {
-			if errors.Is(skipErr, jobs.ErrCancellationRequested) || errors.Is(skipErr, jobs.ErrLeaseLost) || errors.Is(skipErr, search.ErrRunFenced) {
-				return worker.acknowledgeCancellation(lease, summary)
-			}
-			return fmt.Errorf("skip changed embedding target: %w", skipErr)
-		}
-		summary.Succeeded++
-		return nil
+	if err := authorize(jobContext); err != nil {
+		return err
 	}
-	if errors.Is(err, jobs.ErrCancellationRequested) || errors.Is(err, jobs.ErrLeaseLost) || errors.Is(err, search.ErrRunFenced) {
-		return worker.acknowledgeCancellation(lease, summary)
+	vector, err := worker.provider.EmbedImage(providers.WithEmbeddingEgressAuthorization(jobContext, authorize),
+		input.Space, "image/jpeg", data)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("complete asset embedding: %w", err)
+	defer clearVector(vector)
+	// The provider has done its work, so its result is kept even if the time for
+	// the job is over by now.
+	return worker.repository.CompleteAsset(ctx, lease, payload, input, vector)
 }
 
-// skipSourceAuthority records a neutral terminal outcome. Source revocation is
-// neither an embedding failure nor a provider retry: no remote call may follow
-// it and the run remains valid with a visible skipped-item count.
-func (worker *EmbeddingWorker) skipSourceAuthority(ctx context.Context, lease jobs.Lease,
-	payload search.AssetPayload, summary *EmbeddingSummary,
+// loadPicture reads the preview of a photo. A preview whose file is gone is made
+// again, and the photo waits for it like for any other.
+func (worker *EmbeddingWorker) loadPicture(ctx context.Context, lease jobs.Lease, payload search.AssetPayload) (search.EmbeddingInput, []byte, error) {
+	for {
+		input, err := worker.repository.BeginAsset(ctx, lease, payload)
+		if err != nil {
+			return search.EmbeddingInput{}, nil, err
+		}
+		data, err := worker.readPicture(ctx, input)
+		if !errors.Is(err, storage.ErrObjectNotFound) {
+			return input, data, err
+		}
+		if err := worker.repository.PictureLost(ctx, input.Picture.ID); err != nil {
+			return search.EmbeddingInput{}, nil, err
+		}
+	}
+}
+
+func (worker *EmbeddingWorker) readPicture(ctx context.Context, input search.EmbeddingInput) ([]byte, error) {
+	picture := input.Picture
+	if picture.Bytes < 1 || picture.Bytes > worker.options.MaximumBytes {
+		return nil, &embeddingFailure{jobs.Failure{Code: "embedding.input_size", Message: "embedding input exceeds worker size bounds"}}
+	}
+	store, exists := worker.stores[picture.BackendKey]
+	if !exists {
+		return nil, &embeddingFailure{jobs.Failure{Code: "embedding.store_unavailable", Message: "embedding input store is not configured", Retryable: true}}
+	}
+	object, err := store.Open(ctx, picture.ObjectKey, 0, -1)
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		return nil, err
+	}
+	var data []byte
+	if err == nil {
+		data, err = io.ReadAll(io.LimitReader(object.Reader, picture.Bytes+1))
+		err = errors.Join(err, object.Reader.Close())
+	}
+	switch {
+	case err != nil || int64(len(data)) != picture.Bytes:
+		clearBytes(data)
+		return nil, &embeddingFailure{jobs.Failure{Code: "embedding.object_read", Message: "embedding input could not be read completely", Retryable: true}}
+	case !embeddingInputIntegrityValid(data, picture.SHA256):
+		clearBytes(data)
+		return nil, &embeddingFailure{jobs.Failure{Code: "embedding.object_integrity", Message: "embedding input object failed its integrity check"}}
+	}
+	return data, nil
+}
+
+// endAsset records why a photo got no vector. Only a real failure uses up an
+// attempt: a photo that waits, was withdrawn or replaced, or belongs to a changed
+// provider does not.
+func (worker *EmbeddingWorker) endAsset(ctx, jobContext context.Context, lease jobs.Lease,
+	payload search.AssetPayload, cause error, summary *EmbeddingSummary,
 ) error {
-	if err := worker.repository.SkipAsset(ctx, lease, payload, "source_authority_lost"); err != nil {
+	var failure *embeddingFailure
+	var providerError *providers.ProviderError
+	switch {
+	case errors.Is(cause, search.ErrPictureMissing):
+		summary.Waiting++
+		return nil
+	case errors.Is(cause, search.ErrRunFenced), errors.Is(cause, jobs.ErrCancellationRequested), errors.Is(cause, jobs.ErrLeaseLost):
+		return worker.acknowledgeCancellation(lease, summary)
+	case errors.Is(cause, search.ErrEmbeddingTargetOld):
+		return worker.skipAsset(ctx, lease, payload, "revision_changed", summary)
+	case errors.Is(cause, search.ErrSourceAuthorityLost):
+		return worker.skipAsset(ctx, lease, payload, "source_authority_lost", summary)
+	case errors.Is(cause, search.ErrProviderConfigChanged), errors.Is(cause, providers.ErrProviderConfigMismatch), errors.Is(cause, providers.ErrProviderNotConfigured):
+		return worker.deferProviderConfigChange(lease, payload, summary)
+	case jobContext.Err() != nil:
+		return worker.recordAssetInterruption(lease, payload, summary)
+	case errors.Is(cause, search.ErrEmbeddingUnavailable):
+		return worker.deferUnavailableAsset(lease, payload, summary)
+	case errors.Is(cause, search.ErrEmbeddingRetired):
+		failure = &embeddingFailure{jobs.Failure{Code: "embedding.space_retired", Message: "embedding provider or space is no longer configured"}}
+	case errors.Is(cause, search.ErrPictureFailed):
+		failure = &embeddingFailure{jobs.Failure{Code: search.PictureFailedCode, Message: "the preview of the photo could not be made"}}
+	case errors.As(cause, &failure):
+	case errors.As(cause, &providerError):
+		failure = &embeddingFailure{classifyEmbeddingProviderError(cause)}
+	default:
+		failure = &embeddingFailure{jobs.Failure{Code: "embedding.target_unavailable", Message: "the photo could not be worked on", Retryable: true}}
+	}
+	return worker.recordAssetFailure(ctx, lease, payload, failure.Failure, summary)
+}
+
+// skipAsset leaves a photo out of the run. That is neither a failure nor a reason
+// to try again.
+func (worker *EmbeddingWorker) skipAsset(ctx context.Context, lease jobs.Lease,
+	payload search.AssetPayload, reason string, summary *EmbeddingSummary,
+) error {
+	if err := worker.repository.SkipAsset(ctx, lease, payload, reason); err != nil {
 		if errors.Is(err, search.ErrRunFenced) || errors.Is(err, jobs.ErrCancellationRequested) || errors.Is(err, jobs.ErrLeaseLost) {
 			return worker.acknowledgeCancellation(lease, summary)
 		}
-		return fmt.Errorf("skip source-revoked embedding target: %w", err)
+		return fmt.Errorf("skip photo of an embedding run: %w", err)
 	}
 	summary.Succeeded++
 	return nil
@@ -463,7 +382,7 @@ func (worker *EmbeddingWorker) deferProviderConfigChange(lease jobs.Lease,
 			return worker.acknowledgeCancellation(lease, summary)
 		}
 		if errors.Is(err, search.ErrSourceAuthorityLost) {
-			return worker.skipSourceAuthority(cleanupContext, lease, payload, summary)
+			return worker.skipAsset(cleanupContext, lease, payload, "source_authority_lost", summary)
 		}
 		return fmt.Errorf("defer embedding work of a changed provider: %w", err)
 	}
@@ -651,7 +570,7 @@ func (worker *EmbeddingWorker) deferUnavailableAsset(lease jobs.Lease, payload s
 			return worker.acknowledgeCancellation(lease, summary)
 		}
 		if errors.Is(err, search.ErrSourceAuthorityLost) {
-			return worker.skipSourceAuthority(cleanup, lease, payload, summary)
+			return worker.skipAsset(cleanup, lease, payload, "source_authority_lost", summary)
 		}
 		return fmt.Errorf("defer unavailable embedding provider: %w", err)
 	}
