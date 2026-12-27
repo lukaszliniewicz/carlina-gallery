@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -1033,6 +1034,9 @@ func (a *acceptanceNextcloudAdapter) PlanRestoredMaterialization(ctx context.Con
 		return err
 	}
 	a.restoredObjectState = "active"
+	if err := photos.RefreshFiles(ctx, tx, []string{request.SourceObjectID}); err != nil {
+		return err
+	}
 	var current bool
 	if err := tx.QueryRow(ctx, `SELECT handled_version IS NOT DISTINCT FROM version FROM carlina.source_objects WHERE source_object_id=$1::uuid`, request.SourceObjectID).Scan(&current); err != nil {
 		return err
@@ -1199,5 +1203,6 @@ func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nex
 	if _, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET handled_version=version WHERE source_object_id=$1::uuid`, objectID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, tx, photo.AssetID)
 	return objectID
 }

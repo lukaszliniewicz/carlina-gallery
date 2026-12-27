@@ -379,9 +379,7 @@ func mustCatalogVisibilityExec(t *testing.T, ctx context.Context, pool *pgxpool.
 	statement string, arguments ...any,
 ) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, statement, arguments...); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, statement, arguments...)
 }
 
 // mustCatalogVisibilityFixtureExec isolates a visibility-predicate fixture
@@ -392,20 +390,13 @@ func mustCatalogVisibilityFixtureExec(t *testing.T, ctx context.Context, pool *p
 	statement string, arguments ...any,
 ) {
 	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	if _, err = transaction.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = transaction.Exec(ctx, statement, arguments...); err != nil {
-		t.Fatal(err)
-	}
-	if err = transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, statement, arguments...)
+		return err
+	})
 }
 
 func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
@@ -448,14 +439,14 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		t.Fatal(err)
 	}
 
-	fixture.ManagedAssetID = insertCatalogVisibilityAsset(t, ctx, transaction, libraryID, storeID,
+	fixture.ManagedAssetID = insertCatalogVisibilityAsset(t, ctx, transaction, libraryID,
 		"original", "managed-"+suffix, "managed.jpg")
 	if err := transaction.QueryRow(ctx, `
 		SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id = $1::uuid
 	`, fixture.ManagedAssetID).Scan(&fixture.ManagedRevisionID); err != nil {
 		t.Fatal(err)
 	}
-	fixture.SourceAssetID = insertCatalogVisibilityAsset(t, ctx, transaction, libraryID, storeID,
+	fixture.SourceAssetID = insertCatalogVisibilityAsset(t, ctx, transaction, libraryID,
 		"cache", "source-"+suffix, sourceFilename)
 	if err := transaction.QueryRow(ctx, `
 		SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id = $1::uuid
@@ -549,6 +540,7 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = $1::uuid`, fixture.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, fixture.SourceAssetID)
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -570,49 +562,15 @@ func cleanupCatalogVisibilityCredentials(t *testing.T, pool *pgxpool.Pool, conne
 }
 
 func insertCatalogVisibilityAsset(t *testing.T, ctx context.Context, transaction pgx.Tx,
-	libraryID, storeID, purpose, identity, filename string,
+	libraryID, purpose, identity, filename string,
 ) string {
 	t.Helper()
 	digest := sha256.Sum256([]byte(identity))
-	sha := hex.EncodeToString(digest[:])
-	var blobID, assetID, inspectionJobID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.blobs (
-			library_id, store_id, purpose, object_key, sha256, byte_length, media_type
-		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, 128, 'image/jpeg')
-		RETURNING blob_id::text
-	`, libraryID, storeID, purpose, "catalog/"+purpose+"/"+sha, sha).Scan(&blobID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, transaction, libraryID, testsupport.Original{
+		Name: filename, SHA256: hex.EncodeToString(digest[:]), Bytes: 128, Width: 32, Height: 24, Purpose: purpose,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text
-	`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.jobs (queue, kind, state, result, finished_at)
-		VALUES ('media', 'media.inspect', 'succeeded', '{}'::jsonb, clock_timestamp())
-		RETURNING job_id::text
-	`).Scan(&inspectionJobID); err != nil {
-		t.Fatal(err)
-	}
-	var revisionID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.asset_revisions (
-			asset_id, library_id, blob_id, revision_number, source_filename,
-			media_type, byte_length, sha256, state, width, height, source_width,
-			source_height, orientation, inspection_version, inspected_at, inspection_job_id
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, 1, $4, 'image/jpeg', 128, $5, 'ready',
-			32, 24, 32, 24, 1, 'test-v1', clock_timestamp(), $6::uuid
-		) RETURNING revision_id::text
-	`, assetID, libraryID, blobID, filename, sha, inspectionJobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid
-	`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return assetID
+	return photo.AssetID
 }

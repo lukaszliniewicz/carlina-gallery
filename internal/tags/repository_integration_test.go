@@ -1524,7 +1524,7 @@ func insertTagsRepositoryFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	var storeID, libraryID, userID, sessionID, assetID, blobID, revisionID, inspectionJobID string
+	var storeID, libraryID, userID, sessionID string
 	var insertErr error
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, "tags-repo-store-"+suffix).Scan(&storeID); err != nil {
 		t.Fatal(err)
@@ -1541,58 +1541,24 @@ func insertTagsRepositoryFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role) VALUES($1::uuid,$2::uuid,'owner')`, libraryID, userID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,repeat('c',64),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "tags-repo/"+suffix).Scan(&blobID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, tx, libraryID, testsupport.Original{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&inspectionJobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,'tags.jpg','image/jpeg',1,repeat('c',64),'ready',32,24,32,24,1,'tags-test-v1',clock_timestamp(),$4::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, inspectionJobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
+
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return Actor{UserID: userID, SessionID: sessionID, CSRFHash: strings.Repeat("b", 64), RequestID: "tags-repository-request"}, assetID, revisionID
+	return Actor{UserID: userID, SessionID: sessionID, CSRFHash: strings.Repeat("b", 64), RequestID: "tags-repository-request"}, photo.AssetID, photo.RevisionID
 }
 
 func insertTagsRepositoryAdditionalAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID string) (string, string) {
 	t.Helper()
-	suffix := time.Now().UTC().Format("20060102150405.000000000")
-	tx, err := pool.Begin(ctx)
+	photo, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var storeID, assetID, blobID, revisionID, inspectionJobID string
-	if err := tx.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'d'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "tags-repo-additional/"+suffix).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&inspectionJobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,'tags-additional.jpg','image/jpeg',1,lpad(md5($1::text),64,'d'),'ready',32,24,32,24,1,'tags-test-v1',clock_timestamp(),$4::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, inspectionJobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return assetID, revisionID
+	return photo.AssetID, photo.RevisionID
 }
 
 func catalogTagProjectionEpoch(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID string) int64 {

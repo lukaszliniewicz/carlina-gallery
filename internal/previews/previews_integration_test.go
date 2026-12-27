@@ -168,9 +168,7 @@ func (f *fixture) listed(t *testing.T, after string) int {
 
 func (f *fixture) exec(t *testing.T, statement string, arguments ...any) {
 	t.Helper()
-	if _, err := f.pool.Exec(t.Context(), statement, arguments...); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, statement, arguments...)
 }
 
 func sizes(shown map[media.PreviewSize]string) []media.PreviewSize {
@@ -495,6 +493,7 @@ func TestForgetPutsAllFilesOnTheList(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(t.Context(), `UPDATE carlina.assets SET current_revision_id = NULL WHERE asset_id = $1`, purged.AssetID)
+		testsupport.Relist(t, tx, purged.AssetID)
 		return err
 	}); err != nil {
 		t.Fatal(err)

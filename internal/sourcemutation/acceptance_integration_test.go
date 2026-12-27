@@ -499,9 +499,7 @@ func TestSourceAttachmentGenerationReassignmentPostgreSQL(t *testing.T) {
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, source.LibraryID).Scan(&targetID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_assets SET asset_id=$2::uuid WHERE asset_id=$1::uuid`, source.AssetID, targetID); err != nil {
-		t.Fatalf("reassign source asset to pristine target = %v", err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.source_assets SET asset_id=$2::uuid WHERE asset_id=$1::uuid`, source.AssetID, targetID)
 	var targetGeneration int64
 	if err := pool.QueryRow(ctx, `SELECT source_attachment_generation FROM carlina.assets WHERE asset_id=$1::uuid`, targetID).Scan(&targetGeneration); err != nil {
 		t.Fatal(err)
@@ -668,9 +666,7 @@ func insertUnattachedSourceRaceFixture(t *testing.T, ctx context.Context, pool *
 	if _, err := pool.Exec(ctx, `DELETE FROM carlina.source_materializations WHERE asset_id=$1::uuid`, source.AssetID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM carlina.source_assets WHERE asset_id=$1::uuid`, source.AssetID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `DELETE FROM carlina.source_assets WHERE asset_id=$1::uuid`, source.AssetID)
 	return insertMutationAssetInLibrary(t, ctx, pool, source, label+"-target"), sourceObjectID
 }
 
@@ -683,6 +679,7 @@ func insertSourceAssetRaceRow(t *testing.T, ctx context.Context, transaction pgx
 	`, sourceObjectID, fixture.LibraryID, fixture.AssetID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, fixture.AssetID)
 }
 
 func assertSourceAttachmentRaceState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture mutationFixture, wantState string, wantLifecycleGeneration, wantAttachmentGeneration int64) {
@@ -755,9 +752,7 @@ func insertMutationFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID)
 	var userID string
 	if err = pool.QueryRow(ctx, `INSERT INTO carlina.users(username,display_name,system_role) VALUES($1,$2,'user') RETURNING user_id::text`, "mutation-user."+suffix, "Mutation Acceptance").Scan(&userID); err != nil {
 		t.Fatal(err)
@@ -790,9 +785,7 @@ func insertMutationAssetInLibrary(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID)
 	return mutationFixture{LibraryID: base.LibraryID, AssetID: ingested.AssetID, RevisionID: ingested.RevisionID, BlobID: ingested.BlobID, UserID: base.UserID, Actor: base.Actor, Store: base.Store}
 }
 
@@ -905,6 +898,7 @@ func insertLocalSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,source_binding_id,source_version,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,completed_at) SELECT source_object_id,source_binding_id,version,$2::uuid,$3::uuid,$4::uuid,'cached',$5::uuid,$6::uuid,$7::uuid,clock_timestamp() FROM carlina.source_objects WHERE source_object_id=$1::uuid`, objectID, fixture.AssetID, fixture.LibraryID, materializationJob, fixture.BlobID, fixture.RevisionID, materializationJob); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, tx, fixture.AssetID)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

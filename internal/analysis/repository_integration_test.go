@@ -74,35 +74,19 @@ func (f *analysisFixture) addAssetNamed(t *testing.T, suffix string, index int, 
 		t.Fatal(e)
 	}
 	defer tx.Rollback(f.ctx) //nolint:errcheck
-	var original, asset, revision, inspection string
 	key := fmt.Sprintf("analysis/%s/%d", suffix, index)
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'0'),128,'image/jpeg') RETURNING blob_id::text`, f.fx.LibraryID, f.fx.OriginalStoreID, key).Scan(&original)
+	photo, e := testsupport.InsertPhoto(f.ctx, tx, f.fx.LibraryID, testsupport.Original{Name: sourceName, ObjectKey: key, Bytes: 128})
 	if e != nil {
 		t.Fatal(e)
 	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, f.fx.LibraryID).Scan(&asset)
-	if e != nil {
-		t.Fatal(e)
-	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&inspection)
-	if e != nil {
-		t.Fatal(e)
-	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$5,'image/jpeg',128,lpad(md5($1::text),64,'0'),'ready',32,24,32,24,1,'analysis-test-v1',clock_timestamp(),$4::uuid) RETURNING revision_id::text`, asset, f.fx.LibraryID, original, inspection, sourceName).Scan(&revision)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = tx.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, asset, revision); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = testsupport.InsertPreview(f.ctx, tx, revision, "medium", key); e != nil {
+	if _, e = testsupport.InsertPreview(f.ctx, tx, photo.RevisionID, "medium", key); e != nil {
 		t.Fatal(e)
 	}
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)
 	}
-	f.assets = append(f.assets, asset)
-	f.revisions = append(f.revisions, revision)
+	f.assets = append(f.assets, photo.AssetID)
+	f.revisions = append(f.revisions, photo.RevisionID)
 }
 func (f *analysisFixture) run(t *testing.T, key string, components ...Component) Run {
 	t.Helper()
@@ -349,7 +333,7 @@ func TestAnalysisGrantAndFrozenAuthorityDrift(t *testing.T) {
 			case "membership":
 				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.library_memberships SET role='viewer' WHERE library_id=$1::uuid AND user_id=$2::uuid`, f.fx.LibraryID, f.fx.Actor.UserID)
 			case "revision":
-				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
+				testsupport.Exec(t, f.pool, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
 			case "taxonomy":
 				repo, _ := tags.NewRepository(f.pool)
 				var node string
@@ -415,6 +399,7 @@ func (f *analysisFixture) localBinding(t *testing.T, attach bool) string {
 			}
 		}
 	}
+	testsupport.Relist(t, tx, f.assets...)
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -1002,6 +987,7 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 			t.Fatal(e)
 		}
 	}
+	testsupport.Relist(t, tx, f.assets...)
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)
 	}

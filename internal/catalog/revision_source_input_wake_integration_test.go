@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
@@ -236,12 +237,8 @@ func newRevisionInputWakeFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.blobs SET sha256=$2, object_key=$3 WHERE blob_id=$1::uuid`, fixture.SourceBlobID, fixture.SHA256, fixture.WitnessKey); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET sha256=$2 WHERE revision_id=$1::uuid`, fixture.RevisionID, fixture.SHA256); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.blobs SET sha256=$2, object_key=$3 WHERE blob_id=$1::uuid`, fixture.SourceBlobID, fixture.SHA256, fixture.WitnessKey)
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET sha256=$2 WHERE revision_id=$1::uuid`, fixture.RevisionID, fixture.SHA256)
 	return fixture
 }
 
@@ -250,12 +247,10 @@ func newRevisionInputWakeConsumer(t *testing.T, ctx context.Context, pool *pgxpo
 	if kind == "inspection" {
 		return newRevisionSourceInputInspectionLease(t, ctx, pool, queue, fixture, suffix)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions
 		SET state='ready', inspection_version='fixture-v1', inspected_at=clock_timestamp(),
 			source_width=32, source_height=24, width=32, height=24, orientation=1
-		WHERE revision_id=$1::uuid`, fixture.RevisionID); err != nil {
-		t.Fatal(err)
-	}
+		WHERE revision_id=$1::uuid`, fixture.RevisionID)
 	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		_, err := previews.Request(ctx, transaction, []string{fixture.AssetID}, false, previews.PriorityNew)
 		return err

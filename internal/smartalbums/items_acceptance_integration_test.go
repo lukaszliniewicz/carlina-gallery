@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // TestSmartAlbumItemsParityAndCursorDomains runs the smart item projection
@@ -218,25 +219,12 @@ func TestSmartAlbumItemsTagAndCaptureAuthorityRebinding(t *testing.T) {
 
 func insertSmartCatalogAsset(t *testing.T, ctx context.Context, fixture smartAlbumFixture, filename string, capturedAt time.Time) (string, string) {
 	t.Helper()
-	var storeID, blobID, assetID, revisionID, jobID string
-	if err := fixture.Pool.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, fixture.Library).Scan(&storeID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, fixture.Pool, fixture.Library, testsupport.Original{Name: filename})
+	if err != nil {
 		t.Fatal(err)
 	}
-	key := "smart-items/" + filename + "/" + fmt.Sprintf("%d", time.Now().UnixNano())
-	if err := fixture.Pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, fixture.Library, storeID, key).Scan(&blobID); err != nil {
+	if _, err := fixture.Pool.Exec(ctx, `UPDATE carlina.asset_revisions SET captured_at=$2 WHERE revision_id=$1::uuid`, photo.RevisionID, capturedAt); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.Pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, fixture.Library).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id,captured_at) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4,'image/jpeg',1,lpad(md5($1::text),64,'d'),'ready',1,1,1,1,1,'smart-items-test-v1',clock_timestamp(),$5::uuid,$6) RETURNING revision_id::text`, assetID, fixture.Library, blobID, filename, jobID, capturedAt).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.Pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return assetID, revisionID
+	return photo.AssetID, photo.RevisionID
 }

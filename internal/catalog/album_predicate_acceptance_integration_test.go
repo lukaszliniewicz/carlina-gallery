@@ -251,7 +251,7 @@ func TestBrowserCatalogAlbumPredicateScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	thirdAsset := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, timelineFixtureStoreID(t, ctx, transaction, fixture.LibraryID), "original", "album-third-"+strconv.FormatInt(time.Now().UnixNano(), 36), "third.jpg")
+	thirdAsset := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, "original", "album-third-"+strconv.FormatInt(time.Now().UnixNano(), 36), "third.jpg")
 	var thirdRevision string
 	if err := transaction.QueryRow(ctx, `SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id=$1::uuid`, thirdAsset).Scan(&thirdRevision); err != nil {
 		t.Fatal(err)

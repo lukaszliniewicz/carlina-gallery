@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // These tests deliberately use only the albums repository boundary and direct
@@ -226,24 +228,16 @@ func setAlbumTestAssetState(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	if state != "active" && state != "trashed" {
 		t.Fatalf("invalid album fixture state %q", state)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	trashedAt := "NULL"
-	if state == "trashed" {
-		trashedAt = "clock_timestamp()"
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET state=$2,lifecycle_generation=0,lifecycle_mutation_id=NULL,trashed_at=`+trashedAt+` WHERE asset_id=$1::uuid`, assetID, state); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.assets SET state = $2, lifecycle_generation = 0, lifecycle_mutation_id = NULL,
+				trashed_at = CASE WHEN $2 = 'trashed' THEN now() END
+			WHERE asset_id = $1::uuid`, assetID, state)
+		return err
+	})
 }
 
 func TestStaticAlbumsRevocationForeignAndAuditPostgreSQL(t *testing.T) {
@@ -435,6 +429,7 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,source_binding_id,source_version,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,completed_at) SELECT source_object_id,source_binding_id,version,$2::uuid,$3::uuid,$4::uuid,'cached',$5::uuid,$6::uuid,$7::uuid,clock_timestamp() FROM carlina.source_objects WHERE source_object_id=$1::uuid`, authority.SourceObjectID, assetID, libraryID, materializationJobID, blobID, revisionID, inspectionJobID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, tx, assetID)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -644,28 +639,11 @@ func insertAlbumActor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lib
 
 func insertAlbumAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, filename, hashPrefix string) (string, string) {
 	t.Helper()
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	var storeID, blobID, assetID, revisionID, jobID string
-	if err := pool.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{Name: filename, SHA256: strings.Repeat(hashPrefix, 64/len(hashPrefix))})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,$4,1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "albums-accept/"+suffix+".jpg", strings.Repeat(hashPrefix, 64/len(hashPrefix))).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	sha := strings.Repeat("f", 64)
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4,'image/jpeg',1,$5,'ready',1,1,1,1,1,'albums-accept-v1',clock_timestamp(),$6::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, filename, sha, jobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return assetID, revisionID
+	return photo.AssetID, photo.RevisionID
 }
 
 func expectAlbumSQLFailure(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) {

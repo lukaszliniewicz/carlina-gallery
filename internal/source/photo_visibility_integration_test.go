@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // folderPhoto is a photo in the Nextcloud folder of one member of a library, and
@@ -102,6 +103,7 @@ func importWithoutFile(t *testing.T, pool *pgxpool.Pool, storeID, path string) (
 		SELECT asset_id::text FROM asset`, storeID, path).Scan(&assetID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, pool, assetID)
 	return assetID
 }
 

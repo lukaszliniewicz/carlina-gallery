@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // Schema-40 acceptance is deliberately separate from the schema-36/38/39
@@ -331,6 +332,7 @@ func TestStaticAlbumReorderAuthorizationRevisionAndArchivePostgreSQL(t *testing.
 		if _, err = tx.Exec(ctx, `UPDATE carlina.source_selection_decisions SET action='exclude',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID); err != nil {
 			t.Fatal(err)
 		}
+		testsupport.Relist(t, tx, sourceAsset)
 		if err = tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}

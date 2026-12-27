@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestAPhotoIsFoundAsSoonAsItsVectorExists(t *testing.T) {
@@ -60,11 +61,11 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 	// The triggers ask for a request to delete the photo, or for a new scan.
 	force := func(statement string, id func(*searchFixture) string) func(*testing.T, *searchFixture) {
 		return func(t *testing.T, f *searchFixture) {
-			f.in(t, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role = replica`); err != nil {
+			testsupport.Change(t, f.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
 					return err
 				}
-				_, err := tx.Exec(t.Context(), statement, id(f))
+				_, err := tx.Exec(ctx, statement, id(f))
 				return err
 			})
 		}

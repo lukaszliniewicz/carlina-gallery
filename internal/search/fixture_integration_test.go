@@ -62,9 +62,7 @@ func newSearchFixture(t *testing.T, external bool) *searchFixture {
 
 func (f *searchFixture) exec(t *testing.T, statement string, arguments ...any) {
 	t.Helper()
-	if _, err := f.pool.Exec(t.Context(), statement, arguments...); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, statement, arguments...)
 }
 
 func (f *searchFixture) in(t *testing.T, change func(pgx.Tx) error) {
@@ -348,6 +346,7 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	`, result.SourceObjectID, fixture.RevisionIDs[1]); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, fixture.AssetIDs[1])
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

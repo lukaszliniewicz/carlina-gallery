@@ -168,9 +168,7 @@ func retentionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) ret
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='retention-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='retention-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, ingested.RevisionID)
 	var userID, sessionID string
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.users(username,display_name,system_role) VALUES($1,$2,'user') RETURNING user_id::text`, "retention."+suffix, "Retention").Scan(&userID); err != nil {
 		t.Fatal(err)

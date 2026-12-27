@@ -701,20 +701,11 @@ func insertPlacesResultExtraAsset(t *testing.T, ctx context.Context, p *pgxpool.
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	assetID := insertCatalogVisibilityAsset(t, ctx, tx, libraryID, mustPlacesResultStoreID(t, ctx, tx, libraryID), "original", "hidden-"+suffix, "hidden.jpg")
+	assetID := insertCatalogVisibilityAsset(t, ctx, tx, libraryID, "original", "hidden-"+suffix, "hidden.jpg")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return assetID
-}
-
-func mustPlacesResultStoreID(t *testing.T, ctx context.Context, tx pgx.Tx, libraryID string) string {
-	t.Helper()
-	var storeID string
-	if err := tx.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	return storeID
 }
 
 func setPlacesResultLocations(t *testing.T, ctx context.Context, p *pgxpool.Pool, fixture catalogSourceVisibilityFixture, hiddenAssetID string) {

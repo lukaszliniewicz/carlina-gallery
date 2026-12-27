@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // Cover acceptance is deliberately separate from the schema-36 album suite.
@@ -526,21 +527,8 @@ func TestStaticAlbumCoverSourceRevokeWinsAfterAuthorityLockPostgreSQL(t *testing
 
 func insertAlbumReplacementRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, assetID, previousRevisionID string) string {
 	t.Helper()
-	var storeID, blobID, jobID, revisionID string
-	if err := pool.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "albums-replace/"+suffix+".jpg").Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT $1::uuid,$2::uuid,$3::uuid,revision_number+1,'replacement.jpg','image/jpeg',1,lpad(md5($4),64,'b'),'ready',1,1,1,1,1,'albums-cover-replacement',clock_timestamp(),$5::uuid FROM carlina.asset_revisions WHERE revision_id=$6::uuid RETURNING revision_id::text`, assetID, libraryID, blobID, suffix, jobID, previousRevisionID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
+	revisionID, err := testsupport.InsertRevision(ctx, pool, assetID, testsupport.Original{Name: "replacement.jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	return revisionID

@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestAttachSourceCacheRejectsActivationAfterOpenBeforeCatalogPublication(t *testing.T) {
@@ -758,6 +759,7 @@ func activateCatalogSourceCacheFencePolicy(t *testing.T, ctx context.Context, po
 	`, fixture.SourceGrantID, policyID, previousGeneration+1); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, fixture.SourceAssetID)
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

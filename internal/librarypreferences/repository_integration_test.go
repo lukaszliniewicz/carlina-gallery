@@ -237,24 +237,16 @@ func setLibraryPreferenceTestAssetState(t *testing.T, ctx context.Context, pool 
 	if state != "active" && state != "trashed" {
 		t.Fatalf("invalid library preference fixture state %q", state)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	trashedAt := "NULL"
-	if state == "trashed" {
-		trashedAt = "clock_timestamp()"
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET state=$2,lifecycle_generation=0,lifecycle_mutation_id=NULL,trashed_at=`+trashedAt+` WHERE asset_id=$1::uuid`, assetID, state); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.assets SET state = $2, lifecycle_generation = 0, lifecycle_mutation_id = NULL,
+				trashed_at = CASE WHEN $2 = 'trashed' THEN now() END
+			WHERE asset_id = $1::uuid`, assetID, state)
+		return err
+	})
 }
 
 func TestLibraryPreferenceSerializationRecoveryRevalidatesLiveAuthorityPostgreSQL(t *testing.T) {
@@ -813,6 +805,7 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,source_binding_id,source_version,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,completed_at) SELECT source_object_id,source_binding_id,version,$2::uuid,$3::uuid,$4::uuid,'cached',$5::uuid,$6::uuid,$7::uuid,clock_timestamp() FROM carlina.source_objects WHERE source_object_id=$1::uuid`, object, fx.asset, fx.library, materialization, blob, fx.revision, inspection); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, tx, fx.asset)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -884,18 +877,8 @@ func insertDetachedActor(t *testing.T, ctx context.Context, p *pgxpool.Pool, nam
 
 func replaceFixtureRevision(t *testing.T, ctx context.Context, p *pgxpool.Pool, fx fixture) string {
 	t.Helper()
-	var blob, job, revision string
-	key := fmt.Sprintf("replacement-%d", time.Now().UnixNano())
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'e'),1,'image/jpeg') RETURNING blob_id::text`, fx.library, fx.store, key+".jpg").Scan(&blob); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&job); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,2,$4,'image/jpeg',1,lpad(md5($4),64,'f'),'ready',1,1,1,1,1,'library-preferences',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, fx.asset, fx.library, blob, key+".jpg", job).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, fx.asset, revision); err != nil {
+	revision, err := testsupport.InsertRevision(ctx, p, fx.asset, testsupport.Original{Name: "replacement.jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	return revision
@@ -910,7 +893,7 @@ func assertEightDistinctAssetWriters(t *testing.T, ctx context.Context, p *pgxpo
 	type target struct{ asset, revision string }
 	targets := make([]target, 8)
 	for i := range targets {
-		targets[i].asset, targets[i].revision = insertFixtureAsset(t, ctx, p, fx.library, fx.store, fmt.Sprintf("eight-%d", i))
+		targets[i].asset, targets[i].revision = insertFixtureAsset(t, ctx, p, fx.library, fmt.Sprintf("eight-%d", i))
 	}
 	errs := make(chan error, len(targets))
 	for i, target := range targets {
@@ -999,22 +982,8 @@ func insertFixture(t *testing.T, ctx context.Context, p *pgxpool.Pool) fixture {
 	}
 	f.contributor = insertActor(t, ctx, p, f.library, "contributor", n+" contributor")
 	f.viewer = insertActor(t, ctx, p, f.library, "viewer", n+" viewer")
-	var blob, job string
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, f.library, f.store, n+".jpg").Scan(&blob); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, f.library).Scan(&f.asset); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&job); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4,'image/jpeg',1,lpad(md5($4),64,'b'),'ready',1,1,1,1,1,'library-preferences',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, f.asset, f.library, blob, n+".jpg", job).Scan(&f.revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, f.asset, f.revision); err != nil {
-		t.Fatal(err)
-	}
+	f.asset, f.revision = insertFixtureAsset(t, ctx, p, f.library, n)
+
 	return f
 }
 func insertActor(t *testing.T, ctx context.Context, p *pgxpool.Pool, library, role, name string) Actor {
@@ -1034,23 +1003,11 @@ func insertActor(t *testing.T, ctx context.Context, p *pgxpool.Pool, library, ro
 	return Actor{UserID: u, SessionID: s, CSRFHash: csrf, RequestID: "library-preferences-" + role}
 }
 
-func insertFixtureAsset(t *testing.T, ctx context.Context, p *pgxpool.Pool, library, store, label string) (string, string) {
+func insertFixtureAsset(t *testing.T, ctx context.Context, p *pgxpool.Pool, library, label string) (string, string) {
 	t.Helper()
-	var blob, asset, revision, job string
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, library, store, label+".jpg").Scan(&blob); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, p, library, testsupport.Original{Name: label + ".jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, library).Scan(&asset); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&job); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4,'image/jpeg',1,lpad(md5($4),64,'b'),'ready',1,1,1,1,1,'library-preferences',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, asset, library, blob, label+".jpg", job).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, asset, revision); err != nil {
-		t.Fatal(err)
-	}
-	return asset, revision
+	return photo.AssetID, photo.RevisionID
 }

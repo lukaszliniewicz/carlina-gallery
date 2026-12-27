@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestCandidateBackfillFreezesBeforePublishingAndReplaysPostgreSQL(t *testing.T) {
@@ -42,9 +43,7 @@ func TestCandidateBackfillFreezesBeforePublishingAndReplaysPostgreSQL(t *testing
 		t.Fatal(err)
 	}
 	actor := insertCandidateBackfillActor(t, ctx, pool, fixture.UserID, suffix)
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET source_filename='historic_2020-01-02_03-04-05.jpg',source_modified_at='2020-01-02T03:04:05Z'::timestamptz WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET source_filename='historic_2020-01-02_03-04-05.jpg',source_modified_at='2020-01-02T03:04:05Z'::timestamptz WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID)
 
 	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
 	if err != nil {
@@ -372,9 +371,7 @@ func TestCandidateBackfillCancelDeadRetryAndSourceStalePostgreSQL(t *testing.T) 
 	// Freeze both fixture revisions, revoke the DAV grant between the durable
 	// phases, and prove that the source item is counted stale rather than
 	// publishing a candidate under lost authority.
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET source_filename='historic_2020-01-02_03-04-05.jpg',source_modified_at='2020-01-02T03:04:05Z'::timestamptz WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET source_filename='historic_2020-01-02_03-04-05.jpg',source_modified_at='2020-01-02T03:04:05Z'::timestamptz WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID)
 	currentJobID, err := candidateBackfillCurrentJobID(ctx, pool, fixture.LibraryID)
 	if err != nil {
 		t.Fatal(err)
@@ -501,9 +498,7 @@ func TestCandidateBackfillPublishesActiveTimezoneResultsAndFencesCursorsPostgreS
 		t.Fatalf("pre-backfill timeline cursor = %+v, %v", before, err)
 	}
 	oldFolder := captureCorrectionFolderCursor(t, ctx, pool, fixture)
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET source_filename='historic_2026-03-08_02-30-00.jpg',source_modified_at=NULL WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET source_filename='historic_2026-03-08_02-30-00.jpg',source_modified_at=NULL WHERE revision_id=$1::uuid`, fixture.ManagedRevisionID)
 	repository, err := NewWithJobs(pool, jobRepository)
 	if err != nil {
 		t.Fatal(err)
