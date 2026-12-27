@@ -22,6 +22,44 @@ const (
 	maximumPreviewBytes = 64 << 20
 )
 
+// previewUpkeep says when the preview tasks without a job are due again.
+type previewUpkeep struct {
+	topUp   time.Time
+	cleanUp time.Time
+}
+
+// MaintainPreviews gives a nearly empty queue more photos and deletes files that
+// are due. The loop of the worker calls it whenever it has nothing else to do;
+// most calls return at once.
+func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
+	now := time.Now()
+	var topUpErr, cleanUpErr error
+	if now.After(worker.upkeep.topUp) {
+		worker.upkeep.topUp = now.Add(30 * time.Second)
+		var complete bool
+		complete, topUpErr = worker.options.Previews.TopUp(ctx)
+		if complete {
+			worker.upkeep.topUp = now.Add(10 * time.Minute)
+		}
+	}
+	if now.After(worker.upkeep.cleanUp) {
+		worker.upkeep.cleanUp = now.Add(time.Hour)
+		cleanUpErr = worker.options.Previews.CleanUp(ctx, worker.deletePreviewFile)
+	}
+	return errors.Join(topUpErr, cleanUpErr)
+}
+
+func (worker *MediaWorker) deletePreviewFile(ctx context.Context, storeKey, objectKey string) error {
+	store, exists := worker.stores[storeKey]
+	if !exists {
+		return errors.New("the store is not available on this worker")
+	}
+	if err := store.Delete(ctx, objectKey); err != nil && !errors.Is(err, storage.ErrObjectNotFound) {
+		return err
+	}
+	return nil
+}
+
 // PreviewRenderer makes the pictures of one original.
 type PreviewRenderer interface {
 	RenderPreviews(context.Context, media.DerivativeSource, []media.PreviewSize, func(media.PreviewFile) error) error

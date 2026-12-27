@@ -116,6 +116,7 @@ type MediaWorker struct {
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 	options        MediaOptions
+	upkeep         previewUpkeep
 }
 
 // NewMedia validates the worker's bounded dependencies.

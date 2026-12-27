@@ -45,7 +45,7 @@ type jobPayload struct {
 // Request asks for the previews of up to 200 photos and says what the queue
 // does for each of them. A photo that is missing in the answer has no previews,
 // for example because it is in the trash. A photo whose previews could not be
-// made stays failed until MakeAgain is called.
+// made stays failed until MakeAgain or RetryFailed is called.
 func (repository *Repository) Request(
 	ctx context.Context, transaction pgx.Tx, assetIDs []string, large bool, priority int16,
 ) (map[string]State, error) {

@@ -304,3 +304,102 @@ func TestPreviewWorkerThatStopsKeepsTheAttempts(t *testing.T) {
 		t.Fatalf("worker = %+v, job = %+v", summary, job)
 	}
 }
+
+func (f *previewFixture) maintain(t *testing.T) {
+	t.Helper()
+	f.worker.upkeep = previewUpkeep{}
+	if err := f.worker.MaintainPreviews(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *previewFixture) passTime(t *testing.T, interval string) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.preview_files_to_delete SET delete_after = delete_after - $1::interval`, interval); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCrashBeforePublishingLeavesNoFiles(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.photo(t)
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", previews.JobKind, "crash")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	work, err := f.previews.Load(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker ends here: the files are written and nothing is published.
+	if _, _, err := f.worker.renderPreviews(t.Context(), job.CurrentLease(), work); err != nil {
+		t.Fatal(err)
+	}
+	f.passTime(t, "23 hours")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 2 {
+		t.Fatalf("files before a day has passed: %v", files)
+	}
+	f.passTime(t, "1 hour")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 0 {
+		t.Fatalf("files left behind: %v", files)
+	}
+	var listed int
+	if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.preview_files_to_delete`).Scan(&listed); err != nil || listed != 0 {
+		t.Fatalf("%d files still on the list, %v", listed, err)
+	}
+}
+
+func TestReplacedAndForgottenFilesStayForAWeek(t *testing.T) {
+	f := newPreviewFixture(t)
+	photo := f.photo(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.in(t, func(tx pgx.Tx) error {
+		_, err := f.previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
+		return err
+	})
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.passTime(t, "6 days")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 4 {
+		t.Fatalf("replaced files after six days: %v", files)
+	}
+	f.in(t, func(tx pgx.Tx) error { return f.previews.Forget(t.Context(), tx, []string{photo.AssetID}) })
+	f.passTime(t, "1 day")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 2 {
+		t.Fatalf("files after the first week: %v", files)
+	}
+	// One of the files is already gone, which is as good as deleted.
+	if err := os.Remove(f.files(t)[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.passTime(t, "6 days")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 0 {
+		t.Fatalf("files after the second week: %v", files)
+	}
+}
+
+func TestMaintainPreviewsWaitsBetweenRounds(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.maintain(t)
+	if wait := time.Until(f.worker.upkeep.topUp); wait < 9*time.Minute {
+		t.Fatalf("a complete library is looked at again after %s", wait)
+	}
+	photo := f.photo(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if err := f.previews.MissingFile(t.Context(), f.set(t, photo).Small.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	added := f.AddPhoto(t, testsupport.Original{ObjectKey: "originals/photo2.jpg", SHA256: hex.EncodeToString(make([]byte, 32)), Bytes: 1, Width: 3, Height: 2})
+	f.maintain(t)
+	if wait := time.Until(f.worker.upkeep.topUp); wait > time.Minute {
+		t.Fatalf("a library with missing previews is looked at again after %s", wait)
+	}
+	if job := f.job(t, added); job.State != jobs.StateQueued || job.Priority != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+}
