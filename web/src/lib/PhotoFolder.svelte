@@ -1,7 +1,9 @@
 <script lang="ts">
-  import SourceConfigurationEditor from './SourceConfigurationEditor.svelte';
+  import FolderChoice from './FolderChoice.svelte';
   import { describeSource, moment, photos, whatIsSkipped, whyFailed, whyUnavailable } from './source-status';
   import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
+  import { t } from './text';
+  import Icon from './ui/Icon.svelte';
 
   let { source, permissions, csrfToken, severalLibraries, onchanged, onremoved }: {
     source: SourceBinding;
@@ -117,7 +119,7 @@
 
   {#if status.skipped?.length}
     <details>
-      <summary>What is left out</summary>
+      <summary><Icon name="right" />What is left out</summary>
       <ul>
         {#each status.skipped as entry (entry.reason)}
           {@const examples = entry.examples.filter((name) => name !== '')}
@@ -128,8 +130,8 @@
   {/if}
   {#if source.state !== 'revoked' && permissions.canManageSelection}
     <details bind:open={choosing}>
-      <summary>Choose what comes in</summary>
-      {#if choosing}<SourceConfigurationEditor sourceID={source.id} {csrfToken} />{/if}
+      <summary><Icon name="right" />{t.folderChoice.title}</summary>
+      {#if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
   {/if}
 </li>
@@ -212,8 +214,18 @@
     display: flex;
     align-items: center;
     min-height: 44px;
+    gap: 6px;
     font-weight: 600;
     cursor: pointer;
+  }
+
+  summary :global(svg) {
+    width: 18px;
+    color: var(--quiet);
+  }
+
+  [open] > summary :global(svg) {
+    rotate: 90deg;
   }
 
   details > ul {

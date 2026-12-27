@@ -292,6 +292,36 @@ export const en = {
     goneHelp: 'It may have been moved or renamed, or there is no photo in it any more.'
   },
 
+  folderChoice: {
+    title: 'Choose folders',
+    what: 'What the folders are chosen for',
+    parts: { gallery: 'In the gallery', embedding: 'Search by meaning', visual_analysis: 'AI descriptions' },
+    help: {
+      gallery: 'Photos in folders without a tick stay out of the gallery. A new folder goes by the one it lies in.',
+      embedding: 'Photos in folders without a tick are not found by what they show. They stay in the gallery.',
+      visual_analysis: 'Photos in folders without a tick are not described by AI. They stay in the gallery, and descriptions they have already are kept.'
+    },
+    follow: 'All folders that are in the gallery',
+    below: (folder: string) => `Folders in ${folder}`,
+    empty: 'There are no folders in it.',
+    more: 'Show more folders',
+    tooMany: 'There are too many folders in it for a list.',
+    unreachable: 'The folders cannot be reached at the moment.',
+    byHand: 'A program has set finer rules here than ticks can show, for example for names of files. They stay until you choose folders yourself.',
+    instead: 'Choose folders instead',
+    leaveTitle: 'Take photos out of the gallery?',
+    leave: (photos: number | null) =>
+      `${photos === null ? 'The photos in folders without a tick' : count(photos)} will leave the gallery, for everybody. The files stay as they are. If you choose the folder again, the photos come back with their tags and albums.`,
+    takeOut: 'Take them out',
+    working: 'Carlina is going through the photos. Until it is done, everything stays as it was.',
+    stop: 'Stop',
+    stopped: 'Nothing was changed.',
+    failed: 'The last change did not go through, so everything is as it was. Save it again.',
+    saved: 'The folders are saved.',
+    tooManyFolders: 'These are too many single folders. Tick a folder above them instead.',
+    changedElsewhere: 'Somebody else has just changed the folders. This is how they are now.'
+  },
+
   places: {
     show: (photos: number) => `Show ${count(photos)}`,
     group: (place: string | undefined, photos: number) => (place ? `${place}, ${count(photos)}` : count(photos)),

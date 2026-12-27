@@ -115,7 +115,8 @@ export function sourcePermissions({
   const providerOwner = kind === 'local_readonly' || connectorOwned;
 
   return {
-    canManageSelection: canManageSelection && providerOwner,
+    // Only an administrator may look into the folders of the server.
+    canManageSelection: kind === 'local_readonly' ? localAdministrator : canManageSelection && providerOwner,
     canRevoke: kind === 'local_readonly' ? localAdministrator : connectorOwned,
     canScan: canContribute && providerOwner
   };
@@ -128,7 +129,6 @@ export type SourceSelectionAction = 'include' | 'exclude';
 export type SourceSelectionCaseMode = 'sensitive' | 'folded';
 export type SourceSelectionMatcher = 'exact' | 'prefix' | 'glob' | 'regex';
 export type SourceProcessingPurpose = 'embedding' | 'visual_analysis';
-export type SourceSelectionScope = 'general' | SourceProcessingPurpose;
 export type SourceSelectionRequestOptions = { purpose?: SourceProcessingPurpose; signal?: AbortSignal };
 
 export type SourceSelectionActivationWork = {
@@ -158,26 +158,6 @@ export type SourceSelectionDefinition = {
   case_mode: SourceSelectionCaseMode;
   rules: SourceSelectionRule[];
 };
-
-// Decode only the editable proposal. The server remains the authority for
-// canonical paths, matching semantics and activation of a saved version.
-export function sourceSelectionDefinitionFromJSON(encoded: string): SourceSelectionDefinition {
-  if (new TextEncoder().encode(encoded).length > 128 * 1024) throw new Error('The folder policy must be smaller than 128 KB.');
-  const value: unknown = JSON.parse(encoded);
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Expected a folder policy object.');
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !['name', 'default_action', 'case_mode', 'rules'].includes(key)) ||
-      typeof record.name !== 'string' || !['include', 'exclude'].includes(String(record.default_action)) ||
-      !['sensitive', 'folded'].includes(String(record.case_mode)) || !Array.isArray(record.rules) || record.rules.length > 128) throw new Error('The folder policy definition is invalid.');
-  const rules = record.rules.map((value): SourceSelectionRule => {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Expected a folder rule object.');
-    const rule = value as Record<string, unknown>;
-    if (Object.keys(rule).some((key) => !['action', 'matcher', 'pattern'].includes(key)) ||
-        !['include', 'exclude'].includes(String(rule.action)) || !['exact', 'prefix', 'glob', 'regex'].includes(String(rule.matcher)) || typeof rule.pattern !== 'string') throw new Error('The folder rule is invalid.');
-    return { action: rule.action as SourceSelectionAction, matcher: rule.matcher as SourceSelectionMatcher, pattern: rule.pattern };
-  });
-  return { name: record.name, default_action: record.default_action as SourceSelectionAction, case_mode: record.case_mode as SourceSelectionCaseMode, rules };
-}
 
 export type SourceSelectionPolicy = {
   id: string;
