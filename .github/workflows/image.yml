@@ -40,6 +40,26 @@ jobs:
           docker run --rm carlina-gallery --version
           docker run --rm --entrypoint sh carlina-gallery -c 'vips --vips-config; vips -l foreign | grep -iE "load|save" | cut -c1-90; carlina-libraw-capabilities; ls -l /usr/share/color/icc'
 
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      # With the programs and libraries that people get, among them those that
+      # read RAW and HEIF. The image has no HEIF encoder to make a test file.
+      - name: Read and render photos inside the image
+        run: |
+          CGO_ENABLED=0 go test -c -tags integration -o "$RUNNER_TEMP/media/media.test" ./internal/media
+          docker run --rm --user 0:0 --workdir /tmp --volume "$RUNNER_TEMP/media:/test:ro" \
+            --env CARLINA_PREVIEW_TEST_ENABLED=1 \
+            --env CARLINA_DEEP_ZOOM_TEST_ENABLED=1 \
+            --env CARLINA_DEEP_ZOOM_TEST_VIPS=/usr/local/bin/vips \
+            --env CARLINA_TEST_VIPS_COMMAND=/usr/local/bin/vips \
+            --env CARLINA_TEST_VIPSHEADER_COMMAND=/usr/local/bin/carlina-vipsheader-fields \
+            --entrypoint sh carlina-gallery -c 'apt-get update -qq &&
+              apt-get install -qq --no-install-recommends libheif-plugin-x265 &&
+              runuser -u gallery -- /test/media.test -test.v'
+
       - name: Install the gallery
         run: |
           docker compose build database

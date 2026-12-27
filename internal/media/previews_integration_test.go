@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
 )
 
 var (
@@ -69,6 +70,8 @@ func withColourProfile(t *testing.T, original, profile []byte) []byte {
 }
 
 // TestRenderPreviewsWithLibvips needs the image tools; see the variables below.
+// To make its HEIC file it needs an encoder, which the image does not have:
+// .github/workflows/image.yml installs one.
 func TestRenderPreviewsWithLibvips(t *testing.T) {
 	if os.Getenv("CARLINA_PREVIEW_TEST_ENABLED") != "1" {
 		t.Skip("CARLINA_PREVIEW_TEST_ENABLED is not set")
@@ -155,6 +158,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 		{"WebP", convert(previewPNG(t, colours), ".webp", "copy"), imageformat.FormatWebP, 1200, 800, plain, previewRed, previewBlue},
 		{"AVIF", convert(previewPNG(t, colours), ".avif", "copy"), imageformat.FormatAVIF, 1200, 800, plain, previewRed, previewBlue},
 		{"JPEG XL", convert(previewPNG(t, colours), ".jxl", "copy"), imageformat.FormatJXL, 1200, 800, plain, previewRed, previewBlue},
+		{"HEIC", convert(previewPNG(t, colours), ".heic", "copy"), imageformat.FormatHEIC, 1200, 800, plain, previewRed, previewBlue},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var got []image.Point
@@ -194,6 +198,23 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 			}
 		})
 	}
+
+	// The pixels of this DNG are noise, so only reading and sizing are checked.
+	t.Run("RAW", func(t *testing.T) {
+		contents := testmedia.EXIF("II*\x00", testmedia.WithPicture(nil, true), nil, nil)
+		var got []image.Point
+		err := renderer.RenderPreviews(t.Context(), previewSource(contents, 64, 48, imageformat.FormatDNG),
+			[]PreviewSize{PreviewSmall}, func(file PreviewFile) error {
+				picture, err := jpeg.Decode(file.Reader)
+				if err == nil {
+					got = append(got, picture.Bounds().Size())
+				}
+				return err
+			})
+		if err != nil || len(got) != 1 || got[0] != image.Pt(64, 48) {
+			t.Errorf("sizes = %v, %v", got, err)
+		}
+	})
 
 	t.Run("incomplete file", func(t *testing.T) {
 		contents := previewJPEG(t, colours)

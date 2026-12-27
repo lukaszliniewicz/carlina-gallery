@@ -18,7 +18,7 @@ import (
 )
 
 // TestDetailsWithLibvips needs the image tools, as TestRenderPreviewsWithLibvips
-// does. They have no encoder for HEIC, whose metadata is stored as in AVIF.
+// does.
 func TestDetailsWithLibvips(t *testing.T) {
 	if os.Getenv("CARLINA_PREVIEW_TEST_ENABLED") != "1" {
 		t.Skip("CARLINA_PREVIEW_TEST_ENABLED is not set")
@@ -72,6 +72,7 @@ func TestDetailsWithLibvips(t *testing.T) {
 		{"PNG", converted(".png"), imageformat.FormatPNG, ""},
 		{"JPEG XL", converted(".jxl"), imageformat.FormatJXL, ""},
 		{"AVIF", converted(".avif"), imageformat.FormatAVIF, ""},
+		{"HEIC", converted(".heic"), imageformat.FormatHEIC, ""},
 		{"TIFF", testmedia.EXIF("II*\x00", testmedia.WithPicture(edited, false), camera, place), imageformat.FormatTIFF, "The lake"},
 		{"DNG", testmedia.EXIF("II*\x00", testmedia.WithPicture(edited, true), camera, place), imageformat.FormatDNG, "The lake"},
 	} {
