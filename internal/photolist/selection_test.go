@@ -28,6 +28,8 @@ func TestASelectionSaysWhatIsWrongWithIt(t *testing.T) {
 		{`{"tag":` + someID + `,"from":"dog"}`, `value of "from"`},
 		{`{"taken":"2024-13"}`, `value of "taken"`},
 		{`{"taken":"yesterday"}`, `value of "taken"`},
+		{`{"taken":"2024-monsoon"}`, `value of "taken"`},
+		{`{"country":"Poland"}`, `value of "country"`},
 		{`{"taken":{}}`, `value of "taken"`},
 		{`{"taken":{"from":"2024-02-01","before":"2024-01-01"}}`, `value of "taken"`},
 		{`{"added":{"from":"2024-02-01T10:00:00+02:00"}}`, `value of "added"`},

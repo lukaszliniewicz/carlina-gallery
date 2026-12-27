@@ -350,13 +350,24 @@ func TestASelectionHasToBeWhatThePersonSaw(t *testing.T) {
 }
 
 // Each kind of change with the roles that may make it, and one that is refused.
+// why a member may not do what the owner may do with a photo that the owner has added.
+func why(change, role string) string {
+	switch {
+	case role == "viewer":
+		return photochanges.NotAllowed
+	case strings.Contains(change, "add_tags"):
+		return photochanges.NewTag
+	}
+	return photochanges.NotYours
+}
+
 func TestWhoMayChangeWhat(t *testing.T) {
 	f := open(t)
-	photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"}).AssetID
 	actors := map[string]photochanges.Actor{"owner": f.owner}
 	for _, role := range []string{"manager", "contributor", "viewer"} {
 		actors[role] = photochanges.Actor(f.SignIn(t, f.AddMember(t, role, role)))
 	}
+	photo := f.AddUpload(t, testsupport.Session(f.owner), testsupport.Original{Name: "photo.jpg"}).AssetID
 	album, err := albums.NewRepository(f.pool).Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +384,7 @@ func TestWhoMayChangeWhat(t *testing.T) {
 		`{"caption":"Text"}`:                          all[:3],
 		`{"taken":{"at":"2001-02-03T04:05"}}`:         all[:2],
 		`{"location":{"latitude":50,"longitude":20}}`: all[:2],
-		`{"trash":true}`:                              all[:3],
+		`{"trash":true}`:                              all[:2],
 		`{"add_to_album":"` + album + `"}`:            all[:3],
 	} {
 		for role, actor := range actors {
@@ -385,11 +396,30 @@ func TestWhoMayChangeWhat(t *testing.T) {
 					t.Errorf("%s by the %s: %+v, %v", change, role, result, err)
 				}
 				f.takeBack(actor, result.Undo)
-			} else if !(errors.Is(err, albums.ErrNotAllowed) && strings.Contains(change, "album")) &&
-				(err != nil || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: photo, Reason: photochanges.NotAllowed}}) || result.RefusedTotal != 1 || result.Undo != nil) {
-				t.Errorf("%s by the %s: %+v, %v", change, role, result, err)
+			} else if reason := why(change, role); !(errors.Is(err, albums.ErrNotAllowed) && strings.Contains(change, "album")) &&
+				(err != nil || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: photo, Reason: reason}}) || result.RefusedTotal != 1 || result.Undo != nil) {
+				t.Errorf("%s by the %s: %+v, %v, want %s", change, role, result, err, reason)
 			}
 			f.sameAs(change+" by the "+role, before)
+		}
+	}
+
+	// People may correct and delete what they have added themselves.
+	contributor := actors["contributor"]
+	own := f.AddUpload(t, testsupport.Session(contributor), testsupport.Original{Name: "own.jpg"}).AssetID
+	for _, change := range []string{`{"taken":{"at":"2001-02-03T04:05"}}`, `{"location":{"latitude":50,"longitude":20}}`, `{"trash":true}`} {
+		before := f.everything(own)
+		result := f.apply(contributor, change, own)
+		if result.Changed != 1 {
+			t.Errorf("%s with an own photo: %+v", change, result)
+		}
+		f.takeBack(contributor, result.Undo)
+		f.sameAs(change+" with an own photo", before)
+	}
+	repository := photolist.New(f.pool)
+	for id, may := range map[string]photolist.May{photo: {Change: true, Download: true}, own: {Change: true, Correct: true, Trash: true, Download: true}} {
+		if details, err := repository.Details(t.Context(), contributor.UserID, id); err != nil || details.May != may {
+			t.Errorf("a contributor may, according to the details: %+v, %v, want %+v", details.May, err, may)
 		}
 	}
 

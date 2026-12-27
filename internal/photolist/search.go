@@ -323,18 +323,22 @@ func (search *search) camera(ctx context.Context, name string) (string, error) {
 	}); err != nil {
 		return "", fmt.Errorf("read what a selection names: %w", err)
 	}
+	return search.takenWith(models, makers), nil
+}
+
+func (search *search) takenWith(models, makers []string) string {
 	if len(models) == 0 {
-		return "FALSE", nil
+		return "FALSE"
 	}
 	return exists("photo_details AS details", fmt.Sprintf(
 		"details.revision_id = photo.revision_id AND (details.camera_model, COALESCE(details.camera_make, '')) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
-		search.argument(models), search.argument(makers))), nil
+		search.argument(models), search.argument(makers)))
 }
 
 // at matches the photos of some places. The condition is about "shown", which is
 // what this person may know of a place, and the "region" of that. A photo in a
 // town is also in its region.
-func (search *search) at(ctx context.Context, condition string, value any) (string, error) {
+func (search *search) at(ctx context.Context, condition string, values ...any) (string, error) {
 	rows, _ := search.transaction.Query(ctx, `
 		SELECT used.library_id::text, used.place_id
 		FROM `+usedPlacesSQL+` AS used
@@ -342,7 +346,7 @@ func (search *search) at(ctx context.Context, condition string, value any) (stri
 		JOIN carlina.places AS place ON place.place_id = used.place_id
 		JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
 		LEFT JOIN carlina.places AS region ON region.place_id = shown.region_id
-		WHERE `+condition, search.libraries(), search.userID, value)
+		WHERE `+condition, append([]any{search.libraries(), search.userID}, values...)...)
 	var libraries []string
 	var places []int32
 	var library string
@@ -361,10 +365,21 @@ func (search *search) at(ctx context.Context, condition string, value any) (stri
 		search.argument(libraries), search.argument(places))), nil
 }
 
-// words looks into the name of the file, into descriptions, tags and the names of
-// places.
+// words looks into the name of the file, into descriptions, and into the names of
+// tags, places, countries, folders, albums and cameras. Months, seasons and years
+// have to be written out. The names of people are left out, because somebody may
+// have added all photos.
 func (search *search) words(ctx context.Context, text string) (string, error) {
 	parts := words(text)
+	named := map[string][]thing{"date": everyDate()}
+	for _, kind := range kinds {
+		if slices.Contains([]string{"folder", "album", "camera"}, kind.name) {
+			var err error
+			if named[kind.name], err = kind.things(search, ctx); err != nil {
+				return "", fmt.Errorf("read what words can name: %w", err)
+			}
+		}
+	}
 	for index, word := range parts {
 		pattern := search.pattern(word)
 		libraries := search.libraries()
@@ -377,16 +392,34 @@ func (search *search) words(ctx context.Context, text string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		at, err := search.at(ctx, `strpos(concat_ws(E'\n', shown.search, region.search), $3) > 0`, placenames.Searchable(word))
+		typed := cmp.Or(placenames.Searchable(word), word) // so that a lone accent is not in every name
+		at, err := search.at(ctx, `strpos(concat_ws(E'\n', shown.search, region.search), $3) > 0 OR shown.country = ANY(string_to_array($4, ' '))`,
+			typed, strings.Join(countriesNamed(typed), " "))
 		if err != nil {
 			return "", err
+		}
+		keys := map[string][]string{}
+		for kind, things := range named {
+			for _, thing := range things {
+				if !thing.source && (kind != "date" && strings.Contains(thing.search, typed) || strings.Contains(thing.inWords, " "+typed+" ")) {
+					keys[kind] = append(keys[kind], thing.keys...)
+				}
+			}
+		}
+		var models, makers []string
+		for _, key := range keys["camera"] {
+			model, maker, _ := strings.Cut(key, "\n")
+			models, makers = append(models, model), append(makers, maker)
 		}
 		parts[index] = "(" + strings.Join([]string{
 			nameKey + " LIKE " + pattern,
 			exists("asset_analysis_projections AS seen", "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND lower(seen.search_text) LIKE "+pattern+
 				" AND carlina.analysis_projection_current(seen)"),
 			exists("analysis_review_states AS review", "review.asset_id = photo.asset_id AND lower(review.search_text) LIKE "+pattern),
-			search.tagged(tags, ""), at,
+			search.tagged(tags, ""), at, search.takenWith(models, makers),
+			"photo.folder_id = ANY(" + search.argument(keys["folder"]) + "::uuid[])",
+			exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = ANY("+search.argument(keys["album"])+"::uuid[])"),
+			"date_trunc('month', " + taken.column + ") = ANY(" + search.argument(months(keys["date"])) + "::timestamp[])" + taken.known,
 		}, " OR ") + ")"
 	}
 	return strings.Join(parts, " AND "), nil

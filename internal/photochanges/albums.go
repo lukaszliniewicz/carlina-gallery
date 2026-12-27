@@ -45,7 +45,7 @@ func (adding *addToAlbum) apply(ctx context.Context, batch *batch) error {
 			batch.unchanged++
 			continue
 		case photo.Library != library:
-			batch.refuse(photo.ID, NotAllowed)
+			batch.refuse(photo.ID, OtherLibrary)
 			continue
 		}
 		var before *int32

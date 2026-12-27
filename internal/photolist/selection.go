@@ -200,6 +200,17 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		return yesOrNo(given, name, func(*search) string { return "photo.taken_from IN ('correction', 'corrected day')" })
 	case "place":
 		return place(given)
+	case "country":
+		var code string
+		if err := given.take(name, &code); err != nil {
+			return nil, err
+		}
+		if len(code) != 2 {
+			return nil, wrongValue(name)
+		}
+		return func(ctx context.Context, search *search) (string, error) {
+			return search.at(ctx, "shown.country = $3", strings.ToUpper(code))
+		}, nil
 	case "located":
 		return yesOrNo(given, name, func(search *search) string { return search.located("TRUE") })
 	case "camera":
@@ -300,8 +311,12 @@ func tag(given fields) (condition, error) {
 	})
 }
 
-// period reads a year, a month, a day, or an object with the first moment and the
-// one after the last.
+// seasons are the months with which they begin in the north, each for three
+// months. Winter goes on into the next year.
+var seasons = map[string]time.Month{"spring": time.March, "summer": time.June, "autumn": time.September, "winter": time.December}
+
+// period reads a year, a season ("2024-summer"), a month, a day, or an object with
+// the first moment and the one after the last.
 func period(given fields, name string, date *date) (condition, error) {
 	var from, before time.Time
 	if text := given[name]; len(text) > 0 && text[0] == '"' {
@@ -315,6 +330,12 @@ func period(given fields, name string, date *date) (condition, error) {
 		}{{"2006", 1, 0, 0}, {"2006-01", 0, 1, 0}, {time.DateOnly, 0, 0, 1}} {
 			if start, err := time.Parse(unit.layout, value); err == nil {
 				from, before = start, start.AddDate(unit.years, unit.months, unit.days)
+			}
+		}
+		if year, season, found := strings.Cut(value, "-"); found && seasons[season] != 0 {
+			if start, err := time.Parse("2006", year); err == nil {
+				from = start.AddDate(0, int(seasons[season])-1, 0)
+				before = from.AddDate(0, 3, 0)
 			}
 		}
 	} else {

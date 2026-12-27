@@ -21,7 +21,7 @@ type location struct {
 }
 
 func (placing *location) rules() rules {
-	return rules{photos: 1000, who: managers, epoch: "carlina.places_result_library_states"}
+	return rules{photos: 1000, who: correctors, epoch: "carlina.places_result_library_states"}
 }
 
 func (placing *location) prepare(ctx context.Context, service *Service, _ Actor, _ []string) error {

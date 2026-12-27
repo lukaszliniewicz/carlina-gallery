@@ -128,7 +128,7 @@ func TestDetailsSayWhatAPersonMayDo(t *testing.T) {
 	photo := gallery.AddPhoto(t, testsupport.Original{})
 	for role, want := range map[string]photolist.May{
 		"viewer":      {Download: true},
-		"contributor": {Change: true, Trash: true, Download: true},
+		"contributor": {Change: true, Download: true}, // somebody else has added it
 		"manager":     {Change: true, Correct: true, Trash: true, Download: true},
 	} {
 		if got := detailsOf(t, pool, gallery.AddMember(t, "a."+role, role), photo.AssetID).May; got != want {
@@ -148,7 +148,7 @@ func TestAPlaceHasTheNameThatAPersonMayKnow(t *testing.T) {
 	photo := gallery.AddPhoto(t, testsupport.Original{Name: "a.jpg"})
 	locate(t, pool, photo, 18.8001, 54.6001)
 	gallery.AddPhoto(t, testsupport.Original{Name: "b.jpg"})
-	const town, region = `{"place":11} {"words":"hel"}`, `{"place":1} {"words":"Pomorskie"} {"words":"\"pomerania\""}`
+	const town, region = `{"place":11} {"words":"hel"}`, `{"place":1} {"words":"Pomorskie"} {"words":"\"pomerania\""} {"country":"PL"} {"words":"poland"}`
 	for _, test := range []struct{ person, photo, name, finds, hides string }{
 		{"exact", "exact", "Hel", town + " " + region, `{"place":12} {"place":99} {"words":"danzig"}`},
 		{"coarse", "exact", "Pomorskie", region, town},
@@ -166,6 +166,15 @@ func TestAPlaceHasTheNameThatAPersonMayKnow(t *testing.T) {
 		}
 		if number := map[string]int{"Hel": 11, "Pomorskie": 1}[test.name]; number != 0 && (details.Location.Place == nil || *details.Location.Place != number) {
 			t.Errorf("person %s, photo %s: %s has the number %v", test.person, test.photo, test.name, details.Location.Place)
+		}
+		want := map[string]string{
+			"":    "[]",
+			"Hel": `[{"id":11,"name":"Hel","region":{"id":1,"name":"Pomorskie"},"country":"PL","photos":1}]`, "Pomorskie": `[{"id":1,"name":"Pomorskie","country":"PL","photos":1}]`,
+		}[test.name]
+		if places, err := photolist.New(pool).PlacesOfPhotos(t.Context(), gallery.UserID); err != nil {
+			t.Error(err)
+		} else if got, _ := json.Marshal(places); string(got) != want {
+			t.Errorf("person %s, photo %s: the places are %s, want %s", test.person, test.photo, got, want)
 		}
 		for wanted, texts := range map[int]string{1: test.finds, 0: test.hides} {
 			for _, text := range strings.Fields(texts) {

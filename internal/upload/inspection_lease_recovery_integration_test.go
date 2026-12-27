@@ -144,7 +144,7 @@ func TestManagedInspectionLeaseExhaustionRecoveryPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("after exhausted lease: job=%s revision=%s upload=%s", job.State, revisionState, status.State)
-	if revisionState != "failed" || status.State != StateFailed {
+	if revisionState != "failed" || status.State != StateFailed || !status.Unreadable {
 		t.Fatalf("terminal recovery left revision=%s upload=%s; want failed/failed", revisionState, status.State)
 	}
 }

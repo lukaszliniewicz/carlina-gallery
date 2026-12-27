@@ -67,7 +67,7 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 	}
 	known := libraryTags{}
 	for library, role := range roles {
-		if contributors.includes(role) {
+		if role != "viewer" {
 			known[library] = []wantedTag{}
 		}
 	}
@@ -92,7 +92,7 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 				return nil, err
 			}
 			if add && wanted.id == "" {
-				if !managers.includes(roles[library]) {
+				if role := roles[library]; role != "owner" && role != "manager" {
 					delete(known, library)
 					continue
 				}
@@ -242,7 +242,7 @@ func (batch *batch) singleTags(ctx context.Context, known libraryTags) (map[stri
 
 // changeTags lets a function change the tags of each photo. It returns what takes
 // that back, or nothing if the photo stays as it is. A photo of a library that is
-// not in known is refused.
+// not in known is refused, because the person may not make the tag there.
 func (batch *batch) changeTags(ctx context.Context, known libraryTags, change func(photolist.Seen, *photoTags) []map[string]any) error {
 	now, err := batch.readTags(ctx)
 	if err != nil {
@@ -252,7 +252,7 @@ func (batch *batch) changeTags(ctx context.Context, known libraryTags, change fu
 	own, hidden := map[string][]string{}, map[string][]string{}
 	for _, photo := range batch.photos {
 		if _, ok := known[photo.Library]; !ok {
-			batch.refuse(photo.ID, NotAllowed)
+			batch.refuse(photo.ID, NewTag)
 			continue
 		}
 		given := now[photo.ID]

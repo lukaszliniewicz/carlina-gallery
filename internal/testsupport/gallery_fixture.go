@@ -93,6 +93,21 @@ func (gallery *Gallery) AddPhoto(t testing.TB, original Original) Photo {
 	return photo
 }
 
+// AddUpload adds a photo as if somebody had uploaded it into the gallery's own storage.
+func (gallery *Gallery) AddUpload(t testing.TB, session Session, original Original) Photo {
+	t.Helper()
+	photo := gallery.AddPhoto(t, original)
+	Exec(t, gallery.pool, `
+		WITH job AS (
+			INSERT INTO carlina.jobs (queue, kind, state, finished_at) VALUES ('test', 'test.upload', 'succeeded', clock_timestamp()) RETURNING job_id
+		)
+		INSERT INTO carlina.upload_intents (actor_user_id, actor_session_id, library_id, membership_revision, destination_kind, destination_id,
+			filename, declared_media_type, state, job_id, asset_id, revision_id, idempotency_key, completed_at)
+		SELECT $1::uuid, $2::uuid, $3::uuid, 1, 'managed_originals', 'originals', $4, 'image/jpeg', 'ready', job_id, $5::uuid, $6::uuid, $5, clock_timestamp()
+		FROM job`, session.UserID, session.SessionID, gallery.LibraryID, original.Name, photo.AssetID, photo.RevisionID)
+	return photo
+}
+
 // Beginner is a pool, or a transaction in which another one begins.
 type Beginner interface {
 	Begin(context.Context) (pgx.Tx, error)

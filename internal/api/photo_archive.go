@@ -85,12 +85,24 @@ func registerPhotoArchiveRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			address, err := archives.add(session.ID, dependencies.Now(), photos)
-			var bytes int64
+			answer := struct {
+				// Address is missing if there is nothing that could be sent.
+				Address string `json:"address,omitempty"`
+				Photos  int    `json:"photos"`
+				Bytes   int64  `json:"bytes"`
+				// Unavailable counts the photos whose source cannot be reached now.
+				Unavailable int `json:"unavailable,omitempty"`
+			}{Photos: len(photos)}
 			for _, photo := range photos {
-				bytes += photo.Bytes
+				answer.Bytes += photo.Bytes
+				if photo.Unavailable {
+					answer.Unavailable++
+				}
 			}
-			return map[string]any{"address": address, "photos": len(photos), "bytes": bytes}, err
+			if answer.Unavailable < answer.Photos {
+				answer.Address, err = archives.add(session.ID, dependencies.Now(), photos)
+			}
+			return answer, err
 		}))
 	mux.HandleFunc("GET "+archiveAddress+"{token}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

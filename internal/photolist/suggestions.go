@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
@@ -55,12 +57,17 @@ type thing struct {
 	search string
 	// condition finds the photos.
 	condition any
-	// keys are what the SQL of the kind calls it. A region has those of all its places.
+	// keys are what the SQL of the kind calls it, its own ID first if it has one. A
+	// region has those of all its places.
 	keys []string
 	// known says that this person may know the name also without a photo.
 	known bool
 	// smart says that the SQL of the kind does not know the photos.
 	smart bool
+	// source says that it is a whole source.
+	source bool
+	// inWords are the words that stand for a period, between spaces.
+	inWords string
 }
 
 // kinds are in the order in which equally good suggestions come.
@@ -289,7 +296,9 @@ func (search *search) things(ctx context.Context, condition, sql string, argumen
 	var id, label string
 	var known, smart bool
 	_, err := pgx.ForEachRow(rows, []any{&id, &label, &known, &smart}, func() error {
-		things = append(things, thing{label, placenames.Searchable(label), map[string]any{condition: id}, []string{id}, known, smart})
+		things = append(things, thing{
+			label: label, search: placenames.Searchable(label), condition: map[string]any{condition: id}, keys: []string{id}, known: known, smart: smart,
+		})
 		return nil
 	})
 	return things, err
@@ -306,7 +315,7 @@ func (search *search) tags(ctx context.Context) ([]thing, error) {
 	var name string
 	var known bool
 	_, err := pgx.ForEachRow(rows, []any{&ids, &name, &known}, func() error {
-		things = append(things, thing{name, placenames.Searchable(name), map[string]any{"tag": ids[0]}, slices.Clone(ids), known, false})
+		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"tag": ids[0]}, keys: slices.Clone(ids), known: known})
 		return nil
 	})
 	return things, err
@@ -326,29 +335,47 @@ func (search *search) albums(ctx context.Context) ([]thing, error) {
 }
 
 // folders are found by their own name. The label has the folders above, because
-// many are called "Camera". They count with all folders below them.
+// many are called "Camera", and says in which source they are if there are still
+// two of the same name. They count with all folders below them.
 func (search *search) folders(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT folder.folder_id::text, COALESCE(folder.parent_id::text, ''), CASE WHEN folder.parent_id IS NULL THEN folder.path ELSE ltrim(right(folder.path, -length(top.path)), '/') END
+		SELECT folder.folder_id::text, COALESCE(folder.parent_id::text, ''), CASE WHEN folder.parent_id IS NULL THEN folder.path ELSE ltrim(right(folder.path, -length(top.path)), '/') END,
+			top.path, owner.display_name, library.name
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
+		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = folder.source_binding_id
+		JOIN carlina.users AS owner ON owner.user_id = source_binding.created_by
+		JOIN carlina.libraries AS library ON library.library_id = source_binding.library_id
 		WHERE folder.source_binding_id = ANY($1::uuid[]) ORDER BY 3, 1`, search.sources())
 	var things []thing
 	known, above := map[string]int{}, map[string]string{}
-	var id, parent, path string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &parent, &path}, func() error {
+	var tops, owners, libraries []string
+	var id, parent, path, top, owner, library string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &parent, &path, &top, &owner, &library}, func() error {
 		name := folderName(path)
 		if parent == "" {
 			path = name
 		}
 		known[id], above[id] = len(things), parent
-		things = append(things, thing{label: path, search: placenames.Searchable(name), condition: map[string]any{"folder": id, "subfolders": true}})
+		things = append(things, thing{label: path, search: placenames.Searchable(name), condition: map[string]any{"folder": id, "subfolders": true}, source: parent == "", keys: []string{id}})
+		tops, owners, libraries = append(tops, folderName(top)), append(owners, owner), append(libraries, library)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
+	for _, distinctions := range [][]string{tops, owners, libraries} {
+		same := map[string]int{}
+		for _, thing := range things {
+			same[thing.label]++
+		}
+		for index := range things {
+			if thing := &things[index]; same[thing.label] > 1 && thing.label != distinctions[index] {
+				thing.label += " (" + distinctions[index] + ")"
+			}
+		}
+	}
 	for id := range above {
-		for folder := id; folder != ""; folder = above[folder] {
+		for folder := above[id]; folder != ""; folder = above[folder] {
 			things[known[folder]].keys = append(things[known[folder]].keys, id)
 		}
 	}
@@ -378,12 +405,12 @@ func (search *search) cameras(ctx context.Context) ([]thing, error) {
 	return things, err
 }
 
-// places are the towns with photos, and the regions with all photos of their towns,
-// by the names that this person may know.
+// places are the towns with photos, and the regions and countries with all photos
+// of their towns, by the names that this person may know.
 func (search *search) places(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
 		SELECT used.library_id || ' ' || used.place_id, shown.place_id, shown.name, shown.search,
-			COALESCE(region.place_id, shown.place_id), COALESCE(region.name, ''), COALESCE(region.search, '')
+			COALESCE(region.place_id, shown.place_id), COALESCE(region.name, ''), COALESCE(region.search, ''), shown.country
 		FROM `+usedPlacesSQL+` AS used
 		JOIN carlina.library_memberships AS membership ON membership.library_id = used.library_id AND membership.user_id = $2::uuid
 		JOIN carlina.places AS place ON place.place_id = used.place_id
@@ -391,32 +418,71 @@ func (search *search) places(ctx context.Context) ([]thing, error) {
 		LEFT JOIN carlina.places AS region ON region.place_id = shown.region_id
 		ORDER BY shown.name, used.place_id, used.library_id`, search.libraries(), search.userID)
 	var things []thing
-	known := map[int]int{}
-	add := func(key string, id int, name, search string) {
+	known := map[any]int{}
+	add := func(key, kind string, id any, name, search string) {
 		index, found := known[id]
 		if !found {
 			index = len(things)
 			known[id] = index
-			things = append(things, thing{label: name, search: search, condition: map[string]any{"place": id}})
+			things = append(things, thing{label: name, search: search, condition: map[string]any{kind: id}})
 		}
 		things[index].keys = append(things[index].keys, key)
 	}
-	var key, town, townSearch, region, regionSearch string
+	var key, town, townSearch, region, regionSearch, code string
 	var townID, regionID int
-	_, err := pgx.ForEachRow(rows, []any{&key, &townID, &town, &townSearch, &regionID, &region, &regionSearch}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&key, &townID, &town, &townSearch, &regionID, &region, &regionSearch, &code}, func() error {
 		// Berlin is a town and a region. The region has all photos of the town.
 		if town != region {
-			add(key, townID, town, townSearch)
+			add(key, "place", townID, town, townSearch)
 		}
 		if region != "" {
-			add(key, regionID, region, regionSearch)
+			add(key, "place", regionID, region, regionSearch)
+		}
+		if country, found := countries()[code]; found {
+			add(key, "country", code, country.name, country.search)
 		}
 		return nil
 	})
 	return things, err
 }
 
-// dates are the years from the first photo to the last one, and their months.
+type country struct {
+	name string
+	// search has all names, as in things.
+	search string
+}
+
+// countries are all by their code.
+var countries = sync.OnceValue(func() map[string]country {
+	english, polish := display.English.Regions(), display.Polish.Regions()
+	others := map[string]string{"GB": "UK", "NL": "Holland", "US": "USA"}
+	all := map[string]country{}
+	for first := 'A'; first <= 'Z'; first++ {
+		for second := 'A'; second <= 'Z'; second++ {
+			code := string([]rune{first, second})
+			if region, err := language.ParseRegion(code); err == nil && region.IsCountry() && region.String() == code {
+				name := english.Name(region)
+				all[code] = country{name, placenames.Searchable(name + "\n" + polish.Name(region) + "\n" + others[code])}
+			}
+		}
+	}
+	return all
+})
+
+// countriesNamed returns the codes of the countries whose name begins with a text,
+// or has a word that does.
+func countriesNamed(typed string) []string {
+	var codes []string
+	for code, country := range countries() {
+		if rank := fits(country.search, typed); rank == 0 || rank == 1 {
+			codes = append(codes, code)
+		}
+	}
+	return codes
+}
+
+// dates are the years from the first photo to the last one, with their months and
+// seasons.
 func (search *search) dates(ctx context.Context) ([]thing, error) {
 	year := "(SELECT EXTRACT(year FROM photo.taken_at)::integer FROM carlina.listed_photos AS photo WHERE " + search.where + taken.known + " ORDER BY photo.taken_at%s LIMIT 1)"
 	rows, _ := search.query(ctx, "SELECT COALESCE("+fmt.Sprintf(year, "")+", 1), COALESCE("+fmt.Sprintf(year, " DESC")+", 0)")
@@ -428,36 +494,73 @@ func (search *search) dates(ctx context.Context) ([]thing, error) {
 	if first > last {
 		return nil, nil
 	}
-	return everyDate()[13*(first-firstYear) : 13*(last+1-firstYear)], nil
+	return everyDate()[datesInYear*(first-firstYear) : datesInYear*(last+1-firstYear)], nil
 }
 
-const firstYear, lastYear = 1800, 2100
+const (
+	firstYear, lastYear = 1800, 2100
+	datesInYear         = 1 + 12 + 4
+)
 
-// everyDate has each year with its months after it. They are found in English and
-// Polish, and as numbers.
+// everyDate has each year with its months and seasons after it. They are found in
+// English and Polish, and months also by their first three letters and as numbers.
 var everyDate = sync.OnceValue(func() []thing {
 	polish := [][2]string{
 		{"styczeń", "stycznia"}, {"luty", "lutego"}, {"marzec", "marca"}, {"kwiecień", "kwietnia"}, {"maj", "maja"}, {"czerwiec", "czerwca"},
 		{"lipiec", "lipca"}, {"sierpień", "sierpnia"}, {"wrzesień", "września"}, {"październik", "października"}, {"listopad", "listopada"}, {"grudzień", "grudnia"},
 	}
+	yearly := []struct{ season, name, others string }{
+		{"spring", "Spring", "wiosna"}, {"summer", "Summer", "lato"}, {"autumn", "Autumn", "fall jesień"}, {"winter", "Winter", "zima"},
+	}
+	short := func(name string) string { return string([]rune(name)[:3]) }
 	var dates []thing
 	for start := time.Date(firstYear, 1, 1, 0, 0, 0, 0, time.UTC); start.Year() <= lastYear; start = start.AddDate(1, 0, 0) {
-		whole := thing{label: start.Format("2006"), search: start.Format("2006"), condition: map[string]any{"taken": start.Format("2006")}}
+		year := start.Format("2006")
+		whole := thing{label: year, search: year, condition: map[string]any{"taken": year}, inWords: " " + year + " "}
 		var months []thing
 		for index, names := range polish {
 			month := start.AddDate(0, index, 0)
 			key := month.Format("2006-01")
 			whole.keys = append(whole.keys, key)
 			months = append(months, thing{
-				label:     month.Format("January 2006"),
-				search:    placenames.Searchable(strings.Join([]string{month.Format("January 2006"), names[0] + month.Format(" 2006"), names[1] + month.Format(" 2006"), key}, "\n")),
+				label: month.Format("January 2006"),
+				search: placenames.Searchable(strings.Join([]string{
+					month.Format("January 2006"), names[0] + " " + year, names[1] + " " + year, month.Format("Jan 2006"), short(names[0]) + " " + year, key,
+				}, "\n")),
 				condition: map[string]any{"taken": key}, keys: []string{key},
+				inWords: placenames.Searchable(strings.Join([]string{"", month.Format("January 2006"), names[0], year, names[1], year, key, ""}, " ")),
 			})
 		}
 		dates = append(append(dates, whole), months...)
+		for _, one := range yearly {
+			first := start.AddDate(0, int(seasons[one.season])-1, 0)
+			label, search := one.name+" "+year, one.name+" "+year
+			for other := range strings.FieldsSeq(one.others) {
+				search += "\n" + other + " " + year
+			}
+			if one.season == "winter" {
+				label += first.AddDate(1, 0, 0).Format("/06")
+			}
+			dates = append(dates, thing{
+				label: label, search: placenames.Searchable(search), condition: map[string]any{"taken": year + "-" + one.season},
+				keys:    []string{first.Format("2006-01"), first.AddDate(0, 1, 0).Format("2006-01"), first.AddDate(0, 2, 0).Format("2006-01")},
+				inWords: placenames.Searchable(" " + strings.ToLower(one.name) + " " + one.others + " "),
+			})
+		}
 	}
 	return dates
 })
+
+// months are the first moments of those that dates have as keys.
+func months(keys []string) []time.Time {
+	starts := make([]time.Time, 0, len(keys))
+	for _, key := range keys {
+		if start, err := time.Parse("2006-01", key); err == nil {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
 
 // Label names one condition of a selection.
 type Label struct {
@@ -468,38 +571,52 @@ type Label struct {
 	Condition json.RawMessage `json:"condition"`
 	// Missing says that the thing is gone, or that this person may not see it.
 	Missing bool `json:"missing,omitempty"`
+	// Or says that a photo needs either this one or the one before.
+	Or bool `json:"or,omitempty"`
 }
 
 // kindOf is the kind that has the names for a condition.
-var kindOf = map[string]string{"place": "place", "tag": "tag", "uploader": "person", "camera": "camera", "taken": "date", "folder": "folder", "album": "album"}
+var kindOf = map[string]string{"place": "place", "country": "place", "tag": "tag", "uploader": "person", "camera": "camera", "taken": "date", "folder": "folder", "album": "album"}
 
-// Labels names the conditions of a selection, one for each part of an outer "all".
+// Labels names the conditions of a selection, one for each part of an outer "all",
+// and one for each of the alternatives in it.
 func (repository *Repository) Labels(ctx context.Context, userID, text string) ([]Label, error) {
 	labels := []Label{}
 	if _, err := ParseSelection(text); err != nil || text == "" {
 		return labels, err
-	}
-	parts := []json.RawMessage{json.RawMessage(text)}
-	var outer struct{ All *[]json.RawMessage }
-	if err := json.Unmarshal(parts[0], &outer); err == nil && outer.All != nil {
-		parts = *outer.All
 	}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
 		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{trash: true})
 		if err != nil {
 			return err
 		}
-		labels = []Label{}
-		for _, part := range parts {
-			label, err := search.label(ctx, part)
-			if err != nil {
-				return fmt.Errorf("name a condition: %w", err)
-			}
-			labels = append(labels, label)
-		}
-		return nil
+		labels, err = search.labels(ctx, json.RawMessage(text))
+		return err
 	})
 	return labels, err
+}
+
+func (search *search) labels(ctx context.Context, selection json.RawMessage) ([]Label, error) {
+	inside := func(condition json.RawMessage, name string) []json.RawMessage {
+		var given map[string]json.RawMessage
+		var parts []json.RawMessage
+		if json.Unmarshal(condition, &given) != nil || json.Unmarshal(given[name], &parts) != nil {
+			return []json.RawMessage{condition}
+		}
+		return parts
+	}
+	labels := []Label{}
+	for _, part := range inside(selection, "all") {
+		for index, one := range inside(part, "any") {
+			label, err := search.label(ctx, one)
+			if err != nil {
+				return nil, fmt.Errorf("name a condition: %w", err)
+			}
+			label.Or = index > 0
+			labels = append(labels, label)
+		}
+	}
+	return labels, nil
 }
 
 func (search *search) label(ctx context.Context, condition json.RawMessage) (Label, error) {
@@ -534,14 +651,23 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	if !hasNames {
 		return label, nil
 	}
+	named := label.Kind
 	label.Kind = wanted
 	switch {
+	case named == "country":
+		country, found := countries()[strings.ToUpper(text)]
+		label.Label, label.Missing = country.name, !found
 	case wanted == "camera":
 		label.Label = text
 	case wanted == "date" && isText:
 		for layout, shown := range map[string]string{"2006": "2006", "2006-01": "January 2006", time.DateOnly: "2 January 2006"} {
 			if date, err := time.Parse(layout, text); err == nil {
 				label.Label = date.Format(shown)
+			}
+		}
+		for _, date := range everyDate() {
+			if label.Label == "" && date.condition.(map[string]any)["taken"] == text {
+				label.Label = date.label
 			}
 		}
 	case wanted == "place" && isNumber:

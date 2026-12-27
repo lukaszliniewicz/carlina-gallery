@@ -116,6 +116,16 @@ func TestAnArchiveOfOriginals(t *testing.T) {
 	if response := fetch(http.MethodGet, address); response.Code != http.StatusNotFound {
 		t.Errorf("the address works twice: %d", response.Code)
 	}
+	for photos, want := range map[string]string{
+		`["gone.jpg"]`:              `{"photos":1,"bytes":7,"unavailable":1}`,
+		`["1","gone.jpg","gone 2"]`: `,"photos":3,"bytes":21,"unavailable":2}`,
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/photos/archive", `{"photos":`+photos+`}`, true))
+		if !strings.HasSuffix(strings.TrimSpace(response.Body.String()), want) {
+			t.Errorf("%s of a source that is gone: %s", photos, response.Body)
+		}
+	}
 	address = askForArchive(t, handler, `["1"]`)
 	person.session.ID = authTestUUID(2)
 	if response := fetch(http.MethodGet, address); response.Code != http.StatusNotFound {

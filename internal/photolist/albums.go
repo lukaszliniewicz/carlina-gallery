@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -28,8 +29,12 @@ type Album struct {
 	// change the album get the selection.
 	Smart     bool            `json:"smart"`
 	Selection json.RawMessage `json:"selection,omitempty"`
+	// Fills names the conditions in the selection of a single album. What this person
+	// may not see has no name.
+	Fills []Label `json:"fills,omitempty"`
 	// Order is "date", the oldest first, or "hand".
-	Order string `json:"order"`
+	Order   string    `json:"order"`
+	Created time.Time `json:"created"`
 	// Photos counts those that this person may see. From and Until are the days of
 	// the first and the last of them, if they have a date.
 	Photos int     `json:"photos"`
@@ -101,6 +106,11 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 			return ErrNoAnswer // nobody knows whether this person sees a photo in it
 		}
 		albums = slices.DeleteFunc(albums, func(album Album) bool { return album.Photos == 0 && !album.May.Change })
+		if id != nil && len(albums) > 0 && albums[0].Smart && albums[0].May.Change {
+			if albums[0].Fills, err = search.labels(ctx, albums[0].Selection); err != nil {
+				return err
+			}
+		}
 		var covers []string
 		for index := range albums {
 			covers = append(covers, albums[index].covers...)
@@ -149,14 +159,14 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 // knownAlbums are those that the person may see if there is a photo in them.
 func (search *search) knownAlbums(ctx context.Context, id *string) ([]Album, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT album.album_id::text, album.name, album.description, album.library_id::text, album.private, album.photo_order, album.selection,
+		SELECT album.album_id::text, album.name, album.description, album.library_id::text, album.private, album.photo_order, album.selection, album.created_at,
 			`+MayChangeAlbumSQL+`, `+MayHideAlbumSQL+`
 		FROM carlina.albums AS album
 		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $1::uuid
 		WHERE album.library_id = ANY($2::uuid[]) AND `+VisibleAlbumSQL+` AND ($3::uuid IS NULL OR album.album_id = $3::uuid)`,
 		search.userID, search.libraries(), id)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (album Album, err error) {
-		err = row.Scan(&album.ID, &album.Name, &album.Description, &album.Library, &album.Private, &album.Order, &album.Selection, &album.May.Change, &album.May.Hide)
+		err = row.Scan(&album.ID, &album.Name, &album.Description, &album.Library, &album.Private, &album.Order, &album.Selection, &album.Created, &album.May.Change, &album.May.Hide)
 		album.Smart = album.Selection != nil
 		return album, err
 	})

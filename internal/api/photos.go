@@ -26,6 +26,7 @@ type PhotoLists interface {
 	Album(ctx context.Context, userID, id string) (photolist.Album, error)
 	Moves(ctx context.Context, userID string) (photolist.Moves, error)
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
+	PlacesOfPhotos(ctx context.Context, userID string) ([]photolist.Town, error)
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
 	Suggestions(ctx context.Context, userID, text, kind string, selection photolist.Selection) ([]photolist.Suggestion, error)
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
@@ -79,6 +80,11 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		func(request *http.Request, userID string, values url.Values) (any, error) {
 			labels, err := lists.Labels(request.Context(), userID, values.Get("selection"))
 			return map[string]any{"labels": labels}, err
+		}))
+	mux.HandleFunc("GET /api/v1/photos/places", showList(dependencies, nil,
+		func(request *http.Request, userID string, _ url.Values) (any, error) {
+			places, err := lists.PlacesOfPhotos(request.Context(), userID)
+			return map[string]any{"places": places}, err
 		}))
 	mux.HandleFunc("GET /api/v1/photos/map", showList(dependencies, []string{"zoom", "box", "selection"},
 		func(request *http.Request, userID string, values url.Values) (any, error) {

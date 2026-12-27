@@ -95,6 +95,8 @@ type Original struct {
 	// Taken is when the photo was taken, or added if nobody knows. Without a time
 	// zone it is what the clock showed, as UTC.
 	Taken time.Time
+	// Unavailable says that its source cannot be reached.
+	Unavailable bool
 }
 
 // Originals returns those of the photos that the person can download now, the
@@ -121,8 +123,9 @@ func (repository *Repository) Originals(ctx context.Context, userID string, whic
 		}
 		rows, _ := search.query(ctx, `
 			SELECT photo.asset_id::text, photo.name, revision.byte_length, CASE photo.taken_from WHEN 'import' THEN photo.added_at
-				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END
+				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END, source_binding.unavailable_since IS NOT NULL
 			FROM carlina.listed_photos AS photo JOIN carlina.asset_revisions AS revision USING (revision_id)
+			LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = photo.origin_id
 			WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
 		if originals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Original]); err != nil {
 			return fmt.Errorf("read what to download: %w", err)
@@ -240,8 +243,9 @@ type Seen struct {
 	State      string
 	Generation int64
 	Role       string
-	// Fixed is why this person cannot move the photo to the trash or back:
-	// "not_allowed" or "read_only".
+	// Own says that this person has added it.
+	Own bool
+	// Fixed is why this person cannot move the photo to the trash or back.
 	Fixed string
 }
 
@@ -249,10 +253,7 @@ type Seen struct {
 func See(ctx context.Context, transaction pgx.Tx, userID string, ids []string) ([]Seen, error) {
 	rows, _ := transaction.Query(ctx, `
 		SELECT asset.asset_id::text, asset.library_id::text, revision.revision_id::text, asset.state, asset.lifecycle_generation, membership.role,
-			CASE WHEN membership.role = 'viewer' THEN 'not_allowed'
-				WHEN source_asset.asset_id IS NULL OR `+trashableSQL+` THEN ''
-				WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN 'not_allowed'
-				ELSE 'read_only' END
+			`+ownSQL+`, `+fixedSQL+`
 		FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (asset_id, position)
 		JOIN carlina.listed_photos AS photo ON photo.asset_id = wanted.asset_id
 		`+shownSQL+`

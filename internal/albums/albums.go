@@ -132,6 +132,20 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 				return err
 			}
 		}
+		if change.Order != nil && *change.Order == "hand" {
+			// The first time, nothing moves on the page.
+			if _, err := transaction.Exec(ctx, `
+				WITH album AS (
+					UPDATE carlina.albums SET arranged = TRUE WHERE album_id = $1::uuid AND NOT arranged RETURNING album_id
+				), placed AS (
+					SELECT member.album_id, member.asset_id, row_number() OVER (ORDER BY `+photolist.OldestFirstSQL+`, member.asset_id) AS position
+					FROM album JOIN carlina.album_photos AS member USING (album_id) LEFT JOIN carlina.listed_photos AS photo USING (asset_id)
+				)
+				UPDATE carlina.album_photos AS member SET position = placed.position FROM placed
+				WHERE member.album_id = placed.album_id AND member.asset_id = placed.asset_id`, id); err != nil {
+				return err
+			}
+		}
 		_, err := transaction.Exec(ctx, `
 			UPDATE carlina.albums SET name = COALESCE($2, name), description = COALESCE($3, description),
 				photo_order = COALESCE($4, photo_order), private = COALESCE($5, private),
@@ -170,7 +184,9 @@ func (repository *Repository) Move(ctx context.Context, userID, id string, photo
 			}
 		}
 		_, err := transaction.Exec(ctx, `
-			WITH moved AS (
+			WITH arranged AS (
+				UPDATE carlina.albums SET arranged = TRUE WHERE album_id = $1::uuid AND NOT arranged
+			), moved AS (
 				SELECT asset_id, min(place) AS place FROM unnest($2::uuid[]) WITH ORDINALITY AS given (asset_id, place) GROUP BY asset_id
 			), target AS (
 				SELECT COALESCE((SELECT position FROM carlina.album_photos WHERE album_id = $1::uuid AND asset_id = NULLIF($3, '')::uuid), 2147483647) AS position
