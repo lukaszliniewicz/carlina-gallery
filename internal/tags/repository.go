@@ -2,6 +2,7 @@ package tags
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -304,14 +305,9 @@ func applyTaxonomyOperation(ctx context.Context, tx pgx.Tx, input TaxonomyInput,
 		if !exists || nodes[parentIndex].Deprecated {
 			return nil, "", ErrInvalidInput
 		}
-		slug, err := slugForLabel(input.Label)
+		slug, err := slugFor(nodes, input.ParentNodeID, "", input.Label)
 		if err != nil {
 			return nil, "", err
-		}
-		for _, node := range nodes {
-			if node.ParentID == input.ParentNodeID && !node.Deprecated && strings.EqualFold(node.Slug, slug) {
-				return nil, "", ErrInvalidInput
-			}
 		}
 		var nodeID string
 		if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&nodeID); err != nil {
@@ -334,14 +330,9 @@ func applyTaxonomyOperation(ctx context.Context, tx pgx.Tx, input TaxonomyInput,
 	switch input.Operation {
 	case TaxonomyRename:
 		// Root labels may change, but their canonical facet key and cardinality stay fixed.
-		slug, err := slugForLabel(input.Label)
+		slug, err := slugFor(nodes, nodes[index].ParentID, input.NodeID, input.Label)
 		if err != nil {
 			return nil, "", err
-		}
-		for otherIndex, node := range nodes {
-			if otherIndex != index && node.ParentID == nodes[index].ParentID && !node.Deprecated && strings.EqualFold(node.Slug, slug) {
-				return nil, "", ErrInvalidInput
-			}
 		}
 		nodes[index].Label, nodes[index].Slug = input.Label, slug
 	case TaxonomyMove:
@@ -1284,4 +1275,42 @@ func classify(err error) error {
 		return ErrGeneration
 	}
 	return err
+}
+
+// Create adds a tag to one of the five groups of a library and returns its ID, also
+// if somebody else has just added it.
+func (repository *Repository) Create(ctx context.Context, actor Actor, libraryID, group, label string) (string, error) {
+	var groupID string
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id = $1::uuid AND node_key = $2`, libraryID, group).Scan(&groupID); err != nil {
+		return "", fmt.Errorf("find a group of tags: %w", err)
+	}
+	named := func(nodes []TaxonomyNode) string {
+		for _, node := range nodes {
+			if node.ParentID == groupID && !node.Deprecated && strings.EqualFold(node.Label, label) {
+				return node.ID
+			}
+		}
+		return ""
+	}
+	for attempt := 0; ; attempt++ {
+		status, err := repository.TaxonomyStatus(ctx, actor, libraryID)
+		if err != nil {
+			return "", err
+		}
+		if id := named(status.Nodes); id != "" {
+			return id, nil
+		}
+		status, err = repository.ApplyTaxonomy(ctx, actor, TaxonomyInput{
+			LibraryID: libraryID, ExpectedGeneration: status.Generation, Operation: TaxonomyCreate, ParentNodeID: groupID, Label: label,
+			IdempotencyKey: "tags.create." + rand.Text(),
+		})
+		if err == nil {
+			return named(status.Nodes), nil
+		}
+		// Somebody else has changed the tags in between.
+		if !errors.Is(err, ErrGeneration) || attempt == 5 {
+			return "", err
+		}
+	}
 }
