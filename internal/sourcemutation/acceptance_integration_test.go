@@ -911,7 +911,7 @@ func insertLocalSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	defer func() { _ = tx.Rollback(ctx) }()
 	var bindingID string
 	var policyID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_bindings(library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,authority_revision,runtime_available) VALUES($1::uuid,'local_readonly','fixture-root','/','active',gen_random_uuid(),1,$2::uuid,'acceptance-fixture',1,true) RETURNING source_binding_id::text,active_policy_id::text`, fixture.LibraryID, fixture.UserID).Scan(&bindingID, &policyID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_bindings(library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,authority_revision) VALUES($1::uuid,'local_readonly','fixture-root','/','active',gen_random_uuid(),1,$2::uuid,'acceptance-fixture',1) RETURNING source_binding_id::text,active_policy_id::text`, fixture.LibraryID, fixture.UserID).Scan(&bindingID, &policyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_selection_policies(policy_id,source_binding_id,version,name,default_action,case_mode,definition_digest,created_by) VALUES($1::uuid,$2::uuid,1,'Fixture all','include','sensitive',repeat('b',64),$3::uuid)`, policyID, bindingID, fixture.UserID); err != nil {

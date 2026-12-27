@@ -162,8 +162,8 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.source_bindings (
 				source_binding_id, library_id, kind, root_reference, local_root_path, local_folder_identity,
-				state, active_policy_id, selection_generation, created_by, provenance, runtime_available
-			) VALUES ($1::uuid, $2::uuid, 'local_readonly', $3, $4, $5, 'active', $6::uuid, 1, $7::uuid, 'operator-manifest', TRUE)
+				state, active_policy_id, selection_generation, created_by, provenance
+			) VALUES ($1::uuid, $2::uuid, 'local_readonly', $3, $4, $5, 'active', $6::uuid, 1, $7::uuid, 'operator-manifest')
 		`, bindingID, input.LibraryID, input.RootID, canonicalRootPath, input.folderIdentity, policyID, session.User.ID); err != nil {
 			return CreateBindingResult{}, fmt.Errorf("create local source binding: %w", err)
 		}
@@ -337,7 +337,7 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 			exactID, exactState = grantID, state
 			continue
 		}
-		if (state == "active" || state == "inaccessible") && pathsOverlap(rootPath, input.RootPath) {
+		if state == "active" && pathsOverlap(rootPath, input.RootPath) {
 			rows.Close()
 			return CreateGrantResult{}, fmt.Errorf("%w: source roots for one connector and library must not overlap", ErrConflict)
 		}
@@ -446,8 +446,8 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		JOIN carlina.connector_accounts AS connector
 		  ON connector.connector_account_id = source_grant.connector_account_id
 		WHERE binding.source_binding_id = $1::uuid AND binding.kind = 'nextcloud_dav'
-		  AND binding.state IN ('active', 'inaccessible')
-		  AND source_grant.state IN ('active', 'inaccessible')
+		  AND binding.state = 'active'
+		  AND source_grant.state = 'active'
 		  AND connector.user_id = $2::uuid
 		/* carlina:lock-dav-binding-for-revoke */
 		FOR UPDATE OF binding
@@ -465,7 +465,7 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		FROM carlina.source_grants AS g
 		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
 		WHERE g.source_grant_id = $1::uuid AND c.user_id = $2::uuid
-		  AND g.state IN ('active', 'inaccessible')
+		  AND g.state = 'active'
 		FOR UPDATE OF g, c
 	`, grantID, session.User.ID).Scan(&libraryID); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -475,7 +475,7 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 	if command, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_grants
 		SET state = 'revoked', grant_revision = grant_revision + 1, updated_at = $2, revoked_at = $2
-		WHERE source_grant_id = $1::uuid AND state IN ('active', 'inaccessible')
+		WHERE source_grant_id = $1::uuid AND state = 'active'
 	`, grantID, now); err != nil {
 		return fmt.Errorf("revoke source grant: %w", err)
 	} else if command.RowsAffected() != 1 {
@@ -632,10 +632,10 @@ func (repository *Repository) authorizeSelection(ctx context.Context, transactio
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = binding.library_id
 		 AND membership.user_id = $2::uuid
-		WHERE binding.source_binding_id = $1::uuid AND binding.state IN ('active', 'inaccessible')
+		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
 		  AND membership.state = 'active'
 		  AND (binding.kind = 'local_readonly' OR (
-			binding.kind = 'nextcloud_dav' AND source_grant.state IN ('active', 'inaccessible')
+			binding.kind = 'nextcloud_dav' AND source_grant.state = 'active'
 			AND connector.user_id = $2::uuid AND connector.state = 'active'
 			AND EXISTS (
 				SELECT 1 FROM carlina.connector_credentials AS credential
@@ -1343,7 +1343,7 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 		UPDATE carlina.source_bindings
 		SET active_policy_id = $2::uuid, selection_generation = $3,
 			activated_at = $4, updated_at = $4
-		WHERE source_binding_id = $1::uuid AND state IN ('active', 'inaccessible')
+		WHERE source_binding_id = $1::uuid AND state = 'active'
 		  AND active_policy_id = $5::uuid AND selection_generation = $6
 	`, authorization.SourceBindingID, policy.ID, newGeneration, now,
 		authorization.ActivePolicyID, authorization.SelectionGeneration)
@@ -1356,7 +1356,7 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_bindings
 		SET authority_revision = authority_revision + 1, updated_at = $2
-		WHERE source_binding_id = $1::uuid AND state IN ('active', 'inaccessible')
+		WHERE source_binding_id = $1::uuid AND state = 'active'
 	`, authorization.SourceBindingID, now); err != nil {
 		return selectionAuthorization{}, fmt.Errorf("advance source authority after selection activation: %w", err)
 	}
@@ -1364,7 +1364,7 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_grants
 			SET grant_revision = grant_revision + 1, updated_at = $2
-			WHERE source_grant_id = $1::uuid AND state IN ('active', 'inaccessible')
+			WHERE source_grant_id = $1::uuid AND state = 'active'
 		`, authorization.GrantID, now); err != nil {
 			return selectionAuthorization{}, fmt.Errorf("advance DAV source authority after selection activation: %w", err)
 		}

@@ -506,7 +506,7 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 			updated_at = $2, revoked_at = $2
 		FROM carlina.connector_accounts AS c
 		WHERE g.connector_account_id = c.connector_account_id
-		  AND c.user_id = $1::uuid AND g.state IN ('active', 'inaccessible')`, targetUserID, now); err != nil {
+		  AND c.user_id = $1::uuid AND g.state = 'active'`, targetUserID, now); err != nil {
 		return fmt.Errorf("revoke disabled user source grants: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
@@ -1142,7 +1142,7 @@ func lockCanonicalNextcloudSourceBindings(ctx context.Context, transaction pgx.T
 		JOIN carlina.connector_accounts AS connector
 		  ON connector.connector_account_id = source_grant.connector_account_id
 		WHERE connector.user_id = $1::uuid
-		  AND source_grant.state IN ('active', 'inaccessible')
+		  AND source_grant.state = 'active'
 		  AND ($2::uuid IS NULL OR source_grant.library_id = $2::uuid)
 		  AND binding.kind = 'nextcloud_dav'
 		ORDER BY binding.source_binding_id

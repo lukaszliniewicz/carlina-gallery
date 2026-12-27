@@ -931,7 +931,7 @@ func (repository *Repository) revokeNextcloudConnectorOnce(ctx context.Context, 
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_grants
 		SET state = 'revoked', revoked_at = $2, updated_at = $2, grant_revision = grant_revision + 1
-		WHERE connector_account_id = $1::uuid AND state IN ('active', 'inaccessible')`, connectorID, now); err != nil {
+		WHERE connector_account_id = $1::uuid AND state = 'active'`, connectorID, now); err != nil {
 		return fmt.Errorf("revoke Nextcloud source grants: %w", err)
 	}
 	if err := insertAudit(ctx, transaction, session.User.ID, session.ID, "connector.nextcloud_revoked",

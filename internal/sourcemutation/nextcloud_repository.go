@@ -86,7 +86,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		  ))
 		  AND so.etag IS NOT NULL AND so.content_length IS NOT NULL AND so.media_type IS NOT NULL
 		  AND (so.handled_version<>so.version) IS NOT TRUE
-		  AND sb.state='active' AND sb.runtime_available AND sg.state='active' AND sg.grant_revision=sb.authority_revision
+		  AND sb.state='active' AND sg.state='active' AND sg.grant_revision=sb.authority_revision
 		  AND sd.action='include' AND ca.user_id=$4::uuid AND ca.state='active' AND ca.server_url=`+nextcloudsettings.SavedAddressSQL+`
 		  AND owner_user.state='active' AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor')
 		  AND actor_user.state='active' AND actor_membership.state='active' AND actor_membership.role IN ('owner','manager','contributor')

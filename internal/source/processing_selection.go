@@ -76,7 +76,7 @@ func (repository *Repository) lockProcessingSelection(ctx context.Context, tx pg
 		err = tx.QueryRow(ctx, `SELECT TRUE FROM carlina.source_grants source_grant
 			JOIN carlina.connector_accounts connector ON connector.connector_account_id=source_grant.connector_account_id
 			WHERE source_grant.source_grant_id=$1::uuid AND source_grant.library_id=$2::uuid
-			AND source_grant.state IN ('active','inaccessible') AND connector.user_id=$3::uuid AND connector.state='active'
+			AND source_grant.state = 'active' AND connector.user_id=$3::uuid AND connector.state='active'
 			FOR SHARE OF source_grant, connector`, grantID, libraryID, session.User.ID).Scan(&live)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return selectionAuthorization{}, ErrForbidden

@@ -18,7 +18,7 @@ type embeddingSourceScope struct {
 // These checks describe live enrollment, never a folder selection decision.
 const embeddingLiveBindingSQL = `binding.state='active' AND binding.authority_revision>0
  AND binding.selection_generation>0 AND binding.active_policy_id IS NOT NULL
- AND ((binding.kind='local_readonly' AND binding.runtime_available AND EXISTS (
+ AND ((binding.kind='local_readonly' AND EXISTS (
  SELECT 1 FROM carlina.users creator JOIN carlina.library_memberships member ON member.user_id=creator.user_id
  WHERE creator.user_id=binding.created_by AND creator.state='active' AND member.library_id=binding.library_id
  AND member.state='active' AND member.role IN ('owner','manager','contributor')))

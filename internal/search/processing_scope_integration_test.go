@@ -350,9 +350,9 @@ func TestEmbeddingProcessingScopesPostgreSQL(t *testing.T) {
 			t.Fatalf("owner local approval: %v", err)
 		}
 		cancelProcessingRun(t, ctx, work, run)
-		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.source_bindings SET runtime_available=false,authority_revision=authority_revision+1 WHERE source_binding_id=$1::uuid`, bindingID)
+		mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.source_bindings SET state='revoked',authority_revision=authority_revision+1 WHERE source_binding_id=$1::uuid`, bindingID)
 		if _, err := work.repository.CreateRun(ctx, request); !errors.Is(err, ErrForbidden) {
-			t.Fatalf("unavailable local binding approved: %v", err)
+			t.Fatalf("disconnected local binding approved: %v", err)
 		}
 	})
 	t.Run("cross-library sources and source enrollment are exact", func(t *testing.T) {
@@ -537,8 +537,8 @@ func insertEmbeddingLocalBinding(t *testing.T, ctx context.Context, pool *pgxpoo
 	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text,gen_random_uuid()::text`).Scan(&bindingID, &policyID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_bindings(source_binding_id,library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,runtime_available)
- VALUES($1::uuid,$2::uuid,'local_readonly','synthetic-local','/chosen','active',$3::uuid,1,$4::uuid,'synthetic-test',true)`, bindingID, work.fixture.LibraryID, policyID, work.fixture.UserID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_bindings(source_binding_id,library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance)
+ VALUES($1::uuid,$2::uuid,'local_readonly','synthetic-local','/chosen','active',$3::uuid,1,$4::uuid,'synthetic-test')`, bindingID, work.fixture.LibraryID, policyID, work.fixture.UserID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_selection_policies(policy_id,source_binding_id,version,name,default_action,case_mode,definition_digest,created_by)

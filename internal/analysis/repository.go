@@ -135,7 +135,7 @@ func readSource(ctx context.Context, tx pgx.Tx, user, library, id string) (appro
 	}
 	switch s.Kind {
 	case "local_readonly":
-		e = require(ctx, tx, `SELECT TRUE FROM carlina.library_memberships m JOIN carlina.source_bindings b ON b.library_id=m.library_id WHERE b.source_binding_id=$1::uuid AND m.user_id=$2::uuid AND m.state='active' AND m.role='owner' AND b.runtime_available FOR SHARE OF m`, id, user)
+		e = require(ctx, tx, `SELECT TRUE FROM carlina.library_memberships m JOIN carlina.source_bindings b ON b.library_id=m.library_id WHERE b.source_binding_id=$1::uuid AND m.user_id=$2::uuid AND m.state='active' AND m.role='owner' FOR SHARE OF m`, id, user)
 	case "nextcloud_dav":
 		e = tx.QueryRow(ctx, `SELECT g.grant_revision,c.connector_account_id::text FROM carlina.source_grants g JOIN carlina.connector_accounts c ON c.connector_account_id=g.connector_account_id WHERE g.source_grant_id=$1::uuid AND g.library_id=$2::uuid AND g.state='active' AND c.state='active' AND c.user_id=$3::uuid FOR SHARE OF g,c`, s.GrantID, library, user).Scan(&s.GrantRevision, &s.ConnectorID)
 	default:
