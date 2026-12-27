@@ -27,7 +27,7 @@ const listed = `
 		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at,
 		COALESCE(correction.captured_local, revision.captured_local, revision.name_date, file.taken_at,
 			asset.created_at AT TIME ZONE 'UTC' - interval '2000 years') AS taken_at,
-		CASE WHEN correction.captured_local IS NOT NULL THEN 'correction'
+		CASE WHEN correction.captured_local IS NOT NULL THEN CASE WHEN correction.day_only THEN 'corrected day' ELSE 'correction' END
 			WHEN revision.captured_local IS NOT NULL THEN 'camera'
 			WHEN revision.name_date IS NOT NULL THEN CASE WHEN revision.name_date_is_day THEN 'day in name' ELSE 'name' END
 			WHEN file.taken_at IS NOT NULL THEN 'file'
@@ -65,17 +65,17 @@ const refreshLimit = 1000
 // Refresh brings the list up to date with some photos. Whoever changes anything
 // that the list depends on calls it in the same transaction, after the change.
 func Refresh(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
-	return refresh(ctx, transaction, `SELECT unnest($1::uuid[]) AS asset_id`, assetIDs)
+	return refresh(ctx, transaction, `asset_id = ANY($1::uuid[])`, assetIDs)
 }
 
 // RefreshFiles is Refresh for the photos of some files.
 func RefreshFiles(ctx context.Context, transaction pgx.Tx, fileIDs []string) error {
-	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_object_id = ANY($1::uuid[])`, fileIDs)
+	return refresh(ctx, transaction, `asset_id IN (SELECT asset_id FROM carlina.source_assets WHERE source_object_id = ANY($1::uuid[]))`, fileIDs)
 }
 
 // RefreshSources is Refresh for all photos of some sources.
 func RefreshSources(ctx context.Context, transaction pgx.Tx, sourceIDs []string) error {
-	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_binding_id = ANY($1::uuid[])`, sourceIDs)
+	return refresh(ctx, transaction, `asset_id IN (SELECT asset_id FROM carlina.source_assets WHERE source_binding_id = ANY($1::uuid[]))`, sourceIDs)
 }
 
 func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []string) error {
@@ -84,22 +84,26 @@ func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []strin
 	}
 	// Two transactions can change different things about one photo. With this lock
 	// the second one waits, and then sees what the first one has changed.
-	if _, err := transaction.Exec(ctx, `
-		SELECT FROM carlina.assets WHERE asset_id IN (`+chosen+`) ORDER BY asset_id FOR NO KEY UPDATE`, ids); err != nil {
+	rows, _ := transaction.Query(ctx, `
+		SELECT asset_id::text FROM carlina.assets WHERE `+chosen+` ORDER BY asset_id FOR NO KEY UPDATE`, ids)
+	assetIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return fmt.Errorf("lock photos for their list: %w", err)
 	}
+	// PostgreSQL keeps the order of this many joins. With the IDs themselves it
+	// begins with these photos, and with a subquery it would read all there are.
 	if _, err := transaction.Exec(ctx, `
-		WITH chosen AS MATERIALIZED (`+chosen+`), wanted AS MATERIALIZED (
-			`+listed+` AND asset.asset_id IN (SELECT asset_id FROM chosen)
+		WITH wanted AS MATERIALIZED (
+			`+listed+` AND asset.asset_id = ANY($1::uuid[])
 		), gone AS (
-			DELETE FROM carlina.listed_photos
-			WHERE asset_id IN (SELECT asset_id FROM chosen EXCEPT SELECT asset_id FROM wanted)
+			DELETE FROM carlina.listed_photos AS photo
+			WHERE asset_id = ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM wanted WHERE wanted.asset_id = photo.asset_id)
 		)
 		INSERT INTO carlina.listed_photos AS photo (`+columns+`)
 		SELECT * FROM wanted
 		ON CONFLICT (asset_id) DO UPDATE
 		SET (`+columns+`) = ROW (EXCLUDED.*)
-		WHERE photo IS DISTINCT FROM EXCLUDED`, ids); err != nil {
+		WHERE photo IS DISTINCT FROM EXCLUDED`, assetIDs); err != nil {
 		return fmt.Errorf("bring the list of photos up to date: %w", err)
 	}
 	return nil
