@@ -3,13 +3,12 @@ package analysis
 import (
 	"context"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
 
-// DirectRuntimeResolver resolves the existing activated provider account.
-// Direct execution does not create a second credential store or queue.
-type DirectRuntimeResolver interface {
-	Resolve(context.Context) (runtimeconfig.Snapshot, error)
+// ConnectedProviders returns the AI providers that can be used now.
+type ConnectedProviders interface {
+	Registry(context.Context) (*providers.Registry, error)
 }
 
 type DirectProvider struct {

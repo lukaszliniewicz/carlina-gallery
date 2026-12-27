@@ -168,7 +168,7 @@ func authorize(ctx context.Context, tx pgx.Tx, actor Actor) (grant, error) {
 	var g grant
 	var encoded []byte
 	if actor.direct != nil {
-		if err := lockDirectRuntime(ctx, tx, actor); err != nil {
+		if err := lockDirectProvider(ctx, tx, actor); err != nil {
 			return g, err
 		}
 	}

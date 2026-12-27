@@ -1,10 +1,8 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,10 +14,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 func TestRunStopsCleanlyWhenContextIsCancelled(t *testing.T) {
@@ -200,55 +195,6 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 	}
 }
 
-func TestUnusableSearchSettingsDoNotStopTheGallery(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name       string
-		err        error
-		wantActive bool
-		wantLog    string
-	}{
-		{name: "working", wantActive: true},
-		{name: "not set up", err: fmt.Errorf("wrapped: %w", settings.ErrInactive)},
-		{name: "changed adapters", err: runtimeconfig.ErrRevalidationRequired, wantLog: "checked and activated again"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			var log bytes.Buffer
-			active := startupRuntimeActive(context.Background(), fakeStartupRuntimeResolver{err: test.err}, slog.New(slog.NewTextHandler(&log, nil)))
-			if active != test.wantActive {
-				t.Fatalf("active = %t, want %t", active, test.wantActive)
-			}
-			if (test.wantLog == "") != (log.Len() == 0) || !strings.Contains(log.String(), test.wantLog) {
-				t.Fatalf("log = %q, want %q", log.String(), test.wantLog)
-			}
-		})
-	}
-}
-
-func TestSemanticRuntimeResolverAcquiresCurrentSnapshotPerCall(t *testing.T) {
-	t.Parallel()
-	firstRegistry := new(providers.Registry)
-	secondRegistry := new(providers.Registry)
-	underlying := &sequenceRuntimeResolver{snapshots: []runtimeconfig.Snapshot{
-		{ActivationGeneration: 1, Registry: firstRegistry},
-		{ActivationGeneration: 2, Registry: secondRegistry},
-	}}
-	resolver := semanticRuntimeResolver{resolver: underlying}
-	first, err := resolver.ResolveTextRuntime(context.Background())
-	if err != nil || first.ActivationGeneration != 1 || first.Embedder != firstRegistry {
-		t.Fatalf("first ResolveTextRuntime() = %+v, %v", first, err)
-	}
-	second, err := resolver.ResolveTextRuntime(context.Background())
-	if err != nil || second.ActivationGeneration != 2 || second.Embedder != secondRegistry {
-		t.Fatalf("second ResolveTextRuntime() = %+v, %v", second, err)
-	}
-	if underlying.calls != 2 {
-		t.Fatalf("underlying resolver calls = %d, want 2", underlying.calls)
-	}
-}
-
 func TestRunSourceWiresEncryptionKeyAndRuntimeSettings(t *testing.T) {
 	t.Parallel()
 
@@ -299,11 +245,6 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 		"settings.NewRepository(",
 		"identity.NewWithOptions(",
 	)
-}
-
-type fakeStartupRuntimeResolver struct {
-	snapshot runtimeconfig.Snapshot
-	err      error
 }
 
 type fakePlacesResultScopeCleaner struct {
@@ -369,24 +310,6 @@ func assertSourceOrder(t *testing.T, source string, calls ...string) {
 	}
 }
 
-func (resolver fakeStartupRuntimeResolver) Resolve(context.Context) (runtimeconfig.Snapshot, error) {
-	return resolver.snapshot, resolver.err
-}
-
-type sequenceRuntimeResolver struct {
-	snapshots []runtimeconfig.Snapshot
-	calls     int
-}
-
-func (resolver *sequenceRuntimeResolver) Resolve(context.Context) (runtimeconfig.Snapshot, error) {
-	if resolver.calls >= len(resolver.snapshots) {
-		return runtimeconfig.Snapshot{}, errors.New("unexpected runtime resolution")
-	}
-	snapshot := resolver.snapshots[resolver.calls]
-	resolver.calls++
-	return snapshot, nil
-}
-
 type fakeEmbeddingProbeRepository struct {
 	listCalls   int
 	recordCalls int
@@ -397,8 +320,8 @@ func (repository *fakeEmbeddingProbeRepository) ListSpaces(context.Context) ([]s
 	return nil, nil
 }
 
-func (repository *fakeEmbeddingProbeRepository) RecordSpaceProbe(context.Context, int64,
-	string, string, string, bool,
+func (repository *fakeEmbeddingProbeRepository) RecordSpaceProbe(context.Context,
+	string, string, string, string,
 ) error {
 	repository.recordCalls++
 	return nil

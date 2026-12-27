@@ -37,13 +37,13 @@ func TestRetainedIndexRemovalSerializesActivation(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	providerDigest, definitionDigest := hexDigest("retained-provider:"+suffix), hexDigest("retained-definition:"+suffix)
 	fixture := insertEmbeddingFixture(t, ctx, pool, suffix)
-	spaces, err := repo.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{
+	spaces, err := saveTestProviders(ctx, repo, []ProviderDefinition{{
 		Key: "retained." + suffix, Kind: ProviderOpenAIMultimodal, DisplayName: "Synthetic multimodal profile", ConfigDigest: providerDigest, Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 	}}, []SpaceDefinition{{ProviderKey: "retained." + suffix, Key: "retained-space." + suffix, Version: 1, DisplayName: "Synthetic image space", ModelID: "synthetic", ModelRevision: "synthetic-v1", Dimension: 128, NativeDimension: 128, AdapterContract: "carlina-openai-multimodal-v1", PreprocessingDigest: strings.Repeat("b", 64), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: definitionDigest}})
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("definitions: %v", err)
 	}
-	if err = repo.RecordSpaceProbe(ctx, 0, spaces[0].ID, providerDigest, definitionDigest, true); err != nil {
+	if err = repo.RecordSpaceProbe(ctx, spaces[0].ID, providerDigest, definitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	current := buildEmbeddingRun(t, ctx, repo, queue, fixture, spaces[0].ID, true)

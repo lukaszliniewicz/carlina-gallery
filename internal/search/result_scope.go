@@ -36,18 +36,18 @@ type ResultScopeRepository struct {
 		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	}
 	repository     *Repository
-	runtime        TextRuntimeResolver
+	embedder       TextEmbedder
 	now            func() time.Time
 	creationBudget time.Duration
 }
 
 func NewResultScopeRepository(pool interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}, repository *Repository, runtime TextRuntimeResolver) (*ResultScopeRepository, error) {
-	if pool == nil || repository == nil || runtime == nil {
+}, repository *Repository, embedder TextEmbedder) (*ResultScopeRepository, error) {
+	if pool == nil || repository == nil || embedder == nil {
 		return nil, fmt.Errorf("search result scope repository dependencies are required")
 	}
-	return &ResultScopeRepository{pool: pool, repository: repository, runtime: runtime, now: time.Now, creationBudget: resultScopeCreationBudget}, nil
+	return &ResultScopeRepository{pool: pool, repository: repository, embedder: embedder, now: time.Now, creationBudget: resultScopeCreationBudget}, nil
 }
 
 func (r *ResultScopeRepository) CreateResultScope(ctx context.Context, input ResultScopeCreateInput) (ResultScope, error) {
@@ -80,35 +80,24 @@ func (r *ResultScopeRepository) CreateResultScope(ctx context.Context, input Res
 		if err := creationCtx.Err(); err != nil {
 			return ResultScope{}, resultScopeCreationContextError(ctx, err)
 		}
-		// Provider resolution and embedding deliberately inherit the caller's
-		// request timeout. They are not database serialization contention and
-		// must not be preempted by the short publication retry budget.
-		runtime, resolveErr := r.runtime.ResolveTextRuntime(creationCtx)
-		if resolveErr != nil || runtime.ActivationGeneration < 1 || runtime.Embedder == nil {
-			if resolveErr != nil {
-				if creationCtx.Err() != nil {
-					return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
-				}
-				return ResultScope{}, resolveErr
-			}
-			return ResultScope{}, ErrEmbeddingUnavailable
-		}
-		prepared, prepareErr := r.prepareCandidates(creationCtx, actor.UserID, query, options, runtime)
+		// Embedding the query deliberately inherits the caller's request
+		// timeout. It is not database serialization contention and must not be
+		// preempted by the short publication retry budget.
+		prepared, prepareErr := r.prepareCandidates(creationCtx, actor.UserID, query, options)
 		if prepareErr != nil {
 			if creationCtx.Err() != nil {
 				return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
 			}
 			return ResultScope{}, prepareErr
 		}
-		result, createErr := r.publishPrepared(creationCtx, actor, selector, options, runtime, prepared)
+		result, createErr := r.publishPrepared(creationCtx, actor, selector, options, prepared)
 		prepared.clear()
 		if createErr == nil {
 			return result, nil
 		}
 		if errors.Is(createErr, ErrProviderConfigChanged) {
-			// A runtime activation or binding changed while publication was
-			// fenced. Reacquire a current runtime and fresh vectors under the
-			// caller context; never reuse a vector across that identity change.
+			// A provider or binding changed since the query was embedded. Embed
+			// it again: a vector never outlives the provider it came from.
 			if creationCtx.Err() != nil {
 				return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
 			}
@@ -131,11 +120,11 @@ func resultScopeCreationContextError(caller context.Context, _ error) error {
 // publishPrepared confines the small retry budget to serializable PostgreSQL
 // publication. A 40001 repeats only the database work against the already
 // prepared immutable binding/vector set; it never calls an external provider.
-func (r *ResultScopeRepository) publishPrepared(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, runtime TextRuntime, prepared preparedSearchCandidates) (ResultScope, error) {
+func (r *ResultScopeRepository) publishPrepared(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, prepared preparedSearchCandidates) (ResultScope, error) {
 	publicationCtx, cancel := context.WithTimeout(ctx, resultScopeSerializationBudget)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
-		result, err := r.createOnce(publicationCtx, actor, selector, options, runtime, prepared)
+		result, err := r.createOnce(publicationCtx, actor, selector, options, prepared)
 		if err == nil {
 			return result, nil
 		}
@@ -168,7 +157,7 @@ func normalizeResultScopeOptions(options SearchOptions) (SearchOptions, error) {
 	return options, nil
 }
 
-func (r *ResultScopeRepository) createOnce(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, runtime TextRuntime, prepared preparedSearchCandidates) (ResultScope, error) {
+func (r *ResultScopeRepository) createOnce(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, prepared preparedSearchCandidates) (ResultScope, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return ResultScope{}, fmt.Errorf("begin search result scope: %w", err)
@@ -192,14 +181,6 @@ func (r *ResultScopeRepository) createOnce(ctx context.Context, actor ResultScop
 	if active >= maximumActiveResultScopesPerSession {
 		return ResultScope{}, ErrResultScopeUnavailable
 	}
-	// Lock the installation witness before any provider/run lookup. Runtime
-	// activation takes installation FOR UPDATE before changing those rows, so
-	// this preserves the canonical lock order and prevents a stale embedder
-	// from publishing a fresh result scope across a cutover.
-	if err := lockRuntimeActivationGenerationTx(ctx, tx, runtime.ActivationGeneration); err != nil {
-		return ResultScope{}, err
-	}
-
 	scopes, err := activeScopesInTransaction(ctx, tx, actor.UserID, options)
 	if err != nil {
 		return ResultScope{}, err
@@ -221,13 +202,13 @@ func (r *ResultScopeRepository) createOnce(ctx context.Context, actor ResultScop
 	}
 	var scope ResultScope
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at)
-		SELECT $1,$2,$3::uuid,$4::uuid,$5,LEAST($6, session.idle_expires_at, session.absolute_expires_at)
+		INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
+		SELECT $1,$2::uuid,$3::uuid,$4,LEAST($5, session.idle_expires_at, session.absolute_expires_at)
 		FROM carlina.sessions AS session JOIN carlina.users AS gallery_user ON gallery_user.user_id=session.user_id
-		WHERE session.session_id=$4::uuid AND session.user_id=$3::uuid AND session.revoked_at IS NULL
-		  AND session.idle_expires_at>$5 AND session.absolute_expires_at>$5
+		WHERE session.session_id=$3::uuid AND session.user_id=$2::uuid AND session.revoked_at IS NULL
+		  AND session.idle_expires_at>$4 AND session.absolute_expires_at>$4
 		  AND session.auth_revision=gallery_user.auth_revision AND gallery_user.state='active'
-		RETURNING result_id::text`, selector, runtime.ActivationGeneration, actor.UserID, actor.SessionID, now, now.Add(ResultScopeTTL)).Scan(&scope.ID); err != nil {
+		RETURNING result_id::text`, selector, actor.UserID, actor.SessionID, now, now.Add(ResultScopeTTL)).Scan(&scope.ID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ResultScope{}, ErrResultScopeUnavailable
 		}
@@ -280,10 +261,10 @@ func (prepared preparedSearchCandidates) clear() {
 
 // prepareCandidates closes its short read transaction before calling the
 // external provider. Result publication later re-reads and exactly compares
-// active binding identities under the activation/session locks, so a runtime
+// active binding identities under the session lock, so a provider
 // or binding change turns into a safe retry rather than holding DB locks while
 // an embedder performs network I/O.
-func (r *ResultScopeRepository) prepareCandidates(ctx context.Context, userID, query string, options SearchOptions, runtime TextRuntime) (preparedSearchCandidates, error) {
+func (r *ResultScopeRepository) prepareCandidates(ctx context.Context, userID, query string, options SearchOptions) (preparedSearchCandidates, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return preparedSearchCandidates{}, fmt.Errorf("begin search result preparation: %w", err)
@@ -306,7 +287,7 @@ func (r *ResultScopeRepository) prepareCandidates(ctx context.Context, userID, q
 	if err := tx.Commit(ctx); err != nil {
 		return preparedSearchCandidates{}, fmt.Errorf("commit search result preparation: %w", err)
 	}
-	vectors, err := prepareResultScopeVectors(ctx, scopes, query, runtime.Embedder)
+	vectors, err := prepareResultScopeVectors(ctx, scopes, query, r.embedder)
 	if err != nil {
 		return preparedSearchCandidates{}, err
 	}

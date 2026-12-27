@@ -82,12 +82,12 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		assertReuseActiveRun(t, ctx, repository, fixture, baseline.ID)
 		for _, job := range assetJobs {
 			payload, input := begin(t, job)
-			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest)
+			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
 			if err != nil || !reused {
 				t.Fatalf("unchanged reuse=%t %v", reused, err)
 			}
 			// A retry after success cannot increment either counter again.
-			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest); reused || err == nil {
+			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); reused || err == nil {
 				t.Fatalf("duplicate publication=%t %v", reused, err)
 			}
 		}
@@ -108,7 +108,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		third, thirdJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
 		for _, job := range thirdJobs {
 			payload, input := begin(t, job)
-			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest); err != nil || !reused {
+			if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); err != nil || !reused {
 				t.Fatalf("third reuse=%t %v", reused, err)
 			}
 		}
@@ -139,7 +139,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 		computed := 0
 		for _, job := range assetJobs {
 			payload, input := begin(t, job)
-			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest)
+			reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				computed++
 				vector := make([]float32, 128)
 				vector[0] = 1
-				if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest, vector); err != nil {
+				if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest, vector); err != nil {
 					t.Fatal(err)
 				}
 			} else if !reused {
@@ -206,7 +206,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 					// using a synthetic current execution witness instead.
 					mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.embedding_run_items SET input_byte_length=input_byte_length+1 WHERE run_id=$1::uuid AND asset_id=$2::uuid`, successor.ID, payload.AssetID)
 				}
-				if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest); err != nil || reused {
+				if reused, err := repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); err != nil || reused {
 					t.Fatalf("ineligible donor %s reused=%t %v", change, reused, err)
 				}
 			}
@@ -224,7 +224,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 			}
 		})
 	}
-	for _, fence := range []string{"lease", "cancelled", "generation", "runtime", "provider", "revision", "focal"} {
+	for _, fence := range []string{"lease", "cancelled", "generation", "provider", "revision", "focal"} {
 		t.Run("current authority "+fence, func(t *testing.T) {
 			fixture, spaceID := fixtureFor(t)
 			buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaceID, false)
@@ -232,7 +232,6 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 			job := assetJobs[0]
 			payload, input := begin(t, job)
 			lease := job.CurrentLease()
-			generation := int64(0)
 			digest := input.Space.ProviderConfigDigest
 			want := ErrRunFenced
 			switch fence {
@@ -245,9 +244,6 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				}
 			case "generation":
 				payload.GenerationToken = "00000000-0000-4000-8000-000000000001"
-			case "runtime":
-				generation = 1
-				want = ErrProviderConfigChanged
 			case "provider":
 				digest = strings.Repeat("0", 64)
 				want = ErrProviderConfigChanged
@@ -258,7 +254,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, payload.AssetID)
 				want = ErrEmbeddingTargetOld
 			}
-			if reused, err := repository.TryReuseAsset(ctx, lease, payload, generation, digest); reused || !errors.Is(err, want) {
+			if reused, err := repository.TryReuseAsset(ctx, lease, payload, digest); reused || !errors.Is(err, want) {
 				t.Fatalf("fence %s=%t %v want %v", fence, reused, err, want)
 			}
 			assertUnpublished(t, run.ID)
@@ -292,7 +288,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 			}
 			if withdrawal == "source revocation" {
 				revokeSearchSourceGrant(t, ctx, pool, work.authority.SourceGrantID)
-				if reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest); reused || !errors.Is(err, ErrSourceAuthorityLost) {
+				if reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest); reused || !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("revoked reuse=%t %v", reused, err)
 				}
 			} else {
@@ -307,7 +303,7 @@ func TestEmbeddingInputReusePostgreSQL(t *testing.T) {
 				advanceEmbeddingPurposeTx(t, ctx, writer, work, "")
 				done := make(chan error, 1)
 				go func() {
-					reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest)
+					reused, err := work.repository.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
 					if reused {
 						done <- errors.New("stale purpose reused")
 					} else {

@@ -3,10 +3,12 @@ package runtimeconfig
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -131,6 +133,34 @@ func (resolver *Resolver) Resolve(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("%w: %w", ErrResolutionFailed, err)
 	}
 	return resolved, nil
+}
+
+// Registry returns the providers that can be used now, none if nothing is
+// activated.
+func (resolver *Resolver) Registry(ctx context.Context) (*providers.Registry, error) {
+	snapshot, err := resolver.Resolve(ctx)
+	if errors.Is(err, settings.ErrInactive) {
+		return &providers.Registry{}, nil
+	}
+	return snapshot.Registry, err
+}
+
+// EmbedText turns a query into a vector with the providers as they are now.
+func (resolver *Resolver) EmbedText(ctx context.Context, space search.Space, text string) ([]float32, error) {
+	registry, err := resolver.Registry(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", search.ErrEmbeddingUnavailable, err)
+	}
+	return registry.EmbedText(ctx, space, text)
+}
+
+// EmbedImage turns a photo into a vector with the providers as they are now.
+func (resolver *Resolver) EmbedImage(ctx context.Context, space search.Space, mediaType string, data []byte) ([]float32, error) {
+	registry, err := resolver.Registry(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", search.ErrEmbeddingUnavailable, err)
+	}
+	return registry.EmbedImage(ctx, space, mediaType, data)
 }
 
 // installSnapshot prevents a slow resolver that started before a newer

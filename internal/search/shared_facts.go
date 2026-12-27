@@ -10,29 +10,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
 
-// A root producer performs no inference. It uses the durable validated runtime
-// head, captured under the same installation lock as activation/definition sync.
-const sharedFactRuntimeSQL = `(installation.runtime_configuration_activation_generation=0 OR (
- installation.embedding_manifest_generation=installation.runtime_configuration_activation_generation
- AND installation.embedding_manifest_digest=installation.runtime_configuration_definition_set_digest
- AND EXISTS(SELECT 1 FROM carlina.runtime_configuration_activations activation
- JOIN carlina.runtime_configuration_validations validation ON validation.validation_id=activation.validation_id
- AND validation.revision_id=activation.revision_id AND validation.revision_digest=activation.revision_digest
- AND validation.secret_material_set_digest=activation.secret_material_set_digest
- AND validation.definition_set_digest=activation.definition_set_digest
- WHERE activation.activation_generation=installation.runtime_configuration_activation_generation
- AND activation.revision_id=installation.runtime_configuration_revision_id
- AND activation.revision_digest=installation.runtime_configuration_digest
- AND activation.definition_set_digest=installation.runtime_configuration_definition_set_digest
- AND activation.validation_status='ok' AND validation.status='ok'
- AND validation.adapter_build IS NOT NULL AND length(btrim(validation.adapter_build))>0)))`
-
-type sharedFactRuntime struct {
-	Generation   int64
-	ConfigDigest string
-	Usable       bool
-}
-
 func lockSharedFactLibraryTx(ctx context.Context, tx pgx.Tx, runID string) error {
 	var libraryID string
 	if err := tx.QueryRow(ctx, `SELECT library_id::text FROM carlina.embedding_runs WHERE run_id=$1::uuid`, runID).Scan(&libraryID); errors.Is(err, pgx.ErrNoRows) {
@@ -43,18 +20,18 @@ func lockSharedFactLibraryTx(ctx context.Context, tx pgx.Tx, runID string) error
 	return lockCPUMaintenanceLibraryTx(ctx, tx, libraryID)
 }
 
-func lockSharedFactRuntimeTx(ctx context.Context, tx pgx.Tx, runID string) (sharedFactRuntime, error) {
-	var runtime sharedFactRuntime
-	err := tx.QueryRow(ctx, `SELECT installation.runtime_configuration_activation_generation,provider.config_digest,
- provider.state='active' AND space.state='active' AND `+sharedFactRuntimeSQL+`
+// lockSharedFactProviderTx reports whether vectors that already exist can be
+// taken over for this run, which the provider has to work for.
+func lockSharedFactProviderTx(ctx context.Context, tx pgx.Tx, runID string) (bool, error) {
+	var usable bool
+	err := tx.QueryRow(ctx, `SELECT provider.state='active' AND space.state='active'
  FROM carlina.embedding_runs run JOIN carlina.embedding_spaces space ON space.space_id=run.space_id
  JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id
- CROSS JOIN carlina.installation installation WHERE run.run_id=$1::uuid AND installation.singleton
- FOR SHARE OF provider,space`, runID).Scan(&runtime.Generation, &runtime.ConfigDigest, &runtime.Usable)
+ WHERE run.run_id=$1::uuid FOR SHARE OF provider,space`, runID).Scan(&usable)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return runtime, ErrRunFenced
+		return false, ErrRunFenced
 	}
-	return runtime, err
+	return usable, err
 }
 
 func requireBuildLeaseTx(ctx context.Context, tx pgx.Tx, lease jobs.Lease, payload RunPayload) error {
@@ -150,7 +127,7 @@ func loadExpansionFactsTx(ctx context.Context, tx pgx.Tx, run managedRun, target
 	return facts, err
 }
 
-func publishExpansionFactsTx(ctx context.Context, tx pgx.Tx, run managedRun, lease jobs.Lease, runtime sharedFactRuntime, facts []expansionFact) (int, error) {
+func publishExpansionFactsTx(ctx context.Context, tx pgx.Tx, run managedRun, lease jobs.Lease, facts []expansionFact) (int, error) {
 	if len(facts) == 0 {
 		return 0, nil
 	}
@@ -195,11 +172,11 @@ func publishExpansionFactsTx(ctx context.Context, tx pgx.Tx, run managedRun, lea
 		return 0, ErrRunFenced
 	}
 	command, err = tx.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
- SELECT item.run_id,item.library_id,item.space_id,item.asset_id,item.revision_id,(SELECT dimension FROM carlina.embedding_runs WHERE run_id=$1::uuid),input.fact_id,$3::uuid,$4::uuid,$5,input.sha,input.length,input.focal,input.donor
- FROM unnest($6::uuid[],$7::uuid[],$8::uuid[],$9::character(64)[],$10::bigint[],$11::bigint[]) input(asset_id,fact_id,donor,sha,length,focal)
+ publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
+ SELECT item.run_id,item.library_id,item.space_id,item.asset_id,item.revision_id,(SELECT dimension FROM carlina.embedding_runs WHERE run_id=$1::uuid),input.fact_id,$3::uuid,$4::uuid,input.sha,input.length,input.focal,input.donor
+ FROM unnest($5::uuid[],$6::uuid[],$7::uuid[],$8::character(64)[],$9::bigint[],$10::bigint[]) input(asset_id,fact_id,donor,sha,length,focal)
  JOIN carlina.embedding_run_items item ON item.run_id=$1::uuid AND item.asset_id=input.asset_id
- WHERE item.generation_token=$2::uuid AND item.state='pending' AND item.job_id IS NULL`, run.ID, run.GenerationToken, lease.JobID, lease.Token, runtime.Generation, ids, factIDs, donors, shas, lengths, focals)
+ WHERE item.generation_token=$2::uuid AND item.state='pending' AND item.job_id IS NULL`, run.ID, run.GenerationToken, lease.JobID, lease.Token, ids, factIDs, donors, shas, lengths, focals)
 	// Dimension comes from the immutable run; avoid any vector read or copy.
 	if err != nil {
 		return 0, fmt.Errorf("publish shared embedding batch: %w", err)

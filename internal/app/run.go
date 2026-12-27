@@ -219,7 +219,11 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if resolverErr != nil {
 			return fmt.Errorf("prepare active embedding runtime: %w", resolverErr)
 		}
-		semanticRuntimeActive := startupRuntimeActive(ctx, runtimeResolver, logger)
+		// Settings that cannot be used must not keep the gallery from starting: an
+		// administrator can put them right in the running app.
+		if _, err := runtimeResolver.Registry(ctx); err != nil {
+			logger.Error("search by meaning is off because its settings cannot be used", "error", err)
+		}
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
 		if catalogErr != nil {
@@ -317,30 +321,17 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if searchErr != nil {
 			return fmt.Errorf("prepare runtime settings service: %w", searchErr)
 		}
-		if semanticRuntimeActive {
-			spaces, searchErr := searchRepository.ListSpaces(ctx)
-			if searchErr != nil {
-				return fmt.Errorf("list active embedding spaces: %w", searchErr)
-			}
-			spaceIDs := make([]string, 0, len(spaces))
-			for _, space := range spaces {
-				spaceIDs = append(spaceIDs, space.ID)
-			}
-			// Health is intentionally fail-closed across an API-process restart.
-			// Remote canaries run asynchronously so a slow provider cannot delay
-			// the HTTP listener.
-			if searchErr = searchRepository.MarkSpacesUnverified(ctx, spaceIDs); searchErr != nil {
-				return fmt.Errorf("reset embedding provider health: %w", searchErr)
-			}
+		// Health is intentionally fail-closed across an API-process restart. The
+		// checks run asynchronously so a slow provider cannot delay the listener.
+		if searchErr = searchRepository.MarkSpacesUnverified(ctx); searchErr != nil {
+			return fmt.Errorf("reset embedding provider health: %w", searchErr)
 		}
-		semanticSearchService, searchErr = search.NewService(searchRepository,
-			semanticRuntimeResolver{resolver: runtimeResolver})
+		semanticSearchService, searchErr = search.NewService(searchRepository, runtimeResolver)
 		if searchErr != nil {
 			return fmt.Errorf("prepare semantic-search service: %w", searchErr)
 		}
 		embeddingRuntimeResolver = runtimeResolver
-		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository,
-			semanticRuntimeResolver{resolver: runtimeResolver})
+		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository, runtimeResolver)
 		if resultErr != nil {
 			return fmt.Errorf("prepare Search result repository: %w", resultErr)
 		}
@@ -597,7 +588,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 type embeddingProbeRepository interface {
 	ListSpaces(context.Context) ([]search.Space, error)
-	RecordSpaceProbe(context.Context, int64, string, string, string, bool) error
+	RecordSpaceProbe(context.Context, string, string, string, string) error
 }
 
 func probeEmbeddingProviderSnapshot(ctx context.Context, repository embeddingProbeRepository,
@@ -613,16 +604,17 @@ func probeEmbeddingProviderSnapshot(ctx context.Context, repository embeddingPro
 		space := space
 		group.Go(func() error {
 			result := snapshot.Registry.Probe(groupContext, space)
+			problem := ""
 			if result.Healthy {
 				logger.Debug("embedding provider probe succeeded", "provider", result.ProviderKey,
 					"kind", result.Kind, "dimension", result.Dimension, "latency_ms", result.LatencyMS)
 			} else {
+				problem = "provider_failed"
 				logger.Warn("embedding provider probe failed", "provider", result.ProviderKey,
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}
-			return repository.RecordSpaceProbe(groupContext, snapshot.ActivationGeneration, space.ID,
-				result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest,
-				result.Healthy)
+			return repository.RecordSpaceProbe(groupContext, space.ID,
+				result.ObservedProviderConfigDigest, result.ObservedSpaceDefinitionDigest, problem)
 		})
 	}
 	return group.Wait()
@@ -687,8 +679,8 @@ func logEmbeddingProbeCycleError(ctx context.Context, logger *slog.Logger, err e
 	if err == nil || ctx.Err() != nil {
 		return
 	}
-	if errors.Is(err, search.ErrProviderConfigChanged) {
-		logger.Debug("embedding provider health cycle crossed a runtime activation")
+	if errors.Is(err, search.ErrConflict) {
+		logger.Debug("an embedding provider was changed during its health cycle")
 	} else {
 		logger.Error("embedding provider health cycle failed", "error", err)
 	}
@@ -893,30 +885,4 @@ func runManagedPurgeCleanupLoop(ctx context.Context, cleaner managedPurgeConfirm
 // without making resolver implementation details part of app's public API.
 type startupRuntimeResolver interface {
 	Resolve(context.Context) (runtimeconfig.Snapshot, error)
-}
-
-type semanticRuntimeResolver struct {
-	resolver startupRuntimeResolver
-}
-
-func (resolver semanticRuntimeResolver) ResolveTextRuntime(ctx context.Context) (search.TextRuntime, error) {
-	if resolver.resolver == nil {
-		return search.TextRuntime{}, search.ErrEmbeddingUnavailable
-	}
-	snapshot, err := resolver.resolver.Resolve(ctx)
-	if err != nil || snapshot.ActivationGeneration < 1 || snapshot.Registry == nil {
-		return search.TextRuntime{}, search.ErrEmbeddingUnavailable
-	}
-	return search.TextRuntime{ActivationGeneration: snapshot.ActivationGeneration, Embedder: snapshot.Registry}, nil
-}
-
-// startupRuntimeActive reports whether search by meaning can work now. Settings
-// that cannot be used must not keep the gallery from starting: the reason is
-// logged and an administrator can put it right in the running app.
-func startupRuntimeActive(ctx context.Context, resolver startupRuntimeResolver, logger *slog.Logger) bool {
-	_, err := resolver.Resolve(ctx)
-	if err != nil && !errors.Is(err, settings.ErrInactive) {
-		logger.Error("search by meaning is off because its settings cannot be used", "error", err)
-	}
-	return err == nil
 }

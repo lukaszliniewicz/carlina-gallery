@@ -234,7 +234,7 @@ func TestSettingsCLIImportActivationAndDatabaseBackedDoctor(t *testing.T) {
 		if err != nil || len(spaces) != 1 {
 			t.Fatalf("ListSpaces() = %+v, %v", spaces, err)
 		}
-		if err := searchRepository.MarkSpacesUnverified(ctx, []string{spaces[0].ID}); err != nil {
+		if err := searchRepository.MarkSpacesUnverified(ctx); err != nil {
 			t.Fatal(err)
 		}
 		assertCLISettingsProbeRefreshesGeneration(t, ctx, searchRepository, hotActivation.ActivationGeneration)

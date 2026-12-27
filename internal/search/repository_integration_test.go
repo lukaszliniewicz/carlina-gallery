@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -447,8 +446,8 @@ func TestEmbeddingWaitWakesOnDerivativePublication(t *testing.T) {
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		strings.Repeat("8", 64), hexDigest("wait:"+suffix), true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		strings.Repeat("8", 64), hexDigest("wait:"+suffix), ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -655,8 +654,8 @@ func TestEmbeddingWaitFailsForTerminalDerivativeOperationMembers(t *testing.T) {
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		strings.Repeat("8", 64), hexDigest("operation-wait:"+suffix), true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		strings.Repeat("8", 64), hexDigest("operation-wait:"+suffix), ""); err != nil {
 		t.Fatal(err)
 	}
 	// Replace the fixture's ready catalogue artifact with the operation-owned
@@ -810,7 +809,7 @@ func installEmbeddingOperationTestPolicy(t *testing.T, ctx context.Context, pool
 	return policyID, variantID, definitionDigest
 }
 
-func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
+func TestWorkStopsForItsOwnChangedProviderOnly(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -851,8 +850,8 @@ func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
 	if err != nil || len(spaces) != 1 || spaces[0].ProviderConfigDigest != providerA.ConfigDigest {
 		t.Fatalf("SyncDefinitions(A) = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerA.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerA.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	baseline := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, true)
@@ -888,6 +887,19 @@ func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
 	if err != nil || input.Space.ProviderConfigDigest != providerA.ConfigDigest {
 		t.Fatalf("BeginAsset(A) = %+v, %v", input, err)
 	}
+	authorize := func() error {
+		return repository.AuthorizeAssetEgress(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest)
+	}
+	another, anotherSpace := providerA, spaceDefinition
+	another.Key, another.ConfigDigest = "another."+suffix, strings.Repeat("d", 64)
+	anotherSpace.ProviderKey, anotherSpace.DefinitionDigest = another.Key, hexDigest("another:"+suffix)
+	if _, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
+		[]ProviderDefinition{providerA, another}, []SpaceDefinition{spaceDefinition, anotherSpace}); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorize(); err != nil {
+		t.Fatalf("sending a photo after another provider was connected: %v", err)
+	}
 	providerB := providerA
 	providerB.ConfigDigest = strings.Repeat("c", 64)
 	resynced, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
@@ -895,14 +907,17 @@ func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
 	if err != nil || len(resynced) != 1 || resynced[0].ProviderConfigDigest != providerB.ConfigDigest {
 		t.Fatalf("SyncDefinitions(B) = %+v, %v", resynced, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerB.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerB.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
+	}
+	if err := authorize(); !errors.Is(err, ErrProviderConfigChanged) {
+		t.Fatalf("sending a photo to the former destination: %v", err)
 	}
 	vector := make([]float32, 128)
 	vector[0] = 1
 	if err := repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload,
-		0, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
+		input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
 		t.Fatalf("CompleteAsset(A after B) error = %v, want ErrProviderConfigChanged", err)
 	}
 	var stored int
@@ -956,7 +971,7 @@ func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
 		t.Fatalf("BeginAsset(B) = %+v, %v", inputB, err)
 	}
 	if err := repository.CompleteAsset(ctx, reclaimed.CurrentLease(), payload,
-		0, inputB.Space.ProviderConfigDigest, vector); err != nil {
+		inputB.Space.ProviderConfigDigest, vector); err != nil {
 		t.Fatalf("CompleteAsset(B) error = %v", err)
 	}
 	if err := pool.QueryRow(ctx, `
@@ -987,201 +1002,6 @@ func TestEmbeddingProviderConfigDigestFencesCompletion(t *testing.T) {
 	rows.Close()
 	if fmt.Sprint(attemptStatuses) != "[retryable succeeded]" {
 		t.Fatalf("provider handoff attempt statuses = %v", attemptStatuses)
-	}
-}
-
-func TestRuntimeActivationGenerationFencesProviderPublication(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 6, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: 5 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	fixture := insertEmbeddingFixture(t, ctx, pool, "runtime-fence."+suffix)
-	provider := ProviderDefinition{
-		Key: "runtime-fence." + suffix, Kind: ProviderOpenCLIP,
-		DisplayName:  "Runtime fence " + suffix,
-		ConfigDigest: strings.Repeat("a", 64),
-		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	spaceDefinition := SpaceDefinition{
-		ProviderKey: provider.Key, Key: "space." + suffix, Version: 1,
-		DisplayName: "Runtime fence space " + suffix, ModelID: "test-model",
-		ModelRevision: "test-revision", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "test-embedding-v1", PreprocessingDigest: strings.Repeat("b", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
-		DefinitionDigest: hexDigest("runtime-fence:" + suffix),
-	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
-	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
-	}
-	definitionSetDigest, err := DefinitionSetDigest([]ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation1 := nextRuntimeActivationGeneration(t, ctx, pool)
-	activateRuntimeForSearchTest(t, ctx, pool, fixture.UserID, generation1, definitionSetDigest)
-	defer resetRuntimeActivationForSearchTest(t, ctx, pool)
-	if err := repository.RecordSpaceProbe(ctx, generation1, spaces[0].ID,
-		provider.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
-		t.Fatalf("RecordSpaceProbe(generation 1) = %v", err)
-	}
-	_, assetJobs := expandEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, false)
-	var payload AssetPayload
-	if err := json.Unmarshal(assetJobs[0].Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
-	input, err := repository.BeginAsset(ctx, assetJobs[0].CurrentLease(), payload)
-	if err != nil {
-		t.Fatalf("BeginAsset(generation 1) = %v", err)
-	}
-	generation2 := nextRuntimeActivationGeneration(t, ctx, pool)
-	activateRuntimeForSearchTest(t, ctx, pool, fixture.UserID, generation2, definitionSetDigest)
-
-	if err := repository.RecordSpaceProbe(ctx, generation1, spaces[0].ID,
-		provider.ConfigDigest, spaceDefinition.DefinitionDigest, false); !errors.Is(err, ErrProviderConfigChanged) {
-		t.Fatalf("RecordSpaceProbe(stale same-digest generation) = %v, want ErrProviderConfigChanged", err)
-	}
-	var state string
-	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.embedding_spaces WHERE space_id = $1::uuid`, spaces[0].ID).Scan(&state); err != nil {
-		t.Fatal(err)
-	}
-	if state != "active" {
-		t.Fatalf("stale probe changed space state to %q, want active", state)
-	}
-	vector := make([]float32, input.Space.Dimension)
-	vector[0] = 1
-	if err := repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload,
-		generation1, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrProviderConfigChanged) {
-		t.Fatalf("CompleteAsset(stale same-digest generation) = %v, want ErrProviderConfigChanged", err)
-	}
-	var stored int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.asset_embeddings
-		WHERE run_id = $1::uuid AND revision_id = $2::uuid
-	`, payload.RunID, payload.RevisionID).Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored != 0 {
-		t.Fatalf("stale completion persisted %d embeddings", stored)
-	}
-	if err := repository.RecordSpaceProbe(ctx, generation2, spaces[0].ID,
-		provider.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
-		t.Fatalf("RecordSpaceProbe(current generation) = %v", err)
-	}
-	if err := repository.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload,
-		generation2, input.Space.ProviderConfigDigest, vector); err != nil {
-		t.Fatalf("CompleteAsset(current generation) = %v", err)
-	}
-}
-
-func TestRuntimeActivationFenceLocksInstallationBeforeProvider(t *testing.T) {
-	databaseURL := testdb.URL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	pool, err := database.Open(ctx, databaseURL, database.PoolSettings{
-		MaxConnections: 8, MinConnections: 0, ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	jobRepository, err := jobs.New(pool, jobs.Options{LeaseDuration: 5 * time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository, err := NewRepository(pool, jobRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	provider := ProviderDefinition{
-		Key: "runtime-lock-order." + suffix, Kind: ProviderOpenCLIP,
-		DisplayName:  "Runtime lock order " + suffix,
-		ConfigDigest: strings.Repeat("c", 64),
-		Capabilities: json.RawMessage(`{"image":true,"text":true}`),
-	}
-	spaceDefinition := SpaceDefinition{
-		ProviderKey: provider.Key, Key: "space." + suffix, Version: 1,
-		DisplayName: "Runtime lock order space " + suffix, ModelID: "test-model",
-		ModelRevision: "test-revision", Dimension: 128, NativeDimension: 128,
-		AdapterContract: "test-embedding-v1", PreprocessingDigest: strings.Repeat("d", 64),
-		InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
-		DefinitionDigest: hexDigest("runtime-lock-order:" + suffix),
-	}
-	spaces, err := repository.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool),
-		[]ProviderDefinition{provider}, []SpaceDefinition{spaceDefinition})
-	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
-	}
-	providerLock, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = providerLock.Rollback(ctx) }()
-	if _, err := providerLock.Exec(ctx, `
-		SELECT provider_id
-		FROM carlina.embedding_provider_profiles
-		WHERE provider_id = $1::uuid
-		FOR UPDATE
-	`, spaces[0].ProviderID); err != nil {
-		t.Fatalf("lock provider before probe: %v", err)
-	}
-	probeDone := make(chan error, 1)
-	go func() {
-		probeDone <- repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-			provider.ConfigDigest, spaceDefinition.DefinitionDigest, false)
-	}()
-	waitForRuntimeInstallationShareLock(t, ctx, pool)
-	activationDone := make(chan error, 1)
-	go func() {
-		transaction, beginErr := pool.Begin(ctx)
-		if beginErr != nil {
-			activationDone <- beginErr
-			return
-		}
-		defer func() { _ = transaction.Rollback(ctx) }()
-		_, lockErr := transaction.Exec(ctx, `
-			SELECT runtime_configuration_activation_generation
-			FROM carlina.installation
-			WHERE singleton
-			FOR UPDATE
-		`)
-		activationDone <- lockErr
-	}()
-	if err := providerLock.Rollback(ctx); err != nil {
-		t.Fatalf("release provider lock: %v", err)
-	}
-	select {
-	case err := <-probeDone:
-		if err != nil {
-			t.Fatalf("RecordSpaceProbe(lock order) = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("probe did not finish after provider lock release")
-	}
-	select {
-	case err := <-activationDone:
-		if err != nil {
-			t.Fatalf("activation installation lock = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("activation-style installation lock deadlocked behind probe")
 	}
 }
 
@@ -1224,8 +1044,8 @@ func TestEmbeddingCreatorRevocationCancelsBuildingWork(t *testing.T) {
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	var managerID string
@@ -1354,7 +1174,7 @@ func TestEmbeddingCreatorRevocationCancelsBuildingWork(t *testing.T) {
 	vector := make([]float32, 128)
 	vector[0] = 1
 	if err := repository.CompleteAsset(ctx, completeJobs[0].CurrentLease(), completePayload,
-		0, completeInput.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) {
+		completeInput.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) {
 		t.Fatalf("CompleteAsset(after revoke) error = %v, want ErrRunFenced", err)
 	}
 	assertCancelledWithoutVector(completeRun, completePayload)
@@ -1400,8 +1220,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if spaces[0].State != "unavailable" {
 		t.Fatalf("new embedding space state = %q, want unavailable before probe", spaces[0].State)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("RecordSpaceProbe() = %v", err)
 	}
 
@@ -1435,8 +1255,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 			t.Fatalf("begin middle embedding before outage = %+v, %v", input, err)
 		}
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, false); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, "provider_failed"); err != nil {
 		t.Fatalf("make provider unavailable before late old finalization: %v", err)
 	}
 	lastOldVector := make([]float32, 128)
@@ -1446,7 +1266,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		lastOldVector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, lastOldJob.CurrentLease(), lastOldPayload,
-		0, providerDefinition.ConfigDigest, lastOldVector); err != nil {
+		providerDefinition.ConfigDigest, lastOldVector); err != nil {
 		t.Fatalf("complete late old embedding during outage: %v", err)
 	}
 	for index, job := range middleJobs {
@@ -1457,7 +1277,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 			vector[1] = 1
 		}
 		if err := repository.CompleteAsset(ctx, job.CurrentLease(), middlePayloads[index],
-			0, providerDefinition.ConfigDigest, vector); err != nil {
+			providerDefinition.ConfigDigest, vector); err != nil {
 			t.Fatalf("complete middle embedding during outage: %v", err)
 		}
 	}
@@ -1469,8 +1289,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if err != nil || middleRun.State != RunReady || middleRun.Active || !middleRun.ActivateWhenReady {
 		t.Fatalf("middle run ready during outage = %+v, %v", middleRun, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("first health recovery for late old run: %v", err)
 	}
 	active, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
@@ -1500,12 +1320,12 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if complete, _, err := repository.PurgeChunk(ctx, newerPurgeJob.CurrentLease(), newerPurgePayload, 1000); err != nil || !complete {
 		t.Fatalf("purge newer auto run = %t, %v", complete, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, false); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, "provider_failed"); err != nil {
 		t.Fatalf("make provider unavailable after newer purge: %v", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("recover provider after newer purge: %v", err)
 	}
 	if _, err := repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID); !errors.Is(err, ErrNotFound) {
@@ -1528,8 +1348,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if _, err := repository.BeginAsset(ctx, lastRecoveryJob.CurrentLease(), lastRecoveryPayload); err != nil {
 		t.Fatalf("begin final recovery asset: %v", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, false); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, "provider_failed"); err != nil {
 		t.Fatalf("make provider unavailable during finalization: %v", err)
 	}
 	lastVector := make([]float32, 128)
@@ -1539,7 +1359,7 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 		lastVector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, lastRecoveryJob.CurrentLease(),
-		lastRecoveryPayload, 0, providerDefinition.ConfigDigest, lastVector); err != nil {
+		lastRecoveryPayload, providerDefinition.ConfigDigest, lastVector); err != nil {
 		t.Fatalf("complete final recovery asset: %v", err)
 	}
 	recoveryRun, err = repository.GetRun(ctx, fixture.UserID, recoveryRun.ID)
@@ -1558,8 +1378,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	`, fixture.LibraryID, oldRun.ID, spaces[0].ID, fixture.UserID); err != nil {
 		t.Fatalf("write later manual binding: %v", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("recover provider health: %v", err)
 	}
 	active, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
@@ -1727,8 +1547,8 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if alternateID == "" {
 		t.Fatal("second provider space was not listed")
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, alternateID,
-		providerDefinition.ConfigDigest, secondSpaceDefinition.DefinitionDigest, false); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, alternateID,
+		providerDefinition.ConfigDigest, secondSpaceDefinition.DefinitionDigest, "provider_failed"); err != nil {
 		t.Fatalf("RecordSpaceProbe(alternate) = %v", err)
 	}
 	profiles, err := repository.ListProviders(ctx)
@@ -1749,12 +1569,12 @@ func TestEmbeddingRunOrderingFailureRecoveryAndSpaceRetirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("change provider configuration: %v", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); !errors.Is(err, ErrConflict) {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		providerDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale provider probe error = %v, want ErrConflict", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		updatedProviderDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		updatedProviderDefinition.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatalf("current provider probe: %v", err)
 	}
 	providerDefinition = updatedProviderDefinition
@@ -1843,12 +1663,12 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	if spaceAID == "" || spaceBID == "" {
 		t.Fatalf("cross-space IDs = A %q, B %q", spaceAID, spaceBID)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceAID,
-		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceAID,
+		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceBID,
-		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceBID,
+		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1904,24 +1724,24 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	finishDuringOutage := func(scenario recoveryScenario) {
 		t.Helper()
 		if err := repository.CompleteAsset(ctx, scenario.olderCompletion.job.CurrentLease(),
-			scenario.olderCompletion.payload, 0, scenario.olderCompletion.digest,
+			scenario.olderCompletion.payload, scenario.olderCompletion.digest,
 			scenario.olderCompletion.vector); err != nil {
 			t.Fatalf("finish older cross-space run during outage: %v", err)
 		}
 		if err := repository.CompleteAsset(ctx, scenario.newerCompletion.job.CurrentLease(),
-			scenario.newerCompletion.payload, 0, scenario.newerCompletion.digest,
+			scenario.newerCompletion.payload, scenario.newerCompletion.digest,
 			scenario.newerCompletion.vector); err != nil {
 			t.Fatalf("finish newer cross-space run during outage: %v", err)
 		}
 	}
 	setBothUnhealthy := func() {
 		t.Helper()
-		if err := repository.RecordSpaceProbe(ctx, 0, spaceAID,
-			providerDefinition.ConfigDigest, spaceA.DefinitionDigest, false); err != nil {
+		if err := repository.RecordSpaceProbe(ctx, spaceAID,
+			providerDefinition.ConfigDigest, spaceA.DefinitionDigest, "provider_failed"); err != nil {
 			t.Fatal(err)
 		}
-		if err := repository.RecordSpaceProbe(ctx, 0, spaceBID,
-			providerDefinition.ConfigDigest, spaceB.DefinitionDigest, false); err != nil {
+		if err := repository.RecordSpaceProbe(ctx, spaceBID,
+			providerDefinition.ConfigDigest, spaceB.DefinitionDigest, "provider_failed"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1929,24 +1749,24 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	first := prepareScenario(insertEmbeddingFixture(t, ctx, pool, "cross-first."+suffix))
 	setBothUnhealthy()
 	finishDuringOutage(first)
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceAID,
-		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceAID,
+		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	active, err := repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
 	if err != nil || active.RunID != first.olderRun.ID {
 		t.Fatalf("first recovered space binding = %+v, %v", active, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceBID,
-		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceBID,
+		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	active, err = repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
 	if err != nil || active.RunID != first.newerRun.ID {
 		t.Fatalf("newer cross-space run did not replace automatic binding = %+v, %v", active, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceAID,
-		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceAID,
+		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	active, err = repository.ActiveRunForLibrary(ctx, first.fixture.UserID, first.fixture.LibraryID)
@@ -1957,12 +1777,12 @@ func TestEmbeddingCrossSpaceRecoveryIsGenerationOrdered(t *testing.T) {
 	second := prepareScenario(insertEmbeddingFixture(t, ctx, pool, "cross-second."+suffix))
 	setBothUnhealthy()
 	finishDuringOutage(second)
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceBID,
-		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceBID,
+		providerDefinition.ConfigDigest, spaceB.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaceAID,
-		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaceAID,
+		providerDefinition.ConfigDigest, spaceA.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	active, err = repository.ActiveRunForLibrary(ctx, second.fixture.UserID, second.fixture.LibraryID)
@@ -2013,8 +1833,8 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	if err != nil || len(listedSpaces) == 0 {
 		t.Fatalf("ListSpaces() = %+v, %v", listedSpaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		strings.Repeat("a", 64), strings.Repeat("c", 64), true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		strings.Repeat("a", 64), strings.Repeat("c", 64), ""); err != nil {
 		t.Fatalf("RecordSpaceProbe() = %v", err)
 	}
 
@@ -2083,12 +1903,12 @@ func TestEmbeddingRunLifecycleAndExactSearch(t *testing.T) {
 	if err != nil || first.State != RunPurging || first.Active {
 		t.Fatalf("PurgeRun() = %+v, %v", first, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		strings.Repeat("a", 64), strings.Repeat("c", 64), false); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		strings.Repeat("a", 64), strings.Repeat("c", 64), "provider_failed"); err != nil {
 		t.Fatalf("make provider unavailable during purge: %v", err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID,
-		strings.Repeat("a", 64), strings.Repeat("c", 64), true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID,
+		strings.Repeat("a", 64), strings.Repeat("c", 64), ""); err != nil {
 		t.Fatalf("restore provider during purge: %v", err)
 	}
 	scope, err = repository.ActiveRunForLibrary(ctx, fixture.UserID, fixture.LibraryID)
@@ -2189,8 +2009,8 @@ func TestSearchExactRequiresLiveSourceAuthorityForUsersAndAdmins(t *testing.T) {
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID, provider.ConfigDigest,
-		spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest,
+		spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	run := buildEmbeddingRun(t, ctx, repository, jobRepository, fixture, spaces[0].ID, true)
@@ -2349,7 +2169,7 @@ func TestEmbeddingWorkSourceAuthorityFences(t *testing.T) {
 				vector := make([]float32, input.Space.Dimension)
 				vector[0] = 1
 				if err := work.repository.CompleteAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload,
-					0, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrSourceAuthorityLost) {
+					input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrSourceAuthorityLost) {
 					t.Fatalf("CompleteAsset(source after revoke) = %v, want ErrSourceAuthorityLost", err)
 				}
 				if err := work.repository.SkipAsset(ctx, work.sourceJob.CurrentLease(), work.sourcePayload, "source_authority_lost"); err != nil {
@@ -2451,7 +2271,7 @@ func prepareSourceAuthorityEmbeddingWork(t *testing.T, ctx context.Context, pool
 	if err != nil || len(spaces) != 1 {
 		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID, provider.ConfigDigest, spaceDefinition.DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest, spaceDefinition.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	run, err := repository.CreateRun(ctx, CreateRunRequest{AllowManaged: true, ApproveExternalProcessing: true,
@@ -2543,7 +2363,7 @@ func finishAuthorityManagedEmbedding(t *testing.T, ctx context.Context, work sou
 	vector := make([]float32, input.Space.Dimension)
 	vector[0] = 1
 	if err := work.repository.CompleteAsset(ctx, work.localJob.CurrentLease(), work.localPayload,
-		0, input.Space.ProviderConfigDigest, vector); err != nil {
+		input.Space.ProviderConfigDigest, vector); err != nil {
 		t.Fatalf("CompleteAsset(managed local) = %v", err)
 	}
 }
@@ -2987,7 +2807,7 @@ func buildEmbeddingRun(t *testing.T, ctx context.Context, repository *Repository
 			vector[1] = 1
 		}
 		if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-			0, input.Space.ProviderConfigDigest, vector); err != nil {
+			input.Space.ProviderConfigDigest, vector); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -3072,7 +2892,7 @@ func completeEmbeddingJob(t *testing.T, ctx context.Context, repository *Reposit
 		vector[1] = 1
 	}
 	if err := repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-		0, input.Space.ProviderConfigDigest, vector); err != nil {
+		input.Space.ProviderConfigDigest, vector); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -3093,133 +2913,30 @@ func nextEmbeddingManifestGeneration(t *testing.T, ctx context.Context, pool *pg
 	return generation
 }
 
-func waitForRuntimeInstallationShareLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		transaction, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, lockErr := transaction.Exec(ctx, `
-			SELECT runtime_configuration_activation_generation
-			FROM carlina.installation
-			WHERE singleton
-			FOR UPDATE NOWAIT
-		`)
-		rollbackErr := transaction.Rollback(ctx)
-		if rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			t.Fatalf("release installation lock probe: %v", rollbackErr)
-		}
-		var databaseErr *pgconn.PgError
-		if errors.As(lockErr, &databaseErr) && databaseErr.Code == "55P03" {
-			return
-		}
-		if lockErr != nil {
-			t.Fatalf("probe installation lock state: %v", lockErr)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("probe did not acquire the installation FOR SHARE lock before provider lock")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func nextRuntimeActivationGeneration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int64 {
-	t.Helper()
-	var generation int64
-	if err := pool.QueryRow(ctx, `
-		SELECT GREATEST(
-			(SELECT runtime_configuration_activation_generation FROM carlina.installation WHERE singleton),
-			(SELECT COALESCE(max(activation_generation), 0) FROM carlina.runtime_configuration_activations)
-		) + 1
-	`).Scan(&generation); err != nil {
-		t.Fatalf("read next runtime activation generation: %v", err)
-	}
-	return generation
-}
-
 // activateRuntimeForSearchTest writes the minimum valid runtime activation
 // chain needed to exercise search's activation-generation publication fence.
 // The search integration suite is serial; resetRuntimeActivationForSearchTest
 // restores its legacy direct-manifest baseline after the calling test.
-func activateRuntimeForSearchTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	actorUserID string, generation int64, definitionSetDigest string,
-) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
+// saveTestProviders makes these providers the connected ones and their spaces
+// usable, as after a check that has passed.
+func saveTestProviders(ctx context.Context, repository *Repository,
+	providers []ProviderDefinition, spaces []SpaceDefinition,
+) ([]Space, error) {
+	var generation int64
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT embedding_manifest_generation + 1 FROM carlina.installation WHERE singleton`).Scan(&generation); err != nil {
+		return nil, err
+	}
+	configured, err := repository.SyncDefinitions(ctx, generation, providers, spaces)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	canonicalDocument := fmt.Sprintf(`{"runtime_generation":%d}`, generation)
-	// This minimal search fixture has no secret references. Use the same
-	// canonical empty-reference payload as settings and migration 14's deferred
-	// integrity trigger rather than inventing an unattached material-set digest.
-	secretMaterialSetDigest := hexDigest(`{"domain":"carlina.runtime-secret-material-set.v1","materials":[]}`)
-	var revisionID, revisionDigest, storedSecretMaterialSetDigest string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.runtime_configuration_revisions (
-			schema_version, document, canonical_document, document_digest,
-			secret_material_set_digest, created_by
-		) VALUES (
-			1, $1::jsonb, $1, encode(sha256(convert_to($1::text, 'UTF8')), 'hex'), $2, $3::uuid
-		) RETURNING revision_id::text, document_digest, secret_material_set_digest
-	`, canonicalDocument, secretMaterialSetDigest, actorUserID).Scan(
-		&revisionID, &revisionDigest, &storedSecretMaterialSetDigest); err != nil {
-		t.Fatalf("insert search runtime revision: %v", err)
+	for _, space := range configured {
+		if err := repository.RecordSpaceProbe(ctx, space.ID, space.ProviderConfigDigest, space.DefinitionDigest, ""); err != nil {
+			return nil, err
+		}
 	}
-	var validationID int64
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.runtime_configuration_validations (
-			revision_id, revision_digest, secret_material_set_digest, definition_set_digest,
-			adapter_build, status, safe_details, created_by
-		) VALUES (
-			$1::uuid, $2, $3, $4, 'search-test', 'ok', '{"code":"test"}'::jsonb, $5::uuid
-		) RETURNING validation_id
-	`, revisionID, revisionDigest, storedSecretMaterialSetDigest, definitionSetDigest, actorUserID).Scan(&validationID); err != nil {
-		t.Fatalf("insert search runtime validation: %v", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.runtime_configuration_activations (
-			activation_generation, validation_id, revision_id, revision_digest,
-			secret_material_set_digest, definition_set_digest, actor_user_id
-		) VALUES ($1, $2, $3::uuid, $4, $5, $6, $7::uuid)
-	`, generation, validationID, revisionID, revisionDigest, storedSecretMaterialSetDigest,
-		definitionSetDigest, actorUserID); err != nil {
-		t.Fatalf("insert search runtime activation: %v", err)
-	}
-	if command, err := transaction.Exec(ctx, `
-		UPDATE carlina.installation
-		SET runtime_configuration_activation_generation = $1,
-			runtime_configuration_revision_id = $2::uuid,
-			runtime_configuration_digest = $3,
-			runtime_configuration_definition_set_digest = $4
-		WHERE singleton
-	`, generation, revisionID, revisionDigest, definitionSetDigest); err != nil {
-		t.Fatalf("advance search runtime activation: %v", err)
-	} else if command.RowsAffected() != 1 {
-		t.Fatal("advance search runtime activation: installation singleton is missing")
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatalf("commit search runtime activation: %v", err)
-	}
-}
-
-func resetRuntimeActivationForSearchTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	t.Helper()
-	if command, err := pool.Exec(ctx, `
-		UPDATE carlina.installation
-		SET runtime_configuration_activation_generation = 0,
-			runtime_configuration_revision_id = NULL,
-			runtime_configuration_digest = NULL,
-			runtime_configuration_definition_set_digest = NULL
-		WHERE singleton
-	`); err != nil {
-		t.Fatalf("reset search runtime activation: %v", err)
-	} else if command.RowsAffected() != 1 {
-		t.Fatal("reset search runtime activation: installation singleton is missing")
-	}
+	return configured, nil
 }
 
 func hexDigest(value string) string {

@@ -249,15 +249,15 @@ func insertCatalogSearchResultSnapshot(t *testing.T, ctx context.Context, p *pgx
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `WITH fact AS(INSERT INTO carlina.embedding_facts(library_id,space_id,asset_id,revision_id,dimension,embedding,input_sha256,input_byte_length,origin_focal_revision,
- origin_run_id,origin_job_id,origin_lease_token,origin_runtime_generation,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,origin_actor_id,origin_processing_scope)
+ origin_run_id,origin_job_id,origin_lease_token,provider_config_digest,derivative_policy_id,derivative_policy_binding_id,derivative_policy_binding_generation,derivative_policy_definition_digest,origin_actor_id,origin_processing_scope)
  SELECT item.library_id,item.space_id,item.asset_id,item.revision_id,run.dimension,$3::vector,item.input_sha256,item.input_byte_length,item.input_focal_revision,
- item.run_id,item.job_id,$4::uuid,installation.runtime_configuration_activation_generation,provider.config_digest,
+ item.run_id,item.job_id,$4::uuid,provider.config_digest,
  run.derivative_policy_id,run.derivative_policy_binding_id,run.derivative_policy_binding_generation,run.derivative_policy_definition_digest,run.created_by,carlina.embedding_fact_processing_origin(item.run_id,item.asset_id)
  FROM carlina.embedding_run_items item JOIN carlina.embedding_runs run ON run.run_id=item.run_id
- JOIN carlina.embedding_spaces space ON space.space_id=item.space_id JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id CROSS JOIN carlina.installation installation
- WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid AND installation.singleton RETURNING *)
- INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision)
- SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,origin_runtime_generation,input_sha256,input_byte_length,origin_focal_revision FROM fact`, runID, item.assetID, catalogSearchVectorLiteral(), leaseToken); err != nil {
+ JOIN carlina.embedding_spaces space ON space.space_id=item.space_id JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id
+ WHERE item.run_id=$1::uuid AND item.asset_id=$2::uuid RETURNING *)
+ INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision)
+ SELECT origin_run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,origin_job_id,origin_lease_token,input_sha256,input_byte_length,origin_focal_revision FROM fact`, runID, item.assetID, catalogSearchVectorLiteral(), leaseToken); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -287,8 +287,8 @@ func insertCatalogSearchResultSnapshot(t *testing.T, ctx context.Context, p *pgx
 	selectorDigest := strings.Repeat("4", 64)
 	var resultID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at)
-		VALUES($1,1,$2::uuid,$3::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes') RETURNING result_id::text
+		INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
+		VALUES($1,$2::uuid,$3::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes') RETURNING result_id::text
 	`, selectorDigest, fixture.UserID, sessionID).Scan(&resultID); err != nil {
 		t.Fatal(err)
 	}

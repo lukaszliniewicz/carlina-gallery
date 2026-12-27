@@ -19,8 +19,7 @@ func TestServiceEmbedsOncePerImmutableSpaceAndMergesRanks(t *testing.T) {
 		{LibraryID: "00000000-0000-4000-8000-000000000024", RunID: "00000000-0000-4000-8000-000000000034", Space: rotatedFirstSpace},
 	}}
 	embedder := &fakeTextEmbedder{}
-	resolver := &fakeTextRuntimeResolver{runtime: TextRuntime{ActivationGeneration: 7, Embedder: embedder}}
-	service, err := NewService(repository, resolver)
+	service, err := NewService(repository, embedder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +28,8 @@ func TestServiceEmbedsOncePerImmutableSpaceAndMergesRanks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error = %v", err)
 	}
-	if resolver.calls != 1 || embedder.calls != 3 || repository.calls != 4 {
-		t.Fatalf("calls = %d runtime resolutions, %d embeds, %d searches", resolver.calls, embedder.calls, repository.calls)
+	if embedder.calls != 3 || repository.calls != 4 {
+		t.Fatalf("calls = %d embeds, %d searches", embedder.calls, repository.calls)
 	}
 	if len(results) != 2 || results[0].AssetID != repository.scopes[0].LibraryID ||
 		results[1].AssetID != repository.scopes[1].LibraryID {
@@ -55,7 +54,7 @@ func TestServiceRejectsInvalidQueryAndPropagatesProviderFailure(t *testing.T) {
 				Space:     testServiceSpace("00000000-0000-4000-8000-000000000011", "digest-a"),
 			}}}
 			embedder := &fakeTextEmbedder{err: test.cause}
-			service, _ := NewService(repository, &fakeTextRuntimeResolver{runtime: TextRuntime{ActivationGeneration: 3, Embedder: embedder}})
+			service, _ := NewService(repository, embedder)
 			if _, err := service.Search(context.Background(), "user", "  ", SearchOptions{}); !errors.Is(err, ErrInvalidInput) {
 				t.Fatalf("empty query error = %v", err)
 			}
@@ -70,36 +69,16 @@ func TestServiceRejectsInvalidQueryAndPropagatesProviderFailure(t *testing.T) {
 	}
 }
 
-func TestServiceAcquiresOneFreshRuntimePerRequestAndSkipsEmptyScope(t *testing.T) {
+func TestServiceAsksNoProviderWithoutAScope(t *testing.T) {
 	t.Parallel()
-	repository := &fakeSemanticRepository{scopes: []ActiveScope{{
-		LibraryID: "00000000-0000-4000-8000-000000000021",
-		RunID:     "00000000-0000-4000-8000-000000000031",
-		Space:     testServiceSpace("00000000-0000-4000-8000-000000000011", "digest-a"),
-	}}}
-	resolver := &fakeTextRuntimeResolver{runtime: TextRuntime{
-		ActivationGeneration: 1, Embedder: &fakeTextEmbedder{},
-	}}
-	service, err := NewService(repository, resolver)
+	embedder := &fakeTextEmbedder{}
+	service, err := NewService(&fakeSemanticRepository{}, embedder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if _, err := service.Search(context.Background(), "00000000-0000-4000-8000-000000000001",
-			"flower", SearchOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if resolver.calls != 2 {
-		t.Fatalf("runtime resolutions = %d, want one per request", resolver.calls)
-	}
-	repository.scopes = nil
-	if _, err := service.Search(context.Background(), "00000000-0000-4000-8000-000000000001",
-		"flower", SearchOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if resolver.calls != 2 {
-		t.Fatalf("runtime resolutions after empty scopes = %d, want unchanged", resolver.calls)
+	results, err := service.Search(context.Background(), "00000000-0000-4000-8000-000000000001", "flower", SearchOptions{})
+	if err != nil || len(results) != 0 || embedder.calls != 0 {
+		t.Fatalf("results %v, %d embeds, %v", results, embedder.calls, err)
 	}
 }
 
@@ -124,17 +103,6 @@ func (repository *fakeSemanticRepository) SearchExact(_ context.Context, _ strin
 type fakeTextEmbedder struct {
 	calls int
 	err   error
-}
-
-type fakeTextRuntimeResolver struct {
-	runtime TextRuntime
-	err     error
-	calls   int
-}
-
-func (resolver *fakeTextRuntimeResolver) ResolveTextRuntime(context.Context) (TextRuntime, error) {
-	resolver.calls++
-	return resolver.runtime, resolver.err
 }
 
 func (embedder *fakeTextEmbedder) EmbedText(_ context.Context, _ Space, _ string) ([]float32, error) {

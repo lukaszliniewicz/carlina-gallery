@@ -163,11 +163,11 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		fixture := insertEmbeddingFixture(t, ctx, pool, "cpu.reject."+suffix)
 		for _, kind := range []ProviderKind{ProviderOpenCLIP, ProviderOpenAIMultimodal} {
 			key := "cpu.custom." + string(kind) + suffix
-			spaces, err := repo.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{{Key: key, Kind: kind, DisplayName: "Synthetic custom", ConfigDigest: hexDigest(key), Capabilities: json.RawMessage(`{"image":true,"text":true}`)}}, []SpaceDefinition{{ProviderKey: key, Key: key, Version: 1, DisplayName: "Synthetic custom", ModelID: "custom", ModelRevision: "custom", Dimension: 128, NativeDimension: 128, AdapterContract: "test-v1", PreprocessingDigest: hexDigest(key + "pre"), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: hexDigest(key + "space")}})
+			spaces, err := saveTestProviders(ctx, repo, []ProviderDefinition{{Key: key, Kind: kind, DisplayName: "Synthetic custom", ConfigDigest: hexDigest(key), Capabilities: json.RawMessage(`{"image":true,"text":true}`)}}, []SpaceDefinition{{ProviderKey: key, Key: key, Version: 1, DisplayName: "Synthetic custom", ModelID: "custom", ModelRevision: "custom", Dimension: 128, NativeDimension: 128, AdapterContract: "test-v1", PreprocessingDigest: hexDigest(key + "pre"), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: hexDigest(key + "space")}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.RecordSpaceProbe(ctx, 0, spaces[0].ID, hexDigest(key), hexDigest(key+"space"), true); err != nil {
+			if err := repo.RecordSpaceProbe(ctx, spaces[0].ID, hexDigest(key), hexDigest(key+"space"), ""); err != nil {
 				t.Fatal(err)
 			}
 			baseline := buildEmbeddingRun(t, ctx, repo, queue, fixture, spaces[0].ID, true)
@@ -400,12 +400,12 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			t.Fatal("invalid command paused maintenance")
 		}
 		pause(t, fixture)
-		if err := repo.AuthorizeAssetEgress(ctx, assetJobs[0].CurrentLease(), payload); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
+		if err := repo.AuthorizeAssetEgress(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
 			t.Fatalf("paused egress=%v", err)
 		}
 		vector := make([]float32, input.Space.Dimension)
 		vector[0] = 1
-		if err := repo.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, 0, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
+		if err := repo.CompleteAsset(ctx, assetJobs[0].CurrentLease(), payload, input.Space.ProviderConfigDigest, vector); !errors.Is(err, ErrRunFenced) && !errors.Is(err, jobs.ErrCancellationRequested) {
 			t.Fatalf("paused publication=%v", err)
 		}
 		var vectors int
@@ -481,7 +481,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 	t.Run("provider wait recovery and neutral queued-item defer", func(t *testing.T) {
 		fixture, _, baseline := fixtureFor(t)
 		enable(t, fixture, baseline)
-		if err := repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, false); err != nil {
+		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, "provider_failed"); err != nil {
 			t.Fatal(err)
 		}
 		forceStart(t, fixture.LibraryID)
@@ -490,7 +490,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		if !m.Enabled || m.State != "waiting" || m.Reason != "provider_unavailable" || m.NextUpdateAt != nil || countRuns(t, fixture.LibraryID) != 1 {
 			t.Fatalf("unavailable=%+v", m)
 		}
-		if err := repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, true); err != nil {
+		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, ""); err != nil {
 			t.Fatal(err)
 		}
 		forceStart(t, fixture.LibraryID)
@@ -501,7 +501,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			publishReuseDerivative(t, ctx, pool, assetID, hexDigest(t.Name()+assetID), 64)
 		}
 		assetJobs := expandCPUMaintenanceRun(t, ctx, repo, queue, m.CurrentRunID)
-		if err := repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, false); err != nil {
+		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, "provider_failed"); err != nil {
 			t.Fatal(err)
 		}
 		var payload AssetPayload
@@ -537,7 +537,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			t.Fatalf("deferral published=%d %v", unpublished, err)
 		}
 		pause(t, fixture)
-		if err := repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, true); err != nil {
+		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -671,8 +671,8 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 			}
 			defer tx.Rollback(ctx) //nolint:errcheck
 			var id string
-			if err := tx.QueryRow(ctx, `INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at)
-   VALUES($1,1,$2::uuid,$3::uuid,clock_timestamp()-interval '2 hours',CASE WHEN $4 THEN clock_timestamp()-interval '1 hour' ELSE clock_timestamp()+interval '1 hour' END) RETURNING result_id::text`, hexDigest(runID), fixture.UserID, sessionID, expired).Scan(&id); err != nil {
+			if err := tx.QueryRow(ctx, `INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
+   VALUES($1,$2::uuid,$3::uuid,clock_timestamp()-interval '2 hours',CASE WHEN $4 THEN clock_timestamp()-interval '1 hour' ELSE clock_timestamp()+interval '1 hour' END) RETURNING result_id::text`, hexDigest(runID), fixture.UserID, sessionID, expired).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO carlina.search_result_scope_bindings(result_id,library_id,run_id,space_id,provider_id,provider_config_digest,space_definition_digest)
@@ -931,13 +931,13 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, false); err != nil {
+		if err := repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, "provider_failed"); err != nil {
 			t.Fatal(err)
 		}
 		for index, job := range assetJobs {
 			v := make([]float32, inputs[index].Space.Dimension)
 			v[0] = 1
-			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payloads[index], 0, inputs[index].Space.ProviderConfigDigest, v); err != nil {
+			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payloads[index], inputs[index].Space.ProviderConfigDigest, v); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -959,7 +959,7 @@ func TestCPUMaintenancePostgreSQL(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			done <- repo.RecordSpaceProbe(ctx, 0, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, true)
+			done <- repo.RecordSpaceProbe(ctx, baseline.Space.ID, baseline.Space.ProviderConfigDigest, baseline.Space.DefinitionDigest, "")
 		}()
 		blocked := false
 		deadline := time.Now().Add(3 * time.Second)
@@ -1045,11 +1045,11 @@ func syncCPUMaintenanceFixture(t *testing.T, ctx context.Context, repo *Reposito
 	key := "openclip-siglip2-local"
 	provider := ProviderDefinition{Key: key, Kind: ProviderOpenCLIP, DisplayName: "Synthetic canonical CPU", ConfigDigest: hexDigest("cpu-maintenance-provider"), Capabilities: json.RawMessage(`{"image":true,"text":true}`)}
 	space := SpaceDefinition{ProviderKey: key, Key: "siglip2-b-webli", Version: 1, DisplayName: "Synthetic canonical CPU", ModelID: "timm/ViT-B-16-SigLIP2", ModelRevision: cpuModelRevision, Dimension: 768, NativeDimension: 768, AdapterContract: "carlina-openclip-v1", PreprocessingDigest: hexDigest("cpu-maintenance-preprocessing"), InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: hexDigest("cpu-maintenance-space")}
-	spaces, err := repo.SyncDefinitions(ctx, nextEmbeddingManifestGeneration(t, ctx, pool), []ProviderDefinition{provider}, []SpaceDefinition{space})
+	spaces, err := saveTestProviders(ctx, repo, []ProviderDefinition{provider}, []SpaceDefinition{space})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RecordSpaceProbe(ctx, 0, spaces[0].ID, provider.ConfigDigest, space.DefinitionDigest, true); err != nil {
+	if err := repo.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest, space.DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	return spaces[0].ID
@@ -1110,7 +1110,7 @@ func completeCPUMaintenanceJobs(t *testing.T, ctx context.Context, repo *Reposit
 		if err != nil {
 			t.Fatal(err)
 		}
-		reused, err := repo.TryReuseAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest)
+		reused, err := repo.TryReuseAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1121,7 +1121,7 @@ func completeCPUMaintenanceJobs(t *testing.T, ctx context.Context, repo *Reposit
 			} else {
 				v[1] = 1
 			}
-			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payload, 0, input.Space.ProviderConfigDigest, v); err != nil {
+			if err := repo.CompleteAsset(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest, v); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -23,11 +23,11 @@ const defaultEmbeddingJobTimeout = 3 * time.Minute
 type embeddingWorkRepository interface {
 	ExpandRun(context.Context, jobs.Lease, search.RunPayload, int) (search.ExpansionResult, error)
 	BeginAsset(context.Context, jobs.Lease, search.AssetPayload) (search.EmbeddingInput, error)
-	AuthorizeAssetEgress(context.Context, jobs.Lease, search.AssetPayload) error
+	AuthorizeAssetEgress(context.Context, jobs.Lease, search.AssetPayload, string) error
 	WaitAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, bool, error)
 	WakeReadyInputs(context.Context, int) (int64, error)
-	CompleteAsset(context.Context, jobs.Lease, search.AssetPayload, int64, string, []float32) error
-	TryReuseAsset(context.Context, jobs.Lease, search.AssetPayload, int64, string) (bool, error)
+	CompleteAsset(context.Context, jobs.Lease, search.AssetPayload, string, []float32) error
+	TryReuseAsset(context.Context, jobs.Lease, search.AssetPayload, string) (bool, error)
 	DeferAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, error)
 	DeferUnavailableAsset(context.Context, jobs.Lease, search.AssetPayload) (jobs.Job, error)
 	SkipAsset(context.Context, jobs.Lease, search.AssetPayload, string) error
@@ -36,24 +36,10 @@ type embeddingWorkRepository interface {
 	PurgeChunk(context.Context, jobs.Lease, search.RunPayload, int) (bool, int64, error)
 }
 
-// EmbeddingProvider is the provider-neutral image embedding contract held by
-// one immutable runtime snapshot.
+// EmbeddingProvider turns a photo into a vector of the given space. It refuses
+// when the provider of the space has changed since the space was read.
 type EmbeddingProvider interface {
 	EmbedImage(context.Context, search.Space, string, []byte) ([]float32, error)
-}
-
-// EmbeddingRuntime is acquired once for each provider-consuming asset job and
-// is never retained by the worker across jobs.
-type EmbeddingRuntime struct {
-	ActivationGeneration int64
-	Provider             EmbeddingProvider
-}
-
-// EmbeddingRuntimeResolver supplies the current immutable provider runtime.
-// Implementations must fail closed when the active adapter-build identity does
-// not match the running process.
-type EmbeddingRuntimeResolver interface {
-	ResolveEmbeddingRuntime(context.Context) (EmbeddingRuntime, error)
 }
 
 type embeddingJobRepository interface {
@@ -83,16 +69,16 @@ type EmbeddingSummary struct {
 type EmbeddingWorker struct {
 	repository embeddingWorkRepository
 	jobs       embeddingJobRepository
-	runtime    EmbeddingRuntimeResolver
+	provider   EmbeddingProvider
 	stores     map[string]storage.ObjectStore
 	options    EmbeddingOptions
 }
 
 func NewEmbedding(repository embeddingWorkRepository, jobRepository embeddingJobRepository,
-	runtime EmbeddingRuntimeResolver, stores []storage.ObjectStore, options EmbeddingOptions,
+	provider EmbeddingProvider, stores []storage.ObjectStore, options EmbeddingOptions,
 ) (*EmbeddingWorker, error) {
-	if repository == nil || jobRepository == nil || runtime == nil {
-		return nil, fmt.Errorf("embedding worker requires repository, jobs, and runtime resolver dependencies")
+	if repository == nil || jobRepository == nil || provider == nil {
+		return nil, fmt.Errorf("embedding worker requires repository, jobs, and provider dependencies")
 	}
 	options.WorkerID = strings.TrimSpace(options.WorkerID)
 	if options.WorkerID == "" || len(options.WorkerID) > 200 {
@@ -136,7 +122,7 @@ func NewEmbedding(repository embeddingWorkRepository, jobRepository embeddingJob
 		return nil, fmt.Errorf("embedding worker requires at least one object store")
 	}
 	return &EmbeddingWorker{
-		repository: repository, jobs: jobRepository, runtime: runtime,
+		repository: repository, jobs: jobRepository, provider: provider,
 		stores: storeMap, options: options,
 	}, nil
 }
@@ -233,13 +219,6 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 	}
 	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
 	defer cancel()
-	runtime, err := worker.runtime.ResolveEmbeddingRuntime(jobContext)
-	if err != nil || runtime.ActivationGeneration < 1 || runtime.Provider == nil {
-		if jobContext.Err() != nil {
-			return worker.recordAssetInterruption(job.CurrentLease(), payload, summary)
-		}
-		return worker.deferProviderConfigChange(job.CurrentLease(), payload, summary)
-	}
 	input, err := worker.repository.BeginAsset(jobContext, job.CurrentLease(), payload)
 	if errors.Is(err, search.ErrInputUnavailable) {
 		waitingJob, waiting, waitErr := worker.repository.WaitAsset(jobContext, job.CurrentLease(), payload)
@@ -345,7 +324,7 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 		}, summary)
 	}
 	reused, reuseErr := worker.repository.TryReuseAsset(jobContext, job.CurrentLease(), payload,
-		runtime.ActivationGeneration, input.Space.ProviderConfigDigest)
+		input.Space.ProviderConfigDigest)
 	if reuseErr != nil {
 		clearBytes(data)
 		return worker.handleAssetCompletionError(ctx, jobContext, job.CurrentLease(), payload, reuseErr, summary)
@@ -356,9 +335,12 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 		summary.Reused++
 		return nil
 	}
-	if err := worker.repository.AuthorizeAssetEgress(jobContext, job.CurrentLease(), payload); err != nil {
+	if err := worker.repository.AuthorizeAssetEgress(jobContext, job.CurrentLease(), payload,
+		input.Space.ProviderConfigDigest); err != nil {
 		clearBytes(data)
 		switch {
+		case errors.Is(err, search.ErrProviderConfigChanged):
+			return worker.deferProviderConfigChange(job.CurrentLease(), payload, summary)
 		case errors.Is(err, search.ErrSourceAuthorityLost):
 			return worker.skipSourceAuthority(jobContext, job.CurrentLease(), payload, summary)
 		case errors.Is(err, search.ErrEmbeddingTargetOld):
@@ -379,9 +361,9 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 		}
 	}
 	egressContext := providers.WithEmbeddingEgressAuthorization(jobContext, func(ctx context.Context) error {
-		return worker.repository.AuthorizeAssetEgress(ctx, job.CurrentLease(), payload)
+		return worker.repository.AuthorizeAssetEgress(ctx, job.CurrentLease(), payload, input.Space.ProviderConfigDigest)
 	})
-	vector, embedErr := runtime.Provider.EmbedImage(egressContext, input.Space, input.MediaType, data)
+	vector, embedErr := worker.provider.EmbedImage(egressContext, input.Space, input.MediaType, data)
 	clearBytes(data)
 	if embedErr != nil {
 		switch {
@@ -401,17 +383,21 @@ func (worker *EmbeddingWorker) processAsset(ctx context.Context, job jobs.Job,
 		case errors.Is(embedErr, jobs.ErrLeaseLost):
 			return worker.acknowledgeCancellation(job.CurrentLease(), summary)
 		}
-		if errors.Is(embedErr, providers.ErrProviderConfigMismatch) {
+		if errors.Is(embedErr, search.ErrProviderConfigChanged) || errors.Is(embedErr, providers.ErrProviderConfigMismatch) ||
+			errors.Is(embedErr, providers.ErrProviderNotConfigured) {
 			return worker.deferProviderConfigChange(job.CurrentLease(), payload, summary)
 		}
 		if jobContext.Err() != nil {
 			return worker.recordAssetInterruption(job.CurrentLease(), payload, summary)
 		}
+		if errors.Is(embedErr, search.ErrEmbeddingUnavailable) {
+			return worker.deferUnavailableAsset(job.CurrentLease(), payload, summary)
+		}
 		return worker.recordAssetFailure(ctx, job.CurrentLease(), payload,
 			classifyEmbeddingProviderError(embedErr), summary)
 	}
 	if err := worker.repository.CompleteAsset(ctx, job.CurrentLease(), payload,
-		runtime.ActivationGeneration, input.Space.ProviderConfigDigest, vector); err != nil {
+		input.Space.ProviderConfigDigest, vector); err != nil {
 		clearVector(vector)
 		return worker.handleAssetCompletionError(ctx, jobContext, job.CurrentLease(), payload, err, summary)
 	}
@@ -466,9 +452,9 @@ func (worker *EmbeddingWorker) skipSourceAuthority(ctx context.Context, lease jo
 func (worker *EmbeddingWorker) deferProviderConfigChange(lease jobs.Lease,
 	payload search.AssetPayload, summary *EmbeddingSummary,
 ) error {
-	// A generation handoff is not a provider failure. Use a bounded detached
-	// cleanup context so process cancellation cannot turn the neutral handoff
-	// into lease expiry, which would incorrectly consume failure budget.
+	// A changed provider is not a failure. Use a bounded detached cleanup
+	// context so process cancellation cannot turn the neutral handoff into lease
+	// expiry, which would incorrectly consume failure budget.
 	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	job, err := worker.repository.DeferAsset(cleanupContext, lease, payload)
@@ -479,10 +465,10 @@ func (worker *EmbeddingWorker) deferProviderConfigChange(lease jobs.Lease,
 		if errors.Is(err, search.ErrSourceAuthorityLost) {
 			return worker.skipSourceAuthority(cleanupContext, lease, payload, summary)
 		}
-		return fmt.Errorf("defer embedding provider generation handoff: %w", err)
+		return fmt.Errorf("defer embedding work of a changed provider: %w", err)
 	}
 	if job.State != jobs.StateQueued {
-		return fmt.Errorf("embedding provider generation handoff returned state %q", job.State)
+		return fmt.Errorf("embedding work of a changed provider returned state %q", job.State)
 	}
 	summary.Retried++
 	return nil

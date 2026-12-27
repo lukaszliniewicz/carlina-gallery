@@ -242,8 +242,8 @@ func TestSchema55DirectEmbeddingPublicationGuardsPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = pool.Exec(ctx, `INSERT INTO carlina.asset_embeddings(run_id,library_id,space_id,asset_id,revision_id,dimension,fact_id,
- publication_job_id,publication_lease_token,publication_runtime_generation,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
- SELECT run.run_id,run.library_id,run.space_id,$2::uuid,$3::uuid,128,donor.fact_id,$4::uuid,gen_random_uuid(),0,
+ publication_job_id,publication_lease_token,input_sha256,input_byte_length,input_focal_revision,reused_from_run_id)
+ SELECT run.run_id,run.library_id,run.space_id,$2::uuid,$3::uuid,128,donor.fact_id,$4::uuid,gen_random_uuid(),
  donor.input_sha256,donor.input_byte_length,donor.input_focal_revision,donor.run_id
  FROM carlina.embedding_runs run JOIN carlina.asset_embeddings donor ON donor.run_id=$5::uuid AND donor.asset_id=$2::uuid
  WHERE run.run_id=$1::uuid`, pendingRun.ID, pendingPayload.AssetID, pendingPayload.RevisionID, pendingJobs[0].ID, run.ID)
@@ -290,12 +290,11 @@ func insertSchema54SearchDefinitions(t *testing.T, ctx context.Context, pool *pg
 		DisplayName: "Schema 54 search space", ModelID: "schema54-search-model", ModelRevision: "schema54-search-v1",
 		Dimension: 128, NativeDimension: 128, AdapterContract: "schema54-search-v1", PreprocessingDigest: strings.Repeat("b", 64),
 		InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: schema54SearchDigest("space:" + suffix)}
-	manifest := nextEmbeddingManifestGeneration(t, context.Background(), pool)
-	spaces, err := repository.SyncDefinitions(ctx, manifest, []ProviderDefinition{provider}, []SpaceDefinition{space})
+	spaces, err := saveTestProviders(ctx, repository, []ProviderDefinition{provider}, []SpaceDefinition{space})
 	if err != nil || len(spaces) != 1 {
-		t.Fatalf("SyncDefinitions() = %+v, %v", spaces, err)
+		t.Fatalf("saveTestProviders() = %+v, %v", spaces, err)
 	}
-	if err := repository.RecordSpaceProbe(ctx, 0, spaces[0].ID, provider.ConfigDigest, spaces[0].DefinitionDigest, true); err != nil {
+	if err := repository.RecordSpaceProbe(ctx, spaces[0].ID, provider.ConfigDigest, spaces[0].DefinitionDigest, ""); err != nil {
 		t.Fatal(err)
 	}
 	return spaces[0].ID
@@ -375,7 +374,7 @@ func insertSchema54ReadySearchResult(t *testing.T, ctx context.Context, pool *pg
 	}
 	selectorDigest := strings.Repeat("c", 64)
 	var resultID string
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.search_result_scopes(selector_digest,activation_generation,user_id,session_id,created_at,expires_at) VALUES($1,1,$2::uuid,$3::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes') RETURNING result_id::text`, selectorDigest, fixture.Actor.UserID, fixture.Actor.SessionID).Scan(&resultID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at) VALUES($1,$2::uuid,$3::uuid,clock_timestamp(),clock_timestamp()+interval '5 minutes') RETURNING result_id::text`, selectorDigest, fixture.Actor.UserID, fixture.Actor.SessionID).Scan(&resultID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.search_result_scope_bindings(result_id,library_id,run_id,space_id,provider_id,provider_config_digest,space_definition_digest) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,(SELECT config_digest FROM carlina.embedding_provider_profiles WHERE provider_id=$5::uuid),$6)`, resultID, fixture.LibraryID, runID, spaceID, providerID, definitionDigest); err != nil {

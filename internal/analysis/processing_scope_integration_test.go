@@ -12,7 +12,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/runtimeconfig"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -190,7 +189,7 @@ func TestAnalysisProcessingScopeAcceptanceAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+	direct.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 		if request.AuthorizeEgress == nil {
 			return providers.VisionResponse{}, errors.New("missing direct egress callback")
 		}
@@ -209,7 +208,7 @@ func TestAnalysisProcessingScopeAcceptanceAgainstPostgreSQL(t *testing.T) {
 	}
 	var callbackError error
 	callbackReached := false
-	direct.generate = func(ctx context.Context, _ runtimeconfig.Snapshot, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
+	direct.generate = func(ctx context.Context, _ *providers.Registry, _, _ string, request providers.VisionRequest) (providers.VisionResponse, error) {
 		callbackReached = true
 		_, activationErr := coordinator.ActivateProcessingSelection(ctx, session, bindingID, source.ProcessingVisualAnalysis, source.ActivateProcessingSelectionInput{PolicyID: purposePolicy.Policy.ID}, "analysis-processing-visual-activate-egress")
 		if activationErr != nil {
