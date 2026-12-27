@@ -60,6 +60,12 @@ var codecProbes = []codecSpec{
 		SaveOptions:   []string{"--Q", "82", "--effort", "4", "--alpha-q", "100", "--keep", "icc"},
 		LoadOperation: "webpload", SupportsAlpha: true,
 	},
+	{
+		// Nothing is saved as TIFF, but people have photos in it.
+		Name: "tiff", Extension: ".tif", SaveOperation: "tiffsave",
+		SaveOptions:   []string{"--compression", "deflate", "--keep", "icc"},
+		LoadOperation: "tiffload", SupportsAlpha: true,
+	},
 }
 
 type codecSpec struct {
@@ -787,6 +793,8 @@ func validateSignature(codec string, data []byte) error {
 		valid = len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8
 	case "webp":
 		valid = len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
+	case "tiff":
+		valid = bytes.HasPrefix(data, []byte{'I', 'I', 42, 0}) || bytes.HasPrefix(data, []byte{'M', 'M', 0, 42})
 	}
 	if !valid {
 		return fmt.Errorf("encoded output does not have a valid %s signature", codec)

@@ -152,6 +152,7 @@ func TestValidateSignature(t *testing.T) {
 		}},
 		{name: "jpeg", codec: "jpeg", data: signatureFor("jpeg")},
 		{name: "webp", codec: "webp", data: signatureFor("webp")},
+		{name: "tiff", codec: "tiff", data: signatureFor("tiff")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -485,6 +486,8 @@ func signatureFor(codec string) []byte {
 		return []byte{0xff, 0xd8, 0xff, 0xd9}
 	case "webp":
 		return []byte{'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}
+	case "tiff":
+		return []byte{'I', 'I', 42, 0, 8, 0, 0, 0}
 	default:
 		return nil
 	}

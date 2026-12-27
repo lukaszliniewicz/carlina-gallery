@@ -437,7 +437,7 @@ func probeCorruptInputs(
 			malformed[1] ^= 0xff
 		case "avif":
 			copy(malformed[4:12], []byte("bad!xxxx"))
-		case "webp":
+		case "webp", "tiff":
 			copy(malformed[:4], []byte("NOPE"))
 		}
 		malformedPath := filepath.Join(probeDirectory, "malformed"+codec.Extension)

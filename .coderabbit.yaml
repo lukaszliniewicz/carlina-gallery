@@ -31,7 +31,8 @@ reviews:
       instructions: |
         Follow AGENTS.md. Check that reads and writes prove the current session,
         library membership and source access in the same transaction as the work,
-        that errors and logs carry no paths, secrets or provider replies, and that
+        that errors and logs carry no paths of photos, secrets or provider replies
+        (names of programs and of files of the installation are fine), and that
         a late or repeated job cannot overwrite a newer result.
     - path: 'internal/{source,sourcemutation,managedpurge,nextcloud,storage}/**'
       instructions: |
