@@ -28,6 +28,7 @@ import (
 func TestPagesThatRequestsRead(t *testing.T) {
 	library := testlibrary.New(t, 142_000)
 	library.AddVectors(t)
+	library.AddPlaces(t)
 	// Ben sees the first two libraries, with 130,000 photos.
 	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
 	page := make([]string, 60)
@@ -42,6 +43,11 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	if err := library.Pool.QueryRow(t.Context(), `
 		SELECT max(folder_id::text) FILTER (WHERE path = '/photos/library-1'), max(folder_id::text) FILTER (WHERE path = '/photos/library-1/Phone/Camera')
 		FROM carlina.source_folders`).Scan(&top, &camera); err != nil {
+		t.Fatal(err)
+	}
+	var town string
+	if err := library.Pool.QueryRow(t.Context(), `
+		SELECT place_id::text FROM carlina.asset_locations GROUP BY place_id ORDER BY count(*) DESC, place_id LIMIT 1`).Scan(&town); err != nil {
 		t.Fatal(err)
 	}
 	for _, request := range []struct {
@@ -70,9 +76,15 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos with a tag or one below it", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos of a rare camera and four stars", 75000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"camera":"X-T4"},{"rating":{"min":4}}]}`)}), 200},
-		{"photos with a word", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"garden"}`)}), 200},
+		{"photos with a word", 26000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"garden"}`)}), 200},
 		{"photos with a rare name", 600, list(photolist.Query{Limit: 200, Selection: choose(t, `{"name":"dsc01234"}`)}), 5},
 		{"photos of an area", 21000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":{"west":15,"south":50,"east":16,"north":51}}`)}), 200},
+		{"photos in a region by its name", 32000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"mazowieckie"}`)}), 200},
+		{"photos of a town", 23000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":%s}`, town)}), 200},
+		{"towns to choose from", 7000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			places, err := photolist.New(pool).Places(ctx, "san")
+			return len(places), err
+		}, 8},
 		{"months", 3500, months(photolist.Selection{}), 130_072},
 		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 17_762},
 		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {

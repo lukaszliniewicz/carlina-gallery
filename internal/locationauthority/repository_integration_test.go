@@ -47,7 +47,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 	if err != nil || status.Generation != 1 || status.CoordinateMode != CoordinateModeManual || status.Manual == nil || status.Effective == nil || status.ReleasePolicy != ReleaseCoarse {
 		t.Fatalf("manual set status=%+v err=%v", status, err)
 	}
-	if got := projection(t, ctx, pool, fixture.asset); got != "manual:coarse:19.5:50.1" {
+	if got := projection(t, ctx, pool, fixture.asset); got != "manual:coarse:19.5:50.1:Region" {
 		t.Fatalf("manual projection=%q", got)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_location_authority_revisions SET release_policy='hidden' WHERE authority_revision_id=$1::uuid`, *status.CurrentAuthorityRevisionID); err == nil {
@@ -78,7 +78,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 	if err != nil || status.Generation != 3 || status.CoordinateMode != CoordinateModeManual || status.Effective == nil || status.ReleasePolicy != ReleaseCoarse {
 		t.Fatalf("restore=%+v err=%v", status, err)
 	}
-	if got := projection(t, ctx, pool, fixture.asset); got != "manual:coarse:19.5:50.1" {
+	if got := projection(t, ctx, pool, fixture.asset); got != "manual:coarse:19.5:50.1:Region" {
 		t.Fatalf("restored projection=%q", got)
 	}
 	restore.RestoreAuthorityRevisionID = strings.ToLower(restore.RestoreAuthorityRevisionID)
@@ -124,7 +124,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 	if err != nil || status.Generation != 4 || status.Effective == nil || status.Effective.Latitude != 51 || status.Effective.Longitude != 20 {
 		t.Fatalf("successor source=%+v err=%v", status, err)
 	}
-	if got := projection(t, ctx, pool, fixture.asset); got != "exif:exact:20.0:51.0" {
+	if got := projection(t, ctx, pool, fixture.asset); got != "exif:exact:20.0:51.0:Camera town" {
 		t.Fatalf("successor source projection=%q", got)
 	}
 
@@ -153,7 +153,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 	if err != nil || status.Generation != 5 || status.Source != nil || status.Manual == nil || status.Effective == nil || status.Effective.Latitude != manualLatitude || status.Effective.Longitude != manualLongitude {
 		t.Fatalf("no-GPS manual=%+v err=%v", status, err)
 	}
-	if got := projection(t, ctx, pool, fixture.asset); got != "manual:exact:151.2:-33.9" {
+	if got := projection(t, ctx, pool, fixture.asset); got != "manual:exact:151.2:-33.9:nowhere" {
 		t.Fatalf("no-GPS manual projection=%q", got)
 	}
 	negativeZero := math.Copysign(0, -1)
@@ -248,6 +248,11 @@ func newFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) fixture {
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, suffix).Scan(&store); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.places (place_id, name, other_names, search, country, region_id, population, position) VALUES
+			(1, 'Region', '{}', 'region', 'PL', 1, 0, NULL),
+			(11, 'Camera town', '{}', 'camera town', 'PL', 1, 1000, ST_MakePoint(20.0, 51.0)::geography),
+			(12, 'Other town', '{}', 'other town', 'PL', 1, 1000, ST_MakePoint(19.5, 50.1)::geography)`)
 	var err error
 	library, err = testsupport.InsertLibrary(ctx, pool, suffix, "Location "+suffix, store, "")
 	if err != nil {
@@ -301,15 +306,17 @@ func readyRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixtur
 }
 func projection(t *testing.T, ctx context.Context, pool *pgxpool.Pool, asset string) string {
 	t.Helper()
-	var source, policy string
+	var source, policy, place string
 	var lon, lat float64
-	err := pool.QueryRow(ctx, `SELECT source,release_policy,ST_X(point),ST_Y(point) FROM carlina.asset_locations WHERE asset_id=$1::uuid`, asset).Scan(&source, &policy, &lon, &lat)
+	err := pool.QueryRow(ctx, `
+		SELECT source, release_policy, ST_X(point), ST_Y(point), COALESCE(place.name, 'nowhere')
+		FROM carlina.asset_locations LEFT JOIN carlina.places AS place USING (place_id) WHERE asset_id = $1::uuid`, asset).Scan(&source, &policy, &lon, &lat, &place)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ""
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("%s:%s:%.1f:%.1f", source, policy, lon, lat)
+	return fmt.Sprintf("%s:%s:%.1f:%.1f:%s", source, policy, lon, lat, place)
 }
 func ptr(v float64) *float64 { return &v }

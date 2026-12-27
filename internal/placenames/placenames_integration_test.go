@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func open(t *testing.T) *pgxpool.Pool {
@@ -145,21 +146,33 @@ func TestNearestPlaceAcross180Degrees(t *testing.T) {
 	}
 }
 
-// Photos will refer to places, so a new list must not take one away.
-func TestNewListKeepsPlacesInUse(t *testing.T) {
+func TestANewListFindsThePlacesOfAllPhotosAgain(t *testing.T) {
 	pool := open(t)
 	ctx := t.Context()
+	photo := testsupport.NewGallery(t, pool, "photos").AddPhoto(t, testsupport.Original{})
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point)
+		SELECT revision_id, asset_id, library_id, 'exif', 'exif.v1', ST_SetSRID(ST_MakePoint(-179.99, -16.8), 4326) FROM carlina.asset_revisions`)
+	place := func() (name string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			SELECT place.name FROM carlina.asset_locations JOIN carlina.places AS place USING (place_id) WHERE asset_id = $1::uuid`, photo.AssetID).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
 	if err := fill(ctx, pool, pack(t, villages)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE photo (place_id integer REFERENCES carlina.places (place_id));
-		INSERT INTO photo VALUES (11), (12)`); err != nil {
-		t.Fatal(err)
+	if name := place(); name != "Eastern" {
+		t.Errorf("the photo is in %s at first", name)
 	}
 	if err := fill(ctx, pool, pack(t, "1\tNorth\t\tFJ\n2\tSouth\t\tFJ\n"+
-		"12\tNew Western\t\tFJ\t2\t900\t-16.800\t179.800\n14\tFourth\t\tFJ\t2\t900\t-17.000\t178.000\n")); err != nil {
+		"12\tNew Western\t\tFJ\t2\t900\t-16.800\t179.900\n14\tFourth\t\tFJ\t2\t900\t-17.000\t178.000\n")); err != nil {
 		t.Fatal(err)
+	}
+	if name := place(); name != "New Western" {
+		t.Errorf("the photo is in %s with the new list", name)
 	}
 	rows, err := pool.Query(ctx, `
 		SELECT concat_ws(' ', place.name, region.name, place.population, place.position IS NOT NULL)

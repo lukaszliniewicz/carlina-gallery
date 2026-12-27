@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 // nameKey is what lists sort by and search in. Two indexes contain it.
@@ -181,21 +182,64 @@ func (search *search) mine(condition string) string {
 		search.argument(search.userID)+"::uuid AND "+condition)
 }
 
-// located asks for a photo with a place that this person may see. A condition
-// about it looks at shown.point. Who may only know the area gets the middle of
-// it, as on the map, so that trying out small boxes does not find the house.
+// shownPointSQL is what a person may know of the position in "location", as a
+// member of the library ("membership"). Who may only know the area gets the
+// middle of it, as on the map, so that trying out small boxes does not find the
+// house. It is for positions that are not hidden.
+const shownPointSQL = `CASE WHEN ` + exactSQL + ` THEN location.point
+	ELSE ST_SetSRID(ST_Centroid(ST_GeomFromGeoHash(ST_GeoHash(location.point, 5))), 4326) END`
+
+const (
+	exactSQL     = `membership.location_precision = 'exact' AND location.release_policy = 'exact'`
+	notHiddenSQL = `membership.location_precision <> 'hidden' AND location.release_policy <> 'hidden'`
+)
+
+// located asks for a photo with a position that this person may see. A condition
+// about it looks at shown.point.
 func (search *search) located(condition string) string {
 	return `EXISTS (
 		SELECT FROM carlina.asset_locations AS location
-		JOIN carlina.library_memberships AS viewer ON viewer.library_id = location.library_id AND viewer.user_id = ` + search.argument(search.userID) + `::uuid
-		CROSS JOIN LATERAL (SELECT CASE
-			WHEN viewer.location_precision = 'exact' AND location.release_policy = 'exact' THEN location.point
-			ELSE ST_SetSRID(ST_Centroid(ST_GeomFromGeoHash(ST_GeoHash(location.point, 5))), 4326) END AS point) AS shown
-		WHERE location.revision_id = photo.revision_id
-		  AND viewer.location_precision <> 'hidden' AND location.release_policy <> 'hidden' AND ` + condition + `)`
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = location.library_id AND membership.user_id = ` + search.argument(search.userID) + `::uuid
+		CROSS JOIN LATERAL (SELECT ` + shownPointSQL + ` AS point) AS shown
+		WHERE location.revision_id = photo.revision_id AND ` + notHiddenSQL + ` AND ` + condition + `)`
 }
 
-// words looks into the name of the file, into descriptions and tags.
+// at matches the photos of some places. The condition is about "shown", which is
+// what this person may know of a place, and the "region" of that. A photo in a
+// town is also in its region.
+func (search *search) at(ctx context.Context, condition string, value any) (string, error) {
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT used.library_id::text, used.place_id
+		FROM (
+			SELECT DISTINCT library_id, place_id FROM carlina.asset_locations
+			WHERE library_id = ANY($2::uuid[]) AND place_id IS NOT NULL
+		) AS used
+		JOIN carlina.library_memberships AS membership ON membership.library_id = used.library_id AND membership.user_id = $1::uuid
+		JOIN carlina.places AS place ON place.place_id = used.place_id
+		JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
+		LEFT JOIN carlina.places AS region ON region.place_id = shown.region_id
+		WHERE `+condition, search.userID, search.libraries(), value)
+	var libraries []string
+	var places []int32
+	var library string
+	var place int32
+	if _, err := pgx.ForEachRow(rows, []any{&library, &place}, func() error {
+		libraries, places = append(libraries, library), append(places, place)
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("read what a selection names: %w", err)
+	}
+	if len(places) == 0 {
+		return "FALSE", nil
+	}
+	return exists("asset_locations AS location", fmt.Sprintf(
+		"location.revision_id = photo.revision_id AND (location.library_id, location.place_id) IN (SELECT * FROM unnest(%s::uuid[], %s::integer[]))",
+		search.argument(libraries), search.argument(places))), nil
+}
+
+// words looks into the name of the file, into descriptions, tags and the names of
+// places.
 func (search *search) words(ctx context.Context, text string) (string, error) {
 	parts := words(text)
 	for index, word := range parts {
@@ -210,12 +254,16 @@ func (search *search) words(ctx context.Context, text string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		at, err := search.at(ctx, `strpos(concat_ws(E'\n', shown.search, region.search), $3) > 0`, placenames.Searchable(word))
+		if err != nil {
+			return "", err
+		}
 		parts[index] = "(" + strings.Join([]string{
 			nameKey + " LIKE " + pattern,
 			exists("asset_analysis_projections AS seen", "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND lower(seen.search_text) LIKE "+pattern+
 				" AND carlina.analysis_projection_current(seen)"),
 			exists("analysis_review_states AS review", "review.asset_id = photo.asset_id AND lower(review.search_text) LIKE "+pattern),
-			search.tagged(tags, ""),
+			search.tagged(tags, ""), at,
 		}, " OR ") + ")"
 	}
 	return strings.Join(parts, " AND "), nil

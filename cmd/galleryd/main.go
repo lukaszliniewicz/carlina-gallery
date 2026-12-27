@@ -287,7 +287,8 @@ func runMigrate(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("galleryd migrate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	jsonOutput := flags.Bool("json", false, "write the result as JSON")
-	timeout := flags.Duration("timeout", 2*time.Minute, "migration timeout")
+	// A new list of places looks for the place of every photo.
+	timeout := flags.Duration("timeout", 15*time.Minute, "migration timeout")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

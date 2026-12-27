@@ -52,7 +52,8 @@ const PhotoPlaceSQL = `(
 // Names, searches, suggestions and numbers all have to start from this ID.
 const ShownPlaceSQL = `CASE membership.location_precision WHEN 'exact' THEN place.place_id WHEN 'coarse' THEN place.region_id END`
 
-// Fill brings carlina.places up to date with the list in this program.
+// Fill brings carlina.places up to date with the list in this program, and the
+// place of every photo with it.
 func Fill(ctx context.Context, pool *pgxpool.Pool) error {
 	return fill(ctx, pool, list)
 }
@@ -94,6 +95,12 @@ func fill(ctx context.Context, pool *pgxpool.Pool, list []byte) error {
 			WHERE position IS NOT NULL AND place_id NOT IN (SELECT place_id FROM listed);
 			ANALYZE carlina.places`)
 		if err != nil {
+			return err
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.asset_locations AS photo SET place_id = found.place_id
+			FROM (SELECT revision_id, `+PhotoPlaceSQL+` AS place_id FROM carlina.asset_locations AS location) AS found
+			WHERE found.revision_id = photo.revision_id AND found.place_id IS DISTINCT FROM photo.place_id`); err != nil {
 			return err
 		}
 		_, err = transaction.Exec(ctx, `UPDATE carlina.installation SET places_version = $1`, version)
@@ -181,4 +188,31 @@ func Searchable(name string) string {
 		}
 		return letter
 	}, norm.NFD.String(strings.ToLower(name))))
+}
+
+// Place is a town or village that a person can choose.
+type Place struct {
+	ID      int32  `json:"id"`
+	Name    string `json:"name"`
+	Region  string `json:"region,omitempty"`
+	Country string `json:"country"`
+}
+
+// Find returns the largest places with a name that begins with the text, in any
+// language. Regions are not among them, because they have no position.
+func Find(ctx context.Context, pool *pgxpool.Pool, text string) ([]Place, error) {
+	text = Searchable(strings.Join(strings.Fields(text), " "))
+	if text == "" {
+		return []Place{}, nil
+	}
+	rows, _ := pool.Query(ctx, `
+		SELECT place.place_id, place.name, COALESCE(region.name, ''), place.country
+		FROM carlina.places AS place LEFT JOIN carlina.places AS region ON region.place_id = place.region_id
+		WHERE place.position IS NOT NULL AND strpos(E'\n' || place.search, E'\n' || $1) > 0
+		ORDER BY place.population DESC, place.place_id LIMIT 8`, text)
+	places, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Place])
+	if err != nil {
+		return nil, fmt.Errorf("find places by name: %w", err)
+	}
+	return places, nil
 }

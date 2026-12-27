@@ -32,6 +32,8 @@ func TestASelectionSaysWhatIsWrongWithIt(t *testing.T) {
 		{`{"taken":{"from":"2024-02-01","before":"2024-01-01"}}`, `value of "taken"`},
 		{`{"added":{"from":"2024-02-01T10:00:00+02:00"}}`, `value of "added"`},
 		{`{"place":{"west":1,"south":2,"east":3}}`, `value of "place"`},
+		{`{"place":"Hel"}`, `value of "place"`},
+		{`{"place":1.5}`, `value of "place"`},
 		{`{"place":{"west":1,"south":2,"east":3,"north":91}}`, `value of "place"`},
 		{`{"place":{"latitude":1,"longitude":2,"radius_km":0}}`, `value of "place"`},
 		{`{"type":"exe"}`, `value of "type"`},

@@ -19,6 +19,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
@@ -64,6 +65,17 @@ func (library *Library) AddVectors(t testing.TB) {
 	t.Helper()
 	if err := run(t.Context(), library.url, vectors, 0); err != nil {
 		t.Fatalf("add vectors to the library: %v", err)
+	}
+}
+
+// AddPlaces tells the photos where they are, which takes some seconds.
+func (library *Library) AddPlaces(t testing.TB) {
+	t.Helper()
+	if err := placenames.Fill(t.Context(), library.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.Pool.Exec(t.Context(), `VACUUM ANALYZE carlina.asset_locations, carlina.places`); err != nil {
+		t.Fatal(err)
 	}
 }
 

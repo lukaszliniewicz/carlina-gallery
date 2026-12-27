@@ -349,6 +349,9 @@ SELECT asset_id, library_id, 1, library_asset_preference_revision_id, favorite, 
 UPDATE carlina.assets AS asset SET state = 'trashed', trashed_at = now() - pg_temp.chance(n, 20) * interval '20 days', lifecycle_generation = 2
 FROM photo WHERE photo.asset_id = asset.asset_id AND photo.source = 3 AND n % 10 = 0;
 
+-- The program finds the places of the photos when it fills its list again.
+UPDATE carlina.installation SET places_version = NULL;
+
 DO $$ DECLARE index record; BEGIN
     FOR index IN SELECT * FROM dropped_index LOOP EXECUTE index.definition; END LOOP;
 END $$;

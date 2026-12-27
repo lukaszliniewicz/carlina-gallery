@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 type stubPhotoLists struct {
@@ -46,6 +47,11 @@ func (lists *stubPhotoLists) Folder(_ context.Context, userID, id string) (photo
 	lists.calls++
 	lists.userID = userID
 	return photolist.Folder{FolderName: photolist.FolderName{ID: id, Name: "Trips"}, Path: []photolist.FolderName{}, Folders: []photolist.Subfolder{}}, lists.err
+}
+
+func (lists *stubPhotoLists) Places(_ context.Context, text string) ([]placenames.Place, error) {
+	lists.calls++
+	return []placenames.Place{{ID: 1, Name: text, Country: "PL"}}, lists.err
 }
 
 func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn bool) *httptest.ResponseRecorder {
@@ -107,6 +113,17 @@ func TestAFolderIsItsNameItsPathAndWhatIsInIt(t *testing.T) {
 	}
 	if response := photoRequest(t, &stubPhotoLists{err: photolist.ErrNotFound}, "/api/v1/folders/1", true); response.Code != http.StatusNotFound ||
 		!strings.Contains(response.Body.String(), "gone, or you may not see it") {
+		t.Errorf("%d %s", response.Code, response.Body)
+	}
+}
+
+func TestPlacesAreForPeopleWhoAreSignedIn(t *testing.T) {
+	t.Parallel()
+	lists := &stubPhotoLists{}
+	if response := photoRequest(t, lists, "/api/v1/places?text=Hel", false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
+		t.Errorf("without a session: %d, %d calls", response.Code, lists.calls)
+	}
+	if response := photoRequest(t, lists, "/api/v1/places?text=Hel", true); response.Body.String() != `{"places":[{"id":1,"name":"Hel","country":"PL"}]}`+"\n" {
 		t.Errorf("%d %s", response.Code, response.Body)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -414,7 +415,10 @@ func Refresh(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID stri
 		source = "manual"
 		sourceRevision = "location-authority-v1"
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO carlina.asset_locations(revision_id,asset_id,library_id,source,source_revision,point,release_policy,location_revision) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,ST_SetSRID(ST_MakePoint($7,$6),4326),$8,$9)`, revisionID, assetID, libraryID, source, sourceRevision, lat.Float64, lon.Float64, policy, prior+1)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point, release_policy, location_revision, place_id)
+		SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, location.point, location.release_policy, $9, `+placenames.PhotoPlaceSQL+`
+		FROM (SELECT ST_SetSRID(ST_MakePoint($7, $6), 4326) AS point, $8::text AS release_policy) AS location`, revisionID, assetID, libraryID, source, sourceRevision, lat.Float64, lon.Float64, policy, prior+1)
 	if err != nil {
 		return fmt.Errorf("publish effective location projection: %w", err)
 	}
