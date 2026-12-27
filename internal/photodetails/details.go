@@ -36,6 +36,9 @@ type Details struct {
 	// "Berlin". Most have only one part.
 	Keywords [][]string
 	Location *Location
+	// MentionsPlace says that the file has coordinates in it. Other programs may be
+	// able to read them, even if they make no sense here and Location is missing.
+	MentionsPlace bool
 }
 
 // Location is where the camera was. Altitude and direction can be missing.
@@ -85,6 +88,10 @@ func ReadFile(file io.ReaderAt, size int64) Details {
 
 func combine(exif exifFields, xmp xmpFields, iptc iptcFields) Details {
 	details := exif.camera
+	if details.Location == nil {
+		details.Location = xmp.location
+	}
+	details.MentionsPlace = details.MentionsPlace || xmp.mentionsPlace
 	details.Lens = first(maximumName, exif.camera.Lens, xmp.lens)
 	details.Title = first(maximumTitle, xmp.title, iptc.title, exif.title)
 	details.Description = first(maximumDescription, xmp.description, iptc.description, exif.description)

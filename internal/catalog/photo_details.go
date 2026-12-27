@@ -41,12 +41,12 @@ func insertPhotoDetails(ctx context.Context, transaction pgx.Tx, revisionID, lib
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.photo_details (
 			revision_id, library_id, camera_make, camera_model, lens, focal_length_mm, focal_length_35mm, aperture,
-			exposure_seconds, iso, flash_fired, software, title, description, creator, copyright, rating, altitude_m, direction
+			exposure_seconds, iso, flash_fired, software, title, description, creator, copyright, rating, altitude_m, direction, mentions_place
 		) VALUES ($1::uuid, $2::uuid, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8,
-			$9, $10, $11, NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), $17, $18, $19)`,
+			$9, $10, $11, NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), $17, $18, $19, $20)`,
 		revisionID, libraryID, details.CameraMake, details.CameraModel, details.Lens, details.FocalLength, details.FocalLength35mm, details.Aperture,
 		details.ExposureSeconds, details.ISO, details.FlashFired, details.Software, details.Title, details.Description, details.Creator,
-		details.Copyright, details.Rating, altitude, direction); err != nil {
+		details.Copyright, details.Rating, altitude, direction, details.MentionsPlace); err != nil {
 		return fmt.Errorf("save photo details: %w", err)
 	}
 	return nil

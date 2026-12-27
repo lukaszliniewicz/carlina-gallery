@@ -207,8 +207,8 @@ SELECT pg_temp.id('fetched', n), file_id, source_id, file.version, asset_id, pho
 FROM photo JOIN carlina.source_objects AS file ON file.source_object_id = photo.file_id ORDER BY 1;
 
 -- What the camera wrote, and stars in every 20th file.
-INSERT INTO carlina.photo_details (revision_id, library_id, camera_make, camera_model, rating)
-SELECT revision_id, library_id, make, model, CASE WHEN photo.n % 20 = 0 THEN 1 + photo.n % 3 END
+INSERT INTO carlina.photo_details (revision_id, library_id, camera_make, camera_model, rating, mentions_place)
+SELECT revision_id, library_id, make, model, CASE WHEN photo.n % 20 = 0 THEN 1 + photo.n % 3 END, photo.n % 3 = 0
 FROM photo JOIN (VALUES (0, 'Canon', 'EOS R6'), (1, 'Canon', 'EOS 80D'), (2, 'Apple', 'iPhone 13'), (3, 'FUJIFILM', 'X-T4')) AS camera (n, make, model)
     ON camera.n = photo.n % 4
 ORDER BY revision_id;

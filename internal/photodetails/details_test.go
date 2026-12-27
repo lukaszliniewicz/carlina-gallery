@@ -40,7 +40,7 @@ func fromEXIF() Details {
 		CameraMake: "Example", CameraModel: "Example One", Lens: "Example 50mm f/1.8", FocalLength: new(50.0), FocalLength35mm: new(75),
 		Aperture: new(2.8), ExposureSeconds: new(0.004), ISO: new(400), FlashFired: new(true), Software: "Firmware 1.2",
 		Description: "From the camera", Creator: "Somebody", Copyright: "(c) Somebody", Rating: new(2),
-		Location: &Location{Latitude: 48.5, Longitude: -9.25, AltitudeM: new(-2.5), Direction: new(123.4)},
+		Location: &Location{Latitude: 48.5, Longitude: -9.25, AltitudeM: new(-2.5), Direction: new(123.4)}, MentionsPlace: true,
 	}
 }
 
@@ -48,7 +48,7 @@ func packet(properties string) []byte {
 	return []byte(`<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">` +
 		`<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" ` +
 		`xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:lr="http://ns.adobe.com/lightroom/1.0/" xmlns:digiKam="http://www.digikam.org/ns/1.0/" ` +
-		`xmlns:aux="http://ns.adobe.com/exif/1.0/aux/">` + properties + `</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`)
+		`xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:exif="http://ns.adobe.com/exif/1.0/">` + properties + `</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`)
 }
 
 func assertDetails(t *testing.T, got, want Details) {
@@ -157,13 +157,22 @@ boats &amp; a bridge</rdf:li></rdf:Alt></dc:description>
 		"numbers that make no sense": {Blocks{EXIF: testmedia.EXIF("II*\x00", []testmedia.EXIFField{{Tag: tagRating, Value: uint16(99)}, {Tag: tagDescription, Value: "SONY DSC  "}},
 			[]testmedia.EXIFField{{Tag: tagExposure, Value: testmedia.Fractions{{0, 0}}}, {Tag: tagAperture, Value: testmedia.Fractions{{0, 1}}}, {Tag: tagISO, Value: "auto"}},
 			[]testmedia.EXIFField{{Tag: tagLatitudeRef, Value: "N"}, {Tag: tagLatitude, Value: testmedia.Fractions{{91, 1}, {0, 1}, {0, 1}}},
-				{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{9, 1}, {0, 1}, {0, 1}}}})}, Details{}},
+				{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{9, 1}, {0, 1}, {0, 1}}}})}, Details{MentionsPlace: true}},
 		"no signal for the place": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, []testmedia.EXIFField{
 			{Tag: tagLatitudeRef, Value: "N"}, {Tag: tagLatitude, Value: testmedia.Fractions{{0, 1}, {0, 1}, {0, 1}}},
 			{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{0, 1}, {0, 1}, {0, 1}}}})}, Details{}},
 		"a place with a minus in it": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, []testmedia.EXIFField{
 			{Tag: tagLatitudeRef, Value: "N"}, {Tag: tagLatitude, Value: testmedia.SignedFractions{{48, 1}, {-1, 1}, {0, 1}}},
-			{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{9, 1}, {0, 1}, {0, 1}}}})}, Details{}},
+			{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{9, 1}, {0, 1}, {0, 1}}}})}, Details{MentionsPlace: true}},
+		"a place only in XMP": {Blocks{XMP: packet(`<rdf:Description rdf:about="" exif:GPSLatitude="48,30.0N" exif:GPSLongitude="9,15,0W"/>`)},
+			Details{Location: &Location{Latitude: 48.5, Longitude: -9.25}, MentionsPlace: true}},
+		"a place in EXIF and another in XMP": {Blocks{EXIF: exif, XMP: packet(`<rdf:Description rdf:about="" exif:GPSLatitude="1,0.0N" exif:GPSLongitude="2,0.0E"/>`)},
+			fromEXIF()},
+		"half a place in XMP": {Blocks{XMP: packet(`<rdf:Description rdf:about="" exif:GPSLatitude="48,30.0N"/>`)}, Details{MentionsPlace: true}},
+		"a place in XMP that makes no sense": {Blocks{XMP: packet(`<rdf:Description rdf:about="" exif:GPSLatitude="48,61.0N" exif:GPSLongitude="9,15,0W"/>`)},
+			Details{MentionsPlace: true}},
+		"a place behind damage in XMP": {Blocks{XMP: packet(`<rdf:Description rdf:about="" xmp:Rating="3"><dc:title></dc:x></rdf:Description><rdf:Description exif:GPSLatitude="48,30.0N"/>`)},
+			Details{Rating: new(3), MentionsPlace: true}},
 		"older fields for the exposure": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, []testmedia.EXIFField{
 			{Tag: tagShutterSpeed, Value: testmedia.Fractions{{3, 1}}}, {Tag: tagApertureAPEX, Value: testmedia.Fractions{{2, 1}}},
 			{Tag: tagISO, Value: uint16(65535)}, {Tag: tagHighISO, Value: uint32(102400)}}, nil)},
@@ -179,7 +188,7 @@ func TestReadAltitude(t *testing.T) {
 	for reference, want := range []*float64{new(2.5), new(-2.5), new(2.5), new(-2.5), nil} {
 		fields := append(slices.Clone(place[:4]), testmedia.EXIFField{Tag: tagAltitudeRef, Value: uint8(reference)}, place[5])
 		details := Read(Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, fields)})
-		assertDetails(t, details, Details{Location: &Location{Latitude: 48.5, Longitude: -9.25, AltitudeM: want}})
+		assertDetails(t, details, Details{Location: &Location{Latitude: 48.5, Longitude: -9.25, AltitudeM: want}, MentionsPlace: true})
 	}
 }
 
