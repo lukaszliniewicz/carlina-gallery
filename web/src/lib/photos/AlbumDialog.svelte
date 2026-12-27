@@ -33,7 +33,9 @@
 
   async function add(album: Album, back?: () => void) {
     const open = { label: t.common.open, run: () => void goto(`/albums/${album.id}`) };
-    if (await act(list, { ...target, back }, [{ add_to_album: album.id }], (number) => t.done.album(number, album.name), open)) onclose(true);
+    // The target can be of a class, so a copy would not have its methods.
+    const those = { which: () => target.which(), has: (id: string) => target.has(id), back };
+    if (await act(list, those, [{ add_to_album: album.id }], (number) => t.done.album(number, album.name), open)) onclose(true);
   }
 
   async function run(work: () => Promise<void>) {

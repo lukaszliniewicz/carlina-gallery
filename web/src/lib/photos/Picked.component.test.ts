@@ -59,6 +59,18 @@ describe('chosen photos', () => {
     await waitFor(() => expect(chosen.count).toBe(0));
   });
 
+  it('make a new album', async () => {
+    const { chosen, user } = await show();
+    server.on('GET /api/v1/albums', { albums: [] });
+    server.on('POST /api/v1/albums', ({ body }: RecordedRequest) => ({ id: 'new', ...(body as object) }));
+    chosen.mark(photos.slice(0, 2), true);
+    await user.click(await screen.findByRole('button', { name: 'Add to an album' }));
+    await user.type(await screen.findByRole('textbox'), 'Hel');
+    await user.click(await screen.findByRole('button', { name: 'Create “Hel”', hidden: true }));
+    await waitFor(() => expect(last()).toEqual({ photos: photos.slice(0, 2).map(({ id }) => id), change: { add_to_album: 'new' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('lose their hearts also when all are chosen', async () => {
     const { chosen, user } = await show({ selection: { favourite: 'mine' } });
     chosen.all();

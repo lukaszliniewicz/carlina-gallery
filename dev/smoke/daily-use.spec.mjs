@@ -176,7 +176,8 @@ test('download the originals of several photos', async ({ page }) => {
   const archive = readFileSync(await download.path());
   const names = [...archive.toString('latin1').matchAll(/PK\x01\x02.{42}(dev-pattern-[\w.-]+?\.(?:jpg|png|webp|tiff?))/gs)].map(([, name]) => name);
   expect(new Set(names).size).toBe(2);
-  await expect(page.getByRole('toolbar')).toHaveCount(0);
+  // Often there is more to do with the same photos.
+  await expect(page.getByRole('toolbar').getByText('2 photos chosen')).toBeVisible();
 });
 
 test('go from one photo to the next', async ({ page }) => {
@@ -366,8 +367,8 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
     await expect(button(page, 'Add a folder')).toBeVisible();
     await expect(page.getByText('Loading…')).toHaveCount(0);
     if (await folder.count() === 0) return;
-    page.once('dialog', (question) => question.accept());
     await folder.getByRole('button', { name: 'Remove', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(folder).toHaveCount(0);
   };
 
