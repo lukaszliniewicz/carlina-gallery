@@ -226,6 +226,15 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 				if err != nil {
 					return jobs.Job{}, false, fmt.Errorf("claim interactive media job: %w", err)
 				}
+				if found {
+					return job, true, nil
+				}
+				// Previews of a photo take about a second, so a new photo does not
+				// wait long for the lane.
+				job, found, err = worker.jobs.ClaimKind(claimContext, "media", previews.JobKind, worker.options.WorkerID)
+				if err != nil {
+					return jobs.Job{}, false, fmt.Errorf("claim preview job in the lane for inspections: %w", err)
+				}
 				return job, found, nil
 			}
 			// The general lanes prefer every non-inspection class. If none is
@@ -256,9 +265,9 @@ type mediaJobProcessor func(context.Context, jobs.Job, *MediaSummary) error
 // runMediaJobs reserves one slot for inspection jobs whenever concurrency is
 // at least two. Background work may occupy only the other slots, so a large
 // derivative waiting on decode admission cannot make a newly queued
-// inspection wait for another derivative to finish. While background work is
-// active, the unused inspection lane polls at a bounded cadence instead of
-// claiming lower-priority work.
+// inspection wait for another derivative to finish. The claimer may lend the
+// slot to short work. While background work is active and there is neither, the
+// unused inspection lane polls at a bounded cadence.
 func runMediaJobs(
 	ctx context.Context,
 	maximumJobs int,
@@ -344,8 +353,8 @@ func runMediaJobs(
 			generalQueueEmpty = true
 		}
 
-		// An active background job keeps one capacity slot exclusively for an
-		// inspection. Poll rather than filling it with another automatic job.
+		// An active background job keeps one capacity slot for an inspection or
+		// what the claimer lends it to. Poll rather than filling it with any job.
 		shouldPollInspection := maximumConcurrentJobs >= 2 && activeGeneral > 0 &&
 			activeInspection == 0 && active < maximumConcurrentJobs
 		if shouldPollInspection {
