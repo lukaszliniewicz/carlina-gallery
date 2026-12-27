@@ -92,6 +92,7 @@ export function appRoutes(
     'GET /api/v1/health/ready': { status: 'ready', checks: [] },
     'GET /api/v1/config/public': { ...config, ...options.config },
     'GET /api/v1/auth/session': options.session ?? session(),
+    'GET /api/v1/setup': { administrator_needed: false },
     'GET /api/v1/preferences/photo-surface': {
       generation: 0,
       layout: 'mosaic',

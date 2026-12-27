@@ -259,6 +259,23 @@ export async function getSession(fetcher: Fetcher = fetch): Promise<SessionState
   return requestJSON<SessionState>(fetcher, '/api/v1/auth/session');
 }
 
+/** A new gallery has no accounts, so nobody can sign in yet. */
+export async function administratorNeeded(fetcher: Fetcher = fetch): Promise<boolean> {
+  const setup = await requestJSON<{ administrator_needed?: unknown }>(fetcher, '/api/v1/setup');
+  return setup.administrator_needed === true;
+}
+
+export async function createFirstAdministrator(
+  input: { username: string; display_name: string; password: string },
+  fetcher: Fetcher = fetch
+): Promise<AuthenticatedSession> {
+  return requestJSON<AuthenticatedSession>(fetcher, '/api/v1/setup/administrator', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+}
+
 // Session memberships are already restricted to active records by the server.
 // This is only a quiet client pre-gate; the status endpoint still verifies that
 // the owner was the creating owner of the fixed initial library.

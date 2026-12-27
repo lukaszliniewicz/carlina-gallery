@@ -257,20 +257,6 @@ input:focus-visible {
   line-height: 1.5;
 }
 
-.setup-card label em {
-  color: var(--ink-faint);
-  font-style: normal;
-  font-weight: 500;
-}
-
-.setup-link-action {
-  display: inline-grid;
-  min-width: 0;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-}
-
 .login-divider {
   display: flex;
   align-items: center;

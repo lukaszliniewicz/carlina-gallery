@@ -4,6 +4,7 @@
   import { getReadiness } from '$lib/api';
   import {
     APIError,
+    administratorNeeded,
     canCreateInitialLibrary,
     getPublicConfig,
     getSession,
@@ -14,6 +15,7 @@
   import { canViewRuntimeSettings } from '$lib/runtime-settings';
   import { canViewMapProfileSettings } from '$lib/map-profile-settings';
   import LoginView from '$lib/LoginView.svelte';
+  import SetupView from '$lib/SetupView.svelte';
   import AccountView from '$lib/AccountView.svelte';
   import AdminView from '$lib/AdminView.svelte';
   import RuntimeSettingsView from '$lib/RuntimeSettingsView.svelte';
@@ -55,7 +57,7 @@
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
   type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-profile-settings';
-  type AuthState = 'checking' | 'anonymous' | 'authenticated' | 'demo';
+  type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
     { id: 'timeline' as const, label: 'Timeline', icon: 'grid' as const },
@@ -406,11 +408,12 @@
       if (session.authenticated) {
         adoptAuthenticatedSession(session);
       } else {
+        const isNew = await administratorNeeded();
         clearPlacesWorkspace();
         retireMapFilterWork();
         auth = null;
         sidebarCollapsed = true;
-        authState = 'anonymous';
+        authState = isNew ? 'setup' : 'anonymous';
       }
     } catch {
       clearPlacesWorkspace();
@@ -972,6 +975,8 @@
 
 {#if authState === 'checking'}
   <main class="auth-page" aria-live="polite"><div class="auth-loading"><span class="login-mark">✣</span><strong>Opening Carlina…</strong></div></main>
+{:else if authState === 'setup'}
+  <SetupView onauthenticated={authenticated} onalreadyset={() => (authState = 'anonymous')} />
 {:else if authState === 'anonymous'}
   <LoginView onauthenticated={authenticated} {nextcloudEnabled} />
 {:else if authState === 'authenticated' && auth && canCreateInitialLibrary(auth)}
@@ -1246,6 +1251,7 @@
         />
       {:else if authState === 'authenticated' && auth}
         <GalleryView
+          onsessionexpired={finishSignOut}
           libraryIDs={auth.memberships.map((membership) => membership.library_id)}
           enabled={galleryEnabled}
           csrfToken={auth.csrf_token}

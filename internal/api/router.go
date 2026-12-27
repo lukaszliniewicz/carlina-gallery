@@ -68,7 +68,7 @@ type Dependencies struct {
 	PlacesResultCatalog       PlacesResultTimelineCatalog
 	MapAccess                 places.AccessResolver
 	Identity                  identity.Service
-	Bootstrap                 identity.BootstrapService
+	FirstAdministrator        FirstAdministratorService
 	Admin                     identity.AdministrationService
 	Onboarding                identity.OnboardingService
 	Nextcloud                 nextcloud.Service
@@ -228,7 +228,7 @@ func New(dependencies Dependencies) http.Handler {
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)
-	registerBootstrapRoutes(mux, dependencies)
+	registerSetupRoutes(mux, dependencies)
 	registerMembershipAdministrationRoutes(mux, dependencies)
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)

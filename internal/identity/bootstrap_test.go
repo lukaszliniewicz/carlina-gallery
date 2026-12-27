@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-var _ BootstrapService = (*Repository)(nil)
-
 func TestBootstrapTokenDomainsAndValidation(t *testing.T) {
 	t.Parallel()
 	proof, proofHash, err := newBootstrapToken(bootstrapProofHashV1)

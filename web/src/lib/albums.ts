@@ -362,8 +362,8 @@ async function albumRequest(
       headers: { Accept: 'application/json', ...init.headers },
       signal: controller.signal
     });
+    if (!response.ok) throw albumAPIError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw albumAPIError(response.status, payload);
     return payload;
   } finally {
     globalThis.clearTimeout(timeout);

@@ -72,7 +72,10 @@ func newLegacyClient(rawBaseURL string, timeout time.Duration) (*Client, error) 
 	}
 	client := &Client{baseURL: baseURL, userAgent: defaultUserAgent}
 	client.httpClient = &http.Client{
-		Timeout: timeout,
+		// A test server that closes also closes the idle connections of the
+		// default transport, which other tests may be using.
+		Transport: http.DefaultTransport.(*http.Transport).Clone(),
+		Timeout:   timeout,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 4 {
 				return fmt.Errorf("too many Nextcloud redirects")

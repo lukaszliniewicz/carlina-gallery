@@ -129,7 +129,8 @@
     ontimelinebyteprefetchchange = () => {},
     onsourcemutationchange = () => {},
     browserUploadEnabled = false,
-    onuploadrequest = () => {}
+    onuploadrequest = () => {},
+    onsessionexpired = () => {}
   }: {
     libraryIDs?: string[];
     editableLibraryIDs?: string[];
@@ -174,6 +175,7 @@
     onsourcemutationchange?: () => void;
     browserUploadEnabled?: boolean;
     onuploadrequest?: (request: UploadRequest) => void;
+    onsessionexpired?: () => void;
   } = $props();
 
   type LoadState = 'idle' | 'loading' | 'ready' | 'error';
@@ -640,6 +642,10 @@
     } catch (error) {
       if (!isCurrentTimelineRequest(controller, generation)) return;
       loadState = 'error';
+      if (error instanceof APIError && error.status === 401) {
+        onsessionexpired();
+        return;
+      }
       timelineError = error instanceof APIError ? { code: error.code, status: error.status } : null;
       if (searchResultID && isSearchResultUnavailable()) {
         searchResultUnavailable = true;

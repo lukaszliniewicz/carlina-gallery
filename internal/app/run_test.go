@@ -153,7 +153,7 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 	}
 	contents := string(source)
 	for _, required := range []string{
-		"var bootstrapService identity.BootstrapService",
+		"var firstAdministratorService api.FirstAdministratorService",
 		"var mapRuntimeService api.MapRuntimeService",
 		"var mapRuntimeAdminService api.MapRuntimeAdminService",
 		"var mapRuntimeValidationService api.MapRuntimeValidationService",
@@ -163,8 +163,8 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 		"mapruntime.NewValidator(mapRuntimeRepository, cfg.PublicURL)",
 		"MapRuntimeAdmin: mapRuntimeAdminService",
 		"MapRuntimeValidation: mapRuntimeValidationService",
-		"bootstrapService = identityRepository",
-		"Bootstrap: bootstrapService",
+		"firstAdministratorService = identityRepository",
+		"FirstAdministrator: firstAdministratorService",
 		"var onboardingService identity.OnboardingService",
 		"onboardingService = identityRepository",
 		"Onboarding: onboardingService",

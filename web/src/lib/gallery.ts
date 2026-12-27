@@ -264,8 +264,8 @@ export async function getTimeline(
       credentials: 'same-origin',
       signal: controller.signal
     });
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isTimelinePage(payload)) throw new Error('The gallery returned an invalid timeline.');
     return payload;
   } finally {
@@ -303,8 +303,8 @@ export async function requestDerivatives(
         signal: controller.signal
       }
     );
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isDerivativeRequestResult(payload)) {
       throw new Error('The gallery returned an invalid derivative request.');
     }
@@ -335,8 +335,8 @@ export async function getDownloadManifest(
         signal: controller.signal
       }
     );
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isDownloadManifest(payload) || payload.asset_id !== assetID ||
       (expectedRevisionID !== undefined && payload.revision_id !== expectedRevisionID)) {
       throw new Error('The gallery returned an invalid download manifest.');
@@ -404,8 +404,8 @@ export async function reclaimDeepZoomCache(
       credentials: 'same-origin',
       signal: controller.signal
     });
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isDeepZoomCacheReclaimResult(payload)) {
       throw new Error('The gallery returned an invalid original-pixels cache response.');
     }
@@ -784,8 +784,8 @@ async function requestDeepZoomInfo(
   const timeout = globalThis.setTimeout(() => controller.abort(), 15_000);
   try {
     const response = await fetcher(path, { ...init, signal: controller.signal });
+    if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw apiError(response.status, payload);
     if (!isDeepZoomInfo(payload, assetID)) {
       throw new Error('The gallery returned an invalid original-pixels descriptor.');
     }

@@ -220,8 +220,8 @@ async function smartAlbumRequest(
       headers: { Accept: 'application/json', ...init.headers },
       signal: controller.signal
     });
+    if (!response.ok) throw smartAlbumAPIError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!response.ok) throw smartAlbumAPIError(response.status, payload);
     return hydrateSmartAlbumPayload(payload);
   } finally {
     globalThis.clearTimeout(timeout);
