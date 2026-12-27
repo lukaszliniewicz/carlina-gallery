@@ -160,6 +160,7 @@ func publish(ctx context.Context, transaction pgx.Tx, binding nextcloudBinding) 
 type davMutationClient interface {
 	davLister
 	davStatter
+	KeepsDeletedFiles(ctx context.Context, loginName string, password []byte) (bool, error)
 	DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error
 	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
 	RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error

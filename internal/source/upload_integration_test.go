@@ -132,7 +132,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	dav := &uploadedDAV{stat: nextcloud.DAVObjectStat{
-		Path: "/Photos/Lake.jpg", FileID: "upload-file-1", ETag: `"upload-v1"`, Bytes: 42, MediaType: "image/jpeg",
+		Path: "/Photos/Lake.jpg", FileID: "upload-file-1", ETag: `"upload-v1"`, Bytes: 42,
 	}}
 	coordinator, err := newCoordinatorWithBinder(repository, identities, testDAVBinder{client: dav},
 		CoordinatorOptions{RemoteConcurrency: 1})

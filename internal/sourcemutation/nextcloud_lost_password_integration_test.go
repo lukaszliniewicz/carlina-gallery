@@ -168,7 +168,7 @@ func (adapter accountAdapter) PreflightAndExecuteNextcloudMutation(ctx context.C
 	return adapter.holdTerminalAdapter.PreflightAndExecuteNextcloudMutation(ctx, request, markStarted)
 }
 
-func (adapter accountAdapter) ExecuteNextcloudMutation(ctx context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
+func (adapter accountAdapter) LookForNextcloudMutation(ctx context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
 	credential, err := adapter.accounts.LoadNextcloudCredentialForPinnedMutation(ctx, request.ConnectorID, request.CredentialID)
 	if err != nil {
 		return NextcloudMutationExecution{}, ErrRemoteTruthUncertain
@@ -176,7 +176,7 @@ func (adapter accountAdapter) ExecuteNextcloudMutation(ctx context.Context, requ
 	if !credential.Replaced || string(credential.AppPassword) != newAppPassword {
 		return NextcloudMutationExecution{}, errors.New("not the new password of the account")
 	}
-	execution, err := adapter.holdTerminalAdapter.ExecuteNextcloudMutation(ctx, request)
+	execution, err := adapter.holdTerminalAdapter.LookForNextcloudMutation(ctx, request)
 	execution.Evidence.NotApplied = !adapter.trace
 	return execution, err
 }

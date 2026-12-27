@@ -65,6 +65,10 @@ var (
 	// nothing has happened and nothing will.
 	ErrRefused = errors.New("nextcloud refused the mutation")
 
+	// ErrNoTrash means that Nextcloud has no trash at the moment, so that the file
+	// would have been deleted for good. Nothing was sent.
+	ErrNoTrash = errors.New("nextcloud has no trash at the moment")
+
 	// ErrBusy is a refusal that may be over in a moment: the file is locked, or
 	// there were too many requests.
 	ErrBusy = errors.New("nextcloud refused the mutation for now")
@@ -79,16 +83,12 @@ var (
 // credential loading and the DAV concurrency slots; the mutation package only
 // owns durable command/lifecycle authority.
 type NextcloudMutationAdapter interface {
-	// PreflightNextcloudMutation performs only reversible observation. For trash
-	// it proves the exact current source object and delete authority; for restore
-	// it proves the one persisted Trashbin object. The processor deliberately
-	// does not persist request_started until this has succeeded.
-	PreflightNextcloudMutation(context.Context, NextcloudMutationRequest) error
 	// PreflightAndExecuteNextcloudMutation retains one credential and remote
 	// slot across the no-effect preflight, durable marker callback and DAV write.
 	// The callback is invoked exactly once immediately before DELETE/MOVE.
 	PreflightAndExecuteNextcloudMutation(context.Context, NextcloudMutationRequest, func(context.Context) error) (NextcloudMutationExecution, error)
-	ExecuteNextcloudMutation(context.Context, NextcloudMutationRequest) (NextcloudMutationExecution, error)
+	// LookForNextcloudMutation only looks for the effect of an earlier request.
+	LookForNextcloudMutation(context.Context, NextcloudMutationRequest) (NextcloudMutationExecution, error)
 	PlanRestoredMaterialization(context.Context, pgx.Tx, NextcloudMutationRequest, NextcloudMutationEvidence) error
 }
 
@@ -139,7 +139,7 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 	var execution NextcloudMutationExecution
 	started := reconcile
 	if reconcile {
-		execution, err = p.adapter.ExecuteNextcloudMutation(ctx, req)
+		execution, err = p.adapter.LookForNextcloudMutation(ctx, req)
 	} else {
 		// Keep credential and DAV slot alive across preflight and marker: an
 		// ordinary re-open failure cannot manufacture a possibly-sent state.
@@ -155,6 +155,9 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 	case errors.Is(err, ErrRefused):
 		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
 			jobs.Failure{Code: "source.refused", Message: "nextcloud refused the request"})
+	case errors.Is(err, ErrNoTrash):
+		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
+			jobs.Failure{Code: "source.no_trash", Message: "nextcloud has no trash at the moment"})
 	case errors.Is(err, ErrBusy):
 		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
 			jobs.Failure{Code: "source.busy", Message: "nextcloud refused the request for now", Retryable: true})

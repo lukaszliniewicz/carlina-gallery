@@ -25,10 +25,6 @@ const (
 	// above that observed supported-DAV response.
 	maxDAVTrashListingEntries = 50_000
 	maxDAVTrashPropertyBytes  = 4096
-	// time.Time's useful, portable UTC range ends at the final second of year
-	// 9999. Nextcloud's integer deletion property is Unix seconds, so reject
-	// absurd future/overflow values before converting it.
-	maxDAVTrashUnixSeconds int64 = 253402300799
 )
 
 var (
@@ -61,7 +57,6 @@ type DAVObjectStat struct {
 	FileID      string
 	ETag        string
 	Bytes       int64
-	MediaType   string
 	ModifiedAt  *time.Time
 	Permissions string
 }
@@ -88,7 +83,9 @@ type DAVTrashEntry struct {
 	FileID           string
 	Filename         string
 	OriginalLocation string
-	DeletionTime     time.Time
+	// Unreadable is an entry that makes no sense. It has a FileID if at least that
+	// is known, and nothing else.
+	Unreadable bool
 }
 
 func (client *Client) StatDAVObject(ctx context.Context, userID, loginName string, password []byte,
@@ -104,7 +101,7 @@ func (client *Client) StatDAVObject(ctx context.Context, userID, loginName strin
 	target := davPathURL(davRoot, canonicalPath)
 	body := bytes.NewBufferString(`<?xml version="1.0" encoding="UTF-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
-  <d:prop><d:getetag/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/><oc:fileid/><oc:permissions/></d:prop>
+  <d:prop><d:getetag/><d:getcontentlength/><d:getlastmodified/><oc:fileid/><oc:permissions/></d:prop>
 </d:propfind>`)
 	request, err := http.NewRequestWithContext(ctx, "PROPFIND", target.String(), body)
 	if err != nil {
@@ -165,9 +162,9 @@ func (client *Client) DeleteDAVObject(ctx context.Context, userID, loginName str
 	return nil
 }
 
-// ListDAVTrash performs one bounded Depth-1 PROPFIND of the authenticated
-// user's trash root. The root response itself is omitted; every returned
-// entry is an immediate child with all required trash metadata.
+// ListDAVTrash returns what is in the trash of a person. An entry that makes no
+// sense does not hide the others. It is in the list as Unreadable, because it can
+// be the very file that somebody looks for.
 func (client *Client) ListDAVTrash(ctx context.Context, userID, loginName string, password []byte) ([]DAVTrashEntry, error) {
 	if err := validateDAVCredentials(userID, loginName, password); err != nil {
 		return nil, err
@@ -175,7 +172,7 @@ func (client *Client) ListDAVTrash(ctx context.Context, userID, loginName string
 	trashRoot := client.endpoint("remote.php", "dav", "trashbin", userID, "trash")
 	body := bytes.NewBufferString(`<?xml version="1.0" encoding="UTF-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
-  <d:prop><nc:trashbin-filename/><nc:trashbin-original-location/><nc:trashbin-deletion-time/><oc:fileid/></d:prop>
+  <d:prop><nc:trashbin-filename/><nc:trashbin-original-location/><oc:fileid/></d:prop>
 </d:propfind>`)
 	request, err := http.NewRequestWithContext(ctx, "PROPFIND", trashRoot.String(), body)
 	if err != nil {
@@ -184,7 +181,7 @@ func (client *Client) ListDAVTrash(ctx context.Context, userID, loginName string
 	client.setAuthenticatedHeaders(request, loginName, password)
 	request.Header.Set("Content-Type", "application/xml; charset=utf-8")
 	request.Header.Set("Depth", "1")
-	response, err := client.httpClient.Do(request)
+	response, err := client.listingClient.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("list Nextcloud DAV trash: %w", err)
 	}
@@ -317,7 +314,6 @@ type davObjectProperty struct {
 	FileID       string `xml:"fileid"`
 	ETag         string `xml:"getetag"`
 	ContentSize  string `xml:"getcontentlength"`
-	ContentType  string `xml:"getcontenttype"`
 	LastModified string `xml:"getlastmodified"`
 	Permissions  string `xml:"permissions"`
 }
@@ -346,9 +342,9 @@ func parseDAVObjectStat(document []byte, client *Client, davRoot *url.URL, reque
 	if successes != 1 {
 		return DAVObjectStat{}, ErrInvalidResponse
 	}
-	fileID, err := boundedDAVText(property.FileID, 512)
-	if err != nil || fileID == "" || validateIdentifier(fileID, 512) != nil {
-		return DAVObjectStat{}, ErrInvalidResponse
+	fileID, err := davFileID(property.FileID)
+	if err != nil {
+		return DAVObjectStat{}, err
 	}
 	etag, err := boundedDAVText(property.ETag, 1024)
 	if err != nil || !validStrongDAVETag(etag) {
@@ -366,10 +362,6 @@ func parseDAVObjectStat(document []byte, client *Client, davRoot *url.URL, reque
 	if err != nil || byteCount < 0 {
 		return DAVObjectStat{}, ErrInvalidResponse
 	}
-	mediaType, err := normalizeDAVUploadMediaType(property.ContentType)
-	if err != nil {
-		return DAVObjectStat{}, ErrInvalidResponse
-	}
 	var modifiedAt *time.Time
 	if rawModified := strings.TrimSpace(property.LastModified); rawModified != "" {
 		modified, err := http.ParseTime(rawModified)
@@ -379,7 +371,7 @@ func parseDAVObjectStat(document []byte, client *Client, davRoot *url.URL, reque
 		modified = modified.UTC()
 		modifiedAt = &modified
 	}
-	return DAVObjectStat{Path: requestedPath, FileID: fileID, ETag: etag, Bytes: byteCount, MediaType: mediaType, ModifiedAt: modifiedAt, Permissions: permissions}, nil
+	return DAVObjectStat{Path: requestedPath, FileID: fileID, ETag: etag, Bytes: byteCount, ModifiedAt: modifiedAt, Permissions: permissions}, nil
 }
 
 type davTrashDocument struct {
@@ -399,7 +391,6 @@ type davTrashPropstat struct {
 type davTrashProperty struct {
 	Filename         string `xml:"trashbin-filename"`
 	OriginalLocation string `xml:"trashbin-original-location"`
-	DeletionTime     string `xml:"trashbin-deletion-time"`
 	FileID           string `xml:"fileid"`
 }
 
@@ -411,41 +402,39 @@ func parseDAVTrashListing(document []byte, client *Client, trashRoot *url.URL) (
 		return nil, ErrInvalidResponse
 	}
 	entries := make([]DAVTrashEntry, 0, len(payload.Responses))
-	seen := make(map[string]struct{}, len(payload.Responses))
 	for _, item := range payload.Responses {
-		href, err := resolveDAVTrashHref(item.Href, client, trashRoot)
-		if err != nil {
-			return nil, err
-		}
-		if _, duplicate := seen[href]; duplicate {
-			return nil, ErrInvalidResponse
-		}
-		seen[href] = struct{}{}
-		if href == "/" {
-			continue
-		}
 		var property davTrashProperty
 		successes := 0
 		for _, propstat := range item.Propstats {
-			if !davStatusIs(propstat.Status, http.StatusOK) {
-				continue
+			if davStatusIs(propstat.Status, http.StatusOK) {
+				successes++
+				property = propstat.Prop
 			}
-			successes++
-			property = propstat.Prop
 		}
-		if successes != 1 {
-			return nil, ErrInvalidResponse
+		href, err := resolveDAVTrashHref(item.Href, client, trashRoot)
+		if err == nil && href == "/" {
+			continue // the trash itself, which some proxies leave out
 		}
-		entry, err := normalizeDAVTrashEntry(href, property)
-		if err != nil {
-			return nil, err
+		entry := DAVTrashEntry{Unreadable: true}
+		if err == nil && successes == 1 {
+			if readable, err := normalizeDAVTrashEntry(href, property); err == nil {
+				entry = readable
+			}
+		}
+		if entry.Unreadable && successes == 1 {
+			entry.FileID, _ = davFileID(property.FileID)
 		}
 		entries = append(entries, entry)
 	}
-	// A compliant Depth-1 listing includes the requested collection. Accepting
-	// a child-only response is useful for compatible proxies; every returned
-	// child still undergoes the same strict validation.
 	return entries, nil
+}
+
+func davFileID(value string) (string, error) {
+	fileID, err := boundedDAVText(value, 512)
+	if err != nil || fileID == "" || validateIdentifier(fileID, 512) != nil {
+		return "", ErrInvalidResponse
+	}
+	return fileID, nil
 }
 
 func resolveDAVTrashHref(rawHref string, client *Client, trashRoot *url.URL) (string, error) {
@@ -493,18 +482,11 @@ func normalizeDAVTrashEntry(href string, property davTrashProperty) (DAVTrashEnt
 	if err != nil {
 		return DAVTrashEntry{}, ErrInvalidResponse
 	}
-	fileID, err := boundedDAVText(property.FileID, 512)
-	if err != nil || fileID == "" || validateIdentifier(fileID, 512) != nil {
-		return DAVTrashEntry{}, ErrInvalidResponse
-	}
-	deletionTime, err := parseDAVTrashDeletionTime(property.DeletionTime)
+	fileID, err := davFileID(property.FileID)
 	if err != nil {
-		return DAVTrashEntry{}, ErrInvalidResponse
+		return DAVTrashEntry{}, err
 	}
-	return DAVTrashEntry{
-		Href: href, FileID: fileID, Filename: property.Filename, OriginalLocation: originalPath,
-		DeletionTime: deletionTime.UTC(),
-	}, nil
+	return DAVTrashEntry{Href: href, FileID: fileID, Filename: property.Filename, OriginalLocation: originalPath}, nil
 }
 
 func validDAVTrashFilename(value string) bool {
@@ -528,33 +510,6 @@ func normalizeDAVTrashOriginalLocation(value string) (string, error) {
 		return "", ErrInvalidResponse
 	}
 	return canonical, nil
-}
-
-func parseDAVTrashDeletionTime(value string) (time.Time, error) {
-	if value == "" || len(value) > 128 || !utf8.ValidString(value) {
-		return time.Time{}, ErrInvalidResponse
-	}
-	allDigits := true
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits {
-		seconds, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || seconds <= 0 || seconds > maxDAVTrashUnixSeconds || strconv.FormatInt(seconds, 10) != value {
-			return time.Time{}, ErrInvalidResponse
-		}
-		return time.Unix(seconds, 0).UTC(), nil
-	}
-	// Older/compatible Nextcloud deployments have emitted RFC3339 values;
-	// retain that strict, non-whitespace form as a compatibility fallback.
-	parsed, err := time.Parse(time.RFC3339, value)
-	if err != nil || parsed.Unix() <= 0 || parsed.Unix() > maxDAVTrashUnixSeconds {
-		return time.Time{}, ErrInvalidResponse
-	}
-	return parsed.UTC(), nil
 }
 
 func validateDAVTrashEntry(entry DAVTrashEntry) error {

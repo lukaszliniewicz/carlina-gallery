@@ -22,12 +22,16 @@ type answeringNextcloud struct {
 	publication NextcloudMutationPublication
 	look        NextcloudMutationExecution
 	lookErr     error
+	noTrash     bool
 	sent        int
 }
 
 func (adapter *answeringNextcloud) PreflightAndExecuteNextcloudMutation(ctx context.Context, request NextcloudMutationRequest,
 	markStarted func(context.Context) error,
 ) (NextcloudMutationExecution, error) {
+	if adapter.noTrash {
+		return NextcloudMutationExecution{Publication: adapter.publication}, ErrNoTrash
+	}
 	if err := markStarted(ctx); err != nil {
 		return NextcloudMutationExecution{}, err
 	}
@@ -36,10 +40,10 @@ func (adapter *answeringNextcloud) PreflightAndExecuteNextcloudMutation(ctx cont
 	if answer != nil {
 		return NextcloudMutationExecution{Publication: adapter.publication}, answer
 	}
-	return adapter.holdTerminalAdapter.ExecuteNextcloudMutation(ctx, request)
+	return adapter.holdTerminalAdapter.LookForNextcloudMutation(ctx, request)
 }
 
-func (adapter *answeringNextcloud) ExecuteNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
+func (adapter *answeringNextcloud) LookForNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
 	look := adapter.look
 	look.Publication = adapter.publication
 	if look.Evidence.NotApplied {
@@ -121,6 +125,24 @@ func openPhotoOperations(t *testing.T, label string) photoOperations {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	return photoOperations{t: t, ctx: ctx, pool: pool, repository: repository, jobs: jobRepository,
 		photo: insertNextcloudMutationFixture(t, ctx, pool, label)}
+}
+
+// While Nextcloud has no trash, a photo stays where it is and the person learns
+// why. It can go as soon as there is a trash again.
+func TestAPhotoWaitsForATrash(t *testing.T) {
+	operations := openPhotoOperations(t, "no-trash")
+	nextcloud := &answeringNextcloud{answers: []error{nil}, publication: testNextcloudMutationPublication{}, noTrash: true}
+	mutation := operations.request(Trash)
+	operations.run(mutation, nextcloud)
+	operations.assertOutcome(mutation, outcome{state: Active, visible: true, reason: "source.no_trash", remote: "not_sent"})
+	if nextcloud.sent != 0 {
+		t.Fatalf("%d requests were sent", nextcloud.sent)
+	}
+	nextcloud.noTrash = false
+	mutation = operations.request(Trash)
+	operations.run(mutation, nextcloud)
+	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
+	operations.assertDisconnects()
 }
 
 func TestARefusedRequestLeavesThePhotoWhereItWas(t *testing.T) {

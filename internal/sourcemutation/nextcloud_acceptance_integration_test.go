@@ -934,11 +934,6 @@ type acceptanceNextcloudAdapter struct {
 	restoreSelectionAction      string
 }
 
-func (a *acceptanceNextcloudAdapter) PreflightNextcloudMutation(context.Context, NextcloudMutationRequest) error {
-	a.preflightCalls++
-	return nil
-}
-
 func (a *acceptanceNextcloudAdapter) PlanRestoredMaterialization(ctx context.Context, tx pgx.Tx, request NextcloudMutationRequest, evidence NextcloudMutationEvidence) error {
 	if !a.planRestoredMaterialization {
 		return nil
@@ -1028,10 +1023,10 @@ func (a *acceptanceNextcloudAdapter) PreflightAndExecuteNextcloudMutation(ctx co
 	if a.executeErr != nil {
 		return NextcloudMutationExecution{}, a.executeErr
 	}
-	return a.ExecuteNextcloudMutation(ctx, request)
+	return a.LookForNextcloudMutation(ctx, request)
 }
 
-func (a *acceptanceNextcloudAdapter) ExecuteNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
+func (a *acceptanceNextcloudAdapter) LookForNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
 	a.executeCalls++
 	mediaType := request.MediaType
 	if request.Operation == Restore && a.restoreMediaType != "" {

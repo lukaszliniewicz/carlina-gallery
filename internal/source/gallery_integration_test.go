@@ -332,7 +332,7 @@ func (g *gallery) recordUpload(t *testing.T, folder, name string) string {
 		t.Fatal(err)
 	}
 	uploaded, err := g.sources.ReconcileUploadedNextcloudObject(t.Context(), g.session, target, source.VerifiedNextcloudUploadObject{
-		Path: file.Path, FileID: file.FileID, ETag: file.ETag, Bytes: file.Bytes, MediaType: file.MediaType, ModifiedAt: file.ModifiedAt}, "test")
+		Path: file.Path, FileID: file.FileID, ETag: file.ETag, Bytes: file.Bytes, MediaType: "image/jpeg", ModifiedAt: file.ModifiedAt}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
