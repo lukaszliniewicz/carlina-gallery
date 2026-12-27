@@ -9,7 +9,7 @@ import (
 func TestPrepareLocalDirectory(t *testing.T) {
 	t.Parallel()
 
-	directory := filepath.Join(t.TempDir(), "nested", "derivatives")
+	directory := filepath.Join(t.TempDir(), "nested", "previews")
 	if err := PrepareLocalDirectory(directory); err != nil {
 		t.Fatalf("PrepareLocalDirectory() error = %v", err)
 	}

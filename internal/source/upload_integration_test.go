@@ -40,7 +40,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-original', 'local') RETURNING store_id::text`).Scan(&originalStoreID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-derivative', 'local') RETURNING store_id::text`).Scan(&previewStoreID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-preview', 'local') RETURNING store_id::text`).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	var insertErr error

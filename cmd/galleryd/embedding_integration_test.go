@@ -37,13 +37,13 @@ func TestARunningGalleryUsesAProviderThatAnotherProcessConnects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(directory, "derivatives", ".staging"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(directory, "previews", ".staging"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CARLINA_ENVIRONMENT", "test")
 	t.Setenv("CARLINA_DATABASE_URL", testdb.URL(t))
 	t.Setenv("CARLINA_CREDENTIAL_KEY_FILE", filepath.Join(directory, "encryption.key"))
-	t.Setenv("CARLINA_PREVIEW_DIRECTORY", filepath.Join(directory, "derivatives"))
+	t.Setenv("CARLINA_PREVIEW_DIRECTORY", filepath.Join(directory, "previews"))
 	t.Setenv("CARLINA_WEB_DIRECTORY", directory)
 	cfg, err := config.Load()
 	if err != nil {

@@ -48,7 +48,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	sentinel := enqueueMediaSentinel(t, ctx, pool, jobRepository, suffix)
 	storeKey := "worker.originals." + suffix
-	previewStoreKey := "worker.derivatives." + suffix
+	previewStoreKey := "worker.previews." + suffix
 	bootstrap, err := bootstrapWorkerLibraryFixture(ctx, pool, "worker.library."+suffix, "Media worker integration", storeKey, previewStoreKey)
 	if err != nil {
 		t.Fatalf("insert worker library fixture: %v", err)
@@ -72,9 +72,9 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.NewLocalStore() error = %v", err)
 	}
-	previewStore, err := storage.NewLocalStore(previewStoreKey, filepath.Join(t.TempDir(), "derivatives"))
+	previewStore, err := storage.NewLocalStore(previewStoreKey, filepath.Join(t.TempDir(), "previews"))
 	if err != nil {
-		t.Fatalf("storage.NewLocalStore(derivatives) error = %v", err)
+		t.Fatalf("storage.NewLocalStore(previews) error = %v", err)
 	}
 	ingestor, err := catalog.NewIngestor(catalogRepository, localStore)
 	if err != nil {

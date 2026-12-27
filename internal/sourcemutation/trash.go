@@ -99,7 +99,7 @@ const trashItemsQuery = `
 
 // Trash returns a safe metadata-only view of current lifecycle heads.  It
 // intentionally does not delegate to catalog/media code: neither originals
-// nor derivatives are authorized or hydrated for this endpoint.
+// nor previews are authorized or hydrated for this endpoint.
 func (r *Repository) Trash(ctx context.Context, actor Actor, in TrashOptions) (TrashPage, error) {
 	if !validActor(actor, false) {
 		return TrashPage{}, ErrInvalidInput

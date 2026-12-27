@@ -263,7 +263,7 @@ func assertSharedExactQueryContract(t *testing.T, query sharedExactQueryTrace) {
 			t.Fatalf("exact-search SELECT omitted %q", predicate)
 		}
 	}
-	if strings.Contains(normalized, "offset") || strings.Contains(normalized, "derivative") || strings.Contains(normalized, "history") {
+	if strings.Contains(normalized, "offset") || strings.Contains(normalized, "preview") || strings.Contains(normalized, "history") {
 		t.Fatal("exact-search SELECT widened beyond the current bounded query path")
 	}
 	if len(query.Args) != 6 {

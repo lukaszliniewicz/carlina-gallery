@@ -298,7 +298,7 @@ func TestAPhotoWhosePreviewFailedIsFoundOnceItHasOne(t *testing.T) {
 	run := f.start(t)
 	f.embed(t, EmbeddingSummary{Claimed: 3, Succeeded: 2, Waiting: 1})
 	f.before = func(context.Context) error {
-		return &media.DerivativeError{Code: "media.derivative_decode", Message: "the photo is damaged"}
+		return &media.RenderError{Code: "media.preview_decode", Message: "the photo is damaged"}
 	}
 	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
 	f.embed(t, EmbeddingSummary{Claimed: 1, Dead: 1})

@@ -499,7 +499,7 @@ func trashPlanTimingSummary(raw []byte) string {
 func assertTrashAcceptancePlan(t *testing.T, raw []byte, candidateBound int) {
 	t.Helper()
 	lower := strings.ToLower(string(raw))
-	for _, forbidden := range []string{"asset_lifecycle_events", "offset", "derivative"} {
+	for _, forbidden := range []string{"asset_lifecycle_events", "offset", "preview"} {
 		if strings.Contains(lower, forbidden) {
 			t.Fatalf("Trash plan contains forbidden %q: %s", forbidden, raw)
 		}

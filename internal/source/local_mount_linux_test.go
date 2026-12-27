@@ -16,12 +16,12 @@ import (
 func TestLinuxMountInfoRejectsManagedBindAlias(t *testing.T) {
 	entries, err := parseLinuxMountInfo([]byte(
 		"36 25 8:1 / / rw,relatime - ext4 /dev/sda rw\n" +
-			"100 36 8:1 /srv/carlina/derivatives/cache /mnt/source-alias rw,relatime - ext4 /dev/sda rw\n"))
+			"100 36 8:1 /srv/carlina/previews/cache /mnt/source-alias rw,relatime - ext4 /dev/sda rw\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	overlaps, err := linuxMountBackedDirectoriesOverlapFromEntries(entries,
-		"/mnt/source-alias/photos", "/srv/carlina/derivatives/cache")
+		"/mnt/source-alias/photos", "/srv/carlina/previews/cache")
 	if err != nil || !overlaps {
 		t.Fatalf("managed bind alias overlap = %t, %v; want true", overlaps, err)
 	}
@@ -30,11 +30,11 @@ func TestLinuxMountInfoRejectsManagedBindAlias(t *testing.T) {
 func TestLinuxMountInfoRejectsManagedMountInsideSourceRoot(t *testing.T) {
 	entries, err := parseLinuxMountInfo([]byte(
 		"36 25 8:1 / / rw,relatime - ext4 /dev/sda rw\n" +
-			"100 36 8:1 /srv/carlina/derivatives/cache /source/cache-alias rw,relatime - ext4 /dev/sda rw\n"))
+			"100 36 8:1 /srv/carlina/previews/cache /source/cache-alias rw,relatime - ext4 /dev/sda rw\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	overlaps, err := linuxMountBackedDirectoriesOverlapFromEntries(entries, "/source", "/srv/carlina/derivatives/cache")
+	overlaps, err := linuxMountBackedDirectoriesOverlapFromEntries(entries, "/source", "/srv/carlina/previews/cache")
 	if err != nil || !overlaps {
 		t.Fatalf("managed descendant bind overlap = %t, %v; want true", overlaps, err)
 	}
@@ -51,7 +51,7 @@ func TestLinuxMountInfoAllowsDisjointBackingsAndDecodesEscapes(t *testing.T) {
 		t.Fatalf("decoded mountpoint = %q", entries[1].mountpoint)
 	}
 	overlaps, err := linuxMountBackedDirectoriesOverlapFromEntries(entries,
-		"/mnt/source alias/photos", "/srv/carlina/derivatives")
+		"/mnt/source alias/photos", "/srv/carlina/previews")
 	if err != nil || overlaps {
 		t.Fatalf("disjoint backing overlap = %t, %v; want false", overlaps, err)
 	}

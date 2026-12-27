@@ -70,16 +70,16 @@ func withColourProfile(t *testing.T, original, profile []byte) []byte {
 
 // TestRenderPreviewsWithLibvips needs the image tools; see the variables below.
 func TestRenderPreviewsWithLibvips(t *testing.T) {
-	if os.Getenv("CARLINA_DERIVATIVE_TEST_ENABLED") != "1" {
-		t.Skip("CARLINA_DERIVATIVE_TEST_ENABLED is not set")
+	if os.Getenv("CARLINA_PREVIEW_TEST_ENABLED") != "1" {
+		t.Skip("CARLINA_PREVIEW_TEST_ENABLED is not set")
 	}
-	vips := os.Getenv("CARLINA_DERIVATIVE_TEST_VIPS")
+	vips := os.Getenv("CARLINA_PREVIEW_TEST_VIPS")
 	if vips == "" {
 		vips = "vips"
 	}
 	root := t.TempDir()
-	transformer, err := NewVIPSDerivativeTransformer(DerivativeOptions{
-		VIPSCommand: vips, ICCProfile: os.Getenv("CARLINA_DERIVATIVE_TEST_ICC_PROFILE"), TemporaryRoot: root,
+	renderer, err := NewRenderer(RendererOptions{
+		VIPSCommand: vips, ICCProfile: os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), TemporaryRoot: root,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With the tags of red and blue exchanged, red in the file means blue.
-	exchanged := bytes.Clone(transformer.profile)
+	exchanged := bytes.Clone(renderer.profile)
 	tags := exchanged[132 : 132+12*binary.BigEndian.Uint32(exchanged[128:])]
 	for tag := tags; len(tag) > 0; tag = tag[12:] {
 		switch string(tag[:4]) {
@@ -158,7 +158,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var got []image.Point
-			err := transformer.RenderPreviews(t.Context(), previewSource(test.contents, test.width, test.height, test.format),
+			err := renderer.RenderPreviews(t.Context(), previewSource(test.contents, test.width, test.height, test.format),
 				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, func(file PreviewFile) error {
 					contents, err := io.ReadAll(file.Reader)
 					if err != nil {
@@ -197,10 +197,10 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 
 	t.Run("incomplete file", func(t *testing.T) {
 		contents := previewJPEG(t, colours)
-		err := transformer.RenderPreviews(context.Background(),
+		err := renderer.RenderPreviews(context.Background(),
 			previewSource(contents[:len(contents)/2], 1200, 800, imageformat.FormatJPEG), []PreviewSize{PreviewSmall},
 			func(PreviewFile) error { return nil })
-		if code, _, _ := ClassifyDerivativeError(err); code != "media.derivative_encode" {
+		if code, _, _ := ClassifyRenderError(err); code != "media.preview_encode" {
 			t.Errorf("error = %v", err)
 		}
 	})

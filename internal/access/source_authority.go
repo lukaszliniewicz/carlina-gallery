@@ -80,10 +80,10 @@ func requireCurrentSourceAuthority(ctx context.Context, query SourceAuthorityQue
 	return nil
 }
 
-// LockDerivativeSourceBinding preserves the canonical source-binding before
+// LockAssetSourceBinding preserves the canonical source-binding before
 // asset order. A managed-local result locks the asset exclusively so a source
 // attachment cannot race the no-source decision.
-func LockDerivativeSourceBinding(ctx context.Context, transaction pgx.Tx, assetID, libraryID string) (string, error) {
+func LockAssetSourceBinding(ctx context.Context, transaction pgx.Tx, assetID, libraryID string) (string, error) {
 	var bindingKind string
 	err := transaction.QueryRow(ctx, `
 		SELECT binding.kind
@@ -148,7 +148,7 @@ func LockInspectionSourceBinding(ctx context.Context, transaction pgx.Tx, assetI
 
 // LockCurrentAssetSourceAuthority locks each mutable witness used by the
 // source-visibility predicate. Binding (or the managed asset) must already be
-// locked through LockDerivativeSourceBinding or LockAssetSourceBinding.
+// locked through LockAssetSourceBinding.
 func LockCurrentAssetSourceAuthority(ctx context.Context, transaction pgx.Tx, assetID, libraryID, bindingKind string) error {
 	return lockCurrentSourceAuthority(ctx, transaction, assetID, libraryID, bindingKind, readySourceRevision)
 }

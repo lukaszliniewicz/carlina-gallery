@@ -80,7 +80,7 @@ func TestSearchResultScopeQueryPlan140k(t *testing.T) {
 	}
 
 	candidateSQL := searchResultScaleCandidateSQL()
-	if strings.Contains(strings.ToUpper(candidateSQL), "OFFSET") || strings.Contains(strings.ToLower(candidateSQL), "derivative") || strings.Contains(strings.ToLower(candidateSQL), "history") {
+	if strings.Contains(strings.ToUpper(candidateSQL), "OFFSET") || strings.Contains(strings.ToLower(candidateSQL), "preview") || strings.Contains(strings.ToLower(candidateSQL), "history") {
 		t.Fatalf("candidate SQL widened beyond bounded vector authority: %s", candidateSQL)
 	}
 	candidatePlan := explainSearchResultScale(t, ctx, p, candidateSQL,
@@ -102,7 +102,7 @@ func TestSearchResultScopeQueryPlan140k(t *testing.T) {
 		  AND session.auth_revision=gallery_user.auth_revision AND gallery_user.state='active'
 		  AND item.ordinal>$5
 		ORDER BY item.ordinal LIMIT $6`
-	if strings.Contains(strings.ToUpper(continuationSQL), "OFFSET") || strings.Contains(strings.ToLower(continuationSQL), "derivative") || strings.Contains(strings.ToLower(continuationSQL), "history") {
+	if strings.Contains(strings.ToUpper(continuationSQL), "OFFSET") || strings.Contains(strings.ToLower(continuationSQL), "preview") || strings.Contains(strings.ToLower(continuationSQL), "history") {
 		t.Fatalf("continuation SQL widened beyond bounded result frontier: %s", continuationSQL)
 	}
 	var selectorDigest string
@@ -376,7 +376,7 @@ func assertSearchResultScalePlan(t *testing.T, name string, document map[string]
 			t.Fatalf("%s plan omitted %q: %s", name, key, raw)
 		}
 	}
-	if strings.Contains(strings.ToLower(string(raw)), "offset") || strings.Contains(strings.ToLower(string(raw)), "derivative") || strings.Contains(strings.ToLower(string(raw)), "history") {
+	if strings.Contains(strings.ToLower(string(raw)), "offset") || strings.Contains(strings.ToLower(string(raw)), "preview") || strings.Contains(strings.ToLower(string(raw)), "history") {
 		t.Fatalf("%s plan widened beyond bounded result path: %s", name, raw)
 	}
 	limitRows, limitNodes := searchResultScaleLimitRows(document["Plan"])

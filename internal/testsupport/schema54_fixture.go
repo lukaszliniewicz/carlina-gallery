@@ -47,7 +47,7 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
-		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.derivative."+suffix).Scan(&previewStoreID); err != nil {
+		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.preview."+suffix).Scan(&previewStoreID); err != nil {
 		return Schema54Fixture{}, fmt.Errorf("insert schema54 preview store: %w", err)
 	}
 	libraryID, err := InsertLibrary(ctx, tx,

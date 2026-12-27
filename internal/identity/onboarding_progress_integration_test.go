@@ -37,7 +37,7 @@ func TestInitialLibraryAIOnboardingProgressAgainstPostgreSQL(t *testing.T) {
 	username := "onboarding.ai.admin." + suffix
 	otherUsername := "onboarding.ai.other." + suffix
 	originalStoreKey := "onboarding-ai-original-" + suffix
-	previewStoreKey := "onboarding-ai-derivative-" + suffix
+	previewStoreKey := "onboarding-ai-preview-" + suffix
 	requestPrefix := "onboarding-ai-" + suffix
 	password := []byte("onboarding AI integration password")
 	t.Cleanup(func() {

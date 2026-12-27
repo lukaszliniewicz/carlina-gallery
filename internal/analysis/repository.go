@@ -339,7 +339,7 @@ func lockAssetForListing(ctx context.Context, tx pgx.Tx, g grant, assetID string
 		if !g.AllowManaged {
 			return false, ErrAccessDenied
 		}
-		kind, e = access.LockDerivativeSourceBinding(ctx, tx, assetID, g.LibraryID)
+		kind, e = access.LockAssetSourceBinding(ctx, tx, assetID, g.LibraryID)
 		if e != nil {
 			return false, safeDB(e)
 		}

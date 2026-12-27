@@ -165,14 +165,14 @@ func (repository *Repository) CompleteInspection(
 		FOR KEY SHARE OF library /* inspection_publication_library_lock */
 	`, target.LibraryID).Scan(&libraryCurrent)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return jobs.Job{}, ErrDerivativeTargetStale
+		return jobs.Job{}, ErrTargetStale
 	}
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("lock inspection library: %w", err)
 	}
 
 	// A claimed inspection is not allowed to publish facts or schedule fresh
-	// derivatives after a logical source mutation has hidden the asset. Lock the
+	// previews after a logical source mutation has hidden the asset. Lock the
 	// asset before any append-only inspection side effect so a concurrent managed
 	// trash command either wins first (making this target stale) or waits until
 	// this bounded publication completes.
@@ -184,7 +184,7 @@ func (repository *Repository) CompleteInspection(
 		FOR SHARE OF asset
 	`, target.AssetID, target.LibraryID, target.RevisionID).Scan(&active)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return jobs.Job{}, ErrDerivativeTargetStale
+		return jobs.Job{}, ErrTargetStale
 	}
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("lock active inspection asset lifecycle: %w", err)

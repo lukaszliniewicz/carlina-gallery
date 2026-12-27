@@ -76,7 +76,7 @@ func newPreviewFixture(t *testing.T) *previewFixture {
 }
 
 func (f *previewFixture) RenderPreviews(
-	ctx context.Context, source media.DerivativeSource, sizes []media.PreviewSize, use func(media.PreviewFile) error,
+	ctx context.Context, source media.Original, sizes []media.PreviewSize, use func(media.PreviewFile) error,
 ) error {
 	if err := f.before(ctx); err != nil {
 		return err
@@ -253,14 +253,14 @@ func TestPreviewWorkerGivesUpOnABadPhoto(t *testing.T) {
 	f := newPreviewFixture(t)
 	photo := f.photo(t)
 	f.before = func(context.Context) error {
-		return &media.DerivativeError{Code: "media.derivative_encode", Message: "media derivative could not be encoded", Retryable: true}
+		return &media.RenderError{Code: "media.preview_encode", Message: "preview could not be encoded", Retryable: true}
 	}
 	for range 4 {
 		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
 		time.Sleep(5 * time.Millisecond)
 	}
 	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
-	if job := f.job(t, photo); job.State != jobs.StateDead || job.LastErrorCode != "media.derivative_encode" {
+	if job := f.job(t, photo); job.State != jobs.StateDead || job.LastErrorCode != "media.preview_encode" {
 		t.Fatalf("job = %+v", job)
 	}
 	if state := f.request(t, photo); state != previews.Failed {
@@ -283,7 +283,7 @@ func TestPreviewWorkerWaitsOutAnOutage(t *testing.T) {
 	}{
 		"full temporary directory": {"media.temporary_storage", func(_ *testing.T, f *previewFixture) {
 			f.before = func(context.Context) error {
-				return &media.DerivativeError{Code: "media.temporary_storage", Retryable: true}
+				return &media.RenderError{Code: "media.temporary_storage", Retryable: true}
 			}
 		}},
 		"store that takes no files": {"media.preview_store", func(t *testing.T, f *previewFixture) {

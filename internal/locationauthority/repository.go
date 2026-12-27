@@ -128,7 +128,7 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, input Input, di
 	if err != nil {
 		return Status{}, err
 	}
-	binding, err := access.LockDerivativeSourceBinding(ctx, tx, input.AssetID, pre.libraryID)
+	binding, err := access.LockAssetSourceBinding(ctx, tx, input.AssetID, pre.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return Status{}, ErrNotFound
 	}

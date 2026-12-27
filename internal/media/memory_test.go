@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestEstimateDerivativeDecodeMemoryIsBounded(t *testing.T) {
+func TestEstimateDeepZoomMemoryIsBounded(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -32,15 +32,15 @@ func TestEstimateDerivativeDecodeMemoryIsBounded(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := EstimateDerivativeDecodeMemory(test.width, test.height)
+			got, err := EstimateDeepZoomMemory(test.width, test.height)
 			if test.wantFailure {
 				if err == nil {
-					t.Fatalf("EstimateDerivativeDecodeMemory() = %d, nil", got)
+					t.Fatalf("EstimateDeepZoomMemory() = %d, nil", got)
 				}
 				return
 			}
 			if err != nil || got != test.want {
-				t.Fatalf("EstimateDerivativeDecodeMemory() = %d, %v; want %d, nil", got, err, test.want)
+				t.Fatalf("EstimateDeepZoomMemory() = %d, %v; want %d, nil", got, err, test.want)
 			}
 		})
 	}

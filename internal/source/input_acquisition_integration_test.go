@@ -65,7 +65,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		"source.input.original."+suffix).Scan(&originalStoreID); err != nil {
 		t.Fatal(err)
 	}
-	previewBackend := "source.input.derivative." + suffix
+	previewBackend := "source.input.preview." + suffix
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
 		previewBackend).Scan(&previewStoreID); err != nil {

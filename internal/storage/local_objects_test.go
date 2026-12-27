@@ -229,7 +229,7 @@ func TestNewReadOnlyLocalStoreUsesExistingRootWithoutWrites(t *testing.T) {
 		_ = os.Chmod(root, 0o750)
 	})
 
-	store, err := NewReadOnlyLocalStore("derivatives.test", root)
+	store, err := NewReadOnlyLocalStore("previews.test", root)
 	if err != nil {
 		t.Fatalf("NewReadOnlyLocalStore() error = %v", err)
 	}
@@ -271,7 +271,7 @@ func TestNewReadOnlyLocalStoreUsesExistingRootWithoutWrites(t *testing.T) {
 		t.Fatalf("Open() = %q, read=%v close=%v", contents, readErr, closeErr)
 	}
 
-	staged := StagedObject{storeKey: "derivatives.test", token: "stage-example", Bytes: 1, SHA256: strings.Repeat("a", 64)}
+	staged := StagedObject{storeKey: "previews.test", token: "stage-example", Bytes: 1, SHA256: strings.Repeat("a", 64)}
 	mutations := map[string]error{
 		"stage": func() error {
 			_, err := store.Stage(context.Background(), strings.NewReader("x"), 1)
@@ -304,7 +304,7 @@ func TestNewReadOnlyLocalStoreRejectsMissingStagingWithoutCreatingIt(t *testing.
 	if err := os.Mkdir(root, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewReadOnlyLocalStore("derivatives.test", root); err == nil {
+	if _, err := NewReadOnlyLocalStore("previews.test", root); err == nil {
 		t.Fatal("NewReadOnlyLocalStore() error = nil")
 	}
 	if _, err := os.Lstat(filepath.Join(root, stagingDirectoryName)); !errors.Is(err, os.ErrNotExist) {

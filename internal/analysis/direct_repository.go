@@ -150,7 +150,7 @@ func directPage(ctx context.Context, tx pgx.Tx, actor HumanActor, id, raw, query
 	}
 	visible := make([]frozenItem, 0, len(frozen))
 	for _, item := range frozen {
-		sourceKind, e := access.LockDerivativeSourceBinding(ctx, tx, item.AssetID, g.LibraryID)
+		sourceKind, e := access.LockAssetSourceBinding(ctx, tx, item.AssetID, g.LibraryID)
 		if e != nil {
 			if errors.Is(e, access.ErrSourceAuthorityLost) {
 				continue

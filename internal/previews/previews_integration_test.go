@@ -417,7 +417,7 @@ func TestFailedPhotoWaitsForASecondChance(t *testing.T) {
 	photo := f.photo(t)
 	fail := func() {
 		t.Helper()
-		if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil || job.State != jobs.StateDead {
+		if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil || job.State != jobs.StateDead {
 			t.Fatalf("job = %+v, %v", job, err)
 		}
 	}
@@ -426,7 +426,7 @@ func TestFailedPhotoWaitsForASecondChance(t *testing.T) {
 	if state := f.request(t, photo, true, PriorityOpen); state != Failed {
 		t.Fatalf("state = %q", state)
 	}
-	if got := f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview' AND state = 'dead' AND last_error_code = 'media.derivative_encode'`); got != 1 {
+	if got := f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview' AND state = 'dead' AND last_error_code = 'media.preview_encode'`); got != 1 {
 		t.Fatalf("%d failed jobs, want 1", got)
 	}
 	if state := f.makeAgain(t, photo); state != Waiting {
@@ -448,7 +448,7 @@ func TestRequestEndsTheWaitForARetry(t *testing.T) {
 	f := newFixture(t)
 	photo := f.photo(t)
 	f.request(t, photo, false, priorityRest)
-	if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode", Retryable: true}); err != nil || job.State != jobs.StateQueued {
+	if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode", Retryable: true}); err != nil || job.State != jobs.StateQueued {
 		t.Fatalf("job = %+v, %v", job, err)
 	}
 	if _, found, err := f.queue.ClaimKind(t.Context(), "media", JobKind, "test"); err != nil || found {

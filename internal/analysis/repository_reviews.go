@@ -36,7 +36,7 @@ func authorizeHuman(ctx context.Context, tx pgx.Tx, actor HumanActor, target Rev
 	if write && role != "owner" && role != "manager" && role != "contributor" {
 		return "", ErrAccessDenied
 	}
-	kind, e := access.LockDerivativeSourceBinding(ctx, tx, target.AssetID, library)
+	kind, e := access.LockAssetSourceBinding(ctx, tx, target.AssetID, library)
 	if e != nil {
 		return "", safeDB(e)
 	}

@@ -320,7 +320,7 @@ func TestStaticAlbumReorderAuthorizationRevisionAndArchivePostgreSQL(t *testing.
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx) //nolint:errcheck
-		if _, err = access.LockDerivativeSourceBinding(ctx, tx, sourceAsset, libraryID); err != nil {
+		if _, err = access.LockAssetSourceBinding(ctx, tx, sourceAsset, libraryID); err != nil {
 			t.Fatal(err)
 		}
 		moveResult := make(chan error, 1)

@@ -187,7 +187,7 @@ func TestTrashRouteUsesStrictScopeAndClosedNullableProjection(t *testing.T) {
 	if string(document["next_cursor"]) != `"next-page"` {
 		t.Fatalf("next cursor=%s", document["next_cursor"])
 	}
-	for _, forbidden := range []string{"source_kind", "source_path", "source_object", "remote", "blob_id", "derivative", "mutation_id", "actor", "session", "url"} {
+	for _, forbidden := range []string{"source_kind", "source_path", "source_object", "remote", "blob_id", "preview", "mutation_id", "actor", "session", "url"} {
 		if strings.Contains(response.Body.String(), forbidden) {
 			t.Fatalf("trash response leaked %q: %s", forbidden, response.Body.String())
 		}

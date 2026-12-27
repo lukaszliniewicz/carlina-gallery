@@ -52,9 +52,9 @@ func TestNormalizeEnqueueCanonicalizesObject(t *testing.T) {
 
 	request, err := normalizeEnqueue(EnqueueRequest{
 		Queue:          "media.high",
-		Kind:           "derivative.generate",
+		Kind:           "preview.generate",
 		Payload:        json.RawMessage(`{ "z": 2, "a": 1 }`),
-		IdempotencyKey: "  derivative:one  ",
+		IdempotencyKey: "  preview:one  ",
 	})
 	if err != nil {
 		t.Fatalf("normalizeEnqueue() error = %v", err)
@@ -62,7 +62,7 @@ func TestNormalizeEnqueueCanonicalizesObject(t *testing.T) {
 	if string(request.Payload) != `{"a":1,"z":2}` {
 		t.Errorf("Payload = %s", request.Payload)
 	}
-	if request.IdempotencyKey != "derivative:one" || request.MaxAttempts != 5 {
+	if request.IdempotencyKey != "preview:one" || request.MaxAttempts != 5 {
 		t.Errorf("request = %+v", request)
 	}
 }

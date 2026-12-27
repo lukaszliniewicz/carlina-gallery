@@ -652,7 +652,7 @@ func (repository *Repository) applyUserTagsOnce(ctx context.Context, actor Actor
 	if preflightAsset.revisionID != input.RevisionID {
 		return UserTagStatus{}, ErrRevision
 	}
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, tx, input.AssetID, preflightAsset.libraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, tx, input.AssetID, preflightAsset.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return UserTagStatus{}, ErrNotFound
 	}
@@ -1165,7 +1165,7 @@ func (repository *Repository) recoverTagReplayOnce(ctx context.Context, actor Ac
 	if preflightAsset.revisionID != input.RevisionID {
 		return UserTagStatus{}, false, ErrRevision
 	}
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, tx, input.AssetID, preflightAsset.libraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, tx, input.AssetID, preflightAsset.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return UserTagStatus{}, false, ErrNotFound
 	}

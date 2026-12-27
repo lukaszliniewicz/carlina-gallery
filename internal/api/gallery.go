@@ -1038,7 +1038,7 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 }
 
 // deliverDeepZoomTile serves only one ready, fixed JPEG coordinate. Unlike
-// original and ordinary derivative delivery it intentionally does not accept
+// original and ordinary preview delivery it intentionally does not accept
 // byte ranges: the static IIIF Level 0 route has one immutable object per
 // descriptor coordinate and cannot be used as an arbitrary transform proxy.
 func deliverDeepZoomTile(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {

@@ -77,7 +77,7 @@ func (repository *Repository) GetLibraryByKey(ctx context.Context, libraryKey st
 		return Library{}, fmt.Errorf("library key must match %s", identifierPattern.String())
 	}
 	var library Library
-	var derivativeKey sql.NullString
+	var previewKey sql.NullString
 	err := repository.pool.QueryRow(ctx, `
 		SELECT l.library_id::text, l.library_key, l.name,
 			o.backend_key, d.backend_key, l.created_at, l.updated_at
@@ -87,7 +87,7 @@ func (repository *Repository) GetLibraryByKey(ctx context.Context, libraryKey st
 		WHERE l.library_key = $1
 	`, libraryKey).Scan(
 		&library.ID, &library.Key, &library.Name, &library.OriginalStoreKey,
-		&derivativeKey, &library.CreatedAt, &library.UpdatedAt,
+		&previewKey, &library.CreatedAt, &library.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Library{}, ErrNotFound
@@ -95,8 +95,8 @@ func (repository *Repository) GetLibraryByKey(ctx context.Context, libraryKey st
 	if err != nil {
 		return Library{}, fmt.Errorf("read catalog library: %w", err)
 	}
-	if derivativeKey.Valid {
-		library.PreviewStoreKey = derivativeKey.String
+	if previewKey.Valid {
+		library.PreviewStoreKey = previewKey.String
 	}
 	return library, nil
 }

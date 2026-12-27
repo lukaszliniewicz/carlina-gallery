@@ -114,7 +114,7 @@ func (r *Repository) applyInTx(ctx context.Context, tx pgx.Tx, actor Actor, in I
 	if !a.writable {
 		return Status{}, ErrAccessDenied
 	}
-	binding, err := access.LockDerivativeSourceBinding(ctx, tx, a.assetID, a.libraryID)
+	binding, err := access.LockAssetSourceBinding(ctx, tx, a.assetID, a.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return Status{}, ErrNotFound
 	}
@@ -244,7 +244,7 @@ func (r *Repository) resolveOnce(ctx context.Context, actor Actor, in Input, d s
 	if a.revisionID != in.ExpectedRevisionID {
 		return Status{}, false, ErrRevision
 	}
-	b, e := access.LockDerivativeSourceBinding(ctx, tx, a.assetID, a.libraryID)
+	b, e := access.LockAssetSourceBinding(ctx, tx, a.assetID, a.libraryID)
 	if errors.Is(e, access.ErrSourceAuthorityLost) {
 		return Status{}, false, ErrNotFound
 	}

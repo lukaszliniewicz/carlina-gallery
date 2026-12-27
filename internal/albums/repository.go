@@ -145,7 +145,7 @@ func (r *Repository) applyOnce(ctx context.Context, a Actor, in Input, digest st
 		locked := make(map[string]assetRow, len(assetIDs))
 		for _, assetID := range assetIDs {
 			candidate := prefetched[assetID]
-			kind, e := access.LockDerivativeSourceBinding(ctx, tx, candidate.assetID, candidate.libraryID)
+			kind, e := access.LockAssetSourceBinding(ctx, tx, candidate.assetID, candidate.libraryID)
 			if e != nil {
 				return Status{}, hideSource(e)
 			}
@@ -1297,7 +1297,7 @@ func (r *Repository) recoverOnce(c context.Context, a Actor, in Input, d string)
 		if preflight.libraryID != in.LibraryID {
 			return Status{}, false, ErrNotFound
 		}
-		kind, e := access.LockDerivativeSourceBinding(c, tx, preflight.assetID, preflight.libraryID)
+		kind, e := access.LockAssetSourceBinding(c, tx, preflight.assetID, preflight.libraryID)
 		if e != nil {
 			return Status{}, false, hideSource(e)
 		}

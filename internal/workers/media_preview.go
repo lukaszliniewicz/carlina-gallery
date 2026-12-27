@@ -62,7 +62,7 @@ func (worker *MediaWorker) deletePreviewFile(ctx context.Context, storeKey, obje
 
 // PreviewRenderer makes the pictures of one original.
 type PreviewRenderer interface {
-	RenderPreviews(context.Context, media.DerivativeSource, []media.PreviewSize, func(media.PreviewFile) error) error
+	RenderPreviews(context.Context, media.Original, []media.PreviewSize, func(media.PreviewFile) error) error
 }
 
 // previewFailure is an error with the short code that the job keeps.
@@ -108,7 +108,7 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 
 func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (jobs.Job, error) {
 	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
-		return jobs.Job{}, previewOutage("media.transformer_unavailable", "previews are not available on this worker")
+		return jobs.Job{}, previewOutage("media.renderer_unavailable", "previews are not available on this worker")
 	}
 	work, err := worker.options.Previews.Load(ctx, job)
 	if err != nil {
@@ -151,7 +151,7 @@ func (worker *MediaWorker) renderPreviews(
 		return nil, input.DeferredJob, err
 	}
 	defer releaseMediaSourceInput(&err, worker.catalog, input.Hold)
-	releaseMemory, err := worker.reserveDerivativeDecodeBytes(ctx, media.PreviewMemory(work.Source.Format, work.Source.Width, work.Source.Height))
+	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(work.Source.Format, work.Source.Width, work.Source.Height))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -178,7 +178,7 @@ func (worker *MediaWorker) renderPreviews(
 	}
 	source := work.Source
 	source.Reader = original.Reader
-	renderContext, finishRender := observability.Start(ctx, observability.MediaDerivative)
+	renderContext, finishRender := observability.Start(ctx, observability.MediaRender)
 	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, source, work.Sizes, func(file media.PreviewFile) error {
 		picture, err := storePreview(ctx, destination, ids[len(pictures)], file)
 		pictures = append(pictures, picture)
@@ -242,7 +242,7 @@ func classifyPreviewFailure(cause error) previewFailure {
 			Code: "media.source_input_capacity", Message: "temporary source input capacity is exhausted", Retryable: true,
 		}}
 	}
-	code, message, retryable := media.ClassifyDerivativeError(cause)
+	code, message, retryable := media.ClassifyRenderError(cause)
 	return previewFailure{
 		Failure: jobs.Failure{Code: code, Message: message, Retryable: retryable},
 		// The renderer cannot tell a full disk from an original that ends early

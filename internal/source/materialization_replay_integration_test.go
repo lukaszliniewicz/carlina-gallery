@@ -328,7 +328,7 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
-		VALUES ('replay-derivative', 'local')
+		VALUES ('replay-preview', 'local')
 		RETURNING store_id::text`).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}

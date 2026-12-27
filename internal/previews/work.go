@@ -20,7 +20,7 @@ type Work struct {
 	LibraryID  string
 	RevisionID string
 	// Source describes the original. Its Reader is empty.
-	Source media.DerivativeSource
+	Source media.Original
 	// Sizes are the pictures to make. It is empty when nothing is missing.
 	Sizes []media.PreviewSize
 	// StoreID and BackendKey name the store for the pictures. They are empty

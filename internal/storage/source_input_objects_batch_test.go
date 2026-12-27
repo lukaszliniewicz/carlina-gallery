@@ -29,7 +29,7 @@ func TestDeleteSourceInputsBatchSixteenSyncsSharedParentsAndPreservesSentinels(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"originals/sentinel", "derivatives/sentinel"} {
+	for _, key := range []string{"originals/sentinel", "previews/sentinel"} {
 		stage, err := store.Stage(ctx, strings.NewReader("preserve"), 8)
 		if err != nil {
 			t.Fatal(err)
@@ -59,7 +59,7 @@ func TestDeleteSourceInputsBatchSixteenSyncsSharedParentsAndPreservesSentinels(t
 	if want := []string{store.staging, filepath.Join(store.root, "inputs")}; !reflect.DeepEqual(synced, want) {
 		t.Fatalf("synced directories=%v, want shared parents once: %v", synced, want)
 	}
-	for _, key := range []string{"originals/sentinel", "derivatives/sentinel"} {
+	for _, key := range []string{"originals/sentinel", "previews/sentinel"} {
 		assertSourceInputBatchBytes(t, store, key, "preserve")
 	}
 	assertSourceInputBatchBytes(t, store, otherKey, "input-bytes")
