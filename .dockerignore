@@ -21,12 +21,8 @@ web/node_modules
 !docker/
 !docker/init-database.sql
 !dev/
-!dev/media.Dockerfile
 !dev/postgres.Dockerfile
 !dev/init-db.sql
 !scripts/
-!scripts/build-media-stack.sh
-!scripts/carlina-vips
-!scripts/carlina-vipsheader
 !scripts/libraw-capabilities.cpp
 !scripts/vipsheader-fields.c

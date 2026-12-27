@@ -22,7 +22,6 @@ from typing import Any
 from build_provenance import read_source_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
-MEDIA_BIN = "/opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/"
 USERNAME = "dev.admin"
 MAX_RAM_CACHE_BYTES = 4 * 1024**3
 DEFAULT_RAM_CACHE_MAX_ENTRY_BYTES = 32 * 1024**2
@@ -397,60 +396,11 @@ class Scope:
             )
         target.replace(self.directory / "bin" / "galleryd")
 
-    def verify_native_headers(self) -> None:
-        image = self.project + "-media:local"
-        probes = (
-            ("--version", "vips-8.18.5"),
-            ("--inspection-contract", "libvips-inspection-header-v1"),
-            ("--image-facts-contract", "libvips-image-facts-v1"),
-            ("--jpeg-crop-render-contract", "libvips-jpeg-crop-render-v1"),
-        )
-        try:
-            for flag, expected in probes:
-                output = self.run(
-                    [
-                        "docker",
-                        "run",
-                        "--rm",
-                        "--network",
-                        "none",
-                        "--read-only",
-                        "--cpus",
-                        "1",
-                        "--memory",
-                        "256m",
-                        "--memory-swap",
-                        "256m",
-                        "--pids-limit",
-                        "64",
-                        "--user",
-                        f"{os.getuid()}:{os.getgid()}",
-                        "--cap-drop",
-                        "ALL",
-                        "--security-opt",
-                        "no-new-privileges",
-                        "--entrypoint",
-                        MEDIA_BIN + "carlina-vipsheader",
-                        image,
-                        flag,
-                    ],
-                    label="native-header-" + flag.removeprefix("--"),
-                    timeout=30,
-                    capture=True,
-                )
-                if output.strip() != expected:
-                    raise DevError("Native header output did not match the current contract.")
-        except (DevError, OSError, subprocess.SubprocessError):
-            raise DevError(
-                "Current native media image is incompatible; rebuild it without --skip-images."
-            ) from None
-
     def up(self, skip_images: bool = False) -> None:
         self.initialize(create=True)
         self.verify_resources()
         if not skip_images:
             self.compose("build", "db", "api", label="images-build", timeout=2400)
-        self.verify_native_headers()
         self.compose("--profile", "media", "stop", "api", "media", "source", label="app-stop")
         self.build_application()
         self.compose("up", "-d", "--wait", "db", label="database-up", timeout=120)

@@ -203,7 +203,7 @@ func runMediaDoctor(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	jsonOutput := flags.Bool("json", false, "write the report as JSON")
 	vipsCommand := flags.String("vips-command", "vips", "libvips command path")
-	libRawCapabilitiesCommand := flags.String("libraw-capabilities-command", "", "private LibRaw capabilities command path")
+	libRawCapabilitiesCommand := flags.String("libraw-capabilities-command", "carlina-libraw-capabilities", "name or path of the helper that describes LibRaw")
 	suite := flags.String("suite", media.DoctorSuiteRelease, "probe suite: quick or release")
 	iccProfile := flags.String("icc-profile", "", "bounded sRGB ICC profile path; release suite auto-discovers common system profiles")
 	timeout := flags.Duration("timeout", 5*time.Minute, "overall probe timeout")
