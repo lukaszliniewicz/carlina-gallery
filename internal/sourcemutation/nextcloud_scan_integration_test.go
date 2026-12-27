@@ -90,6 +90,42 @@ func (photo scannedPhoto) assert(t *testing.T, when, want string) {
 	}
 }
 
+// A photo whose restore was given up is not in the trash of Nextcloud. Somebody
+// may have moved it to another place, where a scan finds it by its file ID.
+func TestAScanBringsBackAPhotoWhoseRestoreFailed(t *testing.T) {
+	photo := openScannedPhoto(t)
+	const trashed = "trashed active trashed /Photos/a.jpg 11 "
+	found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
+
+	// Nobody asked for the photo yet, so it stays in the trash of the gallery.
+	photo.scan(t, found)
+	photo.assert(t, "before the restore", trashed+"completed")
+
+	photo.GiveUpRestore(t.Context(), t)
+	photo.scan(t)
+	photo.assert(t, "a scan without the file", trashed+"rolled_back")
+	photo.scan(t, found)
+	photo.assert(t, "a scan with the file", "active active active /Photos/lake.jpg 12 found")
+	photo.scan(t, found)
+	photo.assert(t, "the next scan", "active active active /Photos/lake.jpg 12 found")
+	photo.scan(t)
+	photo.assert(t, "a scan after the file was deleted", "active missing active /Photos/lake.jpg 12 found")
+}
+
+// Only a scan that finds the file brings a photo back.
+func TestAPhotoDoesNotLeaveTheTrashByItself(t *testing.T) {
+	photo := openScannedPhoto(t)
+	photo.GiveUpRestore(t.Context(), t)
+	for name, statement := range map[string]string{
+		"photo": `UPDATE carlina.assets SET state = 'active', trashed_at = NULL, lifecycle_generation = lifecycle_generation + 1 WHERE state = 'trashed'`,
+		"file":  `UPDATE carlina.source_objects SET mutation_state = 'active', mutation_generation = mutation_generation + 1 WHERE mutation_state = 'trashed'`,
+	} {
+		if _, err := photo.Pool.Exec(t.Context(), statement); err == nil {
+			t.Errorf("the %s left the trash without a trace", name)
+		}
+	}
+}
+
 // Somebody can save another photo under the name of one in the trash.
 func TestAScanFindsANewFileInThePlaceOfATrashedOne(t *testing.T) {
 	photo := openScannedPhoto(t)

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 const (
@@ -2237,6 +2240,9 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 	}
 	if !directoryPresent {
 		return Scan{}, fmt.Errorf("%w: DAV listing omitted its requested collection", ErrInvalidInput)
+	}
+	if err := sourcemutation.ReturnFoundPhotos(ctx, transaction, step.GrantID, slices.Collect(maps.Keys(externalIDs))); err != nil {
+		return Scan{}, err
 	}
 	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
