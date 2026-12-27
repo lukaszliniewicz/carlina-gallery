@@ -56,8 +56,10 @@ type Dependencies struct {
 	PhotoChanges       PhotoChanges
 	Retention          retention.Service
 	ManagedPurge       managedpurge.Service
-	Logger             *slog.Logger
-	Now                func() time.Time
+	// Version is that of the gallery, for programs.
+	Version string
+	Logger  *slog.Logger
+	Now     func() time.Time
 }
 
 // New creates the complete API and static web handler.
@@ -136,6 +138,7 @@ func register(dependencies Dependencies) *routes {
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)
+	registerMCPRoute(mux, dependencies)
 	mux.HandleFunc("/", webHandler(dependencies))
 	return mux
 }
@@ -226,7 +229,8 @@ func webHandler(dependencies Dependencies) http.HandlerFunc {
 	server := http.FileServerFS(root)
 
 	return func(writer http.ResponseWriter, request *http.Request) {
-		if strings.HasPrefix(request.URL.Path, "/api/") {
+		// Programs look in "/.well-known/" for another way to sign in. The gallery has none.
+		if strings.HasPrefix(request.URL.Path, "/api/") || strings.Contains(request.URL.Path, "/.well-known/") {
 			writeError(writer, request, http.StatusNotFound, "route_not_found", "API route not found")
 			return
 		}
