@@ -291,8 +291,8 @@ func insertResultScopeCleanupFixture(t *testing.T, ctx context.Context, pool *pg
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, tx,
-		"places.cleanup."+key, "Places cleanup "+key, storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, tx,
+		"places.cleanup."+key, "Places cleanup "+key, storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role) VALUES($1::uuid,$2::uuid,'owner')`, libraryID, userID); err != nil {

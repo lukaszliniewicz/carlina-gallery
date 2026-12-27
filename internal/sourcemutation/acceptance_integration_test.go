@@ -763,8 +763,8 @@ func insertMutationFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		VALUES ($1, 'local') RETURNING store_id::text`, storeKey).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"mutation."+strings.ReplaceAll(suffix, "_", "-"), "Source mutation acceptance", storeID, "", "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool,
+		"mutation."+strings.ReplaceAll(suffix, "_", "-"), "Source mutation acceptance", storeID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

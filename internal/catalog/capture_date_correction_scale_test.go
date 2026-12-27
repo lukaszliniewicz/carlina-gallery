@@ -806,8 +806,8 @@ func seedCaptureCorrectionScale(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"phase3c-scale-"+suffix, "Phase 3C scale "+suffix, storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, transaction,
+		"phase3c-scale-"+suffix, "Phase 3C scale "+suffix, storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := transaction.QueryRow(ctx, `

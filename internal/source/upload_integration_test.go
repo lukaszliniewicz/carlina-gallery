@@ -44,8 +44,8 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"source-upload", "Source upload", originalStoreID, derivativeStoreID, ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		"source-upload", "Source upload", originalStoreID, derivativeStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 

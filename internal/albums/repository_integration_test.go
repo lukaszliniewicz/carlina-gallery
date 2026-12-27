@@ -425,7 +425,7 @@ func insertAlbumFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "albums-library-"+suffix, "Albums integration", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "albums-library-"+suffix, "Albums integration", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.users(display_name) VALUES('Albums user') RETURNING user_id::text`).Scan(&userID); err != nil {

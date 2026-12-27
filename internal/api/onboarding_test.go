@@ -116,7 +116,7 @@ func TestInitialLibraryOnboardingRouteAcceptsOnlyAName(t *testing.T) {
 		`{"title":"Photos"}`,
 		`{"name":null}`,
 		`{"name":42}`,
-		`{"name":"Photos","derivative_policy":{"mode":"recommended"}}`,
+		`{"name":"Photos","unknown":true}`,
 		`{"name":"Photos","name":"Other"}`,
 		onboardingLibraryBody + ` trailing`,
 		`{"name":"` + strings.Repeat("x", maxOnboardingLibraryBodyBytes) + `"}`,

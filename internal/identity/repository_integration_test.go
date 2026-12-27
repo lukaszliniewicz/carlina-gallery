@@ -53,8 +53,8 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		libraryKey, "Identity integration", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		libraryKey, "Identity integration", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	t.Cleanup(func() {

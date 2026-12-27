@@ -262,7 +262,7 @@ func createCorrectionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		t.Fatalf("insert store: %v", err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "phase3c-correction-"+suffix, "Phase 3C correction "+suffix, storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "phase3c-correction-"+suffix, "Phase 3C correction "+suffix, storeID, ""); insertErr != nil {
 		t.Fatalf("insert library: %v", insertErr)
 	}
 	type principal struct {

@@ -66,8 +66,8 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"source."+suffix, "Source integration", storeID, derivativeStoreID, ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		"source."+suffix, "Source integration", storeID, derivativeStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	hasher, err := identity.NewArgon2idHasher(identity.Argon2Parameters{
@@ -1182,8 +1182,8 @@ func exerciseDAVRevocationCancellation(t *testing.T, ctx context.Context, pool *
 	t.Helper()
 	var libraryID string
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"source.revoke."+suffix, "DAV revocation integration", originalStoreID, derivativeStoreID, ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		"source.revoke."+suffix, "DAV revocation integration", originalStoreID, derivativeStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := pool.Exec(ctx, `

@@ -11,10 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Schema54Actor is the private identity/session tuple used by schema-54
-// integration tests. It intentionally contains only synthetic test values.
-// Derivative-policy tests can map it to derivativepolicy.Actor without making
-// this setup package depend on the package under test.
+// Schema54Actor is somebody with a current session.
 type Schema54Actor struct {
 	UserID    string
 	SessionID string
@@ -22,8 +19,7 @@ type Schema54Actor struct {
 	RequestID string
 }
 
-// Schema54Fixture is a new library whose owner is also an administrator. Its
-// image policy stays at generation one until the caller activates another one.
+// Schema54Fixture is a new library whose owner is also an administrator.
 type Schema54Fixture struct {
 	LibraryID         string
 	OriginalStoreID   string
@@ -31,9 +27,7 @@ type Schema54Fixture struct {
 	Actor             Schema54Actor
 }
 
-// NewSchema54Fixture creates the exact starting state shared by policy and
-// catalog acceptance tests. It uses only synthetic local stores and never
-// touches a Nextcloud or shared database.
+// NewSchema54Fixture adds a library with two local stores and its owner.
 func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) (Schema54Fixture, error) {
 	suffix = strings.TrimSpace(suffix)
 	if suffix == "" {
@@ -56,9 +50,9 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.derivative."+suffix).Scan(&derivativeStoreID); err != nil {
 		return Schema54Fixture{}, fmt.Errorf("insert schema54 derivative store: %w", err)
 	}
-	libraryID, err := InsertLibraryWithMigrationBindingTx(ctx, tx,
+	libraryID, err := InsertLibrary(ctx, tx,
 		"schema54.library."+suffix, "Schema 54 library "+suffix,
-		originalStoreID, derivativeStoreID, "")
+		originalStoreID, derivativeStoreID)
 	if err != nil {
 		return Schema54Fixture{}, err
 	}
@@ -95,7 +89,7 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 
 	return Schema54Fixture{
 		LibraryID: libraryID, OriginalStoreID: originalStoreID, DerivativeStoreID: derivativeStoreID,
-		Actor: Schema54Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrfHash, RequestID: "schema54.policy." + suffix},
+		Actor: Schema54Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrfHash, RequestID: "schema54.request." + suffix},
 	}, nil
 }
 

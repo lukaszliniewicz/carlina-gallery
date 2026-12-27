@@ -438,7 +438,7 @@ func openSmartAlbumFixture(t *testing.T) smartAlbumFixture {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "smart-test-library-"+suffix, "Smart test library", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "smart-test-library-"+suffix, "Smart test library", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	ownerID := insertSmartAlbumUser(t, ctx, pool, "owner", "Smart owner")
