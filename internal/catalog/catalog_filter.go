@@ -12,12 +12,6 @@ const (
 	maxCatalogTagPredicates = catalogpredicate.MaxTagPredicates
 )
 
-func ParseCatalogFilenameQuery(value string) ([]string, error) {
-	return catalogpredicate.ParseFilenameQuery(value)
-}
-func ParseCatalogTextQuery(value string) ([]string, error) {
-	return catalogpredicate.ParseTextQuery(value)
-}
 func NormalizeCatalogFilter(filter CatalogFilter) (CatalogFilter, error) {
 	return catalogpredicate.NormalizeFilter(filter)
 }

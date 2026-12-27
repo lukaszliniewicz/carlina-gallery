@@ -188,32 +188,14 @@ func TestCompileFilterRejectsDuplicateActivePredicatePositions(t *testing.T) {
 	}
 }
 
-func TestExpressionArgumentsDoNotRequireDummyAuthorityPositions(t *testing.T) {
-	t.Parallel()
-	expression := Expression{Version: ExpressionVersion, Root: ExpressionRoot{AnyOf: []ExpressionClause{{FilenameTerms: []string{"family"}}, {TagIDs: []string{testTag}}}}}
-	arguments, err := ExpressionArguments(&expression)
-	if err != nil || len(arguments) != 2 || arguments[0] != "%family%" || arguments[1] != testTag {
-		t.Fatalf("ExpressionArguments = %#v, %v", arguments, err)
-	}
-}
-
 func TestTextScalarLiteralNormalizationAndVersionDomains(t *testing.T) {
 	t.Parallel()
-	terms, err := ParseTextQuery(`"été   en ville" 100%_done 日本語`)
-	if err != nil || strings.Join(terms, "|") != "été en ville|100%_done|日本語" {
-		t.Fatalf("parse text = %#v, %v", terms, err)
-	}
-	filter, err := NormalizeFilter(Filter{TextTerms: []string{"cafe\u0301", terms[1], terms[2]}})
+	filter, err := NormalizeFilter(Filter{TextTerms: []string{"cafe\u0301", "100%_done", "日本語"}})
 	if err != nil || !filter.HasTextPredicates() || !filter.HasAnyPredicates() || filter.HasTagPredicates() || filter.TextTerms[0] != "café" {
 		t.Fatalf("normalize text = %+v, %v", filter, err)
 	}
 	if got := strings.Join(TextLikePatterns(filter), "|"); got != `%café%|%100\%\_done%|%日本語%` {
 		t.Fatalf("text literal patterns = %q", got)
-	}
-	for _, value := range []string{"", "ab", "one two tre four five", `"unfinished`, "one\ntwo", "one/three", strings.Repeat("é", 65)} {
-		if _, err := ParseTextQuery(value); err == nil {
-			t.Errorf("accepted malformed text %q", value)
-		}
 	}
 	if _, err := NormalizeFilter(Filter{TextTerms: []string{strings.Repeat("é", 64), strings.Repeat("é", 64)}}); err == nil {
 		t.Fatal("accepted text above 256 canonical query bytes")

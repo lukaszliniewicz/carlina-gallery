@@ -3,7 +3,6 @@ package catalogpredicate
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -182,13 +181,6 @@ func CanonicalExpressionJSON(expression Expression) ([]byte, error) {
 	}
 	return marshalExpression(normalized)
 }
-func EncodeExpression(expression Expression) (string, error) {
-	canonical, err := CanonicalExpressionJSON(expression)
-	if err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(canonical), nil
-}
 func ExpressionDigest(expression Expression) (string, error) {
 	canonical, err := CanonicalExpressionJSON(expression)
 	if err != nil {
@@ -207,23 +199,6 @@ func (expression Expression) Digest() string {
 func (expression Expression) CanonicalJSON() ([]byte, error) {
 	return CanonicalExpressionJSON(expression)
 }
-func (expression Expression) CanonicalBase64() (string, error) { return EncodeExpression(expression) }
-
-func DecodeExpression(encoded string) (Expression, error) {
-	if encoded == "" || len(encoded) > maximumExpressionEncodedBytes() {
-		return Expression{}, invalidExpression("base64 size")
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || len(decoded) == 0 || len(decoded) > maxExpressionJSONBytes || base64.RawURLEncoding.EncodeToString(decoded) != encoded {
-		return Expression{}, invalidExpression("base64 encoding")
-	}
-	expression, err := decodeExpressionJSON(decoded)
-	if err != nil {
-		return Expression{}, err
-	}
-	return NormalizeExpression(expression)
-}
-func maximumExpressionEncodedBytes() int { return ((maxExpressionJSONBytes + 2) / 3) * 4 }
 
 type expressionWire struct {
 	Version int                `json:"version"`

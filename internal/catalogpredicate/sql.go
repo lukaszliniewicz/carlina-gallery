@@ -136,38 +136,6 @@ func validateExpressionSQLReferences(filters []Filter, firstArgument int, refere
 	return nil
 }
 
-// ExpressionArguments is the value-only companion for callers which already
-// own a fixed SQL layout and need no SQL lowering (for example Folder binds).
-func ExpressionArguments(expression *Expression) ([]any, error) {
-	if expression == nil {
-		return nil, nil
-	}
-	filters, err := LowerExpression(*expression)
-	if err != nil {
-		return nil, err
-	}
-	arguments := make([]any, 0, maxExpressionLeaves)
-	for _, filter := range filters {
-		patterns := FilenameLikePatterns(filter)
-		for _, pattern := range patterns[:len(filter.FilenameTerms)] {
-			arguments = append(arguments, pattern)
-		}
-		if filter.CaptureAfter != nil {
-			arguments = append(arguments, nullableTime(filter.CaptureAfter))
-		}
-		if filter.CaptureBefore != nil {
-			arguments = append(arguments, nullableTime(filter.CaptureBefore))
-		}
-		for _, tagID := range filter.ExactTagNodeIDs {
-			arguments = append(arguments, tagID)
-		}
-		for _, tagID := range filter.TagBranchNodeIDs {
-			arguments = append(arguments, tagID)
-		}
-	}
-	return arguments, nil
-}
-
 func nullableTime(value *time.Time) any {
 	if value == nil {
 		return nil

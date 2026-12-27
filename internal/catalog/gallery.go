@@ -98,7 +98,6 @@ type DownloadOptions struct {
 }
 
 type GalleryService interface {
-	Folders(context.Context, string, FolderOptions) (FolderPage, error)
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)

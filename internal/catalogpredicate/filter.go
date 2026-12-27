@@ -111,81 +111,6 @@ func (filter Filter) HasPreferencePredicates() bool {
 	return filter.FeatureMask()&(HasPrivatePreferences|HasLibraryPreferences) != 0
 }
 
-// ParseFilenameQuery accepts bounded literal terms and ASCII-double-quoted
-// phrases. It has no escaping, Boolean, path, glob, or ranking syntax.
-func ParseFilenameQuery(value string) ([]string, error) {
-	if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
-		return nil, fmt.Errorf("catalog filename query format")
-	}
-	value = norm.NFC.String(value)
-	terms := make([]string, 0, MaxTerms)
-	for index := 0; index < len(value); {
-		for index < len(value) {
-			character, size := utf8.DecodeRuneInString(value[index:])
-			if !unicode.IsSpace(character) {
-				break
-			}
-			index += size
-		}
-		if index == len(value) {
-			break
-		}
-		if len(terms) == MaxTerms {
-			return nil, fmt.Errorf("catalog filename query terms")
-		}
-		if value[index] == '"' {
-			index++
-			start := index
-			for index < len(value) && value[index] != '"' {
-				_, size := utf8.DecodeRuneInString(value[index:])
-				index += size
-			}
-			if index == len(value) {
-				return nil, fmt.Errorf("catalog filename query format")
-			}
-			raw := value[start:index]
-			if raw == "" || unicode.IsSpace(firstRune(raw)) || unicode.IsSpace(lastRune(raw)) {
-				return nil, fmt.Errorf("catalog filename query format")
-			}
-			phrase := strings.Join(strings.Fields(raw), " ")
-			if err := validateFilenamePhrase(phrase); err != nil {
-				return nil, err
-			}
-			terms = append(terms, phrase)
-			index++
-			if index < len(value) {
-				character, _ := utf8.DecodeRuneInString(value[index:])
-				if !unicode.IsSpace(character) {
-					return nil, fmt.Errorf("catalog filename query format")
-				}
-			}
-			continue
-		}
-		start := index
-		for index < len(value) {
-			character, size := utf8.DecodeRuneInString(value[index:])
-			if unicode.IsSpace(character) {
-				break
-			}
-			if character == '"' {
-				return nil, fmt.Errorf("catalog filename query format")
-			}
-			index += size
-		}
-		if err := validateFilenameTerm(value[start:index]); err != nil {
-			return nil, err
-		}
-		terms = append(terms, value[start:index])
-	}
-	if len(terms) == 0 {
-		return nil, fmt.Errorf("catalog filename query terms")
-	}
-	if len(strings.Join(terms, " ")) > maxQueryBytes {
-		return nil, fmt.Errorf("catalog filename query length")
-	}
-	return terms, nil
-}
-
 // NormalizeFilter returns a canonical scalar predicate suitable for digesting
 // and SQL binding. Programmatic phrase terms must already be canonical.
 func NormalizeFilter(filter Filter) (Filter, error) {
@@ -237,15 +162,6 @@ func NormalizeFilter(filter Filter) (Filter, error) {
 	}
 	filter.AnalysisTagNodeIDs, filter.AnalysisTagBranchNodeIDs = analysisExact, analysisBranch
 	return filter, nil
-}
-
-// ParseTextQuery uses the same bounded literal and phrase grammar as filenames.
-func ParseTextQuery(value string) ([]string, error) {
-	terms, err := ParseFilenameQuery(value)
-	if err != nil {
-		return nil, fmt.Errorf("catalog text query: %w", err)
-	}
-	return terms, nil
 }
 
 func normalizeLiteralTerms(terms []string) ([]string, error) {
@@ -332,23 +248,12 @@ func dedupeTagIDs(values []string) []string {
 	}
 	return values[:write]
 }
-func validateFilenameTerm(term string) error {
-	if strings.IndexFunc(term, unicode.IsSpace) >= 0 {
-		return fmt.Errorf("catalog filename query term")
-	}
-	return validateFilenamePhrase(term)
-}
 func validateFilenamePhrase(term string) error {
 	runes := utf8.RuneCountInString(term)
 	if term == "" || runes < 3 || runes > maxTermRunes || strings.ContainsAny(term, `/\\"'“”‘’*?[]{}`) || strings.IndexFunc(term, unicode.IsControl) >= 0 || strings.TrimSpace(term) != term || strings.Join(strings.Fields(term), " ") != term {
 		return fmt.Errorf("catalog filename query term")
 	}
 	return nil
-}
-func firstRune(value string) rune { character, _ := utf8.DecodeRuneInString(value); return character }
-func lastRune(value string) rune {
-	character, _ := utf8.DecodeLastRuneInString(value)
-	return character
 }
 
 // FilenameLikePatterns supplies the fixed four literal LIKE patterns.

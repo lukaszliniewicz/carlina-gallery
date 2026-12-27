@@ -10,12 +10,17 @@ import (
 
 const timelineTestAsset = "00000000-0000-4000-8000-000000000301"
 
+const (
+	timelineTestLibraryA = "00000000-0000-4000-8000-000000000101"
+	timelineTestLibraryB = "00000000-0000-4000-8000-000000000102"
+)
+
 func TestNormalizeTimelineOptionsCanonicalizesTypedScope(t *testing.T) {
 	t.Parallel()
 	options, err := NormalizeTimelineOptions(TimelineOptions{
-		LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA, folderTestLibraryA}, Limit: 20, Sort: " IMPORT_OLDEST ",
+		LibraryIDs: []string{timelineTestLibraryB, timelineTestLibraryA, timelineTestLibraryA}, Limit: 20, Sort: " IMPORT_OLDEST ",
 	})
-	if err != nil || strings.Join(options.LibraryIDs, ",") != folderTestLibraryA+","+folderTestLibraryB || options.Sort != timelineSortImportOldest {
+	if err != nil || strings.Join(options.LibraryIDs, ",") != timelineTestLibraryA+","+timelineTestLibraryB || options.Sort != timelineSortImportOldest {
 		t.Fatalf("NormalizeTimelineOptions() = %+v, %v", options, err)
 	}
 	defaults, err := NormalizeTimelineOptions(TimelineOptions{})
@@ -44,7 +49,7 @@ func TestNormalizeTimelineOptionsRejectsExpressionWithAnyScalarFilter(t *testing
 func TestTimelineDigestBindsEveryNormalizedFilter(t *testing.T) {
 	t.Parallel()
 
-	base, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA}})
+	base, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{timelineTestLibraryB, timelineTestLibraryA}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +58,12 @@ func TestTimelineDigestBindsEveryNormalizedFilter(t *testing.T) {
 		timelineQueryDigest(base, "policy-scope-a") == digest {
 		t.Fatal("timeline digest did not bind the capture-date authority scope")
 	}
-	canonical, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryA, folderTestLibraryB}})
+	canonical, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{timelineTestLibraryA, timelineTestLibraryB}})
 	if err != nil || timelineQueryDigest(canonical) != digest {
 		t.Fatalf("canonical digest = %q, err=%v; want %q", timelineQueryDigest(canonical), err, digest)
 	}
 	for _, mutate := range []func(*TimelineOptions){
-		func(options *TimelineOptions) { options.LibraryIDs = []string{folderTestLibraryA} },
+		func(options *TimelineOptions) { options.LibraryIDs = []string{timelineTestLibraryA} },
 		func(options *TimelineOptions) { options.Sort = timelineSortFilenameAscending },
 		func(options *TimelineOptions) { options.Filter.FilenameTerms = []string{"carlina"} },
 		func(options *TimelineOptions) {
@@ -284,7 +289,6 @@ func TestTimelineAlbumFilterComposesCurrentMembershipAndCursorSuccessor(t *testi
 		"carlina.album_member_states AS member",
 		"album_match.asset_id = asset.asset_id",
 		"current_tag_matches AS MATERIALIZED",
-		"authorized_visible_source_assets",
 	} {
 		if !strings.Contains(sql, fragment) {
 			t.Errorf("timeline album composition missing %q", fragment)
@@ -339,7 +343,7 @@ func TestTheCursorOfNamesHasNoTime(t *testing.T) {
 func TestTimelineCursorIsVersionedStrictAndScopeBound(t *testing.T) {
 	t.Parallel()
 
-	options, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryA}})
+	options, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{timelineTestLibraryA}})
 	if err != nil {
 		t.Fatal(err)
 	}

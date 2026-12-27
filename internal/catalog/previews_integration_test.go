@@ -3,7 +3,6 @@
 package catalog
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -78,7 +77,7 @@ func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
 	if err != nil || len(page.Items) != 4 {
 		t.Fatalf("timeline = %+v, %v", page, err)
 	}
-	// Albums, the film strip and folders have queries of their own.
+	// Albums and the film strip have a query of their own.
 	items := page.Items
 	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
 		strip, err := LoadCurrentTimelineItems(ctx, transaction, gallery.UserID, []AlbumItemSource{
@@ -93,23 +92,6 @@ func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sources, err := browser.Folders(ctx, gallery.UserID, FolderOptions{Limit: 10})
-	if err != nil || len(sources.Sources) != 1 {
-		t.Fatalf("folder sources = %+v, %v", sources, err)
-	}
-	var directory string
-	if err := pool.QueryRow(ctx, `
-		SELECT regexp_replace(object.path, '/[^/]+$', '') FROM carlina.source_objects AS object
-		JOIN carlina.source_assets AS source USING (source_object_id) WHERE source.asset_id = $1::uuid`, folder.AssetID).Scan(&directory); err != nil {
-		t.Fatal(err)
-	}
-	listing, err := browser.Folders(ctx, gallery.UserID, FolderOptions{
-		LibraryIDs: []string{gallery.LibraryID}, SourceID: sources.Sources[0].ID, Path: cmp.Or(directory, "/"), Limit: 10,
-	})
-	if err != nil || len(listing.Entries) != 1 || listing.Entries[0].Item == nil {
-		t.Fatalf("folder %q = %+v, %v", directory, listing, err)
-	}
-	items = append(items, *listing.Entries[0].Item)
 	for _, item := range items {
 		set, valid := item.Previews, false
 		switch item.AssetID {

@@ -13,11 +13,7 @@ func TestCatalogFilterV6NormalizesLiteralTermsAndRanges(t *testing.T) {
 	t.Parallel()
 	after := time.Date(2026, 8, 2, 10, 0, 0, 0, time.FixedZone("east", 2*60*60))
 	before := time.Date(2026, 8, 3, 10, 0, 0, 0, time.UTC)
-	terms, err := ParseCatalogFilenameQuery("  Carlin\u0061\u0301  100%_done ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	filter, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: terms, CaptureAfter: &after, CaptureBefore: &before})
+	filter, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{"Carlin\u0061\u0301", "100%_done"}, CaptureAfter: &after, CaptureBefore: &before})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,16 +56,16 @@ func TestCatalogFilterV6NormalizesOpaqueAlbumIdentityAndBindsDigest(t *testing.T
 
 func TestCatalogFilterV6RejectsUnsafeOrAmbiguousInput(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"", "ab", "one two three four five", "abc\nxyz", "Trip/photo.jpg", `Trip\photo.jpg`, `quoted"term`, "glob*term", "range[abc]", string([]byte{'a', 0xff, 'b'}), strings.Repeat("a", 65)} {
-		if _, err := ParseCatalogFilenameQuery(value); err == nil {
-			t.Errorf("ParseCatalogFilenameQuery(%q) succeeded", value)
+	for _, term := range []string{"", "ab", "abc\nxyz", "Trip/photo.jpg", `Trip\photo.jpg`, `quoted"term`, "glob*term", "range[abc]", string([]byte{'a', 0xff, 'b'}), strings.Repeat("a", 65)} {
+		if _, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{term}}); err == nil {
+			t.Errorf("NormalizeCatalogFilter(%q) succeeded", term)
 		}
+	}
+	if _, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{"one", "two", "three", "four", "five"}}); err == nil {
+		t.Error("five terms succeeded")
 	}
 	if filter, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{"alpha beta"}}); err != nil || len(filter.FilenameTerms) != 1 || filter.FilenameTerms[0] != "alpha beta" {
 		t.Fatalf("programmatic multiword term = %+v, %v", filter, err)
-	}
-	if terms, err := ParseCatalogFilenameQuery(strings.Repeat(" ", 300) + "emoji" + strings.Repeat(" ", 300)); err != nil || len(terms) != 1 {
-		t.Fatalf("canonical whitespace query = %#v, %v", terms, err)
 	}
 	if _, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{strings.Repeat("😀", 64)}}); err != nil {
 		t.Fatalf("64-code-point UTF-8 term failed: %v", err)
@@ -80,54 +76,18 @@ func TestCatalogFilterV6RejectsUnsafeOrAmbiguousInput(t *testing.T) {
 	}
 }
 
-func TestCatalogFilterV6ParsesLiteralPhrasesAndCanonicalizesWhitespace(t *testing.T) {
+func TestCatalogFilterV6RejectsNoncanonicalTerms(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		input string
-		want  []string
-	}{
-		{input: `alpha "family photos"`, want: []string{"alpha", "family photos"}},
-		{input: `"family   photos" beta`, want: []string{"family photos", "beta"}},
-		{input: "  Caf\u0065\u0301 \"été en ville\"  ", want: []string{"Café", "été en ville"}},
-	}
-	for _, test := range tests {
-		got, err := ParseCatalogFilenameQuery(test.input)
-		if err != nil {
-			t.Errorf("ParseCatalogFilenameQuery(%q) error = %v", test.input, err)
-			continue
-		}
-		if strings.Join(got, "\x00") != strings.Join(test.want, "\x00") {
-			t.Errorf("ParseCatalogFilenameQuery(%q) = %#v, want %#v", test.input, got, test.want)
-		}
-	}
-}
-
-func TestCatalogFilterV6RejectsMalformedPhrasesAndNoncanonicalProgrammaticTerms(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		`"family photos`, `""`, `"  family photos"`, `"family photos  "`, `alpha"beta`, `"alpha"beta`,
-		`alpha "" beta`, `"family""photos"`, `"family/photos"`, `"family\photos"`,
-	} {
-		if _, err := ParseCatalogFilenameQuery(value); err == nil {
-			t.Errorf("ParseCatalogFilenameQuery(%q) succeeded", value)
-		}
-	}
 	for _, term := range []string{" alpha", "alpha ", "alpha  beta", "alpha\u00a0beta", "alpha\t beta", `alpha"beta`, `alpha/beta`, `alpha\\beta`} {
 		if _, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{term}}); err == nil {
 			t.Errorf("NormalizeCatalogFilter(%q) succeeded", term)
 		}
 	}
-	if _, err := ParseCatalogFilenameQuery(`"alpha beta" gamma delta epsilon zeta`); err == nil {
-		t.Fatal("five phrase/token terms succeeded")
-	}
-	if _, err := ParseCatalogFilenameQuery(`"alpha beta" "gamma delta" "epsilon zeta" "eta theta" "iota kappa"`); err == nil {
-		t.Fatal("five phrase terms succeeded")
-	}
 }
 
 func TestCatalogFilterV6CanonicalQueryByteBoundAndLIKEEscaping(t *testing.T) {
 	t.Parallel()
-	if _, err := ParseCatalogFilenameQuery(strings.Repeat("é", 128)); err == nil {
+	if _, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{strings.Repeat("é", 64), strings.Repeat("é", 64)}}); err == nil {
 		t.Fatal("overlong UTF-8 canonical query succeeded")
 	}
 	filter, err := NormalizeCatalogFilter(CatalogFilter{FilenameTerms: []string{"100%_done", "family photos"}})
@@ -395,10 +355,6 @@ func TestCatalogTextPredicateSurvivesEveryScalarQueryLayout(t *testing.T) {
 			{"timeline date", timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 16},
 			{"timeline filename", timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 16},
 			{"timeline filename full", timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 16},
-			{"folder roots", folderFoldersVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15, true), 14},
-			{"folder source", folderFoldersVisibleSourceAssetsSQL(4, 8, 9, filter, 10, 11, false), 10},
-			{"folder entries", folderFoldersVisibleSourceAssetsSQL(9, 13, 14, filter, 15, 16, false), 15},
-			{"folder general", folderVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15), 14},
 		} {
 			if !strings.Contains(query.sql, "current_text_matches AS MATERIALIZED") || !strings.Contains(query.sql, "JOIN current_text_matches AS text_match") || !strings.Contains(query.sql, fmt.Sprintf("unnest($%d::text[]) WITH ORDINALITY", query.first+len(arguments)-1)) {
 				t.Errorf("%s dropped text or misbound pattern array", query.name)
@@ -424,15 +380,9 @@ func TestCatalogTextChangesOnlyItsOwnQueryIdentity(t *testing.T) {
 	if err != nil || timelineQueryDigest(base) == timelineQueryDigest(filtered) {
 		t.Fatalf("timeline text identity missing: %v", err)
 	}
-	if folderQueryDigestWithFilter(nil, "", "/", "sources", text) == folderQueryDigestWithFilter(nil, "", "/", "sources", CatalogFilter{}) {
-		t.Fatal("folder text identity missing")
-	}
 	expression := CatalogExpression{Version: CatalogExpressionVersion, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}}
 	if _, err := NormalizeTimelineOptions(TimelineOptions{Filter: text, Expression: &expression}); err == nil {
 		t.Fatal("timeline admitted text plus expression")
-	}
-	if _, err := normalizeFolderOptions(FolderOptions{Filter: text, Expression: &expression}); err == nil {
-		t.Fatal("folders admitted text plus expression")
 	}
 }
 
@@ -450,10 +400,6 @@ func TestAnalysisTagFiltersBindEveryCatalogScalarLayout(t *testing.T) {
 			{timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 16},
 			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 16},
 			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 16},
-			{folderFoldersVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15, true), 14},
-			{folderFoldersVisibleSourceAssetsSQL(4, 8, 9, filter, 10, 11, false), 10},
-			{folderFoldersVisibleSourceAssetsSQL(9, 13, 14, filter, 15, 16, false), 15},
-			{folderVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15), 14},
 		} {
 			if !strings.Contains(tc.sql, "JOIN current_analysis_tag_matches") || !strings.Contains(tc.sql, fmt.Sprintf("unnest($%d::text[])", tc.first+len(arguments)-2)) || !strings.Contains(tc.sql, fmt.Sprintf("unnest($%d::text[])", tc.first+len(arguments)-1)) {
 				t.Fatal("analysis leaf omitted or misbound")
