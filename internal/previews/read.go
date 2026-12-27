@@ -1,0 +1,134 @@
+package previews
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+)
+
+// Preview is what a page needs to show a picture.
+type Preview struct {
+	ID     string
+	Width  int
+	Height int
+}
+
+// Set holds the finished previews of one photo. A missing one is nil.
+type Set struct {
+	Small  *Preview
+	Medium *Preview
+	Large  *Preview
+}
+
+// ForRevisions returns the previews of photos that the caller may show. A
+// revision without any is missing in the answer.
+func (repository *Repository) ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string) (map[string]Set, error) {
+	rows, err := transaction.Query(ctx, `
+		SELECT revision_id::text, size, preview_id::text, width, height
+		FROM carlina.previews WHERE revision_id = ANY($1::uuid[])`, revisionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read previews: %w", err)
+	}
+	sets := make(map[string]Set, len(revisionIDs))
+	var revisionID string
+	var size media.PreviewSize
+	var preview Preview
+	if _, err := pgx.ForEachRow(rows, []any{&revisionID, &size, &preview.ID, &preview.Width, &preview.Height}, func() error {
+		found, set := preview, sets[revisionID]
+		switch size {
+		case media.PreviewSmall:
+			set.Small = &found
+		case media.PreviewMedium:
+			set.Medium = &found
+		case media.PreviewLarge:
+			set.Large = &found
+		}
+		sets[revisionID] = set
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read previews: %w", err)
+	}
+	return sets, nil
+}
+
+// File is where a preview lies.
+type File struct {
+	BackendKey string
+	ObjectKey  string
+	SHA256     string
+	Bytes      int64
+}
+
+// Authorize returns the file of a preview if this user may see the photo now.
+// Everything else, a picture that was just replaced included, is ErrNotFound.
+func (repository *Repository) Authorize(ctx context.Context, userID, previewID string) (File, error) {
+	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(previewID) {
+		return File{}, ErrNotFound
+	}
+	var file File
+	err := repository.pool.QueryRow(ctx, `
+		SELECT store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
+		FROM carlina.previews AS preview
+		JOIN carlina.stores AS store ON store.store_id = preview.store_id AND store.state IN ('active', 'read_only')
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = preview.library_id AND membership.user_id = $2::uuid AND membership.state = 'active'
+		JOIN carlina.users AS gallery_user
+		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
+		JOIN `+currentPhoto+` ON asset.asset_id = preview.asset_id AND revision.revision_id = preview.revision_id
+		WHERE preview.preview_id = $1::uuid AND `+mayHavePreviews, previewID, userID).Scan(
+		&file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	if err != nil {
+		return File{}, fmt.Errorf("authorize preview: %w", err)
+	}
+	return file, nil
+}
+
+// MissingFile makes a preview again whose file is not in its store. Delivery
+// calls it when it cannot open the file.
+func (repository *Repository) MissingFile(ctx context.Context, previewID string) error {
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		var assetID string
+		var size media.PreviewSize
+		err := transaction.QueryRow(ctx, `
+			SELECT asset_id::text, size FROM carlina.previews WHERE preview_id = $1::uuid`, previewID).Scan(&assetID, &size)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// The picture could be made once, so an earlier failure is no reason to
+		// leave it out now. The job is locked before the row, as in Publish.
+		if _, err := request(ctx, transaction, []string{assetID}, jobPayload{Large: size == media.PreviewLarge}, PriorityOpen, true); err != nil {
+			return err
+		}
+		return remove(ctx, transaction, `preview_id = $1::uuid`, previewID)
+	})
+	if err != nil {
+		return fmt.Errorf("replace missing preview file: %w", err)
+	}
+	return nil
+}
+
+// Forget removes the previews of photos that are about to be purged. The
+// caller holds the locks on the photos.
+func (repository *Repository) Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+	// A job that is still in the queue finds no photo and ends. One that failed
+	// would wait for a second chance for ever.
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.jobs SET idempotency_key = NULL
+		WHERE state = 'dead' AND idempotency_key IN (SELECT 'preview:' || asset_id FROM unnest($1::uuid[]) AS asset_id)`, assetIDs); err != nil {
+		return fmt.Errorf("forget failed previews: %w", err)
+	}
+	if err := remove(ctx, transaction, `asset_id = ANY($1::uuid[])`, assetIDs); err != nil {
+		return fmt.Errorf("forget previews: %w", err)
+	}
+	return nil
+}

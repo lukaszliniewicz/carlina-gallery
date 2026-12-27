@@ -1,0 +1,261 @@
+package previews
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+)
+
+// Work is what one job has to do.
+type Work struct {
+	AssetID    string
+	LibraryID  string
+	RevisionID string
+	// Source describes the original. Its Reader is empty.
+	Source media.DerivativeSource
+	// Sizes are the pictures to make. It is empty when nothing is missing.
+	Sizes []media.PreviewSize
+	// StoreID and BackendKey name the store for the pictures. They are empty
+	// while the library has no store that takes new files.
+	StoreID    string
+	BackendKey string
+
+	round int
+	again bool
+}
+
+// Load works out what a job has to do. It returns ErrGone when the photo no
+// longer gets previews.
+func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, error) {
+	wanted, err := decodePayload(job)
+	if err != nil {
+		return Work{}, err
+	}
+	chosen, err := repository.Settings(ctx)
+	if err != nil {
+		return Work{}, err
+	}
+	work := Work{round: chosen.Round, again: wanted.Again}
+	var filename, mediaType string
+	err = repository.pool.QueryRow(ctx, `
+		SELECT asset.asset_id::text, asset.library_id::text, revision.revision_id::text,
+			revision.sha256, revision.byte_length, revision.width, revision.height,
+			revision.source_filename, revision.media_type,
+			COALESCE(store.store_id::text, ''), COALESCE(store.backend_key, '')
+		FROM `+currentPhoto+`
+		JOIN carlina.libraries AS library ON library.library_id = asset.library_id
+		LEFT JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id AND store.state = 'active'
+		WHERE asset.asset_id = $1::uuid AND `+mayHavePreviews, wanted.AssetID).Scan(
+		&work.AssetID, &work.LibraryID, &work.RevisionID,
+		&work.Source.SHA256, &work.Source.Bytes, &work.Source.Width, &work.Source.Height,
+		&filename, &mediaType, &work.StoreID, &work.BackendKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Work{}, ErrGone
+	}
+	if err != nil {
+		return Work{}, fmt.Errorf("load preview work: %w", err)
+	}
+	// An unknown format stays empty here and fails when the photo is rendered.
+	descriptor, _ := imageformat.Resolve(filename, mediaType)
+	work.Source.Format = descriptor.Format
+	rounds, err := readRounds(ctx, repository.pool, work.RevisionID)
+	if err != nil {
+		return Work{}, err
+	}
+	work.Sizes = missing(rounds, wanted, chosen)
+	return work, nil
+}
+
+// Reserve returns the IDs for new pictures. Their files are on the list of
+// files to delete until Publish takes them off, so nothing stays behind when
+// the worker stops in between.
+func (repository *Repository) Reserve(ctx context.Context, storeID string, count int) ([]string, error) {
+	rows, err := repository.pool.Query(ctx, `
+		WITH new AS MATERIALIZED (
+			SELECT gen_random_uuid() AS preview_id FROM generate_series(1, $2::integer)
+		), listed AS (
+			INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
+			SELECT $1::uuid, `+fileKey+`, statement_timestamp() + interval '1 day' FROM new
+		)
+		SELECT preview_id::text FROM new`, storeID, count)
+	if err != nil {
+		return nil, fmt.Errorf("reserve preview files: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("reserve preview files: %w", err)
+	}
+	return ids, nil
+}
+
+// Publish shows the finished pictures instead of older ones and ends the job.
+// The job goes back to the queue if more was asked for in the meantime. It
+// returns ErrGone, and publishes nothing, when the photo has changed.
+func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, work Work, pictures []Picture) (jobs.Job, error) {
+	chosen, err := repository.Settings(ctx)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	var job jobs.Job
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := lockPhoto(ctx, transaction, work); err != nil {
+			return err
+		}
+		current, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease)
+		if err != nil {
+			return err
+		}
+		if err := replace(ctx, transaction, work, pictures); err != nil {
+			return err
+		}
+		rounds, err := readRounds(ctx, transaction, work.RevisionID)
+		if err != nil {
+			return err
+		}
+		wanted, err := decodePayload(current)
+		if err != nil {
+			return err
+		}
+		wanted.Again = wanted.Again && !work.again
+		if len(missing(rounds, wanted, chosen)) == 0 {
+			job, err = repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{})
+			if err != nil {
+				return err
+			}
+			return releaseKey(ctx, transaction, lease.JobID)
+		}
+		if _, err := transaction.Exec(ctx, `UPDATE carlina.jobs SET payload = $2 WHERE job_id = $1::uuid`, lease.JobID, wanted); err != nil {
+			return fmt.Errorf("update preview job: %w", err)
+		}
+		job, err = repository.jobs.ContinueTx(ctx, transaction, lease, jobs.Failure{
+			Code: "media.preview_wanted", Message: "another preview was asked for", Retryable: true,
+		})
+		return err
+	})
+	if err != nil {
+		return jobs.Job{}, fmt.Errorf("publish previews: %w", err)
+	}
+	return job, nil
+}
+
+// Cancel ends the job of a photo that no longer gets previews.
+func (repository *Repository) Cancel(ctx context.Context, lease jobs.Lease) (jobs.Job, error) {
+	var job jobs.Job
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
+		if job, err = repository.jobs.CancelTx(ctx, transaction, lease); err != nil {
+			return err
+		}
+		return releaseKey(ctx, transaction, lease.JobID)
+	})
+	if err != nil {
+		return jobs.Job{}, fmt.Errorf("cancel preview job: %w", err)
+	}
+	return job, nil
+}
+
+// lockPhoto keeps the photo and its source as they are until the end of the
+// transaction. The order of the locks is that of catalog.AcquireRevisionSourceInput.
+func lockPhoto(ctx context.Context, transaction pgx.Tx, work Work) error {
+	kind, err := access.LockInspectionSourceBinding(ctx, transaction, work.AssetID, work.LibraryID)
+	if err != nil {
+		return err
+	}
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.libraries WHERE library_id = $1::uuid FOR SHARE`, work.LibraryID); err != nil {
+		return fmt.Errorf("lock library of previews: %w", err)
+	}
+	locked, err := transaction.Exec(ctx, `
+		SELECT FROM `+currentPhoto+`
+		WHERE asset.asset_id = $1::uuid AND revision.revision_id = $2::uuid
+		  AND asset.state = 'active' AND revision.state = 'ready'
+		FOR SHARE OF asset, revision, current_revision_blob`, work.AssetID, work.RevisionID)
+	if err != nil {
+		return fmt.Errorf("lock photo of previews: %w", err)
+	}
+	if locked.RowsAffected() == 0 {
+		return ErrGone
+	}
+	err = access.LockCurrentAssetSourceAuthority(ctx, transaction, work.AssetID, work.LibraryID, kind)
+	if err == nil {
+		err = access.RequireCurrentAssetSourceAuthority(ctx, transaction, work.AssetID, work.LibraryID)
+	}
+	if errors.Is(err, access.ErrSourceAuthorityLost) {
+		return ErrGone
+	}
+	return err
+}
+
+// replace puts the new pictures in the place of older ones of the same size and
+// of all pictures of older revisions.
+func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Picture) error {
+	sizes, ids := make([]string, len(pictures)), make([]string, len(pictures))
+	for index, picture := range pictures {
+		sizes[index], ids[index] = string(picture.Size), picture.ID
+	}
+	if err := remove(ctx, transaction, `asset_id = $1::uuid AND (revision_id <> $2::uuid OR size = ANY($3::text[]))`,
+		work.AssetID, work.RevisionID, sizes); err != nil {
+		return fmt.Errorf("remove replaced previews: %w", err)
+	}
+	kept, err := transaction.Exec(ctx, `
+		DELETE FROM carlina.preview_files_to_delete
+		WHERE store_id = $1::uuid AND object_key IN (SELECT `+fileKey+` FROM unnest($2::uuid[]) AS new (preview_id))`,
+		work.StoreID, ids)
+	if err != nil {
+		return fmt.Errorf("keep new preview files: %w", err)
+	}
+	if kept.RowsAffected() != int64(len(pictures)) {
+		return errors.New("a new preview file was already deleted")
+	}
+	for _, picture := range pictures {
+		if _, err := transaction.Exec(ctx, `
+			INSERT INTO carlina.previews (
+				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
+			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11)`,
+			picture.ID, work.LibraryID, work.AssetID, work.RevisionID, work.StoreID, picture.Size,
+			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round); err != nil {
+			return fmt.Errorf("record preview: %w", err)
+		}
+	}
+	return nil
+}
+
+func readRounds(ctx context.Context, query interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, revisionID string) (map[media.PreviewSize]int, error) {
+	rows, err := query.Query(ctx, `SELECT size, made_with FROM carlina.previews WHERE revision_id = $1::uuid`, revisionID)
+	if err != nil {
+		return nil, fmt.Errorf("read previews of a photo: %w", err)
+	}
+	rounds := make(map[media.PreviewSize]int)
+	var size media.PreviewSize
+	var round int
+	if _, err := pgx.ForEachRow(rows, []any{&size, &round}, func() error {
+		rounds[size] = round
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read previews of a photo: %w", err)
+	}
+	return rounds, nil
+}
+
+// releaseKey lets the next request for this photo make a new job.
+func releaseKey(ctx context.Context, transaction pgx.Tx, jobID string) error {
+	_, err := transaction.Exec(ctx, `UPDATE carlina.jobs SET idempotency_key = NULL WHERE job_id = $1::uuid`, jobID)
+	return err
+}
+
+func decodePayload(job jobs.Job) (jobPayload, error) {
+	var wanted jobPayload
+	if err := json.Unmarshal(job.Payload, &wanted); err != nil || !uuidPattern.MatchString(wanted.AssetID) {
+		return jobPayload{}, errors.New("preview job has no valid payload")
+	}
+	return wanted, nil
+}
