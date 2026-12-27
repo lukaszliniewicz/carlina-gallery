@@ -130,3 +130,82 @@ func TestTheTrashFollowsTheRuleForPhotos(t *testing.T) {
 		})
 	}
 }
+
+// Nextcloud answers after the person has gone on. What went wrong is there for the
+// one who moved the photo, until somebody moves it again.
+func TestWhatBecameOfMovedPhotos(t *testing.T) {
+	pool, gallery := openGallery(t)
+	repository := photolist.New(pool)
+	other := gallery.AddMember(t, "other", "contributor")
+	sessions := map[string]testsupport.Session{gallery.UserID: gallery.SignIn(t, gallery.UserID), other: gallery.SignIn(t, other)}
+	// move writes what a finished move leaves behind. Without a failure it goes on.
+	move := func(name, userID, operation, failure string, daysAgo int) string {
+		t.Helper()
+		photo := gallery.AddPhoto(t, testsupport.Original{Name: name})
+		state := map[string]string{"trash": "trash_pending", "restore": "restore_pending", "trash failed": "active", "restore failed": "trashed"}
+		now := state[operation]
+		if failure != "" {
+			now = state[operation+" failed"]
+		}
+		testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				WITH move AS (
+					INSERT INTO carlina.source_mutation_intents (asset_id, library_id, observed_revision_id, execution_generation, operation, target_kind,
+						created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256, created_at)
+					VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, 'managed_original', $5::uuid, $6::uuid, 'test', $1, repeat('a', 64), now() - make_interval(days => $9))
+					RETURNING mutation_id
+				), event AS (
+					INSERT INTO carlina.asset_lifecycle_events (asset_id, library_id, mutation_id, generation, operation, transition, from_state, to_state,
+						observed_revision_id, failure_code, created_at)
+					SELECT $1::uuid, $2::uuid, mutation_id, 2, $4, 'rolled_back', $4 || '_pending', $7, $3::uuid, $8, now() - make_interval(days => $9)
+					FROM move WHERE $8 <> ''
+				)
+				UPDATE carlina.assets SET state = $7, lifecycle_mutation_id = (SELECT mutation_id FROM move), trashed_at = CASE WHEN $7 <> 'active' THEN now() END
+				WHERE asset_id = $1::uuid`, photo.AssetID, gallery.LibraryID, photo.RevisionID, operation, userID, sessions[userID].SessionID, now, failure, daysAgo)
+			return err
+		})
+		testsupport.Relist(t, pool, photo.AssetID)
+		return photo.AssetID
+	}
+	move("on its way.jpg", gallery.UserID, "trash", "", 0)
+	move("on its way back.jpg", gallery.UserID, "restore", "", 0)
+	move("of somebody else.jpg", other, "trash", "source.refused", 0)
+	move("taken back.jpg", gallery.UserID, "trash", "source.cancelled", 0)
+	move("long ago.jpg", gallery.UserID, "trash", "source.refused", 8)
+	move("refused.jpg", gallery.UserID, "trash", "source.refused", 1)
+	move("busy.jpg", gallery.UserID, "restore", "source.busy", 2)
+	move("no right.jpg", gallery.UserID, "trash", "source.authority_lost", 3)
+	unknown := move("unknown.jpg", gallery.UserID, "trash", "source.outcome_unknown", 4)
+	move("broken.jpg", gallery.UserID, "trash", "source.execution_failed", 5)
+
+	expect := func(what string, pending int, want ...string) {
+		t.Helper()
+		moves, err := repository.Moves(t.Context(), gallery.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, problem := range moves.Problems {
+			got = append(got, problem.Photo.Name+" "+problem.Tried+" "+problem.Reason)
+		}
+		if moves.Pending != pending || !slices.Equal(got, want) {
+			t.Errorf("%s: %d pending, %q, want %d, %q", what, moves.Pending, got, pending, want)
+		}
+	}
+	all := []string{"refused.jpg trash refused", "busy.jpg restore busy", "no right.jpg trash not_allowed", "unknown.jpg trash unknown", "broken.jpg trash failed"}
+	expect("everything", 2, all...)
+	// The photo is moved once more, and this time it arrives.
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+		if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE carlina.assets SET lifecycle_mutation_id = gen_random_uuid() WHERE asset_id = $1::uuid`, unknown)
+		}
+		return err
+	})
+	expect("moved again", 2, slices.Delete(slices.Clone(all), 3, 4)...)
+	testsupport.Exec(t, pool, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1::uuid`, gallery.UserID)
+	expect("the person has left", 0)
+}

@@ -182,7 +182,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "added":
 		return period(given, name, &added)
 	case "corrected":
-		return yesOrNo(given, name, func(*search) string { return "photo.taken_from = 'correction'" })
+		return yesOrNo(given, name, func(*search) string { return "photo.taken_from IN ('correction', 'corrected day')" })
 	case "place":
 		return place(given)
 	case "located":
@@ -218,9 +218,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		if err := given.take(name, &ids); err != nil {
 			return nil, err
 		}
-		return func(_ context.Context, search *search) (string, error) {
-			return "photo.asset_id = ANY(" + search.argument(ids) + "::uuid[])", nil
-		}, nil
+		return photosWith(ids), nil
 	}
 	return nil, nil
 }
@@ -455,6 +453,12 @@ func (parser *parser) withText(given fields, name string, matches func(*search, 
 		return nil, err
 	}
 	return func(ctx context.Context, search *search) (string, error) { return matches(search, ctx, text) }, nil
+}
+
+func photosWith[ID string | pgtype.UUID](ids []ID) condition {
+	return func(_ context.Context, search *search) (string, error) {
+		return "photo.asset_id = ANY(" + search.argument(ids) + "::uuid[])", nil
+	}
 }
 
 func yesOrNo(given fields, name string, matches func(*search) string) (condition, error) {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
@@ -38,7 +40,11 @@ func safeDB(err error) error {
 		return ErrAccessDenied
 	}
 	var p *pgconn.PgError
-	if errors.As(err, &p) && (p.Code == "23505" || p.Code == "40001" || p.Code == "40P01" || p.Code == "23514" || p.Code == "55000") {
+	if database.IsTransactionConflict(err) {
+		// Whoever has begun the transaction can repeat it.
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	}
+	if errors.As(err, &p) && (p.Code == "23505" || p.Code == "23514" || p.Code == "55000") {
 		return ErrConflict
 	}
 	return errors.New("analysis database operation failed")

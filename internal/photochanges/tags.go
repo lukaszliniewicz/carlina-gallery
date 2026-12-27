@@ -1,0 +1,371 @@
+package photochanges
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
+)
+
+// addTags gives photos tags of a person, unless they have them already. names can
+// also be IDs.
+type addTags struct {
+	names []string
+	// asBefore are IDs of tags that somebody has removed although an AI service or
+	// the file says them. They come back as what they were.
+	asBefore []string
+	known    libraryTags
+}
+
+// removeTags takes away the tags of a person, and hides those that an AI service
+// or the file says.
+type removeTags struct {
+	names []string
+	known libraryTags
+}
+
+// libraryTags are the IDs that a change means in each library.
+type libraryTags map[string][]string
+
+func (tagging *addTags) rules() rules    { return rules{photos: 1000, who: contributors} }
+func (tagging *removeTags) rules() rules { return rules{photos: 1000, who: contributors} }
+
+func (tagging *addTags) prepare(ctx context.Context, service *Service, actor Actor, ids []string) (err error) {
+	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, true)
+	return err
+}
+
+func (tagging *removeTags) prepare(ctx context.Context, service *Service, actor Actor, ids []string) (err error) {
+	tagging.known, err = service.findTags(ctx, actor, ids, tagging.names, false)
+	return err
+}
+
+// findTags says what names and IDs mean in the libraries of the photos. An ID
+// stands for its name in every other library. To add a tag, one of that name is
+// enough, and a new one is made if this person may do it. To remove one, all of
+// that name count.
+func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []string, add bool) (libraryTags, error) {
+	roles, err := service.lists.Libraries(ctx, actor.UserID, ids)
+	if err != nil {
+		return nil, err
+	}
+	known := libraryTags{}
+	for library, role := range roles {
+		if contributors.includes(role) {
+			known[library] = []string{}
+		}
+	}
+	for _, name := range names {
+		name = norm.NFC.String(strings.TrimSpace(name))
+		home := ""
+		if isID(name) {
+			id := strings.ToLower(name)
+			err := service.pool.QueryRow(ctx, `
+				SELECT library_id::text, name FROM `+allTagsSQL+` AS tag
+				JOIN carlina.library_memberships AS membership USING (library_id)
+				WHERE tag_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active'`, id, actor.UserID).Scan(&home, &name)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, photolist.ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := known[home]; ok {
+				known[home] = append(known[home], id)
+			}
+		}
+		for library := range known {
+			if library == home {
+				continue
+			}
+			found, err := service.tagsNamed(ctx, library, name, add)
+			if err != nil {
+				return nil, err
+			}
+			if add && len(found) == 0 {
+				if !managers.includes(roles[library]) {
+					delete(known, library)
+					continue
+				}
+				id, err := service.newTag(ctx, actor, library, name)
+				if err != nil {
+					return nil, err
+				}
+				found = []string{id}
+			}
+			known[library] = append(known[library], found...)
+		}
+	}
+	for library, ids := range known {
+		slices.Sort(ids)
+		known[library] = slices.Compact(ids)
+	}
+	return known, nil
+}
+
+// allTagsSQL has the tags that people and AI services use, and the keywords of
+// files.
+const allTagsSQL = `(
+	SELECT library_id, node_id AS tag_id, label AS name, cardinality(ancestors) AS depth, deprecated, FALSE AS from_file FROM carlina.active_tags
+	UNION ALL
+	SELECT library_id, keyword_id, path[cardinality(path)], cardinality(path), FALSE, TRUE FROM carlina.file_keywords)`
+
+func (service *Service) tagsNamed(ctx context.Context, library, name string, add bool) ([]string, error) {
+	rows, _ := service.pool.Query(ctx, `
+		SELECT tag_id::text FROM `+allTagsSQL+` AS tag
+		WHERE library_id = $1::uuid AND lower(name) = lower($2) AND NOT ($3 AND (deprecated OR from_file))
+		ORDER BY name = $2 DESC, depth, tag_id LIMIT CASE WHEN $3 THEN 1 END`, library, name, add)
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// newTag adds a tag to the group for what is in a photo.
+func (service *Service) newTag(ctx context.Context, actor Actor, library, name string) (string, error) {
+	id, err := service.tags.Create(ctx, tags.Actor(actor), library, "subject", name)
+	if errors.Is(err, tags.ErrInvalidInput) {
+		return "", photolist.InputError(fmt.Sprintf("%.80q cannot be a tag. A name has at most 160 letters, and a library at most 512 tags", name))
+	}
+	return id, err
+}
+
+// photoTags are the tags of one photo.
+type photoTags struct {
+	// own are those that people have given it.
+	own map[string]bool
+	// shown are those that it has, whoever says so.
+	shown map[string]bool
+	// said are those of an AI service or the file, also if they are hidden.
+	said map[string]bool
+	// hidden are those that people have removed although somebody says them.
+	hidden []string
+}
+
+func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
+	groups, err := batch.singleTags(ctx, tagging.known)
+	if err != nil {
+		return err
+	}
+	return batch.changeTags(ctx, tagging.known, func(photo photolist.Seen, now *photoTags) (undo []map[string]any) {
+		var added, back []string
+		chosen := map[string]bool{}
+		for _, id := range tagging.asBefore {
+			if index := slices.Index(now.hidden, id); index >= 0 {
+				now.hidden, added = slices.Delete(now.hidden, index, index+1), append(added, id)
+			}
+		}
+		for _, id := range tagging.known[photo.Library] {
+			group := groups[id]
+			if now.own[id] || now.shown[id] || chosen[group] {
+				continue
+			}
+			replaced := ""
+			if group != "" {
+				chosen[group] = true
+				for other := range now.own {
+					if groups[other] == group {
+						replaced = other
+					}
+				}
+			}
+			now.own[id] = true
+			if replaced == "" {
+				added = append(added, id)
+				continue
+			}
+			delete(now.own, replaced)
+			back = append(back, replaced)
+		}
+		if len(added) > 0 {
+			undo = append(undo, map[string]any{"remove_tags": sortedOnce(added)})
+		}
+		if len(back) > 0 {
+			undo = append(undo, map[string]any{"add_tags": sortedOnce(back)})
+		}
+		return undo
+	})
+}
+
+func (tagging *removeTags) apply(ctx context.Context, batch *batch) error {
+	return batch.changeTags(ctx, tagging.known, func(photo photolist.Seen, now *photoTags) []map[string]any {
+		own, said := []string{}, []string{}
+		for _, id := range tagging.known[photo.Library] {
+			wasOwn := now.own[id]
+			if wasOwn {
+				delete(now.own, id)
+				own = append(own, id)
+			}
+			if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) {
+				now.hidden = append(now.hidden, id)
+				said = append(said, id)
+			}
+		}
+		if len(own)+len(said) == 0 {
+			return nil
+		}
+		undo := map[string]any{"add_tags": own}
+		if len(said) > 0 {
+			undo["as_before"] = said
+		}
+		return []map[string]any{undo}
+	})
+}
+
+func sortedOnce(ids []string) []string {
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// singleTags returns the group of tags of which a photo can only have one, for
+// example whether it is a photo or a drawing.
+func (batch *batch) singleTags(ctx context.Context, known libraryTags) (map[string]string, error) {
+	rows, _ := batch.Query(ctx, `
+		SELECT tag.node_id::text, tag.facet FROM carlina.active_tags AS tag
+		JOIN carlina.taxonomy_stable_nodes AS facet ON facet.library_id = tag.library_id AND facet.node_key = tag.facet
+		WHERE tag.library_id = ANY($1::uuid[]) AND facet.root_cardinality = 'single'`, slices.Collect(maps.Keys(known)))
+	groups := map[string]string{}
+	var id, group string
+	_, err := pgx.ForEachRow(rows, []any{&id, &group}, func() error {
+		groups[id] = group
+		return nil
+	})
+	return groups, err
+}
+
+// changeTags lets a function change the tags of each photo. It returns what takes
+// that back, or nothing if the photo stays as it is. A photo of a library that is
+// not in known is refused.
+func (batch *batch) changeTags(ctx context.Context, known libraryTags, change func(photolist.Seen, *photoTags) []map[string]any) error {
+	now, err := batch.readTags(ctx)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	own, hidden := map[string][]string{}, map[string][]string{}
+	for _, photo := range batch.photos {
+		if _, ok := known[photo.Library]; !ok {
+			batch.refuse(photo.ID, NotAllowed)
+			continue
+		}
+		given := now[photo.ID]
+		ownBefore, hiddenBefore := maps.Clone(given.own), slices.Clone(given.hidden)
+		undo := change(photo, given)
+		if undo == nil {
+			batch.unchanged++
+			continue
+		}
+		batch.done(photo.ID, undo...)
+		ids = append(ids, photo.ID)
+		if !maps.Equal(given.own, ownBefore) {
+			own[photo.ID] = slices.Collect(maps.Keys(given.own))
+		}
+		if !slices.Equal(given.hidden, hiddenBefore) {
+			hidden[photo.ID] = given.hidden
+		}
+	}
+	if len(own) > 0 {
+		if err := batch.writeTags(ctx, own); err != nil {
+			return err
+		}
+	}
+	if len(hidden) > 0 {
+		if err := analysis.HideTags(ctx, batch.Tx, analysis.HumanActor(batch.actor), batch.key, batch.digest, hidden); err != nil {
+			return err
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return phototags.Refresh(ctx, batch.Tx, ids)
+}
+
+func (batch *batch) readTags(ctx context.Context) (map[string]*photoTags, error) {
+	rows, _ := batch.Query(ctx, `
+		SELECT asset.asset_id::text,
+			ARRAY(SELECT member.node_id::text FROM carlina.user_tag_states AS state
+				JOIN carlina.user_tag_revision_members AS member ON member.user_tag_revision_id = state.active_user_tag_revision_id
+				WHERE state.asset_id = asset.asset_id),
+			ARRAY(SELECT tag_id::text FROM carlina.photo_tags WHERE asset_id = asset.asset_id),
+			ARRAY(SELECT unnest(seen.model_tag_node_ids)::text FROM carlina.asset_analysis_projections AS seen
+				WHERE seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id
+				UNION ALL SELECT keyword_id::text FROM carlina.revision_keywords WHERE revision_id = asset.current_revision_id),
+			ARRAY(SELECT jsonb_array_elements_text(NULLIF(entry.snapshot->'blocked_node_ids', 'null'::jsonb)) FROM carlina.analysis_review_states AS state
+				JOIN carlina.analysis_review_revisions AS entry ON entry.review_revision_id = state.head_id
+				WHERE state.asset_id = asset.asset_id)
+		FROM carlina.assets AS asset WHERE asset.asset_id = ANY($1::uuid[])`, batch.ids())
+	found := map[string]*photoTags{}
+	var id string
+	var own, shown, said, hidden []string
+	_, err := pgx.ForEachRow(rows, []any{&id, &own, &shown, &said, &hidden}, func() error {
+		found[id] = &photoTags{setOf(own), setOf(shown), setOf(said), slices.Clone(hidden)}
+		return nil
+	})
+	return found, err
+}
+
+func setOf(ids []string) map[string]bool {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
+}
+
+// writeTags gives photos exactly these tags of people. The tags of an entry in the
+// history have to be there before the entry.
+func (batch *batch) writeTags(ctx context.Context, own map[string][]string) error {
+	rows, _ := batch.Query(ctx, `SELECT gen_random_uuid()::text FROM generate_series(1, $1)`, len(own))
+	entries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	ids := slices.Collect(maps.Keys(own))
+	var within, given []string
+	for index, id := range ids {
+		for _, tag := range own[id] {
+			within, given = append(within, entries[index]), append(given, tag)
+		}
+	}
+	arguments := batch.named(pgx.NamedArgs{"photos": ids, "entries": entries, "within": within, "given": given})
+	// Nobody changes the tags of a library until this is done.
+	for _, statement := range []string{`
+		SELECT FROM carlina.taxonomy_states WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]))
+		ORDER BY library_id FOR SHARE`, `
+		INSERT INTO carlina.user_tag_states (asset_id, library_id)
+		SELECT asset_id, library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[])
+		ON CONFLICT DO NOTHING`, `
+		INSERT INTO carlina.user_tag_revision_members (user_tag_revision_id, asset_id, library_id, node_id)
+		SELECT entry.id, asset.asset_id, asset.library_id, given.tag_id
+		FROM unnest(@within::uuid[], @given::uuid[]) AS given (entry_id, tag_id)
+		JOIN unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id) ON entry.id = given.entry_id
+		JOIN carlina.assets AS asset ON asset.asset_id = entry.asset_id`, `
+		INSERT INTO carlina.user_tag_revisions (user_tag_revision_id, asset_id, library_id, observed_revision_id, generation, operation,
+			taxonomy_version_id, taxonomy_generation, supersedes_revision_id, ` + entryColumns + `)
+		SELECT entry.id, asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1, 'set',
+			taxonomy.active_taxonomy_version_id, taxonomy.generation, state.head_user_tag_revision_id, ` + entryValues + `
+		FROM unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id)
+		JOIN carlina.assets AS asset ON asset.asset_id = entry.asset_id
+		JOIN carlina.user_tag_states AS state ON state.asset_id = entry.asset_id
+		JOIN carlina.taxonomy_states AS taxonomy ON taxonomy.library_id = asset.library_id`, `
+		UPDATE carlina.user_tag_states AS state SET generation = state.generation + 1, head_user_tag_revision_id = entry.id,
+			active_user_tag_revision_id = entry.id, updated_at = clock_timestamp()
+		FROM unnest(@photos::uuid[], @entries::uuid[]) AS entry (asset_id, id) WHERE state.asset_id = entry.asset_id`, `
+		INSERT INTO carlina.catalog_tag_projection_library_states (library_id)
+		SELECT DISTINCT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]) ON CONFLICT DO NOTHING`, `
+		UPDATE carlina.catalog_tag_projection_library_states SET generation = generation + 1, updated_at = clock_timestamp()
+		WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]))`,
+	} {
+		if _, err := batch.Exec(ctx, statement, arguments); err != nil {
+			return err
+		}
+	}
+	return nil
+}

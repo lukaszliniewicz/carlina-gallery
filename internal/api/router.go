@@ -78,6 +78,7 @@ type Dependencies struct {
 	LocationAuthority       locationauthority.Service
 	Tags                    tags.Service
 	Albums                  Albums
+	PhotoChanges            PhotoChanges
 	Preferences             preferences.Service
 	LibraryPreferences      librarypreferences.Service
 	PhotoSurfacePreferences photosurfacepreferences.Service

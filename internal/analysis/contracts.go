@@ -291,6 +291,9 @@ func isKnownComponent(component Component) bool {
 	return false
 }
 
+// ValidCaption says whether a person can write this about a photo.
+func ValidCaption(text string) bool { return validText(text, 0, MaxCaptionRunes, false) }
+
 func validText(value string, minimum, maximum int, singleLine bool) bool {
 	if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
 		return false
@@ -316,7 +319,7 @@ func comparisonName(value string) string {
 
 func ValidateReview(input ReviewInput) (ReviewInput, error) {
 	if !ValidUUID(input.AssetID) || !ValidUUID(input.RevisionID) || input.ExpectedGeneration < 0 || !ValidKey(input.RequestKey) ||
-		len(input.BlockedNodeIDs) > 64 || len(input.BlockedLandmarkNames) > 64 {
+		len(input.BlockedNodeIDs) > 1024 || len(input.BlockedLandmarkNames) > 64 {
 		return ReviewInput{}, ErrInvalidInput
 	}
 	seenNodeIDs := make(map[string]struct{}, len(input.BlockedNodeIDs))
@@ -339,7 +342,7 @@ func ValidateReview(input ReviewInput) (ReviewInput, error) {
 		input.BlockedLandmarkNames[index] = name
 	}
 	if input.CaptionOverride != nil {
-		if !validText(*input.CaptionOverride, 0, MaxCaptionRunes, false) {
+		if !ValidCaption(*input.CaptionOverride) {
 			return ReviewInput{}, ErrInvalidInput
 		}
 		value := *input.CaptionOverride

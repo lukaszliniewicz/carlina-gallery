@@ -38,6 +38,7 @@ func TestASelectionSaysWhatIsWrongWithIt(t *testing.T) {
 		{`{"place":{"latitude":1,"longitude":2,"radius_km":0}}`, `value of "place"`},
 		{`{"type":"exe"}`, `value of "type"`},
 		{`{"favourite":true}`, `value of "favourite"`},
+		{`{"trashed":"yes"}`, `value of "trashed"`},
 		{`{"rating":{"min":6}}`, `value of "rating"`},
 		{`{"rating":{"min":1,"of":"everybody"}}`, `value of "rating"`},
 		{`{"name":" "}`, `value of "name"`},

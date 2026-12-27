@@ -288,8 +288,8 @@ func TestValidateReviewBoundsAndUnicodeComparison(t *testing.T) {
 			value.CaptionOverride = &text
 		},
 		"text over limit": func(value *ReviewInput) { text := strings.Repeat("x", MaxTextRunes+1); value.TextOverride = &text },
-		"more than 64 blocked nodes": func(value *ReviewInput) {
-			value.BlockedNodeIDs = make([]string, 65)
+		"more than 1024 blocked nodes": func(value *ReviewInput) {
+			value.BlockedNodeIDs = make([]string, 1025)
 			for index := range value.BlockedNodeIDs {
 				value.BlockedNodeIDs[index] = testUUID(5000 + index)
 			}

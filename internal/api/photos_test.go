@@ -23,6 +23,7 @@ type stubPhotoLists struct {
 	calls  int
 	userID string
 	query  photolist.Query
+	which  photolist.Which
 }
 
 func (lists *stubPhotoLists) Page(_ context.Context, userID string, query photolist.Query) (photolist.Page, error) {
@@ -71,6 +72,12 @@ func (lists *stubPhotoLists) Moves(_ context.Context, userID string) (photolist.
 	lists.calls++
 	lists.userID = userID
 	return photolist.Moves{Problems: []photolist.Problem{}}, lists.err
+}
+
+func (lists *stubPhotoLists) Summary(_ context.Context, userID string, which photolist.Which) (photolist.Summary, error) {
+	lists.calls++
+	lists.userID, lists.which = userID, which
+	return photolist.Summary{Tags: []photolist.Given{}, Albums: []photolist.Given{}}, lists.err
 }
 
 func (lists *stubPhotoLists) Places(_ context.Context, text string) ([]placenames.Place, error) {

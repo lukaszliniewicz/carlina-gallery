@@ -134,7 +134,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 	var folder InPath
 	var source, description string
 	if err := transaction.QueryRow(ctx, `
-		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
+		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'corrected day' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
 			to_char(revision.captured_local, 'YYYY-MM-DD"T"HH24:MI:SS'),
 			ST_Y(shown.point), ST_X(shown.point), COALESCE(`+exactSQL+`, FALSE), CASE location.source WHEN 'manual' THEN 'person' ELSE 'camera' END,
 			(SELECT `+placenames.ShownPlaceSQL+` FROM carlina.places AS place WHERE place.place_id = location.place_id),

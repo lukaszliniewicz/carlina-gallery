@@ -204,7 +204,7 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, input Input, di
 	if result.RowsAffected() != 1 {
 		return Status{}, ErrGeneration
 	}
-	if err = Refresh(ctx, tx, input.AssetID, asset.libraryID, asset.revisionID); err != nil {
+	if err = Refresh(ctx, tx, []string{input.AssetID}); err != nil {
 		return Status{}, err
 	}
 	if err = insertAudit(ctx, tx, actor, asset.libraryID, input.AssetID, authorityID, newGeneration, input.Operation, policy); err != nil {
@@ -244,7 +244,7 @@ func PublishEXIFFact(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisio
 			return fmt.Errorf("append EXIF location fact: %w", err)
 		}
 	}
-	return Refresh(ctx, tx, assetID, libraryID, revisionID)
+	return Refresh(ctx, tx, []string{assetID})
 }
 
 type assetRow struct{ libraryID, revisionID string }
@@ -378,49 +378,36 @@ func readStatus(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID s
 	return s, nil
 }
 
-// Refresh puts the place of a photo on the map for the version of its file that
-// is now shown. It is needed whenever another version becomes the current one.
-func Refresh(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID string) error {
-	var mode string
-	var policy string
-	var manualLat, manualLon, sourceLat, sourceLon sql.NullFloat64
-	err := tx.QueryRow(ctx, `SELECT COALESCE(authority.coordinate_mode,'source'),COALESCE(authority.release_policy,'exact'),ST_Y(authority.manual_point),ST_X(authority.manual_point),ST_Y(fact.point),ST_X(fact.point) FROM carlina.assets asset LEFT JOIN carlina.asset_location_authority_states state ON state.asset_id=asset.asset_id AND state.library_id=asset.library_id LEFT JOIN carlina.asset_location_authority_revisions authority ON authority.authority_revision_id=state.head_authority_revision_id LEFT JOIN carlina.asset_revision_location_facts fact ON fact.revision_id=$3::uuid AND fact.asset_id=asset.asset_id AND fact.library_id=asset.library_id WHERE asset.asset_id=$1::uuid AND asset.library_id=$2::uuid AND asset.current_revision_id=$3::uuid`, assetID, libraryID, revisionID).Scan(&mode, &policy, &manualLat, &manualLon, &sourceLat, &sourceLon)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+// Refresh puts photos on the map where they belong, for the version of the file
+// that is now shown. It is needed whenever a place changes, and whenever another
+// version becomes the current one.
+func Refresh(ctx context.Context, tx pgx.Tx, assetIDs []string) error {
+	_, err := tx.Exec(ctx, `
+		WITH location AS MATERIALIZED (
+			SELECT * FROM (
+				SELECT asset.current_revision_id AS revision_id, asset.asset_id, asset.library_id, COALESCE(entry.release_policy, 'exact') AS release_policy,
+					entry.coordinate_mode IS NOT DISTINCT FROM 'manual' AS by_person,
+					CASE entry.coordinate_mode WHEN 'manual' THEN entry.manual_point ELSE fact.point END AS point
+				FROM carlina.assets AS asset
+				LEFT JOIN carlina.asset_location_authority_states AS state ON state.asset_id = asset.asset_id
+				LEFT JOIN carlina.asset_location_authority_revisions AS entry ON entry.authority_revision_id = state.head_authority_revision_id
+				LEFT JOIN carlina.asset_revision_location_facts AS fact ON fact.revision_id = asset.current_revision_id
+				WHERE asset.asset_id = ANY($1::uuid[])
+			) AS known WHERE point IS NOT NULL AND release_policy <> 'hidden'
+		), gone AS (
+			DELETE FROM carlina.asset_locations WHERE asset_id = ANY($1::uuid[]) AND revision_id NOT IN (SELECT revision_id FROM location)
+		)
+		INSERT INTO carlina.asset_locations AS present (revision_id, asset_id, library_id, source, source_revision, point, release_policy, location_revision, place_id)
+		SELECT revision_id, asset_id, library_id, CASE WHEN by_person THEN 'manual' ELSE 'exif' END,
+			CASE WHEN by_person THEN 'location-authority-v1' ELSE 'exif-location-v1' END, point, release_policy,
+			(SELECT COALESCE(max(before.location_revision), 0) + 1 FROM carlina.asset_locations AS before WHERE before.asset_id = location.asset_id),
+			`+placenames.PhotoPlaceSQL+`
+		FROM location
+		ON CONFLICT (revision_id) DO UPDATE SET source = EXCLUDED.source, source_revision = EXCLUDED.source_revision, point = EXCLUDED.point,
+			release_policy = EXCLUDED.release_policy, location_revision = EXCLUDED.location_revision, place_id = EXCLUDED.place_id,
+			updated_at = clock_timestamp()`, assetIDs)
 	if err != nil {
-		return fmt.Errorf("resolve effective location: %w", err)
-	}
-	var lat, lon sql.NullFloat64
-	if policy != "hidden" {
-		if mode == string(CoordinateModeManual) {
-			lat, lon = manualLat, manualLon
-		} else {
-			lat, lon = sourceLat, sourceLon
-		}
-	}
-	var prior int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(location_revision),0) FROM carlina.asset_locations WHERE asset_id=$1::uuid AND library_id=$2::uuid`, assetID, libraryID).Scan(&prior); err != nil {
-		return fmt.Errorf("read prior location projection: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM carlina.asset_locations WHERE asset_id=$1::uuid AND library_id=$2::uuid`, assetID, libraryID); err != nil {
-		return fmt.Errorf("clear effective location projection: %w", err)
-	}
-	if !lat.Valid || !lon.Valid {
-		return nil
-	}
-	source := "exif"
-	sourceRevision := "exif-location-v1"
-	if mode == string(CoordinateModeManual) {
-		source = "manual"
-		sourceRevision = "location-authority-v1"
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point, release_policy, location_revision, place_id)
-		SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, location.point, location.release_policy, $9, `+placenames.PhotoPlaceSQL+`
-		FROM (SELECT ST_SetSRID(ST_MakePoint($7, $6), 4326) AS point, $8::text AS release_policy) AS location`, revisionID, assetID, libraryID, source, sourceRevision, lat.Float64, lon.Float64, policy, prior+1)
-	if err != nil {
-		return fmt.Errorf("publish effective location projection: %w", err)
+		return fmt.Errorf("put photos on the map: %w", err)
 	}
 	return nil
 }

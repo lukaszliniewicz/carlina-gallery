@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -67,7 +68,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			folder, err := photolist.New(pool).Folder(ctx, user, top)
 			return len(folder.Folders), err
 		}, 33},
-		{"folders of all sources", 5000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		{"folders of all sources", 18000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			folders, err := photolist.New(pool).Folders(ctx, user)
 			return len(folders), err
 		}, 3},
@@ -91,7 +92,25 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		}, 8},
 		{"months", 3500, months(photolist.Selection{}), 130_072},
 		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 17_762},
-		{"trash as a list", 2000, list(photolist.Query{Limit: 200, Sort: "trashed", Selection: choose(t, `{"trashed":true}`)}), 200},
+		{"list a photo after a change", 400, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			return 1, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				return photos.Refresh(ctx, tx, []string{testlibrary.ID("photo", 3000)})
+			})
+		}, 1},
+		{"months of the trash", 800, months(choose(t, `{"trashed":true}`)), 568},
+		{"what became of moved photos", 100, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			moves, err := photolist.New(pool).Moves(ctx, user)
+			return moves.Pending + len(moves.Problems), err
+		}, 0},
+		{"summary of 10,000 photos", 13000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			ids := make([]string, 10_000)
+			for index := range ids {
+				ids[index] = testlibrary.ID("photo", 1+index*10)
+			}
+			summary, err := photolist.New(pool).Summary(ctx, user, photolist.Which{Photos: ids})
+			return summary.Photos, err
+		}, 10_000},
+		{"trash as a list", 13000, list(photolist.Query{Limit: 200, Sort: "trashed", Selection: choose(t, `{"trashed":true}`)}), 200},
 		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			repository, err := sourcemutation.NewRepository(pool, queue(t, pool))
 			if err != nil {

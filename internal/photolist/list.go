@@ -323,7 +323,7 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 	rows, _ := transaction.Query(ctx, `
 		SELECT asset.asset_id::text, revision.revision_id::text, asset.library_id::text, revision.source_filename, 'photo', revision.width, revision.height,
 			CASE WHEN photo.taken_from <> 'import' THEN to_char(photo.taken_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
-			photo.taken_offset, photo.taken_from = 'day in name', asset.created_at,
+			photo.taken_offset, photo.taken_from IN ('day in name', 'corrected day'), asset.created_at,
 			COALESCE((
 				SELECT shown.name FROM carlina.asset_locations AS location
 				JOIN carlina.places AS place ON place.place_id = location.place_id
