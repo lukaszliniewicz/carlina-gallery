@@ -287,12 +287,8 @@ func authorizeFolderLibraries(ctx context.Context, transaction pgx.Tx, userID st
 	return nil
 }
 
-// folderAuthorizedVisibleSourceAssetsSQL deliberately includes
-// CurrentAssetSourceVisibilitySQL and binds the selected source row to the same
-// live materialization and active policy facts. The latter prevents a malformed
-// many-to-one source_assets graph from projecting a non-authoritative binding
-// for an otherwise visible asset. It is intentionally an unfiltered source
-// frontier: source identities and their ordinals must not change when a
+// folderAuthorizedVisibleSourceAssetsSQL gives every visible photo that has a
+// source with its place in it. It is intentionally unfiltered: source identities and their ordinals must not change when a
 // catalog predicate is selected, and effective capture-date hydration is
 // deferred until after the selective catalog frontier.
 const folderAuthorizedVisibleSourceAssetsSQLTemplate = `(
@@ -317,80 +313,26 @@ const folderAuthorizedVisibleSourceAssetsSQLTemplate = `(
 	  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
 	JOIN carlina.source_assets AS source_asset
 	  ON source_asset.asset_id = asset.asset_id AND source_asset.library_id = asset.library_id
-	JOIN carlina.source_objects AS source_object
-	  ON source_object.source_object_id = source_asset.source_object_id
-	 AND source_object.source_binding_id = source_asset.source_binding_id
-	 AND source_object.library_id = source_asset.library_id
-	JOIN carlina.source_materializations AS source_materialization
-	  ON source_materialization.source_object_id = source_object.source_object_id
-	 AND source_materialization.source_binding_id = source_asset.source_binding_id
-	 AND source_materialization.asset_id = source_asset.asset_id
-	 AND source_materialization.library_id = source_asset.library_id
 	JOIN carlina.source_bindings AS source_binding
 	  ON source_binding.source_binding_id = source_asset.source_binding_id
-	 AND source_binding.library_id = source_asset.library_id
-	JOIN carlina.source_selection_policies AS source_selection_policy
-	  ON source_selection_policy.policy_id = source_binding.active_policy_id
-	 AND source_selection_policy.source_binding_id = source_binding.source_binding_id
 	JOIN carlina.source_selection_decisions AS source_selection_decision
-	  ON source_selection_decision.source_object_id = source_object.source_object_id
-	 AND source_selection_decision.policy_id = source_selection_policy.policy_id
-	 AND source_selection_decision.source_binding_id = source_binding.source_binding_id
-	LEFT JOIN carlina.source_grants AS source_grant
-	  ON source_grant.source_grant_id = source_asset.source_grant_id
-	 AND source_grant.connector_account_id = source_asset.connector_account_id
-	 AND source_grant.library_id = source_asset.library_id
-	LEFT JOIN carlina.connector_accounts AS connector_account
-	  ON connector_account.connector_account_id = source_asset.connector_account_id
-	LEFT JOIN carlina.users AS source_owner ON source_owner.user_id = connector_account.user_id
-	LEFT JOIN carlina.library_memberships AS source_owner_membership
-	  ON source_owner_membership.library_id = source_asset.library_id
-	 AND source_owner_membership.user_id = connector_account.user_id
-	LEFT JOIN carlina.users AS source_creator ON source_creator.user_id = source_binding.created_by
-	LEFT JOIN carlina.library_memberships AS source_creator_membership
-	  ON source_creator_membership.library_id = source_binding.library_id
-	 AND source_creator_membership.user_id = source_binding.created_by
+	  ON source_selection_decision.source_object_id = source_asset.source_object_id
+	 AND source_selection_decision.policy_id = source_binding.active_policy_id
 	WHERE asset.state = 'active' AND revision.state = 'ready'
 	  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 	  AND (cardinality($2::text[]) = 0 OR asset.library_id = ANY($2::text[]::uuid[]))
-	  AND source_object.state = 'active' AND source_object.mutation_state = 'active' AND NOT source_object.is_collection
-	  AND source_materialization.state = 'cached'
-	  AND source_materialization.revision_id = asset.current_revision_id
-	  AND source_materialization.source_etag = source_object.etag
-	  AND source_materialization.source_byte_length = source_object.content_length
-	  AND source_materialization.source_media_type = source_object.media_type
-	  AND source_binding.state = 'active'
-	  AND source_selection_decision.action = 'include'
 	  AND octet_length(source_selection_decision.normalized_path) BETWEEN 1 AND 4096
 	  AND source_selection_decision.normalized_path LIKE '/%'
 	  AND position(E'\\' IN source_selection_decision.normalized_path) = 0
 	  AND source_selection_decision.normalized_path !~ '//'
 	  AND source_selection_decision.normalized_path !~ E'(^|/)(\\.{1,2})(/|$)'
 	  AND source_selection_decision.normalized_path !~ '[[:cntrl:]]'
-	  AND (
-		(source_binding.kind = 'nextcloud_dav'
-		 AND source_binding.nextcloud_source_grant_id = source_grant.source_grant_id
-		 AND source_grant.state = 'active'
-		 AND connector_account.state = 'active'
-		 AND source_owner.state = 'active'
-		 AND source_owner_membership.state = 'active'
-		 AND EXISTS (
-			SELECT 1 FROM carlina.connector_credentials AS source_credential
-			WHERE source_credential.connector_account_id = connector_account.connector_account_id
-			  AND source_credential.secret_kind = 'app_password' AND source_credential.state = 'active'
-		 ))
-		OR
-		(source_binding.kind = 'local_readonly' AND source_binding.runtime_available
-		 AND source_creator.state = 'active' AND source_creator_membership.state = 'active'
-		 AND source_creator_membership.role IN ('owner', 'manager', 'contributor'))
-	  )
 )
 `
 
 // folderAuthorizedVisibleSourceAssetsSQL returns the exact live source
 // occurrence relation. The candidate form deliberately joins the compact
-// current catalog frontier before any source graph work; both forms retain the
-// same source/materialization/policy and canonical visibility proof.
+// current catalog frontier before any source graph work.
 func folderAuthorizedVisibleSourceAssetsSQL(candidate bool) string {
 	assetFrom := "carlina.assets AS asset"
 	if candidate {
@@ -515,10 +457,8 @@ func folderCandidateFilenameFilter(patternFirst int) string {
 }
 
 // folderBindingAuthorizedSourceIdentitiesCTE proves an opaque source binding
-// has at least one exact current visible occurrence without materializing its
-// complete asset graph. The binding-level checks prevent source enumeration;
-// the occurrence proof deliberately repeats the full source predicate used by
-// Folders before an identity can affect a cursor ordinal or browser response.
+// has at least one photo that Folders shows, without materializing its complete
+// asset graph, before the binding can affect a cursor ordinal or a response.
 func folderBindingAuthorizedSourceIdentitiesCTE() string {
 	return `authorized_source_identities AS MATERIALIZED (
 	SELECT source_binding.source_binding_id::text AS source_id, source_binding.kind,
@@ -530,41 +470,8 @@ func folderBindingAuthorizedSourceIdentitiesCTE() string {
 	 AND membership.user_id = $1::uuid AND membership.state = 'active'
 	JOIN carlina.users AS gallery_user
 	  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-	WHERE source_binding.state = 'active'
+	WHERE source_binding.state <> 'revoked'
 	  AND (cardinality($2::text[]) = 0 OR source_binding.library_id::text = ANY($2::text[]))
-	  AND (
-		(source_binding.kind = 'nextcloud_dav' AND EXISTS (
-			SELECT 1
-			FROM carlina.source_grants AS source_grant
-			JOIN carlina.connector_accounts AS connector_account
-			  ON connector_account.connector_account_id = source_grant.connector_account_id
-			JOIN carlina.users AS source_owner
-			  ON source_owner.user_id = connector_account.user_id
-			JOIN carlina.library_memberships AS source_owner_membership
-			  ON source_owner_membership.library_id = source_grant.library_id
-			 AND source_owner_membership.user_id = connector_account.user_id
-			WHERE source_grant.source_grant_id = source_binding.nextcloud_source_grant_id
-			  AND source_grant.library_id = source_binding.library_id
-			  AND source_grant.state = 'active' AND connector_account.state = 'active'
-			  AND source_owner.state = 'active' AND source_owner_membership.state = 'active'
-			  AND EXISTS (
-				SELECT 1 FROM carlina.connector_credentials AS source_credential
-				WHERE source_credential.connector_account_id = connector_account.connector_account_id
-				  AND source_credential.secret_kind = 'app_password' AND source_credential.state = 'active'
-			  )
-		))
-		OR
-		(source_binding.kind = 'local_readonly' AND source_binding.runtime_available AND EXISTS (
-			SELECT 1
-			FROM carlina.users AS source_creator
-			JOIN carlina.library_memberships AS source_creator_membership
-			  ON source_creator_membership.library_id = source_binding.library_id
-			 AND source_creator_membership.user_id = source_binding.created_by
-			WHERE source_creator.user_id = source_binding.created_by AND source_creator.state = 'active'
-			  AND source_creator_membership.state = 'active'
-			  AND source_creator_membership.role IN ('owner', 'manager', 'contributor')
-		))
-	  )
 	  AND EXISTS (
 		SELECT 1
 		FROM carlina.source_assets AS source_asset
@@ -576,68 +483,19 @@ func folderBindingAuthorizedSourceIdentitiesCTE() string {
 		JOIN carlina.blobs AS current_revision_blob
 		  ON current_revision_blob.blob_id = revision.blob_id
 		 AND current_revision_blob.library_id = revision.library_id
-		JOIN carlina.source_objects AS source_object
-		  ON source_object.source_object_id = source_asset.source_object_id
-		 AND source_object.source_binding_id = source_asset.source_binding_id
-		 AND source_object.library_id = source_asset.library_id
-		JOIN carlina.source_materializations AS source_materialization
-		  ON source_materialization.source_object_id = source_object.source_object_id
-		 AND source_materialization.source_binding_id = source_asset.source_binding_id
-		 AND source_materialization.asset_id = source_asset.asset_id
-		 AND source_materialization.library_id = source_asset.library_id
-		JOIN carlina.source_selection_policies AS source_selection_policy
-		  ON source_selection_policy.policy_id = source_binding.active_policy_id
-		 AND source_selection_policy.source_binding_id = source_binding.source_binding_id
 		JOIN carlina.source_selection_decisions AS source_selection_decision
-		  ON source_selection_decision.source_object_id = source_object.source_object_id
-		 AND source_selection_decision.policy_id = source_selection_policy.policy_id
-		 AND source_selection_decision.source_binding_id = source_binding.source_binding_id
-		LEFT JOIN carlina.source_grants AS source_grant
-		  ON source_grant.source_grant_id = source_asset.source_grant_id
-		 AND source_grant.connector_account_id = source_asset.connector_account_id
-		 AND source_grant.library_id = source_asset.library_id
-		LEFT JOIN carlina.connector_accounts AS connector_account
-		  ON connector_account.connector_account_id = source_asset.connector_account_id
-		LEFT JOIN carlina.users AS source_owner ON source_owner.user_id = connector_account.user_id
-		LEFT JOIN carlina.library_memberships AS source_owner_membership
-		  ON source_owner_membership.library_id = source_asset.library_id
-		 AND source_owner_membership.user_id = connector_account.user_id
-		LEFT JOIN carlina.users AS source_creator ON source_creator.user_id = source_binding.created_by
-		LEFT JOIN carlina.library_memberships AS source_creator_membership
-		  ON source_creator_membership.library_id = source_binding.library_id
-		 AND source_creator_membership.user_id = source_binding.created_by
+		  ON source_selection_decision.source_object_id = source_asset.source_object_id
+		 AND source_selection_decision.policy_id = source_binding.active_policy_id
 		WHERE source_asset.source_binding_id = source_binding.source_binding_id
 		  AND source_asset.library_id = source_binding.library_id
 		  AND asset.state = 'active' AND revision.state = 'ready'
 		  AND ` + access.CurrentAssetSourceVisibilitySQL + `
-		  AND source_object.state = 'active' AND source_object.mutation_state = 'active' AND NOT source_object.is_collection
-		  AND source_materialization.state = 'cached'
-		  AND source_materialization.revision_id = asset.current_revision_id
-		  AND source_materialization.source_etag = source_object.etag
-		  AND source_materialization.source_byte_length = source_object.content_length
-		  AND source_materialization.source_media_type = source_object.media_type
-		  AND source_selection_decision.action = 'include'
 		  AND octet_length(source_selection_decision.normalized_path) BETWEEN 1 AND 4096
 		  AND source_selection_decision.normalized_path LIKE '/%'
 		  AND position(E'\\' IN source_selection_decision.normalized_path) = 0
 		  AND source_selection_decision.normalized_path !~ '//'
 		  AND source_selection_decision.normalized_path !~ E'(^|/)(\\.{1,2})(/|$)'
 		  AND source_selection_decision.normalized_path !~ '[[:cntrl:]]'
-		  AND (
-			(source_binding.kind = 'nextcloud_dav'
-			 AND source_binding.nextcloud_source_grant_id = source_grant.source_grant_id
-			 AND source_grant.state = 'active' AND connector_account.state = 'active'
-			 AND source_owner.state = 'active' AND source_owner_membership.state = 'active'
-			 AND EXISTS (
-				SELECT 1 FROM carlina.connector_credentials AS source_credential
-				WHERE source_credential.connector_account_id = connector_account.connector_account_id
-				  AND source_credential.secret_kind = 'app_password' AND source_credential.state = 'active'
-			 ))
-			OR
-			(source_binding.kind = 'local_readonly' AND source_binding.runtime_available
-			 AND source_creator.state = 'active' AND source_creator_membership.state = 'active'
-			 AND source_creator_membership.role IN ('owner', 'manager', 'contributor'))
-		  )
 	  )
 )`
 }

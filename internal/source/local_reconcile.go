@@ -498,12 +498,7 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 				identity_kind = EXCLUDED.identity_kind, path = EXCLUDED.path, name = EXCLUDED.name,
 				is_collection = EXCLUDED.is_collection, media_type = EXCLUDED.media_type, etag = EXCLUDED.etag,
 				content_length = EXCLUDED.content_length, modified_at = EXCLUDED.modified_at,
-				state = CASE WHEN carlina.source_objects.state = 'active'
-					AND carlina.source_objects.path = EXCLUDED.path THEN 'active' ELSE 'missing' END,
-				seen_scan_id = EXCLUDED.seen_scan_id, updated_at = clock_timestamp(),
-				missing_at = CASE WHEN carlina.source_objects.state = 'active'
-					AND carlina.source_objects.path = EXCLUDED.path THEN NULL
-					ELSE COALESCE(carlina.source_objects.missing_at, EXCLUDED.missing_at) END
+				seen_scan_id = EXCLUDED.seen_scan_id, updated_at = clock_timestamp()
 			RETURNING source_object_id::text
 		`, step.SourceBindingID, step.LibraryID, entry.ExternalID, entry.Path, entry.Name, entry.IsCollection,
 			entry.MediaType, entry.ETag, contentLength, modified, step.ScanID)
@@ -522,6 +517,7 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 		}
 	}
 	results := transaction.SendBatch(ctx, batch)
+	objectIDs := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.TooLarge {
 			if _, err := results.Exec(); err != nil {
@@ -530,19 +526,12 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 			}
 			continue
 		}
-		rows, err := results.Query()
-		if err != nil || !rows.Next() {
-			if err == nil {
-				err = rows.Err()
-				if err == nil {
-					err = ErrConflict
-				}
-			}
-			rows.Close()
+		var objectID string
+		if err := results.QueryRow().Scan(&objectID); err != nil {
 			_ = results.Close()
 			return Scan{}, fmt.Errorf("upsert local source object: %w", err)
 		}
-		rows.Close()
+		objectIDs = append(objectIDs, objectID)
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
 			return Scan{}, fmt.Errorf("persist local source selection decision: %w", err)
@@ -550,6 +539,9 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	}
 	if err := results.Close(); err != nil {
 		return Scan{}, fmt.Errorf("finish local source object batch: %w", err)
+	}
+	if err := followRenames(ctx, transaction, objectIDs); err != nil {
+		return Scan{}, err
 	}
 	processed = append(processed, step.Directory)
 	directories++

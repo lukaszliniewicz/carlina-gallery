@@ -126,7 +126,7 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	if deniedRevision != beforeRevision+1 {
 		t.Fatalf("denial revision=%d, want %d", deniedRevision, beforeRevision+1)
 	}
-	assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	var objectState, connectorState string
 	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.source_objects WHERE source_object_id=$1::uuid`, objectID).Scan(&objectState); err != nil || objectState != "active" {
 		t.Fatalf("inventory preserved=%s, %v", objectState, err)
@@ -139,7 +139,7 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	if _, err := pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='active',updated_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, original.ConnectorID); err != nil {
 		t.Fatal(err)
 	}
-	assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	bindings, err := coordinator.ListBindings(ctx, session)
 	if err != nil {
 		t.Fatal(err)
@@ -181,14 +181,14 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	if assertDAVGrantState(t, ctx, pool, grantID, "inaccessible") != deniedRevision {
 		t.Fatal("old interactive success restored or advanced authority")
 	}
-	assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	dav.setGeneration(1)
 	dav.setListingWitness(original.ModifiedAt, 2*maximumDirectoriesPerBatch+1)
 	credentialOneScan, err := coordinator.ReconcileBatch(ctx, session, grantID, "source-denial-credential-one")
 	if err != nil || credentialOneScan.State != "running" || credentialOneScan.ID == oldSuccess.ScanID {
 		t.Fatalf("credential-one partial recovery=%+v, %v", credentialOneScan, err)
 	}
-	assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	if _, err := pool.Exec(ctx, `UPDATE carlina.connector_accounts SET updated_at=updated_at+interval '1 millisecond' WHERE connector_account_id=$1::uuid`, original.ConnectorID); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	if err := pool.QueryRow(ctx, `SELECT state,failure_code FROM carlina.source_scans WHERE scan_id=$1::uuid`, credentialOneScan.ID).Scan(&retiredState, &retiredCode); err != nil || retiredState != "failed" || retiredCode != "connector_credential_changed" {
 		t.Fatalf("retired credential-one scan=%s/%s, %v", retiredState, retiredCode, err)
 	}
-	assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	if _, err := pool.Exec(ctx, `UPDATE carlina.source_scans SET connector_updated_at=connector_updated_at+interval '1 millisecond' WHERE scan_id=$1::uuid`, credentialTwoScan.ID); err == nil {
 		t.Fatal("scan connector witness was mutable")
 	}
@@ -214,7 +214,7 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 			break
 		}
 		assertDAVGrantState(t, ctx, pool, grantID, "inaccessible")
-		assertCachedDAVVisibility(t, ctx, pool, assetID, false)
+		assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	}
 	if recovered.State != "completed" {
 		t.Fatal("bounded recovery did not complete")
@@ -224,16 +224,6 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	}
 	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	dav.setListingWitness(original.ModifiedAt, 0)
-	// The old original witness cannot deny the new source revision, even after
-	// the same content becomes readable again.
-	if err := pool.QueryRow(ctx, `SELECT updated_at FROM carlina.connector_accounts WHERE connector_account_id=$1::uuid`, original.ConnectorID).Scan(&original.ConnectorUpdatedAt); err != nil {
-		t.Fatal(err)
-	}
-	if err := coordinator.persistOriginalGrantInvalidation(original, testDAVBinding{}); err != nil {
-		t.Fatal(err)
-	}
-	assertDAVGrantState(t, ctx, pool, grantID, "active")
-	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
 	cancelLatestPreparation(t, ctx, coordinator, session, grantID)
 	// A replaced credential cannot convert a stale 401 into fresh denial.
 	stale, err := coordinator.repository.acquireStep(ctx, session, grantID, "source-stale-401")
@@ -256,52 +246,48 @@ func assertDAVAccessLossAndRecovery(t *testing.T, ctx context.Context, pool *pgx
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Exercise actual public original access-loss routes with current witnesses.
-	for _, generation := range []int{6, 7, 3} {
+	// A file that Nextcloud refuses or no longer has concerns nobody but itself.
+	for _, generation := range []int{6, 7} {
 		dav.setGeneration(generation)
-		err := requireDAVDenialUnderObjectLock(t, ctx, pool, objectID, func() error {
-			_, err := coordinator.OpenOriginal(ctx, session, grantID, objectID, OriginalRequest{Method: "GET"})
-			return err
-		})
-		if !errors.Is(err, ErrNotFound) {
-			t.Fatalf("original access-loss generation %d=%v", generation, err)
+		if _, err := coordinator.OpenOriginal(ctx, session, grantID, objectID, OriginalRequest{Method: "GET"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("original of generation %d=%v", generation, err)
 		}
-		originalDeniedRevision := assertDAVGrantState(t, ctx, pool, grantID, "inaccessible")
-		assertCachedDAVVisibility(t, ctx, pool, assetID, false)
-		if generation != 3 {
-			assertDAVGrantState(t, ctx, pool, other.Grant.ID, "active")
-			if err := pool.QueryRow(ctx, `SELECT state FROM carlina.connector_accounts WHERE connector_account_id=$1::uuid`, original.ConnectorID).Scan(&connectorState); err != nil || connectorState != "active" {
-				t.Fatalf("scoped original denial changed connector=%s, %v", connectorState, err)
-			}
-		} else {
-			assertDAVGrantState(t, ctx, pool, other.Grant.ID, "inaccessible")
-		}
-		if generation == 3 {
-			if _, err := pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='active',updated_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, original.ConnectorID); err != nil {
-				t.Fatal(err)
-			}
-			assertCachedDAVVisibility(t, ctx, pool, assetID, false)
-		}
-		dav.setGeneration(1)
-		for attempt := 0; attempt < 10; attempt++ {
-			recovered, err = coordinator.ReconcileBatch(ctx, session, grantID, "original-denial-recovery")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if recovered.State == "completed" {
-				break
-			}
-			assertDAVGrantState(t, ctx, pool, grantID, "inaccessible")
-		}
-		if recovered.State != "completed" {
-			t.Fatal("original denial recovery exceeded fixed scan bound")
-		}
-		if assertDAVGrantState(t, ctx, pool, grantID, "active") != originalDeniedRevision {
-			t.Fatal("original recovery changed revision")
-		}
+		assertDAVGrantState(t, ctx, pool, grantID, "active")
 		assertCachedDAVVisibility(t, ctx, pool, assetID, true)
-		cancelLatestPreparation(t, ctx, coordinator, session, grantID)
 	}
+	// A refused password concerns every folder of the account.
+	dav.setGeneration(3)
+	if err := requireDAVDenialUnderObjectLock(t, ctx, pool, objectID, func() error {
+		_, err := coordinator.OpenOriginal(ctx, session, grantID, objectID, OriginalRequest{Method: "GET"})
+		return err
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("original with a refused password=%v", err)
+	}
+	originalDeniedRevision := assertDAVGrantState(t, ctx, pool, grantID, "inaccessible")
+	assertDAVGrantState(t, ctx, pool, other.Grant.ID, "inaccessible")
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
+	if _, err := pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='active',updated_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, original.ConnectorID); err != nil {
+		t.Fatal(err)
+	}
+	dav.setGeneration(1)
+	for attempt := 0; attempt < 10; attempt++ {
+		recovered, err = coordinator.ReconcileBatch(ctx, session, grantID, "original-denial-recovery")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recovered.State == "completed" {
+			break
+		}
+		assertDAVGrantState(t, ctx, pool, grantID, "inaccessible")
+	}
+	if recovered.State != "completed" {
+		t.Fatal("original denial recovery exceeded fixed scan bound")
+	}
+	if assertDAVGrantState(t, ctx, pool, grantID, "active") != originalDeniedRevision {
+		t.Fatal("original recovery changed revision")
+	}
+	assertCachedDAVVisibility(t, ctx, pool, assetID, true)
+	cancelLatestPreparation(t, ctx, coordinator, session, grantID)
 
 	if err := coordinator.RevokeGrant(ctx, session, other.Grant.ID, "source-denial-control-revoke"); err != nil {
 		t.Fatal(err)

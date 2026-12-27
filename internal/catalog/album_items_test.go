@@ -3,6 +3,8 @@ package catalog
 import (
 	"strings"
 	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 )
 
 func TestAlbumItemsProjectionReusesAuthorizedCurrentTimelineContract(t *testing.T) {
@@ -19,7 +21,7 @@ func TestAlbumItemsProjectionReusesAuthorizedCurrentTimelineContract(t *testing.
 		"current_revision_blob.state = 'available'",
 		"current_revision_blob.purpose IN ('original', 'cache', 'source')",
 		"ORDER BY input_ordinal ASC",
-		accessCurrentAssetSourceVisibilityFragment,
+		access.CurrentAssetSourceVisibilitySQL,
 	} {
 		if !strings.Contains(albumItemsQuerySQL, fragment) {
 			t.Errorf("album item SQL missing %q", fragment)
@@ -35,11 +37,6 @@ func TestAlbumItemsProjectionReusesAuthorizedCurrentTimelineContract(t *testing.
 		t.Fatal("album item SQL must expose only the safe filename projection")
 	}
 }
-
-// Keep the test independent from the long access SQL body while still
-// asserting that the privacy-sensitive predicate is embedded, not left to an
-// album caller to remember.
-const accessCurrentAssetSourceVisibilityFragment = "source_materializations AS source_materialization"
 
 func TestAlbumItemProjectionKeepsUnresolvedCaptureOutOfUTCFields(t *testing.T) {
 	t.Parallel()

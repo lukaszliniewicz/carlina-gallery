@@ -168,6 +168,28 @@ func TestPhotosThatCannotBeFetchedDoNotHoldUpOthers(t *testing.T) {
 	}
 }
 
+// A photo stays visible while its folder is out of reach, but nothing can be
+// made from it. Thousands of them would keep everything else waiting.
+func TestTopUpWaitsForAFolderThatIsOutOfReach(t *testing.T) {
+	f := newFixture(t)
+	photo := f.AddFolderPhoto(t, f.original())
+	waiting := func() int {
+		status, err := f.previews.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Waiting
+	}
+	f.exec(t, `UPDATE carlina.source_bindings SET runtime_available = false WHERE kind = 'local_readonly'`)
+	if _, queued := f.topUp(t); len(queued) != 0 || waiting() != 0 {
+		t.Fatalf("queued %v and %d waiting while the folder is out of reach", queued, waiting())
+	}
+	f.exec(t, `UPDATE carlina.source_bindings SET runtime_available = true WHERE kind = 'local_readonly'`)
+	if _, queued := f.topUp(t); !slices.Equal(queued, []string{photo.AssetID}) || waiting() != 1 {
+		t.Fatalf("queued %v and %d waiting when it is back, want %s", queued, waiting(), photo.AssetID)
+	}
+}
+
 func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	f := newFixture(t)
 	finished, failed, forgotten, waiting := f.photo(t), f.photo(t), f.photo(t), f.photo(t)

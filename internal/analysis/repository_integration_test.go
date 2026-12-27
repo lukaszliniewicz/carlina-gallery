@@ -1016,9 +1016,9 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 	}
 	return binding, connector, credential
 }
-func TestAnalysisNextcloudCredentialRotationAndGrantFences(t *testing.T) {
+func TestAnalysisNextcloudGrantFences(t *testing.T) {
 	f := newAnalysisFixture(t, 1)
-	binding, connector, credential := f.nextcloudBinding(t)
+	binding, _, credential := f.nextcloudBinding(t)
 	f.actor = f.sourceGrant(t, binding)
 	run := f.run(t, "nextcloud-fences", Caption)
 	batch := f.claim(t, run, "nextcloud-claim")
@@ -1026,53 +1026,17 @@ func TestAnalysisNextcloudCredentialRotationAndGrantFences(t *testing.T) {
 	if _, e := f.repo.AuthorizeInput(f.ctx, f.actor, input); e != nil {
 		t.Fatalf("initial Nextcloud source authority=%v", e)
 	}
-	rotation, e := f.pool.Begin(f.ctx)
-	if e != nil {
+	// Nextcloud wants a new password. That is about reading new files only.
+	if _, e := f.pool.Exec(f.ctx, `UPDATE carlina.connector_credentials SET state='superseded',revoked_at=clock_timestamp() WHERE credential_id=$1::uuid`, credential); e != nil {
 		t.Fatal(e)
 	}
-	defer rotation.Rollback(f.ctx) //nolint:errcheck
-	var pid int
-	if e = rotation.QueryRow(f.ctx, `SELECT pg_backend_pid()`).Scan(&pid); e != nil {
+	if _, e := f.repo.AuthorizeInput(f.ctx, f.actor, input); e != nil {
+		t.Fatalf("source authority without a password=%v", e)
+	}
+	if _, e := f.pool.Exec(f.ctx, `UPDATE carlina.source_grants SET grant_revision=grant_revision+1 WHERE source_grant_id=$1::uuid`, binding); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = rotation.Exec(f.ctx, `SELECT 1 FROM carlina.connector_credentials WHERE credential_id=$1::uuid FOR UPDATE`, credential); e != nil {
-		t.Fatal(e)
-	}
-	raced := make(chan error, 1)
-	go func() { _, e := f.repo.AuthorizeInput(f.ctx, f.actor, input); raced <- e }()
-	blocked := false
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if e = f.pool.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked); e != nil {
-			t.Fatal(e)
-		}
-		if blocked {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !blocked {
-		t.Fatal("input authorization never reached rotating credential witness")
-	}
-	if _, e = rotation.Exec(f.ctx, `UPDATE carlina.connector_credentials SET state='superseded',revoked_at=clock_timestamp() WHERE credential_id=$1::uuid`, credential); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = rotation.Exec(f.ctx, `INSERT INTO carlina.connector_credentials(connector_account_id,secret_kind,nonce,ciphertext) VALUES($1::uuid,'app_password',repeat('m',12)::bytea,repeat('d',17)::bytea)`, connector); e != nil {
-		t.Fatal(e)
-	}
-	if e = rotation.Commit(f.ctx); e != nil {
-		t.Fatal(e)
-	}
-	if e = <-raced; !errors.Is(e, ErrAccessDenied) {
-		t.Fatalf("in-flight old credential witness was not fenced=%v", e)
-	}
-	if _, e = f.repo.AuthorizeInput(f.ctx, f.actor, input); e != nil {
-		t.Fatalf("fresh current replacement credential rejected=%v", e)
-	}
-	if _, e = f.pool.Exec(f.ctx, `UPDATE carlina.source_grants SET grant_revision=grant_revision+1 WHERE source_grant_id=$1::uuid`, binding); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "nextcloud-stale-grant", "no")); !errors.Is(e, ErrAccessDenied) {
+	if _, e := f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "nextcloud-stale-grant", "no")); !errors.Is(e, ErrAccessDenied) {
 		t.Fatalf("changed Nextcloud grant published=%v", e)
 	}
 }

@@ -106,9 +106,8 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
-		SET etag=$2, content_length=$3, media_type=$4, name=$5, modified_at=$6
-		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, request.ETag, request.Bytes,
-		request.MediaType, request.Filename, request.SourceModifiedAt); err != nil {
+		SET modified_at=(SELECT source_modified_at FROM carlina.source_materializations WHERE materialization_id=$2::uuid)
+		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, materializationID); err != nil {
 		t.Fatalf("restore current source observation after capacity fixture: %v", err)
 	}
 	revisionsBefore, err := sourceInputMaterializerRevisionCount(ctx, pool, fixture.SourceAssetID)
@@ -272,7 +271,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		fixture.SourceAssetID, result.RevisionID, ByteRange{})
 	if err != nil || !allowed || authorization.RevisionID != result.RevisionID ||
 		authorization.SourceID != fixture.SourceGrantID || authorization.ObjectID != fixture.SourceObjectID ||
-		authorization.ETag != request.ETag || authorization.Delivery.SHA256 != result.SHA256 ||
+		authorization.ETag == "" || authorization.Delivery.SHA256 != result.SHA256 ||
 		authorization.Delivery.Bytes != int64(len(jpegBytes)) || authorization.Delivery.MediaType != "image/jpeg" {
 		t.Fatalf("AuthorizeSourceOriginal(after input reclaim) = %+v, allowed=%t, err=%v", authorization, allowed, err)
 	}
@@ -455,7 +454,7 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 ) (SourceCacheRequest, jobs.Job, string) {
 	t.Helper()
 	etag := fmt.Sprintf(`"source-input-%s-%s"`, label, suffix)
-	modifiedAt := time.Date(2024, time.June, 12, 14, 25, 36, 0, time.UTC)
+	modifiedAt := time.Date(2024, time.June, 12, 14, 25, len(label), 0, time.UTC)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
 		SET etag=$2, content_length=$3, media_type='image/jpeg', modified_at=$4
@@ -483,12 +482,12 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		)
 		SELECT $1::uuid, object.source_object_id, $2::uuid, $3::uuid, $4::uuid,
 			$5::uuid, object.etag, object.content_length, object.media_type,
 			object.name, object.modified_at, binding.source_binding_id,
-			binding.active_policy_id, binding.selection_generation, policy.definition_digest
+			binding.active_policy_id, binding.selection_generation, policy.definition_digest, object.version
 		FROM carlina.source_objects AS object
 		JOIN carlina.source_bindings AS binding
 		  ON binding.source_binding_id=object.source_binding_id
@@ -507,28 +506,24 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 		t.Fatalf("claim requested source materialization %q: %v", queued.Job.ID, err)
 	}
 	var request SourceCacheRequest
-	var sourceModifiedAt sql.NullTime
 	if err := pool.QueryRow(ctx, `
 		SELECT materialization.materialization_id::text, materialization.source_object_id::text,
 			materialization.asset_id::text, materialization.library_id::text, store.backend_key,
-			materialization.source_etag, materialization.source_byte_length,
-			materialization.source_media_type, materialization.source_name,
-			materialization.source_modified_at
+			materialization.source_version, materialization.source_byte_length,
+			materialization.source_media_type, materialization.source_name
 		FROM carlina.source_materializations AS materialization
 		JOIN carlina.libraries AS library ON library.library_id=materialization.library_id
 		JOIN carlina.stores AS store ON store.store_id=library.preview_store_id
 		WHERE materialization.materialization_id=$1::uuid`, materializationID).Scan(
 		&request.MaterializationID, &request.SourceObjectID, &request.AssetID,
-		&request.LibraryID, &request.BackendKey, &request.ETag, &request.Bytes,
-		&request.MediaType, &request.Filename, &sourceModifiedAt,
+		&request.LibraryID, &request.BackendKey, &request.Version, &request.Bytes,
+		&request.MediaType, &request.Filename,
 	); err != nil {
 		t.Fatalf("read exact pinned source materialization request: %v", err)
 	}
-	if request.BackendKey != backendKey || request.Bytes != byteCount || !sourceModifiedAt.Valid ||
-		!sourceModifiedAt.Time.Equal(modifiedAt) {
-		t.Fatalf("source request differs from pinned fixture: %+v mtime=%+v", request, sourceModifiedAt)
+	if request.BackendKey != backendKey || request.Bytes != byteCount {
+		t.Fatalf("source request differs from pinned fixture: %+v", request)
 	}
-	request.SourceModifiedAt = &sourceModifiedAt.Time
 	request.Publication = publication
 	return request, claimed, materializationID
 }

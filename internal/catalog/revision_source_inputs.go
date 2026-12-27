@@ -50,19 +50,17 @@ const (
 )
 
 type revisionSourceTarget struct {
-	RevisionID       string
-	AssetID          string
-	LibraryID        string
-	BlobID           string
-	BackendKey       string
-	ObjectKey        string
-	Purpose          string
-	SHA256           string
-	Bytes            int64
-	MediaType        string
-	SourceFilename   string
-	State            string
-	SourceModifiedAt sql.NullTime
+	RevisionID string
+	AssetID    string
+	LibraryID  string
+	BlobID     string
+	BackendKey string
+	ObjectKey  string
+	Purpose    string
+	SHA256     string
+	Bytes      int64
+	MediaType  string
+	State      string
 }
 
 type revisionSourceInputHead struct {
@@ -73,16 +71,8 @@ type revisionSourceInputHead struct {
 	SourceObjectID       string
 	SourceBindingID      string
 	BindingKind          string
-	SourceETag           string
-	SourceBytes          int64
-	SourceMediaType      string
-	SourceName           string
-	SourceModifiedAt     sql.NullTime
-	ObjectETag           string
-	ObjectBytes          int64
-	ObjectMediaType      string
-	ObjectName           string
-	ObjectModifiedAt     sql.NullTime
+	Version              string
+	Unchanged            bool
 	SelectionPolicyID    string
 	SelectionGeneration  int64
 	SelectionDigest      string
@@ -169,7 +159,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 	if err != nil {
 		return RevisionSourceInput{}, fmt.Errorf("lock revision source input head: %w", err)
 	}
-	if !revisionSourceHeadMatchesTarget(head, target) {
+	if !head.current() {
 		return RevisionSourceInput{}, ErrSourceAuthorityLost
 	}
 	if head.InputID.Valid {
@@ -348,7 +338,7 @@ func (repository *Repository) PublishReacquiredSourceInput(
 	if err != nil {
 		return fmt.Errorf("lock current source input head for publication: %w", err)
 	}
-	if !revisionSourceHeadMatchesTarget(head, target) || head.AcquisitionJobID != producerJob.ID || head.InputID.Valid {
+	if !head.current() || head.AcquisitionJobID != producerJob.ID || head.InputID.Valid {
 		return ErrSourceAuthorityLost
 	}
 	if !revisionSourceInputRequestMatches(request, target, head) ||
@@ -432,7 +422,7 @@ func validRevisionSourceInputRequest(request SourceInputRequest) bool {
 		uuidPattern.MatchString(request.AssetID) &&
 		uuidPattern.MatchString(request.LibraryID) &&
 		validSourceInputBackendKey(request.BackendKey) && request.Bytes > 0 &&
-		strings.TrimSpace(request.ETag) != "" && strings.TrimSpace(request.Filename) != "" &&
+		request.Version != "" &&
 		strings.TrimSpace(request.MediaType) != "" && digestPattern.MatchString(request.SHA256) &&
 		uuidPattern.MatchString(request.SelectionPolicyID) && request.SelectionGeneration > 0 &&
 		digestPattern.MatchString(request.SelectionDigest)
@@ -474,8 +464,7 @@ func lockCurrentRevisionSourceTarget(
 	err := transaction.QueryRow(ctx, `
 		SELECT revision.revision_id::text, revision.asset_id::text, revision.library_id::text,
 			revision.blob_id::text, store.backend_key, blob.object_key, blob.purpose,
-			revision.sha256, revision.byte_length, revision.media_type,
-			revision.source_filename, revision.state, revision.source_modified_at
+			revision.sha256, revision.byte_length, revision.media_type, revision.state
 		FROM carlina.asset_revisions AS revision
 		JOIN carlina.assets AS asset
 		  ON asset.asset_id = revision.asset_id AND asset.library_id = revision.library_id
@@ -491,8 +480,7 @@ func lockCurrentRevisionSourceTarget(
 	`, revisionID, assetID, libraryID).Scan(
 		&target.RevisionID, &target.AssetID, &target.LibraryID, &target.BlobID,
 		&target.BackendKey, &target.ObjectKey, &target.Purpose, &target.SHA256,
-		&target.Bytes, &target.MediaType, &target.SourceFilename, &target.State,
-		&target.SourceModifiedAt,
+		&target.Bytes, &target.MediaType, &target.State,
 	)
 	return target, err
 }
@@ -590,10 +578,8 @@ func lockRevisionSourceInputHead(
 		SELECT head.materialization_id::text, head.acquisition_job_id::text,
 			head.acquisition_generation, head.input_id::text,
 			materialization.source_object_id::text, materialization.source_binding_id::text,
-			binding.kind, materialization.source_etag, materialization.source_byte_length,
-			materialization.source_media_type, materialization.source_name,
-			materialization.source_modified_at, source_object.etag, source_object.content_length,
-			source_object.media_type, source_object.name, source_object.modified_at,
+			binding.kind, source_object.version,
+			(source_object.handled_version <> source_object.version) IS NOT TRUE,
 			binding.active_policy_id::text, binding.selection_generation,
 			selection_policy.definition_digest, materialization.state
 		FROM carlina.source_revision_inputs AS head
@@ -624,34 +610,16 @@ func lockRevisionSourceInputHead(
 	`, target.RevisionID, target.LibraryID, target.AssetID).Scan(
 		&head.MaterializationID, &head.AcquisitionJobID, &head.AcquisitionGen, &head.InputID,
 		&head.SourceObjectID, &head.SourceBindingID, &head.BindingKind,
-		&head.SourceETag, &head.SourceBytes, &head.SourceMediaType, &head.SourceName,
-		&head.SourceModifiedAt, &head.ObjectETag, &head.ObjectBytes, &head.ObjectMediaType,
-		&head.ObjectName, &head.ObjectModifiedAt, &head.SelectionPolicyID,
+		&head.Version, &head.Unchanged, &head.SelectionPolicyID,
 		&head.SelectionGeneration, &head.SelectionDigest, &head.MaterializationState,
 	)
 	return head, err
 }
 
-func revisionSourceHeadMatchesTarget(head revisionSourceInputHead, target revisionSourceTarget) bool {
-	if head.MaterializationState != "cached" || head.SourceBytes != target.Bytes ||
-		head.ObjectBytes != target.Bytes || head.SourceETag == "" ||
-		head.SourceETag != head.ObjectETag || head.SourceMediaType != head.ObjectMediaType ||
-		head.SourceName != head.ObjectName || !nullableTimesEqual(head.SourceModifiedAt, head.ObjectModifiedAt) ||
-		head.SourceName != target.SourceFilename || head.AcquisitionGen < 1 ||
-		!uuidPattern.MatchString(head.MaterializationID) || !uuidPattern.MatchString(head.AcquisitionJobID) ||
-		!uuidPattern.MatchString(head.SourceObjectID) || !uuidPattern.MatchString(head.SourceBindingID) ||
-		!uuidPattern.MatchString(head.SelectionPolicyID) || head.SelectionGeneration < 1 ||
-		!digestPattern.MatchString(head.SelectionDigest) {
-		return false
-	}
-	return nullableTimesEqual(head.SourceModifiedAt, target.SourceModifiedAt)
-}
-
-func nullableTimesEqual(left, right sql.NullTime) bool {
-	if left.Valid != right.Valid {
-		return false
-	}
-	return !left.Valid || left.Time.Equal(right.Time)
+// current reports whether the file still has the content that the revision was
+// made from, whatever it is called now.
+func (head revisionSourceInputHead) current() bool {
+	return head.MaterializationState == "cached" && head.Unchanged && head.AcquisitionGen > 0
 }
 
 // revisionSourceAcquisitionJobState also says whether the job ended more than
@@ -745,19 +713,11 @@ func revisionSourceInputRequestMatches(
 	target revisionSourceTarget,
 	head revisionSourceInputHead,
 ) bool {
-	if request.RevisionID != target.RevisionID || request.MaterializationID != head.MaterializationID ||
-		request.SourceObjectID != head.SourceObjectID || request.AssetID != target.AssetID ||
-		request.LibraryID != target.LibraryID || request.BackendKey != target.BackendKey ||
-		request.Bytes != target.Bytes || request.SHA256 != target.SHA256 ||
-		request.ETag != head.SourceETag || request.MediaType != head.SourceMediaType ||
-		request.Filename != head.SourceName || request.SelectionPolicyID != head.SelectionPolicyID ||
-		request.SelectionGeneration != head.SelectionGeneration || request.SelectionDigest != head.SelectionDigest {
-		return false
-	}
-	if request.SourceModifiedAt == nil {
-		return !head.SourceModifiedAt.Valid && !target.SourceModifiedAt.Valid
-	}
-	return head.SourceModifiedAt.Valid && target.SourceModifiedAt.Valid &&
-		request.SourceModifiedAt.Equal(head.SourceModifiedAt.Time) &&
-		request.SourceModifiedAt.Equal(target.SourceModifiedAt.Time)
+	return request.RevisionID == target.RevisionID && request.MaterializationID == head.MaterializationID &&
+		request.SourceObjectID == head.SourceObjectID && request.AssetID == target.AssetID &&
+		request.LibraryID == target.LibraryID && request.BackendKey == target.BackendKey &&
+		request.Bytes == target.Bytes && request.SHA256 == target.SHA256 &&
+		request.Version == head.Version && request.MediaType == target.MediaType &&
+		request.SelectionPolicyID == head.SelectionPolicyID &&
+		request.SelectionGeneration == head.SelectionGeneration && request.SelectionDigest == head.SelectionDigest
 }

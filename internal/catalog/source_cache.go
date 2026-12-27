@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceversion"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -85,7 +84,8 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	}
 	var storeID, backendKey, storeKind, storeState string
 	var selection sourceCacheSelectionSnapshot
-	var bindingID string
+	var bindingID, currentVersion, filename string
+	var modifiedAt *time.Time
 	// Lock the canonical binding before the materialization graph. Revocation
 	// and local-runtime fences take this same lock before they update source
 	// objects or materialization work, so taking a materialization lock first
@@ -130,7 +130,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	err = transaction.QueryRow(ctx, `
 		SELECT d.store_id::text, d.backend_key, d.kind, d.state,
 			sm.source_binding_id::text, sm.selection_policy_id::text,
-			sm.selection_generation, sm.selection_digest
+			sm.selection_generation, sm.selection_digest, o.version, o.name, o.modified_at
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_assets AS sa
 		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
@@ -149,26 +149,20 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		WHERE sm.materialization_id = $1::uuid AND sm.source_object_id = $2::uuid
 		  AND sm.asset_id = $3::uuid AND sm.library_id = $4::uuid
 		  AND sm.materialization_job_id = $5::uuid AND sm.state = 'requested'
-		  AND sm.source_etag = $6 AND sm.source_byte_length = $7
-		  AND sm.source_media_type = $8
-		  AND sm.source_name = $9
-		  AND sm.source_modified_at IS NOT DISTINCT FROM $10::timestamptz
-		  AND o.name = sm.source_name
-		  AND o.etag = sm.source_etag AND o.content_length = sm.source_byte_length
-		  AND o.media_type = sm.source_media_type
+		  AND sm.source_version = $6
 		  AND a.state = 'active'
 		  AND j.queue = 'source' AND j.kind = 'source.materialize' AND j.state = 'running'
-		  AND j.lease_owner = $11 AND j.lease_token = $12::uuid
-		  AND binding.source_binding_id = $13::uuid
+		  AND j.lease_owner = $7 AND j.lease_token = $8::uuid
+		  AND binding.source_binding_id = $9::uuid
 		-- These rows are authority/store witnesses only in this statement. Keep
 		-- library before membership, matching the writers that update this graph.
 		FOR UPDATE OF sm, sa, o, a, j
 		FOR SHARE OF l, d, u, m
 	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID,
-		lease.JobID, cached.ETag, cached.Bytes, cached.MediaType, cached.Filename, cached.SourceModifiedAt,
-		lease.WorkerID, lease.Token, bindingID).Scan(
+		lease.JobID, cached.Version, lease.WorkerID, lease.Token, bindingID).Scan(
 		&storeID, &backendKey, &storeKind, &storeState,
-		&selection.BindingID, &selection.PolicyID, &selection.Generation, &selection.Digest)
+		&selection.BindingID, &selection.PolicyID, &selection.Generation, &selection.Digest,
+		&currentVersion, &filename, &modifiedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SourceCacheResult{}, ErrNotFound
 	}
@@ -177,6 +171,9 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	}
 	if err := requireCurrentSourceCacheAuthority(ctx, transaction, cached, selection, cached.Publication); err != nil {
 		return SourceCacheResult{}, err
+	}
+	if currentVersion != cached.Version {
+		return SourceCacheResult{}, ErrSourceVersionChanged
 	}
 	if backendKey != cached.BackendKey || storeKind != "local" || storeState != "active" {
 		return SourceCacheResult{}, ErrStoreMismatch
@@ -235,8 +232,13 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		)
 		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11::uuid)
 	`, result.RevisionID, result.AssetID, result.LibraryID, result.BlobID, revisionNumber,
-		cached.Filename, cached.SourceModifiedAt, cached.MediaType, cached.Bytes, cached.SHA256, result.InspectionJobID); err != nil {
+		filename, modifiedAt, cached.MediaType, cached.Bytes, cached.SHA256, result.InspectionJobID); err != nil {
 		return SourceCacheResult{}, fmt.Errorf("create source asset revision: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version = $2 WHERE source_object_id = $1::uuid`,
+		cached.SourceObjectID, cached.Version); err != nil {
+		return SourceCacheResult{}, fmt.Errorf("mark source version as imported: %w", err)
 	}
 	if command, err := transaction.Exec(ctx, `
 		UPDATE carlina.assets
@@ -294,9 +296,8 @@ func requireCurrentSourceCacheAuthority(ctx context.Context, transaction pgx.Tx,
 ) error {
 	var found bool
 	var bindingKind string
-	var sourceModifiedAt *time.Time
 	err := transaction.QueryRow(ctx, `
-	SELECT TRUE, binding.kind, o.modified_at
+	SELECT TRUE, binding.kind
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_assets AS sa
 		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
@@ -320,16 +321,11 @@ func requireCurrentSourceCacheAuthority(ctx context.Context, transaction pgx.Tx,
 		  AND sm.asset_id = $3::uuid AND sm.library_id = $4::uuid
 		  AND sm.source_binding_id = $5::uuid AND sm.selection_policy_id = $6::uuid
 		  AND sm.selection_generation = $7 AND sm.selection_digest = $8
-		  AND sm.source_etag = $9 AND sm.source_byte_length = $10 AND sm.source_media_type = $11
-		  AND sm.source_name = $12
-		  AND sm.source_modified_at IS NOT DISTINCT FROM $13::timestamptz
+		  AND sm.source_version = $9
 		  AND binding.source_binding_id = sm.source_binding_id
 		  AND policy.policy_id = sm.selection_policy_id
 		  AND binding.selection_generation = sm.selection_generation
 		  AND policy.definition_digest = sm.selection_digest
-		  AND o.etag = sm.source_etag AND o.content_length = sm.source_byte_length
-		  AND o.media_type = sm.source_media_type
-		  AND o.name = sm.source_name
 		  AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection
 		  AND binding.state = 'active'
 		  AND (binding.kind = 'nextcloud_dav' OR binding.runtime_available)
@@ -348,19 +344,12 @@ func requireCurrentSourceCacheAuthority(ctx context.Context, transaction pgx.Tx,
 		FOR UPDATE OF sm, o, binding, decision
 	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID,
 		selection.BindingID, selection.PolicyID, selection.Generation, selection.Digest,
-		cached.ETag, cached.Bytes, cached.MediaType, cached.Filename, cached.SourceModifiedAt).Scan(&found, &bindingKind, &sourceModifiedAt)
+		cached.Version).Scan(&found, &bindingKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSourceAuthorityLost
 	}
 	if err != nil {
 		return fmt.Errorf("fence source cache publication against current authority: %w", err)
-	}
-	// o is locked by this authoritative query. The source worker may only
-	// publish a revision if the exact nullable modification witness it opened
-	// still agrees with that locked source object; neither a later lookup nor a
-	// response header is allowed to supply or replace this immutable snapshot.
-	if !sourceversion.EqualModifiedAt(cached.SourceModifiedAt, sourceModifiedAt) {
-		return ErrSourceVersionChanged
 	}
 	if bindingKind == "nextcloud_dav" {
 		// A Nextcloud materialization has consumed remote bytes. It must carry
@@ -466,10 +455,8 @@ func normalizeSourceCacheRequest(request SourceCacheRequest) (SourceCacheRequest
 		return SourceCacheRequest{}, err
 	}
 	request.MediaType = descriptor.MIME
-	request.ETag = strings.TrimSpace(request.ETag)
-	if len(request.ETag) < 2 || len(request.ETag) > 1024 {
-		return SourceCacheRequest{}, fmt.Errorf("source cache ETag is invalid")
+	if request.Version == "" {
+		return SourceCacheRequest{}, fmt.Errorf("source cache version is missing")
 	}
-	request.SourceModifiedAt = sourceversion.NormalizeModifiedAt(request.SourceModifiedAt)
 	return request, nil
 }

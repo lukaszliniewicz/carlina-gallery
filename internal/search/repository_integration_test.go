@@ -1292,14 +1292,14 @@ func TestSearchRequiresLiveSourceAuthority(t *testing.T) {
 			},
 		},
 		{
-			name: "cached materialization pin mismatches source object",
+			name: "file edited since the import",
 			disable: func() {
 				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.source_objects
-					SET etag = '"search-v2"' WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
+					SET handled_version = '' WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
 			},
 			restore: func() {
 				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.source_objects
-					SET etag = '"search-v1"' WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
+					SET handled_version = version WHERE source_object_id = $1::uuid`, authority.SourceObjectID)
 			},
 		},
 		{
@@ -1311,28 +1311,6 @@ func TestSearchRequiresLiveSourceAuthority(t *testing.T) {
 			restore: func() {
 				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.source_grants
 					SET state = 'active', revoked_at = NULL WHERE source_grant_id = $1::uuid`, authority.SourceGrantID)
-			},
-		},
-		{
-			name: "connector account is non-active",
-			disable: func() {
-				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.connector_accounts
-					SET state = 'reauthorization_required' WHERE connector_account_id = $1::uuid`, authority.ConnectorAccountID)
-			},
-			restore: func() {
-				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.connector_accounts
-					SET state = 'active' WHERE connector_account_id = $1::uuid`, authority.ConnectorAccountID)
-			},
-		},
-		{
-			name: "app password credential is non-active",
-			disable: func() {
-				mustSearchAuthorityExec(t, ctx, pool, `UPDATE carlina.connector_credentials
-					SET state = 'superseded', revoked_at = clock_timestamp() WHERE credential_id = $1::uuid`, authority.CredentialID)
-			},
-			restore: func() {
-				authority.CredentialID = replaceSearchSourceCredential(t, ctx, pool,
-					authority.CredentialID, authority.ConnectorAccountID)
 			},
 		},
 	} {
@@ -1584,7 +1562,6 @@ type searchSourceAuthority struct {
 	SourceObjectID     string
 	SourceGrantID      string
 	ConnectorAccountID string
-	CredentialID       string
 	SourceOwnerID      string
 }
 
@@ -1633,12 +1610,11 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	`, sourceOwnerID, "search-authority-"+suffix).Scan(&result.ConnectorAccountID); err != nil {
 		t.Fatal(err)
 	}
-	if err := transaction.QueryRow(ctx, `
+	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.connector_credentials (
 			connector_account_id, secret_kind, nonce, ciphertext
 		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
-		RETURNING credential_id::text
-	`, result.ConnectorAccountID).Scan(&result.CredentialID); err != nil {
+	`, result.ConnectorAccountID); err != nil {
 		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
@@ -1717,51 +1693,6 @@ func insertSearchSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	cleanupSearchSourceCredentials(t, pool, result.ConnectorAccountID)
 	return result
-}
-
-func replaceSearchSourceCredential(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	credentialID, connectorAccountID string,
-) string {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	var previousState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT state
-		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid
-		FOR UPDATE`, credentialID).Scan(&previousState); err != nil {
-		t.Fatal(err)
-	}
-	if previousState != "superseded" {
-		t.Fatalf("search credential state = %q, want superseded", previousState)
-	}
-	var replacementID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, nonce, ciphertext
-		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
-		RETURNING credential_id::text
-	`, connectorAccountID).Scan(&replacementID); err != nil {
-		t.Fatal(err)
-	}
-	var replacementState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT state
-		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState); err != nil {
-		t.Fatal(err)
-	}
-	if replacementState != "active" {
-		t.Fatalf("replacement search credential state = %q, want active", replacementState)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return replacementID
 }
 
 func cleanupSearchSourceCredentials(t *testing.T, pool *pgxpool.Pool, connectorAccountID string) {

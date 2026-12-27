@@ -80,6 +80,13 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 	return complete, nil
 }
 
+// originalWithinReach leaves out photos whose folder cannot be read at the
+// moment. They stay visible, but nobody can make a picture of them.
+const originalWithinReach = `NOT EXISTS (
+	SELECT FROM carlina.source_assets AS attached
+	JOIN carlina.source_bindings AS source ON source.source_binding_id = attached.source_binding_id
+	WHERE attached.asset_id = asset.asset_id AND (source.state <> 'active' OR NOT source.runtime_available))`
+
 // The inner ORDER BY lets PostgreSQL go through the photos in their final order
 // and stop after enough of them, instead of checking the source of every one.
 const topUpQuery = `
@@ -91,7 +98,7 @@ const topUpQuery = `
 		SELECT FROM carlina.jobs AS job
 		WHERE job.idempotency_key = 'preview:' || asset.asset_id
 		  AND (job.finished_at IS NULL OR job.finished_at > asset.revision_created_at)
-	  ) AND ` + stillPermitted + `
+	  ) AND ` + stillPermitted + ` AND ` + originalWithinReach + `
 	ORDER BY asset.taken_at DESC, asset.asset_id
 	LIMIT $3`
 
@@ -100,7 +107,7 @@ const topUpQuery = `
 type Status struct {
 	LargeInAdvance bool `json:"large_in_advance"`
 	// Waiting photos lack a picture that they should have, by the rule of TopUp.
-	// A large number includes photos whose source is withdrawn.
+	// A large number includes photos whose source is withdrawn or out of reach.
 	Waiting int `json:"waiting"`
 	// Failed photos stay as they are until RetryFailed or MakeAgain is called.
 	Failed int `json:"failed"`
@@ -114,7 +121,7 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 	status := Status{LargeInAdvance: chosen.LargeInAdvance}
 	err = repository.pool.QueryRow(ctx, `SELECT count(*) `+waitingPhotos, chosen.Round, chosen.LargeInAdvance).Scan(&status.Waiting)
 	if err == nil && status.Waiting > 0 && status.Waiting <= permissionCheckLimit {
-		err = repository.pool.QueryRow(ctx, `SELECT count(*) `+waitingPhotos+` AND `+stillPermitted, chosen.Round, chosen.LargeInAdvance).Scan(&status.Waiting)
+		err = repository.pool.QueryRow(ctx, `SELECT count(*) `+waitingPhotos+` AND `+stillPermitted+` AND `+originalWithinReach, chosen.Round, chosen.LargeInAdvance).Scan(&status.Waiting)
 	}
 	if err != nil {
 		return Status{}, fmt.Errorf("count waiting previews: %w", err)

@@ -355,7 +355,7 @@ type preparationStagePage struct {
 func (repository *Repository) loadPreparationStagePage(ctx context.Context, transaction pgx.Tx, locked lockedPreparation, cursor string) (preparationStagePage, error) {
 	rows, err := transaction.Query(ctx, `
 		WITH scope AS (
-			SELECT object.source_object_id, object.etag, object.content_length, object.media_type, object.name, object.modified_at
+			SELECT object.source_object_id, object.version
 			FROM carlina.source_objects object
 			JOIN carlina.source_selection_decisions decision ON decision.source_object_id=object.source_object_id
 			 AND decision.source_binding_id=object.source_binding_id AND decision.policy_id=$3::uuid
@@ -375,10 +375,7 @@ func (repository *Repository) loadPreparationStagePage(ctx context.Context, tran
 		LEFT JOIN LATERAL (
 			SELECT * FROM carlina.source_materializations materialization
 			WHERE materialization.source_object_id=scope.source_object_id AND materialization.source_binding_id=$1::uuid
-			 AND materialization.source_etag=scope.etag AND materialization.source_byte_length=scope.content_length
-			 AND materialization.source_media_type=scope.media_type AND materialization.source_name=scope.name
-			 AND materialization.source_modified_at IS NOT DISTINCT FROM scope.modified_at
-			ORDER BY materialization.created_at DESC, materialization.materialization_id DESC LIMIT 1
+			 AND materialization.source_version=scope.version
 		) materialization ON TRUE
 		LEFT JOIN carlina.jobs inspection ON inspection.job_id=materialization.inspection_job_id
 		LEFT JOIN carlina.assets asset ON asset.asset_id=materialization.asset_id AND asset.library_id=materialization.library_id

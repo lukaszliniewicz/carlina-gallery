@@ -315,14 +315,15 @@ func newCatalogSourceCacheLockFixture(t *testing.T, ctx context.Context, pool *p
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '"catalog-share-v2"', 128, 'image/jpeg',
 			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
 			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)))
+			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
+			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
 		)
 	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
 		fixture.SourceOwnerID, queued.Job.ID); err != nil {
@@ -347,7 +348,7 @@ func newCatalogSourceCacheLockFixture(t *testing.T, ctx context.Context, pool *p
 			SourceCacheRequest: SourceCacheRequest{
 				MaterializationID: materializationID, SourceObjectID: fixture.SourceObjectID,
 				AssetID: fixture.SourceAssetID, LibraryID: fixture.LibraryID,
-				BackendKey: store.BackendKey(), ETag: `"catalog-share-v2"`, Bytes: 128,
+				BackendKey: store.BackendKey(), Version: sourceVersionOf(t, ctx, pool, fixture.SourceObjectID), Bytes: 128,
 				MediaType: "image/jpeg", Filename: "source.jpg", Publication: publication,
 			},
 			ObjectKey: objectKey, SHA256: cacheDigest,

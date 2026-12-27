@@ -169,32 +169,28 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 			},
 		},
 		{
-			name: "cached materialization no longer matches live source version",
+			name: "file was edited",
 			disable: func(ctx context.Context) {
 				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.source_objects
-					SET etag = '"catalog-v2"', updated_at = clock_timestamp()
+					UPDATE carlina.source_objects SET modified_at = clock_timestamp()
 					WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
 			},
 			restore: func(ctx context.Context) {
 				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.source_objects
-					SET etag = '"catalog-v1"', updated_at = clock_timestamp()
+					UPDATE carlina.source_objects SET modified_at = NULL
 					WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
 			},
 		},
 		{
-			name: "same tuple but renamed and re-timestamped source requires successor materialization",
+			name: "folder is not selected",
 			disable: func(ctx context.Context) {
 				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.source_objects
-					SET name = 'source-renamed.jpg', modified_at = clock_timestamp(), updated_at = clock_timestamp()
+					UPDATE carlina.source_selection_decisions SET action = 'exclude'
 					WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
 			},
 			restore: func(ctx context.Context) {
 				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.source_objects
-					SET name = 'source.jpg', modified_at = NULL, updated_at = clock_timestamp()
+					UPDATE carlina.source_selection_decisions SET action = 'include'
 					WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
 			},
 		},
@@ -213,34 +209,6 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 					WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
 			},
 		},
-		{
-			name: "connector account is non-active",
-			disable: func(ctx context.Context) {
-				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.connector_accounts
-					SET state = 'reauthorization_required'
-					WHERE connector_account_id = $1::uuid`, fixture.ConnectorAccountID)
-			},
-			restore: func(ctx context.Context) {
-				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.connector_accounts
-					SET state = 'active'
-					WHERE connector_account_id = $1::uuid`, fixture.ConnectorAccountID)
-			},
-		},
-		{
-			name: "app password credential is non-active",
-			disable: func(ctx context.Context) {
-				mustCatalogVisibilityExec(t, ctx, pool, `
-					UPDATE carlina.connector_credentials
-					SET state = 'superseded', revoked_at = clock_timestamp()
-					WHERE credential_id = $1::uuid`, fixture.CredentialID)
-			},
-			restore: func(ctx context.Context) {
-				fixture.CredentialID = replaceCatalogVisibilityCredential(t, ctx, pool,
-					fixture.CredentialID, fixture.ConnectorAccountID)
-			},
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			test.disable(ctx)
@@ -248,6 +216,32 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 			test.restore(ctx)
 			assertCatalogSourceVisibility(t, ctx, browser, fixture, true)
 		})
+	}
+
+	// None of these takes the photo away from anybody.
+	for name, change := range map[string]func(){
+		"another name": func() {
+			mustCatalogVisibilityExec(t, ctx, pool, `
+				UPDATE carlina.source_objects SET name = 'renamed.jpg', path = '/Photos/2024/renamed.jpg'
+				WHERE source_object_id = $1::uuid`, fixture.SourceObjectID)
+		},
+		"folder out of reach": func() {
+			mustCatalogVisibilityExec(t, ctx, pool, `
+				UPDATE carlina.source_grants SET state = 'inaccessible' WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
+		},
+		"refused password": func() {
+			mustCatalogVisibilityExec(t, ctx, pool, `
+				UPDATE carlina.connector_accounts SET state = 'reauthorization_required'
+				WHERE connector_account_id = $1::uuid`, fixture.ConnectorAccountID)
+		},
+		"password without a successor": func() {
+			mustCatalogVisibilityExec(t, ctx, pool, `
+				UPDATE carlina.connector_credentials SET state = 'superseded', revoked_at = clock_timestamp()
+				WHERE credential_id = $1::uuid`, fixture.CredentialID)
+		},
+	} {
+		change()
+		t.Run(name, func(t *testing.T) { assertCatalogSourceVisibility(t, ctx, browser, fixture, true) })
 	}
 
 	mustCatalogVisibilityExec(t, ctx, pool, `
@@ -583,56 +577,15 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		sourceMaterializationJobID, sourceBlobID, fixture.SourceRevisionID, sourceInspectionJobID).Scan(&fixture.SourceMaterializationID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = $1::uuid`, fixture.SourceObjectID); err != nil {
+		t.Fatal(err)
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	cleanupCatalogVisibilityCredentials(t, pool, fixture.ConnectorAccountID)
 	return fixture
-}
-
-func replaceCatalogVisibilityCredential(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	credentialID, connectorAccountID string,
-) string {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	var previousState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT state
-		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid
-		FOR UPDATE`, credentialID).Scan(&previousState); err != nil {
-		t.Fatal(err)
-	}
-	if previousState != "superseded" {
-		t.Fatalf("catalog credential state = %q, want superseded", previousState)
-	}
-	var replacementID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.connector_credentials (
-			connector_account_id, secret_kind, nonce, ciphertext
-		) VALUES ($1::uuid, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea)
-		RETURNING credential_id::text
-	`, connectorAccountID).Scan(&replacementID); err != nil {
-		t.Fatal(err)
-	}
-	var replacementState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT state
-		FROM carlina.connector_credentials
-		WHERE credential_id = $1::uuid`, replacementID).Scan(&replacementState); err != nil {
-		t.Fatal(err)
-	}
-	if replacementState != "active" {
-		t.Fatalf("replacement catalog credential state = %q, want active", replacementState)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return replacementID
 }
 
 func cleanupCatalogVisibilityCredentials(t *testing.T, pool *pgxpool.Pool, connectorAccountID string) {

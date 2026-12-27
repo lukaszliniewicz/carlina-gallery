@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 )
 
 const (
@@ -323,14 +325,8 @@ func TestSelectiveFolderCandidatesPrecedeSourceAndCaptureHydration(t *testing.T)
 	identitySQL := sql[identity:filtered]
 	for _, fragment := range []string{
 		"carlina.source_bindings", "source_asset.source_binding_id = source_binding.source_binding_id",
-		"carlina.source_materializations", "source_selection_decision.action = 'include'", "CurrentAssetSourceVisibilitySQL",
+		access.CurrentAssetSourceVisibilitySQL,
 	} {
-		if fragment == "CurrentAssetSourceVisibilitySQL" {
-			if !strings.Contains(identitySQL, "current_revision_blob") {
-				t.Error("binding identity proof omitted canonical current visibility aliases")
-			}
-			continue
-		}
 		if !strings.Contains(identitySQL, fragment) {
 			t.Errorf("binding identity proof missing %q", fragment)
 		}

@@ -63,7 +63,6 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		JOIN carlina.source_objects so ON so.source_object_id=sa.source_object_id AND so.source_binding_id=sa.source_binding_id AND so.library_id=sa.library_id
 		-- After a restore that failed, this is the trash that it started from.
 		LEFT JOIN carlina.nextcloud_mutation_targets last_target ON last_target.mutation_id=so.mutation_id
-		JOIN carlina.source_materializations sm ON sm.source_object_id=so.source_object_id AND sm.source_binding_id=sa.source_binding_id AND sm.asset_id=sa.asset_id AND sm.library_id=sa.library_id
 		JOIN carlina.source_bindings sb ON sb.source_binding_id=sa.source_binding_id AND sb.library_id=sa.library_id AND sb.kind='nextcloud_dav'
 		JOIN carlina.source_grants sg ON sg.source_grant_id=sa.source_grant_id AND sg.connector_account_id=sa.connector_account_id AND sg.library_id=sa.library_id
 		JOIN carlina.source_selection_policies sp ON sp.policy_id=sb.active_policy_id AND sp.source_binding_id=sb.source_binding_id
@@ -86,8 +85,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 			WHERE prior.mutation_id=COALESCE(last_target.restore_from_mutation_id,so.mutation_id) AND prior.operation='trash' AND prior.target_kind='nextcloud_dav'
 		  ))
 		  AND so.etag IS NOT NULL AND so.content_length IS NOT NULL AND so.media_type IS NOT NULL
-		  AND sm.state='cached' AND sm.revision_id=a.current_revision_id AND sm.source_etag=so.etag AND sm.source_byte_length=so.content_length AND sm.source_media_type=so.media_type
-		  AND sm.source_name=so.name AND sm.source_modified_at IS NOT DISTINCT FROM so.modified_at
+		  AND (so.handled_version<>so.version) IS NOT TRUE
 		  AND sb.state='active' AND sb.runtime_available AND sg.state='active' AND sg.grant_revision=sb.authority_revision
 		  AND sd.action='include' AND ca.user_id=$4::uuid AND ca.state='active' AND ca.server_url=`+nextcloudsettings.SavedAddressSQL+`
 		  AND owner_user.state='active' AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor')

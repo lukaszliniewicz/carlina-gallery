@@ -24,7 +24,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourceversion"
 )
 
 const (
@@ -1084,19 +1083,13 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		cancelRemote()
 		switch {
 		case errors.Is(err, nextcloud.ErrUnauthorized):
-			if persistErr := coordinator.persistOriginalInvalidation(target, true, binding); persistErr != nil {
+			if persistErr := coordinator.persistRejectedPassword(target, binding); persistErr != nil {
 				return Original{}, persistErr
 			}
 			return Original{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVNotFound):
-			if persistErr := coordinator.persistOriginalGrantInvalidation(target, binding); persistErr != nil {
-				return Original{}, persistErr
-			}
 			return Original{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVPrecondition):
-			if persistErr := coordinator.persistOriginalInvalidation(target, false, binding); persistErr != nil {
-				return Original{}, persistErr
-			}
 			return Original{}, ErrChanged
 		case errors.Is(err, nextcloud.ErrDAVRange):
 			return Original{}, RangeError{Size: target.Bytes}
@@ -1196,25 +1189,18 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 	if err != nil {
 		coordinator.releaseRemote()
 		cancelRemote()
-		invalidationTarget := originalTarget{
-			ObjectID: target.SourceObjectID, GrantID: target.GrantID, GrantRevision: target.GrantRevision, ConnectorID: target.ConnectorID,
-			ConnectorUpdatedAt: credential.Account.UpdatedAt, Path: target.Path, ETag: target.ETag, Bytes: target.Bytes,
-		}
 		switch {
 		case errors.Is(err, nextcloud.ErrUnauthorized):
-			if persistErr := coordinator.persistOriginalInvalidation(invalidationTarget, true, binding); persistErr != nil {
+			if persistErr := coordinator.persistRejectedPassword(originalTarget{
+				GrantID: target.GrantID, GrantRevision: target.GrantRevision,
+				ConnectorID: target.ConnectorID, ConnectorUpdatedAt: credential.Account.UpdatedAt,
+			}, binding); persistErr != nil {
 				return MaterializationOriginal{}, persistErr
 			}
 			return MaterializationOriginal{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVNotFound):
-			if persistErr := coordinator.persistOriginalGrantInvalidation(invalidationTarget, binding); persistErr != nil {
-				return MaterializationOriginal{}, persistErr
-			}
 			return MaterializationOriginal{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVPrecondition):
-			if persistErr := coordinator.persistOriginalInvalidation(invalidationTarget, false, binding); persistErr != nil {
-				return MaterializationOriginal{}, persistErr
-			}
 			return MaterializationOriginal{}, ErrChanged
 		case errors.Is(err, context.DeadlineExceeded):
 			return MaterializationOriginal{}, context.DeadlineExceeded
@@ -1235,12 +1221,11 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 		cancelRemote()
 		return MaterializationOriginal{}, fmt.Errorf("%w: Nextcloud materialization response is invalid", ErrRemote)
 	}
-	sourceModifiedAt, err := revalidateDAVMaterializationModifiedAt(target.ModifiedAt, response.ModifiedAt)
-	if err != nil {
+	if !sameModified(target.ModifiedAt, response.ModifiedAt) {
 		_ = response.Body.Close()
 		coordinator.releaseRemote()
 		cancelRemote()
-		return MaterializationOriginal{}, err
+		return MaterializationOriginal{}, ErrChanged
 	}
 	release := newOriginalRelease(cancelRemote, coordinator.releaseRemote)
 	stopRelease := context.AfterFunc(remoteContext, release)
@@ -1248,20 +1233,9 @@ func (coordinator *Coordinator) openDAVMaterializationTarget(ctx context.Context
 	return MaterializationOriginal{
 		MaterializationID: target.MaterializationID, SourceObjectID: target.SourceObjectID,
 		AssetID: target.AssetID, LibraryID: target.LibraryID, BackendKey: target.BackendKey,
-		Name: target.Name, MediaType: target.MediaType, ETag: target.ETag, Bytes: target.Bytes,
-		SourceModifiedAt: sourceModifiedAt, Publication: NextcloudPublication{binding: binding}, Body: body,
+		Name: target.Name, MediaType: target.MediaType, Version: target.Version, Bytes: target.Bytes,
+		Publication: NextcloudPublication{binding: binding}, Body: body,
 	}, nil
-}
-
-// revalidateDAVMaterializationModifiedAt admits a DAV response only when its
-// nullable Last-Modified witness is exactly the source-object witness frozen
-// by the materialization target. A response header never replaces that target
-// value: it validates the target before the stream reaches the cache worker.
-func revalidateDAVMaterializationModifiedAt(target, response *time.Time) (*time.Time, error) {
-	if !sourceversion.EqualModifiedAt(target, response) {
-		return nil, ErrChanged
-	}
-	return sourceversion.NormalizeModifiedAt(target), nil
 }
 
 func (coordinator *Coordinator) FailMaterialization(ctx context.Context, lease jobs.Lease,
@@ -1570,24 +1544,11 @@ func (coordinator *Coordinator) persistFailure(step scanStep, failure stepFailur
 	return nil
 }
 
-func (coordinator *Coordinator) persistOriginalInvalidation(target originalTarget, connectorUnauthorized bool, binding nextcloudBinding) error {
-	timeout := ordinaryFailurePersistenceTimeout
-	if connectorUnauthorized {
-		timeout = bulkFailurePersistenceTimeout
-	}
-	cleanupContext, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := coordinator.repository.invalidateOriginal(cleanupContext, target, connectorUnauthorized, binding); err != nil {
-		return fmt.Errorf("invalidate source original: %w", err)
-	}
-	return nil
-}
-
-func (coordinator *Coordinator) persistOriginalGrantInvalidation(target originalTarget, binding nextcloudBinding) error {
+func (coordinator *Coordinator) persistRejectedPassword(target originalTarget, binding nextcloudBinding) error {
 	cleanupContext, cancel := context.WithTimeout(context.Background(), bulkFailurePersistenceTimeout)
 	defer cancel()
-	if err := coordinator.repository.invalidateOriginalGrant(cleanupContext, target, binding); err != nil {
-		return fmt.Errorf("deny original source grant: %w", err)
+	if err := coordinator.repository.rejectOriginalPassword(cleanupContext, target, binding); err != nil {
+		return fmt.Errorf("ask for a new Nextcloud password: %w", err)
 	}
 	return nil
 }

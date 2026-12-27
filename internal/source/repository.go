@@ -171,10 +171,9 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 }
 
 // SyncLocalRootRuntime records whether this process has the exact configured
-// local root identity for every persisted local binding.  It runs at API and
-// worker startup so a removed or replaced operator root fails closed before a
-// cached original, preview, gallery row, search result, or queued scan can
-// be reused.
+// local root identity for every persisted local binding. It runs at API and
+// worker startup, so that nothing is read from a removed or replaced folder.
+// The photos from it stay visible.
 func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *LocalRoots) error {
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -227,19 +226,6 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 				next_reconcile_at = $3, updated_at = $3
 			WHERE source_binding_id = $1::uuid`, binding.id, expected, now); err != nil {
 			return fmt.Errorf("update local source runtime availability: %w", err)
-		}
-		if expected && !binding.available {
-			// A matching manifest proves only that the root descriptor is back,
-			// not that cached inventory still names the same bytes. Keep every
-			// prior local object (and therefore every preview/cache) hidden
-			// until one complete fresh reconciliation reactivates its current
-			// scan snapshot.
-			if _, err := transaction.Exec(ctx, `
-				UPDATE carlina.source_objects
-				SET state = 'missing', missing_at = $2, updated_at = $2
-				WHERE source_binding_id = $1::uuid AND state = 'active'`, binding.id, now); err != nil {
-				return fmt.Errorf("hide local source objects pending safe reconciliation: %w", err)
-			}
 		}
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_scans SET state = 'cancelled', completed_at = $2, updated_at = $2,
@@ -2337,6 +2323,9 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 			return Scan{}, fmt.Errorf("%w: incomplete reconciled source object identities", ErrConflict)
 		}
 	}
+	if err := followRenames(ctx, transaction, objectIDs); err != nil {
+		return Scan{}, err
+	}
 	for start := 0; start < len(selected); start += reconciliationPageSize {
 		end := min(start+reconciliationPageSize, len(selected))
 		var statement strings.Builder
@@ -2857,15 +2846,11 @@ func (repository *Repository) resolveOriginal(ctx context.Context, session ident
 	return target, nil
 }
 
-// invalidateOriginalGrant handles access loss; precondition/version failures
-// continue to use invalidateOriginal's single-object CAS.
-func (repository *Repository) invalidateOriginalGrant(ctx context.Context, target originalTarget, binding nextcloudBinding) error {
-	return repository.denyOriginalAuthority(ctx, target, false, binding)
-}
-
-func (repository *Repository) denyOriginalAuthority(ctx context.Context, target originalTarget, connectorWide bool, binding nextcloudBinding) error {
+// rejectOriginalPassword records that Nextcloud refused the app password while
+// an original was read. It does nothing if the account has another one by now.
+func (repository *Repository) rejectOriginalPassword(ctx context.Context, target originalTarget, binding nextcloudBinding) error {
 	if !uuidPattern.MatchString(target.GrantID) || !uuidPattern.MatchString(target.ConnectorID) ||
-		!uuidPattern.MatchString(target.ObjectID) || target.GrantRevision < 1 || target.ConnectorUpdatedAt.IsZero() {
+		target.GrantRevision < 1 || target.ConnectorUpdatedAt.IsZero() {
 		return ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -2876,7 +2861,7 @@ func (repository *Repository) denyOriginalAuthority(ctx context.Context, target 
 	if err := publish(ctx, transaction, binding); err != nil {
 		return err
 	}
-	if err := lockDAVDenialScope(ctx, transaction, target.GrantID, target.ConnectorID, connectorWide); err != nil {
+	if err := lockDAVDenialScope(ctx, transaction, target.GrantID, target.ConnectorID, true); err != nil {
 		return err
 	}
 	var current bool
@@ -2892,55 +2877,18 @@ func (repository *Repository) denyOriginalAuthority(ctx context.Context, target 
 		 AND EXISTS (SELECT 1 FROM carlina.connector_credentials credential
 		  WHERE credential.connector_account_id = c.connector_account_id
 		   AND credential.secret_kind = 'app_password' AND credential.state = 'active')
-		 AND EXISTS (SELECT 1 FROM carlina.source_objects o WHERE o.source_object_id = $5::uuid
-		  AND o.source_grant_id = g.source_grant_id AND o.state = 'active'
-		  AND o.path = $6 AND COALESCE(o.etag,'') = $7 AND COALESCE(o.content_length,-1) = $8)
-		FOR UPDATE OF g, c`, target.GrantID, target.ConnectorID, target.GrantRevision, target.ConnectorUpdatedAt,
-		target.ObjectID, target.Path, target.ETag, target.Bytes).Scan(&current)
+		FOR UPDATE OF g, c`, target.GrantID, target.ConnectorID, target.GrantRevision,
+		target.ConnectorUpdatedAt).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return transaction.Commit(ctx)
 	}
 	if err != nil {
 		return fmt.Errorf("check current original access-denial witnesses: %w", err)
 	}
-	if !current {
-		return ErrConflict
-	}
-	if err := repository.denyDAVAuthority(ctx, transaction, target.GrantID, target.ConnectorID, connectorWide, repository.now().UTC()); err != nil {
+	if err := repository.denyDAVAuthority(ctx, transaction, target.GrantID, target.ConnectorID, true, repository.now().UTC()); err != nil {
 		return err
 	}
 	return transaction.Commit(ctx)
-}
-
-func (repository *Repository) invalidateOriginal(ctx context.Context, target originalTarget,
-	connectorUnauthorized bool, binding nextcloudBinding) error {
-	if connectorUnauthorized {
-		return repository.denyOriginalAuthority(ctx, target, true, binding)
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin source original invalidation: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := publish(ctx, transaction, binding); err != nil {
-		return err
-	}
-	if err := lockDAVScanBinding(ctx, transaction, target.GrantID); err != nil {
-		return err
-	}
-	now := repository.now().UTC()
-	if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_objects
-			SET state = 'missing', missing_at = $2, updated_at = $2
-			WHERE source_object_id = $1::uuid AND source_grant_id = $3::uuid AND state = 'active'
-			  AND path = $4 AND COALESCE(etag, '') = $5 AND COALESCE(content_length, -1) = $6`,
-		target.ObjectID, now, target.GrantID, target.Path, target.ETag, target.Bytes); err != nil {
-		return fmt.Errorf("hide stale source original: %w", err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit source original invalidation: %w", err)
-	}
-	return nil
 }
 
 func (repository *Repository) validateSession(ctx context.Context, querier interface {
