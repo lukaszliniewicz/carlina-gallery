@@ -288,6 +288,40 @@ func TestARefusedPasswordHidesNothing(t *testing.T) {
 	photo.assertVisible(t, true, true)
 }
 
+// Whoever meets the refusal first, nobody asks with the same password again. An
+// answer that only forbids something says nothing about the password.
+func TestNobodyAsksAgainWithARejectedPassword(t *testing.T) {
+	photo := openFolderPhoto(t)
+	browse := func() error {
+		_, err := photo.coordinator.BrowseNextcloudDirectory(t.Context(), photo.session, photo.connectorID, "/Existing")
+		return err
+	}
+	state := func() (state string) {
+		t.Helper()
+		if err := photo.pool.QueryRow(t.Context(), `
+			SELECT state FROM carlina.connector_accounts WHERE connector_account_id = $1::uuid`, photo.connectorID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	photo.cloud.Fault = func(string, string) error { return nextcloud.ErrDAVForbidden }
+	if err := browse(); !errors.Is(err, ErrRemote) || state() != "active" {
+		t.Fatalf("after 403, browse = %v and the account is %s", err, state())
+	}
+	photo.cloud.Fault = func(string, string) error { return nextcloud.ErrUnauthorized }
+	if err := browse(); !errors.Is(err, ErrRemote) || state() != "reauthorization_required" {
+		t.Fatalf("after 401, browse = %v and the account is %s", err, state())
+	}
+	photo.cloud.Requests()
+	if err := browse(); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the second browse = %v", err)
+	}
+	ScanNow(t, photo.coordinator)
+	if asked := photo.cloud.Requests(); len(asked) != 0 {
+		t.Errorf("Nextcloud was asked again for %q", asked)
+	}
+}
+
 // Every name that Nextcloud allows can be scanned, shown and opened as a folder.
 func TestPhotosAndFoldersWithOddNames(t *testing.T) {
 	photo := openFolderPhoto(t)

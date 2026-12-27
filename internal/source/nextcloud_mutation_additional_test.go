@@ -264,8 +264,8 @@ func TestAnotherPasswordOnlyLooks(t *testing.T) {
 }
 
 // Nextcloud no longer accepts the password that a request was sent with. A later
-// look can only use another one if this one is forgotten.
-func TestALookForgetsARejectedPassword(t *testing.T) {
+// look can only use another one if this one is not used again.
+func TestARejectedPasswordIsRemembered(t *testing.T) {
 	look := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, Reconcile: true, ConnectorID: "connector",
 		CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
 	restore, unsent := look, look
@@ -279,12 +279,13 @@ func TestALookForgetsARejectedPassword(t *testing.T) {
 	}{
 		{"look for a trashed file", look, false, "credential"},
 		{"look for a restored file", restore, false, "credential"},
-		{"look with the new password", look, true, ""},
-		{"send", unsent, false, ""},
+		{"look with the new password", look, true, "present"},
+		{"send", unsent, false, "credential"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			forgotten := ""
 			loader := additionalMutationCredentialLoader{credential: identity.ConnectorCredential{
+				ID:        test.want,
 				Account:   identity.ConnectorAccount{ID: "connector", Provider: "nextcloud", State: "active", ExternalSubject: "remote-user"},
 				LoginName: "login", AppPassword: []byte("worker-secret"), Replaced: test.replaced,
 			}, forgotten: &forgotten}
@@ -316,6 +317,7 @@ func TestTheAnswerToADeleteOrMove(t *testing.T) {
 		want   error
 	}{
 		{"400", status(http.StatusBadRequest), sourcemutation.ErrRefused},
+		{"401", nextcloud.ErrUnauthorized, sourcemutation.ErrRefused},
 		{"403", nextcloud.ErrDAVForbidden, sourcemutation.ErrRefused},
 		{"405", status(http.StatusMethodNotAllowed), sourcemutation.ErrRefused},
 		{"409", status(http.StatusConflict), sourcemutation.ErrRefused},
@@ -324,7 +326,6 @@ func TestTheAnswerToADeleteOrMove(t *testing.T) {
 		{"507", nextcloud.ErrDAVInsufficientStorage, sourcemutation.ErrRefused},
 		{"423", status(http.StatusLocked), sourcemutation.ErrBusy},
 		{"429", status(http.StatusTooManyRequests), sourcemutation.ErrBusy},
-		{"401", nextcloud.ErrUnauthorized, sourcemutation.ErrRemoteTruthUncertain},
 		{"404", nextcloud.ErrDAVNotFound, sourcemutation.ErrRemoteTruthUncertain},
 		{"500", status(http.StatusInternalServerError), sourcemutation.ErrRemoteTruthUncertain},
 		{"502", status(http.StatusBadGateway), sourcemutation.ErrRemoteTruthUncertain},
@@ -451,7 +452,7 @@ type additionalMutationCredentialLoader struct {
 	forgotten  *string
 }
 
-func (l additionalMutationCredentialLoader) ForgetRejectedNextcloudPassword(_ context.Context, _ identity.Publication, credentialID string) error {
+func (l additionalMutationCredentialLoader) RecordRejectedNextcloudPassword(_ context.Context, _ identity.Publication, credentialID string) error {
 	*l.forgotten = credentialID
 	return nil
 }

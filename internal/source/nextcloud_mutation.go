@@ -24,7 +24,7 @@ const nextcloudMutationRemoteBudget = 40 * time.Second
 // gone does it open the present one, and says so.
 type pinnedMutationCredentialLoader interface {
 	LoadNextcloudCredentialForPinnedMutation(context.Context, string, string) (identity.ConnectorCredential, error)
-	ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error
+	RecordRejectedNextcloudPassword(context.Context, identity.Publication, string) error
 }
 
 // preflightNextcloudMutation makes sure that the file is still the one that the
@@ -100,13 +100,13 @@ func (coordinator *Coordinator) PreflightAndExecuteNextcloudMutation(ctx context
 	}
 	defer release()
 	if err = preflightNextcloudMutation(remoteCtx, client, credential, request); err != nil {
-		return sourcemutation.NextcloudMutationExecution{Publication: publication}, err
+		return sourcemutation.NextcloudMutationExecution{Publication: publication}, coordinator.rememberRejection(ctx, credential, publication, err)
 	}
 	if err = markStarted(remoteCtx); err != nil {
 		return sourcemutation.NextcloudMutationExecution{}, err
 	}
 	evidence, err := sendNextcloudMutation(remoteCtx, client, credential, request)
-	return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, err
+	return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, coordinator.rememberRejection(ctx, credential, publication, err)
 }
 
 // PlanRestoredMaterialization is source-owned even though the mutation
@@ -213,12 +213,21 @@ func (coordinator *Coordinator) LookForNextcloudMutation(ctx context.Context, re
 	defer release()
 	execution, err := whereIsNextcloudMutation(remoteCtx, client, credential, request)
 	execution.Publication = publication
-	if errors.Is(err, nextcloud.ErrUnauthorized) && !credential.Replaced {
-		if forgetErr := coordinator.credentials.(pinnedMutationCredentialLoader).ForgetRejectedNextcloudPassword(ctx, publication, request.CredentialID); forgetErr != nil {
-			return execution, uncertain(forgetErr)
-		}
+	return execution, coordinator.rememberRejection(ctx, credential, publication, err)
+}
+
+// rememberRejection returns the error of a request, and makes sure that nobody
+// asks with the same password again if Nextcloud has rejected it.
+func (coordinator *Coordinator) rememberRejection(ctx context.Context, credential identity.ConnectorCredential,
+	publication NextcloudPublication, err error,
+) error {
+	if !errors.Is(err, nextcloud.ErrUnauthorized) {
+		return err
 	}
-	return execution, err
+	if recordErr := coordinator.credentials.(pinnedMutationCredentialLoader).RecordRejectedNextcloudPassword(ctx, publication, credential.ID); recordErr != nil {
+		return uncertain(errors.Join(err, recordErr))
+	}
+	return err
 }
 
 func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (context.Context, davMutationClient, identity.ConnectorCredential, NextcloudPublication, func(), error) {
@@ -298,6 +307,8 @@ func refusal(err error) error {
 		status = remote.StatusCode
 	}
 	switch {
+	case errors.Is(err, nextcloud.ErrUnauthorized):
+		return fmt.Errorf("%w: %w", sourcemutation.ErrRefused, nextcloud.ErrUnauthorized)
 	case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVPrecondition),
 		errors.Is(err, nextcloud.ErrDAVInsufficientStorage), status == http.StatusBadRequest,
 		status == http.StatusMethodNotAllowed, status == http.StatusConflict, status == http.StatusUnsupportedMediaType:

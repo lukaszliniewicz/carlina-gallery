@@ -80,7 +80,7 @@ func TestAMutationReturnsPublicationOnlyAfterBoundDAV(t *testing.T) {
 
 type mutationCredentialLoader struct{}
 
-func (mutationCredentialLoader) ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error {
+func (mutationCredentialLoader) RecordRejectedNextcloudPassword(context.Context, identity.Publication, string) error {
 	return nil
 }
 

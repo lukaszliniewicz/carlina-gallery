@@ -227,6 +227,26 @@ func TestCoordinatorLeavesTheServerAloneWhileNextcloudIsOff(t *testing.T) {
 	}
 }
 
+func TestAPasswordThatCannotBeDeletedWaits(t *testing.T) {
+	t.Parallel()
+	client := &fakeProtocol{serverURL: "https://cloud.example.test", deleteErr: errors.New("not reachable")}
+	store := &fakeStore{
+		retired: func(context.Context, string, int) ([]identity.RetiredConnectorCredential, error) {
+			return []identity.RetiredConnectorCredential{{CredentialID: testCredentialID, ServerURL: client.serverURL,
+				LoginName: "nc-user", AppPassword: []byte("retired-app-password")}}, nil
+		},
+		markRevoked: func(context.Context, string) error {
+			t.Error("the password counts as deleted")
+			return nil
+		},
+	}
+	coordinator := newTestCoordinator(t, store, client)
+	if _, failures, err := coordinator.cleanupRetired(t.Context(), "", 10); err != nil || failures != 1 ||
+		len(store.waiting) != 1 || store.waiting[0] != testCredentialID {
+		t.Fatalf("cleanupRetired() = %d failures, %v, and %q wait", failures, err, store.waiting)
+	}
+}
+
 func TestCoordinatorCompletesAndCleansCredentialRotation(t *testing.T) {
 	t.Parallel()
 	newPassword := []byte("new-nextcloud-app-password")
@@ -403,6 +423,7 @@ type fakeStore struct {
 	abandon     func(context.Context, string) error
 	failed      int
 	marked      int
+	waiting     []string
 }
 
 func (store *fakeStore) CreateNextcloudFlow(ctx context.Context, session *identity.Session, server identity.NextcloudServer, loginURL,
@@ -449,6 +470,11 @@ func (store *fakeStore) LoadRetiredNextcloudCredentials(ctx context.Context, con
 	}
 	return store.retired(ctx, connectorID, limit)
 }
+func (store *fakeStore) RecordRetiredNextcloudCredentialFailure(_ context.Context, credentialID string) error {
+	store.waiting = append(store.waiting, credentialID)
+	return nil
+}
+
 func (store *fakeStore) MarkRetiredNextcloudCredentialRevoked(ctx context.Context, credentialID string) error {
 	if store.markRevoked == nil {
 		return nil

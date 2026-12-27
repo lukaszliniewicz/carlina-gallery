@@ -167,6 +167,35 @@ func TestClientRejectsOversizedAndMalformedResponses(t *testing.T) {
 	}
 }
 
+// Only 401 says that the password is wrong. An app password that Nextcloud does not
+// know any more is deleted.
+func TestOnly401RejectsAPassword(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.WriteHeader(status)
+		}))
+		defer server.Close()
+		client, err := newLegacyClient(server.URL, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		password, rejected := []byte("long-enough-app-password"), status == http.StatusUnauthorized
+		_, userErr := client.currentUser(t.Context(), "login", password)
+		_, capabilitiesErr := client.capabilities(t.Context(), "login", password)
+		for request, err := range map[string]error{
+			"user": userErr, "files": client.probeDAV(t.Context(), "user", "login", password), "capabilities": capabilitiesErr,
+		} {
+			if err == nil || errors.Is(err, ErrUnauthorized) != rejected {
+				t.Errorf("%s after %d = %v", request, status, err)
+			}
+		}
+		if err := client.DeleteAppPassword(t.Context(), "login", password); (err == nil) != rejected {
+			t.Errorf("DeleteAppPassword() after %d = %v", status, err)
+		}
+	}
+}
+
 func TestDeleteAppPasswordRejectsOCSErrorInsideHTTP200(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

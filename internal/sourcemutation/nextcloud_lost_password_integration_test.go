@@ -262,7 +262,7 @@ func TestARejectedPasswordGivesWayToTheNewOne(t *testing.T) {
 	operations, accounts, mutation := lookedUp(t, "rejected")
 	ctx := operations.ctx
 	forget := func(server NextcloudMutationPublication) error {
-		return accounts.ForgetRejectedNextcloudPassword(ctx, server, operations.photo.CredentialID)
+		return accounts.RecordRejectedNextcloudPassword(ctx, server, operations.photo.CredentialID)
 	}
 	if err := forget(testNextcloudMutationPublication{}); err != nil || operations.credentialState() != "active" {
 		t.Fatalf("the password that the account still uses is %s, %v", operations.credentialState(), err)
@@ -381,7 +381,7 @@ func TestAnOperationOutlivesAnAccountThatComesBack(t *testing.T) {
 		t.Fatalf("the account is disconnected: %v, %v", request.Disconnected, err)
 	}
 	reconnect(t, ctx, operations.pool, accounts, session, photo, "https://nextcloud.example.test")
-	if err := accounts.ForgetRejectedNextcloudPassword(ctx, testNextcloudMutationPublication{}, photo.CredentialID); err != nil {
+	if err := accounts.RecordRejectedNextcloudPassword(ctx, testNextcloudMutationPublication{}, photo.CredentialID); err != nil {
 		t.Fatal(err)
 	}
 	if err := processor.giveUpNextcloudMutation(ctx, job, mutation, NextcloudMutationExecution{}); !errors.Is(err, ErrRemoteTruthUncertain) {

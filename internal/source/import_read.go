@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 )
@@ -252,6 +253,18 @@ func (coordinator *Coordinator) passwordRejected(ctx context.Context, source sou
 		return err
 	}
 	return ErrNotFound
+}
+
+// rejected returns the error of a request that somebody made for themselves. If
+// Nextcloud has refused the app password, the account needs another one, and nobody
+// asks with this one again.
+func (coordinator *Coordinator) rejected(ctx context.Context, credential identity.ConnectorCredential, binding nextcloudBinding, err error) error {
+	if errors.Is(err, nextcloud.ErrUnauthorized) {
+		if recordErr := coordinator.passwordRejected(ctx, sourceAccess{ConnectorID: credential.Account.ID, ConnectorUpdated: credential.Account.UpdatedAt}, binding); !errors.Is(recordErr, ErrNotFound) {
+			return errors.Join(err, recordErr)
+		}
+	}
+	return err
 }
 
 // ImportFault is an error of the source: it did not give the file away. An error

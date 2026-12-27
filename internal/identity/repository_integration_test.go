@@ -359,6 +359,35 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		string(retiredCredentials[0].AppPassword) != "nextcloud integration app password one" {
 		t.Fatalf("retired credential after rotation = %+v, %v", retiredCredentials, err)
 	}
+	// Each attempt to delete it that fails makes the next pause longer, up to a day.
+	previous := time.Duration(0)
+	for attempt := range 8 {
+		if err := repository.RecordRetiredNextcloudCredentialFailure(ctx, retiredCredentials[0].CredentialID); err != nil {
+			t.Fatal(err)
+		}
+		if waiting, err := repository.LoadRetiredNextcloudCredentials(ctx, connector.ID, 10); err != nil || len(waiting) != 0 {
+			t.Fatalf("after attempt %d, %d passwords are due, %v", attempt+1, len(waiting), err)
+		}
+		var seconds float64
+		if err := pool.QueryRow(ctx, `
+			SELECT extract(epoch FROM next_deletion_at - clock_timestamp())::float8 FROM carlina.connector_credentials
+			WHERE credential_id = $1::uuid`, retiredCredentials[0].CredentialID).Scan(&seconds); err != nil {
+			t.Fatal(err)
+		}
+		pause := time.Duration(seconds * float64(time.Second)).Round(time.Minute)
+		if pause < previous || pause > 24*time.Hour || (attempt >= 5) != (pause == 24*time.Hour) {
+			t.Fatalf("after attempt %d the password waits %s, before that %s", attempt+1, pause, previous)
+		}
+		previous = pause
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE carlina.connector_credentials SET next_deletion_at = clock_timestamp() WHERE credential_id = $1::uuid`,
+		retiredCredentials[0].CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := repository.LoadRetiredNextcloudCredentials(ctx, connector.ID, 10); err != nil || len(due) != 1 {
+		t.Fatalf("after the pause, %d passwords are due, %v", len(due), err)
+	}
 	if err := repository.MarkRetiredNextcloudCredentialRevoked(ctx, retiredCredentials[0].CredentialID); err != nil {
 		t.Fatal(err)
 	}
