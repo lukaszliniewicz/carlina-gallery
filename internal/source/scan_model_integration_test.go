@@ -63,7 +63,6 @@ func TestScansOfAnInventedTree(t *testing.T) {
 			}
 			tree.comeBack()
 			tree.settle()
-			tree.scan() // looks again at folders that something has left
 			before := tree.g.rows(t)
 			tree.scan()
 			if after := tree.g.rows(t); after != before {
@@ -260,6 +259,9 @@ func (tree *inventedTree) put() {
 func (tree *inventedTree) edit() {
 	if file := tree.anyFile(nil); file != nil {
 		tree.write(file)
+		if tree.where == "" && !file.seen {
+			file.photo = "" // it was restored, and nothing else tells what it was
+		}
 		tree.note("edit %s", file.path)
 	}
 }
@@ -498,7 +500,9 @@ func (tree *inventedTree) goAway() {
 		return
 	}
 	tree.must(errors.Join(os.Rename(tree.g.folder, tree.g.folder+"-away"), os.Mkdir(tree.g.folder, 0o700)))
-	if tree.random.IntN(2) == 0 {
+	// Nobody can tell that it is another one if there was no photo.
+	known := tree.anyFile(func(file *inventedFile) bool { return file.seen })
+	if known != nil && tree.random.IntN(2) == 0 {
 		tree.note("another drive takes its place")
 		for number := range 3 {
 			tree.g.save(tree.t, fmt.Sprintf("IMG_%d.jpg", number), strings.Repeat("y", 20+number), 5000+number)

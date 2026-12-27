@@ -18,6 +18,9 @@ import (
 type scanFolder struct {
 	ID   string
 	Path string
+	// ExternalID is set in Nextcloud, where a folder can have moved since it was
+	// put on the list.
+	ExternalID string
 	// External is true in external storage of Nextcloud, and Mount where such
 	// storage begins.
 	External, Mount bool
@@ -130,6 +133,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		return false, err
 	}
 	listing, err := scan.tree.List(ctx, folder.Path)
+	if err == nil && folder.ExternalID != "" && folder.ExternalID != listing.folder.ExternalID {
+		err = ErrNotFound // another folder is in its place
+	}
 	if err != nil {
 		return false, scan.skip(ctx, folder, err)
 	}
@@ -211,8 +217,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 
-	scan.missed = scan.missed || missed
 	again := held || missed
+	// At the end, a file that is still held back waits for the next scan too.
+	scan.again = scan.again || missed || (held && last)
 	if !known.listed || again || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
 		scan.source.Kind != "local_readonly" {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
@@ -292,14 +299,16 @@ func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder
 		etags, external = append(etags, folder.ETag), append(external, folder.External)
 	}
 	// Nextcloud changes the ETag of what a folder was moved out of and into, but
-	// not its own. Everything below it has another path now.
+	// not its own. Everything below it has another path now. If this scan has
+	// already asked for it at the old one, that does not count.
 	rows, err := tx.Query(ctx, `
 		INSERT INTO carlina.source_folders AS folder (source_binding_id, parent_id, external_id, path, etag, external_storage)
 		SELECT $1::uuid, $2::uuid, found.* FROM unnest($3::text[], $4::text[], $5::text[], $6::boolean[]) AS found
 		ON CONFLICT (source_binding_id, external_id) DO UPDATE
 		SET parent_id = EXCLUDED.parent_id, path = EXCLUDED.path, etag = EXCLUDED.etag,
 			external_storage = EXCLUDED.external_storage, absent_since = NULL,
-			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END
+			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END,
+			tried_at = CASE WHEN folder.path = EXCLUDED.path THEN folder.tried_at END
 		RETURNING folder.external_id, folder.folder_id::text`, scan.sourceID, parent.ID, identities, paths, etags, external)
 	if err != nil {
 		return err

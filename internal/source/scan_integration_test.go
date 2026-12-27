@@ -5,6 +5,7 @@ package source_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -475,6 +476,51 @@ func TestAnInterruptedScanConfirmsNothing(t *testing.T) {
 	g.scan(t)
 	g.wantIdentities(t, "after the scans", map[string]string{
 		"cloud:elsewhere/a.jpg": first["cloud:a.jpg"], "cloud:elsewhere/b.jpg": first["cloud:folder/b.jpg"]})
+}
+
+// An interrupted scan has left a folder that is still to be listed. Meanwhile the
+// one above it has moved, and perhaps others are at their old places.
+func TestAFolderThatMovesBeforeItsTurn(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:trip/day/a.jpg", "a", 0)
+			g.scan(t)
+			photo := g.identities(t)["cloud:trip/day/a.jpg"]
+			g.exec(t, `UPDATE carlina.source_folders SET listed_etag = NULL WHERE path LIKE '%/trip/day'`)
+			g.move(t, "cloud:trip", "cloud:voyage")
+			want := []string{"cloud:voyage/day/a.jpg"}
+			if replaced {
+				g.save(t, "cloud:trip/day/b.jpg", "b", 1)
+				want = []string{"cloud:trip/day/b.jpg", "cloud:voyage/day/a.jpg"}
+			}
+			g.scan(t)
+			photos := g.identities(t)
+			if got := slices.Sorted(maps.Keys(photos)); !slices.Equal(got, want) {
+				t.Fatalf("the photos are %v, want %v", got, want)
+			}
+			if photos["cloud:voyage/day/a.jpg"] != photo {
+				t.Fatal("the photo that has moved is another one now")
+			}
+		})
+	}
+}
+
+// A new file waits until it is clear whether it replaces the photo that was at
+// its place. That one is gone in the same scan, together with its folder.
+func TestAFileInTheNewFolderOfAGonePhoto(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		g.save(t, where+"trip/a.jpg", "a", 0)
+		g.save(t, where+"b.jpg", "b", 1)
+		g.scan(t)
+		g.remove(t, where+"trip")
+		g.exec(t, `UPDATE carlina.source_folders SET absent_since = '2026-01-01' WHERE path LIKE '%/trip'`)
+		g.save(t, where+"trip/a.jpg", "another one", 2)
+		g.scan(t)
+		if got, want := slices.Sorted(maps.Keys(g.identities(t))), []string{where + "b.jpg", where + "trip/a.jpg"}; !slices.Equal(got, want) {
+			t.Fatalf("the photos are %v, want %v", got, want)
+		}
+	})
 }
 
 // The second look at a folder misses another photo, which is found elsewhere. So

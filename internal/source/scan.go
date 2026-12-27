@@ -68,9 +68,9 @@ type scan struct {
 	// Nextcloud the database knows them.
 	waiting      []scanFolder
 	lastProgress time.Time
-	// missed: some folder has to be listed again, because something in it was
-	// missing for the first time.
-	missed bool
+	// again: another scan is wanted at once, because something was missing for the
+	// first time, or a file may have replaced another one.
+	again bool
 }
 
 // RunScans looks through all sources, each of them at the interval that the
@@ -359,10 +359,10 @@ func (scan *scan) next(ctx context.Context) (folder scanFolder, exists bool, err
 		return folder, true, nil
 	}
 	err = scan.connection.QueryRow(ctx, `
-		SELECT folder.folder_id::text, folder.path, folder.external_storage,
+		SELECT folder.folder_id::text, folder.path, folder.external_id, folder.external_storage,
 			folder.external_storage AND NOT COALESCE(parent.external_storage, FALSE)
 		`+foldersToList+` ORDER BY folder.path LIMIT 1`, scan.sourceID, scan.startedAt).Scan(
-		&folder.ID, &folder.Path, &folder.External, &folder.Mount)
+		&folder.ID, &folder.Path, &folder.ExternalID, &folder.External, &folder.Mount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return scanFolder{}, false, nil
 	}
@@ -489,21 +489,17 @@ func (scan *scan) finish(ctx context.Context) error {
 				SELECT FROM file WHERE `+aboveFile+`)`, scan.sourceID); err != nil {
 			return err
 		}
-		// What was missing before waits together with what is missing now.
-		undecidedSince := scan.lastEnd
-		if scan.missed {
-			undecidedSince = time.Time{}
-		}
-		// Whoever wants another scan has set its time since this one began.
+		// Whoever wants another scan has set its time since this one began. An
+		// interrupted scan may also have left something that is not decided yet.
 		_, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings AS source
 			SET scan_finished_at = clock_timestamp(), folders_left = NULL,
-				next_scan_at = CASE WHEN source.next_scan_at > source.scan_started_at
+				next_scan_at = CASE WHEN $4 OR source.next_scan_at > source.scan_started_at
 					OR EXISTS (SELECT FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND absent_since >= $2)
 					OR EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid
 						AND state = 'active' AND mutation_state = 'active' AND absent_since >= $2)
 					THEN clock_timestamp() ELSE clock_timestamp() + $3::interval END
-			WHERE source_binding_id = $1::uuid`, scan.sourceID, undecidedSince, scan.interval)
+			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.lastEnd, scan.interval, scan.again)
 		return err
 	})
 	if err != nil {
