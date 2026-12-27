@@ -49,7 +49,7 @@ func TestALostPasswordDoesNotHoldAPhotoForEver(t *testing.T) {
 				wantRemote       string
 			}{
 				{"connected again, Nextcloud did it", true, true, "verified"},
-				{"connected again, Nextcloud did not do it", true, false, "given_up"},
+				{"connected again, Nextcloud did not do it", true, false, "not_applied"},
 				{"disconnected", false, false, "given_up"},
 			} {
 				t.Run(fmt.Sprintf("%s, %s, %s", way, operation, end.name), func(t *testing.T) {
@@ -74,6 +74,7 @@ func TestALostPasswordDoesNotHoldAPhotoForEver(t *testing.T) {
 					session := identity.Session{ID: photo.Actor.SessionID, User: identity.User{ID: photo.UserID}}
 					if end.reconnect {
 						reconnect(t, ctx, pool, accounts, session, photo, address)
+						letTheRequestAge(t, ctx, pool, mutation)
 					} else if err := accounts.RevokeNextcloudConnector(ctx, session, photo.ConnectorID, "lost-password"); err != nil {
 						t.Fatalf("disconnect: %v", err)
 					}
@@ -177,9 +178,7 @@ func (adapter accountAdapter) ExecuteNextcloudMutation(ctx context.Context, requ
 		return NextcloudMutationExecution{}, errors.New("not the new password of the account")
 	}
 	execution, err := adapter.holdTerminalAdapter.ExecuteNextcloudMutation(ctx, request)
-	if err == nil && !adapter.trace {
-		err = ErrNoRemoteTrace
-	}
+	execution.Evidence.NotApplied = !adapter.trace
 	return execution, err
 }
 

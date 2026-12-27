@@ -24,11 +24,14 @@ type NextcloudMutationRequest struct {
 	// Disconnected is true when nobody can ask Nextcloud about the request any
 	// more: its password is gone, and so is the account.
 	Disconnected bool
+	// Settled is true once the request is too old to still take effect.
+	Settled bool
 }
 
 // NextcloudMutationEvidence is only persisted in private migration-45 tables.
 // A successful trash yields the exact Trashbin href; restore yields the exact
 // requalified source href. Neither may be logged or returned to a caller.
+// NotApplied means that the file is still unchanged where it was.
 type NextcloudMutationEvidence struct {
 	RemoteFileID, PrivateHref, ObservedPath, ObservedName, ObservedETag, ObservedMediaType string
 	ObservedBytes                                                                          int64
@@ -49,14 +52,25 @@ type NextcloudMutationPublication interface {
 type NextcloudMutationExecution struct {
 	Evidence    NextcloudMutationEvidence
 	Publication NextcloudMutationPublication
+	// InPlace belongs to ErrNoRemoteTrace for a trash: the file is where it was,
+	// but somebody has changed it since.
+	InPlace bool
 }
 
 var (
 	ErrRemoteTruthUncertain = errors.New("nextcloud mutation remote truth is uncertain")
 
-	// ErrNoRemoteTrace means that Nextcloud answers and shows no effect of the
-	// request, and that the password it was sent with is gone. Asking again would
-	// not tell more, so the operation is given up.
+	// ErrRefused means that Nextcloud answered the request with a refusal, so
+	// nothing has happened and nothing will.
+	ErrRefused = errors.New("nextcloud refused the mutation")
+
+	// ErrBusy is a refusal that may be over in a moment: the file is locked, or
+	// there were too many requests.
+	ErrBusy = errors.New("nextcloud refused the mutation for now")
+
+	// ErrNoRemoteTrace means that Nextcloud answers and shows the file neither
+	// where the request would have put it nor unchanged where it was. Asking
+	// again would not tell more.
 	ErrNoRemoteTrace = errors.New("nextcloud shows no trace of the mutation")
 )
 
@@ -114,11 +128,11 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 	if err != nil {
 		return err
 	}
+	if reconcile && req.Disconnected {
+		return p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
+	}
 	var execution NextcloudMutationExecution
 	started := reconcile
-	if reconcile && req.Disconnected {
-		return p.giveUpNextcloudMutation(ctx, job, id, nil)
-	}
 	if reconcile {
 		execution, err = p.adapter.ExecuteNextcloudMutation(ctx, req)
 	} else {
@@ -132,35 +146,27 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 			return nil
 		})
 	}
-	if reconcile && errors.Is(err, ErrNoRemoteTrace) && execution.Publication != nil {
-		err = p.giveUpNextcloudMutation(ctx, job, id, execution.Publication)
-		if err == nil {
-			return nil
-		}
+	switch {
+	case errors.Is(err, ErrRefused):
+		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
+			jobs.Failure{Code: "source.refused", Message: "nextcloud refused the request"})
+	case errors.Is(err, ErrBusy):
+		err = p.takeBackNextcloudRequest(ctx, job, id, execution.Publication,
+			jobs.Failure{Code: "source.busy", Message: "nextcloud refused the request for now", Retryable: true})
+	case !req.Settled && (execution.Evidence.NotApplied || errors.Is(err, ErrNoRemoteTrace)):
+		// The request may still take effect.
+		err = ErrRemoteTruthUncertain
+	case errors.Is(err, ErrNoRemoteTrace):
+		err = p.giveUpNextcloudMutation(ctx, job, id, execution)
+	case err == nil:
+		err = p.completeNextcloudMutation(ctx, job, id, req, execution)
 	}
-	if err != nil {
-		if started && errors.Is(err, ErrRemoteTruthUncertain) {
-			return p.deferNextcloudReconciliation(ctx, job, id)
-		}
-		return err
-	}
-	// This DAV adapter has no causal post-effect witness for not_applied: an
-	// exact source/trash snapshot may follow an external undo/redo. A returned
-	// no-effect assertion after the durable marker is therefore reconciliation,
-	// never a terminal local rollback.
-	if execution.Evidence.NotApplied {
+	// Nextcloud can also be switched off or move before its answer is stored.
+	// Then a later look has to find out what happened.
+	if started && errors.Is(err, ErrRemoteTruthUncertain) {
 		return p.deferNextcloudReconciliation(ctx, job, id)
 	}
-	if err = p.completeNextcloudMutation(ctx, job, id, req, execution); err != nil {
-		// Nextcloud can be switched off or move after DAV succeeds. Then only
-		// request_started says that something may have happened, and
-		// reconciliation has to find out what.
-		if errors.Is(err, ErrRemoteTruthUncertain) {
-			return p.deferNextcloudReconciliation(ctx, job, id)
-		}
-		return err
-	}
-	return nil
+	return err
 }
 
 // ProcessSourceMutationBatch publishes ordinary child source.mutation jobs;
@@ -206,14 +212,15 @@ func (p *Processor) beginNextcloudRequestOnce(ctx context.Context, job jobs.Job,
 	var expected int64
 	err = tx.QueryRow(ctx, `
 		SELECT i.operation,i.execution_generation,i.created_by_user_id::text,t.source_binding_id::text,t.source_grant_id::text,t.connector_account_id::text,t.credential_id::text,t.source_object_id::text,t.file_id,t.source_path,t.source_name,t.source_etag,t.source_media_type,t.source_byte_length,t.source_modified_at,t.source_permissions,s.state,COALESCE(prior_evidence.private_href,''),
-		       account.state='revoked' AND credential.state='revoked'
+		       account.state='revoked' AND credential.state='revoked',
+		       COALESCE(s.request_started_at<=clock_timestamp()-interval '10 minutes',FALSE)
 		FROM carlina.source_mutation_intents i JOIN carlina.nextcloud_mutation_targets t ON t.mutation_id=i.mutation_id JOIN carlina.nextcloud_mutation_remote_states s ON s.mutation_id=i.mutation_id
 		LEFT JOIN carlina.nextcloud_mutation_remote_evidence prior_evidence ON prior_evidence.mutation_id=t.restore_from_mutation_id AND prior_evidence.evidence_kind='trashbin_verified'
 		JOIN carlina.connector_accounts account ON account.connector_account_id=t.connector_account_id
 		JOIN carlina.connector_credentials credential ON credential.credential_id=t.credential_id
 		JOIN carlina.assets a ON a.asset_id=i.asset_id AND a.library_id=i.library_id
 		WHERE i.mutation_id=$1::uuid AND i.target_kind='nextcloud_dav' AND a.lifecycle_mutation_id=i.mutation_id AND a.lifecycle_generation=i.execution_generation AND a.state=CASE i.operation WHEN 'trash' THEN 'trash_pending' ELSE 'restore_pending' END
-		FOR UPDATE OF i,t,s,a`, id).Scan(&req.Operation, &expected, &req.ActorUserID, &req.SourceBindingID, &req.SourceGrantID, &req.ConnectorID, &req.CredentialID, &req.SourceObjectID, &req.FileID, &req.Path, &req.Name, &req.ETag, &req.MediaType, &req.Bytes, &req.ModifiedAt, &req.Permissions, &state, &req.TrashHref, &req.Disconnected)
+		FOR UPDATE OF i,t,s,a`, id).Scan(&req.Operation, &expected, &req.ActorUserID, &req.SourceBindingID, &req.SourceGrantID, &req.ConnectorID, &req.CredentialID, &req.SourceObjectID, &req.FileID, &req.Path, &req.Name, &req.ETag, &req.MediaType, &req.Bytes, &req.ModifiedAt, &req.Permissions, &state, &req.TrashHref, &req.Disconnected, &req.Settled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NextcloudMutationRequest{}, false, ErrGeneration
 	}
@@ -512,23 +519,25 @@ func (p *Processor) completeNextcloudMutationOnce(ctx context.Context, job jobs.
 }
 
 // giveUpNextcloudMutation takes a photo back to where it was before a trash or
-// restore whose outcome nobody can find out. If the file did go to the trash of
-// Nextcloud, the next scan misses it, as after somebody has deleted it there.
-func (p *Processor) giveUpNextcloudMutation(ctx context.Context, job jobs.Job, id string, publication NextcloudMutationPublication) error {
+// restore whose outcome nobody can find out. After a trash it is only shown if
+// its file was seen. Otherwise a scan is due at once, which shows it if it
+// finds the file.
+func (p *Processor) giveUpNextcloudMutation(ctx context.Context, job jobs.Job, id string, execution NextcloudMutationExecution) error {
 	_, err := database.Retry(ctx, func() (struct{}, error) {
-		return struct{}{}, p.giveUpNextcloudMutationOnce(ctx, job, id, publication)
+		return struct{}{}, p.giveUpNextcloudMutationOnce(ctx, job, id, execution)
 	})
 	return err
 }
 
-func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Job, id string, publication NextcloudMutationPublication) error {
+func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Job, id string, execution NextcloudMutationExecution) error {
 	tx, err := p.repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if publication != nil {
-		if err = publication.Publish(ctx, tx); err != nil {
+	// Without the account there is no answer, and none to publish.
+	if execution.Publication != nil {
+		if err = execution.Publication.Publish(ctx, tx); err != nil {
 			return fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
 		}
 	}
@@ -549,8 +558,13 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 	if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	if err = p.finishNextcloudRollback(ctx, tx, i, a, "source.execution_failed"); err != nil {
+	if err = p.finishNextcloudRollback(ctx, tx, i, a, "source.outcome_unknown"); err != nil {
 		return err
+	}
+	if i.operation == Trash && !execution.InPlace {
+		if err = hideUntilNextScan(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	if err = releaseNextcloudCredentialHold(ctx, tx, id); err != nil {
 		return err
@@ -559,6 +573,19 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID string) error {
+	for _, statement := range []string{
+		`UPDATE carlina.source_objects AS object SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND object.source_object_id=target.source_object_id`,
+		`UPDATE carlina.source_grants AS source_grant SET next_reconcile_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND source_grant.source_grant_id=target.source_grant_id`,
+		`UPDATE carlina.source_bindings AS binding SET next_reconcile_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND binding.source_binding_id=target.source_binding_id`,
+	} {
+		if _, err := tx.Exec(ctx, statement, mutationID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockNextcloudTerminalBinding resolves no mutable capability. It is solely
@@ -685,10 +712,10 @@ var errRequestMayBeApplied = errors.New("nextcloud mutation request may be appli
 // from a possibly-applied request. Only not_sent can consume the ordinary job
 // failure budget and, when terminal, roll the paired source object and asset
 // back in the same transaction. Once request_started exists, truth recovery is
-// the sole safe path.
+// the sole safe path, unless Nextcloud itself refused the request.
 func (p *Processor) failNextcloudMutation(ctx context.Context, job jobs.Job, id string, failure jobs.Failure) (jobs.Job, error) {
 	failed, err := database.Retry(ctx, func() (jobs.Job, error) {
-		return p.failNextcloudMutationOnce(ctx, job, id, failure)
+		return p.failNextcloudMutationOnce(ctx, job, id, failure, nil)
 	})
 	if errors.Is(err, errRequestMayBeApplied) {
 		return jobs.Job{}, p.deferNextcloudReconciliation(ctx, job, id)
@@ -696,12 +723,29 @@ func (p *Processor) failNextcloudMutation(ctx context.Context, job jobs.Job, id 
 	return failed, err
 }
 
-func (p *Processor) failNextcloudMutationOnce(ctx context.Context, job jobs.Job, id string, failure jobs.Failure) (jobs.Job, error) {
+// takeBackNextcloudRequest records that Nextcloud refused a request. It had no
+// effect, so this attempt failed like one that never sent anything, and another
+// one may send the request again.
+func (p *Processor) takeBackNextcloudRequest(ctx context.Context, job jobs.Job, id string, refusal NextcloudMutationPublication, failure jobs.Failure) error {
+	_, err := database.Retry(ctx, func() (jobs.Job, error) {
+		return p.failNextcloudMutationOnce(ctx, job, id, failure, refusal)
+	})
+	return err
+}
+
+// failNextcloudMutationOnce takes the publication of a refusal, or nil when no
+// request was sent.
+func (p *Processor) failNextcloudMutationOnce(ctx context.Context, job jobs.Job, id string, failure jobs.Failure, refusal NextcloudMutationPublication) (jobs.Job, error) {
 	tx, err := p.repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return jobs.Job{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if refusal != nil {
+		if err = refusal.Publish(ctx, tx); err != nil {
+			return jobs.Job{}, fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
+		}
+	}
 	if err = lockNextcloudTerminalBinding(ctx, tx, id); err != nil {
 		return jobs.Job{}, err
 	}
@@ -715,6 +759,12 @@ func (p *Processor) failNextcloudMutationOnce(ctx context.Context, job jobs.Job,
 	var remoteState string
 	if err = tx.QueryRow(ctx, `SELECT state FROM carlina.nextcloud_mutation_remote_states WHERE mutation_id=$1::uuid FOR UPDATE`, id).Scan(&remoteState); err != nil {
 		return jobs.Job{}, err
+	}
+	if refusal != nil && remoteState == "request_started" {
+		if _, err = tx.Exec(ctx, `UPDATE carlina.nextcloud_mutation_remote_states SET state='not_sent',request_started_at=NULL,request_started_job_id=NULL,request_started_attempt=NULL,request_started_lease_token=NULL,updated_at=clock_timestamp(),generation=generation+1 WHERE mutation_id=$1::uuid`, id); err != nil {
+			return jobs.Job{}, err
+		}
+		remoteState = "not_sent"
 	}
 	if remoteState != "not_sent" {
 		// Avoid holding canonical domain locks while the reconciliation helper
@@ -735,6 +785,8 @@ func (p *Processor) failNextcloudMutationOnce(ctx context.Context, job jobs.Job,
 		code := "source.execution_failed"
 		if failed.State == jobs.StateCancelled {
 			code = "source.cancelled"
+		} else if refusal != nil {
+			code = failure.Code
 		}
 		if err = p.finishNextcloudRollback(ctx, tx, i, a, code); err != nil {
 			return jobs.Job{}, err

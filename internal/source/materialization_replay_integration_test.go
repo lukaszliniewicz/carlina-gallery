@@ -194,6 +194,11 @@ func TestPlanRestoredMaterializationReplaysHistoricalCachedRevisionAgainstPostgr
 	if !visible {
 		t.Fatal("planner replay left the source-backed asset invisible to the catalog predicate")
 	}
+	// The file can have been emptied since. The restore is finished all the same.
+	evidence.ObservedETag, evidence.ObservedBytes = `"emptied"`, 0
+	if err := coordinator.PlanRestoredMaterialization(ctx, transaction, request, evidence); err != nil {
+		t.Fatalf("PlanRestoredMaterialization() of an empty file = %v", err)
+	}
 }
 
 // TestTargetedMaterializationRejectsCancelledRequestedReplayAgainstPostgreSQL

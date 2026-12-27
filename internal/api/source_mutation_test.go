@@ -306,7 +306,8 @@ func sortedJSONKeys(values map[string]json.RawMessage) []string {
 }
 
 func TestProjectSourceMutationStatusAllowsOnlyStableFailureCodes(t *testing.T) {
-	for _, code := range []string{"source.authority_lost", "source.execution_failed", "source.cancelled"} {
+	for _, code := range []string{"source.authority_lost", "source.execution_failed", "source.cancelled",
+		"source.refused", "source.busy", "source.outcome_unknown"} {
 		t.Run(code, func(t *testing.T) {
 			projected := projectSourceMutationStatus(sourcemutation.Status{History: []sourcemutation.History{{FailureCode: code}}})
 			if len(projected.History) != 1 || projected.History[0].FailureCode != code {
