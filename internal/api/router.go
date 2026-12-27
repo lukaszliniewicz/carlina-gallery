@@ -72,7 +72,7 @@ type Dependencies struct {
 	SearchResultScopes      SearchResultScopeResolver
 	SearchResultPool        SearchResultTransactionPool
 	SearchResultCatalog     SearchResultTimelineCatalog
-	EmbeddingAdmin          search.AdministrationService
+	LibrarySearch           LibrarySearch
 	AISettings              AISettings
 	Uploads                 upload.Service
 	CaptureTimezone         capturetime.Service
@@ -214,7 +214,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerGalleryRoutes(mux, dependencies)
 	registerPreviewRoutes(mux, dependencies)
 	registerSearchResultRoutes(mux, dependencies)
-	registerSemanticSearchRoutes(mux, dependencies)
+	registerLibrarySearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
 	registerCaptureTimezoneRoutes(mux, dependencies)

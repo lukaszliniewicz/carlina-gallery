@@ -29,7 +29,7 @@
   import CaptureDateCandidateBackfill from './CaptureDateCandidateBackfill.svelte';
   import SourceConfigurationEditor from './SourceConfigurationEditor.svelte';
   import TaxonomyCard from './TaxonomyCard.svelte';
-  import LibrarySemanticSearch from './LibrarySemanticSearch.svelte';
+  import LibrarySearchSettings from './LibrarySearchSettings.svelte';
   let {
     auth,
     nextcloudEnabled = false,
@@ -548,13 +548,8 @@
     {/if}
   </article>
   {#if semanticSearchEnabled}
-    {#each auth.memberships as membership (membership.library_id)}
-      <LibrarySemanticSearch
-        {auth}
-        {membership}
-        enabled={semanticSearchEnabled}
-        {onopenproviders}
-      />
+    {#each auth.memberships.filter((membership) => auth.user.system_role === 'admin' || ['owner', 'manager'].includes(membership.role)) as membership (membership.library_id)}
+      <LibrarySearchSettings {auth} {membership} {onopenproviders} />
     {/each}
   {/if}
   {#if captureTimezoneEnabled}

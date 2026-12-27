@@ -91,7 +91,7 @@
     {:else if status}
       {#if hasActiveRuntime}
         <p class="settings-note">
-          An AI provider is configured. Build a search index for each library to make its photos searchable by meaning.
+          An AI provider is connected. Switch search by meaning on for each library whose photos you want to find by what they show.
         </p>
         <button class="secondary-action" type="button" onclick={onopenruntime}>Manage AI providers</button>
       {:else if skippedForNow}
@@ -101,7 +101,7 @@
         <button class="primary-action" type="button" onclick={onopenruntime}>Set up AI</button>
       {:else}
         <p class="settings-note">
-          Add semantic photo search with the recommended CPU model. Connect the installed local service, then choose a library to index. AI is optional; it never blocks your gallery.
+          Add semantic photo search with the recommended CPU model. Connect the installed local service, then switch search on for a library. AI is optional; it never blocks your gallery.
         </p>
         <div class="optional-ai-actions">
           <button class="primary-action" type="button" onclick={onopenruntime}>Continue AI setup</button>

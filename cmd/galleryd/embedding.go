@@ -17,14 +17,13 @@ import (
 // embeddingDependencies is what the embedding worker and its doctor share.
 type embeddingDependencies struct {
 	pool   *pgxpool.Pool
-	jobs   *jobs.Repository
 	search *search.Repository
 	ai     *aisettings.Service
 }
 
 func (dependencies *embeddingDependencies) Close() { dependencies.pool.Close() }
 
-func openEmbeddingDependencies(ctx context.Context, cfg config.Config, jobOptions jobs.Options) (*embeddingDependencies, error) {
+func openEmbeddingDependencies(ctx context.Context, cfg config.Config) (*embeddingDependencies, error) {
 	pool, err := database.Open(ctx, cfg.DatabaseURL, database.PoolSettings{
 		MaxConnections: cfg.DatabaseMaxConns,
 		MinConnections: 0,
@@ -34,14 +33,14 @@ func openEmbeddingDependencies(ctx context.Context, cfg config.Config, jobOption
 		return nil, err
 	}
 	dependencies := &embeddingDependencies{pool: pool}
-	if err := dependencies.prepare(ctx, cfg, jobOptions); err != nil {
+	if err := dependencies.prepare(ctx, cfg); err != nil {
 		pool.Close()
 		return nil, err
 	}
 	return dependencies, nil
 }
 
-func (dependencies *embeddingDependencies) prepare(ctx context.Context, cfg config.Config, jobOptions jobs.Options) error {
+func (dependencies *embeddingDependencies) prepare(ctx context.Context, cfg config.Config) error {
 	if err := database.RequireCurrent(ctx, dependencies.pool); err != nil {
 		return err
 	}
@@ -52,10 +51,11 @@ func (dependencies *embeddingDependencies) prepare(ctx context.Context, cfg conf
 	if err != nil {
 		return err
 	}
-	if dependencies.jobs, err = jobs.New(dependencies.pool, jobOptions); err != nil {
+	queue, err := jobs.New(dependencies.pool, jobs.Options{})
+	if err != nil {
 		return err
 	}
-	if dependencies.search, err = search.NewRepository(dependencies.pool, dependencies.jobs); err != nil {
+	if dependencies.search, err = search.NewRepository(dependencies.pool, queue); err != nil {
 		return err
 	}
 	dependencies.ai = aisettings.New(dependencies.pool, cipher, dependencies.search)

@@ -66,8 +66,6 @@ func (catalog *BrowserCatalog) SearchResultPageInTransaction(ctx context.Context
 		SELECT item.ordinal, item.asset_id::text, item.revision_id::text, item.library_id::text
 		FROM carlina.search_result_scope_items AS item
 		JOIN carlina.search_result_scopes AS scope ON scope.result_id=item.result_id
-		JOIN carlina.search_result_scope_bindings AS binding ON binding.result_id=item.result_id
-		 AND binding.library_id=item.library_id AND binding.run_id=item.run_id AND binding.space_id=item.space_id
 		JOIN carlina.sessions AS session ON session.session_id=scope.session_id AND session.user_id=scope.user_id
 		JOIN carlina.users AS gallery_user ON gallery_user.user_id=scope.user_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id=item.library_id AND membership.user_id=scope.user_id AND membership.state='active'

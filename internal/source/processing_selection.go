@@ -312,16 +312,14 @@ func (coordinator *Coordinator) ActivateProcessingSelection(ctx context.Context,
 	return result, nil
 }
 
+// processingEffects counts the work that a change of the rules reaches. Search has
+// no runs: its worker looks at the rules for every photo.
 func processingEffects(ctx context.Context, tx pgx.Tx, bindingID string, purpose ProcessingPurpose) (int64, int64, error) {
+	if purpose != ProcessingVisualAnalysis {
+		return 0, 0, nil
+	}
 	var runs, items int64
 	query := `WITH live AS (
-		SELECT run.run_id FROM carlina.embedding_runs run JOIN carlina.embedding_run_source_scopes scope ON scope.run_id=run.run_id
-		WHERE scope.source_binding_id=$1::uuid AND run.state='building'
-	) SELECT (SELECT count(*) FROM live),count(*) FROM carlina.embedding_run_items item
-		JOIN live ON live.run_id=item.run_id JOIN carlina.source_assets attached ON attached.asset_id=item.asset_id AND attached.library_id=item.library_id
-		WHERE attached.source_binding_id=$1::uuid AND item.state IN ('pending','queued','waiting','running')`
-	if purpose == ProcessingVisualAnalysis {
-		query = `WITH live AS (
 			SELECT run.run_id FROM carlina.analysis_runs run JOIN carlina.analysis_run_states state ON state.run_id=run.run_id
 			JOIN carlina.analysis_access_grants grant_record ON grant_record.access_id=run.access_id
 			WHERE state.cancelled_at IS NULL
@@ -331,7 +329,6 @@ func processingEffects(ctx context.Context, tx pgx.Tx, bindingID string, purpose
 			JOIN live ON live.run_id=item.run_id JOIN carlina.jobs job ON job.job_id=item.job_id
 			JOIN carlina.source_assets attached ON attached.asset_id=item.asset_id AND attached.library_id=item.library_id
 			WHERE attached.source_binding_id=$1::uuid AND job.state IN ('queued','waiting','running')`
-	}
 	if err := tx.QueryRow(ctx, query, bindingID).Scan(&runs, &items); err != nil {
 		return 0, 0, fmt.Errorf("count affected processing work: %w", err)
 	}

@@ -9,12 +9,10 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -28,7 +26,6 @@ type searchFixture struct {
 	search   *search.Repository
 	results  *search.ResultScopeRepository
 	embedder *EmbeddingWorker
-	spaceID  string
 	session  string
 	pictures []string
 	// meanwhile runs while a picture is at the model.
@@ -42,10 +39,10 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	if f.search, err = search.NewRepository(f.pool, f.queue); err != nil {
 		t.Fatal(err)
 	}
-	if f.results, err = search.NewResultScopeRepository(f.pool, f.search, f); err != nil {
+	if f.results, err = search.NewResultScopeRepository(f.pool, f); err != nil {
 		t.Fatal(err)
 	}
-	f.embedder, err = NewEmbedding(f.search, f.queue, f, []storage.ObjectStore{f.store}, EmbeddingOptions{WorkerID: "test"})
+	f.embedder, err = NewEmbedding(f.search, f, []storage.ObjectStore{f.store}, EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +58,9 @@ func newSearchFixture(t *testing.T) *searchFixture {
 			InputRecipeKey: model.InputRecipeKey, InputFormatKey: model.InputFormatKey, DefinitionDigest: digestOf("definition"),
 		}})
 	})
-	spaces, err := f.search.ListSpaces(t.Context())
-	if err != nil || len(spaces) != 1 {
-		t.Fatalf("spaces = %+v, %v", spaces, err)
+	if err := f.search.SetLibrary(t.Context(), search.Actor{UserID: f.UserID}, f.LibraryID, true); err != nil {
+		t.Fatal(err)
 	}
-	f.spaceID = spaces[0].ID
 	if err := f.pool.QueryRow(t.Context(), `
 		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
 		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, now() + interval '1 hour', now() + interval '1 hour'
@@ -92,32 +87,20 @@ func (f *searchFixture) EmbedText(_ context.Context, space search.Space, _ strin
 	return vector, nil
 }
 
-// start begins an index of the whole library.
-func (f *searchFixture) start(t *testing.T) search.Run {
-	t.Helper()
-	run, err := f.search.CreateRun(t.Context(), search.CreateRunRequest{
-		LibraryID: f.LibraryID, SpaceID: f.spaceID, CreatedBy: f.UserID, AllowManaged: true, ActivateWhenReady: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return run
-}
-
 func (f *searchFixture) embed(t *testing.T, want EmbeddingSummary) {
 	t.Helper()
-	f.embedder.nextWake = time.Time{}
-	summary, err := f.embedder.RunOnce(t.Context(), 100)
+	summary, err := f.embedder.RunOnce(t.Context())
 	if err != nil || summary != want {
 		t.Fatalf("embedding worker = %+v, %v, want %+v", summary, err, want)
 	}
 }
 
-func (f *searchFixture) expectRun(t *testing.T, id string, state search.RunState, succeeded, reused, failed, skipped int) {
+// expectProgress reads the numbers that the settings of the library show.
+func (f *searchFixture) expectProgress(t *testing.T, want search.Progress) {
 	t.Helper()
-	run, err := f.search.GetRun(t.Context(), f.UserID, id)
-	if err != nil || run.State != state || run.SucceededItems != succeeded || run.ReusedItems != reused || run.FailedItems != failed || run.SkippedItems != skipped {
-		t.Fatalf("run = %+v, %v", run, err)
+	status, err := f.search.Library(t.Context(), f.UserID, f.LibraryID)
+	if err != nil || len(status.Models) != 1 || status.Models[0].Progress != want {
+		t.Fatalf("search of the library = %+v, %v, want %+v", status, err, want)
 	}
 }
 
@@ -145,60 +128,22 @@ func (f *searchFixture) expectFound(t *testing.T, want ...testsupport.Photo) {
 	}
 }
 
-// keepUp switches the automatic index on.
-func (f *searchFixture) keepUp(t *testing.T, from search.Run) {
-	t.Helper()
-	if _, err := f.search.SetCPUMaintenance(t.Context(), search.SetCPUMaintenanceRequest{
-		LibraryID: f.LibraryID, ActorID: f.UserID, FromRunID: from.ID, Enabled: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// letUpkeepLook lets the automatic index compare the library with its last run at
-// the next opportunity, and start a run without waiting for more changes.
-func (f *searchFixture) letUpkeepLook(t *testing.T) {
-	t.Helper()
-	if _, err := f.pool.Exec(t.Context(), `
-		UPDATE carlina.embedding_cpu_maintenance
-		SET next_check_at = now(), pending_since = pending_since - interval '6 minutes',
-			quiet_since = quiet_since - interval '6 minutes', last_start_at = last_start_at - interval '6 minutes'`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func (f *searchFixture) upkeepState(t *testing.T) string {
-	t.Helper()
-	upkeep, err := f.search.GetCPUMaintenance(t.Context(), f.UserID, f.LibraryID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return upkeep.State
-}
-
 func TestANewPhotoIsFoundWithoutAnybodyOpeningIt(t *testing.T) {
 	f := newSearchFixture(t)
 	first := f.photo(t)
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	run := f.start(t)
-	f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 2})
+	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.expectFound(t, first)
-	f.keepUp(t, run)
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1, Reused: 1})
 
 	added := f.unseenPhoto(t)
-	f.letUpkeepLook(t)
 	f.embed(t, EmbeddingSummary{})
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 1, Reused: 1, Waiting: 1})
-	if job := f.job(t, added); job.Priority != previews.PriorityAI {
-		t.Fatalf("preview job = %+v", job)
-	}
+	f.expectProgress(t, search.Progress{Ready: 1, Waiting: 1})
 	f.expectFound(t, first)
+	f.maintain(t)
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1})
+	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.expectFound(t, first, added)
+	f.expectProgress(t, search.Progress{Ready: 2})
 	if !slices.Equal(f.pictures, []string{"medium", "medium"}) {
 		t.Fatalf("the model got %q", f.pictures)
 	}
@@ -206,7 +151,7 @@ func TestANewPhotoIsFoundWithoutAnybodyOpeningIt(t *testing.T) {
 
 func TestMakingAllPreviewsAgainComputesNoVectorAgain(t *testing.T) {
 	f := newSearchFixture(t)
-	old := []testsupport.Photo{f.photo(t), f.photo(t)}
+	photos := []testsupport.Photo{f.photo(t), f.photo(t)}
 	makeAll := func() {
 		t.Helper()
 		if _, err := f.pool.Exec(t.Context(), `
@@ -226,68 +171,35 @@ func TestMakingAllPreviewsAgainComputesNoVectorAgain(t *testing.T) {
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	f.start(t)
-	f.embed(t, EmbeddingSummary{Claimed: 3, Succeeded: 3})
+	f.embed(t, EmbeddingSummary{Embedded: 2})
 
-	// In a run that is under way the previews change before a photo gets its
-	// turn, and once more while its picture is at the model.
-	added := f.photo(t)
+	// The previews change while the picture of a third photo is at the model.
+	photos = append(photos, f.photo(t))
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	run := f.start(t)
-	if summary, err := f.embedder.RunOnce(t.Context(), 1); err != nil || summary != (EmbeddingSummary{Claimed: 1, Succeeded: 1, Reused: 2}) {
-		t.Fatalf("start of the run = %+v, %v", summary, err)
-	}
-	makeAll()
 	f.meanwhile = makeAll
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1})
-	f.expectRun(t, run.ID, search.RunReady, 3, 2, 0, 0)
-	if len(f.pictures) != 3 {
-		t.Fatalf("the model got %d pictures of three photos", len(f.pictures))
-	}
-
-	// The automatic index sees no change either, and a new index asks for nothing.
-	f.keepUp(t, run)
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1, Reused: 3})
+	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.meanwhile = func() {}
 	makeAll()
-	f.letUpkeepLook(t)
 	f.embed(t, EmbeddingSummary{})
-	if state := f.upkeepState(t); state != "watching" {
-		t.Fatalf("after new previews the automatic index is %s", state)
-	}
-	f.start(t)
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1, Reused: 3})
-	f.expectFound(t, append(old, added)...)
+	f.expectFound(t, photos...)
 	if len(f.pictures) != 3 {
 		t.Fatalf("the model got %d pictures of three photos", len(f.pictures))
 	}
 }
 
-func TestAPhotoWithoutAPreviewWaitsAndGoesOn(t *testing.T) {
+func TestAPhotoWhoseFileIsGoneGetsANewPreviewFirst(t *testing.T) {
 	f := newSearchFixture(t)
-	photo := f.unseenPhoto(t)
-	run := f.start(t)
-	f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 1, Waiting: 1})
-	for range 5 {
-		f.embed(t, EmbeddingSummary{})
-	}
+	photo := f.photo(t)
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	// The file disappears before the vector is made. The preview is made again.
 	for _, file := range f.files(t) {
 		if err := os.Remove(file); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f.embed(t, EmbeddingSummary{Claimed: 1, Waiting: 1})
+	f.embed(t, EmbeddingSummary{Skipped: 1})
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	f.embed(t, EmbeddingSummary{Claimed: 1, Succeeded: 1})
-	f.expectRun(t, run.ID, search.RunReady, 1, 0, 0, 0)
+	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.expectFound(t, photo)
-	var failures int
-	if err := f.pool.QueryRow(t.Context(), `SELECT max(failure_count) FROM carlina.jobs`).Scan(&failures); err != nil || failures != 0 {
-		t.Fatalf("waiting used up %d attempts, %v", failures, err)
-	}
 }
 
 func TestAPhotoWhosePreviewFailedIsFoundOnceItHasOne(t *testing.T) {
@@ -295,33 +207,19 @@ func TestAPhotoWhosePreviewFailedIsFoundOnceItHasOne(t *testing.T) {
 	good := f.photo(t)
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 	bad := f.photo(t)
-	run := f.start(t)
-	f.embed(t, EmbeddingSummary{Claimed: 3, Succeeded: 2, Waiting: 1})
 	f.before = func(context.Context) error {
 		return &media.RenderError{Code: "media.preview_decode", Message: "the photo is damaged"}
 	}
 	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
-	f.embed(t, EmbeddingSummary{Claimed: 1, Dead: 1})
-	f.expectRun(t, run.ID, search.RunReadyPartial, 1, 0, 1, 0)
-
-	// It does not start run after run as long as nothing has changed.
-	f.keepUp(t, run)
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 1, Reused: 1, Dead: 1})
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{})
-	if state := f.upkeepState(t); state != "watching" {
-		t.Fatalf("with a damaged photo the automatic index is %s", state)
-	}
+	f.embed(t, EmbeddingSummary{Embedded: 1})
+	// Nobody waits for it for ever.
+	f.expectProgress(t, search.Progress{Ready: 1})
 	f.before = func(context.Context) error { return nil }
 	if err := f.previews.RetryFailed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{})
-	f.letUpkeepLook(t)
-	f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 2, Reused: 1})
+	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.expectFound(t, good, bad)
 }
 
@@ -340,11 +238,9 @@ func TestNoVectorForAPhotoThatChangedMeanwhile(t *testing.T) {
 			photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: digestOf("original"), Bytes: 8, Width: 3, Height: 2})
 			testsupport.WritePreviewFile(t, f.root, f.AddPreview(t, photo, "medium"), "medium")
 			f.meanwhile = func() { change(t, f, photo) }
-			run := f.start(t)
-			f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 2})
-			f.expectRun(t, run.ID, search.RunFailed, 0, 0, 0, 1)
+			f.embed(t, EmbeddingSummary{Skipped: 1})
 			var vectors int
-			if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.embedding_facts`).Scan(&vectors); err != nil || vectors != 0 || len(f.pictures) != 1 {
+			if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.photo_vectors`).Scan(&vectors); err != nil || vectors != 0 || len(f.pictures) != 1 {
 				t.Fatalf("%d vectors after %d pictures, %v", vectors, len(f.pictures), err)
 			}
 		})

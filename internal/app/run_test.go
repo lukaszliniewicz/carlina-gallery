@@ -174,7 +174,7 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 		"sourcemutation.NewRepository(pool, jobRepository)",
 		"SourceMutation:",
 		"var searchResultService search.ResultScopeService",
-		"search.NewResultScopeRepository(pool, searchRepository",
+		"search.NewResultScopeRepository(pool, aiSettings",
 		"SearchResults:      searchResultService",
 		"runSearchResultCleanupLoop(resultCleanupContext, searchResultService",
 		"var retentionService retention.Service",

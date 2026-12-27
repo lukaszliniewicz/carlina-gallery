@@ -110,7 +110,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var searchResultScopes api.SearchResultScopeResolver
 	var searchResultPool api.SearchResultTransactionPool
 	var searchResultCatalog api.SearchResultTimelineCatalog
-	var embeddingAdministration search.AdministrationService
+	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var uploadService upload.Service
 	var captureTimezoneService capturetime.Service
@@ -304,7 +304,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if analysisErr != nil {
 			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
 		}
-		resultRepository, resultErr := search.NewResultScopeRepository(pool, searchRepository, aiSettings)
+		resultRepository, resultErr := search.NewResultScopeRepository(pool, aiSettings)
 		if resultErr != nil {
 			return fmt.Errorf("prepare Search result repository: %w", resultErr)
 		}
@@ -312,7 +312,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultScopes = resultRepository
 		searchResultPool = pool
 		searchResultCatalog = browserCatalog
-		embeddingAdministration = searchRepository
+		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
 		nextcloudSettings = chosenNextcloud
 		nextcloudServers, nextcloudErr := nextcloud.NewServers(chosenNextcloud, cfg.NextcloudRequestTimeout)
@@ -451,7 +451,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			Gallery:            galleryService,
 			SearchResults:      searchResultService,
 			SearchResultScopes: searchResultScopes, SearchResultPool: searchResultPool,
-			SearchResultCatalog: searchResultCatalog, EmbeddingAdmin: embeddingAdministration,
+			SearchResultCatalog: searchResultCatalog, LibrarySearch: librarySearch,
 
 			AISettings: aiSettings,
 
@@ -614,9 +614,8 @@ type managedPurgeConfirmationCleaner interface {
 
 const managedPurgeCleanupBatchSize = 256
 
-// runSearchResultCleanupLoop drains expired private Search result scopes in
-// bounded batches. Search result scopes are created only with an active
-// embedding runtime, so the loop is started only when that service is wired.
+// runSearchResultCleanupLoop removes the search results of sessions that have
+// ended, in bounded batches.
 func runSearchResultCleanupLoop(ctx context.Context, cleaner searchResultScopeCleaner,
 	interval time.Duration, logger *slog.Logger,
 ) {

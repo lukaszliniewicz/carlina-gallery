@@ -79,21 +79,14 @@ func TestSearchOptionsDeduplicateLibraries(t *testing.T) {
 	}
 }
 
-func TestProviderConfigDigestIsWirePrivate(t *testing.T) {
-	t.Parallel()
-	digest := strings.Repeat("a", 64)
-	spaceDocument, err := json.Marshal(Space{ID: "space", ProviderConfigDigest: digest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runDocument, err := json.Marshal(Run{ID: "run", Space: Space{ProviderConfigDigest: digest}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(spaceDocument), digest) || strings.Contains(string(runDocument), digest) ||
-		strings.Contains(string(spaceDocument), "provider_config_digest") ||
-		strings.Contains(string(runDocument), "provider_config_digest") {
-		t.Fatalf("provider config digest escaped JSON: space=%s run=%s", spaceDocument, runDocument)
+// A model that is not the search service of the gallery counts as external, also
+// when somebody forgets to say so.
+func TestOtherProvidersAreExternal(t *testing.T) {
+	for _, kind := range []ProviderKind{ProviderVertex, ProviderLlamaCPP, ProviderOpenAIMultimodal} {
+		definition, err := normalizeProviderDefinition(ProviderDefinition{Key: "synthetic", Kind: kind, DisplayName: "Synthetic", ConfigDigest: strings.Repeat("a", 64)})
+		if err != nil || !definition.RequiresDisclosure {
+			t.Errorf("%s = %+v, %v", kind, definition, err)
+		}
 	}
 }
 
