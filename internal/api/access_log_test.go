@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
@@ -47,5 +48,19 @@ func TestARequestTheBrowserGaveUpIsNoServerError(t *testing.T) {
 				t.Errorf("log = %s, want %q and never %q", text, test.want, test.never)
 			}
 		})
+	}
+}
+
+func TestTheAddressOfTheDatabaseStaysOutOfTheLog(t *testing.T) {
+	t.Parallel()
+	_, err := pgconn.Connect(t.Context(), "postgres://somebody@127.0.0.1:1/private?connect_timeout=1")
+	if err == nil || !strings.Contains(err.Error(), "somebody") {
+		t.Fatalf("connection error = %v", err)
+	}
+	var log bytes.Buffer
+	slog.New(errorFilter{slog.NewTextHandler(&log, nil)}).Error("read something", "request_id", "one", "error", fmt.Errorf("read: %w", err))
+	if text := log.String(); !strings.Contains(text, "the database cannot be reached") || !strings.Contains(text, "request_id=one") ||
+		strings.Contains(text, "somebody") || strings.Contains(text, "127.0.0.1") {
+		t.Fatalf("log = %s", text)
 	}
 }

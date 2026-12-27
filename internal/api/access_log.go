@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // statusClientClosedRequest is what the log shows for a request that the
@@ -34,19 +36,27 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-// withoutCancellations leaves out errors that only say that a request was
-// given up. Nothing is wrong then, and nobody waits for the answer.
-type withoutCancellations struct{ slog.Handler }
+// errorFilter leaves out errors that only say that a request was given up.
+// Nothing is wrong then, and nobody waits for the answer. It also keeps the
+// address of the database and the name used there out of the log.
+type errorFilter struct{ slog.Handler }
 
-func (handler withoutCancellations) Handle(ctx context.Context, record slog.Record) error {
+func (handler errorFilter) Handle(ctx context.Context, record slog.Record) error {
 	cancelled := false
+	filtered := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
 	record.Attrs(func(attribute slog.Attr) bool {
-		err, ok := attribute.Value.Any().(error)
-		cancelled = ok && errors.Is(err, context.Canceled)
-		return !cancelled
+		if err, ok := attribute.Value.Any().(error); ok {
+			cancelled = cancelled || errors.Is(err, context.Canceled)
+			var connection *pgconn.ConnectError
+			if errors.As(err, &connection) {
+				attribute = slog.String(attribute.Key, "the database cannot be reached")
+			}
+		}
+		filtered.AddAttrs(attribute)
+		return true
 	})
 	if cancelled {
 		return nil
 	}
-	return handler.Handler.Handle(ctx, record)
+	return handler.Handler.Handle(ctx, filtered)
 }

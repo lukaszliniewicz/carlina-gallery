@@ -151,7 +151,7 @@ func New(dependencies Dependencies) http.Handler {
 	if dependencies.Logger == nil {
 		dependencies.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
-	dependencies.Logger = slog.New(withoutCancellations{dependencies.Logger.Handler()})
+	dependencies.Logger = slog.New(errorFilter{dependencies.Logger.Handler()})
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
 	}
