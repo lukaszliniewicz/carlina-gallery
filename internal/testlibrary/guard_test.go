@@ -74,6 +74,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		}, 3},
 		{"photos of an album in its own order", 45000, list(photolist.Query{Limit: 200, Sort: "album", Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
 		{"photos of an album", 45000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
+		{"photos of a smart album", 15000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("smart album", 5))}), 200},
 		{"photos with a tag or one below it", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos of a rare camera and four stars", 75000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"camera":"X-T4"},{"rating":{"min":4}}]}`)}), 200},
@@ -135,10 +136,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 				sourcemutation.TrashOptions{})
 			return len(page.Items), err
 		}, 60},
-		{"list of albums", 12000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		{"list of albums", 55000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			albums, err := photolist.New(pool).Albums(ctx, user)
 			return len(albums), err
-		}, 40},
+		}, 45},
 		{"previews for a page of photos", 4500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
 			if err != nil {

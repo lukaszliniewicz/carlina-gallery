@@ -23,7 +23,7 @@ type stubAlbums struct {
 }
 
 func (stub *stubAlbums) Create(_ context.Context, _ string, album albums.New) (string, error) {
-	stub.last = fmt.Sprintf("create %+v", album)
+	stub.last = fmt.Sprintf("create %s in %s, private %t, %s", album.Name, album.Library, album.Private, album.Selection)
 	return "new", stub.err
 }
 
@@ -55,7 +55,8 @@ func TestAlbumsAreChangedAsAsked(t *testing.T) {
 	t.Parallel()
 	const album = `{"id":"%s","name":"Holiday","description":"","library":"","private":false,"smart":false,"order":"","photos":0,"cover":[],"may":{"change":false,"hide":false}}` + "\n"
 	for _, test := range []struct{ method, address, body, want, answer string }{
-		{"POST", "/api/v1/albums", `{"name":"Holiday","library":"l","private":true}`, "create {Name:Holiday Library:l Private:true}", fmt.Sprintf(album, "new")},
+		{"POST", "/api/v1/albums", `{"name":"Holiday","library":"l","private":true}`, "create Holiday in l, private true, ", fmt.Sprintf(album, "new")},
+		{"POST", "/api/v1/albums", `{"name":"Trees","library":"l","selection":{"tag":"t"}}`, `create Trees in l, private false, {"tag":"t"}`, fmt.Sprintf(album, "new")},
 		{"PATCH", "/api/v1/albums/1", `{"name":"Sea","order":"hand","private":false}`, `change 1 "Sea" - "hand" - private false`, fmt.Sprintf(album, "1")},
 		{"PATCH", "/api/v1/albums/1", `{"description":"","cover":"p"}`, `change 1 - "" - "p"`, fmt.Sprintf(album, "1")},
 		{"PATCH", "/api/v1/albums/1", `{"cover":null}`, `change 1 - - - ""`, fmt.Sprintf(album, "1")},

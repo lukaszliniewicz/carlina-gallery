@@ -2,6 +2,7 @@ package photolist
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -39,7 +40,17 @@ type search struct {
 	// missing are the conditions about something that is gone, or that this person
 	// may not see. They match nothing.
 	missing []map[string]string
+	// smart are the smart albums in the selection, and those that they are made of.
+	smart []string
+	// private says that an album in the selection is private.
+	private bool
 }
+
+// maximumSmart keeps albums of albums of albums from becoming endless.
+const (
+	maximumSmart = 50
+	errManySmart = InputError("the albums in this selection are made of too many others")
+)
 
 func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection Selection) (*search, error) {
 	rows, _ := transaction.Query(ctx, `
@@ -65,13 +76,20 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 		search.where += " AND photo.trashed_at IS NULL"
 	}
 	if selection.matches != nil {
-		matches, err := selection.matches(ctx, search)
-		if err != nil {
-			return nil, err
-		}
-		search.where += " AND (" + matches + ")"
+		return search.and(ctx, selection.matches)
 	}
 	return search, nil
+}
+
+// and returns a search for those of the photos that also meet a condition.
+func (search search) and(ctx context.Context, matches condition) (*search, error) {
+	search.arguments = slices.Clone(search.arguments)
+	sql, err := matches(ctx, &search)
+	if err != nil {
+		return nil, err
+	}
+	search.where += " AND (" + sql + ")"
+	return &search, nil
 }
 
 // query always plans anew, because the best plan depends on the arguments.
@@ -148,14 +166,40 @@ func (search *search) folder(ctx context.Context, id string, subfolders bool) (s
 }
 
 func (search *search) album(ctx context.Context, id string) (string, error) {
-	albums, err := search.ids(ctx, `
-		SELECT album.album_id::text FROM carlina.albums AS album
+	var library string
+	var private bool
+	var selection *string
+	err := search.transaction.QueryRow(ctx, `
+		SELECT album.library_id::text, album.private, album.selection::text FROM carlina.albums AS album
 		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $3::uuid
-		WHERE album.album_id = $1::uuid AND album.library_id = ANY($2::uuid[]) AND `+VisibleAlbumSQL, id, search.libraries(), search.userID)
-	if err != nil || len(albums) == 0 {
-		return search.gone("album", id), err
+		WHERE album.album_id = $1::uuid AND album.library_id = ANY($2::uuid[]) AND `+VisibleAlbumSQL, id, search.libraries(), search.userID).
+		Scan(&library, &private, &selection)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return search.gone("album", id), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read what a selection names: %w", err)
+	}
+	search.private = search.private || private
+	if selection != nil {
+		return smartAlbum(id, library, *selection)(ctx, search)
 	}
 	return exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = "+search.argument(id)+"::uuid"), nil
+}
+
+// smartAlbum finds the photos of an album by its selection.
+func smartAlbum(id, library, text string) condition {
+	return func(ctx context.Context, search *search) (string, error) {
+		if search.smart = append(search.smart, id); len(search.smart) > maximumSmart {
+			return "", errManySmart
+		}
+		selection, err := ParseSelection(text)
+		if err != nil {
+			return "", err
+		}
+		matches, err := selection.matches(ctx, search)
+		return search.of(func(origin origin) bool { return origin.LibraryID == library }) + " AND (" + matches + ")", err
+	}
 }
 
 // tag finds the photos with a tag, and with all others of the same name.

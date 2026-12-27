@@ -58,6 +58,8 @@ type thing struct {
 	keys []string
 	// known says that this person may know the name also without a photo.
 	known bool
+	// smart says that the SQL of the kind does not know the photos.
+	smart bool
 }
 
 // kinds are in the order in which equally good suggestions come.
@@ -192,7 +194,7 @@ func (search *search) candidates(ctx context.Context, text, wanted string) ([]ca
 		if text == "" && one.often >= len(sample) {
 			return true // what all photos have in common helps nobody
 		}
-		return one.often == 0 && (text == "" || len(sample) < sampleSize)
+		return one.often == 0 && !one.smart && (text == "" || len(sample) < sampleSize)
 	})
 	slices.SortStableFunc(found, func(a, b candidate) int { return cmp.Compare(b.often, a.often) })
 	if text == "" {
@@ -243,7 +245,7 @@ func (search *search) often(ctx context.Context, kind kind, photos []string) (ma
 }
 
 // count returns how many photos also meet a condition, up to a limit.
-func (search search) count(ctx context.Context, condition any, limit int) (int, error) {
+func (search *search) count(ctx context.Context, condition any, limit int) (int, error) {
 	text, err := json.Marshal(condition)
 	if err != nil {
 		return 0, err
@@ -252,25 +254,24 @@ func (search search) count(ctx context.Context, condition any, limit int) (int, 
 	if err != nil {
 		return 0, err
 	}
-	search.arguments = slices.Clone(search.arguments)
-	matches, err := selection.matches(ctx, &search)
+	some, err := search.and(ctx, selection.matches)
 	if err != nil {
 		return 0, err
 	}
-	rows, _ := search.query(ctx, fmt.Sprintf(`
-		SELECT count(*) FROM (SELECT FROM carlina.listed_photos AS photo WHERE %s AND (%s) LIMIT %d) AS found`, search.where, matches, limit))
+	rows, _ := some.query(ctx, fmt.Sprintf(`
+		SELECT count(*) FROM (SELECT FROM carlina.listed_photos AS photo WHERE %s LIMIT %d) AS found`, some.where, limit))
 	return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int])
 }
 
-// things reads things from rows with an ID, a label, and whether the name is known.
+// things reads things from rows with an ID, a label, known and smart.
 // The condition is {condition: ID}.
 func (search *search) things(ctx context.Context, condition, sql string, arguments ...any) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, sql, arguments...)
 	var things []thing
 	var id, label string
-	var known bool
-	_, err := pgx.ForEachRow(rows, []any{&id, &label, &known}, func() error {
-		things = append(things, thing{label, placenames.Searchable(label), map[string]any{condition: id}, []string{id}, known})
+	var known, smart bool
+	_, err := pgx.ForEachRow(rows, []any{&id, &label, &known, &smart}, func() error {
+		things = append(things, thing{label, placenames.Searchable(label), map[string]any{condition: id}, []string{id}, known, smart})
 		return nil
 	})
 	return things, err
@@ -287,7 +288,7 @@ func (search *search) tags(ctx context.Context) ([]thing, error) {
 	var name string
 	var known bool
 	_, err := pgx.ForEachRow(rows, []any{&ids, &name, &known}, func() error {
-		things = append(things, thing{name, placenames.Searchable(name), map[string]any{"tag": ids[0]}, slices.Clone(ids), known})
+		things = append(things, thing{name, placenames.Searchable(name), map[string]any{"tag": ids[0]}, slices.Clone(ids), known, false})
 		return nil
 	})
 	return things, err
@@ -295,13 +296,13 @@ func (search *search) tags(ctx context.Context) ([]thing, error) {
 
 func (search *search) people(ctx context.Context) ([]thing, error) {
 	return search.things(ctx, "uploader", `
-		SELECT user_id::text, display_name, FALSE FROM carlina.users
+		SELECT user_id::text, display_name, FALSE, FALSE FROM carlina.users
 		WHERE user_id IN (SELECT user_id FROM carlina.library_memberships WHERE library_id = ANY($1::uuid[])) ORDER BY 2, 1`, search.libraries())
 }
 
 func (search *search) albums(ctx context.Context) ([]thing, error) {
 	return search.things(ctx, "album", `
-		SELECT album.album_id::text, album.name, `+MayChangeAlbumSQL+` FROM carlina.albums AS album
+		SELECT album.album_id::text, album.name, `+MayChangeAlbumSQL+`, album.selection IS NOT NULL FROM carlina.albums AS album
 		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
 		WHERE album.library_id = ANY($1::uuid[]) AND `+VisibleAlbumSQL+` ORDER BY 2, 1`, search.libraries(), search.userID)
 }

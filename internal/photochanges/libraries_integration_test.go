@@ -3,6 +3,8 @@
 package photochanges_test
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,6 +47,51 @@ func TestPhotosOfTwoLibraries(t *testing.T) {
 	if result := f.apply(f.owner, `{"add_to_album":"`+album+`"}`, both...); result.Changed != 1 || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: there, Reason: photochanges.NotAllowed}}) {
 		t.Errorf("an album is of one library: %+v", result)
 	}
+}
+
+// Photos come into a smart album by themselves. If its conditions name something
+// that is gone, nobody can say any more which photos it means.
+func TestTheSelectionOfASmartAlbum(t *testing.T) {
+	f := open(t)
+	photo := f.AddPhoto(t, testsupport.Original{Name: "a.jpg"}).AssetID
+	f.AddPhoto(t, testsupport.Original{Name: "b.jpg"})
+	repository := albums.NewRepository(f.pool)
+	ordinary, err := repository.Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.apply(f.owner, `{"add_to_album":"`+ordinary+`"}`, photo)
+	smart, err := repository.Create(t.Context(), f.UserID, albums.New{Name: "The rest", Library: f.LibraryID, Selection: json.RawMessage(`{"not":{"album":"` + ordinary + `"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{`{"add_to_album":"` + smart + `"}`, `{"remove_from_album":"` + smart + `"}`} {
+		if _, err := f.try(f.owner, change, photo); !isInput(err) {
+			t.Errorf("%s: %v", change, err)
+		}
+	}
+	mark := func(photos int) (photochanges.Result, error) {
+		change, err := photochanges.Parse([]byte(`{"favourite":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		which := photolist.Which{Selection: json.RawMessage(`{"album":"` + smart + `"}`), Expected: &photos}
+		return f.service.Apply(t.Context(), f.owner, which, change, func(photochanges.Progress) {})
+	}
+	if result, err := mark(1); err != nil || result.Changed != 1 {
+		t.Errorf("%+v, %v", result, err)
+	}
+	if err := repository.Delete(t.Context(), f.UserID, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := mark(2); !isInput(err) {
+		t.Errorf("its condition is gone: %+v, %v", result, err)
+	}
+}
+
+func isInput(err error) bool {
+	_, isInput := errors.AsType[photolist.InputError](err)
+	return isInput
 }
 
 // A photo has one tag for what it is: a photo, a drawing and so on.

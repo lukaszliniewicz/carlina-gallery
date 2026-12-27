@@ -25,14 +25,15 @@ type Details struct {
 	Camera      *Camera   `json:"camera,omitempty"`
 	File        File      `json:"file"`
 	// Caption is what a person wrote, or else what the file says.
-	Caption          string       `json:"caption,omitempty"`
-	Description      *Description `json:"description,omitempty"`
-	Tags             []Tag        `json:"tags"`
-	Albums           []AlbumName  `json:"albums"`
-	LibraryFavourite bool         `json:"library_favourite"`
-	AddedBy          string       `json:"added_by,omitempty"`
-	May              May          `json:"may"`
-	Trashed          *Trashed     `json:"trashed,omitempty"`
+	Caption     string       `json:"caption,omitempty"`
+	Description *Description `json:"description,omitempty"`
+	Tags        []Tag        `json:"tags"`
+	// Albums has no smart ones. They come and go by themselves.
+	Albums           []AlbumName `json:"albums"`
+	LibraryFavourite bool        `json:"library_favourite"`
+	AddedBy          string      `json:"added_by,omitempty"`
+	May              May         `json:"may"`
+	Trashed          *Trashed    `json:"trashed,omitempty"`
 }
 
 type Trashed struct {

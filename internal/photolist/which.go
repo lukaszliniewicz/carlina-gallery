@@ -72,6 +72,9 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 		if err != nil {
 			return err
 		}
+		if len(search.missing) > 0 { // {"not": …} would now mean more photos than before
+			return InputError("something that the selection names is gone, so nothing has changed")
+		}
 		rows, _ := search.query(ctx, `
 			SELECT photo.asset_id::text FROM carlina.listed_photos AS photo WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
 		if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {

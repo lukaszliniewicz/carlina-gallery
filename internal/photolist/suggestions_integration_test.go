@@ -87,6 +87,9 @@ func TestSuggestions(t *testing.T) {
 			INSERT INTO carlina.album_photos (album_id, asset_id, position) SELECT album_id, $5::uuid, 1 FROM album WHERE $4 <> 'Empty'`,
 			gallery.LibraryID, gallery.UserID, private, name, photos[1].AssetID)
 	}
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.albums (library_id, created_by, private, name, selection) VALUES ($1::uuid, $2::uuid, FALSE, 'Zoom', '{"camera": "Canon EOS 5D"}')`,
+		gallery.LibraryID, gallery.UserID)
 	person := ""
 	if err := pool.QueryRow(t.Context(), `SELECT display_name FROM carlina.users WHERE user_id = $1::uuid`, gallery.UserID).Scan(&person); err != nil {
 		t.Fatal(err)
@@ -111,6 +114,8 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "august", "", "", ""},
 		{viewer, person, "", "", "person " + person + " 1"},
 		{viewer, "empty", "", "", ""},
+		{viewer, "zoom", "", "", "album Zoom 2"},
+		{viewer, "", "album", "", "album Seaside 1, album Zoom 2"},
 		{viewer, "seagull", "", "", ""},
 		{viewer, "%", "", "", ""},
 		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},

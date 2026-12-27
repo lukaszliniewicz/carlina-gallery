@@ -34,7 +34,7 @@ func (err InputError) Error() string { return string(err) }
 //	{"library": ID}
 //	{"source": ID}, or "gallery", "nextcloud" or "server" for a kind of source
 //	{"folder": ID, "subfolders": true}
-//	{"album": ID}
+//	{"album": ID}, which for a smart album means its selection
 //	{"tag": ID, "below": true, "from": "people" or "ai"}
 //	{"taken": "2024", "2024-07" or "2024-07-19"}, or {"from": "2024-07-19T14:00:00", "before": …}
 //	{"added": the same, by the clock of UTC}
@@ -53,6 +53,9 @@ type Selection struct {
 	matches condition
 	// trash says that there is a condition about the trash.
 	trash bool
+	// mine says that there is a condition about the favourites or the stars of the
+	// person who asks, so that everybody gets other photos.
+	mine bool
 	// album is the one album whose photos these are, or some of them.
 	album string
 }
@@ -79,7 +82,7 @@ func ParseSelection(text string) (Selection, error) {
 		All []part
 	}
 	_ = json.Unmarshal([]byte(text), &parts) // it was valid just now
-	selection := Selection{matches: matches, trash: parser.trash}
+	selection := Selection{matches: matches, trash: parser.trash, mine: parser.mine}
 	for _, part := range append(parts.All, parts.part) {
 		if part.Album != "" && selection.album != "" {
 			selection.album = ""
@@ -102,8 +105,8 @@ func (selection Selection) fits(sort string) error {
 }
 
 type parser struct {
-	conditions int
-	trash      bool
+	conditions  int
+	trash, mine bool
 }
 
 func (parser *parser) count(more int) error {
@@ -194,9 +197,9 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "uploader":
 		return withID(given, name, (*search).uploader)
 	case "favourite":
-		return favourite(given)
+		return parser.favourite(given)
 	case "rating":
-		return rating(given)
+		return parser.rating(given)
 	case "name":
 		return parser.withText(given, name, func(search *search, _ context.Context, text string) (string, error) {
 			parts := words(text)
@@ -387,7 +390,7 @@ func format(given fields) (condition, error) {
 	}, nil
 }
 
-func favourite(given fields) (condition, error) {
+func (parser *parser) favourite(given fields) (condition, error) {
 	var of string
 	if err := given.take("favourite", &of); err != nil {
 		return nil, err
@@ -395,6 +398,7 @@ func favourite(given fields) (condition, error) {
 	if of != "mine" && of != "library" {
 		return nil, wrongValue("favourite")
 	}
+	parser.mine = parser.mine || of == "mine"
 	return func(_ context.Context, search *search) (string, error) {
 		if of == "mine" {
 			return search.mine("mine.favorite"), nil
@@ -403,7 +407,7 @@ func favourite(given fields) (condition, error) {
 	}, nil
 }
 
-func rating(given fields) (condition, error) {
+func (parser *parser) rating(given fields) (condition, error) {
 	var value struct {
 		Min int
 		Of  string
@@ -414,6 +418,7 @@ func rating(given fields) (condition, error) {
 	if value.Min < 1 || value.Min > 5 || value.Of != "" && value.Of != "mine" && value.Of != "library" {
 		return nil, wrongValue("rating")
 	}
+	parser.mine = parser.mine || value.Of == "mine"
 	return func(_ context.Context, search *search) (string, error) {
 		stars := fmt.Sprintf(" >= %d", value.Min)
 		if value.Of == "mine" {
