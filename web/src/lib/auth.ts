@@ -62,18 +62,8 @@ export type PublicConfig = {
   location_authority_enabled?: boolean;
   /** Optional until the schema-56 historical image-preparation API is enabled. */
   taxonomy_tags_enabled: boolean;
-  /** Optional for rolling compatibility; absent on pre-album servers. */
-  albums_enabled?: boolean;
-  /** Optional for rolling compatibility; absent/false keeps album reads on v1. */
-  album_covers_enabled?: boolean;
-  /** Optional for rolling compatibility; absent/false keeps album reads on v1/v2. */
-  album_captions_enabled?: boolean;
-  /** Optional for rolling compatibility; absent/false hides album reorder controls. */
-  album_reorder_enabled?: boolean;
   /** Optional for rolling compatibility; absent means private preferences are unavailable. */
   preferences_enabled?: boolean;
-  /** Optional until the persisted smart-album API is enabled on the server. */
-  smart_albums_enabled?: boolean;
   /** Optional until collaborative library preference assertions are enabled. */
   library_preferences_enabled?: boolean;
   /** Optional until managed-original trash/restore is enabled. */
@@ -162,12 +152,7 @@ export async function getPublicConfig(fetcher: Fetcher = fetch): Promise<PublicC
   return {
     ...payload,
     taxonomy_tags_enabled: payload.taxonomy_tags_enabled === true,
-    albums_enabled: payload.albums_enabled === true,
-    album_covers_enabled: payload.album_covers_enabled === true,
-    album_captions_enabled: payload.album_captions_enabled === true,
-    album_reorder_enabled: payload.album_reorder_enabled === true,
     preferences_enabled: payload.preferences_enabled === true,
-    smart_albums_enabled: payload.smart_albums_enabled === true,
     library_preferences_enabled: payload.library_preferences_enabled === true,
     source_mutation_enabled: payload.source_mutation_enabled === true,
     source_mutation_batches_enabled: payload.source_mutation_batches_enabled === true,
@@ -190,12 +175,7 @@ export function isPublicConfig(value: unknown): value is PublicConfig {
   ];
   if (!requiredBooleans.every((key) => typeof candidate[key] === 'boolean')) return false;
   if (candidate.taxonomy_tags_enabled !== undefined && typeof candidate.taxonomy_tags_enabled !== 'boolean') return false;
-  if (candidate.albums_enabled !== undefined && typeof candidate.albums_enabled !== 'boolean') return false;
-  if (candidate.album_covers_enabled !== undefined && typeof candidate.album_covers_enabled !== 'boolean') return false;
-  if (candidate.album_captions_enabled !== undefined && typeof candidate.album_captions_enabled !== 'boolean') return false;
-  if (candidate.album_reorder_enabled !== undefined && typeof candidate.album_reorder_enabled !== 'boolean') return false;
   if (candidate.preferences_enabled !== undefined && typeof candidate.preferences_enabled !== 'boolean') return false;
-  if (candidate.smart_albums_enabled !== undefined && typeof candidate.smart_albums_enabled !== 'boolean') return false;
   if (candidate.library_preferences_enabled !== undefined && typeof candidate.library_preferences_enabled !== 'boolean') return false;
   if (candidate.source_mutation_enabled !== undefined && typeof candidate.source_mutation_enabled !== 'boolean') return false;
   if (candidate.source_mutation_batches_enabled !== undefined && typeof candidate.source_mutation_batches_enabled !== 'boolean') return false;

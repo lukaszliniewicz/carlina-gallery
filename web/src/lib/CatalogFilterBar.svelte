@@ -26,10 +26,8 @@
     libraryPreferencesEnabled = false,
     taxonomyTagsEnabled = false,
     taxonomyLibraries = [],
-    albumSelected = false,
     onapply,
     onreset,
-    onremovealbum = () => {}
   }: {
     filter?: CatalogFilter;
     disabled?: boolean;
@@ -39,10 +37,8 @@
     libraryPreferencesEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     taxonomyLibraries?: CatalogFilterLibrary[];
-    albumSelected?: boolean;
     onapply: (filter: CatalogFilter) => void;
     onreset: () => void;
-    onremovealbum?: () => void;
   } = $props();
 
   let input = $state<CatalogFilterInput>(catalogFilterInputFromFilter({}));
@@ -265,13 +261,6 @@
 </script>
 
 <div class="catalog-filter-bar" role="group" aria-label="Catalog filters">
-  {#if albumSelected}
-    <div class="catalog-album-chip" aria-label="Selected album filter">
-      <span>Selected album</span>
-      <button type="button" class="quiet-action" onclick={onremovealbum} aria-label="Remove selected album" disabled={disabled}>Remove</button>
-    </div>
-  {/if}
-
   {#if !tagPickerOnly}<div class="catalog-filter-fields">
     <label class="catalog-filter-search">
       <span>Search photos</span>
@@ -454,21 +443,6 @@
     display: grid;
     grid-template-columns: minmax(190px, 2fr) repeat(3, minmax(0, 1fr));
     gap: 10px;
-  }
-
-  .catalog-album-chip {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--purple) 34%, var(--line));
-    border-radius: 9px;
-    color: var(--purple-deep);
-    background: var(--purple-soft);
-    font-size: 10px;
-    font-weight: 700;
   }
 
   .catalog-tag-filters {

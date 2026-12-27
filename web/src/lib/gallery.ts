@@ -1,6 +1,6 @@
 import { APIError } from './auth';
 import type { Previews } from './previews.svelte';
-import { isCatalogSort, normalizeAlbumID, normalizeCatalogFilter, type CatalogExpression, type CatalogFilter, type CatalogSort } from './catalog-query';
+import { isCatalogSort, normalizeCatalogFilter, type CatalogExpression, type CatalogFilter, type CatalogSort } from './catalog-query';
 
 export type CaptureProvenance = 'correction' | 'camera' | 'name' | 'file';
 
@@ -33,7 +33,6 @@ export type TimelinePage = {
 
 export type TimelineQuery = {
   libraryIDs?: string[];
-  albumID?: string;
   folder?: { id: string; subfolders: boolean };
   expression?: CatalogExpression;
   text?: string;
@@ -121,7 +120,6 @@ const allOf = (conditions: Condition[]): Condition => conditions.length === 1 ? 
 function timelineConditions(query: TimelineQuery, filter: CatalogFilter): Condition[] {
   return [
     ...(query.libraryIDs?.length ? [{ any: query.libraryIDs.map((library) => ({ library })) }] : []),
-    ...(query.albumID ? [{ album: query.albumID }] : []),
     ...(query.folder ? [{ folder: query.folder.id, subfolders: query.folder.subfolders }] : []),
     ...(query.sourceKind ? [{ source: listSources[query.sourceKind] }] : []),
     ...(query.location ? [{ located: query.location === 'present' }] : []),
@@ -201,12 +199,7 @@ export async function getTimeline(
     expression: query.expression
   });
   if ('error' in normalizedFilter) throw new Error(normalizedFilter.error);
-  const albumID = query.albumID === undefined ? undefined : normalizeAlbumID(query.albumID);
-  if (query.albumID !== undefined && !albumID) throw new Error('Album identity must be a valid UUID.');
-  if (albumID && normalizedFilter.filter.expression) {
-    throw new Error('Boolean expression cannot be combined with this catalog context.');
-  }
-  const conditions = timelineConditions({ ...query, albumID }, normalizedFilter.filter);
+  const conditions = timelineConditions(query, normalizedFilter.filter);
   const parameters = new URLSearchParams();
   if (conditions.length) parameters.set('selection', JSON.stringify(allOf(conditions)));
   if (query.sort) parameters.set('sort', listSorts[query.sort]);

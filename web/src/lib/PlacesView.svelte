@@ -50,10 +50,6 @@
     locationAuthorityEnabled = false,
     taxonomyTagsEnabled = false,
     tagEditableLibraryIDs = [],
-    albumsEnabled = false,
-    albumCoversEnabled = false,
-    albumCaptionsEnabled = false,
-    albumWriteLibraryIDs = [],
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
@@ -63,7 +59,6 @@
     onpreferencechange = () => {},
     onlibrarypreferencechange = () => {},
     onsourcemutationchange = () => {},
-    onalbummembershipchange = () => {},
     ondynamicmembershipchange = () => {},
     onbrowsetimeline = () => {},
     restoreCamera = null,
@@ -80,10 +75,6 @@
     locationAuthorityEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     tagEditableLibraryIDs?: string[];
-    albumsEnabled?: boolean;
-    albumCoversEnabled?: boolean;
-    albumCaptionsEnabled?: boolean;
-    albumWriteLibraryIDs?: string[];
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
@@ -93,7 +84,6 @@
     onpreferencechange?: () => void;
     onlibrarypreferencechange?: () => void;
     onsourcemutationchange?: () => void;
-    onalbummembershipchange?: () => void;
     ondynamicmembershipchange?: () => void;
     onbrowsetimeline?: (resultID: string, cameraSnapshot: PlacesCameraSnapshot) => void;
     restoreCamera?: PlacesCameraSnapshot | null;
@@ -930,10 +920,6 @@
     {locationAuthorityEnabled}
     {taxonomyTagsEnabled}
     {tagEditableLibraryIDs}
-    {albumsEnabled}
-    {albumCoversEnabled}
-    {albumCaptionsEnabled}
-    {albumWriteLibraryIDs}
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}
@@ -946,7 +932,6 @@
     oncorrectionchange={() => noteReviewReconcile(oncorrectionchange)}
     onpreferencechange={() => noteReviewReconcile(onpreferencechange)}
     onlibrarypreferencechange={() => noteReviewReconcile(onlibrarypreferencechange)}
-    onalbummembershipchange={() => noteReviewReconcile(onalbummembershipchange)}
     ondynamicmembershipchange={() => noteReviewReconcile(ondynamicmembershipchange)}
     onsourcemutationchange={() => noteReviewSourceMutation(onsourcemutationchange)}
   />

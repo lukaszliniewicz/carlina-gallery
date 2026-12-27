@@ -18,7 +18,6 @@
   let {
     query,
     context = null,
-    albumID = '',
     disabled = false,
     refineOpen = false,
     preferencesEnabled = false,
@@ -28,13 +27,11 @@
     onapply,
     onreset,
     onremovecontext,
-    onremovealbum = () => {},
     onrefinechange = () => {},
     onrefineclose = () => {}
   }: {
     query: TimelineQuery;
     context?: TimelineFolderContext | null;
-    albumID?: string;
     disabled?: boolean;
     refineOpen?: boolean;
     preferencesEnabled?: boolean;
@@ -44,7 +41,6 @@
     onapply: (query: TimelineQuery) => void;
     onreset: () => void;
     onremovecontext: () => void;
-    onremovealbum?: () => void;
     onrefinechange?: (open: boolean) => void;
     onrefineclose?: () => void;
   } = $props();
@@ -64,7 +60,7 @@
 
   function applyCatalogFilter(filter: CatalogFilter) {
     const nextValues = applyCatalogFilterToTimelineValues(values, filter);
-    const prepared = prepareTimelineQuery(nextValues, query.libraryIDs ?? [], context, albumID || undefined);
+    const prepared = prepareTimelineQuery(nextValues, query.libraryIDs ?? [], context);
     if ('error' in prepared) {
       validationMessage = prepared.error;
       onrefinechange(true);
@@ -88,7 +84,7 @@
 <div class="timeline-query-bar" class:open={refineOpen} aria-label="Timeline filters">
   {#if refineOpen}
     <section bind:this={refinePanel} id="timeline-refine-panel" class="timeline-refine-panel" aria-label="Refine timeline filters">
-      <CatalogFilterBar filter={catalogFilter} showSort={false} {disabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} albumSelected={Boolean(albumID)} onremovealbum={onremovealbum} onapply={applyCatalogFilter} onreset={onreset} />
+      <CatalogFilterBar filter={catalogFilter} showSort={false} {disabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} onapply={applyCatalogFilter} onreset={onreset} />
 
       <div class="timeline-query-fields">
         <label>

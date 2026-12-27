@@ -11,7 +11,6 @@ import {
   normalizeCatalogFilter,
   normalizeCatalogSelector,
   normalizeFilenameQuery,
-  normalizeAlbumID,
   parseCatalogURLState,
   serializeCatalogURLState
 } from './catalog-query';
@@ -441,7 +440,7 @@ describe('catalog selector v7 wire boundary', () => {
     expect(encodeCatalogSelector({})).toEqual(normalized.selector);
   });
 
-  it('matches Go selector field order, scalar normalization, and opaque album binding', () => {
+  it('matches Go selector field order and scalar normalization', () => {
     const normalized = normalizeCatalogSelector({
       q: '  Cafe\u0301   lake  ',
       captureAfter: '2026-08-23T12:00:05.000Z',
@@ -453,7 +452,7 @@ describe('catalog selector v7 wire boundary', () => {
       tagIDs: ['BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB'],
       tagBranchIDs: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
       sort: 'filename_ascending'
-    }, 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC');
+    });
     expect(normalized).not.toHaveProperty('error');
     if ('error' in normalized) return;
     expect(normalized.selector).toEqual({
@@ -462,7 +461,6 @@ describe('catalog selector v7 wire boundary', () => {
         filename_terms: ['Café', 'lake'],
         capture_after: '2026-08-23T12:00:05Z',
         capture_before: '2026-08-24T12:00:06.12Z',
-        album_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
         favorite: true,
         rating_min: 4,
         library_favorite: true,
@@ -473,7 +471,7 @@ describe('catalog selector v7 wire boundary', () => {
       sort: 'filename_ascending'
     });
     expect(normalized.canonicalJSON).toBe(
-      '{"version":7,"scalar":{"filename_terms":["Café","lake"],"capture_after":"2026-08-23T12:00:05Z","capture_before":"2026-08-24T12:00:06.12Z","album_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","favorite":true,"rating_min":4,"library_favorite":true,"library_rating_min":2,"tag_ids":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],"tag_branch_ids":["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]},"sort":"filename_ascending"}'
+      '{"version":7,"scalar":{"filename_terms":["Café","lake"],"capture_after":"2026-08-23T12:00:05Z","capture_before":"2026-08-24T12:00:06.12Z","favorite":true,"rating_min":4,"library_favorite":true,"library_rating_min":2,"tag_ids":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],"tag_branch_ids":["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]},"sort":"filename_ascending"}'
     );
   });
 
@@ -506,17 +504,6 @@ describe('catalog selector v7 wire boundary', () => {
       sort: 'capture_oldest'
     });
   });
-
-  it('rejects an album plus Boolean expression and malformed selectors before the request boundary', () => {
-    const expression = {
-      version: 1 as const,
-      root: { anyOf: [{ filenameTerms: ['summer'] }, { filenameTerms: ['forest'] }] }
-    };
-    expect(normalizeCatalogSelector({ expression }, 'not-an-album')).toEqual({ error: 'Album identity must be a valid UUID.' });
-    expect(normalizeCatalogSelector({ expression }, '00000000-0000-4000-8000-000000000001')).toEqual({
-      error: 'Boolean expression cannot be combined with an album context.'
-    });
-  });
 });
 
 describe('safe catalog URL state', () => {
@@ -543,9 +530,7 @@ describe('safe catalog URL state', () => {
     const mixed = parseCatalogURLState(`?expr=${encoded}&q=mountain`);
     expect(mixed.state.filter).toEqual({ q: 'mountain' });
     expect(mixed.canonicalSearch).toBe('?q=mountain');
-    expect(() => serializeCatalogURLState({ view: 'timeline', albumID: '00000000-0000-4000-8000-000000000003', filter: { expression: booleanExpression } })).toThrow('Boolean expression cannot be combined');
     expect(() => serializeCatalogURLState({ view: 'timeline', searchResultID: '00000000-0000-4000-8000-000000000003', filter: { expression: booleanExpression } })).toThrow('Boolean expression cannot be combined');
-    expect(parseCatalogURLState(`?expr=${encoded}&album=00000000-0000-4000-8000-000000000003`).state.filter).toEqual({});
   });
 
   it('parses, validates, and canonicalizes unknown, repeated, and invalid safe parameters', () => {
@@ -559,7 +544,7 @@ describe('safe catalog URL state', () => {
 
   it('keeps Trash as a canonical root view without carrying catalog predicates', () => {
     expect(serializeCatalogURLState({ view: 'trash', filter: { q: 'mountain', favorite: true } })).toBe('?view=trash');
-    const parsed = parseCatalogURLState('?view=trash&q=mountain&album=00000000-0000-4000-8000-000000000001');
+    const parsed = parseCatalogURLState('?view=trash&q=mountain');
     expect(parsed.state).toEqual({ view: 'trash', filter: {} });
     expect(parsed.canonicalSearch).toBe('?view=trash');
     expect(parsed.canonical).toBe(false);
@@ -659,16 +644,6 @@ describe('safe catalog URL state', () => {
     expect(parsed.canonicalSearch).not.toMatch(/scope/);
   });
 
-  it('round-trips a valid stale album ID as a lowercase opaque URL predicate', () => {
-    const uppercase = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
-    const state = parseCatalogURLState(`?album=${uppercase}&q=mountain`);
-    expect(state.state).toEqual({ view: 'timeline', albumID: uppercase.toLowerCase(), filter: { q: 'mountain' } });
-    expect(state.canonicalSearch).toBe(`?album=${uppercase.toLowerCase()}&q=mountain`);
-    expect(state.canonical).toBe(false);
-    expect(serializeCatalogURLState({ view: 'timeline', albumID: uppercase, filter: {} })).toBe(`?album=${uppercase.toLowerCase()}`);
-    expect(normalizeAlbumID('00000000-0000-4000-8000-000000000099')).toBe('00000000-0000-4000-8000-000000000099');
-  });
-
   it('round-trips one opaque Places result without replaying ordinary filters', () => {
     const uppercase = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
     const parsed = parseCatalogURLState(`?place=${uppercase}&q=mountain`);
@@ -681,13 +656,8 @@ describe('safe catalog URL state', () => {
   it('drops invalid, duplicate, and contradictory Places URL state', () => {
     expect(parseCatalogURLState('?place=not-a-uuid').state).toEqual({ view: 'timeline', filter: {} });
     expect(parseCatalogURLState(`?place=${'0'.repeat(8)}-0000-4000-8000-000000000001&place=${'0'.repeat(8)}-0000-4000-8000-000000000002`).state).toEqual({ view: 'timeline', filter: {} });
-    expect(parseCatalogURLState(`?album=${'0'.repeat(8)}-0000-4000-8000-000000000001&place=${'0'.repeat(8)}-0000-4000-8000-000000000002`).state).toEqual({
-      view: 'timeline',
-      albumID: '00000000-0000-4000-8000-000000000001',
-      filter: {}
-    });
     expect(parseCatalogURLState(`?view=folders&place=${'0'.repeat(8)}-0000-4000-8000-000000000002`).state).toEqual({ view: 'folders', filter: {} });
-    expect(() => serializeCatalogURLState({ view: 'timeline', albumID: '00000000-0000-4000-8000-000000000001', placeResultID: '00000000-0000-4000-8000-000000000002', filter: {} })).toThrow('Place result cannot be combined');
+    expect(() => serializeCatalogURLState({ view: 'folders', placeResultID: '00000000-0000-4000-8000-000000000002', filter: {} })).toThrow('Place result cannot be combined');
   });
 
   it('round-trips Search results with only an opaque URL identity', () => {
@@ -699,26 +669,13 @@ describe('safe catalog URL state', () => {
     expect(serializeCatalogURLState({ view: 'timeline', searchResultID: uppercase, filter: { q: 'private' } })).toBe(`?search=${uppercase.toLowerCase()}`);
   });
 
-  it('keeps album/place precedence and rejects Search combinations programmatically', () => {
-    const album = '00000000-0000-4000-8000-000000000001';
+  it('keeps the precedence of a place and rejects Search combinations programmatically', () => {
+    const search = '00000000-0000-4000-8000-000000000001';
     const place = '00000000-0000-4000-8000-000000000002';
-    expect(parseCatalogURLState(`?search=${album}&album=${place}`).state).toEqual({ view: 'timeline', albumID: place, filter: {} });
-    expect(parseCatalogURLState(`?search=${album}&place=${place}`).state).toEqual({ view: 'timeline', placeResultID: place, filter: {} });
-    expect(parseCatalogURLState(`?view=folders&search=${album}`).state).toEqual({ view: 'folders', filter: {} });
+    expect(parseCatalogURLState(`?search=${search}&place=${place}`).state).toEqual({ view: 'timeline', placeResultID: place, filter: {} });
+    expect(parseCatalogURLState(`?view=folders&search=${search}`).state).toEqual({ view: 'folders', filter: {} });
     expect(parseCatalogURLState('?search=not-a-uuid&q=mountain').state).toEqual({ view: 'timeline', filter: { q: 'mountain' } });
-    expect(() => serializeCatalogURLState({ view: 'timeline', searchResultID: album, albumID: place, filter: {} })).toThrow('Search result cannot be combined');
-    expect(() => serializeCatalogURLState({ view: 'folders', searchResultID: album, filter: {} })).toThrow('Search result cannot be combined');
-  });
-
-  it('silently drops malformed and repeated album URL values', () => {
-    expect(parseCatalogURLState('?album=not-a-uuid').state).toEqual({ view: 'timeline', filter: {} });
-    expect(parseCatalogURLState('?album=%2000000000-0000-4000-8000-000000000001').state).toEqual({ view: 'timeline', filter: {} });
-    expect(parseCatalogURLState('?album=00000000-0000-4000-8000-000000000001&album=00000000-0000-4000-8000-000000000002').state).toEqual({ view: 'timeline', filter: {} });
-    expect(parseCatalogURLState('?album=not-a-uuid').canonicalSearch).toBe('');
-    expect(parseCatalogURLState('?album=not-a-uuid&album=also-bad').canonicalSearch).toBe('');
-  });
-
-  it('rejects malformed album IDs when constructing a URL programmatically', () => {
-    expect(() => serializeCatalogURLState({ view: 'timeline', albumID: 'private/path', filter: {} })).toThrow('Album identity must be a valid UUID.');
+    expect(() => serializeCatalogURLState({ view: 'timeline', searchResultID: search, placeResultID: place, filter: {} })).toThrow('Search result cannot be combined');
+    expect(() => serializeCatalogURLState({ view: 'folders', searchResultID: search, filter: {} })).toThrow('Search result cannot be combined');
   });
 });

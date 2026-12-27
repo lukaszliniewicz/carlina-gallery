@@ -17,7 +17,6 @@
   import ActionIcon from '#lib/ActionIcon.svelte';
   import '../old.css';
   import {
-    normalizeAlbumID,
     normalizePlaceResultID,
     normalizeSearchResultID,
     normalizeCatalogExpression,
@@ -34,21 +33,19 @@
   import { parseStructuredQuery, resolveStructuredTags, type StructuredCommand } from '#lib/structured-query.ts';
   import { BrowserUploadQueue, type UploadQueueItem, type UploadRequest } from '#lib/uploads.ts';
 
-  type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash';
+  type NavigationID = 'timeline' | 'folders' | 'places' | 'favourites' | 'trash';
+  type ViewID = 'timeline' | 'folders' | 'places' | 'trash';
 
   const navigation = [
     { id: 'timeline' as const, label: 'Timeline', icon: 'grid' as const },
     { id: 'folders' as const, label: 'Folders', icon: 'folder' as const },
-    { id: 'albums' as const, label: 'Albums', icon: 'album' as const },
     { id: 'places' as const, label: 'Places', icon: 'map' as const },
     { id: 'favourites' as const, label: 'Favourites', icon: 'heart' as const },
     { id: 'trash' as const, label: 'Trash', icon: 'trash' as const }
-  ] satisfies { id: NavigationID; label: string; icon: 'grid' | 'folder' | 'album' | 'map' | 'heart' | 'trash' }[];
+  ] satisfies { id: NavigationID; label: string; icon: 'grid' | 'folder' | 'map' | 'heart' | 'trash' }[];
 
   let currentView = $state<ViewID>('timeline');
   let PlacesComponent = $state<Component | null>(null);
-  let AlbumsComponent = $state<Component | null>(null);
   /** This page is only there while somebody is signed in, but its last requests may end after that. */
   const auth = $derived<AuthenticatedSession | null>(session.current ?? null);
   let accountMenuOpen = $state(false);
@@ -66,11 +63,6 @@
   const captureDateCorrectionEnabled = config?.capture_date_correction_enabled === true;
   const locationAuthorityEnabled = config?.location_authority_enabled === true;
   const taxonomyTagsEnabled = config?.taxonomy_tags_enabled === true;
-  const albumsEnabled = config?.albums_enabled === true;
-  const albumCoversEnabled = config?.album_covers_enabled === true;
-  const albumCaptionsEnabled = config?.album_captions_enabled === true && albumCoversEnabled;
-  const albumReorderEnabled = config?.album_reorder_enabled === true;
-  const smartAlbumsEnabled = config?.smart_albums_enabled === true;
   const preferencesEnabled = config?.preferences_enabled === true;
   const libraryPreferencesEnabled = config?.library_preferences_enabled === true;
   const sourceMutationEnabled = config?.source_mutation_enabled === true;
@@ -94,7 +86,6 @@
   let photoSurfacePreferenceMessage = $state('');
   let timelineFolderContext = $state<TimelineFolderContext | null>(null);
   let catalogFilter = $state<CatalogFilter>({});
-  let selectedAlbumID = $state<string | null>(null);
   let selectedPlaceResultID = $state<string | null>(null);
   let selectedSearchResultID = $state<string | null>(null);
   let pendingPlacesRestore = $state<PlacesWorkspaceCamera | null>(null);
@@ -166,18 +157,17 @@
       const parsed = parseCatalogURLState(window.location.search);
       currentView = parsed.state.view;
       catalogFilter = parsed.state.filter;
-      selectedAlbumID = parsed.state.albumID ?? null;
       selectedPlaceResultID = parsed.state.placeResultID ?? null;
       selectedSearchResultID = parsed.state.searchResultID ?? null;
       timelineFolderContext = null;
-      if (!parsed.canonical) replaceCatalogURL(parsed.state.view, parsed.state.filter, selectedAlbumID, selectedPlaceResultID, selectedSearchResultID);
+      if (!parsed.canonical) replaceCatalogURL(parsed.state.view, parsed.state.filter, selectedPlaceResultID, selectedSearchResultID);
     };
     const asked = new URLSearchParams(window.location.search).get('view');
     restore();
     leaveOutUnavailable();
     catalogURLReady = true;
-    // These two are not part of the filters that `restore` reads.
-    if (asked === 'places' || asked === 'albums') void selectView(asked);
+    // The map is not part of the filters that `restore` reads.
+    if (asked === 'places') void selectView(asked);
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   });
@@ -185,7 +175,6 @@
   function replaceCatalogURL(
     view: CatalogURLView,
     filter: CatalogFilter,
-    albumID: string | null = selectedAlbumID,
     placeResultID: string | null = selectedPlaceResultID,
     searchResultID: string | null = selectedSearchResultID
   ) {
@@ -193,7 +182,6 @@
     const search = serializeCatalogURLState({
       view,
       filter,
-      ...(albumID ? { albumID } : {}),
       ...(placeResultID ? { placeResultID } : {}),
       ...(searchResultID ? { searchResultID } : {})
     });
@@ -203,7 +191,6 @@
   function pushCatalogURL(
     view: CatalogURLView,
     filter: CatalogFilter,
-    albumID: string | null = selectedAlbumID,
     placeResultID: string | null = selectedPlaceResultID,
     searchResultID: string | null = selectedSearchResultID
   ) {
@@ -211,7 +198,6 @@
     const search = serializeCatalogURLState({
       view,
       filter,
-      ...(albumID ? { albumID } : {}),
       ...(placeResultID ? { placeResultID } : {}),
       ...(searchResultID ? { searchResultID } : {})
     });
@@ -223,7 +209,7 @@
     clearPlacesWorkspace();
     catalogFilter = { ...filter };
     if (selectedSearchResultID) selectedSearchResultID = null;
-    if (push) pushCatalogURL(currentView === 'folders' ? 'folders' : 'timeline', catalogFilter, selectedAlbumID, currentView === 'timeline' ? selectedPlaceResultID : null, null);
+    if (push) pushCatalogURL(currentView === 'folders' ? 'folders' : 'timeline', catalogFilter, currentView === 'timeline' ? selectedPlaceResultID : null, null);
   }
 
   function isNavigationActive(item: NavigationID): boolean {
@@ -252,26 +238,23 @@
   }
 
   async function selectView(view: NavigationID | ViewID) {
-    if (view === 'albums' && !albumsEnabled) return;
     if (view === 'trash' && !trashViewEnabled) return;
     if (view === 'favourites') {
       if (!preferencesEnabled) return;
       clearPlacesWorkspace();
       timelineFolderContext = null;
-      selectedAlbumID = null;
       selectedPlaceResultID = null;
       selectedSearchResultID = null;
       currentView = 'timeline';
       catalogFilter = { favorite: true };
-      pushCatalogURL('timeline', catalogFilter, null, null, null);
+      pushCatalogURL('timeline', catalogFilter, null, null);
       return;
     }
-    if (view !== 'timeline' && view !== 'folders' && view !== 'albums' && view !== 'places' && view !== 'trash') return;
+    if (view !== 'timeline' && view !== 'folders' && view !== 'places' && view !== 'trash') return;
     const returningFromPlacesResult = view === 'places' && selectedPlaceResultID !== null;
-    // A section always opens complete. A filter or an album left over from
-    // another one would hide photos without saying so.
+    // A section always opens complete. A filter left over from another
+    // one would hide photos without saying so.
     catalogFilter = {};
-    selectedAlbumID = null;
     selectedSearchResultID = null;
     timelineFolderContext = null;
     if (view !== 'places' && selectedPlaceResultID) {
@@ -283,7 +266,6 @@
       const restored = placesWorkspace.consume();
       if (restored) {
         catalogFilter = restored.filter;
-        selectedAlbumID = restored.albumID;
         pendingPlacesRestore = restored.camera;
       }
     } else if (view === 'places') {
@@ -293,7 +275,7 @@
     }
     if (view === 'places') {
       selectedPlaceResultID = null;
-      replaceCatalogURL('timeline', catalogFilter, selectedAlbumID, null, null);
+      replaceCatalogURL('timeline', catalogFilter, null, null);
       retireMapFilterWork();
     }
     if (view === 'places' && auth) {
@@ -305,12 +287,9 @@
       }
     }
     currentView = view;
-    if (view === 'timeline' || view === 'folders' || view === 'trash') pushCatalogURL(view, {}, null, null, null);
+    if (view === 'timeline' || view === 'folders' || view === 'trash') pushCatalogURL(view, {}, null, null);
     if (view === 'places' && PlacesComponent === null) {
       PlacesComponent = (await import('#lib/PlacesView.svelte')).default;
-    }
-    if (view === 'albums' && AlbumsComponent === null) {
-      AlbumsComponent = (await import('#lib/AlbumsView.svelte')).default;
     }
   }
 
@@ -397,7 +376,7 @@
 
   function currentMapFilterScope() {
     if (!auth) return null;
-    const normalized = normalizeCatalogSelector(catalogFilter, selectedAlbumID);
+    const normalized = normalizeCatalogSelector(catalogFilter);
     if ('error' in normalized) return null;
     const libraryIDs = [...new Set(auth.memberships.map((membership) => membership.library_id.trim().toLowerCase()))].sort();
     const key = JSON.stringify({ library_ids: libraryIDs, selector: normalized.canonicalJSON });
@@ -441,32 +420,11 @@
     clearPlacesWorkspace();
     timelineFolderContext = context;
     selectedPlaceResultID = null;
-    selectedAlbumID = null;
     selectedSearchResultID = null;
     retireMapFilterWork();
     catalogFilter = { ...filter };
     currentView = 'timeline';
-    pushCatalogURL('timeline', catalogFilter, null, null, null);
-  }
-
-  function openAlbumInTimeline(albumID: string) {
-    const normalized = normalizeAlbumID(albumID);
-    if (!normalized) return;
-    clearPlacesWorkspace();
-    selectedAlbumID = normalized;
-    selectedPlaceResultID = null;
-    selectedSearchResultID = null;
-    timelineFolderContext = null;
-    retireMapFilterWork();
-    currentView = 'timeline';
-    pushCatalogURL('timeline', catalogFilter, normalized, null, null);
-  }
-
-  function clearSelectedAlbum() {
-    clearPlacesWorkspace();
-    selectedAlbumID = null;
-    retireMapFilterWork();
-    pushCatalogURL(currentView === 'folders' ? 'folders' : 'timeline', catalogFilter, null, currentView === 'timeline' ? selectedPlaceResultID : null, currentView === 'timeline' ? selectedSearchResultID : null);
+    pushCatalogURL('timeline', catalogFilter, null, null);
   }
 
   function openPlaceResultInTimeline(resultID: string, cameraSnapshot: PlacesWorkspaceCamera) {
@@ -475,16 +433,15 @@
       clearPlacesWorkspace();
       return;
     }
-    if (!placesWorkspace.capture(catalogFilter, selectedAlbumID, cameraSnapshot)) return;
+    if (!placesWorkspace.capture(catalogFilter, cameraSnapshot)) return;
     pendingPlacesRestore = null;
     selectedPlaceResultID = normalized;
-    selectedAlbumID = null;
     selectedSearchResultID = null;
     timelineFolderContext = null;
     catalogFilter = {};
     retireMapFilterWork();
     currentView = 'timeline';
-    pushCatalogURL('timeline', {}, null, normalized, null);
+    pushCatalogURL('timeline', {}, normalized, null);
   }
 
   function clearPlaceResult() {
@@ -493,10 +450,9 @@
     selectedPlaceResultID = null;
     if (restored) {
       catalogFilter = restored.filter;
-      selectedAlbumID = restored.albumID;
     }
     retireMapFilterWork();
-    pushCatalogURL('timeline', catalogFilter, selectedAlbumID, null, selectedSearchResultID);
+    pushCatalogURL('timeline', catalogFilter, null, selectedSearchResultID);
   }
 
   async function submitSearch(event: SubmitEvent) {
@@ -538,12 +494,11 @@
       searchInput = '';
       clearPlacesWorkspace();
       selectedSearchResultID = normalized;
-      selectedAlbumID = null;
       selectedPlaceResultID = null;
       timelineFolderContext = null;
       catalogFilter = {};
       currentView = 'timeline';
-      pushCatalogURL('timeline', {}, null, null, normalized);
+      pushCatalogURL('timeline', {}, null, normalized);
     } catch {
       searchMessage = 'Search could not be opened. Try again.';
     } finally {
@@ -605,12 +560,11 @@
       }
       clearPlacesWorkspace();
       catalogFilter = normalized.filter;
-      selectedAlbumID = null;
       selectedPlaceResultID = null;
       selectedSearchResultID = null;
       timelineFolderContext = null;
       currentView = 'timeline';
-      pushCatalogURL('timeline', catalogFilter, null, null, null);
+      pushCatalogURL('timeline', catalogFilter, null, null);
       return true;
     }
 
@@ -630,12 +584,11 @@
     }
     clearPlacesWorkspace();
     catalogFilter = normalized.filter;
-    selectedAlbumID = null;
     selectedPlaceResultID = null;
     selectedSearchResultID = null;
     timelineFolderContext = null;
     currentView = 'timeline';
-    pushCatalogURL('timeline', catalogFilter, null, null, null);
+    pushCatalogURL('timeline', catalogFilter, null, null);
     return true;
   }
 
@@ -643,7 +596,7 @@
     clearPlacesWorkspace();
     selectedSearchResultID = null;
     searchMessage = '';
-    pushCatalogURL('timeline', catalogFilter, selectedAlbumID, null, null);
+    pushCatalogURL('timeline', catalogFilter, null, null);
   }
 
   function backToTimeline() {
@@ -728,11 +681,6 @@
       .filter((membership) => membership.role === 'owner' || membership.role === 'manager' || membership.role === 'contributor')
       .map((membership) => membership.library_id) ?? []
   );
-  const albumWriteLibraryIDs = $derived(
-    auth?.memberships
-      .filter((membership) => membership.role === 'owner' || membership.role === 'manager' || membership.role === 'contributor')
-      .map((membership) => membership.library_id) ?? []
-  );
 </script>
 
 <svelte:head>
@@ -752,21 +700,19 @@
 
     <nav>
           {#each navigation as item (item.id)}
-        {#if item.id !== 'albums' || albumsEnabled}
-        {#if item.id !== 'favourites' || preferencesEnabled}
-        {#if item.id !== 'trash' || trashViewEnabled}
-        <button
-          class:active={isNavigationActive(item.id)}
-          type="button"
-          aria-label={item.label}
-          title={item.label}
-          aria-current={isNavigationActive(item.id) ? 'page' : undefined}
-          onclick={() => void selectView(item.id)}
-        >
-          <span class="nav-marker" aria-hidden="true"><ActionIcon name={item.icon} /></span>
-          <span>{item.label}</span>
-        </button>
-        {/if}
+      {#if item.id !== 'favourites' || preferencesEnabled}
+      {#if item.id !== 'trash' || trashViewEnabled}
+      <button
+        class:active={isNavigationActive(item.id)}
+        type="button"
+        aria-label={item.label}
+        title={item.label}
+        aria-current={isNavigationActive(item.id) ? 'page' : undefined}
+        onclick={() => void selectView(item.id)}
+      >
+        <span class="nav-marker" aria-hidden="true"><ActionIcon name={item.icon} /></span>
+        <span>{item.label}</span>
+      </button>
         {/if}
         {/if}
       {/each}
@@ -862,12 +808,6 @@
           enabled={trashViewEnabled}
           oncataloginvalidate={() => (galleryRefreshGeneration += 1)}
         />
-      {:else if currentView === 'albums' && auth && albumsEnabled}
-        {#if AlbumsComponent}
-          <AlbumsComponent memberships={auth.memberships} csrfToken={auth.csrf_token} enabled={albumsEnabled} browserUploadEnabled={browserUploadEnabled} onuploadrequest={requestUpload} {albumCoversEnabled} {albumCaptionsEnabled} {albumReorderEnabled} {smartAlbumsEnabled} {editableLibraryIDs} {captureDateCorrectionEnabled} {locationAuthorityEnabled} {tagEditableLibraryIDs} {preferencesEnabled} {libraryPreferencesEnabled} {sourceMutationEnabled} {albumWriteLibraryIDs} taxonomyTagsEnabled={taxonomyTagsEnabled} layout={galleryLayout} thumbnailSize={galleryThumbnailSize} showDetails={galleryDetailsVisible} onlayoutchange={setGalleryLayout} onthumbnailsizechange={setGalleryThumbnailSize} ondetailschange={setGalleryDetailsVisible} onbrowsetimeline={openAlbumInTimeline} onsessionexpired={finishSignOut} />
-        {:else}
-          <section class="page-heading" aria-live="polite"><div><span class="eyebrow">Shared selections</span><h1>Loading Albums…</h1></div></section>
-        {/if}
       {:else if currentView === 'places'}
         {#if PlacesComponent}
           <PlacesComponent
@@ -884,10 +824,6 @@
             {locationAuthorityEnabled}
             taxonomyTagsEnabled={taxonomyTagsEnabled}
             tagEditableLibraryIDs={tagEditableLibraryIDs}
-            {albumsEnabled}
-            {albumCoversEnabled}
-            {albumCaptionsEnabled}
-            {albumWriteLibraryIDs}
             {preferencesEnabled}
             {libraryPreferencesEnabled}
             {sourceMutationEnabled}
@@ -896,7 +832,6 @@
             oncorrectionchange={invalidatePlacesReviewCatalog}
             onpreferencechange={invalidatePlacesReviewCatalog}
             onlibrarypreferencechange={invalidatePlacesReviewCatalog}
-            onalbummembershipchange={invalidatePlacesReviewCatalog}
             ondynamicmembershipchange={invalidatePlacesReviewCatalog}
             onsourcemutationchange={invalidatePlacesReviewCatalog}
             onbrowsetimeline={openPlaceResultInTimeline}
@@ -912,7 +847,6 @@
           enabled={galleryEnabled}
           csrfToken={auth.csrf_token}
           initialFilter={catalogFilter}
-          albumID={selectedAlbumID ?? undefined}
           editableLibraryIDs={editableLibraryIDs}
           captureDateCorrectionEnabled={captureDateCorrectionEnabled}
           {locationAuthorityEnabled}
@@ -921,10 +855,6 @@
           onuploadrequest={requestUpload}
           taxonomyLibraries={auth.memberships}
           tagEditableLibraryIDs={tagEditableLibraryIDs}
-          {albumsEnabled}
-          {albumCoversEnabled}
-          {albumCaptionsEnabled}
-          {albumWriteLibraryIDs}
           {preferencesEnabled}
           {libraryPreferencesEnabled}
           {sourceMutationEnabled}
@@ -935,7 +865,6 @@
           onthumbnailsizechange={setGalleryThumbnailSize}
           ondetailschange={setGalleryDetailsVisible}
           ontimelinefolder={openFolderInTimeline}
-          onremovealbum={clearSelectedAlbum}
           onfilterchange={(filter) => setCatalogFilter(filter)}
         />
       {:else if auth}
@@ -945,7 +874,6 @@
           enabled={galleryEnabled}
           csrfToken={auth.csrf_token}
           initialFilter={catalogFilter}
-          albumID={selectedAlbumID ?? undefined}
           editableLibraryIDs={editableLibraryIDs}
           captureDateCorrectionEnabled={captureDateCorrectionEnabled}
           {locationAuthorityEnabled}
@@ -954,10 +882,6 @@
           onuploadrequest={requestUpload}
           taxonomyLibraries={auth.memberships}
           tagEditableLibraryIDs={tagEditableLibraryIDs}
-          {albumsEnabled}
-          {albumCoversEnabled}
-          {albumCaptionsEnabled}
-          {albumWriteLibraryIDs}
           {preferencesEnabled}
           {libraryPreferencesEnabled}
           {sourceMutationEnabled}
@@ -975,7 +899,6 @@
           {uploadedPhotoCount}
           {uploadOpen}
           onclearcontext={() => (timelineFolderContext = null)}
-          onclearalbum={clearSelectedAlbum}
           onclearplacereresult={clearPlaceResult}
           onbacktoplaces={backToPlaces}
           onclearsearchresult={clearSearchResult}

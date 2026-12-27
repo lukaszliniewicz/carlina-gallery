@@ -132,9 +132,9 @@ describe('a session that has ended', () => {
   });
 
   it('is noticed by any other request, too', async () => {
-    const { user } = open({ config: { albums_enabled: true } }, { [`GET /api/v1/libraries/${library.library_id}/albums`]: expired });
+    const { user } = open({}, { 'GET /api/v1/folders': expired });
     await photos();
-    await user.click(screen.getByRole('button', { name: 'Albums' }));
+    await user.click(screen.getByRole('button', { name: 'Folders' }));
     expect(await screen.findByText(/^You have been signed out\./)).toBeTruthy();
   });
 });

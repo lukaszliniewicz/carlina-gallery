@@ -53,7 +53,7 @@ describe('Places result API client', () => {
     expect(String(url)).not.toMatch(/(?:bbox|token|source|folder|library_id|album|sort|favorite|rating|tag|capture|date_basis|direction)/i);
     // Runtime callers cannot widen a frozen result even if stale query-shaped
     // state survives in an older component instance.
-    await expect(getPlacesResultTimeline(resultID, { q: 'mountain lake', albumID: resultID } as never, fetcher)).resolves.toEqual({ items: [], sort: 'filename_ascending' });
+    await expect(getPlacesResultTimeline(resultID, { q: 'mountain lake' } as never, fetcher)).resolves.toEqual({ items: [], sort: 'filename_ascending' });
     expect(String(vi.mocked(fetcher).mock.calls[1][0])).toBe('/api/v1/places/results/' + resultID);
   });
 

@@ -21,15 +21,10 @@
     locationAuthorityEnabled = false,
     taxonomyTagsEnabled = false,
     tagEditableLibraryIDs = [],
-    albumsEnabled = false,
-    albumCoversEnabled = false,
-    albumCaptionsEnabled = false,
-    albumWriteLibraryIDs = [],
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
     taxonomyLibraries = [],
-    albumID = '',
     enabled = true,
     csrfToken,
     initialFilter = {},
@@ -41,7 +36,6 @@
     onthumbnailsizechange = () => {},
     ontimelinefolder = () => {},
     onfilterchange = () => {},
-    onremovealbum = () => {},
     onsourcemutationchange = () => {},
     browserUploadEnabled = false,
     onuploadrequest = () => {}
@@ -52,15 +46,10 @@
     locationAuthorityEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     tagEditableLibraryIDs?: string[];
-    albumsEnabled?: boolean;
-    albumCoversEnabled?: boolean;
-    albumCaptionsEnabled?: boolean;
-    albumWriteLibraryIDs?: string[];
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
     taxonomyLibraries?: CatalogFilterLibrary[];
-    albumID?: string;
     enabled?: boolean;
     csrfToken: string;
     initialFilter?: CatalogFilter;
@@ -72,7 +61,6 @@
     onthumbnailsizechange?: (thumbnailSize: ThumbnailSize) => void;
     ontimelinefolder?: (context: TimelineFolderContext, filter: CatalogFilter) => void;
     onfilterchange?: (filter: CatalogFilter) => void;
-    onremovealbum?: () => void;
     onsourcemutationchange?: () => void;
     browserUploadEnabled?: boolean;
     onuploadrequest?: (request: UploadRequest) => void;
@@ -102,7 +90,6 @@
   let refineButton = $state<HTMLButtonElement>();
   let mounted = false;
   let observedExternalFilter = '';
-  let observedExternalAlbum = '';
 
   const empty = $derived(folders.length === 0 && photos.length === 0);
   const folderPath = $derived(trail.map((folder) => folder.name).join('/'));
@@ -110,23 +97,20 @@
     selectedAssetID ? photos.find((item) => item.asset_id === selectedAssetID) ?? null : null
   );
   const selectedIndex = $derived(selected ? photos.findIndex((item) => item.asset_id === selected.asset_id) : -1);
-  const filterActive = $derived(Boolean(albumID) || isCatalogFilterActive(filter));
+  const filterActive = $derived(isCatalogFilterActive(filter));
 
   onMount(() => {
     mounted = true;
     filter = { ...initialFilter };
     observedExternalFilter = JSON.stringify(initialFilter);
-    observedExternalAlbum = albumID;
     if (enabled) void loadSources();
   });
 
   $effect(() => {
     if (!mounted) return;
     const nextFilter = JSON.stringify(initialFilter);
-    const nextAlbum = albumID;
-    if (nextFilter === observedExternalFilter && nextAlbum === observedExternalAlbum) return;
+    if (nextFilter === observedExternalFilter) return;
     observedExternalFilter = nextFilter;
-    observedExternalAlbum = nextAlbum;
     filter = { ...initialFilter };
     resetListing();
   });
@@ -168,7 +152,6 @@
         reset ? getFolder(current.id, fetch, controller.signal) : null,
         getTimeline({
           libraryIDs,
-          albumID: albumID || undefined,
           ...filter,
           // A filter finds photos in the folders below as well.
           folder: { id: current.id, subfolders: filterActive },
@@ -358,7 +341,7 @@
     </div>
   </section>
 
-  {#if refineOpen}<div id="folder-refinement"><CatalogFilterBar filter={filter} showSort={false} disabled={!enabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} albumSelected={Boolean(albumID)} onremovealbum={onremovealbum} onapply={applyFilter} onreset={resetFilter} /></div>{/if}
+  {#if refineOpen}<div id="folder-refinement"><CatalogFilterBar filter={filter} showSort={false} disabled={!enabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} onapply={applyFilter} onreset={resetFilter} /></div>{/if}
 
   {#if loadState === 'loading' && sources.length === 0}
     <section class="gallery-state" aria-live="polite" aria-busy="true">
@@ -427,7 +410,7 @@
     </ol>
   </nav>
 
-  {#if refineOpen}<div id="folder-refinement"><CatalogFilterBar filter={filter} showSort={false} disabled={!enabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} albumSelected={Boolean(albumID)} onremovealbum={onremovealbum} onapply={applyFilter} onreset={resetFilter} /></div>{/if}
+  {#if refineOpen}<div id="folder-refinement"><CatalogFilterBar filter={filter} showSort={false} disabled={!enabled} {preferencesEnabled} {libraryPreferencesEnabled} {taxonomyTagsEnabled} {taxonomyLibraries} onapply={applyFilter} onreset={resetFilter} /></div>{/if}
 
   {#if loadState === 'loading' && empty}
     <section class="gallery-state" aria-live="polite" aria-busy="true">
@@ -510,10 +493,6 @@
     {locationAuthorityEnabled}
     {taxonomyTagsEnabled}
     {tagEditableLibraryIDs}
-    {albumsEnabled}
-    {albumCoversEnabled}
-    {albumCaptionsEnabled}
-    {albumWriteLibraryIDs}
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}
