@@ -27,17 +27,14 @@ const (
 // Repository commits catalog effects and media jobs in one PostgreSQL
 // transaction.
 type Repository struct {
-	pool                                  *pgxpool.Pool
-	jobs                                  *jobs.Repository
-	captureTimezonePublisher              capturetime.ActiveFactPublisher
-	derivativePreparationMeasurementsGate *derivativePreparationMeasurementsGate
+	pool                     *pgxpool.Pool
+	jobs                     *jobs.Repository
+	captureTimezonePublisher capturetime.ActiveFactPublisher
 	// Background reconciliation is intentionally process-local.  The durable
 	// coordinator remains the authority; this cursor merely prevents a small
 	// periodic pass from forever revisiting the first UUIDs.
-	backgroundPregenerationReconcileMu             sync.Mutex
-	backgroundPregenerationReconcileCursor         string
-	derivativePreparationRefinementReconcileMu     sync.Mutex
-	derivativePreparationRefinementReconcileCursor string
+	backgroundPregenerationReconcileMu     sync.Mutex
+	backgroundPregenerationReconcileCursor string
 }
 
 // SetCaptureTimezonePublisher installs the worker-only active-policy result
@@ -70,9 +67,8 @@ func NewWithJobs(pool *pgxpool.Pool, jobRepository *jobs.Repository) (*Repositor
 		return nil, fmt.Errorf("catalog repository requires a job repository")
 	}
 	return &Repository{
-		pool:                                  pool,
-		jobs:                                  jobRepository,
-		derivativePreparationMeasurementsGate: newDerivativePreparationMeasurementsGate(6, 1, time.Now),
+		pool: pool,
+		jobs: jobRepository,
 	}, nil
 }
 

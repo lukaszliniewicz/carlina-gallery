@@ -17,11 +17,16 @@ const maximumBackgroundPregenerationBodyBytes = 4096
 func backgroundPregenerationActor(session identity.Session, request *http.Request) catalog.BackgroundPregenerationActor {
 	return catalog.BackgroundPregenerationActor{UserID: strings.ToLower(session.User.ID), SessionID: strings.ToLower(session.ID), RequestID: requestID(request)}
 }
+
+func backgroundPregenerationBodylessRequest(request *http.Request) bool {
+	return request.URL.RawQuery == "" && request.ContentLength == 0 && len(request.TransferEncoding) == 0
+}
+
 func registerBackgroundPregenerationRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	base := "/api/v1/libraries/{libraryID}/background-pregeneration"
 	mux.HandleFunc("GET "+base, func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
-		if !derivativePreparationBodylessRequest(r) || dependencies.BackgroundPregeneration == nil {
+		if !backgroundPregenerationBodylessRequest(r) || dependencies.BackgroundPregeneration == nil {
 			writeBackgroundPregenerationInputOrUnavailable(w, r, dependencies)
 			return
 		}
@@ -30,7 +35,7 @@ func registerBackgroundPregenerationRoutes(mux *http.ServeMux, dependencies Depe
 			return
 		}
 		libraryID := r.PathValue("libraryID")
-		if !validDerivativePreparationPathID(libraryID) {
+		if !validDerivativePolicyPathID(libraryID) {
 			writeBackgroundPregenerationNotFound(w, r)
 			return
 		}
@@ -52,7 +57,7 @@ func registerBackgroundPregenerationRoutes(mux *http.ServeMux, dependencies Depe
 			return
 		}
 		libraryID := r.PathValue("libraryID")
-		if !validDerivativePreparationPathID(libraryID) {
+		if !validDerivativePolicyPathID(libraryID) {
 			writeBackgroundPregenerationNotFound(w, r)
 			return
 		}

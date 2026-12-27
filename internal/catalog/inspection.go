@@ -152,13 +152,10 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("lock inspection source binding: %w", err)
 	}
 
-	// Source materialization locks the library before selecting a new current
-	// revision. That projection update advances the historical-preparation
-	// visibility epoch through a trigger. Inspection completion advances the
-	// same epoch when it publishes ready revision facts, then may insert a
-	// background-pregeneration coordinator whose foreign keys acquire a library
-	// key-share lock. Acquire that parent lock first so the two transactions keep
-	// one library-before-epoch order instead of deadlocking under live intake.
+	// Source materialization locks the library and then changes the asset. This
+	// transaction locks the asset and may then insert background work whose
+	// foreign keys take a key-share lock on the library. Taking that lock first
+	// keeps one order, so the two cannot deadlock while photos are coming in.
 	var libraryCurrent bool
 	err = transaction.QueryRow(ctx, `
 		SELECT TRUE
@@ -170,7 +167,7 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, ErrDerivativeTargetStale
 	}
 	if err != nil {
-		return jobs.Job{}, fmt.Errorf("lock inspection library before visibility publication: %w", err)
+		return jobs.Job{}, fmt.Errorf("lock inspection library: %w", err)
 	}
 
 	// A claimed inspection is not allowed to publish facts or schedule fresh
@@ -197,9 +194,6 @@ func (repository *Repository) CompleteInspection(
 	if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
 		return jobs.Job{}, err
 	}
-	// Source publication takes connector/credential authority before its asset
-	// update advances this library's visibility epoch. Keep that order here too:
-	// different bindings can share a connector and the same library epoch.
 	if err := access.LockCurrentInspectionSourceAuthority(ctx, transaction, target.AssetID, target.LibraryID, bindingKind); errors.Is(err, access.ErrSourceAuthorityLost) {
 		return jobs.Job{}, ErrSourceAuthorityLost
 	} else if err != nil {
@@ -209,9 +203,6 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, ErrSourceAuthorityLost
 	} else if err != nil {
 		return jobs.Job{}, fmt.Errorf("check current inspection source authority: %w", err)
-	}
-	if err := lockProjectionPublicationEpochTx(ctx, transaction, target.LibraryID); err != nil {
-		return jobs.Job{}, err
 	}
 
 	if err := appendRevisionCaptureDateCandidates(ctx, transaction, lease, target); err != nil {
@@ -402,17 +393,8 @@ func (repository *Repository) FailInspection(
 	}
 	defer rollback(transaction)
 
-	libraries, err := lockInspectionPublicationLibrariesTx(ctx, transaction, lease.JobID)
-	if err != nil {
-		return jobs.Job{}, err
-	}
 	if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
 		return jobs.Job{}, err
-	}
-	for _, libraryID := range libraries {
-		if err := lockProjectionPublicationEpochTx(ctx, transaction, libraryID); err != nil {
-			return jobs.Job{}, err
-		}
 	}
 	job, err := repository.jobs.FailTx(ctx, transaction, lease, failure)
 	if err != nil {

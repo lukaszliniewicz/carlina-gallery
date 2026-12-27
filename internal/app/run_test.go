@@ -442,29 +442,23 @@ func (repository *fakeEmbeddingProbeRepository) RecordSpaceProbe(context.Context
 	return nil
 }
 
-type finitePreparationLoopStub struct {
-	cancel                 context.CancelFunc
-	background, refinement int
+type backgroundPregenerationStub struct {
+	cancel context.CancelFunc
+	passes int
 }
 
-func (s *finitePreparationLoopStub) ReconcileBackgroundPregeneration(context.Context, int) error {
-	s.background++
+func (s *backgroundPregenerationStub) ReconcileBackgroundPregeneration(context.Context, int) error {
+	s.passes++
+	s.cancel()
 	return errors.New("private diagnostic")
 }
-func (s *finitePreparationLoopStub) ReconcileDerivativePreparationRefinement(_ context.Context, limit int) error {
-	if limit != 256 {
-		panic("unbounded refinement pass")
-	}
-	s.refinement++
-	s.cancel()
-	return nil
-}
-func TestExistingBackgroundLoopReconcilesFinitePreparationAtStartup(t *testing.T) {
+
+func TestBackgroundPregenerationIsReconciledAtStartup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stub := &finitePreparationLoopStub{cancel: cancel}
+	stub := &backgroundPregenerationStub{cancel: cancel}
 	runBackgroundPregenerationReconcileLoop(ctx, stub, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if stub.background != 1 || stub.refinement != 1 {
-		t.Fatalf("passes background=%d refinement=%d", stub.background, stub.refinement)
+	if stub.passes != 1 {
+		t.Fatalf("passes = %d, want 1", stub.passes)
 	}
 }

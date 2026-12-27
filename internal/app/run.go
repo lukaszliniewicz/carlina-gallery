@@ -125,7 +125,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
 	var candidateBackfillService catalog.CandidateBackfillService
-	var derivativePreparationService catalog.DerivativePreparationService
 	var backgroundPregenerationService catalog.BackgroundPregenerationService
 	var reviewPregenerationService catalog.ReviewPregenerationService
 	var tagsService tags.Service
@@ -261,7 +260,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
 		}
 		candidateBackfillService = catalogRepository
-		derivativePreparationService = catalogRepository
 		backgroundPregenerationService = catalogRepository
 		reviewPregenerationService = browserCatalog
 		if managedOriginalStore != nil {
@@ -586,7 +584,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			LocationAuthority: locationAuthorityService,
 			CandidateBackfill: candidateBackfillService,
 
-			DerivativePreparation:   derivativePreparationService,
 			BackgroundPregeneration: backgroundPregenerationService,
 			ReviewPregeneration:     reviewPregenerationService,
 
@@ -826,14 +823,6 @@ func runBackgroundPregenerationReconcileLoop(ctx context.Context, reconciler bac
 	run := func() {
 		pass, cancel := context.WithTimeout(ctx, time.Minute)
 		err := reconciler.ReconcileBackgroundPregeneration(pass, 256)
-		if refinement, ok := reconciler.(interface {
-			ReconcileDerivativePreparationRefinement(context.Context, int) error
-		}); ok {
-			refinementErr := refinement.ReconcileDerivativePreparationRefinement(pass, 256)
-			if refinementErr != nil && ctx.Err() == nil && logger != nil {
-				logger.Warn("finite preparation reconciliation failed", "error", refinementErr)
-			}
-		}
 		cancel()
 		if err != nil && ctx.Err() == nil && logger != nil {
 			logger.Warn("background pre-generation reconciliation failed", "error", err)

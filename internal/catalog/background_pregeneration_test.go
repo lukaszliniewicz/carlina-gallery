@@ -183,7 +183,7 @@ func TestNormalizeBackgroundRefinementRequiresEmptySelections(t *testing.T) {
 
 func TestBackgroundPreparationVariantsPreservePhaseAndPriorities(t *testing.T) {
 	policy := derivativepolicy.Recommended()
-	plan, err := derivativepolicy.Prepare(automaticV2TestSource(imageformat.FormatJPEG, 6000, 4000, 6000, 4000, 1), policy, derivativepolicy.PreparationFollowPolicy)
+	plan, err := derivativepolicy.Prepare(automaticV2TestSource(imageformat.FormatJPEG, 6000, 4000, 6000, 4000, 1), policy)
 	if err != nil {
 		t.Fatal(err)
 	}

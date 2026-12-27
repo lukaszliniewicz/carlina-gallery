@@ -73,18 +73,6 @@ WHERE blob.library_id=$1::uuid AND blob.blob_id=ANY($3::uuid[]) AND blob.state=$
      AND run.derivative_policy_binding_generation=derivative.derivative_policy_binding_generation
      AND space.input_recipe_key=recipe.recipe_key AND space.input_format_key=format.format_key))
  )
- AND NOT EXISTS(
-  SELECT 1 FROM carlina.library_derivative_preparation_work_items work
-  JOIN carlina.library_derivative_preparation_runs run ON run.run_id=work.run_id
-  WHERE work.library_id=blob.library_id AND work.asset_id=asset.asset_id AND work.revision_id=derivative.revision_id
-   AND work.focal_revision=derivative.source_focal_revision
-   AND run.derivative_policy_binding_id=derivative.derivative_policy_binding_id
-   AND run.derivative_policy_binding_generation=derivative.derivative_policy_binding_generation
-   AND (run.state IN ('queued','freezing','scheduling','cancel_requested','dead') OR EXISTS(
-    SELECT 1 FROM carlina.library_derivative_preparation_refinement_plans plan WHERE plan.run_id=run.run_id AND plan.phase IN ('capturing','preparing','dead')))
-   AND (EXISTS(SELECT 1 FROM carlina.library_derivative_preparation_work_item_variants target WHERE target.run_id=work.run_id AND target.work_ordinal=work.ordinal AND target.variant_id=derivative.variant_id)
-    OR EXISTS(SELECT 1 FROM carlina.library_derivative_preparation_refinement_variants target WHERE target.run_id=work.run_id AND target.work_ordinal=work.ordinal AND target.variant_id=derivative.variant_id))
- )
  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 ORDER BY blob.created_at,blob.blob_id`
 

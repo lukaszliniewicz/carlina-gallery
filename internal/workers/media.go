@@ -43,14 +43,7 @@ type captureDateCandidateBackfillProcessor interface {
 	FailCaptureDateCandidateBackfill(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
 }
 
-type derivativePreparationProcessor interface {
-	ProcessDerivativePreparationRefinement(context.Context, jobs.Job) (jobs.State, error)
-	FailDerivativePreparationRefinement(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
-	ProcessDerivativePreparation(context.Context, jobs.Job) (jobs.State, error)
-	FailDerivativePreparation(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
-	ProcessDerivativePreparationExecutionProjection(context.Context, jobs.Job) (jobs.State, error)
-	FailDerivativePreparationExecutionProjection(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
-	ReapExpiredDerivativePreparationExecutionProjections(context.Context, int) (int, error)
+type backgroundPregenerationProcessor interface {
 	ReapExpiredBackgroundPregeneration(context.Context, int) (int, error)
 	ProcessBackgroundPregeneration(context.Context, jobs.Job) (jobs.State, error)
 }
@@ -115,7 +108,7 @@ type MediaWorker struct {
 	inspectionBudget             *semaphore.Weighted
 	captureTimezone              capturetime.MediaReprocessor
 	captureDateCandidateBackfill captureDateCandidateBackfillProcessor
-	derivativePreparation        derivativePreparationProcessor
+	backgroundPregeneration      backgroundPregenerationProcessor
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -206,7 +199,7 @@ func NewMedia(
 		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
 		captureTimezone:              options.CaptureTimezoneReprocessor,
 		captureDateCandidateBackfill: catalogRepository,
-		derivativePreparation:        catalogRepository,
+		backgroundPregeneration:      catalogRepository,
 	}
 	return worker, nil
 }
@@ -234,10 +227,7 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 		return MediaSummary{}, fmt.Errorf("media maximum jobs must be between 1 and 10000")
 	}
 	recoveryLimit := min(maximumJobs, 1000)
-	if _, err := worker.derivativePreparation.ReapExpiredDerivativePreparationExecutionProjections(ctx, recoveryLimit); err != nil {
-		return MediaSummary{}, fmt.Errorf("reap historical derivative preparation execution projections: %w", err)
-	}
-	if _, err := worker.derivativePreparation.ReapExpiredBackgroundPregeneration(ctx, recoveryLimit); err != nil {
+	if _, err := worker.backgroundPregeneration.ReapExpiredBackgroundPregeneration(ctx, recoveryLimit); err != nil {
 		return MediaSummary{}, fmt.Errorf("reap expired background pregeneration: %w", err)
 	}
 	if _, err := worker.catalog.ReapExpiredInspections(ctx, recoveryLimit); err != nil {
@@ -460,8 +450,6 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processDerivative(jobContext, job, summary)
 	case "media.derivative_operation":
 		return worker.processDerivativeOperation(jobContext, job, summary)
-	case "media.derivative_backfill":
-		return worker.processDerivativeBackfill(jobContext, job, summary)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:
@@ -470,12 +458,6 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processCaptureTimezoneReprocess(jobContext, job, summary)
 	case catalog.CandidateBackfillJobKind:
 		return worker.processCaptureDateCandidateBackfill(jobContext, job, summary)
-	case catalog.DerivativePreparationRefinementJobKind:
-		return worker.processDerivativePreparationRefinement(jobContext, job, summary)
-	case catalog.DerivativePreparationJobKind:
-		return worker.processDerivativePreparation(jobContext, job, summary)
-	case catalog.DerivativePreparationExecutionProjectionJobKind:
-		return worker.processDerivativePreparationExecutionProjection(jobContext, job, summary)
 	case catalog.BackgroundPregenerationJobKind:
 		return worker.processBackgroundPregeneration(jobContext, job, summary)
 	default:
@@ -486,10 +468,10 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 }
 
 func (worker *MediaWorker) processBackgroundPregeneration(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.derivativePreparation == nil {
+	if worker.backgroundPregeneration == nil {
 		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.background_pregeneration_unavailable", Message: "background pregeneration processor is unavailable", Retryable: true}, summary)
 	}
-	state, err := worker.derivativePreparation.ProcessBackgroundPregeneration(ctx, job)
+	state, err := worker.backgroundPregeneration.ProcessBackgroundPregeneration(ctx, job)
 	if err != nil {
 		lease := job.CurrentLease()
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -510,125 +492,6 @@ func (worker *MediaWorker) processBackgroundPregeneration(ctx context.Context, j
 		summary.Dead++
 	default:
 		return fmt.Errorf("background pregeneration returned job state %q", state)
-	}
-	return nil
-}
-
-func (worker *MediaWorker) processDerivativePreparation(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.derivativePreparation == nil {
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.derivative_preparation_unavailable", Message: "historical derivative preparation processor is unavailable", Retryable: true}, summary)
-	}
-	timeout := worker.options.JobTimeout
-	if timeout == 0 {
-		timeout = defaultMediaJobTimeout
-	}
-	jobContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := worker.derivativePreparation.ProcessDerivativePreparation(jobContext, job)
-	if err != nil {
-		failure := jobs.Failure{Code: "media.derivative_preparation_failed", Message: "historical derivative preparation failed", Retryable: true}
-		if errors.Is(err, catalog.ErrDerivativePreparationInvalidInput) {
-			failure = jobs.Failure{Code: "media.derivative_preparation_invalid", Message: "historical derivative preparation payload is invalid", Retryable: false}
-		}
-		failureContext := ctx
-		if jobContext.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			failure = jobs.Failure{Code: "derivative_preparation.timeout", Message: "historical derivative preparation timed out", Retryable: true}
-			var cleanup context.CancelFunc
-			failureContext, cleanup = context.WithTimeout(context.Background(), 5*time.Second)
-			defer cleanup()
-		}
-		failed, failErr := worker.derivativePreparation.FailDerivativePreparation(failureContext, job, failure)
-		if failErr != nil {
-			return fmt.Errorf("record historical derivative preparation failure: %w", failErr)
-		}
-		return countMediaFailure(failed, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("historical derivative preparation returned job state %q", state)
-	}
-	return nil
-}
-
-func (worker *MediaWorker) processDerivativePreparationRefinement(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.derivativePreparation == nil {
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.derivative_preparation_refinement_unavailable", Message: "finite derivative preparation processor is unavailable", Retryable: true}, summary)
-	}
-	timeout := worker.options.JobTimeout
-	if timeout == 0 {
-		timeout = defaultMediaJobTimeout
-	}
-	jobContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := worker.derivativePreparation.ProcessDerivativePreparationRefinement(jobContext, job)
-	if err != nil {
-		failure := jobs.Failure{Code: "media.derivative_preparation_refinement_failed", Message: "finite derivative preparation failed", Retryable: true}
-		if errors.Is(err, catalog.ErrDerivativePreparationInvalidInput) {
-			failure = jobs.Failure{Code: "media.derivative_preparation_refinement_invalid", Message: "finite derivative preparation payload is invalid", Retryable: false}
-		}
-		failureContext := ctx
-		if jobContext.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			failure = jobs.Failure{Code: "derivative_preparation_refinement.timeout", Message: "finite derivative preparation timed out", Retryable: true}
-			var cleanup context.CancelFunc
-			failureContext, cleanup = context.WithTimeout(context.Background(), 5*time.Second)
-			defer cleanup()
-		}
-		failed, failErr := worker.derivativePreparation.FailDerivativePreparationRefinement(failureContext, job, failure)
-		if failErr != nil {
-			return fmt.Errorf("record finite derivative preparation failure: %w", failErr)
-		}
-		return countMediaFailure(failed, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("finite derivative preparation returned job state %q", state)
-	}
-	return nil
-}
-
-func (worker *MediaWorker) processDerivativePreparationExecutionProjection(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.derivativePreparation == nil {
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "media.derivative_preparation_execution_projection_unavailable", Message: "historical derivative preparation execution projection processor is unavailable", Retryable: true}, summary)
-	}
-	timeout := worker.options.JobTimeout
-	if timeout == 0 {
-		timeout = defaultMediaJobTimeout
-	}
-	jobContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := worker.derivativePreparation.ProcessDerivativePreparationExecutionProjection(jobContext, job)
-	if err != nil {
-		failure := jobs.Failure{Code: "media.derivative_preparation_execution_projection_failed", Message: "historical derivative preparation execution projection failed", Retryable: true}
-		if errors.Is(err, catalog.ErrDerivativePreparationInvalidInput) {
-			failure = jobs.Failure{Code: "media.derivative_preparation_execution_projection_invalid", Message: "historical derivative preparation execution projection payload is invalid", Retryable: false}
-		}
-		failed, failErr := worker.derivativePreparation.FailDerivativePreparationExecutionProjection(ctx, job, failure)
-		if failErr != nil {
-			return fmt.Errorf("record historical derivative preparation execution projection failure: %w", failErr)
-		}
-		return countMediaFailure(failed, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("historical derivative preparation execution projection returned job state %q", state)
 	}
 	return nil
 }
@@ -739,52 +602,6 @@ func (worker *MediaWorker) recordCaptureTimezoneFailure(ctx context.Context, job
 		return fmt.Errorf("record capture timezone reprocess failure: %w", err)
 	}
 	return countMediaFailure(failed, summary)
-}
-
-func (worker *MediaWorker) processDerivativeBackfill(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	lease := job.CurrentLease()
-	payload, err := decodeDerivativeBackfillPayload(job.Payload)
-	if err != nil {
-		return worker.recordGenericFailure(ctx, lease, jobs.Failure{
-			Code: "media.invalid_payload", Message: "media derivative backfill payload is invalid", Retryable: false,
-		}, summary)
-	}
-
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
-	completion, err := worker.catalog.CompleteDerivativeBackfill(publishContext, lease, payload)
-	finishPublish(observability.OutcomeForError(err))
-	if errors.Is(err, jobs.ErrCancellationRequested) {
-		cancelled, cancelErr := worker.jobs.AcknowledgeCancellation(ctx, lease)
-		if cancelErr != nil {
-			return fmt.Errorf("acknowledge media derivative backfill cancellation: %w", cancelErr)
-		}
-		if cancelled.State == jobs.StateCancelled {
-			summary.Cancelled++
-		}
-		return nil
-	}
-	if err != nil && jobContext.Err() != nil {
-		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		return worker.recordGenericFailure(cleanupContext, lease, jobs.Failure{
-			Code: "media.worker_stopped", Message: "media worker stopped before backfill completion", Retryable: true,
-		}, summary)
-	}
-	if errors.Is(err, catalog.ErrNotFound) {
-		return worker.recordGenericFailure(ctx, lease, jobs.Failure{
-			Code: "media.target_invalid", Message: "media derivative backfill target is invalid", Retryable: false,
-		}, summary)
-	}
-	if err != nil {
-		return fmt.Errorf("complete media derivative backfill: %w", err)
-	}
-	if completion.Job.State != jobs.StateSucceeded {
-		return fmt.Errorf("complete media derivative backfill returned state %q", completion.Job.State)
-	}
-	summary.Succeeded++
-	return nil
 }
 
 func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, summary *MediaSummary) (result error) {
@@ -1248,21 +1065,6 @@ func decodeDerivativePayload(document json.RawMessage) (derivativePayload, error
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return derivativePayload{}, fmt.Errorf("invalid media derivative payload")
-	}
-	return payload, nil
-}
-
-func decodeDerivativeBackfillPayload(document json.RawMessage) (catalog.DerivativeBackfillRequest, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload catalog.DerivativeBackfillRequest
-	if err := decoder.Decode(&payload); err != nil || strings.TrimSpace(payload.LibraryID) == "" ||
-		strings.TrimSpace(payload.PolicyID) == "" {
-		return catalog.DerivativeBackfillRequest{}, fmt.Errorf("invalid media derivative backfill payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return catalog.DerivativeBackfillRequest{}, fmt.Errorf("invalid media derivative backfill payload")
 	}
 	return payload, nil
 }

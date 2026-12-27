@@ -362,10 +362,8 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		}
 	}
 	slices.Sort(changed)
-	// The visibility epochs are counters. A trigger raises them when an account
-	// changes, so that background work looks at its libraries again.
 	if want := []string{"audit_events", "connector_accounts", "connector_credentials", "installation",
-		"library_derivative_preparation_execution_visibility_epochs", "nextcloud_credential_cleanups", "nextcloud_login_flows", "nextcloud_origin_validation_attempts",
+		"nextcloud_credential_cleanups", "nextcloud_login_flows", "nextcloud_origin_validation_attempts",
 		"runtime_secret_materials", "runtime_secret_slots"}; !slices.Equal(changed, want) {
 		t.Fatalf("changed tables = %v, want %v", changed, want)
 	}

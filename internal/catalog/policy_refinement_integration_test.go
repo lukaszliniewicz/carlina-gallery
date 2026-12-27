@@ -421,7 +421,7 @@ func refinementAssertReady(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	for _, item := range target.Items {
 		variants = append(variants, derivativeVariant{ID: item.VariantID})
 	}
-	got, err := derivativePreparationOutputsReady(ctx, tx, target.RevisionID, target.SourceFocalRevision, derivativePolicyScope{BindingID: target.PolicyBindingID, Generation: target.PolicyBindingGeneration}, variants)
+	got, err := derivativeOutputsReady(ctx, tx, target.RevisionID, target.SourceFocalRevision, derivativePolicyScope{BindingID: target.PolicyBindingID, Generation: target.PolicyBindingGeneration}, variants)
 	if err != nil || got != want {
 		t.Fatalf("exact initial readiness=%t, want %t: %v", got, want, err)
 	}

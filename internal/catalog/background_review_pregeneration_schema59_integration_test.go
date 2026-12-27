@@ -810,7 +810,7 @@ func TestInspectionPublicationLocksLibraryBeforeVisibilityEpochPostgreSQL(t *tes
 	}
 
 	// This exact update follows the source-materialization order observed in
-	// the live deadlock: library first, then a trigger-backed visibility epoch.
+	// the live deadlock: library first, then the asset.
 	if _, err = libraryTx.Exec(ctx, `
 		UPDATE carlina.assets
 		SET focal_revision=focal_revision+1

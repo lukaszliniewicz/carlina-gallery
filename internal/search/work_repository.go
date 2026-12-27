@@ -20,6 +20,24 @@ type expansionAsset struct {
 	RevisionID string
 }
 
+// embeddingRunTargetsSQL selects the photos that belong into run $1 of library
+// $2. The check for photos that no run has seen uses the same words, because a
+// photo that only the check counted would start runs for ever.
+const embeddingRunTargetsSQL = `FROM carlina.assets AS asset
+JOIN carlina.asset_revisions AS revision
+  ON revision.revision_id = asset.current_revision_id
+ AND revision.asset_id = asset.asset_id
+ AND revision.library_id = asset.library_id
+JOIN carlina.blobs AS current_revision_blob
+  ON current_revision_blob.blob_id = revision.blob_id
+ AND current_revision_blob.library_id = revision.library_id
+LEFT JOIN carlina.source_assets attached ON attached.asset_id=asset.asset_id AND attached.library_id=asset.library_id
+WHERE asset.library_id = $2::uuid AND asset.state = 'active'
+  AND ((attached.source_binding_id IS NOT NULL AND EXISTS(SELECT 1 FROM carlina.embedding_run_source_scopes scope WHERE scope.run_id=$1::uuid AND scope.source_binding_id=attached.source_binding_id AND scope.library_id=asset.library_id))
+   OR (attached.source_binding_id IS NULL AND asset.source_attachment_generation=0 AND EXISTS(SELECT 1 FROM carlina.embedding_runs approved WHERE approved.run_id=$1::uuid AND approved.allow_managed)))
+  AND revision.state = 'ready'
+  AND ` + access.CurrentAssetSourceVisibilitySQL
+
 func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, payload RunPayload,
 	limit int,
 ) (ExpansionResult, error) {
@@ -107,20 +125,7 @@ func (repository *Repository) ExpandRun(ctx context.Context, lease jobs.Lease, p
 			)
 			SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid,
 				asset.asset_id, revision.revision_id, 'pending', asset.source_attachment_generation, attached.source_binding_id
-			FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = asset.current_revision_id
-			 AND revision.asset_id = asset.asset_id
-			 AND revision.library_id = asset.library_id
-			JOIN carlina.blobs AS current_revision_blob
-			  ON current_revision_blob.blob_id = revision.blob_id
-			 AND current_revision_blob.library_id = revision.library_id
-			LEFT JOIN carlina.source_assets attached ON attached.asset_id=asset.asset_id AND attached.library_id=asset.library_id
-			WHERE asset.library_id = $2::uuid AND asset.state = 'active'
- AND ((attached.source_binding_id IS NOT NULL AND EXISTS(SELECT 1 FROM carlina.embedding_run_source_scopes scope WHERE scope.run_id=$1::uuid AND scope.source_binding_id=attached.source_binding_id AND scope.library_id=asset.library_id))
- OR (attached.source_binding_id IS NULL AND asset.source_attachment_generation=0 AND EXISTS(SELECT 1 FROM carlina.embedding_runs approved WHERE approved.run_id=$1::uuid AND approved.allow_managed)))
-			  AND revision.state = 'ready'
-			  AND `+access.CurrentAssetSourceVisibilitySQL+`
+			`+embeddingRunTargetsSQL+`
 			ON CONFLICT (run_id, asset_id) DO NOTHING
 		`, run.ID, run.LibraryID, run.SpaceID, run.GenerationToken); err != nil {
 			return ExpansionResult{}, fmt.Errorf("snapshot embedding run targets: %w", err)

@@ -351,29 +351,6 @@ func TestDerivativeSchedulingRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatalf("automatic scheduling after source revoke made %d source attempts, want %d", got, beforeAll)
 	}
 
-	backfill, err := jobRepository.Enqueue(ctx, jobs.EnqueueRequest{
-		Queue: "media", Kind: "media.derivative_backfill", Payload: json.RawMessage(`{}`), Priority: 32767,
-		IdempotencyKey: "source-authority-backfill-" + suffix, MaxAttempts: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cleanupSourceVisibilityJob(t, jobRepository, backfill.Job.ID)
-	claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, backfill.Job.ID,
-		"media", "media.derivative_backfill", "source-authority-backfill", time.Minute)
-	if err != nil || claimed.ID != backfill.Job.ID {
-		t.Fatalf("Claim(backfill) = %+v, %v", claimed, err)
-	}
-	completion, err := repository.CompleteDerivativeBackfill(ctx, claimed.CurrentLease(), DerivativeBackfillRequest{
-		LibraryID: fixture.LibraryID, PolicyID: fixture.PolicyID,
-	})
-	if err != nil || !completion.Stale || completion.Continued || completion.Job.State != jobs.StateSucceeded {
-		t.Fatalf("CompleteDerivativeBackfill() after source revoke = %+v, %v", completion, err)
-	}
-	if got := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID); got != beforeAll {
-		t.Fatalf("backfill scheduling after source revoke made %d source attempts, want %d", got, beforeAll)
-	}
-
 	mustCatalogVisibilityExec(t, ctx, pool, `
 		UPDATE carlina.source_grants
 		SET state = 'active', revoked_at = NULL
@@ -551,30 +528,6 @@ func TestExplicitDerivativePlanRecoversCancelledSourceAttempt(t *testing.T) {
 	}
 	if generation <= 1 || state != string(jobs.StateQueued) {
 		t.Fatalf("reconciled automatic attempt generation=%d state=%s, want a queued successor generation", generation, state)
-	}
-
-	// The backfill worker uses the same fixed-generation scheduler. It must
-	// converge on the queued replacement instead of creating a third attempt.
-	backfill, err := jobRepository.Enqueue(ctx, jobs.EnqueueRequest{
-		Queue: "media", Kind: "media.derivative_backfill", Payload: json.RawMessage(`{}`), Priority: 32767,
-		IdempotencyKey: "automatic-recovery-backfill-" + suffix, MaxAttempts: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cleanupSourceVisibilityJob(t, jobRepository, backfill.Job.ID)
-	claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, backfill.Job.ID,
-		"media", "media.derivative_backfill", "automatic-recovery-backfill", time.Minute)
-	if err != nil || claimed.ID != backfill.Job.ID {
-		t.Fatalf("Claim(automatic recovery backfill) = %+v, %v", claimed, err)
-	}
-	if _, err := repository.CompleteDerivativeBackfill(ctx, claimed.CurrentLease(), DerivativeBackfillRequest{
-		LibraryID: fixture.LibraryID, PolicyID: fixture.PolicyID,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := derivativeAttemptCount(t, ctx, pool, fixture.SourceRevisionID, variantID); got != 2 {
-		t.Fatalf("backfill reconciliation attempts = %d, want 2", got)
 	}
 }
 

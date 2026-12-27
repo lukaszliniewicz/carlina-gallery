@@ -60,13 +60,13 @@ func TestMediaWorkerBackgroundPregenerationFailureHandling(t *testing.T) {
 			}
 
 			processor := &backgroundPregenerationProcessorFixture{
-				stubDerivativePreparationProcessor: &stubDerivativePreparationProcessor{},
-				processErr:                         test.processErr,
+				stubBackgroundPregenerationProcessor: &stubBackgroundPregenerationProcessor{},
+				processErr:                           test.processErr,
 			}
 			failure := &backgroundPregenerationFailureFixture{state: test.failureState}
 			worker := &MediaWorker{
-				derivativePreparation: processor,
-				genericFailure:        failure.record,
+				backgroundPregeneration: processor,
+				genericFailure:          failure.record,
 			}
 			job := jobs.Job{
 				ID:         "00000000-0000-4000-8000-000000000099",
@@ -109,7 +109,7 @@ func TestMediaWorkerBackgroundPregenerationFailureHandling(t *testing.T) {
 }
 
 type backgroundPregenerationProcessorFixture struct {
-	*stubDerivativePreparationProcessor
+	*stubBackgroundPregenerationProcessor
 	processErr error
 }
 

@@ -251,7 +251,7 @@ func browserPreparationNegotiation(policy derivativepolicy.Policy) (derivativepo
 	if err != nil || policy.Version != derivativepolicy.Version {
 		return negotiation, err
 	}
-	catalogue, browsing, err := derivativepolicy.PreparationFormatOrder(policy, derivativepolicy.PreparationFollowPolicy)
+	catalogue, browsing, err := derivativepolicy.PreparationFormatOrder(policy)
 	if err != nil {
 		return derivativepolicy.BrowserDerivativeNegotiation{}, err
 	}

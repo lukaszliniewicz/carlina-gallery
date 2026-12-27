@@ -293,7 +293,7 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 			t.Fatalf("scope-widening cursor=%v", e)
 		}
 	})
-	for _, scenario := range []string{"missing_old", "conflicting_old", "missing_replacement", "conflicting_replacement", "same_key_other_store", "active_review", "shared_blob", "active_preparation"} {
+	for _, scenario := range []string{"missing_old", "conflicting_old", "missing_replacement", "conflicting_replacement", "same_key_other_store", "active_review", "shared_blob"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newDerivativeReclaimFixture(t, ctx, pool)
 			switch scenario {
@@ -315,19 +315,9 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 				f.pinReview(t)
 			case "shared_blob":
 				f.shareOld(t)
-			case "active_preparation":
-				// Captured current targets become obsolete in a later focal fixture, but
-				// remain protected while their finite plan has active intent.
-				f.execute(t, f.preview(t))
-				f.preparation.start(t)
-				f.preparation.schedule(t)
-				// Its captured work target has current focal2. Make that old output the
-				// candidate and publish focal3 before examining the frozen references.
-				f.old, f.oldID, f.oldDerivative = f.current, f.currentID, f.currentDerivative
-				f.advanceAndPublish(t, "third")
 			}
 			p := f.preview(t)
-			if scenario == "same_key_other_store" || scenario == "active_review" || scenario == "shared_blob" || scenario == "active_preparation" {
+			if scenario == "same_key_other_store" || scenario == "active_review" || scenario == "shared_blob" {
 				if p.Candidates != 0 {
 					t.Fatalf("protected preview=%+v", p)
 				}
@@ -452,7 +442,7 @@ func TestOrdinaryDerivativeReclamationPostgreSQL(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		actor := f.preparation.actor
+		actor := f.actor
 		if _, e = policies.Activate(ctx, derivativepolicy.Actor{UserID: actor.UserID, SessionID: actor.SessionID, CSRFHash: actor.CSRFHash, RequestID: "reclaim-binding"}, derivativepolicy.ActivationInput{LibraryID: f.library, ExpectedGeneration: 2, Selection: derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended}, IdempotencyKey: "reclaim-binding"}); e != nil {
 			t.Fatal(e)
 		}
@@ -786,7 +776,7 @@ type derivativeReclaimFixture struct {
 	ctx                                                context.Context
 	pool                                               *pgxpool.Pool
 	library, asset                                     string
-	preparation                                        *finitePreparationFixture
+	actor                                              testsupport.Schema54Actor
 	producer                                           *derivativeAvailableRecoveryFixture
 	variant                                            derivativeVariant
 	store                                              *storage.LocalStore
@@ -798,13 +788,22 @@ type derivativeReclaimFixture struct {
 
 func newDerivativeReclaimFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *derivativeReclaimFixture {
 	t.Helper()
-	base := newFinitePreparationFixture(t, ctx, pool, 1, derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended})
-	target := inspectionTargetFixture(t, ctx, pool, base.assets[0].RevisionID)
-	store, e := storage.NewLocalStore(base.backend, t.TempDir())
+	fixture, repository := setupSchema59V3Fixture(t, ctx, pool, "reclaim")
+	asset := insertSchema54ReadyAsset(t, ctx, pool, fixture.LibraryID, fixture.OriginalStoreID, testsupport.Schema54Suffix("reclaim"))
+	target := inspectionTargetFixture(t, ctx, pool, asset.RevisionID)
+	var backend string
+	if e := pool.QueryRow(ctx, `SELECT backend_key FROM carlina.stores WHERE store_id=$1::uuid`, fixture.DerivativeStoreID).Scan(&backend); e != nil {
+		t.Fatal(e)
+	}
+	jobRepository, e := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
 	if e != nil {
 		t.Fatal(e)
 	}
-	scope, e := loadExecutableDerivativePolicyScope(ctx, pool, base.library)
+	store, e := storage.NewLocalStore(backend, t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	scope, e := loadExecutableDerivativePolicyScope(ctx, pool, fixture.LibraryID)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -832,12 +831,12 @@ func newDerivativeReclaimFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	variant.ServiceLevel = "immediate_catalogue"
 	variant.Priority = 700
 	variant.Ordinal = 0
-	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: base.repository, jobs: base.jobs, store: store, target: target, scope: scope, plan: []derivativeVariant{variant}}
-	service, e := NewDerivativeReclaimer(base.repository, store)
+	producer := &derivativeAvailableRecoveryFixture{ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, store: store, target: target, scope: scope, plan: []derivativeVariant{variant}}
+	service, e := NewDerivativeReclaimer(repository, store)
 	if e != nil {
 		t.Fatal(e)
 	}
-	f := &derivativeReclaimFixture{ctx: ctx, pool: pool, library: base.library, asset: target.AssetID, preparation: base, producer: producer, variant: variant, store: store, service: service}
+	f := &derivativeReclaimFixture{ctx: ctx, pool: pool, library: fixture.LibraryID, asset: target.AssetID, actor: fixture.Actor, producer: producer, variant: variant, store: store, service: service}
 	f.old, f.oldID, f.oldDerivative, _ = f.publish(t, "old")
 	f.advanceAndPublish(t, "current")
 	return f
@@ -943,7 +942,7 @@ func (f *derivativeReclaimFixture) replacePhysical(t *testing.T, key, body strin
 }
 func (f *derivativeReclaimFixture) pinReview(t *testing.T) {
 	t.Helper()
-	actor := f.preparation.actor
+	actor := f.actor
 	mustDerivativeReclaimExec(t, f.ctx, f.pool, `INSERT INTO carlina.review_pregeneration_windows(session_id,generation,expires_at) VALUES($1::uuid,1,clock_timestamp()+interval '10 minutes')`, actor.SessionID)
 	mustDerivativeReclaimExec(t, f.ctx, f.pool, `INSERT INTO carlina.review_pregeneration_claims(session_id,derivative_id,window_generation,expires_at) VALUES($1::uuid,$2::uuid,1,clock_timestamp()+interval '9 minutes')`, actor.SessionID, f.oldDerivative)
 }

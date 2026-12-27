@@ -19,7 +19,7 @@ import (
 )
 
 func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
-	ctx, pool := openSchema56AcceptanceDatabase(t)
+	ctx, _, pool := openSchema59Catalog(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	lockFixture := newCatalogSourceCacheLockFixture(t, ctx, pool, suffix, "catalog.cache-share-lock.")
 	fixture := lockFixture.catalog
@@ -89,7 +89,7 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 }
 
 func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
-	ctx, pool := openSchema56AcceptanceDatabase(t)
+	ctx, _, pool := openSchema59Catalog(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	storeKey := "catalog.derivative-binding-lock." + suffix
 	store, err := storage.NewLocalStore(storeKey, filepath.Join(t.TempDir(), "objects"))
@@ -193,7 +193,7 @@ func TestRequestDerivativesLocksSourceBindingBeforeAsset(t *testing.T) {
 }
 
 func TestAttachSourceCacheWaitsForLibraryBeforeMembershipGraph(t *testing.T) {
-	ctx, pool := openSchema56AcceptanceDatabase(t)
+	ctx, _, pool := openSchema59Catalog(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	lockFixture := newCatalogSourceCacheLockFixture(t, ctx, pool, suffix, "catalog.cache-library-lock.")
 	fixture := lockFixture.catalog

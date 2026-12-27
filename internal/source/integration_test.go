@@ -2556,19 +2556,6 @@ func exercisePreparationFrontier(t *testing.T, ctx context.Context, pool *pgxpoo
 			t.Fatal(err)
 		}
 		defer transaction.Rollback(ctx) //nolint:errcheck
-		var epochBefore int64
-		if err := transaction.QueryRow(ctx, `SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, libraryID).Scan(&epochBefore); err != nil {
-			t.Fatal(err)
-		}
-		// This fixture prepares source inputs, not a captured derivative run.
-		// Schema 97 keeps unrelated source changes outside that frozen cohort.
-		var captured bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS(
-			SELECT 1 FROM carlina.library_derivative_preparation_states latest
-			JOIN carlina.library_derivative_preparation_work_items work ON work.run_id=latest.latest_run_id
-			WHERE latest.library_id=$1::uuid)`, libraryID).Scan(&captured); err != nil || captured {
-			t.Fatalf("source-only fixture has captured derivative work=%t: %v", captured, err)
-		}
 		for statement := int64(1); statement <= 2; statement++ {
 			result, err := transaction.Exec(ctx, `UPDATE carlina.source_objects
 				SET etag=etag || '.stage-statement'
@@ -2595,15 +2582,11 @@ func exercisePreparationFrontier(t *testing.T, ctx context.Context, pool *pgxpoo
 			FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&generation); err != nil || generation != dirtyGeneration+2 {
 			t.Fatalf("no-op generation=%d, want %d: %v", generation, dirtyGeneration+2, err)
 		}
-		var epochAfter int64
-		if err := transaction.QueryRow(ctx, `SELECT generation FROM carlina.library_derivative_preparation_execution_visibility_epochs WHERE library_id=$1::uuid`, libraryID).Scan(&epochAfter); err != nil || epochAfter != epochBefore {
-			t.Fatalf("uncaptured bulk derivative epoch=%d, want %d: %v", epochAfter, epochBefore, err)
-		}
 		// Rolling back preserves the original clean counts and generation for the
 		// subsequent revocation/restoration and current-job interleaving checks.
 	})
 	t.Run("SelectionDecisionStatementFence", func(t *testing.T) {
-		assertSelectionDecisionStatementFence(t, ctx, pool, coordinator, ownerSession, binding.Binding.ID, first.Preparation.ID, libraryID, dirtyGeneration)
+		assertSelectionDecisionStatementFence(t, ctx, pool, coordinator, ownerSession, binding.Binding.ID, first.Preparation.ID, dirtyGeneration)
 	})
 	// CurrentAssetSourceVisibilitySQL depends on the local binding creator's
 	// membership. Revocation must invalidate the exact current preparation and

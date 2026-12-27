@@ -84,7 +84,6 @@ type Dependencies struct {
 	CaptureDate               capturedate.Service
 	LocationAuthority         locationauthority.Service
 	CandidateBackfill         catalog.CandidateBackfillService
-	DerivativePreparation     catalog.DerivativePreparationService
 	BackgroundPregeneration   catalog.BackgroundPregenerationService
 	ReviewPregeneration       catalog.ReviewPregenerationService
 	Tags                      tags.Service
@@ -198,7 +197,6 @@ func New(dependencies Dependencies) http.Handler {
 			"capture_date_correction_enabled":         dependencies.Identity != nil && dependencies.CaptureDate != nil,
 			"location_authority_enabled":              dependencies.Identity != nil && dependencies.LocationAuthority != nil,
 			"capture_date_candidate_backfill_enabled": dependencies.Identity != nil && dependencies.CandidateBackfill != nil,
-			"derivative_preparation_enabled":          dependencies.Identity != nil && dependencies.DerivativePreparation != nil,
 			"taxonomy_tags_enabled":                   dependencies.Identity != nil && dependencies.Tags != nil,
 			"albums_enabled":                          dependencies.Identity != nil && dependencies.Albums != nil,
 			"smart_albums_enabled":                    dependencies.Identity != nil && smartAlbumItemsAvailable(dependencies.SmartAlbums),
@@ -234,7 +232,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
 	registerLocationAuthorityRoutes(mux, dependencies)
 	registerCandidateBackfillRoutes(mux, dependencies)
-	registerDerivativePreparationRoutes(mux, dependencies)
 	registerBackgroundPregenerationRoutes(mux, dependencies)
 	registerReviewPregenerationRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)
