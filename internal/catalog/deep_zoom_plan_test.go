@@ -238,6 +238,36 @@ func TestDeepZoomInfoDescriptorIncludesIIIFProtocol(t *testing.T) {
 	}
 }
 
+func TestDeepZoomStates(t *testing.T) {
+	t.Parallel()
+	plan, err := PlanDeepZoom(1025, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := len(plan.Tiles)
+	for _, test := range []struct {
+		job   string
+		ready int
+		want  string
+	}{
+		{"queued", 0, "queued"},
+		{"running", 1, "processing"},
+		// The last tile is there a moment before its job says that it is done.
+		{"running", all, "processing"},
+		{"waiting", all, "queued"},
+		{"dead", all, "failed"},
+		{"succeeded", all, "ready"},
+		{"succeeded", 1, ""},
+	} {
+		info, err := deepZoomInfoFromPyramid(deepZoomPyramidState{
+			TileCount: all, StoredTileCount: all, ReadyTileCount: test.ready, JobState: test.job,
+		}, plan)
+		if info.State != test.want || (err == nil) != (test.want != "") {
+			t.Errorf("a %s job with %d of %d tiles is %q, %v, want %q", test.job, test.ready, all, info.State, err, test.want)
+		}
+	}
+}
+
 func TestPlanDeepZoomUsesFullForAOneTileImage(t *testing.T) {
 	t.Parallel()
 

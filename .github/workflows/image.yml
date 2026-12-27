@@ -200,7 +200,7 @@ jobs:
         if: failure()
         run: |
           python3 scripts/dev.py status
-          docker ps --all --quiet | xargs --max-args 1 docker logs --tail 400
+          for container in $(docker ps --all --quiet); do docker logs "$container" 2>&1 | grep -v 'msg="http request"' | tail -n 400; done
 
       # Only generated photos are in them.
       - name: Keep the pictures of the failed test
