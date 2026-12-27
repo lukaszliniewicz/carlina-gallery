@@ -14,21 +14,21 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 type analysisFixture struct {
-	url                            string
-	pool                           *pgxpool.Pool
-	repo                           *Repository
-	ctx                            context.Context
-	fx                             testsupport.Schema54Fixture
-	actor                          Actor
-	access                         IssuedAccess
-	assets, revisions, derivatives []string
+	url               string
+	pool              *pgxpool.Pool
+	repo              *Repository
+	ctx               context.Context
+	fx                testsupport.Schema54Fixture
+	actor             Actor
+	access            IssuedAccess
+	assets, revisions []string
 }
 
 func newAnalysisFixture(t *testing.T, n int) *analysisFixture {
@@ -46,14 +46,6 @@ func newAnalysisFixture(t *testing.T, n int) *analysisFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	policies, e := derivativepolicy.NewRepository(pool)
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, e = policies.Activate(ctx, derivativepolicy.Actor{UserID: fx.Actor.UserID, SessionID: fx.Actor.SessionID, CSRFHash: fx.Actor.CSRFHash, RequestID: "analysis-fixture"}, derivativepolicy.ActivationInput{LibraryID: fx.LibraryID, ExpectedGeneration: 1, Selection: derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended}, IdempotencyKey: "analysis-fixture"})
-	if e != nil {
-		t.Fatal(e)
-	}
 	repo, e := NewRepository(pool)
 	if e != nil {
 		t.Fatal(e)
@@ -62,7 +54,7 @@ func newAnalysisFixture(t *testing.T, n int) *analysisFixture {
 	for i := 0; i < n; i++ {
 		f.addAsset(t, suffix, i)
 	}
-	f.access, e = repo.IssueAccess(ctx, fx.Actor.UserID, AccessSpec{LibraryID: fx.LibraryID, Destination: "synthetic test executor", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true})
+	f.access, e = repo.IssueAccess(ctx, fx.Actor.UserID, AccessSpec{LibraryID: fx.LibraryID, Destination: "synthetic test executor", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -82,7 +74,7 @@ func (f *analysisFixture) addAssetNamed(t *testing.T, suffix string, index int, 
 		t.Fatal(e)
 	}
 	defer tx.Rollback(f.ctx) //nolint:errcheck
-	var original, asset, revision, inspection, job, blob, derivative string
+	var original, asset, revision, inspection string
 	key := fmt.Sprintf("analysis/%s/%d", suffix, index)
 	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'0'),128,'image/jpeg') RETURNING blob_id::text`, f.fx.LibraryID, f.fx.OriginalStoreID, key).Scan(&original)
 	if e != nil {
@@ -103,18 +95,7 @@ func (f *analysisFixture) addAssetNamed(t *testing.T, suffix string, index int, 
 	if _, e = tx.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, asset, revision); e != nil {
 		t.Fatal(e)
 	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.derivative','succeeded','{}',clock_timestamp()) RETURNING job_id::text`).Scan(&job)
-	if e != nil {
-		t.Fatal(e)
-	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'derivative',$3,lpad(md5($3),64,'1'),128,'image/jpeg') RETURNING blob_id::text`, f.fx.LibraryID, f.fx.DerivativeStoreID, key+".jpg").Scan(&blob)
-	if e != nil {
-		t.Fatal(e)
-	}
-	e = tx.QueryRow(f.ctx, `INSERT INTO carlina.derivatives(revision_id,asset_id,library_id,variant_id,source_focal_revision,job_id,blob_id,output_width,output_height,encoder,encoder_version,color_profile_sha256,completed_at,derivative_policy_binding_id,derivative_policy_binding_generation)
- SELECT $1::uuid,$2::uuid,$3::uuid,v.variant_id,1,$4::uuid,$5::uuid,32,24,'test','1',repeat('a',64),clock_timestamp(),p.binding_id,p.generation
- FROM carlina.library_derivative_policy_executable_current p JOIN carlina.derivative_variants v ON v.policy_id=p.policy_id JOIN carlina.derivative_recipes r ON r.recipe_id=v.recipe_id JOIN carlina.derivative_formats fmt ON fmt.format_id=v.format_id WHERE p.library_id=$3::uuid AND r.recipe_key='catalogue' AND fmt.format_key='jpeg' RETURNING derivative_id::text`, revision, asset, f.fx.LibraryID, job, blob).Scan(&derivative)
-	if e != nil {
+	if _, e = testsupport.InsertPreview(f.ctx, tx, revision, "medium", key); e != nil {
 		t.Fatal(e)
 	}
 	if e = tx.Commit(f.ctx); e != nil {
@@ -122,7 +103,6 @@ func (f *analysisFixture) addAssetNamed(t *testing.T, suffix string, index int, 
 	}
 	f.assets = append(f.assets, asset)
 	f.revisions = append(f.revisions, revision)
-	f.derivatives = append(f.derivatives, derivative)
 }
 func (f *analysisFixture) run(t *testing.T, key string, components ...Component) Run {
 	t.Helper()
@@ -357,7 +337,7 @@ func TestAnalysisHumanOverridesSearchAndCursorSnapshots(t *testing.T) {
 	}
 }
 func TestAnalysisGrantAndFrozenAuthorityDrift(t *testing.T) {
-	for _, scenario := range []string{"auth", "membership", "focal", "revision", "taxonomy", "policy", "input"} {
+	for _, scenario := range []string{"auth", "membership", "revision", "taxonomy"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newAnalysisFixture(t, 1)
 			run := f.run(t, "drift", Caption)
@@ -368,8 +348,6 @@ func TestAnalysisGrantAndFrozenAuthorityDrift(t *testing.T) {
 				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.users SET auth_revision=auth_revision+1 WHERE user_id=$1::uuid`, f.fx.Actor.UserID)
 			case "membership":
 				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.library_memberships SET role='viewer' WHERE library_id=$1::uuid AND user_id=$2::uuid`, f.fx.LibraryID, f.fx.Actor.UserID)
-			case "focal":
-				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET focal_revision=focal_revision+1 WHERE asset_id=$1::uuid`, f.assets[0])
 			case "revision":
 				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
 			case "taxonomy":
@@ -379,11 +357,6 @@ func TestAnalysisGrantAndFrozenAuthorityDrift(t *testing.T) {
 				if e == nil {
 					_, e = repo.ApplyTaxonomy(f.ctx, tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "analysis-taxonomy-drift"}, tags.TaxonomyInput{LibraryID: f.fx.LibraryID, ExpectedGeneration: 1, IdempotencyKey: "analysis-taxonomy-drift", Operation: tags.TaxonomyRename, NodeID: node, Label: "night changed"})
 				}
-			case "policy":
-				repo, _ := derivativepolicy.NewRepository(f.pool)
-				_, e = repo.Activate(f.ctx, derivativepolicy.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "analysis-policy-drift"}, derivativepolicy.ActivationInput{LibraryID: f.fx.LibraryID, ExpectedGeneration: 2, Selection: derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended}, IdempotencyKey: "analysis-policy-drift"})
-			case "input":
-				_, e = f.pool.Exec(f.ctx, `UPDATE carlina.blobs SET state='orphaned' WHERE blob_id=(SELECT blob_id FROM carlina.derivatives WHERE derivative_id=$1::uuid)`, f.derivatives[0])
 			}
 			if e != nil {
 				t.Fatal(e)
@@ -454,7 +427,7 @@ func (f *analysisFixture) localBinding(t *testing.T, attach bool) string {
 }
 func (f *analysisFixture) sourceGrant(t *testing.T, binding string) Actor {
 	t.Helper()
-	a, e := f.repo.IssueAccess(f.ctx, f.fx.Actor.UserID, AccessSpec{LibraryID: f.fx.LibraryID, Destination: "synthetic source executor", ApproveExternal: true, Recipe: "catalogue", SourceBindingIDs: []string{binding}})
+	a, e := f.repo.IssueAccess(f.ctx, f.fx.Actor.UserID, AccessSpec{LibraryID: f.fx.LibraryID, Destination: "synthetic source executor", ApproveExternal: true, Picture: media.PreviewMedium, SourceBindingIDs: []string{binding}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -540,7 +513,7 @@ func TestAnalysisIndependentGrantsShareSourceWithoutLockUpgrade(t *testing.T) {
 }
 func TestAnalysisExplicitDisclosureExpiryAndConnectorOwner(t *testing.T) {
 	f := newAnalysisFixture(t, 1)
-	for _, spec := range []AccessSpec{{LibraryID: f.fx.LibraryID, Destination: "executor", AllowManaged: true, Recipe: "catalogue"}, {LibraryID: f.fx.LibraryID, ApproveExternal: true, AllowManaged: true, Recipe: "catalogue"}, {LibraryID: f.fx.LibraryID, Destination: "executor", ApproveExternal: true, AllowManaged: true, Recipe: "micro"}} {
+	for _, spec := range []AccessSpec{{LibraryID: f.fx.LibraryID, Destination: "executor", AllowManaged: true, Picture: media.PreviewMedium}, {LibraryID: f.fx.LibraryID, ApproveExternal: true, AllowManaged: true, Picture: media.PreviewMedium}, {LibraryID: f.fx.LibraryID, Destination: "executor", ApproveExternal: true, AllowManaged: true, Picture: "micro"}} {
 		if _, e := f.repo.IssueAccess(f.ctx, f.fx.Actor.UserID, spec); !errors.Is(e, ErrInvalidInput) {
 			t.Fatalf("invalid disclosure=%v", e)
 		}
@@ -552,7 +525,7 @@ func TestAnalysisExplicitDisclosureExpiryAndConnectorOwner(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_access_grants(library_id,user_id,auth_revision,token_hash,destination,recipe,allow_managed,approved_sources,approved_external,created_at,expires_at) SELECT library_id,user_id,auth_revision,$2,destination,recipe,allow_managed,approved_sources,TRUE,clock_timestamp()-interval '601 seconds',clock_timestamp()-interval '1 second' FROM carlina.analysis_access_grants WHERE access_id=$1::uuid`, f.access.Context.AccessID, hash)
+	_, e = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_access_grants(library_id,user_id,auth_revision,token_hash,destination,picture,allow_managed,approved_sources,approved_external,created_at,expires_at) SELECT library_id,user_id,auth_revision,$2,destination,picture,allow_managed,approved_sources,TRUE,clock_timestamp()-interval '601 seconds',clock_timestamp()-interval '1 second' FROM carlina.analysis_access_grants WHERE access_id=$1::uuid`, f.access.Context.AccessID, hash)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -584,7 +557,7 @@ func TestAnalysisExplicitDisclosureExpiryAndConnectorOwner(t *testing.T) {
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)
 	}
-	spec := AccessSpec{LibraryID: f.fx.LibraryID, Destination: "executor", ApproveExternal: true, Recipe: "catalogue", SourceBindingIDs: []string{binding}}
+	spec := AccessSpec{LibraryID: f.fx.LibraryID, Destination: "executor", ApproveExternal: true, Picture: media.PreviewMedium, SourceBindingIDs: []string{binding}}
 	if _, e = f.repo.IssueAccess(f.ctx, f.fx.Actor.UserID, spec); !errors.Is(e, ErrAccessDenied) {
 		t.Fatalf("manager disclosed another connector owner=%v", e)
 	}
@@ -654,7 +627,7 @@ func TestAnalysisSQLImmutabilityAndPublicationFences(t *testing.T) {
 			t.Fatalf("%s history deleted", table)
 		}
 	}
-	_, e = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_batch_items SELECT gen_random_uuid(),run_id,item_id,job_id,lease_token,attempt,lease_expires_at FROM carlina.analysis_batch_items WHERE batch_id=$1::uuid`, batch.ID)
+	_, e = f.pool.Exec(f.ctx, `INSERT INTO carlina.analysis_batch_items SELECT gen_random_uuid(),run_id,item_id,job_id,lease_token,attempt,lease_expires_at,preview_id,store_id,input_sha256,input_bytes,width,height FROM carlina.analysis_batch_items WHERE batch_id=$1::uuid`, batch.ID)
 	if e == nil {
 		t.Fatal("orphan batch tuple committed")
 	}
@@ -915,55 +888,33 @@ func TestAnalysisTaxonomyMembershipLockOrder(t *testing.T) {
 		t.Fatalf("publisher lost unchanged authority during taxonomy contention: %v", e)
 	}
 }
-func TestAnalysisUserTagAndPolicyMutationContention(t *testing.T) {
-	for _, mutation := range []string{"user-tag", "policy"} {
-		t.Run(mutation, func(t *testing.T) {
-			f := newAnalysisFixture(t, 1)
-			run := f.run(t, "contended", Caption)
-			batch := f.claim(t, run, "contended-claim")
-			start := make(chan struct{})
-			published := make(chan error, 1)
-			changed := make(chan error, 1)
-			go func() {
-				<-start
-				_, e := f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "contended-submit", "safe"))
-				published <- e
-			}()
-			go func() {
-				<-start
-				var e error
-				if mutation == "policy" {
-					repo, _ := derivativepolicy.NewRepository(f.pool)
-					_, e = repo.Activate(f.ctx, derivativepolicy.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "contended-policy"}, derivativepolicy.ActivationInput{LibraryID: f.fx.LibraryID, ExpectedGeneration: 2, Selection: derivativepolicy.Selection{Mode: derivativepolicy.SelectionRecommended}, IdempotencyKey: "contended-policy"})
-				} else {
-					var node string
-					e = f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&node)
-					if e == nil {
-						repo, _ := tags.NewRepository(f.pool)
-						_, e = repo.ApplyUserTags(f.ctx, tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "contended-tag"}, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{node}, IdempotencyKey: "contended-tag"})
-					}
-				}
-				changed <- e
-			}()
-			close(start)
-			if e := <-changed; e != nil {
-				t.Fatalf("%s mutation contention=%v", mutation, e)
-			}
-			e := <-published
-			if mutation == "user-tag" && e != nil {
-				t.Fatalf("user tag blocked valid publication=%v", e)
-			}
-			if mutation == "policy" && e != nil && !errors.Is(e, ErrConflict) {
-				t.Fatalf("policy publication contention=%v", e)
-			}
-		})
+func TestAnalysisUserTagContention(t *testing.T) {
+	f := newAnalysisFixture(t, 1)
+	run := f.run(t, "contended", Caption)
+	batch := f.claim(t, run, "contended-claim")
+	start := make(chan struct{})
+	published := make(chan error, 1)
+	go func() {
+		<-start
+		_, e := f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "contended-submit", "safe"))
+		published <- e
+	}()
+	var node string
+	if e := f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&node); e != nil {
+		t.Fatal(e)
+	}
+	repo, _ := tags.NewRepository(f.pool)
+	close(start)
+	if _, e := repo.ApplyUserTags(f.ctx, tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "contended-tag"}, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{node}, IdempotencyKey: "contended-tag"}); e != nil {
+		t.Fatalf("tag during a publication: %v", e)
+	}
+	if e := <-published; e != nil {
+		t.Fatalf("publication during a tag: %v", e)
 	}
 }
 func TestAnalysisClaimByteBudgetPreservesUnadmittedAttempt(t *testing.T) {
 	f := newAnalysisFixture(t, 3)
-	// Choose synthetic artifact byte facts before freezing the run. Geometry
-	// remains the fixture's actual 32x24 fact; no recipe bounds substitute for it.
-	if _, e := f.pool.Exec(f.ctx, `UPDATE carlina.blobs SET byte_length=$2 WHERE blob_id IN(SELECT blob_id FROM carlina.derivatives WHERE derivative_id=ANY($1::uuid[]))`, f.derivatives, int64(3<<20)); e != nil {
+	if _, e := f.pool.Exec(f.ctx, `UPDATE carlina.previews SET byte_length=$1`, int64(3<<20)); e != nil {
 		t.Fatal(e)
 	}
 	context, e := f.repo.Context(f.ctx, f.actor)

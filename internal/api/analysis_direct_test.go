@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
@@ -111,8 +110,8 @@ func directRunForLibrary(libraryID string) analysis.DirectRun {
 
 func directCreateBody(libraryID string) string {
 	return `{"library_id":"` + libraryID + `","request_key":"request-1","asset_ids":[],` +
-		`"provider_key":"vertex","model_id":"gemini-3.8-flash","recipe":"vision-v1",` +
-		`"media_resolution":"catalogue","source_binding_ids":[],"approve_external_processing":true}`
+		`"provider_key":"vertex","model_id":"gemini-3.8-flash","picture":"medium",` +
+		`"media_resolution":"high","source_binding_ids":[],"approve_external_processing":true}`
 }
 
 func TestDirectAnalysisRoutesRequireBrowserSessionAndCSRFForWrites(t *testing.T) {
@@ -368,34 +367,6 @@ func TestDirectAnalysisGenericErrorsDoNotExposePrivateDetails(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"code":"analysis_failed"`) ||
 		!strings.Contains(response.Body.String(), "the analysis operation could not be completed") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-type analysisInputsStub struct {
-	catalog.GalleryService
-	calls []string
-}
-
-func (stub *analysisInputsStub) PrepareAnalysisInputs(_ context.Context, libraryID, recipe string, assetIDs []string) error {
-	stub.calls = append(stub.calls, libraryID+" "+recipe+" "+strings.Join(assetIDs, ","))
-	return nil
-}
-
-func TestAnalysisPreparesMissingPictures(t *testing.T) {
-	service, inputs := &directAnalysisRouteStub{createErr: analysis.ErrInputNotReady}, &analysisInputsStub{}
-	handler := New(Dependencies{
-		Identity: authenticatedStub(identity.SystemRoleUser), DirectAnalysis: service, Gallery: inputs, Logger: slog.New(slog.DiscardHandler),
-	})
-	path := "/api/v1/libraries/" + directTestLibraryID + "/analysis/runs"
-	body := strings.Replace(directCreateBody(directTestLibraryID), `"asset_ids":[]`, `"asset_ids":["`+directTestRunID+`"]`, 1)
-	response := serve(handler, authenticatedRequest(http.MethodPost, path, body, true))
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"analysis_input_not_ready"`) ||
-		len(inputs.calls) != 1 || inputs.calls[0] != directTestLibraryID+" vision-v1 "+directTestRunID {
-		t.Fatalf("status=%d calls=%q body=%s", response.Code, inputs.calls, response.Body)
-	}
-	service.createErr = analysis.ErrAccessDenied
-	if response := serve(handler, authenticatedRequest(http.MethodPost, path, body, true)); response.Code != http.StatusForbidden || len(inputs.calls) != 1 {
-		t.Fatalf("without access: status=%d calls=%q", response.Code, inputs.calls)
 	}
 }
 

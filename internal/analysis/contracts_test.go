@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
 
 func TestValidationPrimitivesAndTokenLifecycle(t *testing.T) {
@@ -113,7 +115,7 @@ func TestNormalizeAccessAndRunDefaultsBoundsAndCopies(t *testing.T) {
 	access, err := NormalizeAccess(AccessSpec{
 		LibraryID: testUUID(901), Destination: "  remote model  ", ApproveExternal: true, AllowManaged: true,
 	})
-	if err != nil || access.Destination != "remote model" || access.Recipe != "catalogue" || access.ExpiresInSeconds != 86400 {
+	if err != nil || access.Destination != "remote model" || access.Picture != media.PreviewMedium || access.ExpiresInSeconds != 86400 {
 		t.Fatalf("access defaults or destination normalization failed: %+v err=%v", access, err)
 	}
 	access.SourceBindingIDs = []string{testUUID(902)}
@@ -228,7 +230,7 @@ func TestNormalizeAccessAndRunDefaultsBoundsAndCopies(t *testing.T) {
 	for name, mutate := range map[string]func(*AccessSpec){
 		"expiry below range":     func(value *AccessSpec) { value.ExpiresInSeconds = 299 },
 		"expiry above range":     func(value *AccessSpec) { value.ExpiresInSeconds = 604801 },
-		"unknown recipe":         func(value *AccessSpec) { value.Recipe = "freeform" },
+		"unknown picture":        func(value *AccessSpec) { value.Picture = "small" },
 		"destination over limit": func(value *AccessSpec) { value.Destination = strings.Repeat("d", 129) },
 	} {
 		t.Run(name, func(t *testing.T) {

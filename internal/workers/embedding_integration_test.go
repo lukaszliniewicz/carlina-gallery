@@ -6,9 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -340,7 +338,7 @@ func TestNoVectorForAPhotoThatChangedMeanwhile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newSearchFixture(t)
 			photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: digestOf("original"), Bytes: 8, Width: 3, Height: 2})
-			f.addMedium(t, photo)
+			testsupport.WritePreviewFile(t, f.root, f.AddPreview(t, photo, "medium"), "medium")
 			f.meanwhile = func() { change(t, f, photo) }
 			run := f.start(t)
 			f.embed(t, EmbeddingSummary{Claimed: 2, Succeeded: 2})
@@ -350,26 +348,5 @@ func TestNoVectorForAPhotoThatChangedMeanwhile(t *testing.T) {
 				t.Fatalf("%d vectors after %d pictures, %v", vectors, len(f.pictures), err)
 			}
 		})
-	}
-}
-
-// addMedium gives a photo a medium preview without the worker, which would have
-// to fetch its original first.
-func (f *previewFixture) addMedium(t *testing.T, photo testsupport.Photo) {
-	t.Helper()
-	f.AddPreview(t, photo, "medium")
-	if _, err := f.pool.Exec(t.Context(), `
-		UPDATE carlina.previews SET sha256 = $2, byte_length = length('medium') WHERE revision_id = $1::uuid`,
-		photo.RevisionID, digestOf("medium")); err != nil {
-		t.Fatal(err)
-	}
-	var file previews.File
-	f.in(t, func(tx pgx.Tx) (err error) {
-		file, err = previews.Find(t.Context(), tx, photo.RevisionID, media.PreviewMedium)
-		return err
-	})
-	path := filepath.Join(f.root, filepath.FromSlash(file.ObjectKey))
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte("medium"), 0o600)); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -15,12 +15,11 @@ import (
 
 type runRecord struct {
 	Run
-	Manifest                                        Manifest
-	Definition                                      CreateRunInput
-	AccessID, PolicyID, PolicyDigest, PolicyBinding string
-	PolicyGeneration                                int64
-	Publication                                     int64
-	Cancelled                                       bool
+	Manifest    Manifest
+	Definition  CreateRunInput
+	AccessID    string
+	Publication int64
+	Cancelled   bool
 }
 
 func loadRun(ctx context.Context, tx pgx.Tx, g grant, id string) (runRecord, error) {
@@ -29,7 +28,7 @@ func loadRun(ctx context.Context, tx pgx.Tx, g grant, id string) (runRecord, err
 	if !ValidUUID(id) {
 		return r, ErrInvalidInput
 	}
-	e := tx.QueryRow(ctx, `SELECT r.run_id::text,r.library_id::text,r.access_id::text,r.definition,r.manifest,r.manifest_hash,r.taxonomy_version_id::text,r.policy_binding_id::text,r.policy_generation,r.policy_id::text,r.policy_digest,r.batch_size,r.max_in_flight,r.lease_seconds,r.created_at,s.generation,s.publication_generation,s.cancelled_at IS NOT NULL FROM carlina.analysis_runs r JOIN carlina.analysis_run_states s ON s.run_id=r.run_id WHERE r.run_id=$1::uuid AND r.access_id=$2::uuid AND r.library_id=$3::uuid FOR UPDATE OF s`, id, g.AccessID, g.LibraryID).Scan(&r.ID, &r.LibraryID, &r.AccessID, &definition, &manifest, &r.ManifestHash, &r.TaxonomyVersionID, &r.PolicyBinding, &r.PolicyGeneration, &r.PolicyID, &r.PolicyDigest, &r.BatchSize, &r.MaxInFlight, &r.LeaseSeconds, &r.CreatedAt, &r.Generation, &r.Publication, &r.Cancelled)
+	e := tx.QueryRow(ctx, `SELECT r.run_id::text,r.library_id::text,r.access_id::text,r.definition,r.manifest,r.manifest_hash,r.taxonomy_version_id::text,r.batch_size,r.max_in_flight,r.lease_seconds,r.created_at,s.generation,s.publication_generation,s.cancelled_at IS NOT NULL FROM carlina.analysis_runs r JOIN carlina.analysis_run_states s ON s.run_id=r.run_id WHERE r.run_id=$1::uuid AND r.access_id=$2::uuid AND r.library_id=$3::uuid FOR UPDATE OF s`, id, g.AccessID, g.LibraryID).Scan(&r.ID, &r.LibraryID, &r.AccessID, &definition, &manifest, &r.ManifestHash, &r.TaxonomyVersionID, &r.BatchSize, &r.MaxInFlight, &r.LeaseSeconds, &r.CreatedAt, &r.Generation, &r.Publication, &r.Cancelled)
 	if e != nil {
 		return r, safeDB(e)
 	}
@@ -39,15 +38,14 @@ func loadRun(ctx context.Context, tx pgx.Tx, g grant, id string) (runRecord, err
 	r.Model = r.Definition.Model
 	r.Components = r.Definition.Components
 	r.Destination = g.Destination
-	r.Recipe = g.Recipe
+	r.Picture = g.Picture
 	return r, nil
 }
 func requireRunFacts(ctx context.Context, tx pgx.Tx, r runRecord) error {
 	if e := require(ctx, tx, `SELECT TRUE FROM carlina.taxonomy_states WHERE library_id=$1::uuid AND active_taxonomy_version_id=$2::uuid FOR SHARE`, r.LibraryID, r.TaxonomyVersionID); e != nil {
 		return ErrConflict
 	}
-	_, e := tx.Exec(ctx, `SELECT carlina.require_executable_derivative_policy_binding($1::uuid,$2::uuid,$3,$4::uuid,$5)`, r.LibraryID, r.PolicyBinding, r.PolicyGeneration, r.PolicyID, r.PolicyDigest)
-	return safeDB(e)
+	return nil
 }
 func queue(id string) string { return "analysis-" + strings.ReplaceAll(id, "-", "") }
 func (r *Repository) jobRepository(seconds int) (*jobs.Repository, error) {
@@ -93,50 +91,44 @@ func loadNodes(ctx context.Context, tx pgx.Tx, library, version string) ([]Node,
 	return nodes, safeDB(rows.Err())
 }
 
+// frozenItem is a photo of a run. The picture belongs to a claim, so the fields
+// of Item about it are empty here.
 type frozenItem struct {
 	Item
-	Ordinal             int
-	DerivativeID, JobID string
-	Attachment, Focal   int64
+	Ordinal    int
+	JobID      string
+	Attachment int64
 }
 
-const frozenColumns = `i.item_id::text,i.asset_id::text,i.revision_id::text,i.input_sha256,i.input_bytes,i.width,i.height,i.ordinal,i.derivative_id::text,i.job_id::text,i.source_attachment_generation,i.focal_revision`
+const frozenColumns = `i.item_id::text,i.asset_id::text,i.revision_id::text,i.ordinal,i.job_id::text,i.source_attachment_generation`
 
-func scanFrozen(row pgx.Row) (frozenItem, error) {
-	var i frozenItem
-	e := row.Scan(&i.ID, &i.AssetID, &i.RevisionID, &i.InputSHA256, &i.InputBytes, &i.Width, &i.Height, &i.Ordinal, &i.DerivativeID, &i.JobID, &i.Attachment, &i.Focal)
-	return i, safeDB(e)
+func (i *frozenItem) columns() []any {
+	return []any{&i.ID, &i.AssetID, &i.RevisionID, &i.Ordinal, &i.JobID, &i.Attachment}
 }
-func readyItem(ctx context.Context, tx pgx.Tx, g grant, run runRecord, assetID string) (frozenItem, error) {
-	return exactReadyItem(ctx, tx, g, run, assetID, "")
-}
-func exactReadyItem(ctx context.Context, tx pgx.Tx, g grant, run runRecord, assetID, derivative string) (frozenItem, error) {
+
+// currentItem returns the current revision of a photo that lockAsset has locked.
+func currentItem(ctx context.Context, tx pgx.Tx, library, assetID string) (frozenItem, error) {
 	var i frozenItem
-	e := tx.QueryRow(ctx, `SELECT a.asset_id::text,a.current_revision_id::text,a.source_attachment_generation,a.focal_revision,d.derivative_id::text,b.sha256,b.byte_length,d.output_width,d.output_height
+	e := tx.QueryRow(ctx, `SELECT a.asset_id::text,a.current_revision_id::text,a.source_attachment_generation
  FROM carlina.assets a JOIN carlina.asset_revisions v ON v.revision_id=a.current_revision_id AND v.asset_id=a.asset_id AND v.library_id=a.library_id
- JOIN carlina.derivatives d ON d.asset_id=a.asset_id AND d.revision_id=v.revision_id AND d.library_id=a.library_id AND d.source_focal_revision=a.focal_revision
- JOIN carlina.derivative_variants variant ON variant.variant_id=d.variant_id AND variant.policy_id=$3::uuid
- JOIN carlina.derivative_recipes recipe ON recipe.recipe_id=variant.recipe_id AND recipe.policy_id=variant.policy_id
- JOIN carlina.derivative_formats format ON format.format_id=variant.format_id AND format.policy_id=variant.policy_id
- JOIN carlina.blobs b ON b.blob_id=d.blob_id AND b.library_id=d.library_id
- WHERE a.asset_id=$1::uuid AND a.library_id=$2::uuid AND a.state='active' AND v.state='ready' AND d.completed_at IS NOT NULL
- AND d.derivative_policy_binding_id=$4::uuid AND d.derivative_policy_binding_generation=$5
- AND ($8='' OR d.derivative_id=NULLIF($8,'')::uuid) AND recipe.recipe_key=$6 AND recipe.fit='contain' AND format.format_key='jpeg' AND b.media_type='image/jpeg' AND b.state='available' AND b.byte_length BETWEEN 1 AND $7
- ORDER BY d.generation DESC,d.derivative_id LIMIT 1 FOR SHARE OF v,d,b`, assetID, g.LibraryID, run.PolicyID, run.PolicyBinding, run.PolicyGeneration, g.Recipe, MaxInputBytes, derivative).Scan(&i.AssetID, &i.RevisionID, &i.Attachment, &i.Focal, &i.DerivativeID, &i.InputSHA256, &i.InputBytes, &i.Width, &i.Height)
+ WHERE a.asset_id=$1::uuid AND a.library_id=$2::uuid AND a.state='active' AND v.state='ready' FOR SHARE OF v`, assetID, library).Scan(&i.AssetID, &i.RevisionID, &i.Attachment)
 	if errors.Is(e, pgx.ErrNoRows) {
-		return i, ErrInputNotReady
+		return i, ErrConflict
 	}
 	return i, safeDB(e)
 }
+
+// checkItem makes sure that a photo still has the revision and the source that it
+// had when the run began.
 func checkItem(ctx context.Context, tx pgx.Tx, g grant, run runRecord, i frozenItem) error {
 	if e := requireRunFacts(ctx, tx, run); e != nil {
 		return e
 	}
-	current, e := exactReadyItem(ctx, tx, g, run, i.AssetID, i.DerivativeID)
+	current, e := currentItem(ctx, tx, g.LibraryID, i.AssetID)
 	if e != nil {
 		return e
 	}
-	if current.RevisionID != i.RevisionID || current.Attachment != i.Attachment || current.Focal != i.Focal || current.DerivativeID != i.DerivativeID || current.InputSHA256 != i.InputSHA256 || current.InputBytes != i.InputBytes || current.Width != i.Width || current.Height != i.Height {
+	if current.RevisionID != i.RevisionID || current.Attachment != i.Attachment {
 		return ErrConflict
 	}
 	return nil
@@ -203,13 +195,7 @@ func (r *Repository) createRunTx(ctx context.Context, tx pgx.Tx, g grant, input 
 	run.BatchSize = input.BatchSize
 	run.MaxInFlight = input.MaxInFlight
 	run.LeaseSeconds = input.LeaseSeconds
-	e = tx.QueryRow(ctx, `SELECT binding_id::text,generation,policy_id::text,policy_definition_digest FROM carlina.library_derivative_policy_executable_current WHERE library_id=$1::uuid`, g.LibraryID).Scan(&run.PolicyBinding, &run.PolicyGeneration, &run.PolicyID, &run.PolicyDigest)
-	if errors.Is(e, pgx.ErrNoRows) {
-		return Run{}, ErrInputNotReady
-	}
-	if e != nil {
-		return Run{}, safeDB(e)
-	}
+	run.Picture = g.Picture
 	e = tx.QueryRow(ctx, `SELECT active_taxonomy_version_id::text FROM carlina.taxonomy_states WHERE library_id=$1::uuid FOR SHARE`, g.LibraryID).Scan(&run.TaxonomyVersionID)
 	if e != nil {
 		return Run{}, safeDB(e)
@@ -218,7 +204,7 @@ func (r *Repository) createRunTx(ctx context.Context, tx pgx.Tx, g grant, input 
 	if e != nil {
 		return Run{}, e
 	}
-	run.Manifest, e = BuildManifest(run.TaxonomyVersionID, g.Recipe, input.Instructions, input.Components, nodes)
+	run.Manifest, e = BuildManifest(run.TaxonomyVersionID, g.Picture, input.Instructions, input.Components, nodes)
 	if e != nil {
 		return Run{}, e
 	}
@@ -240,7 +226,7 @@ func (r *Repository) createRunTx(ctx context.Context, tx pgx.Tx, g grant, input 
 		}
 	}
 	for ordinal, id := range input.AssetIDs {
-		i, e := readyItem(ctx, tx, g, run, id)
+		i, e := currentItem(ctx, tx, g.LibraryID, id)
 		if e != nil {
 			return Run{}, e
 		}
@@ -252,12 +238,15 @@ func (r *Repository) createRunTx(ctx context.Context, tx pgx.Tx, g grant, input 
 		if e != nil {
 			return Run{}, safeDB(e)
 		}
-		_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_run_items(item_id,run_id,library_id,ordinal,asset_id,revision_id,derivative_id,input_sha256,input_bytes,width,height,source_attachment_generation,focal_revision,job_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$6::uuid,$7::uuid,$8,$9,$10,$11,$12,$13,$14::uuid)`, i.ID, run.ID, g.LibraryID, ordinal+1, i.AssetID, i.RevisionID, i.DerivativeID, i.InputSHA256, i.InputBytes, i.Width, i.Height, i.Attachment, i.Focal, enqueued.Job.ID)
+		_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_run_items(item_id,run_id,library_id,ordinal,asset_id,revision_id,source_attachment_generation,job_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$6::uuid,$7,$8::uuid)`, i.ID, run.ID, g.LibraryID, ordinal+1, i.AssetID, i.RevisionID, i.Attachment, enqueued.Job.ID)
 		if e != nil {
 			return Run{}, safeDB(e)
 		}
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_runs(run_id,access_id,library_id,request_key,request_digest,definition,manifest,manifest_hash,taxonomy_version_id,policy_binding_id,policy_generation,policy_id,policy_digest,item_count,batch_size,max_in_flight,lease_seconds) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,$7::jsonb,$8,$9::uuid,$10::uuid,$11,$12::uuid,$13,$14,$15,$16,$17)`, run.ID, g.AccessID, g.LibraryID, input.RequestKey, digest, jsonBytes(input), jsonBytes(run.Manifest), run.ManifestHash, run.TaxonomyVersionID, run.PolicyBinding, run.PolicyGeneration, run.PolicyID, run.PolicyDigest, len(input.AssetIDs), input.BatchSize, input.MaxInFlight, input.LeaseSeconds)
+	if e = sortOutPicturesTx(ctx, tx, run); e != nil {
+		return Run{}, e
+	}
+	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_runs(run_id,access_id,library_id,request_key,request_digest,definition,manifest,manifest_hash,taxonomy_version_id,item_count,batch_size,max_in_flight,lease_seconds) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,$7::jsonb,$8,$9::uuid,$10,$11,$12,$13)`, run.ID, g.AccessID, g.LibraryID, input.RequestKey, digest, jsonBytes(input), jsonBytes(run.Manifest), run.ManifestHash, run.TaxonomyVersionID, len(input.AssetIDs), input.BatchSize, input.MaxInFlight, input.LeaseSeconds)
 	if e != nil {
 		return Run{}, safeDB(e)
 	}
@@ -305,16 +294,13 @@ func readFrozenItems(ctx context.Context, tx pgx.Tx, runID string) ([]frozenItem
 	if e != nil {
 		return nil, safeDB(e)
 	}
-	defer rows.Close()
 	out := []frozenItem{}
-	for rows.Next() {
-		i, e := scanFrozen(rows)
-		if e != nil {
-			return nil, e
-		}
+	var i frozenItem
+	_, e = pgx.ForEachRow(rows, i.columns(), func() error {
 		out = append(out, i)
-	}
-	return out, safeDB(rows.Err())
+		return nil
+	})
+	return out, safeDB(e)
 }
 func (r *Repository) GetRun(ctx context.Context, actor Actor, id string) (Run, error) {
 	tx, e := begin(ctx, r)
@@ -417,12 +403,6 @@ func (r *Repository) ListAssets(ctx context.Context, actor Actor, input AssetLis
 	if e != nil {
 		return AssetPage{}, safeDB(e)
 	}
-	var run runRecord
-	run.LibraryID = g.LibraryID
-	e = tx.QueryRow(ctx, `SELECT binding_id::text,generation,policy_id::text,policy_definition_digest FROM carlina.library_derivative_policy_executable_current WHERE library_id=$1::uuid`, g.LibraryID).Scan(&run.PolicyBinding, &run.PolicyGeneration, &run.PolicyID, &run.PolicyDigest)
-	if e != nil {
-		return AssetPage{}, ErrInputNotReady
-	}
 	hasMore := len(candidates) > candidateLimit
 	if hasMore {
 		candidates = candidates[:candidateLimit]
@@ -438,14 +418,16 @@ func (r *Repository) ListAssets(ctx context.Context, actor Actor, input AssetLis
 		if !eligible {
 			continue
 		}
-		if _, e = readyItem(ctx, tx, g, run, a.AssetID); e != nil && !errors.Is(e, ErrInputNotReady) {
+		current, e := currentItem(ctx, tx, g.LibraryID, a.AssetID)
+		if e != nil {
 			return AssetPage{}, e
-		} else {
-			a.InputReady = e == nil
 		}
-		if e = tx.QueryRow(ctx, `SELECT current_revision_id::text FROM carlina.assets WHERE asset_id=$1::uuid AND library_id=$2::uuid`, a.AssetID, g.LibraryID).Scan(&a.RevisionID); e != nil {
-			return AssetPage{}, safeDB(e)
+		a.RevisionID = current.RevisionID
+		_, e = readyPicture(ctx, tx, a.RevisionID, g.Picture)
+		if e != nil && !errors.Is(e, ErrInputNotReady) {
+			return AssetPage{}, e
 		}
+		a.InputReady = e == nil
 		page.Assets = append(page.Assets, a)
 	}
 	if hasMore && lastExamined != "" {

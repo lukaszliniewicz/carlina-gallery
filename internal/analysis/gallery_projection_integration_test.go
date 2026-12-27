@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
 
@@ -78,7 +79,7 @@ func TestGalleryAnalysisProjectionAgainstPostgreSQL(t *testing.T) {
 		if empty.Generation != 0 || len(empty.Components) != 0 || len(empty.Tags) != 0 || empty.Components == nil || empty.Tags == nil {
 			t.Fatal("missing projection is not honestly empty")
 		}
-		created, e := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "gallery-direct", AssetIDs: []string{f.assets[0]}, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
+		created, e := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "gallery-direct", AssetIDs: []string{f.assets[0]}, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true, Components: []Component{Caption}})
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
 
@@ -28,19 +29,19 @@ type DirectOptions struct {
 	MaxRunItems  int              `json:"max_run_items"`
 }
 type DirectRunInput struct {
-	LibraryID        string      `json:"library_id"`
-	RequestKey       string      `json:"request_key"`
-	AssetIDs         []string    `json:"asset_ids"`
-	ProviderKey      string      `json:"provider_key"`
-	ModelID          string      `json:"model_id"`
-	Recipe           string      `json:"recipe"`
-	MediaResolution  string      `json:"media_resolution"`
-	MaxOutputTokens  int         `json:"max_output_tokens,omitempty"`
-	Components       []Component `json:"components,omitempty"`
-	Instructions     string      `json:"instructions,omitempty"`
-	ApproveExternal  bool        `json:"approve_external_processing"`
-	AllowManaged     bool        `json:"allow_managed"`
-	SourceBindingIDs []string    `json:"source_binding_ids"`
+	LibraryID        string            `json:"library_id"`
+	RequestKey       string            `json:"request_key"`
+	AssetIDs         []string          `json:"asset_ids"`
+	ProviderKey      string            `json:"provider_key"`
+	ModelID          string            `json:"model_id"`
+	Picture          media.PreviewSize `json:"picture"`
+	MediaResolution  string            `json:"media_resolution"`
+	MaxOutputTokens  int               `json:"max_output_tokens,omitempty"`
+	Components       []Component       `json:"components,omitempty"`
+	Instructions     string            `json:"instructions,omitempty"`
+	ApproveExternal  bool              `json:"approve_external_processing"`
+	AllowManaged     bool              `json:"allow_managed"`
+	SourceBindingIDs []string          `json:"source_binding_ids"`
 }
 type DirectListInput struct {
 	LibraryID string `json:"library_id"`

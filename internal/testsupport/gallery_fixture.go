@@ -2,10 +2,16 @@ package testsupport
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 // Gallery is a library with one owner and one store, for tests that need
@@ -88,28 +94,49 @@ func (gallery *Gallery) AddPhoto(t testing.TB, original Original) Photo {
 }
 
 // AddPreview gives a photo a finished preview, instead of an older one if there
-// is one. Its file does not exist.
-func (gallery *Gallery) AddPreview(t testing.TB, photo Photo, size string) {
+// is one, and returns its ID. Its file does not exist.
+func (gallery *Gallery) AddPreview(t testing.TB, photo Photo, size string) string {
 	t.Helper()
-	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error { return InsertPreview(ctx, tx, photo.RevisionID, size) })
+	var previewID string
+	gallery.in(t, func(ctx context.Context, tx pgx.Tx) (err error) {
+		previewID, err = InsertPreview(ctx, tx, photo.RevisionID, size, size)
+		return err
+	})
+	return previewID
 }
 
-// InsertPreview records a finished preview of a revision, as AddPreview does.
-func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size string) error {
+// InsertPreview records a finished preview of a revision that has the given
+// content and 768 by 512 pixels. WritePreviewFile makes its file.
+func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size, content string) (previewID string, err error) {
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM carlina.previews WHERE revision_id = $1::uuid AND size = $2`, revisionID, size); err != nil {
-		return err
+		return "", err
 	}
-	_, err := tx.Exec(ctx, `
+	digest := sha256.Sum256([]byte(content))
+	err = tx.QueryRow(ctx, `
 		INSERT INTO carlina.previews (
 			preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
 		)
 		SELECT gen_random_uuid(), revision.library_id, revision.asset_id, revision.revision_id, library.derivative_store_id,
-			$2, 768, 512, 64, encode(sha256(gen_random_uuid()::text::bytea), 'hex'), 1
+			$2, 768, 512, $3, $4, 1
 		FROM carlina.asset_revisions AS revision
 		JOIN carlina.libraries AS library ON library.library_id = revision.library_id
-		WHERE revision.revision_id = $1::uuid`, revisionID, size)
-	return err
+		WHERE revision.revision_id = $1::uuid
+		RETURNING preview_id::text`, revisionID, size, len(content), hex.EncodeToString(digest[:])).Scan(&previewID)
+	return previewID, err
+}
+
+// WritePreviewFile writes the file of a preview into the folder of its store.
+func WritePreviewFile(t testing.TB, folder, previewID, content string) {
+	t.Helper()
+	key, err := storage.PreviewObjectKey(previewID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, filepath.FromSlash(key))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte(content), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // ReplaceOriginal gives a photo a new current revision.

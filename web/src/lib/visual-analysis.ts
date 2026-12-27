@@ -1,6 +1,6 @@
 import { requestJSON, type Fetcher } from './auth';
 
-export type AnalysisRecipe = 'catalogue' | 'screen';
+export type AnalysisPicture = 'medium' | 'large';
 export type MediaResolution = 'low' | 'medium' | 'high';
 export type AnalysisOptions = {
   library_id: string;
@@ -11,7 +11,7 @@ export type AnalysisOptions = {
 };
 export type AnalysisRun = {
   run: {
-    run_id: string; library_id: string; state: string; recipe: AnalysisRecipe;
+    run_id: string; library_id: string; state: string; picture: AnalysisPicture;
     created_at: string; components: string[];
     counts: { total: number; queued: number; running: number; succeeded: number; failed: number; cancelled: number; partial: number };
   };
@@ -28,7 +28,7 @@ export type AnalysisSearch = { hits: { item_id: string; asset_id: string; revisi
 export type AnalysisManifest = { hash: string; allowed_nodes: { node_id: string; label: string; key: string }[] };
 export type AnalysisCreate = {
   request_key: string; asset_ids: string[]; provider_key: string; model_id: string;
-  recipe: AnalysisRecipe; media_resolution: MediaResolution; max_output_tokens: number;
+  picture: AnalysisPicture; media_resolution: MediaResolution; max_output_tokens: number;
   components: string[]; approve_external_processing: boolean; allow_managed: boolean;
   source_binding_ids: string[]; instructions?: string;
 };
@@ -55,7 +55,7 @@ function invalid(): never { throw new Error('The analysis response could not be 
 function projectRun(value: unknown): AnalysisRun {
   if (!record(value) || !record(value.run) || !record(value.run.counts) || !record(value.usage)) invalid();
   const run = value.run;
-  if (typeof run.run_id !== 'string' || !uuid.test(run.run_id) || typeof run.library_id !== 'string' || !uuid.test(run.library_id) || typeof run.state !== 'string' || !['catalogue', 'screen'].includes(String(run.recipe)) || typeof run.created_at !== 'string' || !Array.isArray(run.components)) invalid();
+  if (typeof run.run_id !== 'string' || !uuid.test(run.run_id) || typeof run.library_id !== 'string' || !uuid.test(run.library_id) || typeof run.state !== 'string' || !['medium', 'large'].includes(String(run.picture)) || typeof run.created_at !== 'string' || !Array.isArray(run.components)) invalid();
   const counts = run.counts as Record<string, unknown>;
   if (!['total', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial'].every((key) => integer(counts[key]))) invalid();
   if (!['provider_key', 'model_id', 'media_resolution'].every((key) => typeof value[key] === 'string') || !integer(value.max_output_tokens)) invalid();

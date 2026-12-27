@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -55,12 +54,6 @@ func registerDirectAnalysisRoutes(mux *http.ServeMux, dependencies Dependencies)
 		}
 		input.LibraryID = r.PathValue("libraryID")
 		result, err := dependencies.DirectAnalysis.Create(r.Context(), actor, input)
-		if errors.Is(err, analysis.ErrInputNotReady) && dependencies.Gallery != nil {
-			if err := dependencies.Gallery.PrepareAnalysisInputs(r.Context(), input.LibraryID, input.Recipe, input.AssetIDs); err != nil {
-				writeAnalysisError(w, r, dependencies, "direct_prepare", err)
-				return
-			}
-		}
 		if err != nil {
 			writeAnalysisError(w, r, dependencies, "direct_create", err)
 			return

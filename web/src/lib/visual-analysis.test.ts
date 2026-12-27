@@ -30,13 +30,13 @@ describe('visual-analysis processing eligibility', () => {
 });
 function run() {
   return {
-    run: { run_id: runID, library_id: libraryID, state: 'active', recipe: 'catalogue', created_at: '2026-10-29T00:00:00Z', components: ['caption'], counts: { total: 1, queued: 1, running: 0, succeeded: 0, failed: 0, cancelled: 0, partial: 0 } },
+    run: { run_id: runID, library_id: libraryID, state: 'active', picture: 'medium', created_at: '2026-10-29T00:00:00Z', components: ['caption'], counts: { total: 1, queued: 1, running: 0, succeeded: 0, failed: 0, cancelled: 0, partial: 0 } },
     provider_key: 'vertex', model_id: 'gemini-3.8-flash', media_resolution: 'high', max_output_tokens: 4096,
     usage: { observed_calls: 0, known_responses: 0, prompt_tokens: 0, output_tokens: 0, total_tokens: 0, elapsed_ms: 0, model_versions: [] }
   };
 }
 function input(): AnalysisCreate {
-  return { request_key: 'fixed-intent', asset_ids: [assetID], provider_key: 'vertex', model_id: 'gemini-3.8-flash', recipe: 'catalogue', media_resolution: 'high', max_output_tokens: 4096, components: ['caption'], approve_external_processing: true, allow_managed: true, source_binding_ids: [] };
+  return { request_key: 'fixed-intent', asset_ids: [assetID], provider_key: 'vertex', model_id: 'gemini-3.8-flash', picture: 'medium', media_resolution: 'high', max_output_tokens: 4096, components: ['caption'], approve_external_processing: true, allow_managed: true, source_binding_ids: [] };
 }
 
 describe('direct visual analysis client', () => {

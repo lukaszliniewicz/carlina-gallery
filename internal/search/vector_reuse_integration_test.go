@@ -361,7 +361,10 @@ func finishReusePurge(t *testing.T, ctx context.Context, repository *Repository,
 // insertTestPreview gives a revision another medium preview.
 func insertTestPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) {
 	t.Helper()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return testsupport.InsertPreview(ctx, tx, revisionID, "medium") }); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := testsupport.InsertPreview(ctx, tx, revisionID, "medium", "another preview")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -403,7 +406,7 @@ func cloneReuseAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, dono
 	if _, err := tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := testsupport.InsertPreview(ctx, tx, revisionID, "medium"); err != nil {
+	if _, err := testsupport.InsertPreview(ctx, tx, revisionID, "medium", "preview"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

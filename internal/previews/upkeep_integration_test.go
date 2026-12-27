@@ -139,31 +139,31 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 
 func TestTopUpKeepsTheQueueShort(t *testing.T) {
 	f := newFixture(t)
-	for range maximumRequest + 10 {
+	for range MaximumRequest + 10 {
 		f.photo(t)
 	}
-	if done, queued := f.topUp(t); done || len(queued) != maximumRequest {
+	if done, queued := f.topUp(t); done || len(queued) != MaximumRequest {
 		t.Fatalf("%d jobs, complete %t", len(queued), done)
 	}
-	if done, queued := f.topUp(t); done || len(queued) != maximumRequest {
+	if done, queued := f.topUp(t); done || len(queued) != MaximumRequest {
 		t.Fatalf("%d jobs after the second call, complete %t", len(queued), done)
 	}
 	f.exec(t, `UPDATE carlina.jobs SET priority = $1 WHERE job_id IN (
-		SELECT job_id FROM carlina.jobs WHERE kind = 'media.preview' LIMIT $2)`, PriorityOpen, maximumRequest-topUpBelow+1)
-	if _, queued := f.topUp(t); len(queued) != maximumRequest+10 {
+		SELECT job_id FROM carlina.jobs WHERE kind = 'media.preview' LIMIT $2)`, PriorityOpen, MaximumRequest-topUpBelow+1)
+	if _, queued := f.topUp(t); len(queued) != MaximumRequest+10 {
 		t.Fatalf("%d jobs, want the rest of the library too", len(queued))
 	}
 }
 
 func TestPhotosThatCannotBeFetchedDoNotHoldUpOthers(t *testing.T) {
 	f := newFixture(t)
-	for range maximumRequest + 10 {
+	for range MaximumRequest + 10 {
 		f.photo(t)
 	}
 	f.topUp(t)
 	// This is what a source that does not answer leaves behind.
 	f.exec(t, `UPDATE carlina.jobs SET available_at = now() + interval '1 minute' WHERE kind = 'media.preview'`)
-	if _, queued := f.topUp(t); len(queued) != maximumRequest+10 {
+	if _, queued := f.topUp(t); len(queued) != MaximumRequest+10 {
 		t.Fatalf("%d jobs, want the rest of the library too", len(queued))
 	}
 }

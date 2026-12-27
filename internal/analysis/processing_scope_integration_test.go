@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
@@ -185,7 +186,7 @@ func TestAnalysisProcessingScopeAcceptanceAgainstPostgreSQL(t *testing.T) {
 
 	// The direct callback runs after image-ticket acquisition. Its scope change
 	// must be observed by the second AuthorizeInput immediately before egress.
-	directPublished, err := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "scope-published-before-drift", AssetIDs: []string{includedID}, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, SourceBindingIDs: []string{bindingID}, Components: []Component{Caption}})
+	directPublished, err := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "scope-published-before-drift", AssetIDs: []string{includedID}, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, SourceBindingIDs: []string{bindingID}, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestAnalysisProcessingScopeAcceptanceAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	directCallbackRun, err := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "scope-egress-callback", AssetIDs: []string{includedID}, ProviderKey: "direct-test-vertex", Recipe: "catalogue", ApproveExternal: true, SourceBindingIDs: []string{bindingID}, Components: []Component{Caption}})
+	directCallbackRun, err := direct.Create(f.ctx, f.human(), DirectRunInput{LibraryID: f.fx.LibraryID, RequestKey: "scope-egress-callback", AssetIDs: []string{includedID}, ProviderKey: "direct-test-vertex", Picture: media.PreviewMedium, ApproveExternal: true, SourceBindingIDs: []string{bindingID}, Components: []Component{Caption}})
 	if err != nil {
 		t.Fatal(err)
 	}

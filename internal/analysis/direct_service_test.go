@@ -5,14 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
 
 func TestDirectNormalization(t *testing.T) {
-	input := DirectRunInput{LibraryID: "00000000-0000-4000-8000-000000000001", RequestKey: "request", AssetIDs: []string{"00000000-0000-4000-8000-000000000002"}, ProviderKey: "vertex", Recipe: "catalogue", ApproveExternal: true, AllowManaged: true}
+	input := DirectRunInput{LibraryID: "00000000-0000-4000-8000-000000000001", RequestKey: "request", AssetIDs: []string{"00000000-0000-4000-8000-000000000002"}, ProviderKey: "vertex", Picture: media.PreviewMedium, ApproveExternal: true, AllowManaged: true}
 	got, run, _, err := normalizeDirect(input)
 	if err != nil {
 		t.Fatal(err)
