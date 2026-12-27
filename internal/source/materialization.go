@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 )
 
 const materializationAdvisorySeed int64 = 0x4361726c4d6174
@@ -639,6 +640,10 @@ func activateCachedMaterializationReplay(ctx context.Context, transaction pgx.Tx
 	}
 	if command.RowsAffected() != 1 {
 		return fmt.Errorf("%w: %w: its asset is not active", ErrConflict, errSourceObjectNotMaterializable)
+	}
+	if err := locationauthority.Refresh(
+		ctx, transaction, materialization.AssetID, materialization.LibraryID, materialization.RevisionID); err != nil {
+		return err
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = $1::uuid`,

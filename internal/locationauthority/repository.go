@@ -203,7 +203,7 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, input Input, di
 	if result.RowsAffected() != 1 {
 		return Status{}, ErrGeneration
 	}
-	if err = rebuildProjection(ctx, tx, input.AssetID, asset.libraryID, asset.revisionID); err != nil {
+	if err = Refresh(ctx, tx, input.AssetID, asset.libraryID, asset.revisionID); err != nil {
 		return Status{}, err
 	}
 	if err = insertAudit(ctx, tx, actor, asset.libraryID, input.AssetID, authorityID, newGeneration, input.Operation, policy); err != nil {
@@ -243,10 +243,7 @@ func PublishEXIFFact(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisio
 			return fmt.Errorf("append EXIF location fact: %w", err)
 		}
 	}
-	if err := rebuildProjection(ctx, tx, assetID, libraryID, revisionID); err != nil {
-		return err
-	}
-	return nil
+	return Refresh(ctx, tx, assetID, libraryID, revisionID)
 }
 
 type assetRow struct{ libraryID, revisionID string }
@@ -379,7 +376,10 @@ func readStatus(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID s
 	}
 	return s, nil
 }
-func rebuildProjection(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID string) error {
+
+// Refresh puts the place of a photo on the map for the version of its file that
+// is now shown. It is needed whenever another version becomes the current one.
+func Refresh(ctx context.Context, tx pgx.Tx, assetID, libraryID, revisionID string) error {
 	var mode string
 	var policy string
 	var manualLat, manualLon, sourceLat, sourceLon sql.NullFloat64

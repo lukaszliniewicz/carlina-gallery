@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -308,4 +309,26 @@ func (gallery *Gallery) in(t testing.TB, change func(context.Context, pgx.Tx) er
 	if err := pgx.BeginFunc(ctx, gallery.pool, func(tx pgx.Tx) error { return change(ctx, tx) }); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Session is a person who is signed in.
+type Session struct {
+	UserID    string
+	SessionID string
+	CSRFHash  string
+	RequestID string
+}
+
+// SignIn gives a user a session.
+func (gallery *Gallery) SignIn(t testing.TB, userID string) Session {
+	t.Helper()
+	session := Session{UserID: userID, CSRFHash: strings.Repeat("c", 64), RequestID: "test"}
+	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+			SELECT user_id, encode(sha256(user_id::text::bytea), 'hex'), $2, auth_revision, now() + interval '1 hour', now() + interval '1 day'
+			FROM carlina.users WHERE user_id = $1::uuid
+			RETURNING session_id::text`, userID, session.CSRFHash).Scan(&session.SessionID)
+	})
+	return session
 }
