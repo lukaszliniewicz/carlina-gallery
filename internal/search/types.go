@@ -37,11 +37,13 @@ const (
 	ProviderVertex           ProviderKind = "vertex"
 	ProviderLlamaCPP         ProviderKind = "llama_cpp"
 	ProviderOpenAIMultimodal ProviderKind = "openai_multimodal"
+	// ProviderOpenAICompatible only describes photos and is of no use for search.
+	ProviderOpenAICompatible ProviderKind = "openai_compatible"
 )
 
 func (kind ProviderKind) valid() bool {
 	return kind == ProviderOpenCLIP || kind == ProviderVertex || kind == ProviderLlamaCPP ||
-		kind == ProviderOpenAIMultimodal
+		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible
 }
 
 type ProviderDefinition struct {

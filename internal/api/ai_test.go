@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,8 +49,8 @@ func (stub *stubAISettings) Remove(_ context.Context, actor settings.Actor, key 
 	return stub.err
 }
 
-func (stub *stubAISettings) Check(_ context.Context, key string) (aisettings.Provider, error) {
-	stub.calls = append(stub.calls, "check "+key)
+func (stub *stubAISettings) Check(_ context.Context, actor settings.Actor, key string) (aisettings.Provider, error) {
+	stub.calls, stub.actor = append(stub.calls, "check "+key), actor
 	return stub.provider, stub.err
 }
 
@@ -156,7 +157,7 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 		service.connected.Model == nil || service.connected.Model.ID != "model" || service.connected.Model.QueryInstruction != nil {
 		t.Fatalf("connected = %+v", service.connected)
 	}
-	if want := (aisettings.ProviderChange{Name: "Other", Endpoint: "https://other.example.com", TimeoutSeconds: 90}); service.changed != want {
+	if want := (aisettings.ProviderChange{Name: "Other", Endpoint: "https://other.example.com", TimeoutSeconds: 90}); !reflect.DeepEqual(service.changed, want) {
 		t.Fatalf("changed = %+v", service.changed)
 	}
 	if service.actor.UserID == "" || service.actor.SessionID == "" || service.actor.RequestID == "" {

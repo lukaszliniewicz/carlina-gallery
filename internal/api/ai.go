@@ -18,7 +18,7 @@ type AISettings interface {
 	Connect(context.Context, settings.Actor, aisettings.NewProvider) (aisettings.Provider, error)
 	Change(context.Context, settings.Actor, string, aisettings.ProviderChange) (aisettings.Provider, error)
 	Remove(context.Context, settings.Actor, string) error
-	Check(context.Context, string) (aisettings.Provider, error)
+	Check(context.Context, settings.Actor, string) (aisettings.Provider, error)
 	Describers(context.Context) ([]providers.VisionProvider, error)
 	SearchModels(context.Context) (search.SearchModels, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
@@ -78,8 +78,8 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 		})
 	})
 	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers/{key}/check", func(writer http.ResponseWriter, request *http.Request) {
-		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(settings.Actor) (any, error) {
-			return dependencies.AISettings.Check(request.Context(), request.PathValue("key"))
+		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(actor settings.Actor) (any, error) {
+			return dependencies.AISettings.Check(request.Context(), actor, request.PathValue("key"))
 		})
 	})
 }

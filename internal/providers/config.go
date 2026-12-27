@@ -31,6 +31,8 @@ type ProviderConfig struct {
 	RequestTimeout string              `json:"request_timeout,omitempty"`
 	MaxImageBytes  int64               `json:"max_image_bytes,omitempty"`
 	Spaces         []SpaceConfig       `json:"spaces"`
+	// Describes is the model of an OpenAI-compatible provider, which has no spaces.
+	Describes *DescribingModel `json:"describes,omitempty"`
 
 	timeout      time.Duration
 	configDigest string
@@ -71,7 +73,14 @@ func (provider ProviderConfig) Normalize() (ProviderConfig, error) {
 	if err != nil {
 		return ProviderConfig{}, err
 	}
-	if len(provider.Spaces) < 1 || len(provider.Spaces) > 32 {
+	if (provider.Kind == search.ProviderOpenAICompatible) != (provider.Describes != nil) {
+		return ProviderConfig{}, fmt.Errorf("provider %q must have a model of its kind", provider.Key)
+	}
+	if provider.Describes != nil && len(provider.Spaces) == 0 {
+		provider.Describes, err = provider.Describes.normalize()
+		return provider, err
+	}
+	if len(provider.Spaces) < 1 || len(provider.Spaces) > 32 || provider.Describes != nil {
 		return ProviderConfig{}, fmt.Errorf("embedding provider %q must define between 1 and 32 spaces", provider.Key)
 	}
 	provider.Spaces = append([]SpaceConfig(nil), provider.Spaces...)
@@ -106,8 +115,8 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 		provider.RequestTimeout = "60s"
 	}
 	timeout, err := time.ParseDuration(provider.RequestTimeout)
-	if err != nil || timeout < time.Second || timeout > 5*time.Minute {
-		return ProviderConfig{}, fmt.Errorf("embedding provider %q request_timeout must be between 1s and 5m", provider.Key)
+	if err != nil || timeout < time.Second || timeout > LongestTimeout(provider.Kind) {
+		return ProviderConfig{}, fmt.Errorf("embedding provider %q request_timeout must be between 1s and %s", provider.Key, LongestTimeout(provider.Kind))
 	}
 	provider.timeout = timeout
 	if provider.MaxImageBytes == 0 {
@@ -117,7 +126,7 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 		return ProviderConfig{}, fmt.Errorf("embedding provider %q max_image_bytes must be between 64 KiB and 64 MiB", provider.Key)
 	}
 	switch provider.Kind {
-	case search.ProviderOpenCLIP, search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal:
+	case search.ProviderOpenCLIP, search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal, search.ProviderOpenAICompatible:
 		if provider.Location != "" {
 			return ProviderConfig{}, fmt.Errorf("embedding provider %q must not have a location", provider.Key)
 		}
@@ -134,6 +143,15 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 	return provider, nil
 }
 
+// LongestTimeout limits how long a provider may take for one answer. A computer without
+// a graphics card can need many minutes to describe a photo.
+func LongestTimeout(kind search.ProviderKind) time.Duration {
+	if kind == search.ProviderOpenAICompatible {
+		return time.Hour
+	}
+	return 5 * time.Minute
+}
+
 // destinationDigest covers where a provider's requests go. Together with the key
 // it decides whether work in progress may go on, so names and limits are not in
 // it: they can change under a running job.
@@ -147,7 +165,8 @@ func (provider ProviderConfig) destinationDigest() string {
 }
 
 // NormalizeEndpoint accepts the address of a server without a path, and none for
-// Google, whose addresses are fixed. Whether plain HTTP is safe there is decided
+// Google, whose addresses are fixed. Only OpenAI-compatible services have a path, most
+// of them /v1. Whether plain HTTP is safe there is decided
 // when a connection is opened, because it depends on the addresses that the name
 // has at that moment.
 func NormalizeEndpoint(kind search.ProviderKind, value string) (string, error) {
@@ -158,12 +177,13 @@ func NormalizeEndpoint(kind search.ProviderKind, value string) (string, error) {
 		}
 		return "", nil
 	}
+	withPath := kind == search.ProviderOpenAICompatible
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Path != "" || len(parsed.Host) > 260 {
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Path != "" && !withPath || len(parsed.Host) > 260 || len(parsed.Path) > 1000 {
 		return "", fmt.Errorf("must be an HTTP(S) origin without credentials, path, query, or fragment")
 	}
-	return parsed.Scheme + "://" + strings.ToLower(parsed.Host), nil
+	return parsed.Scheme + "://" + strings.ToLower(parsed.Host) + strings.TrimRight(parsed.EscapedPath(), "/"), nil
 }
 
 func normalizeSpace(providerKey string, kind search.ProviderKind, space *SpaceConfig) error {
@@ -282,7 +302,7 @@ func validateSpaceAttestation(providerKey string, kind search.ProviderKind, spac
 // definitions returns what the search tables store about a provider.
 func (provider ProviderConfig) definitions() (search.ProviderDefinition, []search.SpaceDefinition) {
 	capabilities, _ := json.Marshal(map[string]any{
-		"image": true, "text": true, "provider_kind": provider.Kind,
+		"image": len(provider.Spaces) != 0, "text": len(provider.Spaces) != 0, "provider_kind": provider.Kind,
 	})
 	spaces := make([]search.SpaceDefinition, 0, len(provider.Spaces))
 	for _, space := range provider.Spaces {

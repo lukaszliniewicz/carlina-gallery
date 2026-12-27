@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
 var directModelPattern = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]{0,110}$`)
@@ -213,7 +214,9 @@ func (s *directService) Options(ctx context.Context, actor HumanActor, library s
 		return out, ErrConflict
 	}
 	for _, p := range registry.VisionProviders() {
-		out.Providers = append(out.Providers, DirectProvider{Key: p.Key, DisplayName: p.DisplayName})
+		if p.Kind == search.ProviderVertex {
+			out.Providers = append(out.Providers, DirectProvider{Key: p.Key, DisplayName: p.DisplayName})
+		}
 	}
 	return out, nil
 }

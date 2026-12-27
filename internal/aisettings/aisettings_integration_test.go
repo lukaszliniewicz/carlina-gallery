@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,7 +241,7 @@ func TestAKeptKeyNeverReachesAnotherAddress(t *testing.T) {
 	if _, err := g.worker.EmbedText(g.ctx, g.space(t, provider), "a lighthouse"); !errors.Is(err, providers.ErrProviderNotConfigured) {
 		t.Fatalf("work with an altered address: %v", err)
 	}
-	if checked, err := g.server.Check(g.ctx, provider.Key); err != nil || checked.Models[0].Problem != ProblemCredentialRequired {
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Models[0].Problem != ProblemCredentialRequired {
 		t.Fatalf("a check with an altered address: %+v, %v", checked, err)
 	}
 	if second.Requests() != 0 {
@@ -385,7 +386,7 @@ func TestAProviderTakesUpItsVectorsAgain(t *testing.T) {
 	// Another model behind the same name gets the next version by itself, and the
 	// former one its old place when it comes back.
 	server.Load(testsupport.EmbeddingModel{Name: "model", Key: "secret-key", Weights: "new"})
-	if checked, err := g.server.Check(g.ctx, provider.Key); err != nil || checked.Models[0].Problem != ProblemModelChanged {
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Models[0].Problem != ProblemModelChanged {
 		t.Fatalf("a check of another model: %+v, %v", checked, err)
 	}
 	save := func() search.Space {
@@ -478,10 +479,10 @@ func TestChecksAreSavedAndStartAgainWithTheServer(t *testing.T) {
 	}
 	expect("with a key that is no longer valid", StateUnavailable, ProblemRejectedKey)
 	server.Load(testsupport.EmbeddingModel{Name: "model", Key: "secret-key"})
-	if checked, err := g.server.Check(g.ctx, provider.Key); err != nil || checked.Models[0].State != StateReady {
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Models[0].State != StateReady {
 		t.Fatalf("a check on request: %+v, %v", checked, err)
 	}
-	if _, err := g.server.Check(g.ctx, "unknown"); !errors.Is(err, ErrNotFound) {
+	if _, err := g.server.Check(g.ctx, g.admin, "unknown"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a check of an unknown provider: %v", err)
 	}
 }
@@ -513,5 +514,100 @@ func TestTheModelForSearchIsAnAdministratorsChoice(t *testing.T) {
 	}
 	if _, err := g.server.ChooseSearchModel(g.ctx, g.admin, first); !errors.Is(err, settings.ErrForbidden) {
 		t.Fatalf("choosing after signing out: %v", err)
+	}
+}
+
+func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
+	g := openGallery(t)
+	var strict, broken atomic.Bool
+	address := testsupport.NewChatServer(t, func(asked testsupport.ChatRequest) (int, string) {
+		switch {
+		case asked.Key != "secret-key":
+			return http.StatusUnauthorized, ""
+		case broken.Load():
+			return http.StatusOK, "I would rather not."
+		case asked.Form == "json_schema" && !strict.Load():
+			return http.StatusBadRequest, ""
+		}
+		return http.StatusOK, asked.Colour()
+	})
+	atOnce := 3
+	input := NewProvider{
+		Kind: search.ProviderOpenAICompatible, Name: "At home", Endpoint: address + "/", Credential: "secret-key", Model: &NewModel{ID: "model"},
+		DescribingOptions: DescribingOptions{AtOnce: &atOnce, Extra: json.RawMessage(`{"seed": 1}`)},
+	}
+	provider, err := g.server.Connect(g.ctx, g.admin, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := func(provider Provider) string {
+		text, err := json.Marshal(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(text), address, "ADDRESS")
+	}
+	shape := `{"key":"` + provider.Key + `","kind":"openai_compatible","name":"At home","endpoint":"ADDRESS","has_credential":true,"timeout_seconds":600,` +
+		`"can_describe":true,"models":[],"describes":{"model":"model","at_once":3,"extra":{"seed":1},"problem":""}}`
+	if got := strings.ReplaceAll(show(provider), `{"seed": 1}`, `{"seed":1}`); got != shape {
+		t.Fatalf("connected: %s\nwant: %s", got, shape)
+	}
+	if _, err := g.server.Connect(g.ctx, g.admin, input); !errors.Is(err, ErrAlreadyConnected) {
+		t.Fatalf("connected twice: %v", err)
+	}
+	if describers, err := g.worker.Describers(g.ctx); err != nil || len(describers) != 1 || describers[0].Key != provider.Key || describers[0].AtOnce != 3 {
+		t.Fatalf("describers = %+v, %v", describers, err)
+	}
+	if models, err := g.server.SearchModels(g.ctx); err != nil || models.SpaceID != "" {
+		t.Fatalf("it is a model for search: %+v, %v", models, err)
+	}
+	saved := func() string {
+		var answers string
+		if err := g.pool.QueryRow(g.ctx, `SELECT value #>> '{providers,0,describes,answers}' FROM carlina.settings WHERE topic = 'ai'`).Scan(&answers); err != nil {
+			t.Fatal(err)
+		}
+		return answers
+	}
+	if saved() != "json_object" {
+		t.Fatalf("it answers with %s", saved())
+	}
+
+	// A check finds a better way to ask, or a problem.
+	strict.Store(true)
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Describes.Problem != "" || saved() != "json_schema" {
+		t.Fatalf("a check: %+v, %v, answers with %s", checked.Describes, err, saved())
+	}
+	broken.Store(true)
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Describes.Problem != ProblemUnusableAnswers || saved() != "json_schema" {
+		t.Fatalf("a check of a broken model: %+v, %v", checked.Describes, err)
+	}
+	broken.Store(false)
+
+	// What is left out of a change stays.
+	changed, err := g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "In the cellar", Endpoint: address, TimeoutSeconds: 3600})
+	if err != nil || changed.Name != "In the cellar" || changed.TimeoutSeconds != 3600 || changed.Describes.AtOnce != 3 || len(changed.Describes.Extra) == 0 {
+		t.Fatalf("changed = %+v, %v", changed, err)
+	}
+	one := 1
+	changed, err = g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "In the cellar", Endpoint: address, TimeoutSeconds: 3600,
+		DescribingOptions: DescribingOptions{AtOnce: &one, Extra: json.RawMessage(`{}`)}})
+	if err != nil || changed.Describes.AtOnce != 1 || len(changed.Describes.Extra) != 0 {
+		t.Fatalf("changed = %+v, %v", changed.Describes, err)
+	}
+	if err := g.server.Remove(g.ctx, g.admin, provider.Key); err != nil || len(g.providers(t)) != 0 {
+		t.Fatalf("remove: %v", err)
+	}
+
+	for name, change := range map[string]func(*NewProvider){
+		"extra fields for search": func(input *NewProvider) { input.Kind = search.ProviderLlamaCPP },
+		"no model":                func(input *NewProvider) { input.Model = nil },
+		"too many at once":        func(input *NewProvider) { many := 100; input.AtOnce = &many },
+		"a wait of two hours":     func(input *NewProvider) { input.TimeoutSeconds = 7200 },
+	} {
+		other := input
+		change(&other)
+		if _, err := g.server.Connect(g.ctx, g.admin, other); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
 	}
 }
