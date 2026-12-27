@@ -44,7 +44,10 @@ const (
 	sourceInputPendingCode        = "media.input_pending"
 	sourceInputPendingMessage     = "temporary source input is pending"
 	revisionSourceInputRetryDelay = 2 * time.Second
-	revisionSourceInputPriority   = int16(70)
+	// Preview jobs are woken when their original arrives, so hundreds of them
+	// can wait without asking every other second.
+	previewSourceInputRetryDelay = time.Minute
+	revisionSourceInputPriority  = int16(70)
 )
 
 type revisionSourceTarget struct {
@@ -133,6 +136,10 @@ func (repository *Repository) AcquireRevisionSourceInput(
 	if consumerJob.Queue != "media" {
 		return RevisionSourceInput{}, ErrNotFound
 	}
+	retryDelay := revisionSourceInputRetryDelay
+	if consumerJob.Kind == "media.preview" {
+		retryDelay = previewSourceInputRetryDelay
+	}
 	owned, err := currentMediaJobOwnsRevisionTx(ctx, transaction, consumerJob, target)
 	if err != nil {
 		return RevisionSourceInput{}, err
@@ -174,7 +181,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 			reservation.ReservedBytes == target.Bytes && reservation.SHA256 == target.SHA256 {
 			hold, holdErr := repository.HoldSourceInputTx(ctx, transaction, consumer, reservation.InputID)
 			if errors.Is(holdErr, ErrSourceInputCapacity) {
-				return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer)
+				return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer, retryDelay)
 			}
 			if holdErr != nil {
 				return RevisionSourceInput{}, holdErr
@@ -194,7 +201,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 			}
 		}
 	}
-	acquisitionState, err := revisionSourceAcquisitionJobState(ctx, transaction, head.AcquisitionJobID)
+	acquisitionState, longOver, err := revisionSourceAcquisitionJobState(ctx, transaction, head.AcquisitionJobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevisionSourceInput{}, ErrSourceInputUnavailable
 	}
@@ -231,9 +238,9 @@ func (repository *Repository) AcquireRevisionSourceInput(
 			head.MaterializationID, head.AcquisitionGen, head.AcquisitionJobID); err != nil {
 			return RevisionSourceInput{}, fmt.Errorf("promote pending source input priority: %w", err)
 		}
-		return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer)
+		return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer, retryDelay)
 	case "running", "waiting":
-		return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer)
+		return deferRevisionSourceConsumer(ctx, transaction, repository.jobs, consumer, retryDelay)
 	case "succeeded":
 		if head.InputID.Valid {
 			reservation, readErr := sourceInputByIDTx(ctx, transaction, head.InputID.String, false)
@@ -244,7 +251,14 @@ func (repository *Repository) AcquireRevisionSourceInput(
 				return RevisionSourceInput{}, fmt.Errorf("recheck reclaimed revision input: %w", readErr)
 			}
 		}
-		return enqueueRevisionSourceInput(ctx, transaction, repository.jobs, consumer, target, head, inheritedPriority)
+		return enqueueRevisionSourceInput(ctx, transaction, repository.jobs, consumer, target, head, inheritedPriority, retryDelay)
+	case "dead", "cancelled":
+		// The source did not answer. Without a new job every consumer would
+		// wait for ever, even when the source is back.
+		if !longOver {
+			return RevisionSourceInput{}, ErrSourceInputUnavailable
+		}
+		return enqueueRevisionSourceInput(ctx, transaction, repository.jobs, consumer, target, head, inheritedPriority, retryDelay)
 	default:
 		return RevisionSourceInput{}, ErrSourceInputUnavailable
 	}
@@ -396,6 +410,11 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 			UNION
 			SELECT operation.job_id, 'media.derivative_operation'::text
 			FROM recent_operations AS operation
+			UNION
+			SELECT preview.job_id, 'media.preview'::text
+			FROM carlina.asset_revisions AS revision
+			JOIN carlina.jobs AS preview ON preview.idempotency_key = 'preview:' || revision.asset_id
+			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
 		), locked_jobs AS MATERIALIZED (
 			SELECT job.job_id
 			FROM candidates
@@ -499,6 +518,9 @@ func currentMediaJobOwnsRevisionTx(
 	var owns bool
 	var query string
 	switch job.Kind {
+	case "media.preview":
+		// A photo has one such job, and target is its current revision.
+		return target.State == "ready" && job.IdempotencyKey == "preview:"+target.AssetID, nil
 	case "media.inspect":
 		query = `SELECT EXISTS (
 			SELECT 1 FROM carlina.asset_revisions AS revision
@@ -721,20 +743,20 @@ func nullableTimesEqual(left, right sql.NullTime) bool {
 	return !left.Valid || left.Time.Equal(right.Time)
 }
 
-func revisionSourceAcquisitionJobState(ctx context.Context, transaction pgx.Tx, jobID string) (string, error) {
+// revisionSourceAcquisitionJobState also says whether the job ended more than
+// five minutes ago, which is the pause before a failed one is repeated.
+func revisionSourceAcquisitionJobState(ctx context.Context, transaction pgx.Tx, jobID string) (string, bool, error) {
 	var state, queue, kind string
+	var longOver bool
 	err := transaction.QueryRow(ctx, `
-		SELECT state, queue, kind
+		SELECT state, queue, kind, COALESCE(finished_at < clock_timestamp() - interval '5 minutes', false)
 		FROM carlina.jobs
 		WHERE job_id = $1::uuid
-	`, jobID).Scan(&state, &queue, &kind)
-	if err == nil && queue == "source" && (kind == "source.materialize" || kind == "source.input") {
-		return state, nil
+	`, jobID).Scan(&state, &queue, &kind, &longOver)
+	if err == nil && (queue != "source" || (kind != "source.materialize" && kind != "source.input")) {
+		err = ErrSourceInputUnavailable
 	}
-	if err == nil {
-		return "", ErrSourceInputUnavailable
-	}
-	return "", err
+	return state, longOver, err
 }
 
 func deferRevisionSourceConsumer(
@@ -742,10 +764,11 @@ func deferRevisionSourceConsumer(
 	transaction pgx.Tx,
 	jobRepository *jobs.Repository,
 	consumer jobs.Lease,
+	retryDelay time.Duration,
 ) (RevisionSourceInput, error) {
 	job, err := jobRepository.DeferForTx(ctx, transaction, consumer, jobs.Failure{
 		Code: sourceInputPendingCode, Message: sourceInputPendingMessage, Retryable: true,
-	}, revisionSourceInputRetryDelay)
+	}, retryDelay)
 	if err != nil {
 		return RevisionSourceInput{}, err
 	}
@@ -763,6 +786,7 @@ func enqueueRevisionSourceInput(
 	target revisionSourceTarget,
 	head revisionSourceInputHead,
 	priority int16,
+	retryDelay time.Duration,
 ) (RevisionSourceInput, error) {
 	if head.AcquisitionGen == math.MaxInt64 {
 		return RevisionSourceInput{}, ErrSourceInputUnavailable
@@ -795,7 +819,7 @@ func enqueueRevisionSourceInput(
 	}
 	deferred, err := jobRepository.DeferForTx(ctx, transaction, consumer, jobs.Failure{
 		Code: sourceInputPendingCode, Message: sourceInputPendingMessage, Retryable: true,
-	}, revisionSourceInputRetryDelay)
+	}, retryDelay)
 	if err != nil {
 		return RevisionSourceInput{}, err
 	}

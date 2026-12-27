@@ -1,0 +1,619 @@
+//go:build integration
+
+package previews
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+type fixture struct {
+	*testsupport.Gallery
+	pool     *pgxpool.Pool
+	queue    *jobs.Repository
+	previews *Repository
+	photos   int
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 24, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	queue, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute, RetryBase: time.Hour, RetryMax: time.Hour, ReapLimit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, queue: queue, previews: New(pool, queue)}
+}
+
+func (f *fixture) original() testsupport.Original {
+	f.photos++
+	return testsupport.Original{
+		ObjectKey: fmt.Sprintf("originals/%d.jpg", f.photos), SHA256: fmt.Sprintf("%064x", f.photos), Bytes: 128, Width: 6000, Height: 4000,
+	}
+}
+
+func (f *fixture) photo(t *testing.T) testsupport.Photo {
+	t.Helper()
+	return f.AddPhoto(t, f.original())
+}
+
+// request asks for one photo in its own transaction.
+func (f *fixture) request(t *testing.T, photo testsupport.Photo, large bool, priority int16) State {
+	t.Helper()
+	return f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
+		return f.previews.Request(t.Context(), tx, []string{photo.AssetID}, large, priority)
+	})[photo.AssetID]
+}
+
+func (f *fixture) makeAgain(t *testing.T, photo testsupport.Photo) State {
+	t.Helper()
+	return f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
+		return f.previews.MakeAgain(t.Context(), tx, []string{photo.AssetID})
+	})[photo.AssetID]
+}
+
+func (f *fixture) ask(t *testing.T, ask func(pgx.Tx) (map[string]State, error)) (states map[string]State) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) (err error) {
+		states, err = ask(tx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return states
+}
+
+func (f *fixture) claim(t *testing.T) jobs.Job {
+	t.Helper()
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", JobKind, "test")
+	if err != nil || !found {
+		t.Fatalf("claim preview job: found=%t, %v", found, err)
+	}
+	return job
+}
+
+// load claims the next job and returns what it has to do.
+func (f *fixture) load(t *testing.T) (jobs.Lease, Work) {
+	t.Helper()
+	job := f.claim(t)
+	work, err := f.previews.Load(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return job.CurrentLease(), work
+}
+
+// render stands for the worker: it returns pictures without writing files.
+func (f *fixture) render(t *testing.T, work Work) []Picture {
+	t.Helper()
+	ids, err := f.previews.Reserve(t.Context(), work.StoreID, len(work.Sizes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pictures := make([]Picture, len(ids))
+	for index, size := range work.Sizes {
+		pictures[index] = Picture{ID: ids[index], Size: size, Width: 540, Height: 360, Bytes: 1000, SHA256: strings.Repeat("a", 64)}
+	}
+	return pictures
+}
+
+// make does everything that the queue holds for the next photo.
+func (f *fixture) make(t *testing.T) jobs.Job {
+	t.Helper()
+	lease, work := f.load(t)
+	job, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return job
+}
+
+// shown returns the ID of every picture that a page would show.
+func (f *fixture) shown(t *testing.T, photo testsupport.Photo) map[media.PreviewSize]string {
+	t.Helper()
+	shown := map[media.PreviewSize]string{}
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		sets, err := f.previews.ForRevisions(t.Context(), tx, []string{photo.RevisionID})
+		for size, preview := range map[media.PreviewSize]*Preview{
+			media.PreviewSmall: sets[photo.RevisionID].Small, media.PreviewMedium: sets[photo.RevisionID].Medium, media.PreviewLarge: sets[photo.RevisionID].Large,
+		} {
+			if preview != nil {
+				shown[size] = preview.ID
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return shown
+}
+
+func (f *fixture) count(t *testing.T, query string, arguments ...any) (count int) {
+	t.Helper()
+	if err := f.pool.QueryRow(t.Context(), query, arguments...).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// listed counts the files that are to be deleted after some days.
+func (f *fixture) listed(t *testing.T, after string) int {
+	t.Helper()
+	return f.count(t, `
+		SELECT count(*) FROM carlina.preview_files_to_delete
+		WHERE delete_after BETWEEN now() + $1::interval - interval '1 minute' AND now() + $1::interval`, after)
+}
+
+func (f *fixture) exec(t *testing.T, statement string, arguments ...any) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(), statement, arguments...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sizes(shown map[media.PreviewSize]string) []media.PreviewSize {
+	return slices.Sorted(maps.Keys(shown))
+}
+
+var (
+	smallAndMedium = []media.PreviewSize{media.PreviewMedium, media.PreviewSmall}
+	allSizes       = []media.PreviewSize{media.PreviewLarge, media.PreviewMedium, media.PreviewSmall}
+)
+
+func TestFileKeyIsTheKeyOfTheStore(t *testing.T) {
+	f := newFixture(t)
+	const id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+	want, err := storage.PreviewObjectKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := f.pool.QueryRow(t.Context(), `SELECT `+fileKey+` FROM (SELECT $1::uuid AS preview_id) AS preview`, id).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("key in SQL = %q, want %q", got, want)
+	}
+}
+
+func TestManyRequestsMakeOneJob(t *testing.T) {
+	f := newFixture(t)
+	photos := []testsupport.Photo{f.photo(t), f.photo(t), f.photo(t)}
+	var group sync.WaitGroup
+	for attempt := range 20 {
+		group.Go(func() {
+			ids := []string{photos[0].AssetID, photos[1].AssetID, photos[2].AssetID}
+			if attempt%2 == 0 {
+				slices.Reverse(ids)
+			}
+			err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+				states, err := f.previews.Request(t.Context(), tx, ids, attempt == 7, PriorityNew+int16(attempt))
+				if err == nil && len(states) != len(ids) {
+					err = fmt.Errorf("%d states", len(states))
+				}
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	if got := f.count(t, `
+		SELECT count(*) FROM carlina.jobs
+		WHERE kind = 'media.preview' AND priority = $1 AND payload ->> 'large' = 'true'`, PriorityNew+19); got != 3 {
+		t.Fatalf("%d jobs with the highest priority and the large preview, want 3", got)
+	}
+	if got := f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview'`); got != 3 {
+		t.Fatalf("%d jobs for 3 photos", got)
+	}
+}
+
+func TestRequestKeepsTheOrderOfThePage(t *testing.T) {
+	f := newFixture(t)
+	first, second, third := f.photo(t), f.photo(t), f.photo(t)
+	want := []string{third.AssetID, first.AssetID, second.AssetID}
+	f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
+		return f.previews.Request(t.Context(), tx, want, false, PriorityOpen)
+	})
+	for _, assetID := range want {
+		if _, work := f.load(t); work.AssetID != assetID {
+			t.Fatalf("photo %s came too early", work.AssetID)
+		}
+	}
+}
+
+func TestRequestLeavesOutPhotosWithoutPreviews(t *testing.T) {
+	f := newFixture(t)
+	trashed, unread, withdrawn := f.photo(t), f.photo(t), f.AddFolderPhoto(t, f.original())
+	f.SetTrashed(t, trashed.AssetID, true)
+	f.exec(t, `UPDATE carlina.asset_revisions SET state = 'pending_metadata' WHERE revision_id = $1`, unread.RevisionID)
+	f.WithdrawFolder(t)
+	for name, photo := range map[string]testsupport.Photo{"trashed": trashed, "unread": unread, "withdrawn": withdrawn} {
+		if state := f.request(t, photo, false, PriorityOpen); state != "" {
+			t.Errorf("%s photo is %q", name, state)
+		}
+	}
+	if got := f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview'`); got != 0 {
+		t.Fatalf("%d jobs", got)
+	}
+}
+
+func TestPreviewsAreMadeOnceAndReplacedOnlyWhenReady(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	if state := f.request(t, photo, false, PriorityNew); state != Waiting {
+		t.Fatalf("state = %q", state)
+	}
+	if job := f.make(t); job.State != jobs.StateSucceeded {
+		t.Fatalf("job = %q", job.State)
+	}
+	before := f.shown(t, photo)
+	if !slices.Equal(sizes(before), smallAndMedium) {
+		t.Fatalf("shown = %v", before)
+	}
+	if got := f.count(t, `SELECT count(*) FROM carlina.preview_files_to_delete`); got != 0 {
+		t.Fatalf("%d files to delete, want 0", got)
+	}
+
+	// Nothing is missing, so the next job has nothing to do.
+	f.request(t, photo, false, PriorityOpen)
+	lease, work := f.load(t)
+	if len(work.Sizes) != 0 {
+		t.Fatalf("made again: %v", work.Sizes)
+	}
+	if _, err := f.previews.Publish(t.Context(), lease, work, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	f.makeAgain(t, photo)
+	lease, work = f.load(t)
+	pictures := f.render(t, work)
+	if !maps.Equal(f.shown(t, photo), before) {
+		t.Fatal("the old pictures went away before the new ones were ready")
+	}
+	if _, err := f.previews.Publish(t.Context(), lease, work, pictures); err != nil {
+		t.Fatal(err)
+	}
+	after := f.shown(t, photo)
+	if after[media.PreviewSmall] != pictures[0].ID || after[media.PreviewMedium] != pictures[1].ID {
+		t.Fatalf("shown = %v, want %v", after, pictures)
+	}
+	if got := f.listed(t, "7 days"); got != 2 {
+		t.Fatalf("%d replaced files to delete in a week, want 2", got)
+	}
+}
+
+func TestLargePreviewAddedWhileTheJobRuns(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	f.request(t, photo, false, PriorityNew)
+	lease, work := f.load(t)
+	if state := f.request(t, photo, true, PriorityOpen); state != Making {
+		t.Fatalf("state = %q", state)
+	}
+	job, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work))
+	if err != nil || job.State != jobs.StateQueued || job.Priority != PriorityOpen || job.FailureCount != 0 {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+	if got := sizes(f.shown(t, photo)); !slices.Equal(got, smallAndMedium) {
+		t.Fatalf("shown = %v", got)
+	}
+	lease, work = f.load(t)
+	if !slices.Equal(work.Sizes, []media.PreviewSize{media.PreviewLarge}) {
+		t.Fatalf("still to make: %v", work.Sizes)
+	}
+	if job, err = f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil || job.State != jobs.StateSucceeded {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+	if got := sizes(f.shown(t, photo)); !slices.Equal(got, allSizes) {
+		t.Fatalf("shown = %v", got)
+	}
+}
+
+func TestMakeAgainWhileTheJobRuns(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	f.request(t, photo, false, PriorityNew)
+	lease, work := f.load(t)
+	f.makeAgain(t, photo)
+	if job, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil || job.State != jobs.StateQueued {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+	if job := f.make(t); job.State != jobs.StateSucceeded {
+		t.Fatalf("the photo is made again and again: %+v", job)
+	}
+}
+
+func TestNothingIsPublishedForAPhotoThatChanged(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *fixture, testsupport.Photo){
+		"trash": func(t *testing.T, f *fixture, photo testsupport.Photo) {
+			f.SetTrashed(t, photo.AssetID, true)
+		},
+		"new revision": func(t *testing.T, f *fixture, photo testsupport.Photo) {
+			f.ReplaceOriginal(t, photo.AssetID, f.original())
+		},
+		"lost source": func(t *testing.T, f *fixture, _ testsupport.Photo) { f.WithdrawFolder(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			photo := f.photo(t)
+			if name == "lost source" {
+				photo = f.AddFolderPhoto(t, f.original())
+			}
+			f.request(t, photo, false, PriorityOpen)
+			job := f.claim(t)
+			work, err := f.previews.Load(t.Context(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pictures := f.render(t, work)
+			change(t, f, photo)
+			if _, err := f.previews.Publish(t.Context(), job.CurrentLease(), work, pictures); !errors.Is(err, ErrGone) {
+				t.Fatalf("Publish = %v, want ErrGone", err)
+			}
+			if name != "new revision" {
+				if _, err := f.previews.Load(t.Context(), job); !errors.Is(err, ErrGone) {
+					t.Fatalf("Load = %v, want ErrGone", err)
+				}
+			}
+			if cancelled, err := f.previews.Cancel(t.Context(), job.CurrentLease()); err != nil || cancelled.State != jobs.StateCancelled {
+				t.Fatalf("Cancel = %+v, %v", cancelled, err)
+			}
+			if got := f.shown(t, photo); len(got) != 0 {
+				t.Fatalf("shown = %v", got)
+			}
+			// The two files that were written are deleted tomorrow.
+			if got := f.listed(t, "1 day"); got != 2 {
+				t.Fatalf("%d files to delete, want 2", got)
+			}
+		})
+	}
+}
+
+func TestNewRevisionReplacesThePreviewsOfTheOldOne(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	f.request(t, photo, true, PriorityOpen)
+	f.make(t)
+	current := f.ReplaceOriginal(t, photo.AssetID, f.original())
+	f.request(t, current, false, PriorityNew)
+	f.make(t)
+	if got := sizes(f.shown(t, current)); !slices.Equal(got, smallAndMedium) {
+		t.Fatalf("shown = %v", got)
+	}
+	if got := f.shown(t, photo); len(got) != 0 {
+		t.Fatalf("old revision still has %v", got)
+	}
+	if got := f.listed(t, "7 days"); got != 3 {
+		t.Fatalf("%d files to delete, want 3", got)
+	}
+}
+
+func TestFailedPhotoWaitsForASecondChance(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	fail := func() {
+		t.Helper()
+		if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil || job.State != jobs.StateDead {
+			t.Fatalf("job = %+v, %v", job, err)
+		}
+	}
+	f.request(t, photo, false, PriorityNew)
+	fail()
+	if state := f.request(t, photo, true, PriorityOpen); state != Failed {
+		t.Fatalf("state = %q", state)
+	}
+	if got := f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview' AND state = 'dead' AND last_error_code = 'media.derivative_encode'`); got != 1 {
+		t.Fatalf("%d failed jobs, want 1", got)
+	}
+	if state := f.makeAgain(t, photo); state != Waiting {
+		t.Fatalf("state after trying again = %q", state)
+	}
+	fail()
+
+	// A new original deserves a new attempt without asking.
+	current := f.ReplaceOriginal(t, photo.AssetID, f.original())
+	if state := f.request(t, current, false, PriorityNew); state != Waiting {
+		t.Fatalf("state of the new revision = %q", state)
+	}
+	if job := f.make(t); job.State != jobs.StateSucceeded || job.FailureCount != 0 || job.LastErrorCode != "" {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestRequestEndsTheWaitForARetry(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	f.request(t, photo, false, priorityRest)
+	if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode", Retryable: true}); err != nil || job.State != jobs.StateQueued {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+	if _, found, err := f.queue.ClaimKind(t.Context(), "media", JobKind, "test"); err != nil || found {
+		t.Fatalf("the job did not wait: %v", err)
+	}
+	f.request(t, photo, false, PriorityOpen)
+	if job := f.claim(t); job.FailureCount != 1 || job.Priority != PriorityOpen {
+		t.Fatalf("job = %+v", job)
+	}
+}
+
+func TestMissingFileIsMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	f.request(t, photo, true, PriorityNew)
+	f.make(t)
+	before := f.shown(t, photo)
+	for range 2 {
+		if err := f.previews.MissingFile(t.Context(), before[media.PreviewLarge]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sizes(f.shown(t, photo)); !slices.Equal(got, smallAndMedium) {
+		t.Fatalf("shown = %v", got)
+	}
+	if job := f.make(t); job.Priority != PriorityOpen {
+		t.Fatalf("priority = %d", job.Priority)
+	}
+	after := f.shown(t, photo)
+	if after[media.PreviewLarge] == "" || after[media.PreviewLarge] == before[media.PreviewLarge] || after[media.PreviewSmall] != before[media.PreviewSmall] {
+		t.Fatalf("shown = %v, before %v", after, before)
+	}
+}
+
+func TestForgetPutsAllFilesOnTheList(t *testing.T) {
+	f := newFixture(t)
+	purged, kept := f.photo(t), f.photo(t)
+	for _, photo := range []testsupport.Photo{purged, kept} {
+		f.request(t, photo, true, PriorityNew)
+		f.make(t)
+	}
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		if err := f.previews.Forget(t.Context(), tx, []string{purged.AssetID}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `UPDATE carlina.assets SET current_revision_id = NULL WHERE asset_id = $1`, purged.AssetID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.shown(t, purged); len(got) != 0 {
+		t.Fatalf("shown = %v", got)
+	}
+	if got := sizes(f.shown(t, kept)); !slices.Equal(got, allSizes) {
+		t.Fatalf("another photo lost its previews: %v", got)
+	}
+	if got := f.listed(t, "7 days"); got != 3 {
+		t.Fatalf("%d files to delete, want 3", got)
+	}
+}
+
+func TestAuthorizePreview(t *testing.T) {
+	f := newFixture(t)
+	managed, folder := f.photo(t), f.AddFolderPhoto(t, f.original())
+	for _, photo := range []testsupport.Photo{managed, folder} {
+		f.request(t, photo, false, PriorityNew)
+		f.make(t)
+	}
+	id, folderID := f.shown(t, managed)[media.PreviewSmall], f.shown(t, folder)[media.PreviewSmall]
+	viewer := f.AddMember(t, "viewer", "viewer")
+	other := testsupport.NewGallery(t, f.pool, "other").UserID
+
+	file, err := f.previews.Authorize(t.Context(), viewer, id)
+	key, _ := storage.PreviewObjectKey(id)
+	if err != nil || file != (File{BackendKey: "photos", ObjectKey: key, SHA256: strings.Repeat("a", 64), Bytes: 1000}) {
+		t.Fatalf("Authorize = %+v, %v", file, err)
+	}
+	if _, err := f.previews.Authorize(t.Context(), viewer, folderID); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name, userID, previewID string) {
+		t.Helper()
+		if file, err := f.previews.Authorize(t.Context(), userID, previewID); !errors.Is(err, ErrNotFound) || file != (File{}) {
+			t.Errorf("%s: Authorize = %+v, %v", name, file, err)
+		}
+	}
+	refused("somebody else", other, id)
+	refused("not an ID", viewer, "x' OR true")
+	f.WithdrawFolder(t)
+	refused("withdrawn source", viewer, folderID)
+	f.exec(t, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1`, viewer)
+	refused("former member", viewer, id)
+	f.SetTrashed(t, managed.AssetID, true)
+	refused("trash", f.UserID, id)
+	f.SetTrashed(t, managed.AssetID, false)
+	if _, err := f.previews.Authorize(t.Context(), f.UserID, id); err != nil {
+		t.Fatalf("restored photo: %v", err)
+	}
+	f.ReplaceOriginal(t, managed.AssetID, f.original())
+	refused("older revision", f.UserID, id)
+}
+
+func (f *fixture) choose(ctx context.Context, t *testing.T, chosen Settings) {
+	t.Helper()
+	f.exec(t, `
+		INSERT INTO carlina.settings (topic, value) VALUES ('previews', $1)
+		ON CONFLICT (topic) DO UPDATE SET value = excluded.value`, chosen)
+	if got, err := f.previews.Settings(ctx); err != nil || got != chosen {
+		t.Fatalf("settings = %+v, %v", got, err)
+	}
+}
+
+func TestSettingsHideNothing(t *testing.T) {
+	f := newFixture(t)
+	photo := f.photo(t)
+	if chosen, err := f.previews.Settings(t.Context()); err != nil || chosen != (Settings{Round: 1}) {
+		t.Fatalf("settings = %+v, %v", chosen, err)
+	}
+	f.choose(t.Context(), t, Settings{LargeInAdvance: true, Round: 1})
+	f.request(t, photo, false, PriorityNew)
+	f.make(t)
+	before := f.shown(t, photo)
+	if !slices.Equal(sizes(before), allSizes) {
+		t.Fatalf("shown = %v", before)
+	}
+	f.choose(t.Context(), t, Settings{Round: 2})
+	if after := f.shown(t, photo); !maps.Equal(after, before) {
+		t.Fatalf("shown = %v, want %v", after, before)
+	}
+	if _, err := f.previews.Authorize(t.Context(), f.UserID, before[media.PreviewLarge]); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, photo, false, priorityRest)
+	if _, work := f.load(t); len(work.Sizes) != 3 {
+		t.Fatalf("pictures of the old round to make again: %v", work.Sizes)
+	}
+}
+
+func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
+	f := newFixture(t)
+	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1`, f.UserID)
+	actor := settings.Actor{UserID: f.UserID, RequestID: "test"}
+	if err := f.pool.QueryRow(t.Context(), `
+		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, client_label, idle_expires_at, absolute_expires_at)
+		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, 'test', now() + interval '1 hour', now() + interval '1 hour'
+		FROM carlina.users WHERE user_id = $1
+		RETURNING session_id::text`, f.UserID).Scan(&actor.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		change func() error
+		want   Settings
+	}{
+		{func() error { return f.previews.MakeAllAgain(t.Context(), actor) }, Settings{Round: 2}},
+		{func() error { return f.previews.SaveLargeInAdvance(t.Context(), actor, true) }, Settings{LargeInAdvance: true, Round: 2}},
+		{func() error { return f.previews.MakeAllAgain(t.Context(), actor) }, Settings{LargeInAdvance: true, Round: 3}},
+	} {
+		if err := step.change(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.previews.Settings(t.Context()); err != nil || got != step.want {
+			t.Fatalf("settings = %+v, %v, want %+v", got, err, step.want)
+		}
+	}
+	if err := f.previews.MakeAllAgain(t.Context(), settings.Actor{UserID: f.UserID}); !errors.Is(err, settings.ErrForbidden) {
+		t.Fatalf("without a session: %v", err)
+	}
+}

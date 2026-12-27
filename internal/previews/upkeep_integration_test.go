@@ -1,0 +1,223 @@
+//go:build integration
+
+package previews
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+func (f *fixture) topUp(t *testing.T) (complete bool, queued []string) {
+	t.Helper()
+	complete, err := f.previews.TopUp(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.pool.Query(t.Context(), `
+		SELECT payload ->> 'asset_id' FROM carlina.jobs
+		WHERE kind = 'media.preview' AND state = 'queued' ORDER BY priority DESC, available_at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	return complete, queued
+}
+
+func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
+	f := newFixture(t)
+	taken := func(date string) string {
+		photo := f.photo(t)
+		f.exec(t, `UPDATE carlina.asset_revisions SET captured_at = $2 WHERE revision_id = $1`, photo.RevisionID, date)
+		return photo.AssetID
+	}
+	old, recent := taken("1999-05-01"), taken("2024-05-01")
+	// Without a date in the photo, the day of the import counts.
+	imported := f.photo(t).AssetID
+	middle := taken("2010-05-01")
+	trashed, complete, failed := f.photo(t), f.photo(t), f.photo(t)
+	f.SetTrashed(t, trashed.AssetID, true)
+	f.AddFolderPhoto(t, f.original())
+	f.WithdrawFolder(t)
+	f.request(t, complete, false, PriorityOpen)
+	f.make(t)
+	f.request(t, failed, false, PriorityOpen)
+	if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+		t.Fatal(err)
+	}
+
+	done, queued := f.topUp(t)
+	if want := []string{imported, recent, middle, old}; done || !slices.Equal(queued, want) {
+		t.Fatalf("queue = %v, want %v, complete %t", queued, want, done)
+	}
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Waiting: 4, Failed: 1}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	for range queued {
+		f.make(t)
+	}
+	if done, queued := f.topUp(t); !done || len(queued) != 0 {
+		t.Fatalf("queue = %v, complete %t", queued, done)
+	}
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Failed: 1}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+
+	f.choose(t.Context(), t, Settings{LargeInAdvance: true, Round: 1})
+	if _, queued := f.topUp(t); len(queued) != 5 {
+		t.Fatalf("%d photos without a large preview, want 5", len(queued))
+	}
+	// A photo that is being made still waits for its picture.
+	lease, work := f.load(t)
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{LargeInAdvance: true, Waiting: 5, Failed: 1}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if _, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		f.make(t)
+	}
+	f.choose(t.Context(), t, Settings{Round: 2})
+	if _, queued := f.topUp(t); len(queued) != 5 {
+		t.Fatalf("%d photos of the old round, want 5", len(queued))
+	}
+}
+
+func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
+	f := newFixture(t)
+	first, second, trashed := f.photo(t), f.photo(t), f.photo(t)
+	for _, photo := range []testsupport.Photo{first, second, trashed} {
+		f.request(t, photo, false, PriorityOpen)
+		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.SetTrashed(t, trashed.AssetID, true)
+	status := func(want Status) {
+		t.Helper()
+		if got, err := f.previews.Status(t.Context()); err != nil || got != want {
+			t.Fatalf("status = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	status(Status{Failed: 2})
+	if err := f.previews.RetryFailed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	status(Status{Waiting: 2})
+	made := 0
+	for range 3 {
+		job := f.claim(t)
+		if job.FailureCount != 0 || job.LastErrorCode != "" || job.Priority != priorityRest {
+			t.Fatalf("job = %+v", job)
+		}
+		work, err := f.previews.Load(t.Context(), job)
+		if errors.Is(err, ErrGone) {
+			_, err = f.previews.Cancel(t.Context(), job.CurrentLease())
+		} else if err == nil {
+			made++
+			_, err = f.previews.Publish(t.Context(), job.CurrentLease(), work, f.render(t, work))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if made != 2 {
+		t.Fatalf("%d photos made, want 2", made)
+	}
+	status(Status{})
+}
+
+func TestTopUpKeepsTheQueueShort(t *testing.T) {
+	f := newFixture(t)
+	for range maximumRequest + 10 {
+		f.photo(t)
+	}
+	if done, queued := f.topUp(t); done || len(queued) != maximumRequest {
+		t.Fatalf("%d jobs, complete %t", len(queued), done)
+	}
+	if done, queued := f.topUp(t); done || len(queued) != maximumRequest {
+		t.Fatalf("%d jobs after the second call, complete %t", len(queued), done)
+	}
+	f.exec(t, `UPDATE carlina.jobs SET priority = $1 WHERE job_id IN (
+		SELECT job_id FROM carlina.jobs WHERE kind = 'media.preview' LIMIT $2)`, PriorityOpen, maximumRequest-topUpBelow+1)
+	if _, queued := f.topUp(t); len(queued) != maximumRequest+10 {
+		t.Fatalf("%d jobs, want the rest of the library too", len(queued))
+	}
+}
+
+func TestPhotosThatCannotBeFetchedDoNotHoldUpOthers(t *testing.T) {
+	f := newFixture(t)
+	for range maximumRequest + 10 {
+		f.photo(t)
+	}
+	f.topUp(t)
+	// This is what a source that does not answer leaves behind.
+	f.exec(t, `UPDATE carlina.jobs SET available_at = now() + interval '1 minute' WHERE kind = 'media.preview'`)
+	if _, queued := f.topUp(t); len(queued) != maximumRequest+10 {
+		t.Fatalf("%d jobs, want the rest of the library too", len(queued))
+	}
+}
+
+func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
+	f := newFixture(t)
+	finished, failed, forgotten, waiting := f.photo(t), f.photo(t), f.photo(t), f.photo(t)
+	f.request(t, finished, false, PriorityOpen)
+	f.make(t)
+	for _, photo := range []testsupport.Photo{failed, forgotten} {
+		f.request(t, photo, false, PriorityOpen)
+		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.request(t, waiting, false, PriorityOpen)
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		return f.previews.Forget(t.Context(), tx, []string{forgotten.AssetID})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	left := func() int {
+		t.Helper()
+		if err := f.previews.CleanUp(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		return f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview'`)
+	}
+	if got := left(); got != 4 {
+		t.Fatalf("%d jobs on the same day, want 4", got)
+	}
+	f.exec(t, `UPDATE carlina.jobs SET updated_at = updated_at - interval '25 hours'`)
+	if got := left(); got != 2 {
+		t.Fatalf("%d jobs after a day, want the failed and the waiting one", got)
+	}
+}
+
+func TestFilesThatCannotBeDeletedStayOnTheList(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.previews.Reserve(t.Context(), f.StoreID, 3); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE carlina.preview_files_to_delete SET delete_after = now()`)
+	calls := 0
+	err := f.previews.CleanUp(t.Context(), func(_ context.Context, storeKey, _ string) error {
+		if calls++; storeKey != "photos" || calls == 2 {
+			return errors.New("no access to /srv/private")
+		}
+		return nil
+	})
+	if err == nil || strings.Contains(err.Error(), "private") || calls != 3 {
+		t.Fatalf("CleanUp after %d calls = %v", calls, err)
+	}
+	if got, all := f.listed(t, "1 hour"), f.count(t, `SELECT count(*) FROM carlina.preview_files_to_delete`); got != 1 || all != 1 {
+		t.Fatalf("%d of %d files wait for an hour, want 1", got, all)
+	}
+}

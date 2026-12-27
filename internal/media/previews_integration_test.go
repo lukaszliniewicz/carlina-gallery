@@ -1,0 +1,196 @@
+//go:build integration
+
+package media
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+)
+
+var (
+	previewRed   = color.NRGBA{R: 220, G: 30, B: 30, A: 255}
+	previewGreen = color.NRGBA{R: 30, G: 200, B: 30, A: 255}
+	previewBlue  = color.NRGBA{R: 30, G: 30, B: 220, A: 255}
+	previewWhite = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	previewGrey  = color.NRGBA{R: 128, G: 128, B: 128, A: 255}
+)
+
+// previewPhoto has the colour left in its left half and the colour right in the
+// other one.
+func previewPhoto(picture draw.Image, left, right color.Color) image.Image {
+	bounds := picture.Bounds()
+	middle := bounds.Dx() / 2
+	draw.Draw(picture, image.Rect(0, 0, middle, bounds.Dy()), image.NewUniform(left), image.Point{}, draw.Src)
+	draw.Draw(picture, image.Rect(middle, 0, bounds.Dx(), bounds.Dy()), image.NewUniform(right), image.Point{}, draw.Src)
+	return picture
+}
+
+func previewJPEG(t *testing.T, picture image.Image) []byte {
+	t.Helper()
+	var contents bytes.Buffer
+	if err := jpeg.Encode(&contents, picture, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	return contents.Bytes()
+}
+
+func previewPNG(t *testing.T, picture image.Image) []byte {
+	t.Helper()
+	var contents bytes.Buffer
+	if err := png.Encode(&contents, picture); err != nil {
+		t.Fatal(err)
+	}
+	return contents.Bytes()
+}
+
+// TestRenderPreviewsWithLibvips needs the image tools; see the variables below.
+func TestRenderPreviewsWithLibvips(t *testing.T) {
+	if os.Getenv("CARLINA_DERIVATIVE_TEST_ENABLED") != "1" {
+		t.Skip("CARLINA_DERIVATIVE_TEST_ENABLED is not set")
+	}
+	vips := os.Getenv("CARLINA_DERIVATIVE_TEST_VIPS")
+	if vips == "" {
+		vips = "vips"
+	}
+	root := t.TempDir()
+	transformer, err := NewVIPSDerivativeTransformer(DerivativeOptions{
+		VIPSCommand: vips, ICCProfile: os.Getenv("CARLINA_DERIVATIVE_TEST_ICC_PROFILE"), TemporaryRoot: root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	convert := func(contents []byte, suffix string, arguments ...string) []byte {
+		t.Helper()
+		directory := t.TempDir()
+		input, output := filepath.Join(directory, "input.png"), filepath.Join(directory, "output"+suffix)
+		if err := os.WriteFile(input, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		command := append([]string{arguments[0], input, output}, arguments[1:]...)
+		if message, err := exec.CommandContext(t.Context(), vips, command...).CombinedOutput(); err != nil {
+			t.Fatalf("vips %s: %v: %s", arguments[0], err, message)
+		}
+		converted, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return converted
+	}
+
+	colours := previewPhoto(image.NewNRGBA(image.Rect(0, 0, 1200, 800)), previewRed, previewBlue)
+	plain := [3]image.Point{{X: 540, Y: 360}, {X: 768, Y: 512}, {X: 1200, Y: 800}}
+	transparent := previewPhoto(image.NewNRGBA(image.Rect(0, 0, 1200, 800)), color.NRGBA{R: 30, G: 200, B: 30}, previewBlue)
+	upright, err := injectEXIFOrientation(previewJPEG(t, colours), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With the tags of red and blue exchanged, red in the file means blue.
+	exchanged := bytes.Clone(transformer.profile)
+	tags := exchanged[132 : 132+12*binary.BigEndian.Uint32(exchanged[128:])]
+	for tag := tags; len(tag) > 0; tag = tag[12:] {
+		switch string(tag[:4]) {
+		case "rXYZ":
+			copy(tag, "bXYZ")
+		case "bXYZ":
+			copy(tag, "rXYZ")
+		}
+	}
+
+	for _, test := range []struct {
+		name          string
+		contents      []byte
+		format        imageformat.Format
+		width, height int
+		want          [3]image.Point
+		// The colours are those of the left and right end. In a photo that was
+		// turned, they are at the top and bottom.
+		first, last color.NRGBA
+	}{
+		{"JPEG", previewJPEG(t, colours), imageformat.FormatJPEG, 1200, 800, plain, previewRed, previewBlue},
+		{"turned", upright, imageformat.FormatJPEG, 800, 1200,
+			[3]image.Point{{X: 360, Y: 540}, {X: 512, Y: 768}, {X: 800, Y: 1200}}, previewRed, previewBlue},
+		{"transparent", previewPNG(t, transparent), imageformat.FormatPNG, 1200, 800, plain, previewWhite, previewBlue},
+		{"16 bit", previewPNG(t, previewPhoto(image.NewNRGBA64(image.Rect(0, 0, 1200, 800)), previewGreen, previewBlue)),
+			imageformat.FormatPNG, 1200, 800, plain, previewGreen, previewBlue},
+		{"grey", previewJPEG(t, previewPhoto(image.NewGray(image.Rect(0, 0, 1200, 800)), previewGrey, previewWhite)),
+			imageformat.FormatJPEG, 1200, 800, plain, previewGrey, previewWhite},
+		{"grey with 16 bit", previewPNG(t, previewPhoto(image.NewGray16(image.Rect(0, 0, 1200, 800)), previewGrey, previewWhite)),
+			imageformat.FormatPNG, 1200, 800, plain, previewGrey, previewWhite},
+		{"CMYK", convert(previewPNG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 1200, 800)), previewGrey, previewWhite)), ".jpg", "colourspace", "cmyk"),
+			imageformat.FormatJPEG, 1200, 800, plain, previewGrey, previewWhite},
+		{"another colour profile", qualificationAttachICC(t, previewJPEG(t, colours), exchanged), imageformat.FormatJPEG, 1200, 800, plain,
+			color.NRGBA{R: 30, G: 30, B: 220, A: 255}, color.NRGBA{R: 220, G: 30, B: 30, A: 255}},
+		{"unusable colour profile", qualificationAttachICC(t, previewJPEG(t, colours), testICCProfile()), imageformat.FormatJPEG, 1200, 800, plain,
+			previewRed, previewBlue},
+		{"panorama", previewJPEG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 6000, 600)), previewRed, previewBlue)), imageformat.FormatJPEG, 6000, 600,
+			[3]image.Point{{X: 1080, Y: 108}, {X: 768, Y: 77}, {X: 2560, Y: 256}}, previewRed, previewBlue},
+		{"tiny", previewPNG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 24, 16)), previewRed, previewBlue)), imageformat.FormatPNG, 24, 16,
+			[3]image.Point{{X: 24, Y: 16}, {X: 24, Y: 16}, {X: 24, Y: 16}}, previewRed, previewBlue},
+		{"TIFF", convert(previewPNG(t, colours), ".tif", "copy"), imageformat.FormatTIFF, 1200, 800, plain, previewRed, previewBlue},
+		{"WebP", convert(previewPNG(t, colours), ".webp", "copy"), imageformat.FormatWebP, 1200, 800, plain, previewRed, previewBlue},
+		{"AVIF", convert(previewPNG(t, colours), ".avif", "copy"), imageformat.FormatAVIF, 1200, 800, plain, previewRed, previewBlue},
+		{"JPEG XL", convert(previewPNG(t, colours), ".jxl", "copy"), imageformat.FormatJXL, 1200, 800, plain, previewRed, previewBlue},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got []image.Point
+			err := transformer.RenderPreviews(t.Context(), previewSource(test.contents, test.width, test.height, test.format),
+				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, func(file PreviewFile) error {
+					contents, err := io.ReadAll(file.Reader)
+					if err != nil {
+						return err
+					}
+					picture, err := jpeg.Decode(bytes.NewReader(contents))
+					if err != nil {
+						return err
+					}
+					size := picture.Bounds().Size()
+					if size != image.Pt(file.Width, file.Height) {
+						t.Errorf("%s: reported as %dx%d, is %v", file.Size, file.Width, file.Height, size)
+					}
+					got = append(got, size)
+					if picture.ColorModel() != color.YCbCrModel {
+						t.Errorf("%s: colour model %T, want three channels", file.Size, picture.At(0, 0))
+					}
+					if !bytes.Contains(contents, []byte("ICC_PROFILE\x00")) || bytes.Contains(contents, []byte("Exif\x00")) {
+						t.Errorf("%s: want the sRGB profile and no other metadata", file.Size)
+					}
+					first, last := picture.At(2, 2), picture.At(size.X-3, size.Y-3)
+					if !colorNear(color.NRGBAModel.Convert(first).(color.NRGBA), test.first, 12) ||
+						!colorNear(color.NRGBAModel.Convert(last).(color.NRGBA), test.last, 12) {
+						t.Errorf("%s: colours %v and %v, want %v and %v", file.Size, first, last, test.first, test.last)
+					}
+					return nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if [3]image.Point(got) != test.want {
+				t.Errorf("sizes = %v, want %v", got, test.want)
+			}
+		})
+	}
+
+	t.Run("incomplete file", func(t *testing.T) {
+		contents := previewJPEG(t, colours)
+		err := transformer.RenderPreviews(context.Background(),
+			previewSource(contents[:len(contents)/2], 1200, 800, imageformat.FormatJPEG), []PreviewSize{PreviewSmall},
+			func(PreviewFile) error { return nil })
+		if code, _, _ := ClassifyDerivativeError(err); code != "media.derivative_encode" {
+			t.Errorf("error = %v", err)
+		}
+	})
+	assertEmptyDirectory(t, root)
+}
