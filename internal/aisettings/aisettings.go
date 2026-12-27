@@ -322,6 +322,28 @@ func (service *Service) provider(ctx context.Context, key string) (Provider, err
 	return Provider{}, ErrNotFound
 }
 
+// SearchModels says which of the models answers searches, and how far a change to
+// another one has got.
+func (service *Service) SearchModels(ctx context.Context) (search.SearchModels, error) {
+	return service.search.Models(ctx)
+}
+
+// ChooseSearchModel makes a connected model the one for search in all libraries.
+func (service *Service) ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error) {
+	err := service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, saved []byte) (any, error) {
+		return json.RawMessage(saved), service.search.ChooseModelTx(ctx, transaction, spaceID)
+	})
+	switch {
+	case errors.Is(err, search.ErrInvalidInput):
+		return search.SearchModels{}, ErrInvalid
+	case errors.Is(err, search.ErrNotFound):
+		return search.SearchModels{}, ErrNotFound
+	case err != nil:
+		return search.SearchModels{}, err
+	}
+	return service.SearchModels(ctx)
+}
+
 // Check tries one provider again and returns it with the outcome.
 func (service *Service) Check(ctx context.Context, key string) (Provider, error) {
 	if _, err := service.check(ctx, key); err != nil {

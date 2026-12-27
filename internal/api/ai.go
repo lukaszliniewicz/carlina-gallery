@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -17,6 +18,8 @@ type AISettings interface {
 	Change(context.Context, settings.Actor, string, aisettings.ProviderChange) (aisettings.Provider, error)
 	Remove(context.Context, settings.Actor, string) error
 	Check(context.Context, string) (aisettings.Provider, error)
+	SearchModels(context.Context) (search.SearchModels, error)
+	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
 }
 
 // Large enough for the key file of a Google service account.
@@ -34,6 +37,26 @@ func registerAISettingsRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			return
 		}
 		writeJSON(writer, http.StatusOK, map[string]any{"providers": connected})
+	})
+	mux.HandleFunc("GET /api/v1/admin/settings/ai/search", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
+			return
+		}
+		models, err := dependencies.AISettings.SearchModels(request.Context())
+		if err != nil {
+			writeAISettingsError(writer, request, dependencies, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, models)
+	})
+	mux.HandleFunc("PUT /api/v1/admin/settings/ai/search", func(writer http.ResponseWriter, request *http.Request) {
+		var input struct {
+			SpaceID string `json:"space_id"`
+		}
+		changeAISettings(writer, request, dependencies, &input, http.StatusOK, func(actor settings.Actor) (any, error) {
+			return dependencies.AISettings.ChooseSearchModel(request.Context(), actor, input.SpaceID)
+		})
 	})
 	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers", func(writer http.ResponseWriter, request *http.Request) {
 		var input aisettings.NewProvider
