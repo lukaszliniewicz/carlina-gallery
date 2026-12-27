@@ -189,7 +189,28 @@ export function isSourceMutationHistoryEntry(value: unknown): value is SourceMut
 /** Failure classes are a closed, browser-safe vocabulary; never pass through
  * provider messages, paths, keys, or worker diagnostics. */
 export function isSourceMutationFailureCode(value: unknown): value is NonNullable<SourceMutationHistoryEntry['failure_code']> {
-  return value === 'source.authority_lost' || value === 'source.execution_failed' || value === 'source.cancelled';
+  return typeof value === 'string' && failureCodes.includes(value);
+}
+
+const failureCodes = [
+  'source.authority_lost', 'source.execution_failed', 'source.cancelled',
+  'source.refused', 'source.busy', 'source.outcome_unknown'
+];
+
+/** Says what happened to a photo whose move to the trash or back has failed, and why if that is known. */
+export function sourceMutationFailureText(operation: 'trash' | 'restore', code?: string | null): string {
+  if (code === 'source.outcome_unknown') {
+    return operation === 'trash'
+      ? 'The photo was not moved to the trash. Its file was not where the gallery expected it, so the photo appears again once the next scan has found it.'
+      : 'The photo is still in the trash of the gallery, but Nextcloud no longer has its file there. If the file turns up in a folder, the photo comes back by itself.';
+  }
+  const outcome = operation === 'trash'
+    ? 'The photo was not moved to the trash and stays where it was.'
+    : 'The photo was not restored and stays in the trash.';
+  if (code === 'source.refused') return `${outcome} Nextcloud refused the request. The file may have changed, or you may not have the permission.`;
+  if (code === 'source.busy') return `${outcome} The file was in use in Nextcloud. Try again in a few minutes.`;
+  if (code === 'source.authority_lost') return `${outcome} The gallery no longer has access to its folder.`;
+  return outcome;
 }
 
 export function isSourceMutationActive(value: unknown): value is SourceMutationActive {

@@ -120,6 +120,7 @@
   import {
     getSourceMutationStatus,
     isSourceMutationFailureCode,
+    sourceMutationFailureText,
     isSourceMutationConflict,
     sourceMutationErrorMessage,
     updateSourceMutation,
@@ -2600,9 +2601,7 @@
   function sourceMutationTerminalMessage(operation: 'trash' | 'restore', status: SourceMutationStatus) {
     const latest = status.history[0];
     if (latest?.transition === 'failed' || latest?.transition === 'rolled_back' || latest?.transition === 'rejected' || isSourceMutationFailureCode(latest?.failure_code)) {
-      return operation === 'trash'
-        ? 'Move to trash was not completed. The photo remains available.'
-        : 'Restore was not completed. The photo remains in trash.';
+      return sourceMutationFailureText(operation, latest?.failure_code);
     }
     return operation === 'trash'
       ? status.lifecycle_state === 'trashed' ? 'This photo is now in trash.' : 'This photo remains available.'
