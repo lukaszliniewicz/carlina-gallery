@@ -2,7 +2,7 @@
 <script lang="ts">
   import { APIError, disableUser, revokeMembership, setMembership, type AuthenticatedSession, type LibraryDirectory, type Membership, type User } from '../auth';
   import { t } from '../text';
-  import { setPassword, switchOn } from './accounts';
+  import { allowPrograms, setPassword, switchOn } from './accounts';
 
   let { auth, person, libraries, onchanged }: {
     auth: AuthenticatedSession;
@@ -127,6 +127,14 @@
         {/if}
       </div>
     {/each}
+    {#if person.programs !== undefined && person.system_role !== 'admin'}
+      {#key refused}
+        <label class="choice">
+          <input type="checkbox" checked={person.programs} disabled={busy} onchange={(event) => change(() => allowPrograms(person.id, event.currentTarget.checked))} />
+          <span><strong>{t.people.programs}</strong><small>{t.people.programsHelp}</small></span>
+        </label>
+      {/key}
+    {/if}
     {#if password !== undefined}
       <form class="question" onsubmit={givePassword}>
         <div class="field">

@@ -52,6 +52,16 @@ describe('people', () => {
     expect(server.calls(`PUT ${members}/${bea.id}`)[0].body).toEqual({ role: 'manager', location_precision: 'coarse' });
   });
 
+  it('lets an administrator say who may connect programs', async () => {
+    const { server, user } = show({
+      'GET /api/v1/admin/users': { users: [session().user, person(11, 'Bea', { programs: false })] },
+      [`PUT /api/v1/admin/users/${bea.id}/programs`]: status(204)
+    });
+    expect((await entry('Ada')).queryByRole('checkbox')).toBeNull();
+    await user.click((await entry('Bea')).getByRole('checkbox', { name: /May connect programs/ }));
+    await waitFor(() => expect(server.calls(`PUT /api/v1/admin/users/${bea.id}/programs`).map(({ body }) => body)).toEqual([{ allowed: true }]));
+  });
+
   it('asks before taking access away', async () => {
     const { server, user } = show();
     const access = async () => (await entry('Bea')).getByLabelText<HTMLSelectElement>('Access to My photos');

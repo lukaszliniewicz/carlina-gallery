@@ -15,6 +15,7 @@ describe('list of settings', () => {
   it('shows each person what they may change', () => {
     expect(names('viewer', 'user')).toEqual(['account', 'folders']);
     expect(names('owner', 'user')).toEqual(['account', 'folders', 'library', 'tags']);
+    expect(settingsPages(session({ user: { programs: true } }), config).map(({ name }) => name).slice(0, 3)).toEqual(['account', 'programs', 'folders']);
     expect(names('viewer', 'admin')).toEqual([
       'account', 'folders', 'people', 'ai', 'nextcloud', 'map', 'importing', 'previews'
     ]);

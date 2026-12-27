@@ -1,0 +1,115 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fakeServer, status } from '../../test/fake-server';
+import { session as signedIn } from '../../test/fixtures';
+import { monthOfPhotos } from '../../test/photos';
+import { session } from '../session.svelte';
+import type { Deed, Program } from './api';
+import { choiceOf, choices, instructions, offered } from './choices';
+import Programs from './Programs.svelte';
+
+const claude: Program = {
+  id: 'c', name: 'Claude on my laptop', scopes: choices.look, client: 'claude-code 2.3', used: '2026-12-26T14:03:00Z', created: '2026-12-01T10:00:00Z', ends: '2099-03-01T10:00:00Z'
+};
+const [photo] = monthOfPhotos('2026-07', 1);
+const deed = (more: Partial<Deed> = {}) => ({
+  id: 'd', at: '2026-12-26T14:05:00Z', program: { id: 'c', name: 'Claude on my laptop' }, photos: 24, refused: 0, sample: [], undo: 'possible',
+  about: 'photos', change: { add_to_album: 'hel' }, names: { hel: 'Hel 2026' }, ...more
+}) as Deed;
+
+let server: ReturnType<typeof fakeServer>;
+
+beforeEach(() => {
+  session.signedIn(signedIn());
+  server = fakeServer({
+    'GET /api/v1/account/programs': { programs: [claude] },
+    'GET /api/v1/changes': { changes: [] },
+    'POST /api/v1/previews/requests': { photos: [] }
+  });
+});
+
+describe('choices', () => {
+  it('are recognised again, also without the settings that only administrators have', () => {
+    expect(choiceOf(['pictures', 'view'], true)).toBe('look');
+    expect(choiceOf(['view'], true)).toBeUndefined();
+    expect(choiceOf(offered(true), true)).toBe('everything');
+    expect(offered(false)).not.toContain('admin');
+    expect(choiceOf(offered(false), false)).toBe('everything');
+  });
+
+  it('come with what to do in each program', () => {
+    const { claude, opencode, codex } = instructions('https://photos.example.org/mcp', 'cg_1');
+    expect(claude.text).toBe('claude mcp add --transport http --scope user gallery https://photos.example.org/mcp --header "Authorization: Bearer cg_1"');
+    expect(JSON.parse(opencode.text).mcp.servers.gallery).toMatchObject({ type: 'remote', url: 'https://photos.example.org/mcp', headers: { Authorization: 'Bearer cg_1' } });
+    expect(codex.text).toContain('http_headers = { Authorization = "Bearer cg_1" }');
+  });
+});
+
+describe('connected programs', () => {
+  it('are connected with a name and a choice, and the key is there once', async () => {
+    const user = userEvent.setup();
+    server.on('POST /api/v1/account/programs', { ...claude, id: 'n', name: 'Tagger', scopes: ['describe'], used: undefined, key: 'cg_secret' });
+    render(Programs);
+    await user.click(await screen.findByRole('button', { name: 'Connect a program' }));
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Tagger');
+    await user.click(screen.getByRole('radio', { name: /^Describe photos/ }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'For how long?' }), 'One year');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+
+    expect(await screen.findByText(/claude mcp add .*cg_secret/)).toBeTruthy();
+    expect(server.calls('POST /api/v1/account/programs')[0].body).toEqual({ name: 'Tagger', scopes: ['describe'], days: 365 });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Which program is it?' }), 'Another program');
+    expect(screen.getByText('cg_secret')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByText(/cg_secret/)).toBeNull();
+  });
+
+  it('can get exactly the rights that somebody ticks', async () => {
+    const user = userEvent.setup();
+    session.signedIn(signedIn({ user: { system_role: 'user' } }));
+    server.on('POST /api/v1/account/programs', { ...claude, key: 'cg_secret' });
+    render(Programs);
+    await user.click(await screen.findByRole('button', { name: 'Connect a program' }));
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Mine');
+    await user.click(screen.getByRole('radio', { name: /^Choose yourself/ }));
+    expect(screen.queryByRole('checkbox', { name: /^Change settings/ })).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'Download the originals' }));
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(server.calls('POST /api/v1/account/programs')[0]?.body).toEqual({ name: 'Mine', scopes: ['view', 'pictures', 'originals'], days: 90 }));
+  });
+
+  it('say what they may do and when they were used, and go after a second click', async () => {
+    const user = userEvent.setup();
+    render(Programs);
+    const entry = (await screen.findByText('Claude on my laptop')).closest('li')!;
+    expect(entry.textContent!.replace(/\s+/g, ' ')).toMatch(/Look Last used 26 Dec 2026, \d\d:03 by claude-code 2\.3\. Works until 1 March 2099\./);
+    server.on('DELETE /api/v1/account/programs/c', status(204));
+    await user.click(within(entry).getByRole('button', { name: 'Disconnect Claude on my laptop' }));
+    expect(server.calls('DELETE /api/v1/account/programs/c')).toHaveLength(0);
+    server.on('GET /api/v1/account/programs', { programs: [] });
+    await user.click(within(entry).getByRole('button', { name: 'Disconnect now' }));
+    await waitFor(() => expect(screen.queryByText('Claude on my laptop')).toBeNull());
+  });
+});
+
+describe('what programs have done', () => {
+  it('is told in sentences and can be undone', async () => {
+    const user = userEvent.setup();
+    server.on('GET /api/v1/changes', {
+      changes: [deed({ sample: [photo] }), deed({ id: 'e', about: 'setting', change: { what: 'changed', name: 'Previews' }, undo: 'impossible' } as Partial<Deed>)], next: 'e'
+    });
+    render(Programs);
+    expect(await screen.findByText('24 photos added to Hel 2026')).toBeTruthy();
+    expect(screen.getByText('Setting “Previews” changed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show earlier ones' })).toBeTruthy();
+
+    server.on('POST /api/v1/changes/d/undo', status(409, { error: { code: 'changed_since', message: 'something newer is in the way' } }));
+    await user.click(screen.getByRole('button', { name: /^Undo/ }));
+    expect((await screen.findByRole('alert')).textContent).toContain('something has changed again');
+    server.on('POST /api/v1/changes/d/undo', { changed: 24, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    await user.click(screen.getByRole('button', { name: /^Undo/ }));
+    expect(await screen.findByText('Undone')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull();
+  });
+});
