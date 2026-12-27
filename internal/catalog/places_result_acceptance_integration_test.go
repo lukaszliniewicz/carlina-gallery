@@ -61,7 +61,7 @@ func TestPlacesResultPostgreSQLAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestPlacesResultSelectorParityPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(p, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,10 +70,7 @@ func readImage(ctx context.Context, authority imageAuthorizer, gallery catalog.G
 		return Image{}, ErrInputNotReady
 	}
 	defer delivery.Reader.Close() //nolint:errcheck
-	ok := false
-	var body []byte
-	defer func() { delivery.FinalizeDerivativeCache(ok, int64(len(body))) }()
-	body, err = io.ReadAll(io.LimitReader(delivery.DerivativeReader(), MaxInputBytes+1))
+	body, err := io.ReadAll(io.LimitReader(delivery.Reader, MaxInputBytes+1))
 	if err != nil || int64(len(body)) != ticket.Bytes || int64(len(body)) > MaxInputBytes {
 		return Image{}, ErrInputNotReady
 	}
@@ -95,6 +92,5 @@ func readImage(ctx context.Context, authority imageAuthorizer, gallery catalog.G
 	if current != ticket {
 		return Image{}, ErrConflict
 	}
-	ok = true
 	return Image{ItemID: input.ItemID, SHA256: ticket.SHA256, Width: config.Width, Height: config.Height, Data: body}, nil
 }

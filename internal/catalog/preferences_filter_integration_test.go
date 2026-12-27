@@ -33,7 +33,7 @@ func TestBrowserCatalogPreferencePredicatesUseCurrentStateAndFenceCursors(t *tes
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

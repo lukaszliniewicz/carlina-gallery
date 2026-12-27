@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/deliverytelemetry"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -1112,8 +1111,6 @@ func parseGalleryTagFilter(
 }
 
 func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, original bool) {
-	telemetryStarted := time.Now()
-	telemetryEnabled := !original && request.Method == http.MethodGet && dependencies.DeliveryTelemetry != nil
 	noStore(writer)
 	session, ok := requireSession(writer, request, dependencies)
 	if !ok {
@@ -1146,11 +1143,6 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 			request.PathValue("derivativeID"), requestedRange)
 	}
 	if err != nil {
-		if telemetryEnabled {
-			if telemetry, ok := catalog.DeliveryTelemetryFromError(err); ok {
-				observeDerivativeDeliveryFailure(dependencies.DeliveryTelemetry, telemetry, requestedRange.Present, deliverytelemetry.OutcomeOpenFailure)
-			}
-		}
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
 			writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
@@ -1224,14 +1216,16 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 	if !original {
 		delivery, err = dependencies.Gallery.OpenDerivative(request.Context(), derivativeAuthorization)
 		if err != nil {
-			if telemetryEnabled {
-				if telemetry, ok := catalog.DeliveryTelemetryFromError(err); ok {
-					observeDerivativeDeliveryFailure(dependencies.DeliveryTelemetry, telemetry, requestedRange.Present, deliverytelemetry.OutcomeOpenFailure)
-				}
-			}
 			switch {
 			case errors.Is(err, catalog.ErrNotFound):
 				writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
+			case errors.Is(err, storage.ErrObjectNotFound):
+				// Every view of the photo asks for the file again.
+				if _, known := dependencies.missingPreviews.LoadOrStore(request.PathValue("derivativeID"), struct{}{}); !known {
+					dependencies.Logger.Warn("preview file is missing", "request_id", requestID(request),
+						"preview_id", request.PathValue("derivativeID"))
+				}
+				writeError(writer, request, http.StatusNotFound, "preview_file_missing", "the file of this preview is missing")
 			case errors.Is(err, storage.ErrRangeNotSatisfiable):
 				writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is not satisfiable")
 			default:
@@ -1244,28 +1238,11 @@ func deliverGalleryObject(writer http.ResponseWriter, request *http.Request, dep
 		setHeaders()
 	}
 	writer.WriteHeader(status)
-	if !telemetryEnabled {
-		countingWriter := &derivativeDeliveryTelemetryWriter{ResponseWriter: writer}
-		written, copyErr := sendBody(countingWriter, delivery.DerivativeReader(), delivery.Length)
-		delivery.FinalizeDerivativeCache(copyErr == nil && request.Context().Err() == nil && written == delivery.Length && countingWriter.accepted == delivery.Length, countingWriter.accepted)
-		if copyErr != nil && original {
-			dependencies.Logger.Warn("original download ended early", "request_id", requestID(request),
-				"expected_bytes", delivery.Length, "sent_bytes", written, "error", copyErr)
-		}
-		return
+	written, err := sendBody(writer, delivery.Reader, delivery.Length)
+	if err != nil && original {
+		dependencies.Logger.Warn("original download ended early", "request_id", requestID(request),
+			"expected_bytes", delivery.Length, "sent_bytes", written, "error", err)
 	}
-	timedReader := &derivativeDeliveryTelemetryReader{reader: delivery.DerivativeReader()}
-	countingWriter := &derivativeDeliveryTelemetryWriter{ResponseWriter: writer}
-	streamStarted := time.Now()
-	written, copyErr := sendBody(countingWriter, timedReader, delivery.Length)
-	streamDuration := time.Since(streamStarted)
-	delivery.FinalizeDerivativeCache(copyErr == nil && request.Context().Err() == nil && written == delivery.Length && countingWriter.accepted == delivery.Length, countingWriter.accepted)
-	if copyErr != nil {
-		observeDerivativeDeliveryFailure(dependencies.DeliveryTelemetry, delivery.Telemetry, requestedRange.Present, deliverytelemetry.OutcomeStreamFailure)
-		return
-	}
-	observeDerivativeDeliverySuccess(dependencies.DeliveryTelemetry, delivery.Telemetry, requestedRange.Present,
-		timedReader.elapsed, streamDuration, time.Since(telemetryStarted), countingWriter.accepted)
 }
 
 // deliverDeepZoomTile serves only one ready, fixed JPEG coordinate. Unlike

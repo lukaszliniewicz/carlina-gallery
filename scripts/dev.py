@@ -23,24 +23,12 @@ from build_provenance import read_source_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 USERNAME = "dev.admin"
-MAX_RAM_CACHE_BYTES = 4 * 1024**3
-DEFAULT_RAM_CACHE_MAX_ENTRY_BYTES = 32 * 1024**2
 MAX_SOURCE_INPUT_OBJECT_LIMIT = 256
 MAX_SOURCE_ORIGINAL_MAX_BYTES = 1024**4
 
 
 class DevError(Exception):
     """A safe operator-facing failure."""
-
-
-def parse_ram_cache_bytes(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("must be an integer") from None
-    if not 0 <= parsed <= MAX_RAM_CACHE_BYTES:
-        raise argparse.ArgumentTypeError("must be between 0 and 4294967296")
-    return parsed
 
 
 def parse_input_object_limit(value: str) -> int:
@@ -97,19 +85,9 @@ class Scope:
         root: Path = ROOT,
         port: int | None = None,
         *,
-        cache_bytes: int | None = None,
-        warming: bool | None = None,
         input_object_limit: int | None = None,
         input_max_bytes: int | None = None,
     ) -> None:
-        if cache_bytes is not None and (
-            isinstance(cache_bytes, bool)
-            or not isinstance(cache_bytes, int)
-            or not 0 <= cache_bytes <= MAX_RAM_CACHE_BYTES
-        ):
-            raise DevError("RAM cache bytes must be between 0 and 4294967296.")
-        if warming is not None and not isinstance(warming, bool):
-            raise DevError("RAM warming must be true or false.")
         if input_object_limit is not None and (
             isinstance(input_object_limit, bool)
             or not isinstance(input_object_limit, int)
@@ -139,16 +117,6 @@ class Scope:
         self.marker = self.directory / "owner.json"
         self.env = clean_environment()
         self.env.update(CARLINA_DEV_UID=str(os.getuid()), CARLINA_DEV_GID=str(os.getgid()))
-        if cache_bytes is not None:
-            self.env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES"] = str(cache_bytes)
-            max_entry_bytes = (
-                min(cache_bytes, DEFAULT_RAM_CACHE_MAX_ENTRY_BYTES)
-                if cache_bytes > 0
-                else DEFAULT_RAM_CACHE_MAX_ENTRY_BYTES
-            )
-            self.env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES"] = str(max_entry_bytes)
-        if warming is not None:
-            self.env["CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING"] = str(warming).lower()
         if input_object_limit is not None:
             self.env["CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT"] = str(input_object_limit)
         if input_max_bytes is not None:
@@ -554,17 +522,6 @@ def main() -> None:
         "--skip-images", action="store_true", help="use already-built container images"
     )
     parser.add_argument(
-        "--ram-cache-bytes",
-        type=parse_ram_cache_bytes,
-        help="API derivative RAM cache capacity in bytes (0 to 4294967296)",
-    )
-    parser.add_argument(
-        "--ram-warming",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="enable or disable API derivative RAM cache warming",
-    )
-    parser.add_argument(
         "--input-object-limit",
         type=parse_input_object_limit,
         help="maximum source input objects (1 to 256)",
@@ -581,20 +538,12 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.action != "up" and (
-        args.ram_cache_bytes is not None
-        or args.ram_warming is not None
-        or args.input_object_limit is not None
-        or args.input_max_bytes is not None
+        args.input_object_limit is not None or args.input_max_bytes is not None
     ):
-        parser.error(
-            "--ram-cache-bytes, --ram-warming, --input-object-limit, and "
-            "--input-max-bytes are only valid with up"
-        )
+        parser.error("--input-object-limit and --input-max-bytes are only valid with up")
     try:
         scope = Scope(
             port=args.port,
-            cache_bytes=args.ram_cache_bytes,
-            warming=args.ram_warming,
             input_object_limit=args.input_object_limit,
             input_max_bytes=args.input_max_bytes,
         )

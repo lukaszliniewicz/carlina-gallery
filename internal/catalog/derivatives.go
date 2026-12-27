@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepublication"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -416,9 +415,6 @@ func (repository *Repository) CompleteDerivative(ctx context.Context, lease jobs
 	// a later embedding-specific migration must carry that authority.
 	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})
 	if err != nil {
-		return jobs.Job{}, err
-	}
-	if err := derivativepublication.Notify(ctx, transaction); err != nil {
 		return jobs.Job{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {

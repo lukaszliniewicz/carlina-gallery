@@ -20,10 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/deliverytelemetry"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativecache"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativewarming"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -88,17 +85,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		return fmt.Errorf("load local read-only source roots: %w", err)
 	}
 	defer localRoots.Close() //nolint:errcheck
-	cacheMaxEntry := cfg.DerivativeRAMCacheMaxEntryBytes
-	// A few direct app tests intentionally use a zero-value Config rather than
-	// Config.Load. Treat the all-zero cache shape as the documented disabled
-	// setting while keeping a nonzero invalid max-entry closed in normal config.
-	if cfg.DerivativeRAMCacheBytes == 0 && cacheMaxEntry == 0 {
-		cacheMaxEntry = config.DefaultDerivativeRAMCacheMaxEntryBytes
-	}
-	derivativeRAMCache, err := derivativecache.New(cfg.DerivativeRAMCacheBytes, cacheMaxEntry)
-	if err != nil {
-		return fmt.Errorf("prepare derivative RAM cache: %w", err)
-	}
 
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
@@ -153,7 +139,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
 	var managedUploadIngestor *catalog.Ingestor
-	var derivativeWarming *derivativewarming.Service
 	var nextcloudOriginGate *nextcloud.OriginGate
 	if cfg.DatabaseURL != "" {
 		databaseContext, cancel := context.WithTimeout(ctx, cfg.DatabaseConnect)
@@ -249,9 +234,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		semanticRuntimeActive := startupRuntimeActive(ctx, runtimeResolver, logger)
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
-		browserCatalog, catalogErr := catalog.NewBrowserCatalogWithOptions(pool, browserStores, catalog.BrowserCatalogOptions{
-			DerivativeCache: derivativeRAMCache,
-		})
+		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
 		if catalogErr != nil {
 			return fmt.Errorf("prepare browser catalog: %w", catalogErr)
 		}
@@ -281,17 +264,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		derivativePreparationService = catalogRepository
 		backgroundPregenerationService = catalogRepository
 		reviewPregenerationService = browserCatalog
-		if cfg.DerivativeRAMCacheWarming && derivativeRAMCache.Stats().Enabled {
-			warming, warmingErr := derivativewarming.New(pool, derivativeRAMCache, derivativeStore, derivativewarming.Options{
-				RecentWindow:      cfg.DerivativeRAMCacheWarmRecentWindow,
-				ReconcileInterval: cfg.DerivativeRAMCacheWarmReconcileInterval,
-				DatabaseURL:       cfg.DatabaseURL,
-			}, logger)
-			if warmingErr != nil {
-				return fmt.Errorf("prepare derivative cache warming: %w", warmingErr)
-			}
-			derivativeWarming = warming
-		}
 		if managedOriginalStore != nil {
 			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository,
 				managedOriginalStore, cfg.BrowserUploadMaxBytes)
@@ -557,18 +529,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			<-probeDone
 		}()
 	}
-	if derivativeWarming != nil {
-		warmingContext, warmingCancel := context.WithCancel(context.Background())
-		warmingDone := make(chan struct{})
-		go func() {
-			defer close(warmingDone)
-			derivativeWarming.Run(warmingContext)
-		}()
-		defer func() {
-			warmingCancel()
-			<-warmingDone
-		}()
-	}
 	if cleaner, ok := reviewPregenerationService.(interface {
 		CleanupReviewPregeneration(context.Context, int) error
 	}); ok {
@@ -599,7 +559,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	defer listener.Close()
 
 	checker := readiness.New(cfg.DerivativeDirectory, databaseProbe)
-	deliveryTelemetryRegistry := deliverytelemetry.New(time.Now)
 	server := &http.Server{
 		Handler: api.New(api.Dependencies{
 			Analysis:       analysisService,
@@ -642,8 +601,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			DerivativePolicy:        derivativePolicyService,
 			ManagedPurge:            managedPurgeService,
 			SourceMutation:          sourceMutationService,
-			DeliveryTelemetry:       deliveryTelemetryRegistry,
-			DerivativeCache:         derivativeRAMCache,
 		}),
 		BaseContext: func(net.Listener) context.Context {
 			// Keep HTTP shutdown semantics while carrying only the process registry.

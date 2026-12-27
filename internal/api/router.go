@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,8 +24,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/deliverytelemetry"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativecache"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
@@ -98,10 +97,10 @@ type Dependencies struct {
 	DerivativePolicy          derivativepolicy.Service
 	ManagedPurge              managedpurge.Service
 	SourceMutation            sourcemutation.Service
-	DeliveryTelemetry         *deliverytelemetry.Registry
-	DerivativeCache           *derivativecache.Cache
 	Logger                    *slog.Logger
 	Now                       func() time.Time
+
+	missingPreviews *sync.Map // previews without a file that the log already names
 }
 
 // PlacesResultScopeResolver is the transaction-bound authorization half of a
@@ -155,6 +154,7 @@ func New(dependencies Dependencies) http.Handler {
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
 	}
+	dependencies.missingPreviews = new(sync.Map)
 	if dependencies.MapAccess == nil && dependencies.Identity != nil {
 		dependencies.MapAccess = dependencies.Identity
 	}
@@ -249,7 +249,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerRetentionRoutes(mux, dependencies)
 	registerDerivativePolicyRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
-	registerDeliveryTelemetryRoutes(mux, dependencies)
 	registerSourceMutationRoutes(mux, dependencies)
 	registerPlacesResultRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)

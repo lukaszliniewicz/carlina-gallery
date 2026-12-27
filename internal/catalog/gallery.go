@@ -2,12 +2,9 @@ package catalog
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"sort"
 	"strings"
@@ -16,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/deliverytelemetry"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativecache"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/derivativepolicy"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -153,17 +148,14 @@ type ByteRange struct {
 }
 
 type Delivery struct {
-	Reader      io.ReadCloser
-	MediaType   string
-	Filename    string
-	SHA256      string
-	Bytes       int64
-	Offset      int64
-	Length      int64
-	Original    bool
-	Telemetry   DeliveryTelemetry `json:"-"`
-	cacheFill   *derivativeCacheFill
-	cacheReader io.Reader
+	Reader    io.ReadCloser
+	MediaType string
+	Filename  string
+	SHA256    string
+	Bytes     int64
+	Offset    int64
+	Length    int64
+	Original  bool
 }
 
 // DerivativeAuthorization is the safe, normalized projection of one current
@@ -181,132 +173,17 @@ type DerivativeAuthorization struct {
 }
 
 type derivativeAuthorization struct {
-	owner          *BrowserCatalog
-	backendKey     string
-	objectKey      string
-	store          storage.ObjectStore
-	openLength     int64
-	filename       string
-	telemetry      DeliveryTelemetry
-	mediaType      string
-	sha256         string
-	bytes          int64
-	offset         int64
-	length         int64
-	requestedRange bool
-	cacheKey       derivativecache.Key
-}
-
-// DeliveryTelemetry is private, ephemeral request instrumentation for a
-// successfully authorized derivative delivery. It intentionally contains only
-// closed classification labels and local durations: never object keys, stores,
-// identities, raw errors, or bytes.
-type DeliveryTelemetry struct {
-	Recipe                string        `json:"-"`
-	Format                string        `json:"-"`
-	Source                string        `json:"-"`
-	AuthorizationDuration time.Duration `json:"-"`
-	CacheLookupDuration   time.Duration `json:"-"`
-	CacheLookupObserved   bool          `json:"-"`
-	SourceOpenDuration    time.Duration `json:"-"`
-	SourceOpenObserved    bool          `json:"-"`
-}
-
-type derivativeCacheFill struct {
-	fill     *derivativecache.Fill
-	digest   hash.Hash
-	expected [sha256.Size]byte
-	bytes    int64
-	active   bool
-}
-
-type derivativeCacheReader struct {
-	reader *Delivery
-}
-
-func (reader *derivativeCacheReader) Read(buffer []byte) (int, error) {
-	read, err := reader.reader.Reader.Read(buffer)
-	fill := reader.reader.cacheFill
-	if read > 0 && fill != nil && fill.active {
-		written, fillErr := fill.fill.Write(buffer[:read])
-		if fillErr != nil || written != read {
-			_ = fill.fill.Abort()
-			fill.active = false
-		} else {
-			_, _ = fill.digest.Write(buffer[:read])
-			fill.bytes += int64(read)
-		}
-	}
-	return read, err
-}
-
-// DerivativeReader returns the body reader with an optional cache-fill tee.
-// Cache-write failures are deliberately swallowed so they cannot change a
-// successful visible delivery.
-func (delivery *Delivery) DerivativeReader() io.Reader {
-	if delivery == nil || delivery.cacheFill == nil {
-		if delivery == nil {
-			return nil
-		}
-		return delivery.Reader
-	}
-	if delivery.cacheReader == nil {
-		delivery.cacheReader = &derivativeCacheReader{reader: delivery}
-	}
-	return delivery.cacheReader
-}
-
-// FinalizeDerivativeCache publishes a fill only after the complete body was
-// accepted by the HTTP writer and its digest/length match the authorized
-// immutable blob. Every other path aborts the reservation.
-func (delivery *Delivery) FinalizeDerivativeCache(success bool, accepted int64) {
-	if delivery == nil || delivery.cacheFill == nil {
-		return
-	}
-	fill := delivery.cacheFill
-	delivery.cacheFill = nil
-	if !success || accepted != delivery.Length || !fill.active || fill.bytes != delivery.Bytes ||
-		!equalDigest(fill.digest.Sum(nil), fill.expected[:]) {
-		_ = fill.fill.Abort()
-		return
-	}
-	if err := fill.fill.Commit(); err != nil {
-		_ = fill.fill.Abort()
-	}
-}
-
-func equalDigest(left, right []byte) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	var difference byte
-	for index := range left {
-		difference |= left[index] ^ right[index]
-	}
-	return difference == 0
-}
-
-// deliveryTelemetryError preserves the storage error's ordinary wrapping
-// semantics while carrying the safe, private telemetry that was established
-// after catalog authorization succeeded.
-type deliveryTelemetryError struct {
-	err       error
-	telemetry DeliveryTelemetry
-}
-
-func (err *deliveryTelemetryError) Error() string { return err.err.Error() }
-func (err *deliveryTelemetryError) Unwrap() error { return err.err }
-
-// DeliveryTelemetryFromError returns telemetry only for a store-open failure
-// that followed a fully authorized derivative delivery. It never turns an
-// authorization, malformed, stale, original, or deep-zoom failure into a
-// timing observation.
-func DeliveryTelemetryFromError(err error) (DeliveryTelemetry, bool) {
-	var telemetryError *deliveryTelemetryError
-	if !errors.As(err, &telemetryError) {
-		return DeliveryTelemetry{}, false
-	}
-	return telemetryError.telemetry, true
+	owner      *BrowserCatalog
+	backendKey string
+	objectKey  string
+	store      storage.ObjectStore
+	openLength int64
+	filename   string
+	mediaType  string
+	sha256     string
+	bytes      int64
+	offset     int64
+	length     int64
 }
 
 // DownloadOptions is the deliberately small, revision-bound download manifest.
@@ -364,14 +241,9 @@ type BrowserCatalog struct {
 	pool   *pgxpool.Pool
 	jobs   *jobs.Repository
 	stores map[string]storage.ObjectStore
-	cache  *derivativecache.Cache
 }
 
-type BrowserCatalogOptions struct {
-	DerivativeCache *derivativecache.Cache
-}
-
-func NewBrowserCatalogWithOptions(pool *pgxpool.Pool, stores []storage.ObjectStore, options BrowserCatalogOptions) (*BrowserCatalog, error) {
+func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*BrowserCatalog, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("browser catalog requires a database pool")
 	}
@@ -392,7 +264,7 @@ func NewBrowserCatalogWithOptions(pool *pgxpool.Pool, stores []storage.ObjectSto
 	if err != nil {
 		return nil, fmt.Errorf("prepare browser catalog jobs: %w", err)
 	}
-	return &BrowserCatalog{pool: pool, jobs: jobRepository, stores: storeMap, cache: options.DerivativeCache}, nil
+	return &BrowserCatalog{pool: pool, jobs: jobRepository, stores: storeMap}, nil
 }
 
 func loadTimelineDerivatives(ctx context.Context, transaction pgx.Tx, items []TimelineItem) error {
@@ -465,13 +337,11 @@ func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, 
 	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(derivativeID) {
 		return DerivativeAuthorization{}, ErrNotFound
 	}
-	var backendKey, objectKey, recipeKey, formatKey string
-	var filename string
+	var backendKey, objectKey, filename string
 	var authorization DerivativeAuthorization
-	authorizationStarted := time.Now()
 	err := catalog.pool.QueryRow(ctx, `
 		SELECT store.backend_key, blob.object_key, blob.sha256, blob.byte_length,
-			blob.media_type, revision.source_filename, recipe.recipe_key, format.format_key
+			blob.media_type, revision.source_filename
 		FROM carlina.derivatives AS derivative
 		JOIN carlina.asset_revisions AS revision
 		  ON revision.revision_id = derivative.revision_id
@@ -509,7 +379,7 @@ func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, 
 		  AND `+access.CurrentAssetSourceVisibilitySQL+`
 	`, derivativeID, userID).Scan(
 		&backendKey, &objectKey, &authorization.SHA256, &authorization.Bytes,
-		&authorization.MediaType, &filename, &recipeKey, &formatKey,
+		&authorization.MediaType, &filename,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DerivativeAuthorization{}, ErrNotFound
@@ -517,28 +387,13 @@ func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, 
 	if err != nil {
 		return DerivativeAuthorization{}, fmt.Errorf("authorize gallery object delivery: %w", err)
 	}
-	telemetry := DeliveryTelemetry{
-		Recipe:                normalizeDeliveryTelemetryRecipe(recipeKey),
-		Format:                normalizeDeliveryTelemetryFormat(formatKey),
-		Source:                deliverytelemetry.SourcePersistentStore,
-		AuthorizationDuration: time.Since(authorizationStarted),
-	}
 	offset, openLength, err := normalizeByteRange(requested, authorization.Bytes)
 	if err != nil {
 		return DerivativeAuthorization{}, err
 	}
-	decodedSHA, decodeErr := hex.DecodeString(authorization.SHA256)
-	if decodeErr != nil || len(decodedSHA) != sha256.Size {
-		return DerivativeAuthorization{}, ErrNotFound
-	}
-	var cacheSHA [sha256.Size]byte
-	copy(cacheSHA[:], decodedSHA)
 	store, exists := catalog.stores[backendKey]
 	if !exists {
-		return DerivativeAuthorization{}, &deliveryTelemetryError{
-			err:       fmt.Errorf("gallery object store is unavailable"),
-			telemetry: telemetry,
-		}
+		return DerivativeAuthorization{}, fmt.Errorf("gallery object store is unavailable")
 	}
 	length := openLength
 	if length < 0 {
@@ -547,22 +402,17 @@ func (catalog *BrowserCatalog) AuthorizeDerivative(ctx context.Context, userID, 
 	authorization.Offset = offset
 	authorization.Length = length
 	authorization.private = &derivativeAuthorization{
-		owner:          catalog,
-		backendKey:     backendKey,
-		objectKey:      objectKey,
-		store:          store,
-		openLength:     openLength,
-		filename:       filename,
-		telemetry:      telemetry,
-		mediaType:      authorization.MediaType,
-		sha256:         authorization.SHA256,
-		bytes:          authorization.Bytes,
-		offset:         authorization.Offset,
-		length:         authorization.Length,
-		requestedRange: requested.Present,
-		cacheKey: derivativecache.Key{
-			BackendKey: backendKey, ObjectKey: objectKey, SHA256: cacheSHA, Bytes: authorization.Bytes,
-		},
+		owner:      catalog,
+		backendKey: backendKey,
+		objectKey:  objectKey,
+		store:      store,
+		openLength: openLength,
+		filename:   filename,
+		mediaType:  authorization.MediaType,
+		sha256:     authorization.SHA256,
+		bytes:      authorization.Bytes,
+		offset:     authorization.Offset,
+		length:     authorization.Length,
 	}
 	return authorization, nil
 }
@@ -580,41 +430,9 @@ func (catalog *BrowserCatalog) OpenDerivative(ctx context.Context, authorization
 	if !exists || store.BackendKey() != private.backendKey {
 		return Delivery{}, ErrNotFound
 	}
-	telemetry := private.telemetry
-	if catalog.cache != nil && catalog.cache.Stats().Enabled {
-		lookupStarted := time.Now()
-		cached, lookupErr := catalog.cache.Lookup(private.cacheKey, authorization.Offset, authorization.Length)
-		telemetry.CacheLookupDuration = time.Since(lookupStarted)
-		telemetry.CacheLookupObserved = true
-		if lookupErr == nil {
-			telemetry.Source = deliverytelemetry.SourceRAMCache
-			return Delivery{
-				Reader:    cached,
-				MediaType: authorization.MediaType,
-				Filename:  private.filename,
-				SHA256:    authorization.SHA256,
-				Bytes:     authorization.Bytes,
-				Offset:    authorization.Offset,
-				Length:    authorization.Length,
-				Telemetry: telemetry,
-			}, nil
-		}
-	}
-	var fill *derivativeCacheFill
-	if catalog.cache != nil && !private.requestedRange && authorization.Offset == 0 && authorization.Length == authorization.Bytes && catalog.cache.Stats().Enabled {
-		if token, fillErr := catalog.cache.BeginFill(private.cacheKey, derivativecache.Ordinary); fillErr == nil {
-			fill = &derivativeCacheFill{fill: token, digest: sha256.New(), expected: private.cacheKey.SHA256, active: true}
-		}
-	}
-	openStarted := time.Now()
 	object, err := private.store.Open(ctx, private.objectKey, authorization.Offset, private.openLength)
-	telemetry.SourceOpenDuration = time.Since(openStarted)
-	telemetry.SourceOpenObserved = true
 	if err != nil {
-		if fill != nil {
-			_ = fill.fill.Abort()
-		}
-		return Delivery{}, &deliveryTelemetryError{err: err, telemetry: telemetry}
+		return Delivery{}, err
 	}
 	return Delivery{
 		Reader:    object.Reader,
@@ -624,8 +442,6 @@ func (catalog *BrowserCatalog) OpenDerivative(ctx context.Context, authorization
 		Bytes:     authorization.Bytes,
 		Offset:    authorization.Offset,
 		Length:    authorization.Length,
-		Telemetry: telemetry,
-		cacheFill: fill,
 	}, nil
 }
 
@@ -920,26 +736,6 @@ func (catalog *BrowserCatalog) openAuthorized(ctx context.Context, requested Byt
 	delivery.Length = object.Length
 	delivery.Original = original
 	return delivery, nil
-}
-
-func normalizeDeliveryTelemetryRecipe(recipe string) string {
-	normalized := strings.ToLower(strings.TrimSpace(recipe))
-	switch normalized {
-	case "micro", "dense", "catalogue", "tile", "screen", "lightbox":
-		return normalized
-	default:
-		return "other"
-	}
-}
-
-func normalizeDeliveryTelemetryFormat(format string) string {
-	normalized := strings.ToLower(strings.TrimSpace(format))
-	switch normalized {
-	case "jpeg", "jxl", "avif":
-		return normalized
-	default:
-		return "other"
-	}
 }
 
 func normalizeByteRange(requested ByteRange, total int64) (int64, int64, error) {

@@ -127,7 +127,7 @@ func TestSearchResultScopeQueryPlan140k(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := catalog.NewBrowserCatalogWithOptions(p, []storage.ObjectStore{store}, catalog.BrowserCatalogOptions{})
+	browser, err := catalog.NewBrowserCatalog(p, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

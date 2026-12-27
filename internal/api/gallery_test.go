@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 func TestParseSingleByteRange(t *testing.T) {
@@ -840,6 +842,60 @@ func TestGalleryDerivativeAuthorizationSeparatesHeadersAndStoreOpen(t *testing.T
 		gallery.derivativeAuthorizeCalls != 2 || gallery.derivativeOpenCalls != 0 {
 		t.Fatalf("head=(%d,%q) conditional=(%d,%q) authorize=%d open=%d", head.Code, head.Body.String(),
 			conditional.Code, conditional.Body.String(), gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
+	}
+}
+
+func TestGalleryPreviewIsNotOpenedWithoutAccess(t *testing.T) {
+	t.Parallel()
+
+	gallery := &stubGalleryService{body: []byte("0123456789")}
+	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
+	path := "/api/v1/gallery/derivatives/" + authTestUUID(17)
+	signedOut := httptest.NewRecorder()
+	handler.ServeHTTP(signedOut, httptest.NewRequest(http.MethodGet, path, nil))
+	if signedOut.Code != http.StatusUnauthorized || gallery.derivativeAuthorizeCalls != 0 || gallery.derivativeOpenCalls != 0 {
+		t.Fatalf("signed out: status=%d authorize=%d open=%d", signedOut.Code,
+			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
+	}
+
+	gallery.derivativeAuthorizeErr = catalog.ErrNotFound
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, authenticatedRequest(http.MethodGet, path, "", false))
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), `"gallery_object_not_found"`) ||
+		gallery.derivativeAuthorizeCalls != 1 || gallery.derivativeOpenCalls != 0 {
+		t.Fatalf("refused: status=%d body=%s authorize=%d open=%d", refused.Code, refused.Body.String(),
+			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
+	}
+}
+
+func TestGalleryMissingPreviewFileIsNotFoundAndLoggedOnce(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+	gallery := &stubGalleryService{
+		body:              []byte("0123456789"),
+		derivativeOpenErr: fmt.Errorf("open /private/previews/one.jpg: %w", storage.ErrObjectNotFound),
+	}
+	handler := New(Dependencies{
+		Identity: authenticatedStub(identity.SystemRoleUser), Gallery: gallery,
+		Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: func() time.Time { return authTestNow },
+	})
+	previews := []string{authTestUUID(18), authTestUUID(19)}
+	for _, preview := range []string{previews[0], previews[0], previews[1]} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/gallery/derivatives/"+preview, "", false))
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"preview_file_missing"`) ||
+			response.Header().Get("ETag") != "" || strings.Contains(response.Body.String(), "/private/") {
+			t.Fatalf("status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+		}
+	}
+	if strings.Contains(log.String(), "/private/") {
+		t.Fatalf("the log contains a path: %s", log.String())
+	}
+	for _, preview := range previews {
+		if count := strings.Count(log.String(), "preview_id="+preview); count != 1 {
+			t.Fatalf("missing preview reported %d times, want once: %s", count, log.String())
+		}
 	}
 }
 

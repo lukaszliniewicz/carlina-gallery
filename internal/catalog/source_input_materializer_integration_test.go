@@ -252,7 +252,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedObjectKey, managedSentinel)
 	assertSourceInputMaterializerSentinel(t, ctx, store, derivativeObjectKey, derivativeSentinel)
 
-	browser, err := NewBrowserCatalogWithOptions(pool, []storage.ObjectStore{store}, BrowserCatalogOptions{})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
 	}

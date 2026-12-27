@@ -14,51 +14,37 @@ import (
 
 const ProductName = "Carlina Gallery"
 
-const (
-	DefaultDerivativeRAMCacheBytes                 int64 = 256 << 20
-	DefaultDerivativeRAMCacheMaxEntryBytes         int64 = 32 << 20
-	MaxDerivativeRAMCacheBytes                     int64 = 4 << 30
-	MaxDerivativeRAMCacheEntryBytes                int64 = 2 << 30
-	DefaultDerivativeRAMCacheWarmRecentWindow            = 30 * 24 * time.Hour
-	DefaultDerivativeRAMCacheWarmReconcileInterval       = 5 * time.Minute
-)
-
 var storeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 
 // Config is the process-level configuration used by galleryd. Secret-bearing
 // provider configuration will live behind secret references in a later phase.
 type Config struct {
-	Environment                             string
-	ListenAddress                           string
-	PublicURL                               string
-	WebDirectory                            string
-	DerivativeDirectory                     string
-	DerivativeStoreKey                      string
-	DerivativeMaxBytes                      int64
-	DerivativeRAMCacheBytes                 int64
-	DerivativeRAMCacheMaxEntryBytes         int64
-	DerivativeRAMCacheWarming               bool
-	DerivativeRAMCacheWarmRecentWindow      time.Duration
-	DerivativeRAMCacheWarmReconcileInterval time.Duration
-	ManagedOriginalDirectory                string
-	ManagedOriginalStoreKey                 string
-	ManagedOriginalMaxBytes                 int64
-	BrowserUploadMaxBytes                   int64
-	BrowserUploadSpoolDirectory             string
-	BrowserUploadChunkThreshold             int64
-	BrowserUploadTimeout                    time.Duration
-	BrowserUploadConcurrency                int32
-	EmbeddingMaxImageBytes                  int64
-	EmbeddingProbeInterval                  time.Duration
-	SemanticSearchPerMinute                 int32
-	SemanticSearchConcurrency               int32
-	DatabaseURL                             string
-	DatabaseMaxConns                        int32
-	DatabaseMinConns                        int32
-	NextcloudURL                            string
-	NextcloudRequestTimeout                 time.Duration
-	NextcloudOriginalTimeout                time.Duration
-	NextcloudOriginalMaxBytes               int64
+	Environment                 string
+	ListenAddress               string
+	PublicURL                   string
+	WebDirectory                string
+	DerivativeDirectory         string
+	DerivativeStoreKey          string
+	DerivativeMaxBytes          int64
+	ManagedOriginalDirectory    string
+	ManagedOriginalStoreKey     string
+	ManagedOriginalMaxBytes     int64
+	BrowserUploadMaxBytes       int64
+	BrowserUploadSpoolDirectory string
+	BrowserUploadChunkThreshold int64
+	BrowserUploadTimeout        time.Duration
+	BrowserUploadConcurrency    int32
+	EmbeddingMaxImageBytes      int64
+	EmbeddingProbeInterval      time.Duration
+	SemanticSearchPerMinute     int32
+	SemanticSearchConcurrency   int32
+	DatabaseURL                 string
+	DatabaseMaxConns            int32
+	DatabaseMinConns            int32
+	NextcloudURL                string
+	NextcloudRequestTimeout     time.Duration
+	NextcloudOriginalTimeout    time.Duration
+	NextcloudOriginalMaxBytes   int64
 	// SourceOriginal* are provider-neutral delivery limits. The older
 	// Nextcloud names remain accepted for operator compatibility.
 	SourceOriginalTimeout  time.Duration
@@ -143,21 +129,6 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DerivativeMaxBytes, err = readInt64(lookup, "CARLINA_DERIVATIVE_MAX_BYTES", 512<<20); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeRAMCacheBytes, err = readInt64(lookup, "CARLINA_DERIVATIVE_RAM_CACHE_BYTES", DefaultDerivativeRAMCacheBytes); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeRAMCacheMaxEntryBytes, err = readInt64(lookup, "CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES", DefaultDerivativeRAMCacheMaxEntryBytes); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeRAMCacheWarming, err = readBool(lookup, "CARLINA_DERIVATIVE_RAM_CACHE_WARMING", true); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeRAMCacheWarmRecentWindow, err = readDuration(lookup, "CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECENT_WINDOW", DefaultDerivativeRAMCacheWarmRecentWindow); err != nil {
-		return Config{}, err
-	}
-	if cfg.DerivativeRAMCacheWarmReconcileInterval, err = readDuration(lookup, "CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECONCILE_INTERVAL", DefaultDerivativeRAMCacheWarmReconcileInterval); err != nil {
 		return Config{}, err
 	}
 	if cfg.EmbeddingMaxImageBytes, err = readInt64(lookup, "CARLINA_EMBEDDING_MAX_IMAGE_BYTES", 64<<20); err != nil {
@@ -324,21 +295,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.DerivativeMaxBytes < 1 || cfg.DerivativeMaxBytes > 2<<30 {
 		return fmt.Errorf("CARLINA_DERIVATIVE_MAX_BYTES must be between 1 and %d", int64(2<<30))
-	}
-	if cfg.DerivativeRAMCacheBytes < 0 || cfg.DerivativeRAMCacheBytes > MaxDerivativeRAMCacheBytes {
-		return fmt.Errorf("CARLINA_DERIVATIVE_RAM_CACHE_BYTES must be between 0 and %d", MaxDerivativeRAMCacheBytes)
-	}
-	if cfg.DerivativeRAMCacheMaxEntryBytes < 1 || cfg.DerivativeRAMCacheMaxEntryBytes > MaxDerivativeRAMCacheEntryBytes {
-		return fmt.Errorf("CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES must be between 1 and %d", MaxDerivativeRAMCacheEntryBytes)
-	}
-	if cfg.DerivativeRAMCacheBytes > 0 && cfg.DerivativeRAMCacheMaxEntryBytes > cfg.DerivativeRAMCacheBytes {
-		return fmt.Errorf("CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES must not exceed CARLINA_DERIVATIVE_RAM_CACHE_BYTES when the cache is enabled")
-	}
-	if cfg.DerivativeRAMCacheWarmRecentWindow < time.Hour || cfg.DerivativeRAMCacheWarmRecentWindow > 365*24*time.Hour {
-		return fmt.Errorf("CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECENT_WINDOW must be between 1h and 365d")
-	}
-	if cfg.DerivativeRAMCacheWarmReconcileInterval < 30*time.Second || cfg.DerivativeRAMCacheWarmReconcileInterval > 24*time.Hour {
-		return fmt.Errorf("CARLINA_DERIVATIVE_RAM_CACHE_WARM_RECONCILE_INTERVAL must be between 30s and 24h")
 	}
 	if cfg.EmbeddingMaxImageBytes < 64<<10 || cfg.EmbeddingMaxImageBytes > 64<<20 {
 		return fmt.Errorf("CARLINA_EMBEDDING_MAX_IMAGE_BYTES must be between %d and %d", int64(64<<10), int64(64<<20))
