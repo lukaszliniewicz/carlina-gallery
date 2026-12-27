@@ -241,7 +241,7 @@ func writeUploadError(writer http.ResponseWriter, request *http.Request, depende
 	case errors.Is(err, upload.ErrUnsupported):
 		writeError(writer, request, http.StatusConflict, "upload_not_cancellable", "the upload can no longer be cancelled")
 	case errors.Is(err, upload.ErrInterrupted), errors.Is(err, context.Canceled):
-		writeError(writer, request, http.StatusBadRequest, "upload_interrupted", "the file did not arrive completely")
+		writeError(writer, request, http.StatusServiceUnavailable, "upload_interrupted", "the file did not arrive completely")
 	case errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, upload.ErrFailed):
 		writeError(writer, request, http.StatusGatewayTimeout, "upload_timeout", "the upload did not complete before its deadline")
 	default:

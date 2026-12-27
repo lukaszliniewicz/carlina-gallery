@@ -176,7 +176,7 @@ func TestTheLogSaysWhyAnUploadFailed(t *testing.T) {
 	}{
 		"a full disk":           {fmt.Errorf("%w: %w", upload.ErrFailed, full), http.StatusInternalServerError, "no space left on device"},
 		"a slow server":         {fmt.Errorf("%w: %w", upload.ErrFailed, context.DeadlineExceeded), http.StatusInternalServerError, "deadline exceeded"},
-		"the browser is closed": {upload.ErrInterrupted, http.StatusBadRequest, ""},
+		"the browser is closed": {upload.ErrInterrupted, http.StatusServiceUnavailable, ""},
 	} {
 		var log strings.Builder
 		response := httptest.NewRecorder()
