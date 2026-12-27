@@ -194,47 +194,20 @@ expression_tag_scope AS (
 	WHERE membership.user_id = $%d::uuid AND membership.state = 'active'
 	  AND (cardinality($%d::text[]) = 0 OR membership.library_id::text = ANY($%d::text[]))
 ),
-expression_tag_current_taxonomy AS (
-	SELECT scope.library_id, taxonomy.active_taxonomy_version_id
-	FROM expression_tag_scope AS scope
-	JOIN carlina.taxonomy_states AS taxonomy ON taxonomy.library_id = scope.library_id
-),
-expression_tag_branch_nodes(library_id, clause_ordinal, predicate_ordinal, node_id) AS (
-	SELECT taxonomy.library_id, predicate.clause_ordinal, predicate.predicate_ordinal, node.node_id
-	FROM expression_tag_current_taxonomy AS taxonomy
-	JOIN expression_tag_predicates AS predicate ON predicate.match_kind = 'branch'
-	JOIN carlina.taxonomy_version_nodes AS node
-	  ON node.taxonomy_version_id = taxonomy.active_taxonomy_version_id
-	 AND node.node_id = predicate.node_id
-	UNION ALL
-	SELECT parent.library_id, parent.clause_ordinal, parent.predicate_ordinal, child.node_id
-	FROM expression_tag_branch_nodes AS parent
-	JOIN expression_tag_current_taxonomy AS taxonomy ON taxonomy.library_id = parent.library_id
-	JOIN carlina.taxonomy_version_nodes AS child
-	  ON child.taxonomy_version_id = taxonomy.active_taxonomy_version_id
-	 AND child.parent_node_id = parent.node_id
+expression_tag_tags AS MATERIALIZED (
+	SELECT predicate.clause_ordinal, predicate.predicate_ordinal, predicate.node_id AS tag_id
+	FROM expression_tag_predicates AS predicate
+	UNION
+	SELECT predicate.clause_ordinal, predicate.predicate_ordinal, below.node_id
+	FROM expression_tag_predicates AS predicate
+	JOIN carlina.active_tags AS below ON predicate.match_kind = 'branch' AND predicate.node_id = ANY(below.ancestors)
 ),
 expression_tag_predicate_matches AS MATERIALIZED (
-	SELECT tag_state.asset_id, tag_state.library_id,
-		predicate.clause_ordinal, predicate.predicate_ordinal
-	FROM expression_tag_predicates AS predicate
-	JOIN carlina.user_tag_revision_members AS member
-	  ON predicate.match_kind = 'exact' AND member.node_id = predicate.node_id
-	JOIN carlina.user_tag_states AS tag_state
-	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
-	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.library_id = member.library_id
-	JOIN expression_tag_scope AS scope ON scope.library_id = tag_state.library_id
-	UNION ALL
-	SELECT tag_state.asset_id, tag_state.library_id,
-		branch.clause_ordinal, branch.predicate_ordinal
-	FROM expression_tag_branch_nodes AS branch
-	JOIN carlina.user_tag_revision_members AS member ON member.node_id = branch.node_id
-	JOIN carlina.user_tag_states AS tag_state
-	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
-	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.library_id = member.library_id
-	JOIN expression_tag_scope AS scope ON scope.library_id = tag_state.library_id
+	SELECT tag.asset_id, asset.library_id, wanted.clause_ordinal, wanted.predicate_ordinal
+	FROM expression_tag_tags AS wanted
+	JOIN carlina.photo_tags AS tag ON tag.tag_id = wanted.tag_id AND tag.origin <> 'ai'
+	JOIN carlina.assets AS asset ON asset.asset_id = tag.asset_id
+	JOIN expression_tag_scope AS scope ON scope.library_id = asset.library_id
 ),
 expression_clause_tag_matches AS MATERIALIZED (
 	SELECT matched.asset_id, matched.library_id, matched.clause_ordinal

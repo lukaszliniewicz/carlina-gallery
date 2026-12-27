@@ -337,13 +337,13 @@ func TestTimelineTagFilterUsesCurrentProjectionAndCursorSuccessor(t *testing.T) 
 	t.Parallel()
 	filter := CatalogFilter{ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000201"}}
 	sql := timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter)
-	for _, fragment := range []string{"WITH RECURSIVE", "current_tag_matches AS MATERIALIZED", "active_user_tag_revision_id", "tag_match.asset_id = asset.asset_id"} {
+	for _, fragment := range []string{"WITH RECURSIVE", "current_tag_matches AS MATERIALIZED", "carlina.photo_tags AS tag", "tag_match.asset_id = asset.asset_id"} {
 		if !strings.Contains(sql, fragment) {
 			t.Errorf("timeline tag SQL missing %q", fragment)
 		}
 	}
-	if strings.Contains(sql, "user_tag_revisions AS") {
-		t.Fatal("timeline tag SQL scanned immutable tag history")
+	if strings.Contains(sql, "user_tag") {
+		t.Fatal("timeline tag SQL reads what the table of tags is made from")
 	}
 	if timelineCursorVersion != 13 {
 		t.Fatal("timeline tag cursor successor was not installed")

@@ -1,0 +1,38 @@
+// Package phototags keeps carlina.photo_tags, the one table that says which tags
+// a photo has now. Lists and filters read nothing else.
+//
+// Where the tags come from is stored elsewhere, and the view
+// carlina.photo_tags_now puts it together: what people have tagged, what an AI
+// service has seen in the present version of the file, and what the file itself
+// says, without the tags that a person has removed from the photo.
+package phototags
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Refresh brings the table up to date for the given photos. Whoever changes one of
+// the sources calls it in the same transaction, and after another version of a
+// file has become the current one. It writes only what is different.
+func Refresh(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+	if _, err := transaction.Exec(ctx, `
+		WITH now AS MATERIALIZED (
+			SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now WHERE asset_id = ANY($1::uuid[])
+		), gone AS (
+			DELETE FROM carlina.photo_tags AS tag
+			WHERE tag.asset_id = ANY($1::uuid[])
+			  AND NOT EXISTS (SELECT FROM now WHERE now.asset_id = tag.asset_id AND now.tag_id = tag.tag_id)
+		)
+		INSERT INTO carlina.photo_tags AS tag (asset_id, tag_id, origin)
+		SELECT now.asset_id, now.tag_id, now.origin FROM now
+		WHERE NOT EXISTS (
+			SELECT FROM carlina.photo_tags AS present
+			WHERE present.asset_id = now.asset_id AND present.tag_id = now.tag_id AND present.origin = now.origin)
+		ON CONFLICT (asset_id, tag_id) DO UPDATE SET origin = excluded.origin`, assetIDs); err != nil {
+		return fmt.Errorf("refresh the tags of photos: %w", err)
+	}
+	return nil
+}

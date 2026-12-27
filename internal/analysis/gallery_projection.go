@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -182,7 +183,15 @@ func refreshGalleryProjection(ctx context.Context, tx pgx.Tx, library string, ta
 	_, e = tx.Exec(ctx, `INSERT INTO carlina.asset_analysis_projections(asset_id,revision_id,library_id,generation,component_generations,review_generation,components,model_tag_node_ids,provenance,search_text)
  VALUES($1::uuid,$2::uuid,$3::uuid,1,$4::jsonb,$5,$6::jsonb,$7::uuid[],$8::jsonb,$9)
  ON CONFLICT(asset_id,revision_id) DO UPDATE SET generation=asset_analysis_projections.generation+1,component_generations=EXCLUDED.component_generations,review_generation=EXCLUDED.review_generation,components=EXCLUDED.components,model_tag_node_ids=EXCLUDED.model_tag_node_ids,provenance=EXCLUDED.provenance,search_text=EXCLUDED.search_text`, target.AssetID, target.RevisionID, library, jsonBytes(projection.Generations), review.Generation, jsonBytes(projection.Components), projection.ModelTagIDs, jsonBytes(projection.Provenance), projection.Text)
-	return safeDB(e)
+	if e != nil {
+		return safeDB(e)
+	}
+	// Somebody who tags the photo at this moment began with the tags from before.
+	// The change of its row makes them begin again.
+	if _, e = tx.Exec(ctx, `UPDATE carlina.assets SET updated_at=clock_timestamp() WHERE asset_id=$1::uuid`, target.AssetID); e != nil {
+		return safeDB(e)
+	}
+	return safeDB(phototags.Refresh(ctx, tx, []string{target.AssetID}))
 }
 
 func (r *Repository) AssetAnalysis(ctx context.Context, actor HumanActor, target ReviewTarget) (GalleryAssetAnalysis, error) {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
 
 // Repository keeps taxonomy and tag state deliberately separate from media
@@ -163,6 +164,11 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 	if result.RowsAffected() != 1 {
 		return TaxonomyStatus{}, ErrGeneration
 	}
+	if input.Operation == TaxonomyMove || input.Operation == TaxonomyRestore {
+		if err := refreshMovedTags(ctx, tx, input.LibraryID); err != nil {
+			return TaxonomyStatus{}, err
+		}
+	}
 	if err := insertAudit(ctx, tx, actor, input.LibraryID, taxonomyEvent(input.Operation), "library_taxonomy", input.LibraryID, map[string]any{"generation": state.generation + 1, "operation": input.Operation, "taxonomy_version_id": versionID, "node_id": newNodeID, "node_count": len(nodes), "command_sha256": digest}); err != nil {
 		return TaxonomyStatus{}, err
 	}
@@ -174,6 +180,25 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 		return TaxonomyStatus{}, err
 	}
 	return status, nil
+}
+
+// refreshMovedTags is for photos with tags of an AI service. Whether such a tag
+// counts depends on what is above it.
+func refreshMovedTags(ctx context.Context, tx pgx.Tx, libraryID string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT asset.asset_id::text
+		FROM carlina.assets AS asset
+		JOIN carlina.asset_analysis_projections AS seen
+		  ON seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id
+		WHERE asset.library_id = $1::uuid AND cardinality(seen.model_tag_node_ids) > 0`, libraryID)
+	if err != nil {
+		return fmt.Errorf("find photos of moved tags: %w", err)
+	}
+	assetIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("find photos of moved tags: %w", err)
+	}
+	return phototags.Refresh(ctx, tx, assetIDs)
 }
 
 func normalizeTaxonomyInput(input *TaxonomyInput) error {
@@ -764,6 +789,9 @@ func (repository *Repository) applyUserTagsOnce(ctx context.Context, actor Actor
 	}
 	if result.RowsAffected() != 1 {
 		return UserTagStatus{}, ErrGeneration
+	}
+	if err := phototags.Refresh(ctx, tx, []string{asset.assetID}); err != nil {
+		return UserTagStatus{}, err
 	}
 	result, err = tx.Exec(ctx, `UPDATE carlina.catalog_tag_projection_library_states SET generation=$2,updated_at=clock_timestamp() WHERE library_id=$1::uuid AND generation=$3`, asset.libraryID, projectionGeneration+1, projectionGeneration)
 	if err != nil {

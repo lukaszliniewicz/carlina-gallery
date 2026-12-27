@@ -319,48 +319,20 @@ tag_filter_predicates AS (
 		ordinal + cardinality($%d::text[])::bigint
 	FROM unnest($%d::text[]) WITH ORDINALITY AS branch_node(node_id, ordinal)
 ),
-tag_filter_current_taxonomy AS (
-	SELECT state.library_id, state.active_taxonomy_version_id
-	FROM carlina.taxonomy_states AS state
-	JOIN tag_filter_scope AS scope ON scope.library_id = state.library_id
-),
-tag_filter_branch_nodes AS (
-	SELECT taxonomy.library_id, predicate.ordinal, node.node_id
-	FROM tag_filter_current_taxonomy AS taxonomy
-	JOIN tag_filter_predicates AS predicate ON predicate.match_kind = 'branch'
-	JOIN carlina.taxonomy_version_nodes AS node
-	  ON node.taxonomy_version_id = taxonomy.active_taxonomy_version_id
-	 AND node.node_id = predicate.node_id
-	UNION ALL
-	SELECT branch.library_id, branch.ordinal, child.node_id
-	FROM tag_filter_branch_nodes AS branch
-	JOIN tag_filter_current_taxonomy AS taxonomy ON taxonomy.library_id = branch.library_id
-	JOIN carlina.taxonomy_version_nodes AS child
-	  ON child.taxonomy_version_id = taxonomy.active_taxonomy_version_id
-	 AND child.parent_node_id = branch.node_id
+tag_filter_tags AS MATERIALIZED (
+	SELECT predicate.ordinal, predicate.node_id AS tag_id
+	FROM tag_filter_predicates AS predicate
+	UNION
+	SELECT predicate.ordinal, below.node_id
+	FROM tag_filter_predicates AS predicate
+	JOIN carlina.active_tags AS below ON predicate.match_kind = 'branch' AND predicate.node_id = ANY(below.ancestors)
 ),
 tag_predicate_matches AS (
-	-- Start exact lookup at the reverse immutable-member index. The matching
-	-- state join then proves that member belongs to the active current head.
-	SELECT tag_state.asset_id, tag_state.library_id, predicate.ordinal
-	FROM tag_filter_predicates AS predicate
-	JOIN carlina.user_tag_revision_members AS member
-	  ON predicate.match_kind = 'exact' AND member.node_id = predicate.node_id
-	JOIN carlina.user_tag_states AS tag_state
-	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
-	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.library_id = member.library_id
-	JOIN tag_filter_scope AS scope ON scope.library_id = tag_state.library_id
-	UNION ALL
-	-- Branch lookup follows the same index from each bounded current descendant.
-	SELECT tag_state.asset_id, tag_state.library_id, branch.ordinal
-	FROM tag_filter_branch_nodes AS branch
-	JOIN carlina.user_tag_revision_members AS member ON member.node_id = branch.node_id
-	JOIN carlina.user_tag_states AS tag_state
-	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
-	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.library_id = member.library_id
-	JOIN tag_filter_scope AS scope ON scope.library_id = tag_state.library_id
+	SELECT tag.asset_id, asset.library_id, wanted.ordinal
+	FROM tag_filter_tags AS wanted
+	JOIN carlina.photo_tags AS tag ON tag.tag_id = wanted.tag_id AND tag.origin <> 'ai'
+	JOIN carlina.assets AS asset ON asset.asset_id = tag.asset_id
+	JOIN tag_filter_scope AS scope ON scope.library_id = asset.library_id
 ),
 current_tag_matches AS MATERIALIZED (
 	SELECT asset_id, library_id
