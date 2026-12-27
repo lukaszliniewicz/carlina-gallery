@@ -63,70 +63,6 @@ func TestThePhotoListIsRepairedAgainAfterAFailure(t *testing.T) {
 	}
 }
 
-func TestRunPlacesResultCleanupLoopContinuesAfterFailureAndStops(t *testing.T) {
-	cleaner := &fakePlacesResultScopeCleaner{
-		calls:   make(chan context.Context, 4),
-		errors:  []error{errors.New("temporary cleanup failure"), nil},
-		deleted: []int{0, 1},
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runPlacesResultCleanupLoop(ctx, cleaner, time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	}()
-
-	select {
-	case <-cleaner.calls:
-	case <-time.After(time.Second):
-		t.Fatal("initial Places result cleanup pass did not run")
-	}
-	select {
-	case <-cleaner.calls:
-	case <-time.After(time.Second):
-		t.Fatal("Places result cleanup loop did not retry after failure")
-	}
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Places result cleanup loop did not stop after cancellation")
-	}
-}
-
-func TestRunSearchResultCleanupLoopContinuesAfterFailureAndStops(t *testing.T) {
-	cleaner := &fakeSearchResultScopeCleaner{
-		calls:   make(chan context.Context, 4),
-		errors:  []error{errors.New("temporary cleanup failure"), nil},
-		deleted: []int{0, 1},
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runSearchResultCleanupLoop(ctx, cleaner, time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	}()
-
-	select {
-	case <-cleaner.calls:
-	case <-time.After(time.Second):
-		t.Fatal("initial Search result cleanup pass did not run")
-	}
-	select {
-	case <-cleaner.calls:
-	case <-time.After(time.Second):
-		t.Fatal("Search result cleanup loop did not retry after failure")
-	}
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Search result cleanup loop did not stop after cancellation")
-	}
-}
-
 func TestRunManagedPurgeCleanupLoopContinuesAfterFailureAndStops(t *testing.T) {
 	cleaner := &fakeManagedPurgeConfirmationCleaner{
 		calls:   make(chan context.Context, 4),
@@ -156,56 +92,6 @@ func TestRunManagedPurgeCleanupLoopContinuesAfterFailureAndStops(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("managed purge confirmation cleanup loop did not stop after cancellation")
-	}
-}
-
-func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testing.T) {
-	t.Parallel()
-
-	source, err := os.ReadFile("run.go")
-	if err != nil {
-		t.Fatalf("read run.go: %v", err)
-	}
-	contents := string(source)
-	for _, required := range []string{
-		"var firstAdministratorService api.FirstAdministratorService",
-		"firstAdministratorService = identityRepository",
-		"FirstAdministrator: firstAdministratorService",
-		"var onboardingService identity.OnboardingService",
-		"onboardingService = identityRepository",
-		"Onboarding: onboardingService",
-		"ManagedOriginalStoreKey: cfg.ManagedOriginalStoreKey",
-		"PreviewStoreKey:         cfg.PreviewStoreKey",
-		"var tagsService tags.Service",
-		"tags.NewRepository(pool)",
-		"Tags:",
-		"var preferencesService preferences.Service",
-		"preferences.NewRepository(pool)",
-		"Preferences:",
-		"var libraryPreferencesService librarypreferences.Service",
-		"librarypreferences.NewRepository(pool)",
-		"LibraryPreferences:",
-		"var photoSurfacePreferencesService photosurfacepreferences.Service",
-		"photosurfacepreferences.NewRepository(pool)",
-		"PhotoSurfacePreferences:",
-		"var sourceMutationService sourcemutation.Service",
-		"sourcemutation.NewRepository(pool, jobRepository)",
-		"SourceMutation:",
-		"var searchResultService search.ResultScopeService",
-		"search.NewResultScopeRepository(pool, aiSettings",
-		"SearchResults:      searchResultService",
-		"runSearchResultCleanupLoop(resultCleanupContext, searchResultService",
-		"var retentionService retention.Service",
-		"retention.NewRepository(pool)",
-		"Retention:               retentionService",
-		"var managedPurgeService managedpurge.Service",
-		"managedpurge.New(pool, jobRepository)",
-		"ManagedPurge:            managedPurgeService",
-		"runManagedPurgeCleanupLoop(purgeCleanupContext, managedPurgeService",
-	} {
-		if !strings.Contains(contents, required) {
-			t.Errorf("run.go does not wire bootstrap authority %q", required)
-		}
 	}
 }
 
@@ -261,45 +147,11 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 	)
 }
 
-type fakePlacesResultScopeCleaner struct {
-	calls   chan context.Context
-	errors  []error
-	deleted []int
-	index   int
-}
-
-type fakeSearchResultScopeCleaner struct {
-	calls   chan context.Context
-	errors  []error
-	deleted []int
-	index   int
-}
-
 type fakeManagedPurgeConfirmationCleaner struct {
 	calls   chan context.Context
 	errors  []error
 	deleted []int
 	index   int
-}
-
-func (cleaner *fakeSearchResultScopeCleaner) CleanupExpiredResultScopes(ctx context.Context, _ int) (int, error) {
-	cleaner.calls <- ctx
-	index := cleaner.index
-	cleaner.index++
-	if index >= len(cleaner.errors) {
-		return 0, nil
-	}
-	return cleaner.deleted[index], cleaner.errors[index]
-}
-
-func (cleaner *fakePlacesResultScopeCleaner) CleanupExpiredResultScopes(ctx context.Context, _ int) (int, error) {
-	cleaner.calls <- ctx
-	index := cleaner.index
-	cleaner.index++
-	if index >= len(cleaner.errors) {
-		return 0, nil
-	}
-	return cleaner.deleted[index], cleaner.errors[index]
 }
 
 func (cleaner *fakeManagedPurgeConfirmationCleaner) CleanupExpiredConfirmations(ctx context.Context, _ int) (int, error) {

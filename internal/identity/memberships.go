@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 func (repository *Repository) ListLibraryDirectory(ctx context.Context, actorUserID string) ([]LibraryDirectory, error) {
@@ -54,7 +53,7 @@ func (repository *Repository) ListLibraryDirectory(ctx context.Context, actorUse
 		if userID != nil {
 			member := LibraryMember{
 				UserID: *userID, Username: username, DisplayName: *displayName, UserState: *userState,
-				Role: *role, LocationPrecision: places.Precision(*precision), Revision: *revision,
+				Role: *role, LocationPrecision: LocationPrecision(*precision), Revision: *revision,
 			}
 			directories[index].Members = append(directories[index].Members, member)
 		}
@@ -81,9 +80,9 @@ func (repository *Repository) SetMembership(ctx context.Context, actorUserID, li
 	}
 	precision := input.LocationPrecision
 	if precision == "" {
-		precision = places.PrecisionExact
+		precision = LocationExact
 	}
-	if precision != places.PrecisionExact && precision != places.PrecisionCoarse && precision != places.PrecisionHidden {
+	if precision != LocationExact && precision != LocationCoarse && precision != LocationHidden {
 		return Membership{}, fmt.Errorf("%w: unsupported location precision", ErrInvalidInput)
 	}
 	transaction, err := repository.pool.Begin(ctx)

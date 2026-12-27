@@ -13,12 +13,11 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -52,8 +51,6 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	dates := must(capturedate.NewRepository(pool))
 	locations := must(locationauthority.NewRepository(pool))
 	descriptions := must(analysis.NewRepository(pool))
-	store := must(storage.NewLocalStore("photo-work", t.TempDir()))
-	browser := must(catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}))
 
 	taxonomy := must(tagged.TaxonomyStatus(ctx, tags.Actor(person), gallery.LibraryID))
 	var travel string
@@ -137,14 +134,13 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		for _, tag := range description.BlockedTags {
 			found.Blocked = append(found.Blocked, tag.Label)
 		}
-		for name, filter := range map[string]catalog.CatalogFilter{
-			"tag": {ExactTagNodeIDs: []string{travel}}, "tag branch": {TagBranchNodeIDs: []string{travel}},
-			"name of a tag": {TextTerms: []string{"travel"}}, "description": {TextTerms: []string{"lakeshore"}},
-			"landmark": {TextTerms: []string{"lighthouse"}}, "favourite": {Favorite: true}, "rating": {LibraryRatingMin: 5},
+		for _, text := range []string{
+			`{"tag":"` + travel + `"}`, `{"words":"travel"}`, `{"words":"lakeshore"}`, `{"words":"lighthouse"}`,
+			`{"favourite":"mine"}`, `{"rating":{"min":5,"of":"library"}}`,
 		} {
-			page := must(browser.Timeline(ctx, person.UserID, catalog.TimelineOptions{Limit: 10, Filter: filter}))
-			if len(page.Items) != 1 {
-				t.Errorf("the photo is not found by its %s", name)
+			page := must(photolist.New(pool).Page(ctx, person.UserID, photolist.Query{Selection: must(photolist.ParseSelection(text)), Limit: 10}))
+			if len(page.Photos) != 1 {
+				t.Errorf("%s does not find the photo", text)
 			}
 		}
 		return found

@@ -6,11 +6,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,39 +47,6 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCatalogSourceVisibility(t, ctx, browser, fixture, true)
-	options, err := browser.DownloadOptions(ctx, fixture.UserID, fixture.SourceAssetID)
-	if err != nil || options.AssetID != fixture.SourceAssetID || options.RevisionID != fixture.SourceRevisionID ||
-		options.Filename != "source.jpg" || options.MediaType != "image/jpeg" || options.Bytes != 128 ||
-		options.Width != 32 || options.Height != 24 || !options.RangeSupported {
-		t.Fatalf("DownloadOptions(member) = %+v, %v", options, err)
-	}
-	serializedOptions, err := json.Marshal(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var optionFields map[string]json.RawMessage
-	if err := json.Unmarshal(serializedOptions, &optionFields); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported"} {
-		if _, exists := optionFields[key]; !exists {
-			t.Errorf("download options omitted %q: %s", key, serializedOptions)
-		}
-	}
-	if len(optionFields) != 8 || strings.Contains(string(serializedOptions), "/Photos/") ||
-		strings.Contains(string(serializedOptions), "object_key") || strings.Contains(string(serializedOptions), "backend_key") {
-		t.Fatalf("download options projection leaked unsafe storage or source facts: %s", serializedOptions)
-	}
-	var nonMemberID string
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO carlina.users (username, display_name)
-		VALUES ($1, $2) RETURNING user_id::text
-	`, "catalog.download-options.non-member."+suffix, "Catalog Download Options Non-member "+suffix).Scan(&nonMemberID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := browser.DownloadOptions(ctx, nonMemberID, fixture.SourceAssetID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DownloadOptions(non-member) error = %v, want ErrNotFound", err)
-	}
 	if _, err := browser.OpenOriginalRevision(ctx, fixture.UserID, fixture.SourceAssetID,
 		fixture.SourceRevisionID, ByteRange{Present: true, Start: 128, End: -1}); !errors.Is(err, storage.ErrRangeNotSatisfiable) {
 		t.Fatalf("OpenOriginalRevision(current) error = %v, want range-not-satisfiable after authorization", err)
@@ -342,36 +307,30 @@ func assertCatalogSourceVisibility(t *testing.T, ctx context.Context, browser *B
 	fixture catalogSourceVisibilityFixture, sourceVisible bool,
 ) {
 	t.Helper()
-	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 10})
-	if err != nil {
-		t.Fatalf("Timeline() error = %v", err)
-	}
-	got := make(map[string]struct{}, len(page.Items))
-	for _, item := range page.Items {
-		got[item.AssetID] = struct{}{}
-	}
-	if _, exists := got[fixture.ManagedAssetID]; !exists {
-		t.Fatalf("managed-local asset disappeared from timeline: %+v", page.Items)
-	}
-	_, sourceFound := got[fixture.SourceAssetID]
-	if sourceFound != sourceVisible {
-		t.Fatalf("source timeline visibility = %t, want %t; items=%+v", sourceFound, sourceVisible, page.Items)
-	}
+	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, true)
+	assertMayOpen(t, browser, fixture.UserID, fixture.SourceAssetID, sourceVisible)
 	if sourceVisible {
 		return
-	}
-	if _, err := browser.DownloadOptions(ctx, fixture.UserID, fixture.SourceAssetID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DownloadOptions(source after authority change) error = %v, want ErrNotFound", err)
 	}
 	if _, err := browser.OpenOriginalRevision(ctx, fixture.UserID, fixture.SourceAssetID,
 		fixture.SourceRevisionID, ByteRange{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenOriginalRevision(source after authority change) error = %v, want ErrNotFound", err)
 	}
-	if _, err := browser.OpenOriginal(ctx, fixture.UserID, fixture.SourceAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenOriginal(source after authority change) error = %v, want ErrNotFound", err)
-	}
 	if _, err := browser.OpenPreview(ctx, fixture.UserID, fixture.SourcePreviewID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenPreview(source after authority change) error = %v, want ErrNotFound", err)
+	}
+}
+
+// assertMayOpen asks for a part of the original behind its end. That is refused
+// only after the permission, so the fixture needs no files.
+func assertMayOpen(t *testing.T, browser *BrowserCatalog, userID, assetID string, want bool) {
+	t.Helper()
+	refusal := ErrNotFound
+	if want {
+		refusal = storage.ErrRangeNotSatisfiable
+	}
+	if _, err := browser.OpenOriginal(t.Context(), userID, assetID, ByteRange{Present: true, Start: 1 << 40, End: -1}); !errors.Is(err, refusal) {
+		t.Fatalf("OpenOriginal() = %v, want %v", err, refusal)
 	}
 }
 

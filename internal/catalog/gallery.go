@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,49 +18,6 @@ import (
 var (
 	ErrAccessDenied = errors.New("catalog access is not permitted")
 )
-
-const maximumTimelinePage = 200
-
-type TimelineOptions struct {
-	LibraryIDs []string
-	Limit      int
-	Cursor     string
-	Sort       string
-	Filter     CatalogFilter
-	// Expression is the bounded v1 OR-of-AND catalog successor. It is kept
-	// separate from Filter so the older scalar contract remains stable.
-	Expression *CatalogExpression
-}
-
-type TimelinePage struct {
-	Items      []TimelineItem `json:"items"`
-	NextCursor string         `json:"next_cursor,omitempty"`
-	// Sort is present only for an opaque Places-result page, where the
-	// server projects the sealed ordering used by the browser grouping.
-	Sort string `json:"sort,omitempty"`
-}
-
-type TimelineItem struct {
-	AssetID     string `json:"asset_id"`
-	RevisionID  string `json:"revision_id"`
-	LibraryID   string `json:"library_id"`
-	LibraryName string `json:"library_name"`
-	Filename    string `json:"filename"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	// CapturedLocal is what a clock showed where the photo was taken.
-	CapturedLocal string `json:"captured_local,omitempty"`
-	// CaptureProvenance is correction, camera, name or file.
-	CaptureProvenance    string       `json:"capture_provenance,omitempty"`
-	CapturePrecision     string       `json:"capture_precision,omitempty"`
-	CaptureOffsetMinutes *int16       `json:"capture_offset_minutes,omitempty"`
-	CreatedAt            time.Time    `json:"created_at"`
-	DateBasis            string       `json:"date_basis"`
-	SortAt               time.Time    `json:"-"`
-	CaptureRank          int          `json:"-"`
-	SortFilename         string       `json:"-"`
-	Previews             previews.Set `json:"previews"`
-}
 
 // ByteRange is one normalized single range. End=-1 means through EOF. When
 // Suffix is true, Start is the requested suffix length.
@@ -84,25 +39,11 @@ type Delivery struct {
 	Original  bool
 }
 
-// DownloadOptions describes the original that a download returns, bound to the
-// revision that the page shows.
-type DownloadOptions struct {
-	AssetID        string `json:"asset_id"`
-	RevisionID     string `json:"revision_id"`
-	Filename       string `json:"filename"`
-	MediaType      string `json:"media_type"`
-	Bytes          int64  `json:"bytes"`
-	Width          int    `json:"width"`
-	Height         int    `json:"height"`
-	RangeSupported bool   `json:"range_supported"`
-}
-
 type GalleryService interface {
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
 	OpenOriginalRevision(context.Context, string, string, string, ByteRange) (Delivery, error)
-	DownloadOptions(context.Context, string, string) (DownloadOptions, error)
 	PrepareDeepZoom(context.Context, string, string) (DeepZoomInfo, error)
 	ReclaimDeepZoomCache(context.Context, string, string) (DeepZoomReclaimResult, error)
 	DeepZoomInfo(context.Context, string, string) (DeepZoomInfo, error)
@@ -167,31 +108,6 @@ func (catalog *BrowserCatalog) OpenOriginalRevision(ctx context.Context, userID,
 			current_revision_blob.sha256, current_revision_blob.byte_length,
 			current_revision_blob.media_type, revision.source_filename
 	`+currentOriginalAuthorizationSQL(true), assetID, userID, expectedRevisionID)
-}
-
-// DownloadOptions returns what somebody needs to know before the download of an
-// original. It uses the same rule as OpenOriginal, so it never shows a photo
-// that the download would refuse.
-func (catalog *BrowserCatalog) DownloadOptions(ctx context.Context, userID, assetID string) (DownloadOptions, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(assetID) {
-		return DownloadOptions{}, ErrNotFound
-	}
-	options := DownloadOptions{RangeSupported: true}
-	err := catalog.pool.QueryRow(ctx, `
-		SELECT asset.asset_id::text, revision.revision_id::text,
-			revision.source_filename, current_revision_blob.media_type,
-			current_revision_blob.byte_length, revision.width, revision.height
-	`+currentOriginalAuthorizationSQL(false), assetID, userID).Scan(
-		&options.AssetID, &options.RevisionID, &options.Filename,
-		&options.MediaType, &options.Bytes, &options.Width, &options.Height,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return DownloadOptions{}, ErrNotFound
-	}
-	if err != nil {
-		return DownloadOptions{}, fmt.Errorf("authorize original download options: %w", err)
-	}
-	return options, nil
 }
 
 // currentOriginalAuthorizationSQL contains the shared current-revision,
@@ -282,25 +198,4 @@ func normalizeByteRange(requested ByteRange, total int64) (int64, int64, error) 
 		end = total - 1
 	}
 	return requested.Start, end - requested.Start + 1, nil
-}
-
-func normalizeGalleryLibraryIDs(values []string) ([]string, error) {
-	if len(values) > 1000 {
-		return nil, fmt.Errorf("at most 1000 libraries may be selected")
-	}
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if !uuidPattern.MatchString(value) {
-			return nil, fmt.Errorf("library ID is invalid")
-		}
-		if _, exists := seen[value]; exists {
-			continue
-		}
-		seen[value] = struct{}{}
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result, nil
 }

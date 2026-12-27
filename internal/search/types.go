@@ -10,16 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
-)
-
-const (
-	// MaximumResults is how many photos one search returns.
-	MaximumResults              = 200
-	maximumResultScopeLibraries = 64
 )
 
 var (
@@ -132,70 +122,10 @@ type CheckedSpace struct {
 	Problem     string
 }
 
-// SearchOptions restricts a search. Without library IDs it covers every library
-// of the user.
-type SearchOptions struct {
-	LibraryIDs []string
-}
-
-// ResultScopeActor is the session witness for an opaque saved semantic result.
-// It intentionally has no serialized fields: the HTTP layer obtains it from
-// authenticated state, never a request body.
-type ResultScopeActor struct{ UserID, SessionID string }
-
-// ResultScopeCreateInput has private query text. Query and selected runtime
-// identities never appear in ResultScope or a catalog page.
-type ResultScopeCreateInput struct {
-	Actor   ResultScopeActor
-	Query   string
-	Options SearchOptions
-}
-
-// ResultScope is the sole browser-safe creation projection.
-type ResultScope struct {
-	ID string `json:"result_id"`
-}
-
-// ResultTimelineScope is the trusted private bridge used by catalog in the
-// same repeatable-read transaction as a page read.
-type ResultTimelineScope struct {
-	ResultID       string `json:"-"`
-	UserID         string `json:"-"`
-	SessionID      string `json:"-"`
-	SelectorDigest string `json:"-"`
-}
-
-// ResultScopeService is API-facing without making the HTTP package depend on
-// repository internals. Pagination is deliberately catalog-owned.
-type ResultScopeService interface {
-	CreateResultScope(context.Context, ResultScopeCreateInput) (ResultScope, error)
-	CleanupExpiredResultScopes(context.Context, int) (int, error)
-}
-
 // TextEmbedder turns a query into a vector of the given space. It refuses when
 // the provider of the space has changed since the space was read.
 type TextEmbedder interface {
 	EmbedText(context.Context, Space, string) ([]float32, error)
-}
-
-func normalizeResultScopeActor(actor ResultScopeActor) (ResultScopeActor, error) {
-	actor.UserID = strings.ToLower(strings.TrimSpace(actor.UserID))
-	actor.SessionID = strings.ToLower(strings.TrimSpace(actor.SessionID))
-	if !uuidPattern.MatchString(actor.UserID) || !uuidPattern.MatchString(actor.SessionID) {
-		return ResultScopeActor{}, ErrInvalidInput
-	}
-	return actor, nil
-}
-
-// normalizeResultScopeQuery uses Unicode NFC so semantically identical input
-// has one selector identity. Control code points and NUL are rejected before
-// embedding, logging, or persistence.
-func normalizeResultScopeQuery(query string) (string, error) {
-	query = strings.TrimSpace(norm.NFC.String(query))
-	if query == "" || len(query) > 1_024 || utf8.RuneCountInString(query) > 256 || strings.IndexByte(query, 0) >= 0 || strings.IndexFunc(query, unicode.IsControl) >= 0 {
-		return "", ErrInvalidInput
-	}
-	return query, nil
 }
 
 func normalizeProviderDefinition(value ProviderDefinition) (ProviderDefinition, error) {
@@ -268,27 +198,6 @@ func normalizeVector(values []float32, dimension int) ([]float32, error) {
 		result[index] /= norm
 	}
 	return result, nil
-}
-
-func normalizeSearchOptions(options SearchOptions) (SearchOptions, error) {
-	if len(options.LibraryIDs) > 1000 {
-		return SearchOptions{}, ErrInvalidInput
-	}
-	seen := make(map[string]struct{}, len(options.LibraryIDs))
-	result := make([]string, 0, len(options.LibraryIDs))
-	for _, libraryID := range options.LibraryIDs {
-		libraryID = strings.ToLower(strings.TrimSpace(libraryID))
-		if !uuidPattern.MatchString(libraryID) {
-			return SearchOptions{}, ErrInvalidInput
-		}
-		if _, exists := seen[libraryID]; exists {
-			continue
-		}
-		seen[libraryID] = struct{}{}
-		result = append(result, libraryID)
-	}
-	options.LibraryIDs = result
-	return options, nil
 }
 
 func vectorLiteral(vector []float32) string {

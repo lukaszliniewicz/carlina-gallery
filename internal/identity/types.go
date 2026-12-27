@@ -6,9 +6,6 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 var (
@@ -53,14 +50,23 @@ type User struct {
 	DisabledAt   *time.Time `json:"disabled_at,omitempty"`
 }
 
+// LocationPrecision is how exactly a member may know where photos were taken.
+type LocationPrecision string
+
+const (
+	LocationExact  LocationPrecision = "exact"
+	LocationCoarse LocationPrecision = "coarse"
+	LocationHidden LocationPrecision = "hidden"
+)
+
 // Membership is the current authorization a user has in one library.
 type Membership struct {
-	LibraryID         string           `json:"library_id"`
-	LibraryKey        string           `json:"library_key"`
-	LibraryName       string           `json:"library_name"`
-	Role              string           `json:"role"`
-	LocationPrecision places.Precision `json:"location_precision"`
-	Revision          int64            `json:"revision"`
+	LibraryID         string            `json:"library_id"`
+	LibraryKey        string            `json:"library_key"`
+	LibraryName       string            `json:"library_name"`
+	Role              string            `json:"role"`
+	LocationPrecision LocationPrecision `json:"location_precision"`
+	Revision          int64             `json:"revision"`
 }
 
 // LibraryDirectory is the administrator-facing membership projection. It
@@ -73,18 +79,18 @@ type LibraryDirectory struct {
 }
 
 type LibraryMember struct {
-	UserID            string           `json:"user_id"`
-	Username          *string          `json:"username,omitempty"`
-	DisplayName       string           `json:"display_name"`
-	UserState         string           `json:"user_state"`
-	Role              string           `json:"role"`
-	LocationPrecision places.Precision `json:"location_precision"`
-	Revision          int64            `json:"revision"`
+	UserID            string            `json:"user_id"`
+	Username          *string           `json:"username,omitempty"`
+	DisplayName       string            `json:"display_name"`
+	UserState         string            `json:"user_state"`
+	Role              string            `json:"role"`
+	LocationPrecision LocationPrecision `json:"location_precision"`
+	Revision          int64             `json:"revision"`
 }
 
 type SetMembershipInput struct {
 	Role              string
-	LocationPrecision places.Precision
+	LocationPrecision LocationPrecision
 }
 
 // AdministrationService isolates system-administrator mutations from the
@@ -182,7 +188,4 @@ type Service interface {
 	ListUsers(context.Context, string) ([]User, error)
 	CreateLocalUser(context.Context, string, CreateLocalUserInput, string) (User, error)
 	DisableUser(context.Context, string, string, string) error
-	IssueMapFilter(context.Context, Session, []string) (string, time.Time, error)
-	IssueMapFilterWithSelector(context.Context, Session, []string, catalogpredicate.Selector) (string, time.Time, error)
-	places.AccessResolver
 }

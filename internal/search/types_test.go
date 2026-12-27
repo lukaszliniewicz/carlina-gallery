@@ -2,7 +2,6 @@ package search
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -70,15 +69,6 @@ func TestDefinitionNormalization(t *testing.T) {
 	}
 }
 
-func TestSearchOptionsDeduplicateLibraries(t *testing.T) {
-	t.Parallel()
-	id := "00000000-0000-4000-8000-000000000001"
-	options, err := normalizeSearchOptions(SearchOptions{LibraryIDs: []string{id, id}})
-	if err != nil || len(options.LibraryIDs) != 1 {
-		t.Fatalf("options = %+v, err=%v", options, err)
-	}
-}
-
 // A model that is not the search service of the gallery counts as external, also
 // when somebody forgets to say so.
 func TestOtherProvidersAreExternal(t *testing.T) {
@@ -87,34 +77,5 @@ func TestOtherProvidersAreExternal(t *testing.T) {
 		if err != nil || !definition.RequiresDisclosure {
 			t.Errorf("%s = %+v, %v", kind, definition, err)
 		}
-	}
-}
-
-func TestNormalizeResultScopeQueryUsesNFCAndRejectsControls(t *testing.T) {
-	t.Parallel()
-	query, err := normalizeResultScopeQuery("  cafe\u0301  ")
-	if err != nil || query != "café" {
-		t.Fatalf("normalizeResultScopeQuery() = %q, %v", query, err)
-	}
-	for _, value := range []string{"", "safe\nquery", "safe\x00query"} {
-		if _, err := normalizeResultScopeQuery(value); !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("normalizeResultScopeQuery(%q) error = %v, want ErrInvalidInput", value, err)
-		}
-	}
-	if _, err := normalizeResultScopeQuery(strings.Repeat("a", 256)); err != nil {
-		t.Fatalf("256-rune query error = %v", err)
-	}
-	if _, err := normalizeResultScopeQuery(strings.Repeat("😀", 256)); err != nil {
-		t.Fatalf("1024-byte query error = %v", err)
-	}
-	for name, value := range map[string]string{
-		"runes": strings.Repeat("a", 257),
-		"bytes": strings.Repeat("😀", 257), // 257 runes, 1028 UTF-8 bytes.
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := normalizeResultScopeQuery(value); !errors.Is(err, ErrInvalidInput) {
-				t.Fatalf("oversized query error = %v, want ErrInvalidInput", err)
-			}
-		})
 	}
 }

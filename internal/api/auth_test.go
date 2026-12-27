@@ -15,10 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 var authTestNow = time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)
@@ -194,7 +192,7 @@ func TestLogoutRequiresMatchingDatabaseBoundCSRF(t *testing.T) {
 	}
 }
 
-func TestAdminAndMapFilterRoutesEnforceRoleAndCSRF(t *testing.T) {
+func TestOnlyAdministratorsManageUsers(t *testing.T) {
 	t.Parallel()
 	userService := authenticatedStub(identity.SystemRoleUser)
 	userHandler := authTestHandler(t, userService, config.Config{Environment: "test", WebDirectory: t.TempDir()})
@@ -207,8 +205,6 @@ func TestAdminAndMapFilterRoutesEnforceRoleAndCSRF(t *testing.T) {
 
 	adminService := authenticatedStub(identity.SystemRoleAdmin)
 	adminService.users = []identity.User{adminService.session.User}
-	adminService.mapToken = authTestSecret(8)
-	adminService.mapExpiry = authTestNow.Add(5 * time.Minute)
 	adminHandler := authTestHandler(t, adminService, config.Config{Environment: "test", WebDirectory: t.TempDir()})
 
 	create := authenticatedRequest(http.MethodPost, "/api/v1/admin/users",
@@ -217,31 +213,6 @@ func TestAdminAndMapFilterRoutesEnforceRoleAndCSRF(t *testing.T) {
 	adminHandler.ServeHTTP(created, create)
 	if created.Code != http.StatusCreated || adminService.createCalls != 1 {
 		t.Fatalf("create status=%d calls=%d body=%s", created.Code, adminService.createCalls, created.Body.String())
-	}
-
-	filter := authenticatedRequest(http.MethodPost, "/api/v1/maps/filter", `{"library_ids":[],"selector":{"version":7,"scalar":{}}}`, true)
-	filtered := httptest.NewRecorder()
-	adminHandler.ServeHTTP(filtered, filter)
-	if filtered.Code != http.StatusCreated || !strings.Contains(filtered.Body.String(), adminService.mapToken) || adminService.mapFilterCalls != 1 {
-		t.Fatalf("filter status=%d body=%s", filtered.Code, filtered.Body.String())
-	}
-
-	for name, body := range map[string]string{
-		"missing selector":       `{"library_ids":[]}`,
-		"null selector":          `{"library_ids":[],"selector":null}`,
-		"unknown outer field":    `{"library_ids":[],"selector":{"version":7,"scalar":{}},"extra":true}`,
-		"duplicate selector":     `{"library_ids":[],"selector":{"version":7,"scalar":{}},"selector":{"version":7,"scalar":{}}}`,
-		"ambiguous predicate":    `{"library_ids":[],"selector":{"version":7,"scalar":{},"expression":{"version":1,"root":{"any_of":[{"filename_terms":["alpha"]},{"filename_terms":["beta"]}]}}}}`,
-		"unknown selector field": `{"library_ids":[],"selector":{"version":7,"scalar":{},"extra":true}}`,
-	} {
-		t.Run("map filter rejects "+name, func(t *testing.T) {
-			request := authenticatedRequest(http.MethodPost, "/api/v1/maps/filter", body, true)
-			response := httptest.NewRecorder()
-			adminHandler.ServeHTTP(response, request)
-			if response.Code != http.StatusBadRequest || adminService.mapFilterCalls != 1 {
-				t.Fatalf("status=%d calls=%d body=%s", response.Code, adminService.mapFilterCalls, response.Body.String())
-			}
-		})
 	}
 }
 
@@ -265,8 +236,6 @@ type stubIdentityService struct {
 	memberships    []identity.Membership
 	users          []identity.User
 	refreshedCSRF  string
-	mapToken       string
-	mapExpiry      time.Time
 	membershipsErr error
 	loginErr       error
 	resolveErr     error
@@ -276,7 +245,6 @@ type stubIdentityService struct {
 	refreshCalls   int
 	revokeCalls    int
 	createCalls    int
-	mapFilterCalls int
 }
 
 func authenticatedStub(role string) *stubIdentityService {
@@ -327,19 +295,6 @@ func (service *stubIdentityService) CreateLocalUser(_ context.Context, _ string,
 
 func (service *stubIdentityService) DisableUser(context.Context, string, string, string) error {
 	return nil
-}
-
-func (service *stubIdentityService) IssueMapFilter(context.Context, identity.Session, []string) (string, time.Time, error) {
-	return service.mapToken, service.mapExpiry, nil
-}
-
-func (service *stubIdentityService) IssueMapFilterWithSelector(context.Context, identity.Session, []string, catalogpredicate.Selector) (string, time.Time, error) {
-	service.mapFilterCalls++
-	return service.mapToken, service.mapExpiry, nil
-}
-
-func (service *stubIdentityService) ResolveMapAccess(context.Context, string) (places.Scope, error) {
-	return places.Scope{}, errors.New("not used")
 }
 
 func authTestHandler(t *testing.T, service identity.Service, cfg config.Config) http.Handler {

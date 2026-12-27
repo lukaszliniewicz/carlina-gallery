@@ -12,7 +12,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 const onboardingLibraryBody = `{"name":"Photos"}`
@@ -23,7 +22,7 @@ func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *te
 		Created: true,
 		Membership: identity.Membership{
 			LibraryID: authTestUUID(16), LibraryKey: "photos", LibraryName: "Photos",
-			Role: identity.MembershipRoleOwner, LocationPrecision: places.PrecisionExact, Revision: 1,
+			Role: identity.MembershipRoleOwner, LocationPrecision: identity.LocationExact, Revision: 1,
 		},
 	}}
 	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)

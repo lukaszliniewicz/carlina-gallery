@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -164,84 +163,6 @@ func TestGalleryOriginalUsesSafeCanonicalMediaTypeAndAttachment(t *testing.T) {
 				!strings.Contains(response.Header().Get("Content-Disposition"), "filename*") {
 				t.Fatalf("gallery original response: status=%d type=%q disposition=%q body=%q",
 					response.Code, response.Header().Get("Content-Type"), response.Header().Get("Content-Disposition"), response.Body.String())
-			}
-		})
-	}
-}
-
-func TestGalleryDownloadOptionsRequiresMembershipProjectionAndStrictAssetID(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{downloadOptions: catalog.DownloadOptions{
-		AssetID: authTestUUID(12), RevisionID: authTestUUID(13), Filename: "carlina łąka.nef",
-		MediaType: "image/x-carlina-nef", Bytes: 123456789, Width: 6048, Height: 4024,
-		RangeSupported: true,
-	}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/download-options"
-
-	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, path, nil))
-	if unauthorized.Code != http.StatusUnauthorized || gallery.downloadOptionsCalls != 0 {
-		t.Fatalf("unauthorized status=%d calls=%d", unauthorized.Code, gallery.downloadOptionsCalls)
-	}
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
-		gallery.downloadOptionsCalls != 1 || gallery.downloadOptionsUserID != identityService.session.User.ID ||
-		gallery.downloadOptionsAssetID != authTestUUID(12) {
-		t.Fatalf("options status=%d headers=%v calls=%d user=%q asset=%q body=%s",
-			response.Code, response.Header(), gallery.downloadOptionsCalls, gallery.downloadOptionsUserID,
-			gallery.downloadOptionsAssetID, response.Body.String())
-	}
-	var projection map[string]json.RawMessage
-	if err := json.Unmarshal(response.Body.Bytes(), &projection); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported"} {
-		if _, exists := projection[key]; !exists {
-			t.Errorf("download options omitted %q: %s", key, response.Body.String())
-		}
-	}
-	if len(projection) != 8 || strings.Contains(response.Body.String(), "object_key") ||
-		strings.Contains(response.Body.String(), "source_path") || strings.Contains(response.Body.String(), "storage") ||
-		strings.Contains(response.Body.String(), "binding_id") || strings.Contains(response.Body.String(), "job_id") {
-		t.Fatalf("download options leaked an unsafe field: %s", response.Body.String())
-	}
-
-	malformed := httptest.NewRecorder()
-	handler.ServeHTTP(malformed, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/assets/not-a-uuid/download-options", "", false))
-	if malformed.Code != http.StatusNotFound || gallery.downloadOptionsCalls != 1 ||
-		!strings.Contains(malformed.Body.String(), "gallery_asset_not_found") ||
-		strings.Contains(malformed.Body.String(), "not-a-uuid") {
-		t.Fatalf("malformed status=%d calls=%d body=%s", malformed.Code, gallery.downloadOptionsCalls, malformed.Body.String())
-	}
-}
-
-func TestGalleryDownloadOptionsClosesAuthorizationAndInternalErrors(t *testing.T) {
-	t.Parallel()
-
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/download-options"
-	for _, test := range []struct {
-		name string
-		err  error
-		want int
-	}{
-		{name: "not found", err: catalog.ErrNotFound, want: http.StatusNotFound},
-		{name: "internal", err: errors.New("/private/carlina/object-key"), want: http.StatusInternalServerError},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			gallery := &stubGalleryService{downloadOptionsErr: test.err}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-			if response.Code != test.want || strings.Contains(response.Body.String(), "/private/carlina/object-key") {
-				t.Fatalf("download options status=%d body=%s", response.Code, response.Body.String())
 			}
 		})
 	}
@@ -496,28 +417,23 @@ type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
 
-	body                   []byte
-	filename               string
-	mediaType              string
-	originalRevisionCalls  int
-	originalRevisionID     string
-	downloadOptions        catalog.DownloadOptions
-	downloadOptionsErr     error
-	downloadOptionsCalls   int
-	downloadOptionsUserID  string
-	downloadOptionsAssetID string
-	deepZoomInfo           catalog.DeepZoomInfo
-	deepZoomReclaim        catalog.DeepZoomReclaimResult
-	deepZoomPrepareErr     error
-	deepZoomReclaimErr     error
-	deepZoomInfoErr        error
-	deepZoomPrepareCalls   int
-	deepZoomReclaimCalls   int
-	deepZoomInfoCalls      int
-	deepZoomTileCalls      int
-	deepZoomAssetID        string
-	deepZoomTileRequest    catalog.DeepZoomIIIFRequest
-	deepZoomTileErr        error
+	body                  []byte
+	filename              string
+	mediaType             string
+	originalRevisionCalls int
+	originalRevisionID    string
+	deepZoomInfo          catalog.DeepZoomInfo
+	deepZoomReclaim       catalog.DeepZoomReclaimResult
+	deepZoomPrepareErr    error
+	deepZoomReclaimErr    error
+	deepZoomInfoErr       error
+	deepZoomPrepareCalls  int
+	deepZoomReclaimCalls  int
+	deepZoomInfoCalls     int
+	deepZoomTileCalls     int
+	deepZoomAssetID       string
+	deepZoomTileRequest   catalog.DeepZoomIIIFRequest
+	deepZoomTileErr       error
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {
@@ -528,13 +444,6 @@ func (service *stubGalleryService) OpenOriginalRevision(_ context.Context, _, _,
 	service.originalRevisionCalls++
 	service.originalRevisionID = revisionID
 	return service.delivery(requested, true), nil
-}
-
-func (service *stubGalleryService) DownloadOptions(_ context.Context, userID, assetID string) (catalog.DownloadOptions, error) {
-	service.downloadOptionsCalls++
-	service.downloadOptionsUserID = userID
-	service.downloadOptionsAssetID = assetID
-	return service.downloadOptions, service.downloadOptionsErr
 }
 
 func (service *stubGalleryService) PrepareDeepZoom(_ context.Context, _ string, assetID string) (catalog.DeepZoomInfo, error) {

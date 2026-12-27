@@ -17,29 +17,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
-func TestSemanticSearchGateLimitsPerUserAndConcurrency(t *testing.T) {
-	t.Parallel()
-	now := authTestNow
-	gate := newSemanticSearchGate(1, 1, func() time.Time { return now })
-	release, retry, accepted := gate.acquire(authTestUUID(1))
-	if !accepted || retry != "" {
-		t.Fatalf("first acquire accepted=%t retry=%q", accepted, retry)
-	}
-	if _, retry, accepted := gate.acquire(authTestUUID(2)); accepted || retry != "1" {
-		t.Fatalf("concurrent acquire accepted=%t retry=%q", accepted, retry)
-	}
-	release()
-	if _, retry, accepted := gate.acquire(authTestUUID(1)); accepted || retry != "60" {
-		t.Fatalf("rate acquire accepted=%t retry=%q", accepted, retry)
-	}
-	now = now.Add(time.Minute)
-	release, _, accepted = gate.acquire(authTestUUID(1))
-	if !accepted {
-		t.Fatal("acquire after window was rejected")
-	}
-	release()
-}
-
 type stubLibrarySearch struct {
 	calls  []string
 	status search.LibrarySearch

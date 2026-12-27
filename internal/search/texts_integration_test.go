@@ -13,6 +13,14 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
+// testEmbedder turns every text into the vector that all test photos have.
+type testEmbedder struct{ calls int }
+
+func (embedder *testEmbedder) EmbedText(_ context.Context, space Space, _ string) ([]float32, error) {
+	embedder.calls++
+	return testVector(space), nil
+}
+
 func (f *searchFixture) texts(embedder TextEmbedder, perMinute int) *Texts {
 	return NewTexts(f.pool, embedder, perMinute, 1, slog.New(slog.DiscardHandler))
 }
@@ -60,11 +68,18 @@ func TestTheModelIsAskedOnceForEachText(t *testing.T) {
 		t.Error("the limit has no end")
 	}
 
-	// Another model, and a person who may not search, get nothing.
+	// Another model gets nothing, and neither does the model for an administrator
+	// who is no member, or for a library without search.
 	if err := texts.Ask(t.Context(), f.UserID, "another model", []string{"birds"}); err != nil {
 		t.Error(err)
 	}
-	ask(f.member(t, "stranger", ""), "birds")
+	admin := f.member(t, "admin", "")
+	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, admin)
+	ask(admin, "birds")
+	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, false); err != nil {
+		t.Fatal(err)
+	}
+	ask(f.UserID, "birds")
 	if embedder.calls != 4 {
 		t.Errorf("the model was asked %d times", embedder.calls)
 	}

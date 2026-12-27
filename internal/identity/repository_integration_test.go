@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -195,16 +193,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	}
 	if again, err = repository.ResolveSession(ctx, issued.Token); err != nil || again.IdleExpiresAt.Before(resolved.IdleExpiresAt) {
 		t.Fatalf("later ResolveSession() = %+v, %v, want a renewed session", again, err)
-	}
-
-	mapToken, expiresAt, err := repository.IssueMapFilter(ctx, resolved, []string{libraryID})
-	if err != nil || !expiresAt.After(time.Now()) {
-		t.Fatalf("IssueMapFilter() = %q, %s, %v", mapToken, expiresAt, err)
-	}
-	scope, err := repository.ResolveMapAccess(ctx, mapToken)
-	if err != nil || len(scope.Libraries) != 1 || scope.Libraries[0].LibraryID != libraryID ||
-		scope.Libraries[0].Precision != places.PrecisionExact || scope.CacheKey == "" {
-		t.Fatalf("ResolveMapAccess() = %+v, %v", scope, err)
 	}
 
 	cancelLoginFlow, cancelLoginSecret, err := repository.CreateNextcloudFlow(ctx, nil, server,
@@ -580,12 +568,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		VALUES ($1::uuid, $2::uuid, 'nextcloud', $3, $4, $4)`,
 		viewer.ID, externalIdentityID, remoteServer, "viewer-"+suffix)
 	assertForeignKeyViolation(t, err, "cross-user connector identity")
-	_, err = pool.Exec(ctx, `
-		INSERT INTO carlina.map_filter_tokens
-			(token_hash, user_id, session_id, filter_document, filter_digest, expires_at)
-		VALUES ($1, $2::uuid, $3::uuid, '{}'::jsonb, $4, clock_timestamp() + interval '1 minute')`,
-		strings.Repeat("a", 64), viewer.ID, resolved.ID, strings.Repeat("b", 64))
-	assertForeignKeyViolation(t, err, "cross-user map session")
 	users, err := repository.ListUsers(ctx, admin.ID)
 	if err != nil || len(users) != 2 {
 		t.Fatalf("ListUsers() = %+v, %v", users, err)
@@ -605,9 +587,6 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	}
 	if _, err := repository.ResolveSession(ctx, issued.Token); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("revoked session resolution = %v", err)
-	}
-	if _, err := repository.ResolveMapAccess(ctx, mapToken); !errors.Is(err, places.ErrUnauthenticated) {
-		t.Fatalf("revoked map filter resolution = %v", err)
 	}
 
 	var auditCount int

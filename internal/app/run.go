@@ -34,8 +34,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
@@ -88,14 +86,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
 	var previewSettings api.PreviewSettings
-	var placesService places.ViewportService
-	var placesFilmstripService places.FilmstripService
-	var placesFilmstripPool api.PlacesFilmstripTransactionPool
-	var placesFilmstripCatalog api.PlacesFilmstripTimelineCatalog
-	var placesResultService places.ResultScopeService
-	var placesResultScopes api.PlacesResultScopeResolver
-	var placesResultPool api.PlacesResultTransactionPool
-	var placesResultCatalog api.PlacesResultTimelineCatalog
 	var identityService identity.Service
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
@@ -109,11 +99,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var galleryService catalog.GalleryService
 	var analysisService analysis.Service
 	var directAnalysisService analysis.DirectService
-	var searchResultService search.ResultScopeService
-	var searchResultScopes api.SearchResultScopeResolver
-	var searchResultPool api.SearchResultTransactionPool
 	var repairPhotoList func(context.Context) (int, error)
-	var searchResultCatalog api.SearchResultTimelineCatalog
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var uploadService upload.Service
@@ -124,7 +110,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var photoChanges api.PhotoChanges
 	var preferencesService preferences.Service
 	var libraryPreferencesService librarypreferences.Service
-	var photoSurfacePreferencesService photosurfacepreferences.Service
 	var retentionService retention.Service
 	var managedPurgeService managedpurge.Service
 	var sourceMutationService sourcemutation.Service
@@ -191,11 +176,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare library preferences repository: %w", libraryPreferencesErr)
 		}
 		libraryPreferencesService = libraryPreferencesRepository
-		photoSurfacePreferencesRepository, photoSurfacePreferencesErr := photosurfacepreferences.NewRepository(pool)
-		if photoSurfacePreferencesErr != nil {
-			return fmt.Errorf("prepare photo surface preferences repository: %w", photoSurfacePreferencesErr)
-		}
-		photoSurfacePreferencesService = photoSurfacePreferencesRepository
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
 		if catalogErr != nil {
@@ -222,13 +202,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			}
 			managedUploadIngestor = managedIngestor
 		}
-		placesRepository, repositoryErr := places.New(pool)
-		if repositoryErr != nil {
-			return fmt.Errorf("prepare Places repository: %w", repositoryErr)
-		}
-		placesService = placesRepository
-		placesFilmstripService = placesRepository
-		placesFilmstripPool = pool
 		passwordHasher, hasherErr := identity.NewArgon2idHasher(identity.DefaultArgon2Parameters())
 		if hasherErr != nil {
 			return fmt.Errorf("prepare password hasher: %w", hasherErr)
@@ -260,15 +233,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare managed purge repository: %w", managedPurgeErr)
 		}
 		managedPurgeService = managedPurgeRepository
-		placesResultRepository, placesResultErr := places.NewResultRepository(pool, identityRepository)
-		if placesResultErr != nil {
-			return fmt.Errorf("prepare Places result repository: %w", placesResultErr)
-		}
-		placesResultService = placesResultRepository
-		placesResultScopes = placesResultRepository
-		placesResultPool = pool
-		placesResultCatalog = browserCatalog
-		placesFilmstripCatalog = browserCatalog
 		searchRepository, searchErr := search.NewRepository(pool, jobRepository)
 		if searchErr != nil {
 			return fmt.Errorf("prepare semantic-search repository: %w", searchErr)
@@ -288,19 +252,11 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if analysisErr != nil {
 			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
 		}
-		resultRepository, resultErr := search.NewResultScopeRepository(pool, aiSettings)
-		if resultErr != nil {
-			return fmt.Errorf("prepare Search result repository: %w", resultErr)
-		}
-		searchResultService = resultRepository
-		searchResultScopes = resultRepository
-		searchResultPool = pool
 		lists := photolist.New(pool)
 		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
 		photoLists = lists
 		photoChanges = photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
-		searchResultCatalog = browserCatalog
 		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
 		nextcloudSettings = chosenNextcloud
@@ -359,18 +315,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			<-cleanupDone
 		}()
 	}
-	if placesResultService != nil {
-		resultCleanupContext, resultCleanupCancel := context.WithCancel(context.Background())
-		resultCleanupDone := make(chan struct{})
-		go func() {
-			defer close(resultCleanupDone)
-			runPlacesResultCleanupLoop(resultCleanupContext, placesResultService, time.Minute, logger)
-		}()
-		defer func() {
-			resultCleanupCancel()
-			<-resultCleanupDone
-		}()
-	}
 	if directAnalysisService != nil {
 		workerContext, workerCancel := context.WithCancel(ctx)
 		workerDone := make(chan struct{})
@@ -381,18 +325,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			}
 		}()
 		defer func() { workerCancel(); <-workerDone }()
-	}
-	if searchResultService != nil {
-		resultCleanupContext, resultCleanupCancel := context.WithCancel(context.Background())
-		resultCleanupDone := make(chan struct{})
-		go func() {
-			defer close(resultCleanupDone)
-			runSearchResultCleanupLoop(resultCleanupContext, searchResultService, time.Minute, logger)
-		}()
-		defer func() {
-			resultCleanupCancel()
-			<-resultCleanupDone
-		}()
 	}
 	if managedPurgeService != nil {
 		purgeCleanupContext, purgeCleanupCancel := context.WithCancel(context.Background())
@@ -442,17 +374,12 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		Handler: api.New(api.Dependencies{
 			Analysis:       analysisService,
 			DirectAnalysis: directAnalysisService,
-			Config:         cfg, Build: build, Readiness: checker, MapSettings: mapSettings, Places: placesService, PlacesFilmstrip: placesFilmstripService,
-			PlacesFilmstripPool: placesFilmstripPool, PlacesFilmstripCatalog: placesFilmstripCatalog, PlacesResults: placesResultService,
-			PlacesResultScopes: placesResultScopes,
-			PlacesResultPool:   placesResultPool, PlacesResultCatalog: placesResultCatalog,
+			Config:         cfg, Build: build, Readiness: checker, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
-			Sources:            sourceService,
-			Gallery:            galleryService,
-			SearchResults:      searchResultService,
-			SearchResultScopes: searchResultScopes, SearchResultPool: searchResultPool,
-			SearchResultCatalog: searchResultCatalog, LibrarySearch: librarySearch,
+			Sources:       sourceService,
+			Gallery:       galleryService,
+			LibrarySearch: librarySearch,
 
 			AISettings: aiSettings,
 
@@ -466,10 +393,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			Preferences:        preferencesService,
 			LibraryPreferences: libraryPreferencesService,
 
-			PhotoSurfacePreferences: photoSurfacePreferencesService,
-			Retention:               retentionService,
-			ManagedPurge:            managedPurgeService,
-			SourceMutation:          sourceMutationService,
+			Retention:      retentionService,
+			ManagedPurge:   managedPurgeService,
+			SourceMutation: sourceMutationService,
 		}),
 		BaseContext: func(net.Listener) context.Context {
 			// Keep HTTP shutdown semantics while carrying only the process registry.
@@ -493,7 +419,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		"preview_directory", cfg.PreviewDirectory,
 		"database_enabled", cfg.DatabaseURL != "",
 		"nextcloud_enabled", nextcloudService != nil,
-		"search_results_enabled", searchResultService != nil,
 	)
 
 	select {
@@ -572,102 +497,14 @@ func runPhotoListRepairs(ctx context.Context, repair func(context.Context) (int,
 	}
 }
 
-type placesResultScopeCleaner interface {
-	CleanupExpiredResultScopes(context.Context, int) (int, error)
-}
-
-const (
-	placesResultCleanupBatchSize = 256
-	placesResultCleanupTimeout   = time.Minute
-)
-
-// runPlacesResultCleanupLoop performs the bounded result-scope maintenance
-// pass in the gallery process. The production caller uses a one-minute
-// interval so expired private selectors are drained independently of browser
-// traffic; tests may supply a shorter interval deterministically.
-func runPlacesResultCleanupLoop(ctx context.Context, cleaner placesResultScopeCleaner,
-	interval time.Duration, logger *slog.Logger,
-) {
-	if cleaner == nil {
-		return
-	}
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	runPass := func() {
-		cleanupContext, cancel := context.WithTimeout(ctx, placesResultCleanupTimeout)
-		deleted, err := cleaner.CleanupExpiredResultScopes(cleanupContext, placesResultCleanupBatchSize)
-		cancel()
-		if err != nil {
-			if ctx.Err() == nil && logger != nil {
-				logger.Warn("Places result scope cleanup failed", "error", err)
-			}
-			return
-		}
-		if deleted > 0 && ctx.Err() == nil && logger != nil {
-			logger.Info("Places result scopes expired", "count", deleted)
-		}
-	}
-	runPass()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runPass()
-		}
-	}
-}
-
-type searchResultScopeCleaner interface {
-	CleanupExpiredResultScopes(context.Context, int) (int, error)
-}
-
 type managedPurgeConfirmationCleaner interface {
 	CleanupExpiredConfirmations(context.Context, int) (int, error)
 }
 
-const managedPurgeCleanupBatchSize = 256
-
-// runSearchResultCleanupLoop removes the search results of sessions that have
-// ended, in bounded batches.
-func runSearchResultCleanupLoop(ctx context.Context, cleaner searchResultScopeCleaner,
-	interval time.Duration, logger *slog.Logger,
-) {
-	if cleaner == nil {
-		return
-	}
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	runPass := func() {
-		cleanupContext, cancel := context.WithTimeout(ctx, placesResultCleanupTimeout)
-		deleted, err := cleaner.CleanupExpiredResultScopes(cleanupContext, placesResultCleanupBatchSize)
-		cancel()
-		if err != nil {
-			if ctx.Err() == nil && logger != nil {
-				logger.Warn("Search result scope cleanup failed", "error", err)
-			}
-			return
-		}
-		if deleted > 0 && ctx.Err() == nil && logger != nil {
-			logger.Info("Search result scopes expired", "count", deleted)
-		}
-	}
-	runPass()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runPass()
-		}
-	}
-}
+const (
+	managedPurgeCleanupBatchSize = 256
+	managedPurgeCleanupTimeout   = time.Minute
+)
 
 // runManagedPurgeCleanupLoop performs bounded best-effort confirmation cleanup
 // in the ordinary process maintenance cadence. It never handles purge jobs or
@@ -682,7 +519,7 @@ func runManagedPurgeCleanupLoop(ctx context.Context, cleaner managedPurgeConfirm
 		interval = time.Minute
 	}
 	runPass := func() {
-		cleanupContext, cancel := context.WithTimeout(ctx, placesResultCleanupTimeout)
+		cleanupContext, cancel := context.WithTimeout(ctx, managedPurgeCleanupTimeout)
 		cleaned, err := cleaner.CleanupExpiredConfirmations(cleanupContext, managedPurgeCleanupBatchSize)
 		cancel()
 		if err != nil {

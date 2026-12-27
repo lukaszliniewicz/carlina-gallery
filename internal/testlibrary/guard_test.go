@@ -156,39 +156,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			_, err := previews.New(pool, nil).Authorize(ctx, user, testlibrary.ID("small", 1000))
 			return 1, err
 		}, 1},
-		{"details of a page of photos", 7500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			var photos []catalog.TimelineItem
-			err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-				wanted := make([]catalog.TimelineItemSource, len(page))
-				for index := range page {
-					n := 1 + index*2000
-					wanted[index] = catalog.TimelineItemSource{AssetID: page[index], RevisionID: testlibrary.ID("version", n), LibraryID: testlibrary.ID("library", libraryOf(n))}
-				}
-				var err error
-				photos, err = catalog.LoadCurrentTimelineItems(ctx, transaction, user, wanted)
-				return err
-			})
-			return len(photos), err
-		}, 60},
 		// These read every vector, which takes 28,400 pages.
 		{"photos by meaning", 55000, byMeaning(`{"meaning":"a garden"}`), 200},
 		{"photos by meaning in a folder", 55000, byMeaning(`{"all":[{"meaning":"a garden"},{"folder":"` + top + `","subfolders":true}]}`), 200},
 		{"photos like another", 55000, byMeaning(`{"like":"` + page[0] + `"}`), 200},
-		{"search by meaning", 75000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			results, err := search.NewResultScopeRepository(pool, subject{})
-			if err != nil {
-				return 0, err
-			}
-			result, err := results.CreateResultScope(ctx, search.ResultScopeCreateInput{
-				Actor: search.ResultScopeActor{UserID: user, SessionID: session}, Query: "a garden",
-			})
-			if err != nil {
-				return 0, err
-			}
-			var found int
-			err = library.Pool.QueryRow(ctx, `SELECT count(*) FROM carlina.search_result_scope_items WHERE result_id = $1::uuid`, result.ID).Scan(&found)
-			return found, err
-		}, search.MaximumResults},
 		{"search settings of a library", 70000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			repository, err := search.NewRepository(pool, queue(t, pool))
 			if err != nil {
@@ -305,12 +276,4 @@ func (subject) EmbedText(_ context.Context, space search.Space, _ string) ([]flo
 		vector[index] = float32(index%7) - 3
 	}
 	return vector, nil
-}
-
-// libraryOf follows the table of sources in library.sql.
-func libraryOf(photo int) int {
-	if photo <= 142_000*78/100 {
-		return 1
-	}
-	return 2
 }

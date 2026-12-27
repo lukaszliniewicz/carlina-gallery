@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -19,7 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
-func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
+func TestPagesRequestAndOpenPreviews(t *testing.T) {
 	ctx := t.Context()
 	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
 	if err != nil {
@@ -71,42 +70,6 @@ func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
 		INSERT INTO carlina.jobs (queue, kind, state, finished_at, idempotency_key)
 		VALUES ('media', 'media.preview', 'dead', now(), 'preview:' || $1)`, failed.AssetID); err != nil {
 		t.Fatal(err)
-	}
-
-	page, err := browser.Timeline(ctx, gallery.UserID, TimelineOptions{Limit: 10})
-	if err != nil || len(page.Items) != 4 {
-		t.Fatalf("timeline = %+v, %v", page, err)
-	}
-	// The film strip has a query of its own.
-	items := page.Items
-	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		strip, err := LoadCurrentTimelineItems(ctx, transaction, gallery.UserID, []TimelineItemSource{
-			{AssetID: finished.AssetID, RevisionID: finished.RevisionID, LibraryID: gallery.LibraryID},
-			{AssetID: failed.AssetID, RevisionID: failed.RevisionID, LibraryID: gallery.LibraryID},
-		})
-		if len(strip) != 2 {
-			t.Errorf("film strip = %+v", strip)
-		}
-		items = append(items, strip...)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range items {
-		set, valid := item.Previews, false
-		switch item.AssetID {
-		case finished.AssetID:
-			valid = set.Small != nil && *set.Small == previews.Preview{ID: small, Width: 60, Height: 40} && set.Medium.ID == medium && set.Large == nil && !set.Failed
-		case fresh.AssetID:
-			valid = set == previews.Set{}
-		case failed.AssetID:
-			valid = set == previews.Set{Failed: true}
-		case folder.AssetID:
-			valid = set.Small != nil && set.Small.ID == folderSmall && set.Medium == nil
-		}
-		if !valid {
-			t.Errorf("previews of %s = %+v", item.AssetID, set)
-		}
 	}
 
 	// Another library, a photo in the trash and one from a withdrawn folder.

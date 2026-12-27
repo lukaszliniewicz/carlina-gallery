@@ -12,7 +12,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 func TestMembershipAdministrationRoutesEnforceAdminAndCSRF(t *testing.T) {
@@ -49,7 +48,7 @@ func TestMembershipAdministrationRoutesEnforceAdminAndCSRF(t *testing.T) {
 		`{"role":"contributor","location_precision":"coarse"}`, true))
 	if updated.Code != http.StatusOK || administration.setCalls != 1 ||
 		administration.input.Role != identity.MembershipRoleContributor ||
-		administration.input.LocationPrecision != places.PrecisionCoarse {
+		administration.input.LocationPrecision != identity.LocationCoarse {
 		t.Fatalf("update status=%d calls=%d input=%+v body=%s", updated.Code, administration.setCalls, administration.input, updated.Body.String())
 	}
 

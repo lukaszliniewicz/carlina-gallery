@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -25,9 +27,8 @@ import (
 type searchFixture struct {
 	*previewFixture
 	search   *search.Repository
-	results  *search.ResultScopeRepository
+	lists    *photolist.Repository
 	embedder *EmbeddingWorker
-	session  string
 	pictures []string
 	// meanwhile runs while a picture is at the model.
 	meanwhile func()
@@ -40,9 +41,8 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	if f.search, err = search.NewRepository(f.pool, f.queue); err != nil {
 		t.Fatal(err)
 	}
-	if f.results, err = search.NewResultScopeRepository(f.pool, f); err != nil {
-		t.Fatal(err)
-	}
+	f.lists = photolist.New(f.pool)
+	f.lists.Model = search.NewTexts(f.pool, f, 100, 1, slog.New(slog.DiscardHandler))
 	f.embedder, err = NewEmbedding(f.search, f, []storage.ObjectStore{f.store}, EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -60,12 +60,6 @@ func newSearchFixture(t *testing.T) *searchFixture {
 		}})
 	})
 	if err := f.search.SetLibrary(t.Context(), search.Actor{UserID: f.UserID}, f.LibraryID, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.pool.QueryRow(t.Context(), `
-		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
-		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, now() + interval '1 hour', now() + interval '1 hour'
-		FROM carlina.users WHERE user_id = $1::uuid RETURNING session_id::text`, f.UserID).Scan(&f.session); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -108,18 +102,19 @@ func (f *searchFixture) expectProgress(t *testing.T, want search.Progress) {
 // expectFound searches as a page does.
 func (f *searchFixture) expectFound(t *testing.T, want ...testsupport.Photo) {
 	t.Helper()
-	result, err := f.results.CreateResultScope(t.Context(), search.ResultScopeCreateInput{
-		Actor: search.ResultScopeActor{UserID: f.UserID, SessionID: f.session}, Query: "a flower",
-	})
+	selection, err := photolist.ParseSelection(`{"meaning":"a flower"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := f.pool.Query(t.Context(), `SELECT asset_id::text FROM carlina.search_result_scope_items WHERE result_id = $1::uuid ORDER BY 1`, result.ID)
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	page, err := f.lists.Page(t.Context(), f.UserID, photolist.Query{Selection: selection, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wanted []string
+	var found, wanted []string
+	for _, photo := range page.Photos {
+		found = append(found, photo.ID)
+	}
+	slices.Sort(found)
 	for _, photo := range want {
 		wanted = append(wanted, photo.AssetID)
 	}
