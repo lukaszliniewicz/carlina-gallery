@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
@@ -40,16 +41,29 @@ func (coordinator *Coordinator) PreflightNextcloudMutation(ctx context.Context, 
 func preflightNextcloudMutation(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) error {
 	if request.Operation == sourcemutation.Trash {
 		stat, statErr := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
-		if statErr != nil || stat.FileID != request.FileID || stat.ETag != request.ETag || stat.Bytes != request.Bytes || stat.MediaType != request.MediaType || !sameModified(stat.ModifiedAt, request.ModifiedAt) || (request.Permissions != "" && stat.Permissions != request.Permissions) || !strings.Contains(strings.ToUpper(stat.Permissions), "D") {
+		if statErr != nil {
+			return uncertain(statErr)
+		}
+		if stat.FileID != request.FileID || stat.ETag != request.ETag || stat.Bytes != request.Bytes || stat.MediaType != request.MediaType || !sameModified(stat.ModifiedAt, request.ModifiedAt) || (request.Permissions != "" && stat.Permissions != request.Permissions) || !strings.Contains(strings.ToUpper(stat.Permissions), "D") {
 			return sourcemutation.ErrRemoteTruthUncertain
 		}
 		return nil
 	}
 	if request.Operation == sourcemutation.Restore {
 		if _, listErr := findExactTrashEntry(ctx, client, credential, request); listErr != nil {
-			return sourcemutation.ErrRemoteTruthUncertain
+			return uncertain(listErr)
 		}
 		return nil
+	}
+	return sourcemutation.ErrRemoteTruthUncertain
+}
+
+// uncertain keeps the one cause that decides what the worker does next. The
+// error of a request can name a private address or path, so nothing else of it
+// is passed on.
+func uncertain(err error) error {
+	if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
+		return fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, nextcloudsettings.ErrSwitchedOff)
 	}
 	return sourcemutation.ErrRemoteTruthUncertain
 }
@@ -277,7 +291,7 @@ func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context,
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, uncertain(err)
 	}
 	client, ok := binding.DAV().(davMutationClient)
 	if !ok {

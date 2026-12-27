@@ -698,6 +698,8 @@ type sourceJobRepositoryTestDouble struct {
 }
 
 type sourceMutationProcessorTestDouble struct {
+	processErr                                                   error
+	failCalls                                                    int
 	processBatchErr                                              error
 	failedBatchState                                             jobs.State
 	batchFailure                                                 jobs.Failure
@@ -707,10 +709,11 @@ type sourceMutationProcessorTestDouble struct {
 }
 
 func (double *sourceMutationProcessorTestDouble) ProcessSourceMutation(context.Context, jobs.Job) error {
-	return nil
+	return double.processErr
 }
 
 func (double *sourceMutationProcessorTestDouble) FailSourceMutation(_ context.Context, job jobs.Job, _ jobs.Failure) (jobs.Job, error) {
+	double.failCalls++
 	return jobs.Job{ID: job.ID, State: jobs.StateDead}, nil
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
@@ -178,6 +179,41 @@ func TestCoordinatorNextcloudMutationReconciliationDoesNotInferNotApplied(t *tes
 	_, err = coordinator.ExecuteNextcloudMutation(context.Background(), restoreRequest)
 	if !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) || restoreClient.restored != 0 {
 		t.Fatalf("restore reconciliation error=%v restores=%d, want uncertainty without retry", err, restoreClient.restored)
+	}
+}
+
+// Nextcloud can be off, or be switched off at any moment before the request is
+// sent. The worker has to see that, because it then waits instead of failing.
+func TestAMutationThatIsNotSentKeepsTheReason(t *testing.T) {
+	request := sourcemutation.NextcloudMutationRequest{
+		Operation: sourcemutation.Trash, ConnectorID: "connector", CredentialID: "credential", FileID: "17",
+		Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D",
+	}
+	restore := request
+	restore.Operation, restore.TrashHref = sourcemutation.Restore, "/trash/a.d17"
+	off := fmt.Errorf("Propfind \"https://cloud.example.test/photos/a.jpg\": %w", nextcloudsettings.ErrSwitchedOff)
+	for _, test := range []struct {
+		name    string
+		request sourcemutation.NextcloudMutationRequest
+		binder  testDAVBinder
+	}{
+		{"connect", request, testDAVBinder{client: &flexibleMutationDAV{}, bind: func(context.Context, identity.ConnectorCredential) error { return off }}},
+		{"look at the file", request, testDAVBinder{client: &flexibleMutationDAV{statErr: off}}},
+		{"look into the trash", restore, testDAVBinder{client: &flexibleMutationDAV{trashErr: off}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: test.binder, slots: make(chan struct{}, 1)}
+			_, err := coordinator.PreflightAndExecuteNextcloudMutation(t.Context(), test.request, func(context.Context) error {
+				t.Error("the request was marked as sent")
+				return nil
+			})
+			if !errors.Is(err, nextcloudsettings.ErrSwitchedOff) || !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
+				t.Fatalf("PreflightAndExecuteNextcloudMutation() = %v", err)
+			}
+			if strings.Contains(err.Error(), "example.test") {
+				t.Fatalf("the error names a private address: %v", err)
+			}
+		})
 	}
 }
 
