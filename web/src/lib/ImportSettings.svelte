@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession } from './auth';
   import { settingsProblem, settingsRequest } from './settings-api';
+  import { t } from './text';
 
   type Limits = { largest_file_bytes: number; temporary_space_bytes: number; rescan_minutes: number };
 
@@ -30,7 +31,7 @@
       limits = { ...current };
       loaded = true;
     } catch {
-      problem = 'The import settings could not be loaded. Reload the page to try again.';
+      problem = t.importSettings.loadProblem;
     }
   });
 
@@ -38,11 +39,8 @@
     return bytes >= GB ? `${Number((bytes / GB).toFixed(1))} GB` : `${Math.round(bytes / MB)} MB`;
   }
 
-  function interval(minutes: number) {
-    if (minutes === 1440) return 'once a day';
-    if (minutes === 60) return 'every hour';
-    return minutes % 60 === 0 ? `every ${minutes / 60} hours` : `every ${minutes} minutes`;
-  }
+  const interval = (minutes: number) =>
+    minutes % 60 ? t.importSettings.everyMinutes(minutes) : t.importSettings.everyHours(minutes / 60);
 
   function keepRoom() {
     if (limits.temporary_space_bytes < limits.largest_file_bytes) limits.temporary_space_bytes = limits.largest_file_bytes;
@@ -59,7 +57,7 @@
       limits = { ...current };
       saved = true;
     } catch (error) {
-      problem = settingsProblem(error, { invalid_import_limits: 'These limits do not fit together.' }, 'The limits could not be saved. Try again.');
+      problem = settingsProblem(error, { invalid_import_limits: t.importSettings.invalid }, t.importSettings.problem);
     } finally {
       saving = false;
     }
@@ -69,38 +67,36 @@
 <div class="settings-view">
   <form class="settings-card settings-form" onsubmit={save} onchange={() => (saved = false)}>
     <fieldset disabled={!loaded || saving}>
-      <legend>How should new photos come in?</legend>
+      <legend>{t.importSettings.question}</legend>
 
       <div class="field">
-        <label for="rescan">Look for new photos</label>
+        <label for="rescan">{t.importSettings.look}</label>
         <select id="rescan" bind:value={limits.rescan_minutes} aria-describedby="rescan-help">
           {#each intervals as minutes (minutes)}<option value={minutes}>{interval(minutes)}</option>{/each}
         </select>
-        <small id="rescan-help">In the folders of Nextcloud and of this server. Uploads in the browser appear at once.</small>
+        <small id="rescan-help">{t.importSettings.lookHelp}</small>
       </div>
 
       <div class="field">
-        <label for="largest-file">Largest file</label>
+        <label for="largest-file">{t.importSettings.largest}</label>
         <select id="largest-file" bind:value={limits.largest_file_bytes} onchange={keepRoom} aria-describedby="largest-file-help">
           {#each files as bytes (bytes)}<option value={bytes}>{size(bytes)}</option>{/each}
         </select>
-        <small id="largest-file-help">The gallery leaves larger files out. When you raise this, the next look finds them.</small>
+        <small id="largest-file-help">{t.importSettings.largestHelp}</small>
       </div>
 
       <div class="field">
-        <label for="temporary-space">Space for files on their way</label>
+        <label for="temporary-space">{t.importSettings.space}</label>
         <select id="temporary-space" bind:value={limits.temporary_space_bytes} aria-describedby="temporary-space-help">
           {#each spaces as bytes (bytes)}<option value={bytes}>{size(bytes)}</option>{/each}
         </select>
-        <small id="temporary-space-help">
-          Photos from Nextcloud are copied to this server for a moment while previews are made. More space helps when many large files arrive together.
-        </small>
+        <small id="temporary-space-help">{t.importSettings.spaceHelp}</small>
       </div>
 
-      <div class="actions"><button class="primary-action" type="submit">{saving ? 'Saving…' : 'Save'}</button></div>
+      <div class="actions"><button class="primary-action" type="submit">{saving ? t.common.saving : t.common.save}</button></div>
     </fieldset>
 
-    {#if saved}<p class="form-message success" role="status">Saved.</p>{/if}
+    {#if saved}<p class="form-message success" role="status">{t.common.saved}</p>{/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </form>
 </div>

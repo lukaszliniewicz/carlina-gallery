@@ -4,6 +4,7 @@
   import FolderPicker from './FolderPicker.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
+  import { t } from './text';
 
   let { auth, nextcloudEnabled }: { auth: AuthenticatedSession; nextcloudEnabled: boolean } = $props();
 
@@ -24,8 +25,8 @@
   const id = $props.id();
   const administrator = $derived(auth.user.system_role === 'admin');
   const origins = $derived([
-    ...connectors.map((account) => ({ key: `account ${account.id}`, name: `Nextcloud, ${account.display_name || account.login_name}` })),
-    ...roots.map((root) => ({ key: `server ${root.id}`, name: `This server, ${root.label}` }))
+    ...connectors.map((account) => ({ key: `account ${account.id}`, name: t.sources.inNextcloud(account.display_name || account.login_name) })),
+    ...roots.map((root) => ({ key: `server ${root.id}`, name: t.sources.onServer(root.label) }))
   ]);
   const chosen = $derived(origins.some(({ key }) => key === origin) ? origin : (origins[0]?.key ?? ''));
   const onServer = $derived(chosen.startsWith('server '));
@@ -63,7 +64,7 @@
       }
     } catch {
       if (turn !== latest) return;
-      if (!sources) problem = 'The folders could not be loaded. Reload the page to try again.';
+      if (!sources) problem = t.sources.loadProblem;
     }
     if (left) return;
     const busy = sources?.some(({ status }) => status.checking || status.waiting > 0 || !(status.checked_at || status.unavailable));
@@ -96,13 +97,7 @@
       adding = false;
       void refresh();
     } catch (error) {
-      const texts: Record<string, string> = {
-        source_conflict: 'This folder, or one above or below it, is already in the gallery.',
-        source_forbidden: 'You may not add this folder to the library.',
-        source_not_found: 'The folder was not found.',
-        invalid_source_input: 'This is not a folder that Carlina can use. Choose it from the list.'
-      };
-      saveProblem = (error instanceof APIError && texts[error.code]) || 'The folder could not be added. Try again.';
+      saveProblem = (error instanceof APIError && t.sources.problems[error.code]) || t.sources.addProblem;
     } finally {
       saving = false;
     }
@@ -111,24 +106,24 @@
 
 <div class="settings-card">
   <header>
-    <p>Carlina shows the photos in these folders and looks for new ones by itself.</p>
-    {#if mayAdd && origins.length > 0 && !adding}<button class="primary-action" type="button" onclick={() => { adding = true; origin = chosen; }}>Add a folder</button>{/if}
+    <p>{t.sources.help}</p>
+    {#if mayAdd && origins.length > 0 && !adding}<button class="primary-action" type="button" onclick={() => { adding = true; origin = chosen; }}>{t.sources.add}</button>{/if}
   </header>
 
   {#if mayAdd && origins.length === 0 && sources}
     <p class="hint">
-      {#if nextcloudEnabled}To add a folder, connect your Nextcloud account first, under <a href="/settings/account">My account</a>.{/if}
-      {#if administrator}Folders on this server have to be entered in compose.yaml before you can choose them here.{/if}
-      {#if !nextcloudEnabled && !administrator}An administrator can add folders.{/if}
+      {#if nextcloudEnabled}{t.sources.connectFirst} <a href="/settings/account">{t.sources.toAccount}</a>{/if}
+      {#if administrator}{t.sources.serverHelp}{/if}
+      {#if !nextcloudEnabled && !administrator}{t.sources.askAdministrator}{/if}
     </p>
   {/if}
 
   {#if adding}
-    <form class="settings-form" onsubmit={add} aria-label="Add a folder">
+    <form class="settings-form" onsubmit={add} aria-label={t.sources.add}>
       <fieldset disabled={saving}>
         {#if origins.length > 1}
           <div class="field">
-            <label for={`${id}-origin`}>Where are the photos?</label>
+            <label for={`${id}-origin`}>{t.sources.where}</label>
             <select id={`${id}-origin`} value={chosen} onchange={(event) => { origin = event.currentTarget.value; }}>
               {#each origins as entry (entry.key)}<option value={entry.key}>{entry.name}</option>{/each}
             </select>
@@ -137,15 +132,15 @@
         <FolderPicker origin={onServer ? { server: chosenID } : { account: chosenID }} start={onServer ? '/' : '/Photos'} csrfToken={auth.csrf_token} bind:path />
         {#if libraries.length > 1}
           <div class="field">
-            <label for={`${id}-library`}>Which library do they belong to?</label>
+            <label for={`${id}-library`}>{t.sources.whose}</label>
             <select id={`${id}-library`} value={chosenLibrary} onchange={(event) => { libraryID = event.currentTarget.value; }}>
               {#each libraries as membership (membership.library_id)}<option value={membership.library_id}>{membership.library_name}</option>{/each}
             </select>
           </div>
         {/if}
         <div class="actions">
-          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary}>{path && path !== '/' ? `Add “${path.slice(path.lastIndexOf('/') + 1)}”` : 'Add all of it'}</button>
-          <button class="quiet-action" type="button" onclick={() => { adding = false; saveProblem = ''; }}>Cancel</button>
+          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary}>{path && path !== '/' ? t.sources.addThis(path.slice(path.lastIndexOf('/') + 1)) : t.sources.addAll}</button>
+          <button class="quiet-action" type="button" onclick={() => { adding = false; saveProblem = ''; }}>{t.common.cancel}</button>
         </div>
       </fieldset>
       {#if saveProblem}<p class="form-message error" role="alert">{saveProblem}</p>{/if}
@@ -155,9 +150,9 @@
   {#if problem}
     <p class="form-message error" role="alert">{problem}</p>
   {:else if !sources}
-    <p class="hint" role="status">Loading…</p>
+    <p class="hint" role="status">{t.common.loading}</p>
   {:else if sources.length === 0}
-    <p class="hint">There are no folders yet.</p>
+    <p class="hint">{t.sources.none}</p>
   {:else}
     <ul>
       {#each sources as source (source.id)}

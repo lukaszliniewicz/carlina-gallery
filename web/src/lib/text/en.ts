@@ -1,3 +1,5 @@
+import { settingsTexts } from './en-settings';
+
 const count = (photos: number) => (photos === 1 ? '1 photo' : `${photos.toLocaleString('en-GB')} photos`);
 
 /**
@@ -25,8 +27,12 @@ export const en = {
     loading: 'Loading…',
     loadProblem: 'This could not be loaded.',
     tryingAgain: 'This could not be loaded. The gallery tries again by itself.',
-    saveProblem: 'This could not be saved. Try again.'
+    saveProblem: 'This could not be saved. Try again.',
+    saved: 'Saved.',
+    signedOut: 'You have been signed out. Sign in again and repeat the change.'
   },
+
+  ...settingsTexts,
 
   pages: {
     main: 'Main',

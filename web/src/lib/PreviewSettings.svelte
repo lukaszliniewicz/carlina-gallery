@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession } from './auth';
   import { settingsProblem, settingsRequest } from './settings-api';
+  import { t } from './text';
 
   /** `waiting` counts the photos that lack a picture, `failed` those whose file cannot be read. */
   type Status = { large_in_advance: boolean; waiting: number; failed: number };
@@ -31,7 +32,7 @@
           }
         }
       } catch {
-        if (!status) problem = 'The previews setting could not be loaded. Reload the page to try again.';
+        if (!status) problem = t.previewSettings.loadProblem;
       }
       if (!left) timer = setTimeout(refresh, refreshAfter);
     }
@@ -61,46 +62,33 @@
       busy = false;
     }
   }
-
-  function photos(count: number, one: string, many: string) {
-    return count === 1 ? `One photo ${one}` : `${count.toLocaleString('en-GB')} photos ${many}`;
-  }
 </script>
 
 <div class="settings-view">
   <div class="settings-card settings-form">
     <fieldset disabled={!status || busy}>
-      <legend>How should the gallery prepare your photos?</legend>
+      <legend>{t.previewSettings.question}</legend>
 
-      <p>
-        The gallery shows smaller copies, so that pages open quickly. It makes them by itself and leaves your original
-        files as they are.
-      </p>
+      <p>{t.previewSettings.help}</p>
 
       <label class="choice">
         <input
           type="checkbox" bind:checked={inAdvance}
-          onchange={() => change('previews', 'PUT', 'The choice could not be saved. Try again.', { large_in_advance: inAdvance })}
+          onchange={() => change('previews', 'PUT', t.previewSettings.problem, { large_in_advance: inAdvance })}
         />
         <span>
-          <strong>Make the large previews in advance</strong>
-          <small>
-            Every photo then opens at once, for the price of more disk space. Without this, the large preview is made when
-            somebody opens the photo for the first time.
-          </small>
+          <strong>{t.previewSettings.inAdvance}</strong>
+          <small>{t.previewSettings.inAdvanceHelp}</small>
         </span>
       </label>
 
       {#if status}
         <div class="progress" role="status">
-          <p>{status.waiting ? `${photos(status.waiting, 'is', 'are')} waiting for previews.` : 'All previews are ready.'}</p>
+          <p>{status.waiting ? t.previewSettings.waiting(status.waiting) : t.previewSettings.ready}</p>
           {#if status.failed}
             <p>
-              {photos(status.failed, 'could', 'could')} not be read.
-              <button
-                class="text-action" type="button"
-                onclick={() => change('previews/retry', 'POST', 'The photos could not be tried again. Wait a moment and repeat it.')}
-              >Try again</button>
+              {t.previewSettings.failed(status.failed)}
+              <button class="text-action" type="button" onclick={() => change('previews/retry', 'POST', t.previewSettings.retryProblem)}>{t.common.tryAgain}</button>
             </p>
           {/if}
         </div>
@@ -109,12 +97,10 @@
       <div class="actions">
         <button
           class="secondary-action" type="button" aria-describedby="make-again-help"
-          onclick={() => change('previews/remake', 'POST', 'The previews could not be ordered. Try again.')}
-        >Make all previews again</button>
+          onclick={() => change('previews/remake', 'POST', t.previewSettings.againProblem)}
+        >{t.previewSettings.again}</button>
       </div>
-      <small id="make-again-help">
-        Only useful when previews look wrong, or when an update improves them. The present ones stay until the new ones are ready.
-      </small>
+      <small id="make-again-help">{t.previewSettings.againHelp}</small>
     </fieldset>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </div>

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession } from './auth';
   import { settingsProblem, settingsRequest } from './settings-api';
+  import { t } from './text';
 
   type Server = { url: string; own_network: boolean };
   type SavedServer = Server & { accounts: number };
@@ -15,17 +16,6 @@
   let success = $state('');
   let problem = $state('');
 
-  const problems: Record<string, string> = {
-    invalid_nextcloud_address: 'This address cannot be used. Enter it as in the browser, for example https://cloud.example.com',
-    nextcloud_unreachable: 'Nothing answers at this address. Check the spelling, and whether the server is running.',
-    nextcloud_certificate: 'The server has no valid certificate for this address. The gallery needs one that browsers accept.',
-    nextcloud_private_address: 'This address leads to your own network. Tick the box above and test again.',
-    nextcloud_public_address: 'This address leads to the internet. Untick the box above and test again.',
-    not_nextcloud: 'A server answers at this address, but it is not Nextcloud.',
-    nextcloud_maintenance: 'Nextcloud is in maintenance mode. Try again when that is over.',
-    nextcloud_address_in_use: 'Accounts of another Nextcloud already use this address, so these cannot move there.'
-  };
-
   const server = $derived<Server>({ url: address.trim().replace(/\/+$/, ''), own_network: ownNetwork });
   const moves = $derived(Boolean(saved?.url && saved.accounts && server.url && server.url !== saved.url));
   const turnsOff = $derived(Boolean(saved?.url && !server.url));
@@ -35,7 +25,7 @@
     try {
       show(await settingsRequest<SavedServer>('nextcloud'));
     } catch {
-      problem = 'The Nextcloud setting could not be loaded. Reload the page to try again.';
+      problem = t.nextcloudServer.loadProblem;
     }
   });
 
@@ -55,9 +45,9 @@
     forgetResult();
     try {
       const { version } = await settingsRequest<{ version: string }>('nextcloud/test', { method: 'POST', csrfToken: auth.csrf_token, body: server });
-      success = `Connected to Nextcloud ${version}.`;
+      success = t.nextcloudServer.tested(version);
     } catch (error) {
-      problem = settingsProblem(error, problems, 'The connection could not be tested. Try again.');
+      problem = settingsProblem(error, t.nextcloudServer.problems, t.nextcloudServer.testProblem);
     } finally {
       busy = '';
     }
@@ -70,11 +60,9 @@
     forgetResult();
     try {
       show(await settingsRequest<SavedServer>('nextcloud', { method: 'PUT', csrfToken: auth.csrf_token, body: server }));
-      success = saved?.url
-        ? 'Saved. Everyone can now connect their account under My account.'
-        : 'Saved. The gallery no longer uses Nextcloud.';
+      success = saved?.url ? t.nextcloudServer.saved : t.nextcloudServer.savedOff;
     } catch (error) {
-      problem = settingsProblem(error, problems, 'The server could not be saved. Try again.');
+      problem = settingsProblem(error, t.nextcloudServer.problems, t.nextcloudServer.problem);
     } finally {
       busy = '';
     }
@@ -84,48 +72,37 @@
 <div class="settings-view">
   <form class="settings-card settings-form" onsubmit={save} oninput={forgetResult}>
     <fieldset disabled={!saved || busy !== ''}>
-      <legend>Where is your Nextcloud?</legend>
+      <legend>{t.nextcloudServer.question}</legend>
 
       <div class="field">
-        <label for="nextcloud-address">Address</label>
+        <label for="nextcloud-address">{t.nextcloudServer.address}</label>
         <input
           id="nextcloud-address" type="text" inputmode="url" bind:value={address} maxlength="2048" autocomplete="off"
           spellcheck="false" placeholder="https://cloud.example.com" aria-describedby="nextcloud-address-help"
         />
-        <small id="nextcloud-address-help">
-          Each person connects their own account and chooses folders from it. Leave this empty if you do not use Nextcloud.
-        </small>
+        <small id="nextcloud-address-help">{t.nextcloudServer.addressHelp}</small>
       </div>
 
       <label class="choice">
         <input type="checkbox" bind:checked={ownNetwork} />
         <span>
-          <strong>The server is in my own network</strong>
-          <small>For a device at home, or one that you reach through a VPN such as Tailscale.</small>
+          <strong>{t.nextcloudServer.ownNetwork}</strong>
+          <small>{t.nextcloudServer.ownNetworkHelp}</small>
         </span>
       </label>
 
       {#if moves}
-        <p class="form-message notice">
-          {saved?.accounts === 1 ? 'One account is' : `${saved?.accounts} accounts are`} connected at the present address.
-          Change it only if the same Nextcloud has moved. Everyone then connects again, and photos, tags and albums stay.
-        </p>
+        <p class="form-message notice">{t.nextcloudServer.moves(saved!.accounts)}</p>
       {:else if turnsOff}
-        <p class="form-message notice">
-          The gallery then stops looking for new photos in Nextcloud. Accounts, tags and albums stay, and saving the same
-          address again continues where it stopped.
-        </p>
+        <p class="form-message notice">{t.nextcloudServer.turnsOff}</p>
       {:else if turnsOnAgain}
-        <p class="form-message notice">
-          {saved?.accounts === 1 ? 'One account was' : `${saved?.accounts} accounts were`} connected before. With the same address
-          they continue at once. Enter another one only if the same Nextcloud has moved. Everyone then connects again.
-        </p>
+        <p class="form-message notice">{t.nextcloudServer.turnsOnAgain(saved!.accounts)}</p>
       {/if}
 
       <div class="actions">
-        <button class="primary-action" type="submit">{busy === 'save' ? 'Saving…' : 'Save'}</button>
+        <button class="primary-action" type="submit">{busy === 'save' ? t.common.saving : t.common.save}</button>
         <button class="secondary-action" type="button" onclick={test} disabled={!server.url}>
-          {busy === 'test' ? 'Testing…' : 'Test the connection'}
+          {busy === 'test' ? t.nextcloudServer.testing : t.nextcloudServer.test}
         </button>
       </div>
     </fieldset>

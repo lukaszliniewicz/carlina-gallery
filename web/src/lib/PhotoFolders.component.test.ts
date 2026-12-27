@@ -60,7 +60,7 @@ describe('folders with photos', () => {
     expect(holidays.getByText('350 on the way')).toBeTruthy();
     expect(holidays.getByText('Looking for new photos, 1,240 folders to go')).toBeTruthy();
     expect(holidays.getByText(/^5,012 files that are no photos/).textContent).toContain('For example Holidays/film.mov, notes.txt');
-    expect(holidays.getByText(/^One empty file/).textContent).toBe('One empty filea.jpg');
+    expect(holidays.getByText(/^One empty file/).textContent).toBe('One empty file a.jpg');
     expect(holidays.getByRole<HTMLButtonElement>('button', { name: 'Look now' }).disabled).toBe(true);
 
     const all = within(screen.getByRole('listitem', { name: 'Family archive' }));
