@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -21,12 +22,20 @@ type Forgotten struct {
 // value, so that the next start can use another key. Nextcloud accounts stay
 // and wait for a new connection, as after a password that Nextcloud rejected.
 // No process of the gallery may run meanwhile: it would go on with its old key.
-func Forget(ctx context.Context, pool *pgxpool.Pool) (Forgotten, error) {
+// check can refuse for that reason. From then on a gallery that is starting waits
+// until everything is forgotten, because it reads the check value first.
+func Forget(ctx context.Context, pool *pgxpool.Pool, check func(context.Context, pgx.Tx) error) (Forgotten, error) {
 	transaction, err := pool.Begin(ctx)
 	if err != nil {
 		return Forgotten{}, fmt.Errorf("begin forgetting the stored passwords: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
+	if _, err := transaction.Exec(ctx, `LOCK TABLE carlina.installation IN ACCESS EXCLUSIVE MODE`); err != nil {
+		return Forgotten{}, fmt.Errorf("keep the gallery from starting: %w", err)
+	}
+	if err := check(ctx, transaction); err != nil {
+		return Forgotten{}, err
+	}
 	var forgotten Forgotten
 	for _, step := range []struct {
 		count *int64

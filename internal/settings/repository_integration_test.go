@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -1424,7 +1425,7 @@ func TestBrowserRuntimeStageSetsClearsAndReplacesALostSecretAgainstPostgreSQL(t 
 		return result
 	}
 	inUse := enterKey(cleared.Revision.ID, 4)
-	if _, err := encryptionkey.Forget(ctx, pool); err != nil {
+	if _, err := encryptionkey.Forget(ctx, pool, func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	states, err := repository.BrowserRuntimeCredentialStates(ctx, adminID, sessionID, inUse.Revision.ID, []string{slot.ID})

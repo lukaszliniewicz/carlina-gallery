@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -149,13 +150,49 @@ func TestLoadDoesNotAdoptAKeyForValuesThatExist(t *testing.T) {
 			if storedCheck(t, ctx, pool) != "" {
 				t.Fatal("the gallery took a key that its values may not belong to")
 			}
-			if _, err := Forget(ctx, pool); err != nil {
+			if _, err := Forget(ctx, pool, nothingRuns); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
 	if _, err := Load(ctx, pool, key); err != nil {
 		t.Fatalf("start after the values were forgotten: %v", err)
+	}
+}
+
+func nothingRuns(context.Context, pgx.Tx) error { return nil }
+
+func TestAGalleryThatStartsMeanwhileWaitsForTheNewKey(t *testing.T) {
+	ctx, pool := openGallery(t)
+	if _, err := Load(ctx, pool, writeKey(t, "a")); err != nil {
+		t.Fatal(err)
+	}
+	check, refusal := storedCheck(t, ctx, pool), errors.New("still running")
+	if _, err := Forget(ctx, pool, func(context.Context, pgx.Tx) error { return refusal }); !errors.Is(err, refusal) {
+		t.Fatalf("forgetting while the gallery runs: %v", err)
+	}
+	if storedCheck(t, ctx, pool) != check {
+		t.Fatal("a refused command changed the check value")
+	}
+
+	next, started := writeKey(t, "b"), make(chan error, 1)
+	if _, err := Forget(ctx, pool, func(context.Context, pgx.Tx) error {
+		go func() {
+			_, err := Load(ctx, pool, next)
+			started <- err
+		}()
+		select {
+		case err := <-started:
+			t.Errorf("a gallery started before everything was forgotten: %v", err)
+			started <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatalf("start with the new key: %v", err)
 	}
 }
 
@@ -310,7 +347,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	pendingOriginValidation(t, ctx, pool, g.repository, fixture.Actor)
 
 	before := tableContents(t, ctx, pool)
-	forgotten, err := Forget(ctx, pool)
+	forgotten, err := Forget(ctx, pool, nothingRuns)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
@@ -19,7 +21,7 @@ import (
 func runForgetSecrets(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("galleryd forget-secrets", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	confirmed := flags.Bool("yes", false, "really remove the stored passwords and API keys")
+	confirmed := flags.Bool("yes", false, "really remove the stored passwords and keys")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -28,7 +30,7 @@ func runForgetSecrets(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	if !*confirmed {
 		_, err := fmt.Fprint(stdout, `This is for a gallery whose encryption key is lost. It removes what only that key can open:
-  - the API keys of AI services
+  - the keys of AI services, also those of service accounts
   - the app passwords of connected Nextcloud accounts, which then have to be connected again
   - Nextcloud connections that somebody is just setting up
   - the list of old app passwords that the gallery still wanted to delete in Nextcloud
@@ -56,8 +58,25 @@ Nothing has been changed. Stop the gallery, then run "galleryd forget-secrets --
 	if err := database.RequireCurrent(ctx, pool); err != nil {
 		return err
 	}
+	forgotten, err := encryptionkey.Forget(ctx, pool, refuseWhileRunning)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, `Removed keys of AI services: %d
+Removed app passwords: %d
+Nextcloud accounts to connect again: %d
+Cancelled Nextcloud connections: %d
+Old app passwords that the gallery will not delete in Nextcloud any more: %d
+
+Start the gallery again. It uses the key file that is there, or creates a new one.
+The removed app passwords stay valid in Nextcloud until you delete them there.
+`, forgotten.APIKeys, forgotten.AppPasswords, forgotten.Accounts, forgotten.LoginFlows, forgotten.PasswordCleanups)
+	return err
+}
+
+func refuseWhileRunning(ctx context.Context, transaction pgx.Tx) error {
 	var running bool
-	if err := pool.QueryRow(ctx, `
+	if err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM pg_stat_activity
 			WHERE datname = current_database() AND pid <> pg_backend_pid()
@@ -68,18 +87,5 @@ Nothing has been changed. Stop the gallery, then run "galleryd forget-secrets --
 	if running {
 		return errors.New("the gallery is still running: stop it first, nothing has been changed")
 	}
-	forgotten, err := encryptionkey.Forget(ctx, pool)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(stdout, `Removed API keys: %d
-Removed app passwords: %d
-Nextcloud accounts to connect again: %d
-Cancelled Nextcloud connections: %d
-Old app passwords that the gallery will not delete in Nextcloud any more: %d
-
-Start the gallery again. It uses the key file that is there, or creates a new one.
-The removed app passwords stay valid in Nextcloud until you delete them there.
-`, forgotten.APIKeys, forgotten.AppPasswords, forgotten.Accounts, forgotten.LoginFlows, forgotten.PasswordCleanups)
-	return err
+	return nil
 }

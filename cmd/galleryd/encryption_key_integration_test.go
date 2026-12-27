@@ -108,7 +108,7 @@ func TestForgetSecretsAsksFirstAndNeedsAStoppedGallery(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(output.String(), "Removed API keys: 0") {
+	if !strings.Contains(output.String(), "Removed keys of AI services: 0") {
 		t.Fatalf("output: %s", output.String())
 	}
 	assertKnown(false)
