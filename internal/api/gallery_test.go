@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 func TestParseSingleByteRange(t *testing.T) {
@@ -58,10 +58,7 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 			AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
 			LibraryName: "Photos", Filename: "carlina.jpg", Width: 1200, Height: 800,
 			CapturedLocal: "2026-08-04T12:34:56.125", CaptureProvenance: "exif_offset",
-			CreatedAt: authTestNow, FocalX: 0.5, FocalY: 0.5, Derivatives: []catalog.GalleryDerivative{},
-			DerivativeNegotiation: &catalog.DerivativeNegotiation{
-				PolicyVersion: 3, CatalogueFormats: []string{"jpeg"}, BrowsingFormats: []string{"avif", "jpeg"},
-			},
+			CreatedAt: authTestNow, Previews: previews.Set{Small: &previews.Preview{ID: authTestUUID(11), Width: 540, Height: 360}},
 		}},
 	}}
 	handler := galleryTestHandler(t, identityService, gallery)
@@ -84,7 +81,8 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		gallery.timelineOptions.Direction != "oldest" || gallery.timelineOptions.SourceKind != "nextcloud_dav" ||
 		gallery.timelineOptions.SourceID != authTestUUID(12) || gallery.timelineOptions.Folder != "/Trips/2026" ||
 		gallery.timelineOptions.Location != "present" || gallery.timelineOptions.After == nil || gallery.timelineOptions.Before == nil ||
-		!strings.Contains(response.Body.String(), "carlina.jpg") || strings.Contains(response.Body.String(), `"derivative_negotiation"`) ||
+		!strings.Contains(response.Body.String(), "carlina.jpg") ||
+		!strings.Contains(response.Body.String(), `"previews":{"small":{"id":"`+authTestUUID(11)+`","width":540,"height":360}}`) ||
 		strings.Contains(response.Body.String(), `"capture_provenance"`) || strings.Contains(response.Body.String(), `"captured_local"`) {
 		t.Fatalf("timeline status=%d calls=%d user=%s options=%+v body=%s",
 			response.Code, gallery.timelineCalls, gallery.timelineUserID, gallery.timelineOptions, response.Body.String())
@@ -99,15 +97,6 @@ func TestGalleryTimelineRequiresSessionAndForwardsScope(t *testing.T) {
 		!strings.Contains(captureFactsResponse.Body.String(), `"captured_local":"2026-08-04T12:34:56.125"`) {
 		t.Fatalf("capture facts timeline status=%d calls=%d options=%+v body=%s",
 			captureFactsResponse.Code, gallery.timelineCalls, gallery.timelineOptions, captureFactsResponse.Body.String())
-	}
-
-	negotiatedRequest := legacyRequest.Clone(legacyRequest.Context())
-	negotiatedRequest.Header.Set(derivativeNegotiationHeader, "3")
-	negotiated := httptest.NewRecorder()
-	handler.ServeHTTP(negotiated, negotiatedRequest)
-	if negotiated.Code != http.StatusOK || gallery.timelineCalls != 3 ||
-		!strings.Contains(negotiated.Body.String(), `"derivative_negotiation":{"policy_version":3,"catalogue_formats":["jpeg"],"browsing_formats":["avif","jpeg"]}`) {
-		t.Fatalf("negotiated timeline status=%d calls=%d body=%s", negotiated.Code, gallery.timelineCalls, negotiated.Body.String())
 	}
 }
 
@@ -252,7 +241,6 @@ func TestGalleryTimelineAcceptsExactBrowserRootQuery(t *testing.T) {
 	secondLibraryID := authTestUUID(11)
 	request := authenticatedRequest(http.MethodGet,
 		"/api/v1/gallery/timeline?library_id="+firstLibraryID+"&library_id="+secondLibraryID+"&limit=60", "", false)
-	request.Header.Set(derivativeNegotiationHeader, "3")
 	response := httptest.NewRecorder()
 
 	handler.ServeHTTP(response, request)
@@ -677,12 +665,9 @@ func TestGalleryFoldersRequiresSessionForwardsScopeAndRejectsMalformedQueries(t 
 	}
 }
 
-func TestGalleryFoldersNegotiationIsOptInAndDoesNotMutateTheServicePage(t *testing.T) {
+func TestGalleryFoldersShowCaptureFactsOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 
-	negotiation := &catalog.DerivativeNegotiation{
-		PolicyVersion: 3, CatalogueFormats: []string{"jpeg"}, BrowsingFormats: []string{"avif", "jpeg"},
-	}
 	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{
 		Sources:     []catalog.FolderSource{},
 		Path:        "/Trips",
@@ -693,8 +678,7 @@ func TestGalleryFoldersNegotiationIsOptInAndDoesNotMutateTheServicePage(t *testi
 				AssetID: authTestUUID(8), RevisionID: authTestUUID(9), LibraryID: authTestUUID(10),
 				LibraryName: "Photos", Filename: "carlina.jpg", Width: 1200, Height: 800,
 				CapturedLocal: "2026-08-04T12:34:56", CaptureProvenance: "exif_local_unresolved",
-				CreatedAt: authTestNow, DateBasis: "import", FocalX: 0.5, FocalY: 0.5,
-				Derivatives: []catalog.GalleryDerivative{}, DerivativeNegotiation: negotiation,
+				CreatedAt: authTestNow, DateBasis: "import",
 			},
 		}},
 	}}
@@ -703,7 +687,7 @@ func TestGalleryFoldersNegotiationIsOptInAndDoesNotMutateTheServicePage(t *testi
 
 	legacy := httptest.NewRecorder()
 	handler.ServeHTTP(legacy, authenticatedRequest(http.MethodGet, path, "", false))
-	if legacy.Code != http.StatusOK || strings.Contains(legacy.Body.String(), `"derivative_negotiation"`) ||
+	if legacy.Code != http.StatusOK || !strings.Contains(legacy.Body.String(), `"previews":{}`) ||
 		strings.Contains(legacy.Body.String(), `"capture_provenance"`) || strings.Contains(legacy.Body.String(), `"captured_local"`) {
 		t.Fatalf("legacy folders status=%d body=%s", legacy.Code, legacy.Body.String())
 	}
@@ -717,16 +701,6 @@ func TestGalleryFoldersNegotiationIsOptInAndDoesNotMutateTheServicePage(t *testi
 		!strings.Contains(captureFacts.Body.String(), `"captured_local":"2026-08-04T12:34:56"`) {
 		t.Fatalf("capture facts folders status=%d calls=%d options=%+v body=%s",
 			captureFacts.Code, gallery.foldersCalls, gallery.folderOptions, captureFacts.Body.String())
-	}
-
-	request := authenticatedRequest(http.MethodGet, path, "", false)
-	request.Header.Set(derivativeNegotiationHeader, "3")
-	negotiated := httptest.NewRecorder()
-	handler.ServeHTTP(negotiated, request)
-	if negotiated.Code != http.StatusOK || gallery.foldersCalls != 3 ||
-		!strings.Contains(negotiated.Body.String(), `"derivative_negotiation":{"policy_version":3,"catalogue_formats":["jpeg"],"browsing_formats":["avif","jpeg"]}`) ||
-		gallery.foldersPage.Entries[0].Item.DerivativeNegotiation != negotiation {
-		t.Fatalf("negotiated folders status=%d calls=%d body=%s", negotiated.Code, gallery.foldersCalls, negotiated.Body.String())
 	}
 }
 
@@ -763,22 +737,34 @@ func TestGalleryDeliverySupportsRangesAndProtectedOriginalNames(t *testing.T) {
 	gallery := &stubGalleryService{body: []byte("0123456789"), filename: "carlina łąka.jxl"}
 	handler := galleryTestHandler(t, identityService, gallery)
 
-	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/derivatives/"+authTestUUID(11), "", false)
-	request.Header.Set("Range", "bytes=2-5")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusPartialContent || response.Body.String() != "2345" ||
-		response.Header().Get("Content-Range") != "bytes 2-5/10" ||
-		response.Header().Get("Accept-Ranges") != "bytes" ||
-		response.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || !gallery.derivativeRange.Present {
-		t.Fatalf("range status=%d headers=%v body=%q request=%+v",
-			response.Code, response.Header(), response.Body.String(), gallery.derivativeRange)
+	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/original"
+	for _, test := range []struct{ asked, body, contentRange string }{
+		{"bytes=2-5", "2345", "bytes 2-5/10"},
+		{"bytes=7-", "789", "bytes 7-9/10"},
+		{"bytes=-3", "789", "bytes 7-9/10"},
+	} {
+		request := authenticatedRequest(http.MethodGet, path, "", false)
+		request.Header.Set("Range", test.asked)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusPartialContent || response.Body.String() != test.body ||
+			response.Header().Get("Content-Range") != test.contentRange ||
+			response.Header().Get("Content-Length") != strconv.Itoa(len(test.body)) ||
+			response.Header().Get("Accept-Ranges") != "bytes" ||
+			response.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+			t.Fatalf("%s: status=%d headers=%v body=%q", test.asked, response.Code, response.Header(), response.Body.String())
+		}
+	}
+	unchanged := authenticatedRequest(http.MethodGet, path, "", false)
+	unchanged.Header.Set("If-None-Match", `"sha256-`+strings.Repeat("a", 64)+`"`)
+	notModified := httptest.NewRecorder()
+	handler.ServeHTTP(notModified, unchanged)
+	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
+		t.Fatalf("unchanged original: status=%d body=%q", notModified.Code, notModified.Body.String())
 	}
 
 	original := httptest.NewRecorder()
-	handler.ServeHTTP(original, authenticatedRequest(http.MethodHead,
-		"/api/v1/gallery/assets/"+authTestUUID(12)+"/original", "", false))
+	handler.ServeHTTP(original, authenticatedRequest(http.MethodHead, path, "", false))
 	if original.Code != http.StatusOK || original.Body.Len() != 0 ||
 		!strings.HasPrefix(original.Header().Get("Content-Disposition"), "attachment;") ||
 		!strings.Contains(original.Header().Get("Content-Disposition"), "filename*") ||
@@ -788,114 +774,6 @@ func TestGalleryDeliverySupportsRangesAndProtectedOriginalNames(t *testing.T) {
 	}
 	if got := original.Header().Get("Content-Type"); got != "image/jxl" {
 		t.Fatalf("original Content-Type = %q, want image/jxl", got)
-	}
-}
-
-func TestGalleryDerivativeAuthorizationSeparatesHeadersAndStoreOpen(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name          string
-		rangeHeader   string
-		status        int
-		body          string
-		contentLength string
-		contentRange  string
-	}{
-		{name: "full", status: http.StatusOK, body: "0123456789", contentLength: "10"},
-		{name: "range", rangeHeader: "bytes=2-5", status: http.StatusPartialContent, body: "2345", contentLength: "4", contentRange: "bytes 2-5/10"},
-		{name: "open ended", rangeHeader: "bytes=7-", status: http.StatusPartialContent, body: "789", contentLength: "3", contentRange: "bytes 7-9/10"},
-		{name: "suffix", rangeHeader: "bytes=-3", status: http.StatusPartialContent, body: "789", contentLength: "3", contentRange: "bytes 7-9/10"},
-	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			gallery := &stubGalleryService{body: []byte("0123456789")}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			request := authenticatedRequest(http.MethodGet, "/api/v1/gallery/derivatives/"+authTestUUID(15), "", false)
-			if test.rangeHeader != "" {
-				request.Header.Set("Range", test.rangeHeader)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != test.status || response.Body.String() != test.body ||
-				response.Header().Get("Content-Length") != test.contentLength ||
-				response.Header().Get("Content-Range") != test.contentRange ||
-				gallery.derivativeAuthorizeCalls != 1 || gallery.derivativeOpenCalls != 1 {
-				t.Fatalf("status=%d body=%q headers=%v authorize=%d open=%d", response.Code,
-					response.Body.String(), response.Header(), gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
-			}
-		})
-	}
-
-	gallery := &stubGalleryService{body: []byte("0123456789")}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/derivatives/" + authTestUUID(16)
-	head := httptest.NewRecorder()
-	handler.ServeHTTP(head, authenticatedRequest(http.MethodHead, path, "", false))
-	conditionalRequest := authenticatedRequest(http.MethodGet, path, "", false)
-	conditionalRequest.Header.Set("If-None-Match", `"sha256-`+strings.Repeat("a", 64)+`"`)
-	conditional := httptest.NewRecorder()
-	handler.ServeHTTP(conditional, conditionalRequest)
-	if head.Code != http.StatusOK || head.Body.Len() != 0 || conditional.Code != http.StatusNotModified || conditional.Body.Len() != 0 ||
-		gallery.derivativeAuthorizeCalls != 2 || gallery.derivativeOpenCalls != 0 {
-		t.Fatalf("head=(%d,%q) conditional=(%d,%q) authorize=%d open=%d", head.Code, head.Body.String(),
-			conditional.Code, conditional.Body.String(), gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
-	}
-}
-
-func TestGalleryPreviewIsNotOpenedWithoutAccess(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{body: []byte("0123456789")}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/derivatives/" + authTestUUID(17)
-	signedOut := httptest.NewRecorder()
-	handler.ServeHTTP(signedOut, httptest.NewRequest(http.MethodGet, path, nil))
-	if signedOut.Code != http.StatusUnauthorized || gallery.derivativeAuthorizeCalls != 0 || gallery.derivativeOpenCalls != 0 {
-		t.Fatalf("signed out: status=%d authorize=%d open=%d", signedOut.Code,
-			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
-	}
-
-	gallery.derivativeAuthorizeErr = catalog.ErrNotFound
-	refused := httptest.NewRecorder()
-	handler.ServeHTTP(refused, authenticatedRequest(http.MethodGet, path, "", false))
-	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), `"gallery_object_not_found"`) ||
-		gallery.derivativeAuthorizeCalls != 1 || gallery.derivativeOpenCalls != 0 {
-		t.Fatalf("refused: status=%d body=%s authorize=%d open=%d", refused.Code, refused.Body.String(),
-			gallery.derivativeAuthorizeCalls, gallery.derivativeOpenCalls)
-	}
-}
-
-func TestGalleryMissingPreviewFileIsNotFoundAndLoggedOnce(t *testing.T) {
-	t.Parallel()
-
-	var log bytes.Buffer
-	gallery := &stubGalleryService{
-		body:              []byte("0123456789"),
-		derivativeOpenErr: fmt.Errorf("open /private/previews/one.jpg: %w", storage.ErrObjectNotFound),
-	}
-	handler := New(Dependencies{
-		Identity: authenticatedStub(identity.SystemRoleUser), Gallery: gallery,
-		Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: func() time.Time { return authTestNow },
-	})
-	previews := []string{authTestUUID(18), authTestUUID(19)}
-	for _, preview := range []string{previews[0], previews[0], previews[1]} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/gallery/derivatives/"+preview, "", false))
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"preview_file_missing"`) ||
-			response.Header().Get("ETag") != "" || strings.Contains(response.Body.String(), "/private/") {
-			t.Fatalf("status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
-		}
-	}
-	if strings.Contains(log.String(), "/private/") {
-		t.Fatalf("the log contains a path: %s", log.String())
-	}
-	for _, preview := range previews {
-		if count := strings.Count(log.String(), "preview_id="+preview); count != 1 {
-			t.Fatalf("missing preview reported %d times, want once: %s", count, log.String())
-		}
 	}
 }
 
@@ -982,11 +860,7 @@ func TestGalleryDownloadOptionsRequiresMembershipProjectionAndStrictAssetID(t *t
 	gallery := &stubGalleryService{downloadOptions: catalog.DownloadOptions{
 		AssetID: authTestUUID(12), RevisionID: authTestUUID(13), Filename: "carlina łąka.nef",
 		MediaType: "image/x-carlina-nef", Bytes: 123456789, Width: 6048, Height: 4024,
-		RangeSupported: true, DerivativeDownloadsState: "available",
-		Derivatives: []catalog.DerivativeDownloadChoice{{
-			Purpose: "review_size", Recipe: "lightbox", Format: "avif", MediaType: "image/avif", State: "ready",
-			Width: 1440, Height: 960, Bytes: 1234, URL: "/api/v1/gallery/derivatives/" + authTestUUID(14),
-		}},
+		RangeSupported: true,
 	}}
 	handler := galleryTestHandler(t, identityService, gallery)
 	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/download-options"
@@ -1010,12 +884,12 @@ func TestGalleryDownloadOptionsRequiresMembershipProjectionAndStrictAssetID(t *t
 	if err := json.Unmarshal(response.Body.Bytes(), &projection); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported", "derivative_downloads_state", "derivatives"} {
+	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported"} {
 		if _, exists := projection[key]; !exists {
 			t.Errorf("download options omitted %q: %s", key, response.Body.String())
 		}
 	}
-	if len(projection) != 10 || strings.Contains(response.Body.String(), "object_key") ||
+	if len(projection) != 8 || strings.Contains(response.Body.String(), "object_key") ||
 		strings.Contains(response.Body.String(), "source_path") || strings.Contains(response.Body.String(), "storage") ||
 		strings.Contains(response.Body.String(), "binding_id") || strings.Contains(response.Body.String(), "job_id") {
 		t.Fatalf("download options leaked an unsafe field: %s", response.Body.String())
@@ -1054,71 +928,6 @@ func TestGalleryDownloadOptionsClosesAuthorizationAndInternalErrors(t *testing.T
 				t.Fatalf("download options status=%d body=%s", response.Code, response.Body.String())
 			}
 		})
-	}
-}
-
-func TestGalleryDerivativeRequestRequiresCSRFAndReturnsPendingState(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{requestResult: catalog.DerivativeRequestResult{
-		AssetID: authTestUUID(12), RevisionID: authTestUUID(13), Recipe: "lightbox", Created: true,
-		Items: []catalog.DerivativeRequestItem{{Format: "jxl", MediaType: "image/jxl", State: "queued"}},
-	}}
-	handler := galleryTestHandler(t, identityService, gallery)
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/derivatives"
-	body := `{"recipe":"lightbox","formats":["jxl"],"intent":"pregenerate"}`
-
-	denied := httptest.NewRecorder()
-	handler.ServeHTTP(denied, authenticatedRequest(http.MethodPost, path, body, false))
-	if denied.Code != http.StatusForbidden || gallery.requestCalls != 0 {
-		t.Fatalf("without CSRF status=%d calls=%d", denied.Code, gallery.requestCalls)
-	}
-
-	accepted := httptest.NewRecorder()
-	acceptedRequest := authenticatedRequest(http.MethodPost, path, body, true)
-	acceptedRequest.Header.Set(derivativeNegotiationHeader, "3")
-	handler.ServeHTTP(accepted, acceptedRequest)
-	if accepted.Code != http.StatusAccepted || accepted.Header().Get("Retry-After") != "1" ||
-		gallery.requestCalls != 1 || gallery.requestAssetID != authTestUUID(12) ||
-		gallery.derivativeRequest.Recipe != "lightbox" || len(gallery.derivativeRequest.Formats) != 1 ||
-		gallery.derivativeRequest.Intent == nil || *gallery.derivativeRequest.Intent != "pregenerate" ||
-		gallery.derivativeRequest.ClientNegotiationVersion != 3 {
-		t.Fatalf("request status=%d retry=%q calls=%d asset=%s input=%+v body=%s",
-			accepted.Code, accepted.Header().Get("Retry-After"), gallery.requestCalls,
-			gallery.requestAssetID, gallery.derivativeRequest, accepted.Body.String())
-	}
-}
-
-func TestGalleryDerivativeRequestIntentWireIsUnambiguous(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{requestResult: catalog.DerivativeRequestResult{
-		AssetID: authTestUUID(12), RevisionID: authTestUUID(13), Recipe: "lightbox",
-		Items: []catalog.DerivativeRequestItem{{Format: "jpeg", MediaType: "image/jpeg", State: "ready"}},
-	}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/derivatives"
-	for _, body := range []string{
-		`{"recipe":"lightbox","formats":["jpeg"],"intent":null}`,
-		`{"recipe":"lightbox","formats":["jpeg"],"intent":false}`,
-		`{"recipe":"lightbox","formats":["jpeg"],"intent":"pregenerate","intent":"visible"}`,
-	} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, path, body, true))
-		if response.Code != http.StatusBadRequest || gallery.requestCalls != 0 ||
-			!strings.Contains(response.Body.String(), "invalid_json") || strings.Contains(response.Body.String(), `"intent"`) {
-			t.Fatalf("invalid intent body=%s status=%d calls=%d response=%s",
-				body, response.Code, gallery.requestCalls, response.Body.String())
-		}
-	}
-
-	omitted := httptest.NewRecorder()
-	handler.ServeHTTP(omitted, authenticatedRequest(http.MethodPost, path,
-		`{"recipe":"lightbox","formats":["jpeg"]}`, true))
-	if omitted.Code != http.StatusOK || gallery.requestCalls != 1 || gallery.derivativeRequest.Intent != nil {
-		t.Fatalf("omitted intent status=%d calls=%d request=%+v body=%s",
-			omitted.Code, gallery.requestCalls, gallery.derivativeRequest, omitted.Body.String())
 	}
 }
 
@@ -1356,59 +1165,53 @@ func TestGalleryDeliveryRejectsMalformedRangeWithoutInventingLength(t *testing.T
 	gallery := &stubGalleryService{body: []byte("0123456789")}
 	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
 	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/derivatives/"+authTestUUID(14), "", false)
+		"/api/v1/gallery/assets/"+authTestUUID(14)+"/original", "", false)
 	request.Header.Set("Range", "bytes=0-1,4-5")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusRequestedRangeNotSatisfiable ||
-		response.Header().Get("Content-Range") != "" || gallery.derivativeRange.Present {
-		t.Fatalf("invalid range status=%d content-range=%q request=%+v body=%s",
-			response.Code, response.Header().Get("Content-Range"), gallery.derivativeRange, response.Body.String())
+		response.Header().Get("Content-Range") != "" {
+		t.Fatalf("invalid range status=%d content-range=%q body=%s",
+			response.Code, response.Header().Get("Content-Range"), response.Body.String())
 	}
 }
 
 type stubGalleryService struct {
-	page                     catalog.TimelinePage
-	timelineErr              error
-	foldersPage              catalog.FolderPage
-	foldersErr               error
-	body                     []byte
-	filename                 string
-	mediaType                string
-	timelineCalls            int
-	timelineUserID           string
-	timelineOptions          catalog.TimelineOptions
-	foldersCalls             int
-	foldersUserID            string
-	folderOptions            catalog.FolderOptions
-	derivativeRange          catalog.ByteRange
-	derivativeAuthorizeCalls int
-	derivativeOpenCalls      int
-	derivativeAuthorizeErr   error
-	derivativeOpenErr        error
-	originalRevisionCalls    int
-	originalRevisionID       string
-	downloadOptions          catalog.DownloadOptions
-	downloadOptionsErr       error
-	downloadOptionsCalls     int
-	downloadOptionsUserID    string
-	downloadOptionsAssetID   string
-	requestResult            catalog.DerivativeRequestResult
-	requestCalls             int
-	requestAssetID           string
-	derivativeRequest        catalog.DerivativeRequest
-	deepZoomInfo             catalog.DeepZoomInfo
-	deepZoomReclaim          catalog.DeepZoomReclaimResult
-	deepZoomPrepareErr       error
-	deepZoomReclaimErr       error
-	deepZoomInfoErr          error
-	deepZoomPrepareCalls     int
-	deepZoomReclaimCalls     int
-	deepZoomInfoCalls        int
-	deepZoomTileCalls        int
-	deepZoomAssetID          string
-	deepZoomTileRequest      catalog.DeepZoomIIIFRequest
-	deepZoomTileErr          error
+	// Methods that a test does not need.
+	catalog.GalleryService
+
+	page                   catalog.TimelinePage
+	timelineErr            error
+	foldersPage            catalog.FolderPage
+	foldersErr             error
+	body                   []byte
+	filename               string
+	mediaType              string
+	timelineCalls          int
+	timelineUserID         string
+	timelineOptions        catalog.TimelineOptions
+	foldersCalls           int
+	foldersUserID          string
+	folderOptions          catalog.FolderOptions
+	originalRevisionCalls  int
+	originalRevisionID     string
+	downloadOptions        catalog.DownloadOptions
+	downloadOptionsErr     error
+	downloadOptionsCalls   int
+	downloadOptionsUserID  string
+	downloadOptionsAssetID string
+	deepZoomInfo           catalog.DeepZoomInfo
+	deepZoomReclaim        catalog.DeepZoomReclaimResult
+	deepZoomPrepareErr     error
+	deepZoomReclaimErr     error
+	deepZoomInfoErr        error
+	deepZoomPrepareCalls   int
+	deepZoomReclaimCalls   int
+	deepZoomInfoCalls      int
+	deepZoomTileCalls      int
+	deepZoomAssetID        string
+	deepZoomTileRequest    catalog.DeepZoomIIIFRequest
+	deepZoomTileErr        error
 }
 
 func (service *stubGalleryService) Timeline(_ context.Context, userID string, options catalog.TimelineOptions) (catalog.TimelinePage, error) {
@@ -1423,51 +1226,6 @@ func (service *stubGalleryService) Folders(_ context.Context, userID string, opt
 	service.foldersUserID = userID
 	service.folderOptions = options
 	return service.foldersPage, service.foldersErr
-}
-
-func (service *stubGalleryService) RequestDerivatives(_ context.Context, _ string, assetID string,
-	request catalog.DerivativeRequest,
-) (catalog.DerivativeRequestResult, error) {
-	service.requestCalls++
-	service.requestAssetID = assetID
-	service.derivativeRequest = request
-	return service.requestResult, nil
-}
-
-func (service *stubGalleryService) AuthorizeDerivative(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.DerivativeAuthorization, error) {
-	service.derivativeAuthorizeCalls++
-	service.derivativeRange = requested
-	if service.derivativeAuthorizeErr != nil {
-		return catalog.DerivativeAuthorization{}, service.derivativeAuthorizeErr
-	}
-	delivery := service.delivery(requested, false)
-	return catalog.DerivativeAuthorization{
-		MediaType: delivery.MediaType,
-		SHA256:    delivery.SHA256,
-		Bytes:     delivery.Bytes,
-		Offset:    delivery.Offset,
-		Length:    delivery.Length,
-	}, nil
-}
-
-func (service *stubGalleryService) OpenDerivative(_ context.Context, authorization catalog.DerivativeAuthorization) (catalog.Delivery, error) {
-	service.derivativeOpenCalls++
-	if service.derivativeOpenErr != nil {
-		return catalog.Delivery{}, service.derivativeOpenErr
-	}
-	delivery := service.delivery(catalog.ByteRange{}, false)
-	start := authorization.Offset
-	end := start + authorization.Length
-	if start < 0 || end < start || end > int64(len(service.body)) {
-		return catalog.Delivery{}, errors.New("stub derivative authorization is invalid")
-	}
-	delivery.Reader = io.NopCloser(bytes.NewReader(service.body[start:end]))
-	delivery.MediaType = authorization.MediaType
-	delivery.SHA256 = authorization.SHA256
-	delivery.Bytes = authorization.Bytes
-	delivery.Offset = authorization.Offset
-	delivery.Length = authorization.Length
-	return delivery, nil
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {

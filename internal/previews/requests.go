@@ -46,7 +46,7 @@ type jobPayload struct {
 // does for each of them. A photo that is missing in the answer has no previews,
 // for example because it is in the trash. A photo whose previews could not be
 // made stays failed until MakeAgain or RetryFailed is called.
-func (repository *Repository) Request(
+func Request(
 	ctx context.Context, transaction pgx.Tx, assetIDs []string, large bool, priority int16,
 ) (map[string]State, error) {
 	return request(ctx, transaction, assetIDs, jobPayload{Large: large}, priority, false)
@@ -54,7 +54,7 @@ func (repository *Repository) Request(
 
 // MakeAgain asks for new previews of photos that already have some, and gives
 // photos whose previews could not be made another chance.
-func (repository *Repository) MakeAgain(ctx context.Context, transaction pgx.Tx, assetIDs []string) (map[string]State, error) {
+func MakeAgain(ctx context.Context, transaction pgx.Tx, assetIDs []string) (map[string]State, error) {
 	return request(ctx, transaction, assetIDs, jobPayload{Again: true}, PriorityOpen, true)
 }
 

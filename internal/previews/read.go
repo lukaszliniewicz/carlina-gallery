@@ -12,40 +12,48 @@ import (
 
 // Preview is what a page needs to show a picture.
 type Preview struct {
-	ID     string
-	Width  int
-	Height int
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
-// Set holds the finished previews of one photo. A missing one is nil.
+// Set holds the finished previews of one photo.
 type Set struct {
-	Small  *Preview
-	Medium *Preview
-	Large  *Preview
+	Small  *Preview `json:"small,omitempty"`
+	Medium *Preview `json:"medium,omitempty"`
+	Large  *Preview `json:"large,omitempty"`
+	// Failed says that the last attempt to make previews was given up.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // ForRevisions returns the previews of photos that the caller may show. A
 // revision without any is missing in the answer.
-func (repository *Repository) ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string) (map[string]Set, error) {
+func ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string) (map[string]Set, error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT revision_id::text, size, preview_id::text, width, height
-		FROM carlina.previews WHERE revision_id = ANY($1::uuid[])`, revisionIDs)
+		FROM carlina.previews WHERE revision_id = ANY($1::uuid[])
+		UNION ALL
+		SELECT revision.revision_id::text, 'failed', '', 0, 0
+		FROM carlina.asset_revisions AS revision
+		JOIN carlina.jobs AS job ON job.idempotency_key = 'preview:' || revision.asset_id
+		WHERE revision.revision_id = ANY($1::uuid[]) AND job.state = 'dead' AND job.finished_at > revision.created_at`, revisionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read previews: %w", err)
 	}
 	sets := make(map[string]Set, len(revisionIDs))
-	var revisionID string
-	var size media.PreviewSize
+	var revisionID, size string
 	var preview Preview
 	if _, err := pgx.ForEachRow(rows, []any{&revisionID, &size, &preview.ID, &preview.Width, &preview.Height}, func() error {
 		found, set := preview, sets[revisionID]
 		switch size {
-		case media.PreviewSmall:
+		case string(media.PreviewSmall):
 			set.Small = &found
-		case media.PreviewMedium:
+		case string(media.PreviewMedium):
 			set.Medium = &found
-		case media.PreviewLarge:
+		case string(media.PreviewLarge):
 			set.Large = &found
+		default:
+			set.Failed = true
 		}
 		sets[revisionID] = set
 		return nil
@@ -119,7 +127,7 @@ func (repository *Repository) MissingFile(ctx context.Context, previewID string)
 
 // Forget removes the previews of photos that are about to be purged. The
 // caller holds the locks on the photos.
-func (repository *Repository) Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 	// A job that is still in the queue finds no photo and ends. One that failed
 	// would wait for a second chance for ever.
 	if _, err := transaction.Exec(ctx, `

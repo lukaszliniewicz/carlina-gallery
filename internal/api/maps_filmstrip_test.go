@@ -23,7 +23,7 @@ func TestMapFilmstripIsActorBoundReadOnlyAndPrivate(t *testing.T) {
 	featureID := "photo:" + authTestUUID(11) + ":1"
 	resolver := &stubFilmstripMapAccess{scope: places.Scope{CacheKey: "scope", UserID: identityService.session.User.ID, Libraries: []places.LibraryAccess{{LibraryID: authTestUUID(12), Precision: places.PrecisionExact}}}}
 	service := &stubFilmstripService{frontier: places.Filmstrip{Kind: "points", ReleasedCount: 1, Members: []places.FilmstripMember{{FeatureID: featureID, AssetID: authTestUUID(11), RevisionID: authTestUUID(13), LibraryID: authTestUUID(12)}}}}
-	catalogue := &stubFilmstripCatalog{items: []catalog.TimelineItem{{AssetID: authTestUUID(11), RevisionID: authTestUUID(13), LibraryID: authTestUUID(12), Filename: "private.jpg", Derivatives: []catalog.GalleryDerivative{}}}}
+	catalogue := &stubFilmstripCatalog{items: []catalog.TimelineItem{{AssetID: authTestUUID(11), RevisionID: authTestUUID(13), LibraryID: authTestUUID(12), Filename: "private.jpg"}}}
 	handler := New(Dependencies{
 		Config: config.Config{Environment: "test", WebDirectory: t.TempDir()}, Identity: identityService, MapAccess: resolver,
 		PlacesFilmstrip: service, PlacesFilmstripPool: stubFilmstripPool{}, PlacesFilmstripCatalog: catalogue,

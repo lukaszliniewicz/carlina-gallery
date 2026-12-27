@@ -32,7 +32,7 @@ type AlbumItemSource struct {
 //
 // This function intentionally does not commit or lock. Album membership and
 // ordinal/cursor handling belong to internal/albums. The effective capture
-// selector is shared with Timeline/Folders, and derivatives are hydrated only
+// selector is shared with Timeline/Folders, and previews are added only
 // after the same current asset/revision/source projection has been selected.
 func LoadCurrentTimelineItems(ctx context.Context, transaction pgx.Tx, actorUserID string, sources []AlbumItemSource) ([]TimelineItem, error) {
 	if transaction == nil {
@@ -82,7 +82,6 @@ func LoadCurrentTimelineItems(ctx context.Context, transaction pgx.Tx, actorUser
 			&capturedAt, &item.CreatedAt, &capturedLocal, &captureProvenance,
 			&captureTimezone, &capturePrecision, &captureOffset, &item.SortAt,
 			&item.DateBasis, &item.CaptureRank, &item.SortFilename,
-			&item.FocalX, &item.FocalY,
 		); err != nil {
 			return nil, fmt.Errorf("scan album item projection at source %d: %w", inputOrdinal, err)
 		}
@@ -112,13 +111,12 @@ func LoadCurrentTimelineItems(ctx context.Context, transaction pgx.Tx, actorUser
 			offset := captureOffset.Int16
 			item.CaptureOffsetMinutes = &offset
 		}
-		item.Derivatives = make([]GalleryDerivative, 0)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate album item projection: %w", err)
 	}
-	if err := loadTimelineDerivatives(ctx, transaction, items); err != nil {
+	if err := loadPreviews(ctx, transaction, items); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -146,8 +144,7 @@ WITH requested AS (
 		CASE WHEN capture_effective.captured_at IS NOT NULL THEN 'capture' ELSE 'import_fallback' END AS date_basis,
 		CASE WHEN capture_effective.captured_at IS NULL THEN 1 ELSE 0 END AS capture_rank,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
-		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key,
-		asset.focal_x, asset.focal_y
+		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key
 	FROM requested
 	JOIN carlina.assets AS asset
 	  ON asset.asset_id = requested.asset_id::uuid
@@ -179,6 +176,6 @@ WITH requested AS (
 SELECT input_ordinal, asset_id, revision_id, library_id, name, source_filename,
 	width, height, captured_at, created_at, captured_local, capture_provenance,
 	capture_timezone, precision, offset_minutes, sort_at, date_basis, capture_rank,
-	filename_sort_key, focal_x, focal_y
+	filename_sort_key
 FROM album_items
 ORDER BY input_ordinal ASC`

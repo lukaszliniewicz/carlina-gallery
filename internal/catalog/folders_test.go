@@ -482,10 +482,7 @@ func TestFolderPageJSONNeverContainsSourceManagementFields(t *testing.T) {
 			Kind: "photo", Name: "lake.jpg", Path: "/lake.jpg", Item: &TimelineItem{
 				AssetID: folderTestAsset, RevisionID: "00000000-0000-4000-8000-000000000106",
 				LibraryID: folderTestLibraryA, LibraryName: "Family", Filename: "lake.jpg",
-				Width: 1200, Height: 800, CreatedAt: now, FocalX: 0.5, FocalY: 0.5, Derivatives: []GalleryDerivative{},
-				DerivativeNegotiation: &DerivativeNegotiation{
-					PolicyVersion: 1, CatalogueFormats: []string{"jxl", "avif", "jpeg"}, BrowsingFormats: []string{"jxl", "avif", "jpeg"},
-				},
+				Width: 1200, Height: 800, CreatedAt: now,
 			},
 		}},
 	}
@@ -501,8 +498,7 @@ func TestFolderPageJSONNeverContainsSourceManagementFields(t *testing.T) {
 			t.Errorf("folder DTO contains forbidden field %q: %s", forbidden, document)
 		}
 	}
-	if !strings.Contains(string(document), `"source_id"`) || !strings.Contains(string(document), `"derivatives":[]`) ||
-		!strings.Contains(string(document), `"derivative_negotiation":{"policy_version":1,"catalogue_formats":["jxl","avif","jpeg"],"browsing_formats":["jxl","avif","jpeg"]}`) {
+	if !strings.Contains(string(document), `"source_id"`) || !strings.Contains(string(document), `"previews":{}`) {
 		t.Fatalf("folder DTO lost allowed safe projections: %s", document)
 	}
 }

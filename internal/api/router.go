@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,6 +66,7 @@ type Dependencies struct {
 	Nextcloud               nextcloud.Service
 	NextcloudSettings       NextcloudSettings
 	ImportSettings          ImportSettings
+	PreviewSettings         PreviewSettings
 	Sources                 source.Service
 	Gallery                 catalog.GalleryService
 	SemanticSearch          search.QueryService
@@ -82,7 +82,6 @@ type Dependencies struct {
 	LocationAuthority       locationauthority.Service
 	CandidateBackfill       catalog.CandidateBackfillService
 	BackgroundPregeneration catalog.BackgroundPregenerationService
-	ReviewPregeneration     catalog.ReviewPregenerationService
 	Tags                    tags.Service
 	Albums                  albums.Service
 	SmartAlbums             smartalbums.Service
@@ -95,8 +94,6 @@ type Dependencies struct {
 	SourceMutation          sourcemutation.Service
 	Logger                  *slog.Logger
 	Now                     func() time.Time
-
-	missingPreviews *sync.Map // previews without a file that the log already names
 }
 
 // PlacesResultScopeResolver is the transaction-bound authorization half of a
@@ -150,7 +147,6 @@ func New(dependencies Dependencies) http.Handler {
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
 	}
-	dependencies.missingPreviews = new(sync.Map)
 	if dependencies.MapAccess == nil && dependencies.Identity != nil {
 		dependencies.MapAccess = dependencies.Identity
 	}
@@ -220,6 +216,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerSourceSelectionActivationRoutes(mux, dependencies)
 	registerAnalysisProcessingEligibilityRoute(mux, dependencies)
 	registerGalleryRoutes(mux, dependencies)
+	registerPreviewRoutes(mux, dependencies)
 	registerSearchResultRoutes(mux, dependencies)
 	registerSemanticSearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
@@ -229,7 +226,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerLocationAuthorityRoutes(mux, dependencies)
 	registerCandidateBackfillRoutes(mux, dependencies)
 	registerBackgroundPregenerationRoutes(mux, dependencies)
-	registerReviewPregenerationRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)
 	registerAnalysisRoutes(mux, dependencies)
 	registerGalleryAnalysisRoute(mux, dependencies)

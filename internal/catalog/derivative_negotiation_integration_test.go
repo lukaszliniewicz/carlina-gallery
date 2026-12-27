@@ -20,7 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
-func TestBrowserDerivativeNegotiationProjectsMixedPoliciesAndRejectsV3RequestsBeforeScheduling(t *testing.T) {
+func TestBrowserRejectsV3RequestsBeforeScheduling(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -39,7 +39,6 @@ func TestBrowserDerivativeNegotiationProjectsMixedPoliciesAndRejectsV3RequestsBe
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	legacyLibraryID := insertBrowserNegotiationLegacyLibrary(t, ctx, pool, fixture.UserID, fixture.LibraryID, suffix)
 	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
@@ -48,27 +47,6 @@ func TestBrowserDerivativeNegotiationProjectsMixedPoliciesAndRejectsV3RequestsBe
 	v3PolicyID := ensureBrowserNegotiationV3Policy(t, ctx, pool)
 	if err := testsupport.SetLibraryPolicyWithMigrationBinding(ctx, pool, fixture.LibraryID, v3PolicyID); err != nil {
 		t.Fatal(err)
-	}
-
-	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range page.Items {
-		switch item.LibraryID {
-		case fixture.LibraryID:
-			if item.DerivativeNegotiation == nil || item.DerivativeNegotiation.PolicyVersion != derivativepolicy.Version ||
-				!sameNegotiatedFormats(item.DerivativeNegotiation.CatalogueFormats, []string{"avif", "jpeg"}) ||
-				!sameNegotiatedFormats(item.DerivativeNegotiation.BrowsingFormats, []string{"avif", "jpeg"}) {
-				t.Fatalf("v3 timeline negotiation for %s = %+v", item.AssetID, item.DerivativeNegotiation)
-			}
-		case legacyLibraryID:
-			if item.DerivativeNegotiation != nil {
-				t.Fatalf("pending historical v1 timeline negotiation for %s = %+v", item.AssetID, item.DerivativeNegotiation)
-			}
-		default:
-			t.Fatalf("timeline returned unexpected library %s", item.LibraryID)
-		}
 	}
 
 	before := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID)
@@ -194,37 +172,6 @@ func TestBrowserDerivativeNegotiationProjectsMixedPoliciesAndRejectsV3RequestsBe
 	if got := derivativeRevisionAttemptCount(t, ctx, pool, fixture.SourceRevisionID); got != before+3 {
 		t.Fatalf("v3 dependency attempts = %d, want %d", got, before+3)
 	}
-}
-
-func insertBrowserNegotiationLegacyLibrary(t *testing.T, ctx context.Context, pool *pgxpool.Pool, userID, sourceLibraryID, suffix string) string {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	var storeID, libraryID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT original_store_id::text FROM carlina.libraries WHERE library_id = $1::uuid
-	`, sourceLibraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"catalog.negotiation.legacy."+suffix, "Catalog negotiation legacy "+suffix, storeID, storeID, ""); insertErr != nil {
-		t.Fatal(insertErr)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by)
-		VALUES ($1::uuid, $2::uuid, 'viewer', $2::uuid)
-	`, libraryID, userID); err != nil {
-		t.Fatal(err)
-	}
-	insertCatalogVisibilityAsset(t, ctx, transaction, libraryID, storeID, "original", "negotiation-legacy-"+suffix, "legacy.jpg")
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return libraryID
 }
 
 func ensureBrowserNegotiationV3Policy(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {

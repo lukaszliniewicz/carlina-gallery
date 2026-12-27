@@ -54,10 +54,7 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 	options, err := browser.DownloadOptions(ctx, fixture.UserID, fixture.SourceAssetID)
 	if err != nil || options.AssetID != fixture.SourceAssetID || options.RevisionID != fixture.SourceRevisionID ||
 		options.Filename != "source.jpg" || options.MediaType != "image/jpeg" || options.Bytes != 128 ||
-		options.Width != 32 || options.Height != 24 || !options.RangeSupported ||
-		(options.DerivativeDownloadsState != "available" && options.DerivativeDownloadsState != "unavailable") ||
-		(options.DerivativeDownloadsState == "available" && len(options.Derivatives) == 0) ||
-		(options.DerivativeDownloadsState == "unavailable" && len(options.Derivatives) != 0) {
+		options.Width != 32 || options.Height != 24 || !options.RangeSupported {
 		t.Fatalf("DownloadOptions(member) = %+v, %v", options, err)
 	}
 	serializedOptions, err := json.Marshal(options)
@@ -68,12 +65,12 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 	if err := json.Unmarshal(serializedOptions, &optionFields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported", "derivative_downloads_state", "derivatives"} {
+	for _, key := range []string{"asset_id", "revision_id", "filename", "media_type", "bytes", "width", "height", "range_supported"} {
 		if _, exists := optionFields[key]; !exists {
 			t.Errorf("download options omitted %q: %s", key, serializedOptions)
 		}
 	}
-	if len(optionFields) != 10 || strings.Contains(string(serializedOptions), "/Photos/") ||
+	if len(optionFields) != 8 || strings.Contains(string(serializedOptions), "/Photos/") ||
 		strings.Contains(string(serializedOptions), "object_key") || strings.Contains(string(serializedOptions), "backend_key") {
 		t.Fatalf("download options projection leaked unsafe storage or source facts: %s", serializedOptions)
 	}

@@ -24,7 +24,7 @@ func TestPlacesResultCreateAndTimelineAreActorBoundAndSafe(t *testing.T) {
 		created: places.ResultScope{ID: authTestUUID(90), ExpiresAt: authTestNow.Add(5 * time.Minute)},
 		page: catalog.TimelinePage{Items: []catalog.TimelineItem{{
 			AssetID: authTestUUID(91), RevisionID: authTestUUID(92), Filename: "safe.jpg",
-			CapturedLocal: "2026-08-04T10:00:00", DerivativeNegotiation: &catalog.DerivativeNegotiation{PolicyVersion: 3},
+			CapturedLocal: "2026-08-04T10:00:00",
 		}}, Sort: "filename_ascending"},
 	}
 	handler := placesResultTestHandler(t, identityService, service)
@@ -54,7 +54,7 @@ func TestPlacesResultCreateAndTimelineAreActorBoundAndSafe(t *testing.T) {
 		service.timelineResultID != authTestUUID(90) || service.timelineOptions.Limit != 7 || service.timelineOptions.Sort != "capture_newest" || service.timelineOptions.Location != "" {
 		t.Fatalf("timeline actor=%+v result=%q options=%+v", service.timelineActor, service.timelineResultID, service.timelineOptions)
 	}
-	if strings.Contains(response.Body.String(), "captured_local") || strings.Contains(response.Body.String(), "derivative_negotiation") {
+	if strings.Contains(response.Body.String(), "captured_local") {
 		t.Fatalf("default safe timeline projection leaked negotiated fields: %s", response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"sort":"filename_ascending"`) {

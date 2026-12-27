@@ -147,7 +147,7 @@ func TestAlbumRoutesNegotiateSafeCoverProjectionWithoutChangingV1(t *testing.T) 
 	libraryID, albumID, assetID, revisionID := authTestUUID(40), authTestUUID(41), authTestUUID(42), authTestUUID(43)
 	cover := catalog.TimelineItem{
 		AssetID: assetID, RevisionID: revisionID, LibraryID: libraryID, Filename: "cover.jpg",
-		Width: 1200, Height: 800, DateBasis: "capture", Derivatives: []catalog.GalleryDerivative{},
+		Width: 1200, Height: 800, DateBasis: "capture",
 	}
 	service := &stubAlbumsService{
 		page: albums.AlbumPage{LibraryGeneration: 4, Albums: []albums.Album{{ID: albumID, LibraryID: libraryID, Name: "Trips", Generation: 2, Cover: &cover}}},

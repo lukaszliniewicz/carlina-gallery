@@ -25,6 +25,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -297,6 +298,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			MaximumConcurrentJobs: parallelImageJobs,
 			DerivativeTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
+			Previews: previews.New(pool, jobRepository), PreviewRenderer: transformer,
 			MaximumDecodeBytes:         imageMemoryBytes,
 			MaximumSourcePixels:        maximumImagePixels,
 			MaximumSourceDimension:     maximumImageSide,
@@ -307,7 +309,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	finishStartup(observability.OK)
-	return runMediaWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+	return runMediaWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout, stderr)
 }
 
 func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
@@ -469,10 +471,11 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 
 type mediaWorkerBatchRunner interface {
 	RunOnce(context.Context, int) (workers.MediaSummary, error)
+	MaintainPreviews(context.Context) error
 }
 
 func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, maximumJobs int, watch bool,
-	pollInterval time.Duration, jsonOutput bool, stdout io.Writer) error {
+	pollInterval time.Duration, jsonOutput bool, stdout, stderr io.Writer) error {
 	for {
 		summary, err := worker.RunOnce(ctx, maximumJobs)
 		if err != nil {
@@ -501,6 +504,9 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 		}
 		if summary.Claimed >= maximumJobs {
 			continue
+		}
+		if err := worker.MaintainPreviews(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "the upkeep of previews failed: %v\n", err) //nolint:errcheck
 		}
 		if !waitForWorkerPoll(ctx, pollInterval) {
 			return nil

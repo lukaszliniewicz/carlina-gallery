@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 var inspectionCodePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
@@ -252,17 +253,8 @@ func (repository *Repository) CompleteInspection(
 		target.RevisionID, inspection.Version, locationPoint); err != nil {
 		return jobs.Job{}, err
 	}
-	schedulingTarget := target
-	schedulingTarget.SourceWidth = inspection.SourceWidth
-	schedulingTarget.SourceHeight = inspection.SourceHeight
-	schedulingTarget.Width = inspection.Width
-	schedulingTarget.Height = inspection.Height
-	schedulingTarget.Orientation = inspection.Orientation
-	if err := repository.enqueueAutomaticDerivatives(ctx, transaction, schedulingTarget); err != nil {
+	if _, err := previews.Request(ctx, transaction, []string{target.AssetID}, false, previews.PriorityNew); err != nil {
 		return jobs.Job{}, err
-	}
-	if err := repository.WakeBackgroundPregeneration(ctx, transaction, target.LibraryID); err != nil {
-		return jobs.Job{}, fmt.Errorf("wake background derivative pregeneration: %w", err)
 	}
 	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})
 	if err != nil {

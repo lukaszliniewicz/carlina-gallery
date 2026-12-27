@@ -171,63 +171,6 @@ func loadBrowserDerivativePolicies(ctx context.Context, transaction pgx.Tx, libr
 	return policies, nil
 }
 
-func loadTimelineDerivativeNegotiations(ctx context.Context, transaction pgx.Tx, items []TimelineItem) error {
-	if len(items) == 0 {
-		return nil
-	}
-	libraryIDs := make([]string, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		if _, exists := seen[item.LibraryID]; exists {
-			continue
-		}
-		seen[item.LibraryID] = struct{}{}
-		libraryIDs = append(libraryIDs, item.LibraryID)
-	}
-	// A library may deliberately be pending explicit activation. It remains
-	// browsable, just without policy-derived media negotiation. Restrict the
-	// policy loader to executable rows so its strict one-row-per-library
-	// contract is retained for the scheduling path.
-	rows, err := transaction.Query(ctx, `
-		SELECT library_id::text
-		FROM carlina.library_derivative_policy_executable_current
-		WHERE library_id::text = ANY($1::text[])
-	`, libraryIDs)
-	if err != nil {
-		return fmt.Errorf("list executable timeline derivative policies: %w", err)
-	}
-	executable := make([]string, 0, len(libraryIDs))
-	for rows.Next() {
-		var libraryID string
-		if err := rows.Scan(&libraryID); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan executable timeline derivative policy: %w", err)
-		}
-		executable = append(executable, libraryID)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate executable timeline derivative policies: %w", err)
-	}
-	rows.Close()
-	if len(executable) == 0 {
-		return nil
-	}
-	policies, err := loadBrowserDerivativePolicies(ctx, transaction, executable)
-	if err != nil {
-		return err
-	}
-	for index := range items {
-		policy, exists := policies[items[index].LibraryID]
-		if !exists {
-			continue
-		}
-		projection := policy.Projection
-		items[index].DerivativeNegotiation = &projection
-	}
-	return nil
-}
-
 func derivativeNegotiationProjection(negotiation derivativepolicy.BrowserDerivativeNegotiation) DerivativeNegotiation {
 	return DerivativeNegotiation{
 		PolicyVersion:    negotiation.PolicyVersion,
