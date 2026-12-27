@@ -1101,7 +1101,7 @@
   .capture-date-status.error {
     padding: 11px 13px;
     border-radius: var(--radius-sm);
-    color: #8f433c;
+    color: var(--danger);
     background: rgba(174, 102, 94, 0.12);
   }
 

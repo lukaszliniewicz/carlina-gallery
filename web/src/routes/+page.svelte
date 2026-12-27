@@ -18,7 +18,7 @@
   import AccountView from '$lib/AccountView.svelte';
   import AdminView from '$lib/AdminView.svelte';
   import RuntimeSettingsView from '$lib/RuntimeSettingsView.svelte';
-  import NextcloudOriginSettings from '$lib/NextcloudOriginSettings.svelte';
+  import NextcloudSettings from '$lib/NextcloudSettings.svelte';
   import MapSettings from '$lib/MapSettings.svelte';
   import GalleryView from '$lib/GalleryView.svelte';
   import UploadWorkspace from '$lib/UploadWorkspace.svelte';
@@ -55,7 +55,7 @@
   type Density = 'comfortable' | 'dense';
   type ServiceState = 'checking' | 'ready' | 'unavailable';
   type NavigationID = 'timeline' | 'folders' | 'albums' | 'places' | 'favourites' | 'trash';
-  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-settings';
+  type ViewID = 'timeline' | 'folders' | 'albums' | 'places' | 'trash' | 'account' | 'admin' | 'runtime-settings' | 'nextcloud-settings' | 'map-settings';
   type AuthState = 'checking' | 'setup' | 'anonymous' | 'authenticated' | 'demo';
 
   const navigation = [
@@ -166,7 +166,6 @@
   let trashViewEnabled = $state(false);
   let retentionPolicyEnabled = $state(false);
   let managedPurgeEnabled = $state(false);
-  let nextcloudOriginSettingsEnabled = $state(false);
   let uploadOpen = $state(false);
   let uploadOrigin = $state<HTMLElement | null>(null);
   let browserUploadQueue = $state<BrowserUploadQueue | null>(null);
@@ -373,10 +372,6 @@
       trashViewEnabled = publicConfig.trash_view_enabled === true;
       retentionPolicyEnabled = publicConfig.retention_policy_enabled === true;
       managedPurgeEnabled = publicConfig.managed_purge_enabled === true;
-      nextcloudOriginSettingsEnabled = publicConfig.nextcloud_origin_settings_enabled === true;
-      if (!nextcloudOriginSettingsEnabled && currentView === 'nextcloud-origins') {
-        currentView = 'timeline';
-      }
       if (!trashViewEnabled && currentView === 'trash') {
         currentView = 'timeline';
         replaceCatalogURL('timeline', catalogFilter, selectedAlbumID);
@@ -849,7 +844,7 @@
     void selectView('places');
   }
 
-  function openPrivateView(view: 'account' | 'admin' | 'runtime-settings' | 'nextcloud-origins' | 'map-settings') {
+  function openPrivateView(view: 'account' | 'admin' | 'runtime-settings' | 'nextcloud-settings' | 'map-settings') {
     // Account administration is unrelated navigation, not an explicit return
     // from the opaque Places result. Do not resurrect its prior workspace if
     // the person later opens Places from the primary rail.
@@ -1117,10 +1112,8 @@
               {#if canViewRuntimeSettings(auth.user.system_role, runtimeSettingsEnabled)}
                 <button type="button" onclick={() => openPrivateView('runtime-settings')}>AI providers</button>
               {/if}
-              {#if auth.user.system_role === 'admin' && nextcloudOriginSettingsEnabled}
-                <button type="button" onclick={() => openPrivateView('nextcloud-origins')}>Nextcloud servers</button>
-              {/if}
               {#if auth.user.system_role === 'admin'}
+                <button type="button" onclick={() => openPrivateView('nextcloud-settings')}>Nextcloud</button>
                 <button type="button" onclick={() => openPrivateView('map-settings')}>Map</button>
               {/if}
               <button type="button" onclick={signOut} disabled={logoutPending}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
@@ -1161,8 +1154,8 @@
         <AdminView {auth} />
       {:else if currentView === 'runtime-settings' && auth && canViewRuntimeSettings(auth.user.system_role, runtimeSettingsEnabled)}
         <RuntimeSettingsView {auth} {runtimeSettingsEnabled} onopenlibraries={() => openPrivateView('account')} />
-      {:else if currentView === 'nextcloud-origins' && auth && auth.user.system_role === 'admin' && nextcloudOriginSettingsEnabled}
-        <NextcloudOriginSettings {auth} {nextcloudOriginSettingsEnabled} />
+      {:else if currentView === 'nextcloud-settings' && auth?.user.system_role === 'admin'}
+        <NextcloudSettings {auth} />
       {:else if currentView === 'map-settings' && auth?.user.system_role === 'admin'}
         <MapSettings {auth} onsaved={() => (mapServerChanged = true)} />
       {:else if currentView === 'trash' && authState === 'authenticated' && auth && trashViewEnabled}

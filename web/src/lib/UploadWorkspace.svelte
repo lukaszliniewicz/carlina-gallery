@@ -375,7 +375,7 @@
   .upload-field-error { color: #b86961; }
   .upload-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 
-  .upload-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border: 1px solid rgba(143, 67, 60, 0.35); border-radius: 10px; color: #8f433c; background: rgba(143, 67, 60, 0.08); }
+  .upload-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border: 1px solid rgba(143, 67, 60, 0.35); border-radius: 10px; color: var(--danger); background: rgba(143, 67, 60, 0.08); }
   .upload-error p { margin: 0; font-size: 12px; }
 
   .upload-queue { display: grid; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }

@@ -522,7 +522,7 @@
   .selection-summary small, .rules-heading small, .selection-note, .preview-result p span, .policy-history span, .policy-history small { color: var(--ink-soft); font-size: 13px; line-height: 1.8; }
   .selection-message { margin: 0 0 20px; padding: 14px 18px; border-radius: 6px; font-size: 13px; line-height: 1.8; }
   .selection-message.success { color: var(--green); background: rgba(68, 107, 93, 0.08); }
-  .selection-message.error { color: #8f433c; background: rgba(174, 102, 94, 0.1); }
+  .selection-message.error { color: var(--danger); background: rgba(174, 102, 94, 0.1); }
   .selection-panel, .selection-form, .selection-fields { display: grid; gap: 28px; min-width: 0; }
   .selection-panel { padding: 8px 0 28px; }
   .selection-fields { margin: 0; padding: 0; border: 0; }
@@ -550,7 +550,7 @@
   .preview-counts dt { color: var(--ink-soft); font-size: 12px; }
   .preview-counts dd { margin: 10px 0 0; color: var(--ink); font-size: 22px; font-weight: 500; }
   .preview-evaluations { display: grid; gap: 12px; max-height: 320px; margin: 0; padding: 0; overflow: auto; list-style: none; }
-  .preview-evaluations li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 14px; border-left: 2px solid #8f433c; color: #8f433c; font-size: 13px; }
+  .preview-evaluations li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 14px; border-left: 2px solid var(--danger); color: var(--danger); font-size: 13px; }
   .preview-evaluations li.included { border-color: var(--green); color: var(--green); }
   .preview-evaluations span, .preview-evaluations small { overflow-wrap: anywhere; color: var(--ink-soft); }
   .preview-evaluations small { grid-column: 1 / -1; font-size: 12px; }
