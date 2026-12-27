@@ -1,0 +1,58 @@
+[Unit]
+Description=Carlina Gallery OpenCLIP embedding service (pinned offline SigLIP2 profile)
+Documentation=https://github.com/lukaszliniewicz/carlina-gallery
+After=local-fs.target
+
+[Service]
+Type=simple
+User=carlina-openclip
+Group=carlina-openclip
+WorkingDirectory=/var/lib/carlina-openclip
+Environment=HF_HUB_OFFLINE=1
+Environment=HF_HOME=/var/lib/carlina-openclip/offline-cache
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=TRANSFORMERS_OFFLINE=1
+EnvironmentFile=/etc/carlina-openclip/model.env
+# PID 1 copies this source credential into this unit's private credential
+# directory before dropping privileges. The sidecar cannot traverse /etc/carlina-gallery.
+LoadCredential=openclip-api.key:/etc/carlina-gallery/openclip-api.key
+ExecStart=/opt/carlina-openclip/venv/bin/carlina-openclip --host=127.0.0.1 --port=18096 --model=ViT-B-16-SigLIP2 --model-id=timm/ViT-B-16-SigLIP2 --preprocess-tag=webli --checkpoint=/var/lib/carlina-openclip/models/ViT-B-16-SigLIP2.safetensors --expected-sha256=d0a51069d2fa6c95b371b3bffd2a2c765c1815004798ee99f075290dbca73041 --model-config-dir=/var/lib/carlina-openclip/models/ViT-B-16-SigLIP2 --expected-model-config-sha256=${CARLINA_OPENCLIP_MODEL_CONFIG_SHA256} --api-key-file=%d/openclip-api.key --threads=4 --max-batch=4 --max-image-bytes=16777216 --max-total-image-bytes=33554432 --max-request-bytes=50331648 --max-pixels=25000000 --max-concurrent-requests=2
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=3m
+TimeoutStopSec=20s
+UMask=0027
+MemoryHigh=3800M
+MemoryMax=4G
+MemorySwapMax=0
+TasksMax=64
+
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProcSubset=all
+ProtectSystem=strict
+InaccessiblePaths=/etc/carlina-gallery /etc/carlina-openclip
+ReadOnlyPaths=/opt/carlina-openclip /var/lib/carlina-openclip
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

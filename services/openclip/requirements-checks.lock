@@ -1,0 +1,8 @@
+# CI tools; runtime dependencies remain in requirements-ubuntu-cpu.lock.
+google-auth==2.56.3
+mypy==1.20.2
+pip==26.2.2
+pip-audit==2.10.1
+pytest==9.1.1
+requests==2.34.2
+ruff==0.16.10

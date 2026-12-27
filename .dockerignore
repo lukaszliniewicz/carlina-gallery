@@ -1,0 +1,14 @@
+# Only the pinned native-stack builder and isolated database files enter context.
+**
+!dev/
+dev/**
+!dev/media.Dockerfile
+!dev/postgres.Dockerfile
+!dev/init-db.sql
+!scripts/
+scripts/**
+!scripts/build-media-stack.sh
+!scripts/carlina-vips
+!scripts/carlina-vipsheader
+!scripts/libraw-capabilities.cpp
+!scripts/vipsheader-fields.c

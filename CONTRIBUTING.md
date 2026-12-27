@@ -1,0 +1,74 @@
+# Contributing to Carlina Gallery
+
+Bug reports and ideas are welcome as
+[issues](https://github.com/lukaszliniewicz/carlina-gallery/issues), and so are
+pull requests. For anything larger than a fix, please open an issue first, so that
+we can agree on the shape before you spend an evening on it. Report
+vulnerabilities [privately](SECURITY.md).
+
+What you contribute will be under the [MIT licence](LICENSE), like the rest.
+
+## How it is built
+
+One Go program, `galleryd`, serves the web interface and the API, and runs the
+background workers. The web interface is a static SvelteKit app. PostgreSQL, with
+pgvector and PostGIS, holds the catalogue and the job queue.
+
+| Folder | What is in it |
+|---|---|
+| `cmd/galleryd` | The commands: API server, workers, migrations, checks |
+| `internal/api` | HTTP routes |
+| `internal/source`, `internal/nextcloud` | Finding and reading photos in folders and in Nextcloud |
+| `internal/catalog` | Photos, their versions, the timeline and folders |
+| `internal/workers`, `internal/media` | Background jobs, reading metadata, making previews |
+| `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
+| `internal/analysis`, `internal/mcpbridge` | Descriptions and tags by AI, and the MCP server |
+| `internal/identity` | Accounts, sessions, libraries and their members |
+| `db/migrations` | The database schema |
+| `web` | The web interface |
+| `services/openclip` | The optional local search model, in Python |
+| `dev` | The development environment and the browser checks |
+
+`internal/setupapply`, `internal/releasepack` and `deploy/systemd` belong to an
+installer that Docker Compose is about to replace. Please leave them alone.
+
+## Set up and run
+
+You need Linux on amd64 with Docker Engine and Compose, Python 3.12, and the Go
+and Node versions named in `.go-version` and `.nvmrc`. Windows and macOS are fine
+for working on the web interface and its tests.
+
+`make dev-up` builds and starts everything in containers that belong to your
+checkout, and `make dev-seed` adds a few generated pictures. It never reads your
+own settings, photos or Nextcloud account. If port 8088 is taken, choose another
+the first time: `python3 scripts/dev.py up --port 8188`.
+
+After a change to the web interface, run `make dev-web` and reload the page. After
+a change to Go code, run `make dev-up` again.
+
+## Check a change
+
+```sh
+npm --prefix web ci
+python3 -m venv var/checks && var/checks/bin/pip install -r scripts/requirements-checks.lock
+
+make check PYTHON=var/checks/bin/python   # format, analysis, and tests without a database
+make test-db                              # all Go tests, with a throwaway database in Docker
+make dev-smoke                            # everyday tasks in a real browser; needs a running dev-up
+```
+
+While you work, `scripts/test-db.sh -run Album ./internal/albums` runs a few
+database tests, and `cd web && npx vitest` those of the web interface.
+
+## Pull requests
+
+- Keep each one to a single change. CodeRabbit reviews them, and it reads at most
+  100 files at a time.
+- A fix starts with a test that fails without it.
+- Test what a person or a caller sees. A test that compares source text breaks with
+  every edit and proves little.
+- Say what you checked, and what you could not check.
+- Use only generated or freely licensed pictures in tests.
+
+[AGENTS.md](AGENTS.md) lists the rules that keep photos and private data safe. They
+apply to people as well.

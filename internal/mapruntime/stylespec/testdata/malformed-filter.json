@@ -1,0 +1,5 @@
+{
+  "version": 8,
+  "sources": { "photos": { "type": "vector", "tiles": ["https://maps.example.test/tiles/{z}/{x}/{y}.pbf"] } },
+  "layers": [{ "id": "photos", "type": "fill", "source": "photos", "source-layer": "photos", "filter": ["made-up-filter", ["get", "visible"]] }]
+}

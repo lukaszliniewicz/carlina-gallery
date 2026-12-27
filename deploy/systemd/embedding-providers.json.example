@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "generation": 1,
+  "providers": [
+    {
+      "key": "openclip-siglip2-local",
+      "kind": "openclip",
+      "display_name": "OpenCLIP SigLIP2-B on Ubuntu",
+      "endpoint": "http://127.0.0.1:18096",
+      "api_key_file": "/etc/carlina-gallery/openclip-api.key",
+      "request_timeout": "60s",
+      "max_image_bytes": 16777216,
+      "spaces": [
+        {
+          "key": "siglip2-b-webli",
+          "version": 1,
+          "display_name": "SigLIP2 ViT-B/16 WebLI (local CPU)",
+          "model_id": "timm/ViT-B-16-SigLIP2",
+          "model_revision": "sha256:3e9eb87df51fda673f6c59a3f9df4283dc208aba10eb0de1c05168eaeb9c7ba6",
+          "dimension": 768,
+          "native_dimension": 768,
+          "adapter_contract": "carlina-openclip-v1",
+          "preprocessing": {
+            "architecture": "ViT-B-16-SigLIP2",
+            "artifact_revision": "eee10eff6dd8cabae2d7f379d4e8cfcd352030aa",
+            "image_size": 224,
+            "interpolation": "bicubic",
+            "library": "open_clip_torch",
+            "library_version": "3.3.0",
+            "mean": [
+              0.5,
+              0.5,
+              0.5
+            ],
+            "output": "l2",
+            "preprocess_tag": "webli",
+            "resize_mode": "squash",
+            "std": [
+              0.5,
+              0.5,
+              0.5
+            ],
+            "tokenizer": "timm/ViT-B-16-SigLIP2"
+          },
+          "input_recipe_key": "catalogue",
+          "input_format_key": "jpeg",
+          "attestation_text": "Carlina Gallery provider attestation v1",
+          "attestation_sha256": "41c20ee47ee7ff322e4b652c9c3eea5ad37052fb8c9db1b5f894af5372dc27cf",
+          "attestation_image_sha256": "2f749ed5c955376a4e87c883da023673572d0725fe3336eb720f62bead878f07"
+        }
+      ]
+    },
+    {
+      "key": "vertex-gemini-embedding-2-global",
+      "kind": "vertex",
+      "display_name": "Vertex Gemini Embedding 2 (global)",
+      "credential_file": "/etc/carlina-gallery/vertex-service-account.json",
+      "location": "global",
+      "request_timeout": "120s",
+      "max_image_bytes": 16777216,
+      "spaces": [
+        {
+          "key": "gemini-embedding-2-global-768-raw",
+          "version": 1,
+          "display_name": "Gemini Embedding 2 global 768 (raw baseline)",
+          "model_id": "gemini-embedding-2",
+          "model_revision": "sha256:a9a344f657797f237751b317b5a913b00791ef56ad23aa86052b4add11430025",
+          "dimension": 768,
+          "native_dimension": 3072,
+          "adapter_contract": "vertex-gemini-embedding-2-v1",
+          "preprocessing": {
+            "api_version": "v1",
+            "canary_image_png_sha256": "257cb80dc4b54cbe0a9f8e165d1f3036fc21e0710825d16a01ea3af8ee2cfbae",
+            "capability_stage_only": true,
+            "input_image": "single inline image part",
+            "input_text": "raw/unoptimized text",
+            "model_revision_canonicalization": "UTF-8 compact JSON with lexicographically sorted keys; SHA-256 of the documented preimage",
+            "normalization": "Registry float32 vector; float64 squared L2 accumulation; float32 norm and division; 1e-5 signed-int32 little-endian fingerprint",
+            "request": "embedContentConfig.outputDimensionality=768 and autoTruncate=false; no task_type or instruction; reject truncated response",
+            "resource_template": "https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/gemini-embedding-2:embedContent",
+            "server_input_limit_tokens": 8192,
+            "stage_evidence": "capability only; not retrieval-quality evidence"
+          },
+          "input_recipe_key": "catalogue",
+          "input_format_key": "jpeg",
+          "attestation_text": "Carlina Gallery provider attestation v1",
+          "attestation_sha256": "259724844486b87e8711ab272450455ab9fd2bc71e2d50e530f846c47755388d",
+          "attestation_image_sha256": "fa220fa754a3aca281bdd10182891b0234ad71c9b5652314787506b63028fc43"
+        }
+      ]
+    }
+  ]
+}

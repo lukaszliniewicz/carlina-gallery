@@ -1,0 +1,184 @@
+services:
+  db:
+    build:
+      context: ..
+      dockerfile: dev/postgres.Dockerfile
+    image: ${COMPOSE_PROJECT_NAME}-postgres:local
+    cpus: 2
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: "no"
+    stop_grace_period: 30s
+
+  state-init:
+    image: ${COMPOSE_PROJECT_NAME}-media:local
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m
+    user: "0:0"
+    command:
+      - sh
+      - -eu
+      - -c
+      - >-
+        install -d -m 0750 /data/derivatives /data/originals
+        && install -d -m 0700 /data/upload-spool
+        && chown -R ${CARLINA_DEV_UID:-1000}:${CARLINA_DEV_GID:-1000} /data
+    volumes:
+      - state:/data
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: dev/media.Dockerfile
+    image: ${COMPOSE_PROJECT_NAME}-media:local
+    cpus: 1
+    mem_limit: 1g
+    memswap_limit: 1g
+    user: "${CARLINA_DEV_UID:-1000}:${CARLINA_DEV_GID:-1000}"
+    entrypoint: ["/usr/local/bin/galleryd"]
+    environment:
+      CARLINA_ENVIRONMENT: development
+      CARLINA_HTTP_ADDRESS: 0.0.0.0:${CARLINA_DEV_PORT:-8088}
+      CARLINA_PUBLIC_URL: http://127.0.0.1:${CARLINA_DEV_PORT:-8088}
+      CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
+      CARLINA_CREDENTIAL_KEY_FILE: /run/carlina-dev/credential.key
+      CARLINA_WEB_DIRECTORY: /workspace/web-project/build
+      CARLINA_DERIVATIVE_DIRECTORY: /data/derivatives
+      CARLINA_DERIVATIVE_RAM_CACHE_BYTES: ${CARLINA_DEV_DERIVATIVE_RAM_CACHE_BYTES:-268435456}
+      CARLINA_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES: ${CARLINA_DEV_DERIVATIVE_RAM_CACHE_MAX_ENTRY_BYTES:-33554432}
+      CARLINA_DERIVATIVE_RAM_CACHE_WARMING: ${CARLINA_DEV_DERIVATIVE_RAM_CACHE_WARMING:-true}
+      CARLINA_MANAGED_ORIGINAL_DIRECTORY: /data/originals
+      CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY: /data/upload-spool
+      CARLINA_SOURCE_INPUT_OBJECT_LIMIT: ${CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT:-16}
+      CARLINA_SOURCE_ORIGINAL_MAX_BYTES: ${CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES:-2147483648}
+    ports:
+      - 127.0.0.1:${CARLINA_DEV_PORT:-8088}:${CARLINA_DEV_PORT:-8088}
+    volumes:
+      # Mount the stable parent: Svelte replaces build/ during each rebuild.
+      - ../web:/workspace/web-project:ro,z
+      - ../var/dev/bin/galleryd:/usr/local/bin/galleryd:ro,z
+      - ../var/dev/secrets:/run/carlina-dev:ro,z
+      - state:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      state-init:
+        condition: service_completed_successfully
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:${CARLINA_DEV_PORT:-8088}/api/v1/health/ready', timeout=2).read()
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: "no"
+    stop_grace_period: 30s
+
+  source:
+    image: ${COMPOSE_PROJECT_NAME}-media:local
+    cpus: 1
+    mem_limit: 256m
+    memswap_limit: 256m
+    profiles: [media]
+    user: "${CARLINA_DEV_UID:-1000}:${CARLINA_DEV_GID:-1000}"
+    entrypoint: ["/usr/local/bin/galleryd"]
+    command:
+      - worker
+      - source
+      - --watch
+      - --max-jobs
+      - "64"
+    environment:
+      CARLINA_ENVIRONMENT: development
+      CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
+      CARLINA_CREDENTIAL_KEY_FILE: /run/carlina-dev/credential.key
+      CARLINA_DERIVATIVE_DIRECTORY: /data/derivatives
+      CARLINA_MANAGED_ORIGINAL_DIRECTORY: /data/originals
+      CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY: /data/upload-spool
+      CARLINA_SOURCE_INPUT_OBJECT_LIMIT: ${CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT:-16}
+      CARLINA_SOURCE_ORIGINAL_MAX_BYTES: ${CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES:-2147483648}
+    volumes:
+      - ../var/dev/bin/galleryd:/usr/local/bin/galleryd:ro,z
+      - ../var/dev/secrets:/run/carlina-dev:ro,z
+      - state:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      state-init:
+        condition: service_completed_successfully
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    stop_grace_period: 30s
+
+  media:
+    image: ${COMPOSE_PROJECT_NAME}-media:local
+    cpus: 2
+    mem_limit: 2g
+    memswap_limit: 2g
+    profiles: [media]
+    user: "${CARLINA_DEV_UID:-1000}:${CARLINA_DEV_GID:-1000}"
+    entrypoint: ["/usr/local/bin/galleryd"]
+    command:
+      - worker
+      - media
+      - --watch
+      - --max-jobs
+      - "64"
+      - --vips-command
+      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-vips
+      - --vipsheader-command
+      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-vipsheader
+      - --libraw-capabilities-command
+      - /opt/carlina-media-stack/prefix/vips-8.18.5-jxl-0.12.0-libraw-0.22.2-tiff-deepzoom-raw-exif-v1-header-v1-render-v1/bin/carlina-libraw-capabilities
+    environment:
+      CARLINA_ENVIRONMENT: development
+      CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
+      CARLINA_DERIVATIVE_DIRECTORY: /data/derivatives
+      CARLINA_MANAGED_ORIGINAL_DIRECTORY: /data/originals
+      CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY: /data/upload-spool
+      CARLINA_SOURCE_INPUT_OBJECT_LIMIT: ${CARLINA_DEV_SOURCE_INPUT_OBJECT_LIMIT:-16}
+      CARLINA_SOURCE_ORIGINAL_MAX_BYTES: ${CARLINA_DEV_SOURCE_ORIGINAL_MAX_BYTES:-2147483648}
+    volumes:
+      - ../var/dev/bin/galleryd:/usr/local/bin/galleryd:ro,z
+      - ../var/dev/secrets:/run/carlina-dev:ro,z
+      - state:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      state-init:
+        condition: service_completed_successfully
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    stop_grace_period: 30s
+
+volumes:
+  database:
+  state:

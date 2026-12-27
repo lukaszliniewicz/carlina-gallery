@@ -1,0 +1,13 @@
+{
+  "artifact": "style_validator.js",
+  "artifact_sha256": "4996114d856100bcf5c42a0808e06974583f7bc51a52c33bc2425fc8577d5ab6",
+  "artifact_size": 267598,
+  "entry": "web/scripts/maplibre-style-validator-entry.mjs",
+  "esbuild_version": "0.25.11",
+  "license": "LICENSE.txt",
+  "license_sha256": "bfd4cb919eec574e9213e1e61f880831eb5fc372d467be429fd0a8d51d1df890",
+  "maplibre_gl_js_version": "6.4.1",
+  "package": "@maplibre/maplibre-gl-style-spec",
+  "package_integrity": "sha512-QFKCXkOeSzOr8jF75jm6kySOg+dUvOehPhRi68gcOYPHb7U5JloUq0dJW0Y5/fZV8ygfT0Vp2RWodvq+fyxFWA==",
+  "package_version": "26.2.1"
+}

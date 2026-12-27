@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 10s
+  scrape_timeout: 2s
+
+scrape_configs:
+  - job_name: carlina
+    static_configs:
+      - targets: [api:9400, source:9400, media:9400]

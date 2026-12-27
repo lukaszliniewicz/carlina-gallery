@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# Reviews are limited per hour, so a pull request is reviewed when it is opened
+# and again when somebody comments "@coderabbitai review".
+language: en-GB
+
+tone_instructions: Keep reviews calm and concrete. Use short sentences and British English. Point at the code and the evidence, not the author. Skip style points that the repository's own linters enforce.
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  suggested_reviewers: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
+    drafts: false
+
+  # Generated files.
+  path_filters:
+    - '!**/package-lock.json'
+    - '!**/*.lock'
+    - '!go.sum'
+    - '!internal/mapruntime/stylespec/style_validator.js'
+
+  path_instructions:
+    - path: '**/*.go'
+      instructions: |
+        Follow AGENTS.md. Check that reads and writes prove the current session,
+        library membership and source access in the same transaction as the work,
+        that errors and logs carry no paths, secrets or provider replies, and that
+        a late or repeated job cannot overwrite a newer result.
+    - path: 'internal/{source,sourcemutation,managedpurge,nextcloud,storage}/**'
+      instructions: |
+        This code handles people's originals. Look for any way to change or delete
+        an original without a confirmed request, to treat an uncertain answer as
+        success, or to leave the intended folder.
+    - path: 'db/migrations/**'
+      instructions: |
+        An applied migration never changes. Check locks, missing indexes and
+        rewrites of tables that can hold several hundred thousand photos.
+    - path: 'web/src/**/*.{ts,svelte}'
+      instructions: |
+        Svelte 5 with runes, a static app without a server. Check stale replies
+        after navigation, lost selections or scroll positions, labels, keyboard use
+        and focus. Texts are in plain British English without internal terms.
+
+chat:
+  auto_reply: true

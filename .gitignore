@@ -1,0 +1,37 @@
+# Go outputs
+/bin/
+/dist/
+coverage.out
+*.test
+
+# Frontend outputs
+/web/node_modules
+/web/.svelte-kit/
+/web/build/
+/web/.vite/
+
+# Local architecture index
+/graphify-out/
+
+# Runtime state and local configuration
+/var/
+/.env
+/.env.*
+!/.env.example
+*.log
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+
+# Editors and operating systems
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+
+# Isolated development browser harness
+/dev/node_modules
+/dev/test-results/
+/dev/playwright-report/

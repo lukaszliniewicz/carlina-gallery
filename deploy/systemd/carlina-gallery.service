@@ -1,0 +1,47 @@
+[Unit]
+Description=Carlina Gallery
+Documentation=https://github.com/lukaszliniewicz/carlina-gallery
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+RequiresMountsFor=/srv/nc-gallery/derivatives
+
+[Service]
+Type=simple
+User=nc-gallery
+Group=nc-gallery
+WorkingDirectory=/opt/carlina-gallery/current
+EnvironmentFile=/etc/carlina-gallery/galleryd.env
+ExecStart=/opt/carlina-gallery/current/galleryd
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+UMask=0027
+
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProcSubset=pid
+ReadOnlyPaths=/opt/carlina-gallery
+ReadWritePaths=/srv/nc-gallery/derivatives
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

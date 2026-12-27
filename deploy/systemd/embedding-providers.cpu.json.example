@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "generation": 1,
+  "providers": [
+    {
+      "key": "openclip-siglip2-local",
+      "kind": "openclip",
+      "display_name": "OpenCLIP SigLIP2-B on Ubuntu",
+      "endpoint": "http://127.0.0.1:18096",
+      "api_key_file": "/etc/carlina-gallery/openclip-api.key",
+      "request_timeout": "60s",
+      "max_image_bytes": 16777216,
+      "spaces": [
+        {
+          "key": "siglip2-b-webli",
+          "version": 1,
+          "display_name": "SigLIP2 ViT-B/16 WebLI (local CPU)",
+          "model_id": "timm/ViT-B-16-SigLIP2",
+          "model_revision": "sha256:3e9eb87df51fda673f6c59a3f9df4283dc208aba10eb0de1c05168eaeb9c7ba6",
+          "dimension": 768,
+          "native_dimension": 768,
+          "adapter_contract": "carlina-openclip-v1",
+          "preprocessing": {
+            "architecture": "ViT-B-16-SigLIP2",
+            "artifact_revision": "eee10eff6dd8cabae2d7f379d4e8cfcd352030aa",
+            "image_size": 224,
+            "interpolation": "bicubic",
+            "library": "open_clip_torch",
+            "library_version": "3.3.0",
+            "mean": [
+              0.5,
+              0.5,
+              0.5
+            ],
+            "output": "l2",
+            "preprocess_tag": "webli",
+            "resize_mode": "squash",
+            "std": [
+              0.5,
+              0.5,
+              0.5
+            ],
+            "tokenizer": "timm/ViT-B-16-SigLIP2"
+          },
+          "input_recipe_key": "catalogue",
+          "input_format_key": "jpeg",
+          "attestation_text": "Carlina Gallery provider attestation v1",
+          "attestation_sha256": "41c20ee47ee7ff322e4b652c9c3eea5ad37052fb8c9db1b5f894af5372dc27cf",
+          "attestation_image_sha256": "2f749ed5c955376a4e87c883da023673572d0725fe3336eb720f62bead878f07"
+        }
+      ]
+    }
+  ]
+}

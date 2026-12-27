@@ -1,0 +1,243 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Go
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
+
+      - name: Set up release-test Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Provision fixed release-test Node.js executables
+        run: |
+          npm install --global npm@11.21.3 --no-audit --no-fund
+          # The sealed builder deliberately has no inherited tool PATH.
+          sudo ln -sfn "$(command -v node)" /usr/bin/node
+          sudo ln -sfn "$(command -v npm)" /usr/bin/npm
+          /usr/bin/node --version
+          /usr/bin/npm --version
+
+      - name: Check fixed release-test executables
+        run: |
+          python3 - <<'PY'
+          import json
+          import posixpath
+          from pathlib import Path
+          import stat
+          import subprocess
+
+          goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
+          failed = []
+          for name, candidate in (("git", "/usr/bin/git"), ("npm", "/usr/bin/npm"), ("go", str(Path(goroot) / "bin/go"))):
+              result = {"tool": name, "candidate": candidate}
+              try:
+                  resolved = Path(candidate).resolve(strict=True)
+                  mode = resolved.stat().st_mode
+                  valid = (posixpath.isabs(candidate) and posixpath.normpath(candidate) == candidate
+                           and resolved.is_absolute() and stat.S_ISREG(mode) and bool(mode & 0o111))
+                  result.update(canonical=str(resolved), regular_executable=valid)
+              except OSError as error:
+                  valid = False
+                  result.update(error=type(error).__name__, regular_executable=False)
+              print(json.dumps(result))
+              if not valid:
+                  failed.append(name)
+          if failed:
+              raise SystemExit("Missing fixed release-test executable(s): " + ", ".join(failed))
+          PY
+
+      - name: Check formatting
+        run: make fmt-check
+
+      - name: Vet
+        run: make vet
+
+      - name: Static analysis
+        run: make go-static
+
+      - name: Test with race detector
+        run: go test -race -coverprofile=coverage.out ./cmd/... ./internal/... ./db/... ./services/openclip
+
+      - name: Build Linux service
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o bin/galleryd ./cmd/galleryd
+
+  openclip:
+    name: Python / OpenCLIP and provider probes
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/openclip
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            services/openclip/requirements-ubuntu-cpu.lock
+            services/openclip/requirements-checks.lock
+
+      - name: Install locked CPU runtime and development tools
+        run: |
+          python -m pip install --requirement requirements-checks.lock
+          python -m pip install \
+            --index-url https://pypi.org/simple \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            --requirement requirements-ubuntu-cpu.lock
+          python -m pip install --no-deps .
+
+      - name: Check installed dependency consistency
+        run: python -m pip check
+
+      - name: Lint and check formatting
+        run: |
+          python -m ruff check --config pyproject.toml \
+            . \
+            ../../scripts/verify-openclip-stack.py \
+            ../../scripts/probe-openclip-service.py \
+            ../../scripts/probe-qwen-embeddings.py \
+            ../../scripts/probe-vertex-embeddings.py \
+            ../../scripts/benchmark-openclip.py \
+            ../../scripts/evaluate-gallery-embeddings.py \
+            ../../scripts/tests/test_probe_openclip_service.py \
+            ../../scripts/tests/test_probe_qwen_embeddings.py \
+            ../../scripts/tests/test_probe_vertex_embeddings.py \
+            ../../scripts/tests/test_benchmark_openclip.py
+          python -m ruff format --check --config pyproject.toml \
+            . \
+            ../../scripts/verify-openclip-stack.py \
+            ../../scripts/probe-openclip-service.py \
+            ../../scripts/probe-qwen-embeddings.py \
+            ../../scripts/probe-vertex-embeddings.py \
+            ../../scripts/benchmark-openclip.py \
+            ../../scripts/evaluate-gallery-embeddings.py \
+            ../../scripts/tests/test_probe_openclip_service.py \
+            ../../scripts/tests/test_probe_qwen_embeddings.py \
+            ../../scripts/tests/test_probe_vertex_embeddings.py \
+            ../../scripts/tests/test_benchmark_openclip.py
+
+      - name: Type check
+        run: |
+          python -m mypy --strict \
+            src \
+            tests/test_gallery_evaluation.py \
+            ../../scripts/verify-openclip-stack.py \
+            ../../scripts/probe-openclip-service.py \
+            ../../scripts/probe-qwen-embeddings.py \
+            ../../scripts/probe-vertex-embeddings.py \
+            ../../scripts/benchmark-openclip.py \
+            ../../scripts/evaluate-gallery-embeddings.py \
+            ../../scripts/tests/test_probe_openclip_service.py \
+            ../../scripts/tests/test_probe_qwen_embeddings.py \
+            ../../scripts/tests/test_probe_vertex_embeddings.py \
+            ../../scripts/tests/test_benchmark_openclip.py
+
+      - name: Unit tests
+        run: python -m pytest tests ../../scripts/tests
+
+      - name: Development harness checks
+        working-directory: .
+        run: make python-check PYTHON=python
+
+      - name: Smoke test CPU media and OpenCLIP stack
+        run: python ../../scripts/verify-openclip-stack.py
+
+  frontend:
+    name: SvelteKit
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type, accessibility, lint and dependency graph checks
+        run: npm run check:static
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Verify embedded style validator matches installed package
+        working-directory: .
+        run: make map-style-validator-test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Verify pinned MapLibre worker modules
+        run: |
+          sha256sum --check --strict <<'CHECKSUMS'
+          ce4957017fe705ac2f9ebef206cca966d08d8621756c39326a78cf09757e7d75  build/vendor/maplibre-gl-worker-6.4.1.mjs
+          fcf4d81450df235da0aea74897cc23926774b5228d38ae1de6a7d701c5905785  build/vendor/maplibre-gl-shared.mjs
+          CHECKSUMS
+
+  database:
+    name: PostgreSQL (${{ matrix.part }} of 3)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
+
+      # The packages are found, not listed, so that a new one is never left out.
+      - name: Database tests
+        run: |
+          grep --recursive --files-with-matches --include='*_test.go' '^//go:build integration' cmd internal db \
+            | xargs --max-args=1 dirname | sort --unique \
+            | awk 'NR % 3 == ${{ matrix.part }} - 1 { print "./" $0 }' > packages.txt
+          cat packages.txt
+          xargs ./scripts/test-db.sh -race -timeout 20m < packages.txt
+
+      - name: Query plan of a search through 10,000 photos
+        if: matrix.part == 1
+        env:
+          CARLINA_SEARCH_QUERY_PLAN_10K: "1"
+        run: ./scripts/test-db.sh -tags=integration,scale -run '^TestSharedExactQueryPlan10k$' ./internal/search

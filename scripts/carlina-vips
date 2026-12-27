@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+LAUNCHER_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+readonly LAUNCHER_DIR
+VIPS_PREFIX="$(dirname -- "${LAUNCHER_DIR}")"
+readonly VIPS_PREFIX
+STACK_PREFIX="$(dirname -- "${VIPS_PREFIX}")"
+readonly STACK_PREFIX
+readonly JXL_LIB_DIR="${STACK_PREFIX}/libjxl-0.12.0/usr/lib/x86_64-linux-gnu"
+readonly LIBRAW_LIB_DIR="${STACK_PREFIX}/libraw-0.22.2/lib/x86_64-linux-gnu"
+readonly VIPS_LIB_DIR="${VIPS_PREFIX}/lib/x86_64-linux-gnu"
+
+if [[ ! -x "${LAUNCHER_DIR}/vips" || ! -d "${JXL_LIB_DIR}" || ! -f "${LIBRAW_LIB_DIR}/libraw_r.so" || ! -d "${VIPS_LIB_DIR}" ]]; then
+  printf 'Carlina private media stack is incomplete\n' >&2
+  exit 1
+fi
+
+export LD_LIBRARY_PATH="${VIPS_LIB_DIR}:${LIBRAW_LIB_DIR}:${JXL_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "${LAUNCHER_DIR}/vips" "$@"

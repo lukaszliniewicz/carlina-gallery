@@ -1,0 +1,205 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+)
+
+func authorizeHuman(ctx context.Context, tx pgx.Tx, actor HumanActor, target ReviewTarget, write bool) (string, error) {
+	if !ValidUUID(actor.UserID) || !ValidUUID(actor.SessionID) || !ValidDigest(actor.CSRFHash) || !ValidUUID(target.AssetID) || !ValidUUID(target.RevisionID) {
+		return "", ErrInvalidInput
+	}
+	var library string
+	e := tx.QueryRow(ctx, `SELECT library_id::text FROM carlina.assets WHERE asset_id=$1::uuid`, target.AssetID).Scan(&library)
+	if e != nil {
+		return "", safeDB(e)
+	}
+	if _, e = tx.Exec(ctx, `SELECT 1 FROM carlina.installation WHERE singleton FOR SHARE`); e != nil {
+		return "", safeDB(e)
+	}
+	if e = require(ctx, tx, `SELECT TRUE FROM carlina.libraries WHERE library_id=$1::uuid FOR SHARE`, library); e != nil {
+		return "", e
+	}
+	var role string
+	e = tx.QueryRow(ctx, `SELECT m.role FROM carlina.sessions s JOIN carlina.users u ON u.user_id=s.user_id JOIN carlina.library_memberships m ON m.user_id=u.user_id AND m.library_id=$4::uuid WHERE s.session_id=$1::uuid AND s.user_id=$2::uuid AND s.csrf_hash=$3 AND s.revoked_at IS NULL AND s.auth_revision=u.auth_revision AND s.idle_expires_at>clock_timestamp() AND s.absolute_expires_at>clock_timestamp() AND u.state='active' AND m.state='active' FOR SHARE OF s,u,m`, actor.SessionID, actor.UserID, actor.CSRFHash, library).Scan(&role)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return "", ErrAccessDenied
+	}
+	if e != nil {
+		return "", safeDB(e)
+	}
+	if write && role != "owner" && role != "manager" && role != "contributor" {
+		return "", ErrAccessDenied
+	}
+	kind, e := access.LockDerivativeSourceBinding(ctx, tx, target.AssetID, library)
+	if e != nil {
+		return "", safeDB(e)
+	}
+	if e = access.LockCurrentAssetSourceAuthority(ctx, tx, target.AssetID, library, kind); e != nil {
+		return "", safeDB(e)
+	}
+	if e = access.RequireCurrentAssetSourceAuthority(ctx, tx, target.AssetID, library); e != nil {
+		return "", safeDB(e)
+	}
+	if e = require(ctx, tx, `SELECT TRUE FROM carlina.assets WHERE asset_id=$1::uuid AND current_revision_id=$2::uuid AND library_id=$3::uuid AND state='active' FOR UPDATE`, target.AssetID, target.RevisionID, library); e != nil {
+		return "", e
+	}
+	return library, nil
+}
+func readReview(ctx context.Context, tx pgx.Tx, target ReviewTarget) (Review, error) {
+	out := Review{Input: ReviewInput{AssetID: target.AssetID, RevisionID: target.RevisionID, BlockedNodeIDs: []string{}, BlockedLandmarkNames: []string{}}}
+	var snapshot []byte
+	e := tx.QueryRow(ctx, `SELECT s.generation,r.snapshot FROM carlina.analysis_review_states s JOIN carlina.analysis_review_revisions r ON r.review_revision_id=s.head_id WHERE s.asset_id=$1::uuid AND s.revision_id=$2::uuid FOR SHARE OF s`, target.AssetID, target.RevisionID).Scan(&out.Generation, &snapshot)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if e != nil {
+		return out, safeDB(e)
+	}
+	if json.Unmarshal(snapshot, &out.Input) != nil {
+		return out, ErrConflict
+	}
+	return out, nil
+}
+func (r *Repository) ReadReview(ctx context.Context, actor HumanActor, target ReviewTarget) (Review, error) {
+	tx, e := begin(ctx, r)
+	if e != nil {
+		return Review{}, e
+	}
+	defer end(tx)
+	if _, e = authorizeHuman(ctx, tx, actor, target, false); e != nil {
+		return Review{}, e
+	}
+	review, e := readReview(ctx, tx, target)
+	if e != nil {
+		return Review{}, e
+	}
+	if e = commit(ctx, tx); e != nil {
+		return Review{}, e
+	}
+	return review, nil
+}
+func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input ReviewInput) (Review, error) {
+	input, e := ValidateReview(input)
+	if e != nil {
+		return Review{}, e
+	}
+	if strings.TrimSpace(actor.RequestID) == "" || len(actor.RequestID) > 128 {
+		return Review{}, ErrInvalidInput
+	}
+	digest, e := CanonicalDigest(input)
+	if e != nil {
+		return Review{}, e
+	}
+	tx, e := begin(ctx, r)
+	if e != nil {
+		return Review{}, e
+	}
+	defer end(tx)
+	target := ReviewTarget{AssetID: input.AssetID, RevisionID: input.RevisionID}
+	library, e := authorizeHuman(ctx, tx, actor, target, true)
+	if e != nil {
+		return Review{}, e
+	}
+	var generation int64
+	var oldDigest string
+	var snapshot []byte
+	e = tx.QueryRow(ctx, `SELECT generation,request_digest,snapshot FROM carlina.analysis_review_revisions WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND user_id=$3::uuid AND request_key=$4`, input.AssetID, input.RevisionID, actor.UserID, input.RequestKey).Scan(&generation, &oldDigest, &snapshot)
+	if e == nil {
+		if digest != oldDigest {
+			return Review{}, ErrConflict
+		}
+		var previous ReviewInput
+		if json.Unmarshal(snapshot, &previous) != nil {
+			return Review{}, ErrConflict
+		}
+		if e = commit(ctx, tx); e != nil {
+			return Review{}, e
+		}
+		return Review{Generation: generation, Input: previous}, nil
+	}
+	if !errors.Is(e, pgx.ErrNoRows) {
+		return Review{}, safeDB(e)
+	}
+	var count int
+	e = tx.QueryRow(ctx, `SELECT count(*) FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_id=ANY($2::uuid[])`, library, input.BlockedNodeIDs).Scan(&count)
+	if e != nil {
+		return Review{}, safeDB(e)
+	}
+	if count != len(input.BlockedNodeIDs) {
+		return Review{}, ErrInvalidInput
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_states(asset_id,revision_id,library_id) VALUES($1::uuid,$2::uuid,$3::uuid) ON CONFLICT(asset_id,revision_id) DO NOTHING`, input.AssetID, input.RevisionID, library); e != nil {
+		return Review{}, safeDB(e)
+	}
+	e = tx.QueryRow(ctx, `SELECT generation FROM carlina.analysis_review_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid FOR UPDATE`, input.AssetID, input.RevisionID).Scan(&generation)
+	if e != nil {
+		return Review{}, safeDB(e)
+	}
+	if generation != input.ExpectedGeneration {
+		return Review{}, ErrConflict
+	}
+	id, e := uuid(ctx, tx)
+	if e != nil {
+		return Review{}, e
+	}
+	generation++
+	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_revisions(review_revision_id,asset_id,revision_id,library_id,generation,user_id,session_id,request_key,request_digest,snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,$7::uuid,$8,$9,$10::jsonb)`, id, input.AssetID, input.RevisionID, library, generation, actor.UserID, actor.SessionID, input.RequestKey, digest, jsonBytes(input))
+	if e != nil {
+		return Review{}, safeDB(e)
+	}
+	_, e = tx.Exec(ctx, `UPDATE carlina.analysis_review_states SET generation=$3,head_id=$4::uuid WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, input.AssetID, input.RevisionID, generation, id)
+	if e != nil {
+		return Review{}, safeDB(e)
+	}
+	if e = refreshGalleryProjection(ctx, tx, library, target); e != nil {
+		return Review{}, e
+	}
+	if e = commit(ctx, tx); e != nil {
+		return Review{}, e
+	}
+	return Review{Generation: generation, Input: input}, nil
+}
+func readUserTags(ctx context.Context, tx pgx.Tx, library string, target ReviewTarget) ([]UserTag, string, error) {
+	// Asset/library locks already serialize absent tag/review heads against their
+	// writers, so the generation signature also captures a newly created head.
+	signature := "0"
+	var generation int64
+	var head string
+	e := tx.QueryRow(ctx, `SELECT generation,COALESCE(active_user_tag_revision_id::text,'') FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid FOR SHARE`, target.AssetID, target.RevisionID).Scan(&generation, &head)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return []UserTag{}, signature, nil
+	}
+	if e != nil {
+		return nil, "", safeDB(e)
+	}
+	signature = string(jsonBytes(struct {
+		Generation int64
+		Head       string
+	}{generation, head}))
+	if head == "" {
+		return []UserTag{}, signature, nil
+	}
+	rows, e := tx.Query(ctx, `WITH RECURSIVE tree AS (
+ SELECT n.node_id,n.label,s.node_key AS facet,ARRAY[]::text[] AS ancestors FROM carlina.taxonomy_states state JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=state.active_taxonomy_version_id AND n.library_id=state.library_id JOIN carlina.taxonomy_stable_nodes s ON s.node_id=n.node_id AND s.library_id=n.library_id WHERE state.library_id=$1::uuid AND n.parent_node_id IS NULL
+ UNION ALL SELECT n.node_id,n.label,p.facet,p.ancestors||p.node_id::text FROM carlina.taxonomy_states state JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=state.active_taxonomy_version_id AND n.library_id=state.library_id JOIN tree p ON p.node_id=n.parent_node_id WHERE state.library_id=$1::uuid
+ ) SELECT tree.node_id::text,tree.label,tree.facet,tree.ancestors FROM tree JOIN carlina.user_tag_revision_members m ON m.node_id=tree.node_id WHERE m.user_tag_revision_id=$2::uuid ORDER BY tree.node_id`, library, head)
+	if e != nil {
+		return nil, "", safeDB(e)
+	}
+	defer rows.Close()
+	tags := []UserTag{}
+	for rows.Next() {
+		var t UserTag
+		if e = rows.Scan(&t.NodeID, &t.Label, &t.Facet, &t.Ancestors); e != nil {
+			return nil, "", safeDB(e)
+		}
+		tags = append(tags, t)
+	}
+	return tags, signature, safeDB(rows.Err())
+}

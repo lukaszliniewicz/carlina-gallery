@@ -1,0 +1,277 @@
+package database
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestMigrationApplyVersionIsSafeAndPreservesIs(t *testing.T) {
+	sentinel := errors.New("private migration detail")
+	err := &migrationApplyError{version: 58, err: sentinel}
+	version, ok := MigrationApplyVersion(err)
+	if !ok || version != 58 {
+		t.Fatalf("MigrationApplyVersion() = %d, %v", version, ok)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Fatal("migration apply error did not preserve errors.Is")
+	}
+	if strings.Contains(err.Error(), "private migration detail") {
+		t.Fatalf("migration apply error leaked raw detail: %q", err)
+	}
+	for _, version := range []int64{0, -1, int64(^uint32(0)) + 1} {
+		if got, ok := MigrationApplyVersion(&migrationApplyError{version: version, err: sentinel}); ok || got != 0 {
+			t.Fatalf("unsafe version %d yielded %d, %v", version, got, ok)
+		}
+	}
+	if got, ok := MigrationApplyVersion(sentinel); ok || got != 0 {
+		t.Fatalf("pre-attempt error yielded %d, %v", got, ok)
+	}
+}
+
+func TestMigrationPhaseErrorIsDistinctAndPrivate(t *testing.T) {
+	sentinel := errors.New("private authority sync detail")
+	err := &migrationPhaseError{err: sentinel}
+	if _, ok := MigrationApplyVersion(err); !MigrationPhaseError(err) || ok {
+		t.Fatal("phase error was not distinguished from a versioned migration")
+	}
+	if !errors.Is(err, sentinel) || strings.Contains(err.Error(), "private authority") {
+		t.Fatalf("phase error disclosure/is contract broken: %v", err)
+	}
+}
+
+func TestLoadMigrations(t *testing.T) {
+	t.Parallel()
+
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations() error = %v", err)
+	}
+	if len(migrations) != 100 {
+		t.Fatalf("len(migrations) = %d, want 100", len(migrations))
+	}
+	want := []struct {
+		version  int64
+		name     string
+		checksum string
+		contains string
+	}{
+		{1, "installation", "7c34cba1b71a050b2d6b8db66b3d4b0e852eb44a9f4703d861fa92a6e944920f", "carlina.installation"},
+		{2, "jobs_and_outbox", "9c764ecfa37bbb23ce184fe5e339c3396fed5e6dd08acb9501809269de8e02ca", "carlina.outbox"},
+		{3, "managed_catalog", "71e6dbb64d442624a3d4b1af7a4d24e6da496912873bd84d0ccf1534a4f7981b", "carlina.asset_revisions"},
+		{4, "media_inspection_locations", "1ac8c6d414c14b8adf904d18d0fa898fd50d21938fbb243528c4c298500b7220", "carlina.asset_locations"},
+		{5, "identity_and_access", "6ede07281d934c0f6d11171d43e5e77ea9470e88734f43914c1449810f65c549", "carlina.sessions"},
+		{6, "nextcloud_credential_cleanup", "d324a07edb930c7a585ab69750c877d9f0b80b38109282840ff047302398e06e", "carlina.nextcloud_credential_cleanups"},
+		{7, "nextcloud_source_inventory", "e45315d81d7a4263b16bf56c972c81a0db381543bc7a08d49796b19077ea5062", "carlina.source_objects"},
+		{8, "source_materialization", "7fbae02a0f44cfe24e4cc486a132e1e30781cc873f298cbe10cb77ddc1181a2d", "carlina.source_materializations"},
+		{9, "scheduled_source_reconciliation", "37056dce9687622eb493bc9715399cfe58b5ab77471248da17db52eedce5b87d", "source_grants_reconcile_due"},
+		{10, "derivative_catalog", "1d3e7f5fa0fc7dd00000406d87ac3545dc3e4373ad022dcdc80e4570d66c35e3", "carlina.derivatives"},
+		{11, "semantic_embeddings", "7ea7fdeaa779586ab54787fb730181b3041ed077992a3c3b98a38eabd5cc2239", "carlina.asset_embeddings"},
+		{12, "source_selection", "7bf71ec206d71223be9f2b74278c7110fa504d7b9d1c2f783594e5bebfc7b6c7", "carlina.source_bindings"},
+		{13, "generic_source_bindings_local_readonly", "f70e19a201df28fdd4d348888424445fb833c65f8013f6826bc18da2c9ffc057", "SET CONSTRAINTS ALL IMMEDIATE"},
+		{14, "runtime_configuration", "cc4d9622eedccec729ec3db190eda7d8e7273c996199fc2a39aceb84d29b454e", "carlina.runtime_configuration_revisions"},
+		{15, "credential_key_rewrap", "eaedb30331e91ac3fd6813bbe7b7657879bd4103fe39e212d60ea6d1b101f290", "carlina.credential_key_attestations"},
+		{16, "nextcloud_runtime_authority", "ed048ca1ee5c089beb882a6b05b41e76c860377b2c8195bfb09227958afb81c0", "carlina.nextcloud_runtime_revisions"},
+		{17, "derivative_onboarding_presets", "b768e4017d91d8bcd1bceba22cc78065a13bc57594885b90bcafec8849101c2a", "maximum_quality"},
+		{18, "derivative_policy_digest_repair", "c5d6beb6da5aa9a5a2210e50835e0e69fe20443294e09c4029526a57b91fdd12", "b088f6b7a318957bec373eadd5f67d31709c4c250bd3ee72f892b28a0b6270ea"},
+		{19, "initial_library_onboarding_ai_skip", "21cffacc3414a71faafb9cd61f6d4775a35500f168ff434395cb9aef1b31dcac", "carlina.initial_library_onboarding_ai_skips"},
+		{20, "upload_intake", "3ee406b4f2cf40a800e1748edc59e5286c7736f5d8a46e5aa8862d4b2ed94d70", "carlina.upload_intents"},
+		{21, "nextcloud_upload_resume", "d9ee32b3489b46eec7c5caa1f3eb08fa0fc662bdb8ef0455d00a3b4db2f8d710", "carlina.sync_upload_intent_from_source_materialization"},
+		{22, "source_preparations", "9e7327acc32fdaf8258efccef781af151df695b104297f6fd29bf005e0511381", "carlina.source_preparations"},
+		{23, "derivative_policy_v2_definitions", "edb7244f9f5a1e5c8b9b03b11f9ef409975e95e78e930de3d1ff080a871f7fd7", "carlina.derivative_policy_v2_definitions"},
+		{24, "derivative_operations", "442a0c7b19dd58e8f327e3e89d5987125b03833c66d15ad521b8b435bae942a7", "carlina.derivative_operations"},
+		{25, "deep_zoom_pyramids", "b7b870d1ced8d3f0140737419383212997974e89c37863eb8abc5d63ff80a239", "carlina.deep_zoom_pyramids"},
+		{26, "deep_zoom_cache_reclamation", "7553d3d8714be70f272479206f0cf7881c51d02ba2e6281702acfe581a58c97f", "carlina.deep_zoom_evictions"},
+		{27, "asset_revision_date_facts", "ca37353e0dccaf36362dd7993ab9d73fe6c70476240431c219fda65935ca6cb6", "carlina.asset_revision_date_facts"},
+		{28, "capture_timezone_policy", "1f1f750165f225891dca3d2186a16baf29f80fe2a7d74c95549d84bac6d851a0", "carlina.capture_timezone_policy_revisions"},
+		{29, "capture_date_candidates", "dad59f75cedd3d2bce3ecf5c64a44f7c2c6c09189b5b90a55da0f9ef62d2e644", "source_modified_at"},
+		{30, "capture_timezone_effective_dates", "1e832af12a475c8037c9282a1aba348829252923e4b94802c5f386fb6efe2a18", "interpretation_scope"},
+		{31, "capture_date_corrections", "ca391ac44fd55e3f1fe26a350bb72e4c2704433cada14754d40fc27c90033a6b", "capture_date_correction_revisions"},
+		{32, "capture_date_candidate_backfill", "f8f90089af38fba255d0e1b131b9c5c7f8a94b0c0da962b21d1849b8254bcbea", "capture_date_candidate_backfill_runs"},
+		{33, "catalog_filename_filters", "ce7d8a6c2243e822843dabd091cb1cb79340ceb8c4cdf5021c3a81690aed9d5c", "asset_revisions_ready_filename_trgm"},
+		{34, "library_taxonomy_user_tags", "0e4919f91ce907ac29a44cda3f462bcbedbfb8ef02139279a18f79c99e2196b2", "carlina.user_tag_revisions"},
+		{35, "catalog_tag_projection_epoch", "4377528b171bcd85215bf0867cd8a61ddf6f98bc5fd62ce70f35441814b5781e", "carlina.catalog_tag_projection_library_states"},
+		{36, "static_collaborative_albums", "905d503d28e5c41ccecc8fbc473d6c99f90c0cbd157169272bb2d25da67ae902", "carlina.album_revisions"},
+		{37, "user_asset_preferences", "14ceb8af2f39944757dd112e8f80b68190a29d457618e2aad3d4ef802728689e", "carlina.asset_preference_revisions"},
+		{38, "static_album_covers", "29efd7769c99c673c4ac0eff7075bc33469adb56af44af8d73607cf42fec699b", "cover_asset_id"},
+		{39, "static_album_member_captions", "bc436466dc4803af6afbd32ef7ec5454d7f9935abc33af48265dbaa35bd70fdf", "album_member_caption_revisions"},
+		{40, "static_album_member_order", "74444bc2b0a21e41c23e86877c714dac5cb2fb72ac5b01bb83ea3306e262350f", "album_member_order_revisions"},
+		{41, "smart_collaborative_albums", "7e9e23859b057bbc5b29428a51c20ee113dd4eb206da127129ca430fcd7d73a4", "smart_album_revisions"},
+		{42, "library_asset_preferences", "42bc8602b93e3485b6d3a064ae4d2a7082cb008854fad4713ac7971d052a7f2a", "library_asset_preference_revisions"},
+		{43, "source_mutation_managed_trash", "b31b038dcd258d21ac08774294c7187e5fe59032498a2477d29529f15cdffa79", "source_mutation_intents"},
+		{44, "source_attachment_generation", "41e2c68c0582f88e1d151ebcff878301da7a09d63e4b2b5942c1153bf26e9de3", "source_attachment_generation"},
+		{45, "nextcloud_dav_source_mutation", "1af21499cacce1c392c5775b9e6f645790de7ac0010840c80fe5be35efffe61b", "nextcloud_mutation_credential_holds"},
+		{46, "trash_library_projection", "af270d678a2be972c740d5a542b4b5aac7b176ab74b7ae3e410da7028c444b19", "trash_library_projection_states"},
+		{47, "source_mutation_batches", "385560cc881d2f11b0e028097e410bc8b35349074be81a49e6f5a2af4dd73065", "source_mutation_batches"},
+		{48, "places_result_scopes", "bf43303bc2d7ce4157f03e789e40a3f0a0548a5f2e3580560ba359a948508507", "places_result_scopes"},
+		{49, "search_result_scopes", "237db4a16310791f0decb09603869a823f5d875cf2c70ee61f6c480a6273665f", "search_result_scopes"},
+		{50, "retention_policy_holds", "a7f5e3cfe8a632c59836721ccbde033ee786e6ecaa2dd738ec06d3934b779eca", "retention_library_policy_states"},
+		{51, "managed_original_purge", "8c8cc0f728f13c0498960a912a688b993b42b86400a3687e0ca7b1ac9ac9455c", "managed_purge_intents"},
+		{52, "library_derivative_policy_bindings", "f27c86d98ea6cb37388987c2311e0731d4cc31b21e1912c8f24e9b77cc578ed1", "library_derivative_policy_bindings"},
+		{53, "installation_media_runtime", "04dea85956f0b90ee72ad5e7e17bd1d501f358e1b27c2beb260b4487621bd4ab", "media_runtime_profiles"},
+		{54, "library_derivative_policy_activation", "02335471e74c1d3f19cf5ee4a8ce98101c79001ca799f9a48b2935edfe8d6c53", "library_derivative_policy_executable_current"},
+		{55, "embedding_derivative_policy_scope", "2a3570aff544e0ce7d963cfbb6a4c6e7edb549b183e83a9a98bd69334dddcd90", "embedding_runs_policy_binding_scope_guard"},
+		{56, "historical_derivative_preparation", "f117ef9465c20e810e1199178785c38e833c1e366012b29c2985537e69939a3d", "library_derivative_preparation_runs"},
+		{57, "historical_derivative_preparation_execution", "ddcf9a4d9846a9b8c643fda88788484efb9f64c6f5f94b35789de77dedab2791", "library_derivative_preparation_work_activity"},
+		{58, "derivative_policy_v3_settings", "4ff2a7d14b81e3cf4544ae4792eb64249620302855082fe718c09bbbc1311226", "carlina.derivative_policy_v3_definitions"},
+		{59, "background_and_review_pregeneration", "57ded84f6ffadb769dddae20cda4242244c41e51a4915a3e858a3bad66ea28b6", "carlina.review_pregeneration_origins"},
+		{60, "user_photo_surface_preferences", "d2cb7b4cd1a114bc16d39ad76c85666e15f29364c58e01c204877fed0e42ab96", "carlina.user_photo_surface_preferences"},
+		{61, "source_preparation_stage_projection", "75a069dcdef25b8d00cf4abe7eb0efb020dd630ebf5901461de866b340fd6161", "carlina.source_preparation_stage_projections"},
+		{62, "places_result_catalog_filter", "c821e1fb692bf4a1ff373451936b88bf7c6c57340c6878252edf60dcc161266f", "selector_document"},
+		{63, "location_authority", "d2e6471ba9a76e880e3753b78054396bb00521e4040a2a14dbfec343a825bb9b", "asset_location_authority_revisions"},
+		{64, "media_runtime_native_threads", "ccfa5acfd7d0af1ce4a4de772e23c2646d2cac4ad565ab6d388a709d77a088e9", "maximum_native_threads_per_job"},
+		{65, "local_source_selected_descendant", "dd97266dd443a46e5d452fa2ed5b0e5028a1cc445a921892f126f5af0219bcbb", "local_root_path"},
+		{66, "nextcloud_origin_runtime_settings", "2bb7759a875397f401d5e096e55062d15a86e31f3422abec788c69f05181efd4", "nextcloud_origin_definitions"},
+		{67, "nextcloud_origin_exact_pins", "6fd056ef2a7f5d30f1bb85ec47db5a0da22588fca9fa6d373bab4dc5e7e1d7bd", "nextcloud_origin_pin_witnesses"},
+		{68, "nextcloud_origin_administrator_commands", "a838ef50e3a80470f213a61d66cfd3a7fed376bd20043c7463ff23dfa58bb208", "nextcloud_origin_commands"},
+		{69, "nextcloud_origin_validation_activation", "84ef01c6c7b637caaea383a3120f5771c93a41551fde851548f2fd14a935b1b2", "nextcloud_origin_validation_facts"},
+		{70, "nextcloud_origin_validation_attempts", "fa6e87f44521bf6ddb2f3bdb4b5504317b0719cdc9e46af9decbe034d8e492ad", "nextcloud_origin_validation_attempts"},
+		{71, "nextcloud_origin_runtime_cutover", "e04af8d9dbd1003598a9aab232985f747587ef5a4d2d36f59fd85f03e2d331a5", "origin_revision_id"},
+		{72, "map_runtime_authority", "8563f73b93b1badd50e7bece76d8a1df833f54e06324744252bc6c564f844be6", "map_runtime_head"},
+		{73, "source_object_stage_statement", "493806d641e7e5a7cb4828552cc0f294188806ad7932d27da2ae807280cdead4", "stage_objects_new"},
+		{74, "source_object_derivative_statement", "634d628d151d55a6874fe4ddbb3d80634824d0fb7f9a43c82245638e4aa0638f", "derivative_objects_new"},
+		{75, "inspection_lease_recovery", "72471363215f83c211c4079b6edbdad7792f648b648b18a52c47bb993a4fb5b6", "media.inspect"},
+		{76, "source_input_reservations", "bdc21dfb861205da3da5b2b699b8411c02ae8be6998dcfc34631a4f13db88d3a", "carlina.source_input_reservations"},
+		{77, "source_content_witnesses", "abc0395071e271679914b124a06763191064aded696fa9f257713a7a11751c91", "carlina.source_revision_inputs"},
+		{78, "selection_decision_statement", "8528550d734fd696c73c215ec4279875917fa85880474ab8891dd470997e64fa", "selection_decisions_new"},
+		{79, "dav_source_inaccessibility", "80bd27894dff538692759c5dc00ddb435b52372f37c594ddf5549e0c93e49bbc", "source_grants_state_value"},
+		{80, "validation_cleanup_claims", "cea6b96f9c6619331572be20e8188026ed7482ea02903fb1aad48f6f729f48ce", "cleanup_claim_expires_at"},
+		{81, "background_wake_generations", "1fa404b7225c4a728fcbf0d7f50358a2e969592f27e5b49dba92d39d7dd17eec", "carlina.library_background_pregeneration_wakes"},
+		{82, "import_timeline_order", "c22ca6b4e52a2ed5adfed7b0735a6d8bfb33837083c19cb126fcf577395a774f", "assets_import_timeline"},
+		{83, "policy_background_preparation", "dd98797520b515ae162268562d9b988a367a8a8ebd0f58b1020fe7843bfd5f36", "mode='policy'"},
+		{84, "passive_visual_analysis", "b2483ccba76267ab3eb6807223b80affb87ea72e4a7cf9c6e2191eedbef79f53", "analysis_component_results"},
+		{85, "direct_visual_analysis", "ccccd299042b69f28b7b9d0ceccdc08543bd0a8ceb8f9e8d2bd01a46fcd94cd2", "analysis_direct_bindings"},
+		{86, "direct_single_attempt_execution", "b38fe94f222f52b2e835f45841d74ae7a39093fa1377fb5aa32c209390d04523", "analysis_item_retry_budget"},
+		{87, "openai_multimodal_embeddings", "6f1eb07042ef28eb04a411decfad367a427e2781ef7572fe5bded70d2c4bee2b", "'openai_multimodal'"},
+		{88, "source_processing_selection", "e1e511021109ac26ea9ed72fdac240f35911e7235e235ad7f9e65def916f4865", "carlina.source_processing_policies"},
+		{89, "resumable_source_selection", "650ecce6d3a6608f6b98b4ba0f557204e4c0da43075b9bbd6e3e9d38272d9f32", "carlina.source_selection_activation_work"},
+		{90, "embedding_processing_scopes", "d57d95cecf17ccccc81ee44110b96a859d7258a25bb988b3a960d4d6e48f94df", "carlina.embedding_run_source_scopes"},
+		{91, "gallery_analysis_projection", "bcd3002346433255ad35789d71bc00c568a2234f7af35b696cf0e551861dfa31", "carlina.asset_analysis_projections"},
+		{92, "gallery_analysis_tag_filters", "1524a1cbcd4ec8014f28882b5bd8a41344f870d53515d1f2527533edc3ebde42", "p_node_ids uuid[]"},
+		{93, "embedding_input_reuse", "d27675ae2d7444d6d3e9b3d45a2d59f055af9599969061ee8ff9b87bf15d7f25", "reused_from_run_id"},
+		{94, "embedding_cpu_maintenance", "59f9daaf5e401c5146456bf1ddbc379ab8377b990c3c0f1192d1c9a65971437e", "maintenance_generation"},
+		{95, "shared_embedding_facts", "372daa47bf6989db7a6167f1baa51a5f611fa4571a0804c73baef4b70c11b395", "carlina.embedding_facts"},
+		{96, "automatic_policy_refinement", "51d1753b52859015d843d250e6937e0f1bf93227c6d1c3e6e722fa37f8550a85", "policy_refinement"},
+		{97, "finite_derivative_preparation", "28f40a3e0d0ca2bfc683ee599ca5d21912014abd7099eb347da7eef0ef19bb3c", "library_derivative_preparation_refinement_plans"},
+		{98, "ordinary_derivative_reclamation", "a69828fea773fede0282c5867daa1e48ff05a6d6b6f764c86e1d33ed8f3c4346", "derivative_blob_reclamations"},
+		{99, "single_preview_preparation", "4dd2507957c799f4d4274ca73ae632cf24816dd1d632a26d343f93778c71ac4c", "initial_pass_completed_at"},
+		{100, "media_runtime_artifact_proof", "0c48f072c52bd9637af7cf81c34f34f6240ff84cdd15450f997513d70872d1f0", "media_runtime_capability_digest_v3"},
+	}
+	for index, expected := range want {
+		migration := migrations[index]
+		if migration.Version != expected.version || migration.Name != expected.name {
+			t.Errorf("migration[%d] = %+v", index, migration)
+		}
+		if migration.Checksum != expected.checksum {
+			t.Errorf("migration[%d] checksum = %q, want immutable released checksum %q", index, migration.Checksum, expected.checksum)
+		}
+		if !strings.Contains(migration.SQL, expected.contains) {
+			t.Errorf("migration[%d] SQL does not contain %q", index, expected.contains)
+		}
+	}
+}
+
+func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
+	t.Parallel()
+	current, err := LoadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current) != 100 || current[99].Version != 100 {
+		t.Fatalf("current migration count = %d, want 100 ending at schema 100", len(current))
+	}
+	legacyBinary := append([]Migration(nil), current[:29]...)
+	applied := make([]AppliedMigration, 0, len(current))
+	for _, migration := range current {
+		applied = append(applied, AppliedMigration{
+			Version: migration.Version, Name: migration.Name, Checksum: migration.Checksum,
+		})
+	}
+	if _, err := PlanMigrations(legacyBinary, applied); err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+		t.Fatalf("PlanMigrations(old binary, migration 28 database) error = %v, want future-schema rejection", err)
+	}
+}
+
+func TestLoadMigrationsRejectsInvalidSets(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		files   fstest.MapFS
+		wantErr string
+	}{
+		{name: "empty", files: fstest.MapFS{}, wantErr: "no embedded migrations"},
+		{
+			name: "invalid name",
+			files: fstest.MapFS{
+				"migrations/not-valid.sql": {Data: []byte("SELECT 1")},
+			},
+			wantErr: "invalid migration filename",
+		},
+		{
+			name: "gap",
+			files: fstest.MapFS{
+				"migrations/000002_second.sql": {Data: []byte("SELECT 1")},
+			},
+			wantErr: "want contiguous version 1",
+		},
+		{
+			name: "empty SQL",
+			files: fstest.MapFS{
+				"migrations/000001_first.sql": {Data: []byte(" \n")},
+			},
+			wantErr: "is empty",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := loadMigrations(test.files)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("error = %v, want containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestPlanMigrations(t *testing.T) {
+	t.Parallel()
+
+	available := []Migration{
+		{Version: 1, Name: "first", Checksum: "aaa"},
+		{Version: 2, Name: "second", Checksum: "bbb"},
+	}
+	plan, err := PlanMigrations(available, []AppliedMigration{{Version: 1, Name: "first", Checksum: "aaa"}})
+	if err != nil {
+		t.Fatalf("PlanMigrations() error = %v", err)
+	}
+	if plan.CurrentVersion != 1 || plan.LatestVersion != 2 || len(plan.Pending) != 1 || plan.Pending[0].Version != 2 {
+		t.Fatalf("plan = %+v", plan)
+	}
+}
+
+func TestPlanMigrationsRejectsDrift(t *testing.T) {
+	t.Parallel()
+
+	available := []Migration{{Version: 1, Name: "first", Checksum: "aaa"}}
+	tests := []struct {
+		name    string
+		applied []AppliedMigration
+		wantErr string
+	}{
+		{name: "ahead", applied: []AppliedMigration{{Version: 1}, {Version: 2}}, wantErr: "newer than this binary"},
+		{name: "version", applied: []AppliedMigration{{Version: 2, Name: "first", Checksum: "aaa"}}, wantErr: "want 1"},
+		{name: "name", applied: []AppliedMigration{{Version: 1, Name: "renamed", Checksum: "aaa"}}, wantErr: "binary expects"},
+		{name: "checksum", applied: []AppliedMigration{{Version: 1, Name: "first", Checksum: "changed"}}, wantErr: "checksum differs"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := PlanMigrations(available, test.applied)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("error = %v, want containing %q", err, test.wantErr)
+			}
+		})
+	}
+}

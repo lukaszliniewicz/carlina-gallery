@@ -1,0 +1,3 @@
+# Small development-harness environment; install into a Python 3.12 venv.
+mypy==1.20.2
+ruff==0.16.10

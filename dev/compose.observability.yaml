@@ -1,0 +1,36 @@
+# Explicit opt-in overlay. Use together with dev/compose.yaml and the same project.
+services:
+  api:
+    environment:
+      CARLINA_OBSERVABILITY_ADDRESS: 0.0.0.0:9400
+  source:
+    environment:
+      CARLINA_OBSERVABILITY_ADDRESS: 0.0.0.0:9400
+  media:
+    environment:
+      CARLINA_OBSERVABILITY_ADDRESS: 0.0.0.0:9400
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    profiles: [observability]
+    cpus: 0.5
+    mem_limit: 384m
+    memswap_limit: 384m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=128MB
+      - --storage.tsdb.wal-segment-size=16MB
+      - --query.max-concurrency=2
+      - --query.timeout=10s
+    ports:
+      - 127.0.0.1:9099:9090
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - observability:/prometheus
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+volumes:
+  observability:

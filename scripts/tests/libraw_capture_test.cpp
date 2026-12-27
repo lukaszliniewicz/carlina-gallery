@@ -1,0 +1,305 @@
+#include <libraw/libraw.h>
+
+#define main libraw_capabilities_program_main
+#include "../libraw-capabilities.cpp"
+#undef main
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+void check(bool condition, const char *case_name) {
+  if (!condition) {
+    std::fprintf(stderr, "libraw capture test failed: %s\n", case_name);
+    std::abort();
+  }
+}
+
+void invoke_callback(Capture &capture, int tag, int type, int declared_length,
+                     std::initializer_list<unsigned char> payload) {
+  if (payload.size() == 0) {
+    exif_callback(&capture, tag, type, declared_length, 0, nullptr, 0);
+    return;
+  }
+
+  std::vector<unsigned char> bytes(payload);
+  LibRaw_buffer_datastream stream(bytes.data(), bytes.size());
+  exif_callback(&capture, tag, type, declared_length, 0, &stream, 0);
+}
+
+void invoke_text(Capture &capture, int tag, const char *value) {
+  const auto *begin = reinterpret_cast<const unsigned char *>(value);
+  std::vector<unsigned char> bytes(begin, begin + std::strlen(value));
+  LibRaw_buffer_datastream stream(bytes.data(), bytes.size());
+  exif_callback(&capture, tag, 2, static_cast<int>(bytes.size()), 0, &stream, 0);
+}
+
+std::string serialize_field(const char *name, const Field &field) {
+  std::ostringstream output;
+  std::streambuf *const previous = std::cout.rdbuf(output.rdbuf());
+  write_field(name, field);
+  std::cout.rdbuf(previous);
+  return output.str();
+}
+
+std::string create_temporary_file(const std::string &contents) {
+  char path[] = "/tmp/libraw-capture-test-XXXXXX";
+  const int descriptor = ::mkstemp(path);
+  check(descriptor >= 0, "create temporary input");
+
+  std::size_t written = 0;
+  while (written < contents.size()) {
+    const ssize_t count = ::write(descriptor, contents.data() + written,
+                                  contents.size() - written);
+    check(count > 0, "write temporary input");
+    written += static_cast<std::size_t>(count);
+  }
+  check(::close(descriptor) == 0, "close temporary input");
+  return path;
+}
+
+void test_zero_argument_json_contract() {
+  std::FILE *const capture = std::tmpfile();
+  check(capture != nullptr, "create capability output capture");
+  const int saved_stdout = ::dup(STDOUT_FILENO);
+  check(saved_stdout >= 0, "save stdout");
+  check(std::fflush(stdout) == 0, "flush stdout before capture");
+  check(::dup2(::fileno(capture), STDOUT_FILENO) >= 0, "capture stdout");
+
+  char program[] = "carlina-libraw-capabilities";
+  char *arguments[] = {program, nullptr};
+  const int result = libraw_capabilities_program_main(1, arguments);
+
+  check(std::fflush(stdout) == 0, "flush captured stdout");
+  check(::dup2(saved_stdout, STDOUT_FILENO) >= 0, "restore stdout");
+  check(::close(saved_stdout) == 0, "close saved stdout");
+  check(result == 0, "zero-argument capabilities invocation");
+
+  check(std::fseek(capture, 0, SEEK_SET) == 0, "rewind captured output");
+  std::string output;
+  std::array<char, 256> buffer{};
+  for (;;) {
+    const std::size_t count = std::fread(buffer.data(), 1, buffer.size(), capture);
+    output.append(buffer.data(), count);
+    if (count < buffer.size()) {
+      check(std::feof(capture) != 0, "read captured output");
+      break;
+    }
+  }
+  check(std::fclose(capture) == 0, "close captured output");
+
+  constexpr std::array<const char *, 8> prior_fields = {
+      "\"version\"",      "\"version_number\"", "\"capabilities\"",
+      "\"zlib\"",         "\"jpeg\"",          "\"dngsdk\"",
+      "\"rawspeed\"",     "\"x3ftools\""};
+  std::size_t next_position = 0;
+  for (const char *field : prior_fields) {
+    const std::size_t position = output.find(field, next_position);
+    check(position != std::string::npos, "preserve prior capability fields");
+    next_position = position + std::strlen(field);
+  }
+
+  constexpr char suffix[] =
+      ",\"capture_metadata_contract\":\"libraw-exif-capture-v1\"}\n";
+  check(output.size() >= sizeof(suffix) - 1 &&
+            output.compare(output.size() - (sizeof(suffix) - 1),
+                           sizeof(suffix) - 1, suffix) == 0,
+        "append capture metadata contract");
+}
+
+void test_exact_tag_selection() {
+  Capture capture;
+  invoke_text(capture, 0x9003, "2024:05:06 07:08:09");
+  invoke_text(capture, 0x9011, "+01:00");
+  invoke_text(capture, 0x9291, "123");
+  check(std::strcmp(capture.datetime_original.state(), "present") == 0 &&
+            capture.datetime_original.value == "2024:05:06 07:08:09",
+        "select unnamespaced DateTimeOriginal");
+  check(std::strcmp(capture.offset_original.state(), "present") == 0 &&
+            capture.offset_original.value == "+01:00",
+        "select unnamespaced OffsetTimeOriginal");
+  check(std::strcmp(capture.subsecond_original.state(), "present") == 0 &&
+            capture.subsecond_original.value == "123",
+        "select unnamespaced SubSecTimeOriginal");
+
+  // TIFF/GPS ids and synthetic high-bit context sentinels must not alias the
+  // exact unnamespaced capture ids, even when their low bits match a target.
+  constexpr std::array<int, 22> ignored_tags = {
+      0x0132,          // TIFF DateTime
+      0x8825,          // TIFF/GPS IFD pointer
+      0x0001,          // GPS LatitudeRef
+      0x9004,          // DateTimeDigitized
+      0x9010,          // OffsetTime
+      0x9012,          // OffsetTimeDigitized
+      0x9290,          // SubSecTime
+      0x9292,          // SubSecTimeDigitized
+      0x00109003,      // First TIFF IFD: tag | ((ifd + 1) << 20)
+      0x00109011,
+      0x00109291,
+      0x00039003,      // Panasonic RAW: tag | 0x30000
+      0x00039011,
+      0x00039291,
+      0x00049003,      // Interop: tag | 0x40000
+      0x00049011,
+      0x00049291,
+      0x00059003,      // GPS: tag | 0x50000
+      0x00059011,
+      0x00059291,
+      0x00019003,      // Additional synthetic high-bit sentinel
+      0x00029003};
+
+  Capture ignored;
+  for (const int tag : ignored_tags) {
+    invoke_text(ignored, tag, "ignored");
+  }
+  check(std::strcmp(ignored.datetime_original.state(), "absent") == 0 &&
+            std::strcmp(ignored.offset_original.state(), "absent") == 0 &&
+            std::strcmp(ignored.subsecond_original.state(), "absent") == 0,
+        "ignore TIFF, GPS, digitized, and namespaced tags");
+}
+
+void test_invalid_values() {
+  Capture zero_length;
+  invoke_callback(zero_length, 0x9003, 2, 0, {});
+  check(std::strcmp(zero_length.datetime_original.state(), "invalid") == 0,
+        "reject zero length");
+
+  Capture oversized_length;
+  invoke_callback(oversized_length, 0x9003, 2, 65, {});
+  check(std::strcmp(oversized_length.datetime_original.state(), "invalid") ==
+            0,
+        "reject oversized length");
+
+  Capture wrong_type;
+  invoke_callback(wrong_type, 0x9003, 1, 1, {'x'});
+  check(std::strcmp(wrong_type.datetime_original.state(), "invalid") == 0,
+        "reject non-ascii EXIF type");
+
+  Capture non_ascii;
+  invoke_callback(non_ascii, 0x9003, 2, 2, {'x', 0x80});
+  check(std::strcmp(non_ascii.datetime_original.state(), "invalid") == 0,
+        "reject non-ASCII bytes");
+
+  Capture delete_control;
+  invoke_callback(delete_control, 0x9003, 2, 2, {'x', 0x7f});
+  check(std::strcmp(delete_control.datetime_original.state(), "invalid") ==
+            0,
+        "reject non-printable ASCII");
+
+  Capture embedded_nul;
+  invoke_callback(embedded_nul, 0x9003, 2, 3, {'x', 0, 'y'});
+  check(std::strcmp(embedded_nul.datetime_original.state(), "invalid") == 0,
+        "reject embedded NUL");
+
+  Capture truncated;
+  invoke_callback(truncated, 0x9003, 2, 3, {'x', 'y'});
+  check(std::strcmp(truncated.datetime_original.state(), "invalid") == 0,
+        "reject truncated datastream read");
+
+  Capture trailing_nuls;
+  invoke_callback(trailing_nuls, 0x9003, 2, 3, {'x', 0, 0});
+  check(std::strcmp(trailing_nuls.datetime_original.state(), "present") == 0 &&
+            trailing_nuls.datetime_original.value == "x",
+        "trim trailing NUL bytes");
+}
+
+void test_duplicate_values_and_json() {
+  Capture identical;
+  invoke_text(identical, 0x9003, "same");
+  invoke_callback(identical, 0x9003, 2, 6, {'s', 'a', 'm', 'e', 0, 0});
+  check(std::strcmp(identical.datetime_original.state(), "present") == 0 &&
+            identical.datetime_original.value == "same",
+        "allow identical duplicates after NUL trimming");
+
+  Capture conflicting;
+  invoke_text(conflicting, 0x9003, "first");
+  invoke_text(conflicting, 0x9003, "second");
+  check(std::strcmp(conflicting.datetime_original.state(), "ambiguous") == 0,
+        "mark conflicting duplicates ambiguous");
+  check(serialize_field("datetime_original", conflicting.datetime_original)
+            .find("\"value\"") == std::string::npos,
+        "omit ambiguous value");
+
+  Capture invalid_duplicate;
+  invoke_text(invalid_duplicate, 0x9003, "valid");
+  invoke_callback(invalid_duplicate, 0x9003, 2, 3, {'x', 0, 'y'});
+  check(std::strcmp(invalid_duplicate.datetime_original.state(), "invalid") ==
+            0,
+        "invalid duplicate cannot leave a present value");
+  check(serialize_field("datetime_original",
+                        invalid_duplicate.datetime_original)
+            .find("\"value\"") == std::string::npos,
+        "omit invalid value");
+
+  const Field absent;
+  check(serialize_field("datetime_original", absent) ==
+            "\"datetime_original\":{\"state\":\"absent\"}",
+        "omit absent value");
+
+  Field escaped;
+  escaped.valid("quote\" slash\\");
+  check(serialize_field("datetime_original", escaped) ==
+            "\"datetime_original\":{\"state\":\"present\",\"value\":"
+            "\"quote\\\" slash\\\\\"}",
+        "escape quotes and backslashes in JSON");
+}
+
+void test_maximum_byte_bounds_and_file_preflight() {
+  std::uint64_t parsed = 0;
+  check(parse_maximum_bytes("1", parsed) && parsed == 1,
+        "accept minimum byte bound");
+  check(parse_maximum_bytes("1099511627776", parsed) &&
+            parsed == kMaximumInputBytes,
+        "accept one TiB byte bound");
+  check(parse_maximum_bytes("0001", parsed) && parsed == 1,
+        "parse decimal byte bounds");
+
+  constexpr std::array<const char *, 8> rejected_bounds = {
+      "", "0", "1099511627777", "+1", "-1", " 1", "1x",
+      "18446744073709551616"};
+  for (const char *bound : rejected_bounds) {
+    check(!parse_maximum_bytes(bound, parsed), "reject invalid byte bound");
+  }
+  check(!parse_maximum_bytes(nullptr, parsed), "reject null byte bound");
+
+  const std::string one_byte = create_temporary_file("x");
+  check(preflight_file(one_byte.c_str(), 1), "accept bounded regular file");
+  check(!preflight_file(one_byte.c_str(), 0), "reject zero file bound");
+
+  const std::string two_bytes = create_temporary_file("xy");
+  check(!preflight_file(two_bytes.c_str(), 1), "reject file over byte bound");
+
+  const std::string empty = create_temporary_file("");
+  check(!preflight_file(empty.c_str(), 1), "reject empty regular file");
+
+  const std::string alias = one_byte + ".symlink";
+  check(::symlink(one_byte.c_str(), alias.c_str()) == 0,
+        "create symlink input alias");
+  check(!preflight_file(alias.c_str(), 1), "reject symlink input");
+
+  check(::unlink(alias.c_str()) == 0, "remove symlink input alias");
+  check(::unlink(empty.c_str()) == 0, "remove empty temporary input");
+  check(::unlink(two_bytes.c_str()) == 0, "remove oversized temporary input");
+  check(::unlink(one_byte.c_str()) == 0, "remove regular temporary input");
+}
+
+}  // namespace
+
+int main() {
+  test_zero_argument_json_contract();
+  test_exact_tag_selection();
+  test_invalid_values();
+  test_duplicate_values_and_json();
+  test_maximum_byte_bounds_and_file_preflight();
+  return 0;
+}

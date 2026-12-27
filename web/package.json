@@ -1,0 +1,51 @@
+{
+  "name": "@carlina-gallery/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.21.3",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "cd .. && eslint --config web/eslint.config.js web/src web/scripts web/*.js web/*.ts dev/*.mjs dev/smoke/*.mjs scripts/test-maplibre-style-validator.mjs --max-warnings=0",
+    "check:graph": "svelte-kit sync && knip",
+    "check:static": "npm run check && npm run lint && npm run check:graph"
+  },
+  "overrides": {
+    "cookie": "0.7.2",
+    "minimatch": "11.0.27"
+  },
+  "dependencies": {
+    "maplibre-gl": "6.4.1",
+    "openseadragon": "6.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@maplibre/maplibre-gl-style-spec": "26.2.1",
+    "@sveltejs/adapter-static": "3.0.10",
+    "@sveltejs/kit": "2.70.4",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/svelte": "5.4.2",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.15.1",
+    "jsdom": "31.3.0",
+    "knip": "6.58.0",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

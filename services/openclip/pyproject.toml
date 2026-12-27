@@ -1,0 +1,93 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "carlina-openclip"
+version = "0.1.0"
+description = "Bounded OpenCLIP image/text embedding service for Carlina Gallery"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "open_clip_torch==3.3.0",
+  "pillow==13.0.0",
+  "torch==2.13.0",
+  "torchvision==0.28.0",
+  # Transformers 5.14.1 contains the current security fixes. Keep the Hub
+  # client explicit so the offline tokenizer contract has one reviewed path.
+  "huggingface_hub==1.27.0",
+  "tokenizers==0.22.2",
+  "transformers==5.14.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "mypy==1.20.2",
+  "pytest==9.1.1",
+  "ruff==0.16.10",
+]
+
+[project.scripts]
+carlina-openclip = "carlina_openclip.server:main"
+carlina-openclip-bundle-digest = "carlina_openclip.server:bundle_digest_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+  "B",
+  "BLE",
+  "C4",
+  "E",
+  "F",
+  "I",
+  "LOG",
+  "PERF",
+  "PIE",
+  "RUF",
+  "S",
+  "SIM",
+  "T20",
+  "UP",
+  "W",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+  "S101", # Pytest assertions provide useful introspection.
+  "S104", # The non-loopback address is intentionally rejected by a parser test.
+]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.12"
+strict = true
+show_error_codes = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = [
+  "open_clip",
+  "open_clip.*",
+  "PIL",
+  "PIL.*",
+  "torch",
+  "torch.*",
+  "torchvision",
+  "torchvision.*",
+  "tokenizers",
+  "tokenizers.*",
+  "transformers",
+  "transformers.*",
+]
+follow_imports = "skip"
+ignore_missing_imports = true

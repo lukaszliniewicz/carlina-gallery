@@ -1,0 +1,5 @@
+{
+  "version": 8,
+  "sources": { "photos": { "type": "vector", "tiles": ["https://maps.example.test/tiles/{z}/{x}/{y}.pbf"] } },
+  "layers": [{ "id": "photos", "type": "fill", "source": "photos", "source-layer": "photos", "paint": { "fill-opacity": ["made-up-expression", 1] } }]
+}

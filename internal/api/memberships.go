@@ -1,0 +1,88 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
+)
+
+type membershipRequest struct {
+	Role              string           `json:"role"`
+	LocationPrecision places.Precision `json:"location_precision"`
+}
+
+func registerMembershipAdministrationRoutes(mux *http.ServeMux, dependencies Dependencies) {
+	mux.HandleFunc("GET /api/v1/admin/libraries", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireAdministrator(writer, request, dependencies)
+		if !ok {
+			return
+		}
+		if dependencies.Admin == nil {
+			writeError(writer, request, http.StatusServiceUnavailable, "administration_unavailable", "membership administration is not configured")
+			return
+		}
+		libraries, err := dependencies.Admin.ListLibraryDirectory(request.Context(), session.User.ID)
+		if err != nil {
+			writeIdentityServiceError(writer, request, dependencies, "list library directory", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"libraries": libraries})
+	})
+
+	mux.HandleFunc("PUT /api/v1/admin/libraries/{libraryID}/members/{userID}", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireAdministrator(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		if dependencies.Admin == nil {
+			writeError(writer, request, http.StatusServiceUnavailable, "administration_unavailable", "membership administration is not configured")
+			return
+		}
+		var body membershipRequest
+		if !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
+		membership, err := dependencies.Admin.SetMembership(request.Context(), session.User.ID,
+			request.PathValue("libraryID"), request.PathValue("userID"), identity.SetMembershipInput{
+				Role: body.Role, LocationPrecision: body.LocationPrecision,
+			}, requestID(request))
+		if err != nil {
+			writeIdentityServiceError(writer, request, dependencies, "set library membership", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, membership)
+	})
+
+	mux.HandleFunc("DELETE /api/v1/admin/libraries/{libraryID}/members/{userID}", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireAdministrator(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		if dependencies.Admin == nil {
+			writeError(writer, request, http.StatusServiceUnavailable, "administration_unavailable", "membership administration is not configured")
+			return
+		}
+		if err := dependencies.Admin.RevokeMembership(request.Context(), session.User.ID,
+			request.PathValue("libraryID"), request.PathValue("userID"), requestID(request)); err != nil {
+			writeIdentityServiceError(writer, request, dependencies, "revoke library membership", err)
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	})
+}
+
+func requireAdministrator(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (identity.Session, bool) {
+	session, ok := requireSession(writer, request, dependencies)
+	if !ok {
+		return identity.Session{}, false
+	}
+	if session.User.SystemRole != identity.SystemRoleAdmin {
+		writeError(writer, request, http.StatusForbidden, "administrator_required", "administrator access is required")
+		return identity.Session{}, false
+	}
+	return session, true
+}
