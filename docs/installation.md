@@ -44,8 +44,8 @@ services:
       - /mnt/archive/scans:/photos/Scans:ro
 ```
 
-Run `docker compose up --detach` again. The folders now appear under **Sources** in
-the settings, where you choose what to add to a library.
+Run `docker compose up --detach` again. You can now add them under **Folders with photos**
+in the settings.
 
 For drives that you plug in now and then, give the gallery the folder in which they
 appear, with `rslave` at the end, as in `- /media/me:/photos/Drives:ro,rslave`.

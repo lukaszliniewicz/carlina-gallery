@@ -10,7 +10,7 @@
 
   let {
     rootID,
-    rootLabel = 'Configured local root',
+    rootLabel = 'This server',
     csrfToken,
     path = $bindable('/'),
     disabled = false
@@ -107,11 +107,11 @@
     if (!(error instanceof APIError)) return 'Folders could not be loaded. Try again.';
     if (isStaleCursor(error)) return 'This folder listing expired. Refresh the folder to continue.';
     if (error.code === 'source_directory_page_too_large' || error.status === 413) {
-      return 'This folder has too many subfolders to list safely. Type a smaller folder within this configured root.';
+      return 'This folder has too many subfolders to list safely. Type the path of a smaller one.';
     }
     if (error.status === 400) return 'That folder path was not accepted.';
     if (error.status === 401) return 'Your session has expired. Sign in again before browsing folders.';
-    if (error.status === 403) return 'This configured root cannot be browsed by the current account.';
+    if (error.status === 403) return 'You may not look into this folder.';
     if (error.status === 404) return 'That folder no longer exists or is not accessible.';
     if (error.status === 503) return 'Configured local folders are temporarily unavailable. Try again shortly.';
     return 'Folders could not be loaded. Try again.';
@@ -137,7 +137,7 @@
     if (!rootID || loading || disabled) return;
     const requested = 'path' in request ? normalizeLocalPath(request.path) : null;
     if ('path' in request && requested === null) {
-      errorMessage = 'Use a canonical folder within this configured root, such as /2026/Summer.';
+      errorMessage = 'This is not a path that can be used. It looks like /2026/Summer.';
       return;
     }
     const version = ++requestGeneration;
@@ -287,7 +287,7 @@
     if (!listing) return;
     path = listing.path;
     pathInput = listing.path;
-    statusMessage = 'Folder selected. It will be checked again when you authorize the source.';
+    statusMessage = 'Folder selected.';
     closeModal();
   }
 
@@ -295,29 +295,17 @@
     const input = event.currentTarget as HTMLInputElement;
     const normalized = normalizeLocalPath(input.value);
     if (normalized === null) {
-      input.setCustomValidity('Use a canonical folder within this configured root.');
+      input.setCustomValidity('The path looks like /2026/Summer.');
       return;
     }
     input.setCustomValidity('');
     path = normalized;
   }
-
-  function useTypedPath() {
-    const normalized = normalizeLocalPath(pathInput);
-    if (normalized === null) {
-      errorMessage = 'Use a canonical folder within this configured root, such as /2026/Summer.';
-      return;
-    }
-    path = normalized;
-    pathInput = normalized;
-    errorMessage = '';
-    statusMessage = 'Typed folder selected. It will be checked again when you authorize the source.';
-  }
 </script>
 
-<section class="configured-local-picker" aria-label="Choose a configured local folder">
+<section class="field configured-local-picker" aria-label="Folder on this server">
   <label for="configured-local-source-path">
-    <span>Folder within configured root</span>
+    <span>Folder</span>
     <input
       bind:this={pathInputElement}
       id="configured-local-source-path"
@@ -333,7 +321,7 @@
     />
   </label>
   <p id="configured-local-source-path-help" class="picker-help">
-    Use / for the selected root, type a canonical descendant, or browse below the configured root.
+    Everything below it comes in too, and / stands for all of it. You can type its path, or choose it from a list.
   </p>
 
   <div class="picker-actions">
@@ -344,10 +332,7 @@
       onclick={openModal}
       disabled={disabled || !rootID}
     >
-      Browse folders
-    </button>
-    <button class="quiet-action" type="button" onclick={useTypedPath} disabled={disabled}>
-      Use typed folder
+      Choose from a list
     </button>
   </div>
 
@@ -369,19 +354,18 @@
   oncancel={handleCancel}
   onkeydown={handleKeydown}
 >
-  <section class="configured-local-picker-panel" role="group" aria-label="Choose a configured local folder" aria-busy={loading}>
+  <section class="configured-local-picker-panel" role="group" aria-label="Choose a folder on this server" aria-busy={loading}>
     <header class="picker-dialog-heading">
       <div>
-        <span class="eyebrow">Configured local root</span>
         <h2 id="configured-local-picker-title">Choose a folder</h2>
         <p id="configured-local-picker-description">
-          Browse the exposed root-relative folders, then select the folder currently open. This does not authorize the source until you submit the form.
+          Open the folder whose photos you want, and select it.
         </p>
       </div>
       <button bind:this={closeButton} class="quiet-action" type="button" onclick={() => closeModal()}>Close</button>
     </header>
 
-    <p class="picker-provider" aria-label="Current configured root">{rootLabel}</p>
+    <p class="picker-provider" aria-label="Where you are">{rootLabel}</p>
 
     {#if errorMessage}
       <div class="picker-message error" role="alert">
@@ -448,9 +432,8 @@
 
 <style>
   .configured-local-picker { display: grid; gap: 8px; min-width: 0; }
-  .configured-local-picker > label { display: grid; gap: 6px; color: var(--ink-soft); font-size: 9px; font-weight: 700; }
-  .picker-help, .picker-message, .picker-empty { margin: 0; font-size: 9px; line-height: 1.45; }
-  .picker-help, .picker-empty { color: var(--ink-faint); }
+  .picker-help, .picker-message, .picker-empty { margin: 0; font-size: 13px; line-height: 1.5; }
+  .picker-help, .picker-empty { color: var(--ink-soft); }
   .picker-actions, .picker-browser-heading, .picker-pagination, .picker-directory-list li { display: flex; align-items: center; gap: 8px; }
   .picker-actions { flex-wrap: wrap; }
   .picker-actions button { min-height: 31px; padding-inline: 9px; border: 1px solid var(--line); border-radius: 7px; }

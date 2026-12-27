@@ -148,8 +148,11 @@ func TestOnlyTheOwnerSeesNames(t *testing.T) {
 	}
 	other := g.person(t, "manager", "admin", "owner")
 	sources, err := g.sources.ListBindings(t.Context(), other)
-	if err != nil || len(sources) != 1 || sources[0].Status.Skipped != nil || sources[0].Status.Waiting != 1 {
+	if err != nil || len(sources) != 1 || sources[0].Yours || sources[0].RootPath != "/" || sources[0].Status.Skipped != nil || sources[0].Status.Waiting != 1 {
 		t.Fatalf("somebody else sees %+v, %v", sources, err)
+	}
+	if sources, err := g.sources.ListBindings(t.Context(), g.session); err != nil || len(sources) != 2 || !sources[0].Yours || !sources[1].Yours {
+		t.Fatalf("the owner sees %+v, %v", sources, err)
 	}
 	if _, err := g.sources.ListFailed(t.Context(), other, g.server); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("somebody else lists the failed photos: %v", err)

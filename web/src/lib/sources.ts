@@ -23,6 +23,10 @@ type SourceBindingBase = {
   library_name: string;
   state: 'active' | 'revoked';
   status: SourceStatus;
+  /** Added by the signed-in person. Only they see names of files that were left out or failed. */
+  yours: boolean;
+  /** From the top of the Nextcloud account, or from the folder that the operator offers. */
+  root_path: string;
   revision: number;
   authority_revision: number;
   created_at: string;
@@ -34,7 +38,6 @@ export type NextcloudDAVSource = SourceBindingBase & {
   connector_account_id: string;
   connector_display_name: string;
   connector_login_name: string;
-  root_path: string;
   root_reference: string;
 };
 
@@ -100,10 +103,7 @@ export type CreateSourceResult =
   | { created: boolean; binding: LocalReadonlySource; grant?: never };
 
 export type SourcePermissions = {
-  canBrowse: boolean;
-  canCreate: boolean;
   canManageSelection: boolean;
-  canMaterialize: boolean;
   canRevoke: boolean;
   canScan: boolean;
 };
@@ -113,7 +113,6 @@ type SourcePermissionInput = {
   membershipRole?: SourceMembershipRole;
   systemRole: SystemRole;
   connectorOwned?: boolean;
-  state?: SourceBinding['state'];
 };
 
 // The UI mirrors the current server checks. Server-side authorization remains
@@ -123,8 +122,7 @@ export function sourcePermissions({
   kind,
   membershipRole,
   systemRole,
-  connectorOwned = false,
-  state = 'active'
+  connectorOwned = false
 }: SourcePermissionInput): SourcePermissions {
   const canContribute =
     membershipRole === 'owner' || membershipRole === 'manager' || membershipRole === 'contributor';
@@ -136,55 +134,14 @@ export function sourcePermissions({
   const providerOwner = kind === 'local_readonly' || connectorOwned;
 
   return {
-    canBrowse: state === 'active' && membershipRole !== undefined && providerOwner,
-    canCreate: kind === 'local_readonly' ? localAdministrator : canContribute,
     canManageSelection: canManageSelection && providerOwner,
-    canMaterialize: state === 'active' && canContribute && providerOwner,
     canRevoke: kind === 'local_readonly' ? localAdministrator : connectorOwned,
     canScan: canContribute && providerOwner
   };
 }
 
-export type SourceObject = {
-  id: string;
-  grant_id?: string;
-  source_binding_id: string;
-  library_id: string;
-  external_id: string;
-  identity_kind: 'fileid' | 'path' | 'local_statx';
-  path: string;
-  name: string;
-  media_type?: string;
-  etag?: string;
-  content_length?: number;
-  modified_at?: string;
-  permissions?: string;
-  state: 'active' | 'missing';
-  materialization?: SourceMaterialization;
-};
-
-export type SourceMaterialization = {
-  id: string;
-  source_object_id: string;
-  asset_id: string;
-  library_id: string;
-  job_id: string;
-  state: 'requested' | 'cached' | 'failed';
-  blob_id?: string;
-  revision_id?: string;
-  inspection_job_id?: string;
-  inspection_state?: 'queued' | 'running' | 'succeeded' | 'cancelled' | 'dead';
-  failure_code?: string;
-  created_at: string;
-  updated_at: string;
-  completed_at?: string;
-};
-
-export type SourceMaterializationResult = {
-  materialization: SourceMaterialization;
-  created: boolean;
-  requeued: boolean;
-};
+/** A file whose present content could not be imported. The reason is a short code. */
+export type FailedPhoto = { id: string; name: string; path: string; reason: string; failed_at: string };
 
 export type SourceSelectionAction = 'include' | 'exclude';
 export type SourceSelectionCaseMode = 'sensitive' | 'folded';
@@ -479,28 +436,13 @@ export async function removeSource(
   );
 }
 
-export async function listSourceObjects(
-  sourceID: string,
-  limit = 100,
-  fetcher: Fetcher = fetch
-): Promise<{ objects: SourceObject[] }> {
-  return requestJSON(
-    fetcher,
-    `/api/v1/sources/${encodeURIComponent(sourceID)}/objects?limit=${encodeURIComponent(limit)}`
-  );
+/** The last ones first. Only the owner of a source may see them. */
+export async function listFailedPhotos(sourceID: string, fetcher: Fetcher = fetch): Promise<{ failed: FailedPhoto[] }> {
+  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/failed`);
 }
 
-export async function requestSourceMaterialization(
-  sourceID: string,
-  objectID: string,
-  csrfToken: string,
-  fetcher: Fetcher = fetch
-): Promise<SourceMaterializationResult> {
-  return requestJSON(
-    fetcher,
-    `/api/v1/sources/${encodeURIComponent(sourceID)}/objects/${encodeURIComponent(objectID)}/materializations`,
-    mutation('POST', csrfToken)
-  );
+export async function retryFailedPhotos(sourceID: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<void> {
+  await requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/retry`, mutation('POST', csrfToken));
 }
 
 export async function getSourceSelectionState(

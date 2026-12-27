@@ -43,24 +43,29 @@ func (err RangeError) Unwrap() error { return ErrInvalidRange }
 // Binding is the provider-neutral runtime source identity. DAV compatibility
 // fields remain populated only for nextcloud_dav bindings.
 type Binding struct {
-	ID                   string    `json:"id"`
-	SourceBindingID      string    `json:"source_binding_id"`
-	Kind                 string    `json:"kind"`
-	ConnectorAccountID   string    `json:"connector_account_id,omitempty"`
-	ConnectorDisplayName string    `json:"connector_display_name,omitempty"`
-	ConnectorLoginName   string    `json:"connector_login_name,omitempty"`
-	LibraryID            string    `json:"library_id"`
-	LibraryKey           string    `json:"library_key"`
-	LibraryName          string    `json:"library_name"`
-	RootPath             string    `json:"root_path,omitempty"`
-	RootReference        string    `json:"root_reference,omitempty"`
-	RootLabel            string    `json:"root_label,omitempty"`
-	State                string    `json:"state"`
-	Revision             int64     `json:"revision"`
-	AuthorityRevision    int64     `json:"authority_revision"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
-	Status               Status    `json:"status"`
+	ID                   string `json:"id"`
+	SourceBindingID      string `json:"source_binding_id"`
+	Kind                 string `json:"kind"`
+	ConnectorAccountID   string `json:"connector_account_id,omitempty"`
+	ConnectorDisplayName string `json:"connector_display_name,omitempty"`
+	ConnectorLoginName   string `json:"connector_login_name,omitempty"`
+	LibraryID            string `json:"library_id"`
+	LibraryKey           string `json:"library_key"`
+	LibraryName          string `json:"library_name"`
+	// RootPath is the chosen folder: from the top of the Nextcloud account, or from
+	// the folder that the operator offers, whose name is RootLabel.
+	RootPath          string    `json:"root_path,omitempty"`
+	RootReference     string    `json:"root_reference,omitempty"`
+	RootLabel         string    `json:"root_label,omitempty"`
+	State             string    `json:"state"`
+	Revision          int64     `json:"revision"`
+	AuthorityRevision int64     `json:"authority_revision"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	Status            Status    `json:"status"`
+	// Yours is true for the person who added the source. Only they see names of
+	// files that were left out or failed.
+	Yours bool `json:"yours"`
 
 	createdBy string
 }

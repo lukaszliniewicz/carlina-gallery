@@ -296,25 +296,14 @@
   function selectCurrentFolder() {
     if (!listing) return;
     path = listing.path;
-    statusMessage = 'Folder selected. It will be checked again when you authorize the source.';
+    statusMessage = 'Folder selected.';
     closeModal();
-  }
-
-  function useTypedPath() {
-    const requested = path.trim();
-    if (!requested) {
-      errorMessage = 'Enter a folder path before using it.';
-      return;
-    }
-    path = requested;
-    errorMessage = '';
-    statusMessage = 'Typed path selected. It will be checked again when you authorize the source.';
   }
 </script>
 
-<section class="source-path directory-picker" aria-label="Choose a Nextcloud source folder">
+<section class="field directory-picker" aria-label="Folder in Nextcloud">
   <label for="nextcloud-source-root">
-    <span>Nextcloud root path</span>
+    <span>Folder</span>
     <input
       id="nextcloud-source-root"
       bind:this={pathInput}
@@ -329,7 +318,7 @@
     />
   </label>
   <p id="nextcloud-source-root-help" class="directory-picker-help">
-    Type a known path, or browse the connected account to choose a folder.
+    Everything below it comes in too. You can type its path, or choose it from a list.
   </p>
 
   <div class="directory-picker-actions">
@@ -340,10 +329,7 @@
       onclick={openModal}
       disabled={disabled || loading || !connectorID}
     >
-      Browse folder
-    </button>
-    <button class="quiet-action" type="button" onclick={useTypedPath} disabled={disabled}>
-      Use typed path
+      Choose from a list
     </button>
   </div>
 
@@ -368,10 +354,9 @@
   <section class="directory-picker-panel" role="group" aria-label="Choose a Nextcloud folder" aria-busy={loading}>
     <header class="directory-picker-dialog-heading">
       <div>
-        <span class="eyebrow">Folder browser</span>
         <h2 id="nextcloud-directory-picker-title">Choose a Nextcloud folder</h2>
         <p id="nextcloud-directory-picker-description">
-          Browse immediate subfolders, then select the folder currently open. This does not authorize the source until you submit the form.
+          Open the folder whose photos you want, and select it.
         </p>
       </div>
       <button bind:this={closeButton} class="quiet-action" type="button" onclick={() => closeModal()}>Close</button>
@@ -471,9 +456,9 @@
 
 <style>
   .directory-picker { display: grid; gap: 8px; min-width: 0; }
-  .directory-picker > label { display: grid; gap: 6px; color: var(--ink-soft); font-size: 9px; font-weight: 700; }
-  .directory-picker-help, .directory-picker-message, .directory-empty { margin: 0; font-size: 9px; line-height: 1.45; }
-  .directory-picker-help, .directory-empty { color: var(--ink-faint); }
+
+  .directory-picker-help, .directory-picker-message, .directory-empty { margin: 0; font-size: 13px; line-height: 1.5; }
+  .directory-picker-help, .directory-empty { color: var(--ink-soft); }
   .directory-picker-actions, .directory-browser-heading, .directory-pagination, .directory-list li { display: flex; align-items: center; gap: 8px; }
   .directory-picker-actions { flex-wrap: wrap; }
   .directory-picker-actions button { min-height: 31px; padding-inline: 9px; border: 1px solid var(--line); border-radius: 7px; }

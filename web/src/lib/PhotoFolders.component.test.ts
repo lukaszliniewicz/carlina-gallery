@@ -1,0 +1,145 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import PhotoFolders from './PhotoFolders.svelte';
+import type { ConnectorAccount } from './auth';
+import { fakeServer, status } from '../test/fake-server';
+import { library, session, uuid } from '../test/fixtures';
+
+const now = '2026-08-04T12:00:00Z';
+const source = {
+  id: uuid(400),
+  source_binding_id: uuid(400),
+  kind: 'local_readonly',
+  library_id: library.library_id,
+  library_key: library.library_key,
+  library_name: library.library_name,
+  state: 'active',
+  status: { checked_at: now, photos: 12400, waiting: 0, failed: 0 },
+  yours: true,
+  revision: 1,
+  authority_revision: 1,
+  created_at: now,
+  updated_at: now,
+  root_reference: 'family',
+  root_label: 'Family archive',
+  root_path: '/Holidays'
+};
+const account: ConnectorAccount = {
+  id: uuid(300),
+  provider: 'nextcloud',
+  server_url: 'https://cloud.example.com',
+  login_name: 'ada',
+  display_name: 'Ada',
+  verified_at: now
+} as ConnectorAccount;
+
+const show = (options: { role?: 'admin' | 'user'; connectors?: ConnectorAccount[] } = {}) =>
+  render(PhotoFolders, { auth: session({ user: { system_role: options.role ?? 'user' } }), connectors: options.connectors ?? [], nextcloudEnabled: true });
+
+describe('folders with photos', () => {
+  it('says what is there, what is on the way and what is left out', async () => {
+    fakeServer({
+      'GET /api/v1/sources': {
+        sources: [
+          {
+            ...source,
+            status: {
+              checking: { folders_left: 1240 }, photos: 12400, waiting: 350, failed: 0,
+              skipped: [{ reason: 'unsupported', count: 5012, examples: ['Holidays/film.mov', 'notes.txt'] }, { reason: 'empty', count: 1, examples: ['a.jpg'] }]
+            }
+          },
+          { ...source, id: uuid(402), root_path: '/', status: { ...source.status, unavailable: { since: '2024-03-02T09:00:00Z', reason: 'folder_empty' } } }
+        ]
+      }
+    });
+    show();
+    const holidays = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    expect(holidays.getByText('This server, Family archive')).toBeTruthy();
+    expect(holidays.getByText('12,400 photos')).toBeTruthy();
+    expect(holidays.getByText('350 on the way')).toBeTruthy();
+    expect(holidays.getByText('Looking for new photos, 1,240 folders to go')).toBeTruthy();
+    expect(holidays.getByText(/^5,012 files that are no photos/).textContent).toContain('For example Holidays/film.mov, notes.txt');
+    expect(holidays.getByText(/^One empty file/).textContent).toBe('One empty filea.jpg');
+    expect(holidays.getByRole<HTMLButtonElement>('button', { name: 'Look now' }).disabled).toBe(true);
+
+    const all = within(screen.getByRole('listitem', { name: 'Family archive' }));
+    expect(all.getByText(/^Not available since 2 March 2024 at/)).toBeTruthy();
+    expect(all.getByText(/a drive is not connected\. The photos that are already here stay visible\./)).toBeTruthy();
+  });
+
+  it('names the photos that failed and tries them again', async () => {
+    const failing = { ...source, status: { ...source.status, failed: 2 } };
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [failing, { ...failing, id: uuid(403), root_path: '/Other', yours: false }] },
+      [`GET /api/v1/sources/${source.id}/failed`]: {
+        failed: [
+          { id: uuid(1), name: 'a.jpg', path: 'summer/a.jpg', reason: 'broken', failed_at: now },
+          { id: uuid(2), name: 'b.jpg', path: 'b.jpg', reason: 'something new', failed_at: now }
+        ]
+      },
+      [`POST /api/v1/sources/${source.id}/retry`]: () => status(204)
+    });
+    const person = userEvent.setup();
+    show();
+    const mine = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    // Somebody else's folder only says how many there are.
+    expect(within(screen.getByRole('listitem', { name: 'Other' })).queryByRole('button', { name: /could not be read/ })).toBeNull();
+    await person.click(mine.getByRole('button', { name: '2 could not be read' }));
+    expect((await mine.findByText('summer/a.jpg')).parentElement?.textContent).toBe('summer/a.jpg The file is damaged, or of an unusual kind.');
+    expect(mine.getByText('b.jpg').parentElement?.textContent).toBe('b.jpg The file could not be read.');
+
+    server.on('GET /api/v1/sources', { sources: [{ ...source, status: { ...source.status, waiting: 2 } }] });
+    await person.click(mine.getByRole('button', { name: 'Try them all again' }));
+    expect(await mine.findByText('2 on the way')).toBeTruthy();
+    expect(mine.queryByText('summer/a.jpg')).toBeNull();
+    expect(server.calls(`POST /api/v1/sources/${source.id}/retry`)[0].headers.get('X-CSRF-Token')).toBe('test-csrf-token');
+  });
+
+  it('adds a folder from Nextcloud or from the server', async () => {
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [] },
+      'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
+      'POST /api/v1/sources': ({ body }: { body: unknown }) => {
+        if ((body as { kind: string }).kind === 'nextcloud_dav') return status(409, { error: { code: 'source_conflict', message: 'overlap' } });
+        server.on('GET /api/v1/sources', { sources: [{ ...source, root_path: '/' }] });
+        return status(201, { created: true, binding: { ...source, root_path: '/' } });
+      }
+    });
+    const person = userEvent.setup();
+    show({ role: 'admin', connectors: [account] });
+    expect(await screen.findByText('There are no folders yet.')).toBeTruthy();
+    await person.click(screen.getByRole('button', { name: 'Add a folder' }));
+    await person.click(screen.getByRole('button', { name: 'Add' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('This folder, or one above or below it, is already in the gallery.');
+
+    await person.selectOptions(screen.getByLabelText('Where are the photos?'), 'This server, Family archive');
+    await person.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByRole('listitem', { name: 'Family archive' })).toBeTruthy();
+    expect(server.calls('POST /api/v1/sources').map(({ body }) => body)).toEqual([
+      { kind: 'nextcloud_dav', library_id: library.library_id, connector_account_id: account.id, root_path: '/Photos' },
+      { kind: 'local_readonly', library_id: library.library_id, root_id: 'family', root_path: '/' }
+    ]);
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+  });
+
+  it('removes a folder only after a question', async () => {
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [source] },
+      'GET /api/v1/sources/local-roots': { roots: [] },
+      [`DELETE /api/v1/sources/${source.id}`]: () => {
+        server.on('GET /api/v1/sources', { sources: [] });
+        return status(204);
+      }
+    });
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const person = userEvent.setup();
+    show({ role: 'admin' });
+    const remove = await screen.findByRole('button', { name: 'Remove' });
+    await person.click(remove);
+    expect(server.calls(`DELETE /api/v1/sources/${source.id}`)).toHaveLength(0);
+    await person.click(remove);
+    await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Holidays' })).toBeNull());
+    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining('The files stay as they are.'));
+  });
+});
