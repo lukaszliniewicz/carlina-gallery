@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
@@ -24,6 +23,12 @@ const (
 	progressEvery = 2 * time.Second
 	// scanRetry is how long a source waits after an error of the gallery itself.
 	scanRetry = time.Minute
+	// While something happens, the photos are counted every two seconds, or less
+	// often if that would take more than a twentieth of the time. Otherwise once a
+	// minute is enough.
+	countOften  = 2 * time.Second
+	countShare  = 20
+	countAtRest = time.Minute
 
 	scanLockSeed int64 = 0x4361726c5363616e
 )
@@ -63,8 +68,9 @@ type scan struct {
 }
 
 // RunScans looks through all sources, each of them at the interval that the
-// administrator chose or when something asks for it. It goes on until the
-// context ends, or until no source is due if once is set.
+// administrator chose or when something asks for it, and keeps the numbers of
+// their photos up to date. It goes on until the context ends, or until no source
+// is due if once is set.
 func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration, once bool, errorOutput io.Writer) error {
 	type result struct {
 		sourceID string
@@ -74,6 +80,9 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 	running := make(map[string]bool)
 	retry := make(map[string]time.Time)
 	limit := min(maximumScans, max(1, int(coordinator.repository.pool.Config().MaxConns)/2))
+	var counted time.Time
+	var pause time.Duration
+	var changing bool
 	defer func() {
 		for range running {
 			<-results
@@ -100,8 +109,17 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		if once && len(running) == 0 {
 			return nil
 		}
+		if since := time.Since(counted); since > countAtRest || (since > pause && (changing || len(running) > 0)) {
+			started := time.Now()
+			if changing, err = coordinator.countPhotos(ctx); err != nil && ctx.Err() == nil {
+				return err
+			}
+			counted = time.Now()
+			pause = max(countOften, countShare*counted.Sub(started))
+		}
 		select {
 		case finished := <-results:
+			changing = true
 			delete(running, finished.sourceID)
 			delete(retry, finished.sourceID)
 			if finished.err != nil {
@@ -509,26 +527,4 @@ func refusePassword(ctx context.Context, tx pgx.Tx, source sourceAccess) (bool, 
 		return false, fmt.Errorf("ask for another Nextcloud password: %w", err)
 	}
 	return command.RowsAffected() == 1, nil
-}
-
-// LookNow scans a source as soon as possible, and lists every folder.
-func (coordinator *Coordinator) LookNow(ctx context.Context, session identity.Session, sourceID string) error {
-	repository := coordinator.repository
-	if !uuidPattern.MatchString(sourceID) {
-		return ErrInvalidInput
-	}
-	return pgx.BeginFunc(ctx, repository.pool, func(tx pgx.Tx) error {
-		if err := repository.validateSession(ctx, tx, session); err != nil {
-			return err
-		}
-		if err := authorizeSource(ctx, tx, sourceID, session.User.ID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp(), full_check_at = NULL
-			WHERE source_binding_id = $1::uuid`, sourceID); err != nil {
-			return fmt.Errorf("ask for a scan: %w", err)
-		}
-		return nil
-	})
 }

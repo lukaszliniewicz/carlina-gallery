@@ -79,6 +79,9 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan source binding: %w", scanErr)
 		}
+		if binding.createdBy != session.User.ID {
+			binding.Status.Skipped = nil
+		}
 		bindings = append(bindings, binding)
 	}
 	if err := rows.Err(); err != nil {
@@ -1546,7 +1549,8 @@ const bindingSelect = `
 		binding.library_id::text, library.library_key, library.name,
 		binding.root_reference, binding.state, binding.authority_revision,
 		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
-		binding.unavailable_since, COALESCE(binding.unavailable_reason, '')
+		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
+		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text
 	FROM carlina.source_bindings AS binding
 	JOIN carlina.libraries AS library ON library.library_id = binding.library_id
 	LEFT JOIN carlina.source_grants AS source_grant
@@ -1577,7 +1581,8 @@ func scanBinding(row rowScanner) (Binding, error) {
 		&binding.LibraryID, &binding.LibraryKey, &binding.LibraryName,
 		&binding.RootReference, &binding.State, &binding.AuthorityRevision,
 		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
-		&unavailableSince, &unavailableReason); err != nil {
+		&unavailableSince, &unavailableReason,
+		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy); err != nil {
 		return Binding{}, err
 	}
 	binding.SourceBindingID = binding.ID
