@@ -136,6 +136,10 @@ var rights = map[string]right{
 	"PUT /api/v1/admin/settings/previews":                                          {closed: notYet},
 	"POST /api/v1/admin/settings/previews/retry":                                   {closed: notYet},
 	"POST /api/v1/admin/settings/previews/remake":                                  {closed: notYet},
+	"GET /api/v1/admin/settings/faces":                                             {closed: notYet},
+	"PUT /api/v1/admin/settings/faces":                                             {closed: notYet},
+	"POST /api/v1/admin/settings/faces/retry":                                      {closed: notYet},
+	"DELETE /api/v1/admin/settings/faces":                                          {closed: forGood},
 
 	"/":                                             {closed: forPeople},
 	"GET /api/v1/maps/config":                       {closed: forPeople},
