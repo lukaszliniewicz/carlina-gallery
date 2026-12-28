@@ -132,7 +132,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 		return Status{}, err
 	}
 	t.MutationID = mutationID
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_targets(mutation_id,library_id,source_binding_id,source_grant_id,connector_account_id,credential_id,source_object_id,restore_from_mutation_id,source_attachment_generation,binding_authority_revision,grant_revision,selection_policy_id,selection_generation,selection_digest,file_id,source_path,source_name,source_etag,source_byte_length,source_media_type,source_modified_at,source_permissions) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9,$10,$11,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, mutationID, a.libraryID, t.SourceBindingID, t.SourceGrantID, t.ConnectorID, t.CredentialID, t.SourceObjectID, priorMutationID, attachmentGeneration, authorityRevision+1, grantRevision+1, policyID, selectionGeneration, selectionDigest, t.FileID, t.Path, t.Name, t.ETag, t.Bytes, t.MediaType, t.ModifiedAt, t.Permissions); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_targets(mutation_id,library_id,source_binding_id,source_grant_id,connector_account_id,credential_id,source_object_id,restore_from_mutation_id,source_attachment_generation,binding_authority_revision,grant_revision,selection_policy_id,selection_generation,selection_digest,file_id,source_path,source_name,source_etag,source_byte_length,source_media_type,source_modified_at,source_permissions) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9,$10,$11,$12::uuid,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`, mutationID, a.libraryID, t.SourceBindingID, t.SourceGrantID, t.ConnectorID, t.CredentialID, t.SourceObjectID, priorMutationID, attachmentGeneration, authorityRevision, grantRevision, policyID, selectionGeneration, selectionDigest, t.FileID, t.Path, t.Name, t.ETag, t.Bytes, t.MediaType, t.ModifiedAt, t.Permissions); err != nil {
 		return Status{}, fmt.Errorf("pin nextcloud mutation target: %w", err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_remote_states(mutation_id) VALUES($1::uuid)`, mutationID); err != nil {
@@ -140,20 +140,6 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.nextcloud_mutation_credential_holds(mutation_id,credential_id) VALUES($1::uuid,$2::uuid)`, mutationID, t.CredentialID); err != nil {
 		return Status{}, err
-	}
-	grantUpdate, err := tx.Exec(ctx, `UPDATE carlina.source_grants SET grant_revision=grant_revision+1,updated_at=clock_timestamp() WHERE source_grant_id=$1::uuid AND grant_revision=$2 AND state='active'`, t.SourceGrantID, grantRevision)
-	if err != nil {
-		return Status{}, err
-	}
-	if grantUpdate.RowsAffected() != 1 {
-		return Status{}, ErrGeneration
-	}
-	bindingUpdate, err := tx.Exec(ctx, `UPDATE carlina.source_bindings SET authority_revision=authority_revision+1,updated_at=clock_timestamp() WHERE source_binding_id=$1::uuid AND authority_revision=$2 AND state='active'`, t.SourceBindingID, authorityRevision)
-	if err != nil {
-		return Status{}, err
-	}
-	if bindingUpdate.RowsAffected() != 1 {
-		return Status{}, ErrGeneration
 	}
 	pending := TrashPending
 	objectPending := "trash_pending"

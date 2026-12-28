@@ -4,6 +4,7 @@ package sourcemutation_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -12,15 +13,27 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
-// folder is what Nextcloud lists for the folder of the photo.
-type folder struct{ files []nextcloud.DAVEntry }
+// folder is what Nextcloud lists for the folder of the photo. Every folder in it
+// is empty.
+type folder struct {
+	files     []nextcloud.DAVEntry
+	listChild func()
+}
 
-func (folder *folder) ListDAVDirectory(context.Context, string, string, []byte, string) ([]nextcloud.DAVEntry, error) {
+func (folder *folder) ListDAVDirectory(_ context.Context, _, _ string, _ []byte, path string) ([]nextcloud.DAVEntry, error) {
+	if path != "/Photos" {
+		folder.listChild()
+		return []nextcloud.DAVEntry{directory(path)}, nil
+	}
 	return append([]nextcloud.DAVEntry{{Path: "/Photos", Name: "Photos", FileID: "1", ETag: `"folder"`, IsCollection: true}}, folder.files...), nil
 }
 
 func (*folder) OpenDAVFile(context.Context, string, string, []byte, nextcloud.DAVFileRequest) (nextcloud.DAVFileResponse, error) {
 	return nextcloud.DAVFileResponse{}, nextcloud.ErrDAVNotFound
+}
+
+func directory(path string) nextcloud.DAVEntry {
+	return nextcloud.DAVEntry{Path: path, Name: strings.TrimPrefix(path, "/Photos/"), FileID: path, ETag: `"folder"`, IsCollection: true}
 }
 
 func file(id, path, name string, length int64) nextcloud.DAVEntry {
@@ -131,4 +144,12 @@ func TestAScanFindsANewFileInThePlaceOfATrashedOne(t *testing.T) {
 	photo := openScannedPhoto(t)
 	photo.scan(t, file("remote-file-18", "/Photos/a.jpg", "a.jpg", 13))
 	photo.assert(t, "the photo in the trash", "trashed active trashed /Photos/a.jpg 11 completed")
+}
+
+// Moving a photo to or from the trash concerns that photo only. A scan that is
+// under way goes on.
+func TestARestoreDuringAScanDoesNotStopIt(t *testing.T) {
+	photo := openScannedPhoto(t)
+	photo.folder.listChild = photo.AskForRestore
+	photo.scan(t, directory("/Photos/2024"))
 }
