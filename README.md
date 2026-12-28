@@ -10,21 +10,29 @@ There is no release, and an update can require a new, empty database.
 
 ## What you can do with it
 
-- Browse by timeline, folder, album or place on a map, and zoom into full-size
+- Browse by timeline, folder, album, person or place on a map, and zoom into full-size
   photos.
-- Correct dates, add tags, mark favourites, and build smart albums from filters.
+- Correct dates, places and captions, add tags, mark favourites, and build albums that fill
+  themselves. This works for one photo or for thousands, and you can take it back.
   Corrections are kept apart from the originals.
-- Move photos to the trash and restore them.
-- Give several people their own accounts and access to the libraries you choose.
-- Optionally, search by meaning with a model that runs on your own machine, and
-  let an AI model of your choice describe and tag photos.
+- Upload, rename and move photos and folders, and use a trash, in the folders where you allow
+  that. In Nextcloud, shares and favourites stay with the files.
+- Let the gallery find faces and sort them into people whom you name. It is off until you
+  switch it on, and the photos stay on your machine.
+- Search by what a photo shows, with a model that also runs on your own machine.
+- Let an AI model of your choice write captions and tags, either at home or from a provider.
+  No photo goes to a provider before you have allowed it.
+- Connect an assistant through MCP. It can help you with the set-up, find photos, tag and
+  describe a whole library, and name people, with only the rights that you give it.
+- Give several people their own accounts, and access to the libraries you choose. The
+  interface is in English and Polish.
 
 ## What I am working on
 
-1. An MCP server through which an assistant can do whatever the web interface
-   can, including tagging a whole library.
-2. Search by meaning that makes better use of the hardware it has.
-3. The first release.
+1. The first release.
+2. Bringing along tags, albums and captions from other programs: XMP files first, then Google
+   Photos and Lightroom.
+3. Videos.
 
 ## Try it
 
@@ -40,6 +48,9 @@ After a few minutes, open <http://localhost:8088> and create your account.
 [Installing Carlina Gallery](docs/installation.md) explains how to add your photo
 folders, set up HTTPS and update. Read it first if the internet can reach your
 machine.
+
+Two more pages are about [search by meaning](docs/search-models.md) and about
+[models that describe photos](docs/description-models.md).
 
 ## Data
 
