@@ -240,6 +240,41 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	}
 }
 
+// A library that had nothing to do is looked at again only after ten minutes. That
+// must not keep somebody waiting who has just switched the search on.
+func TestTheNextPhotosFollowAsSoonAsTheFirstAreSearched(t *testing.T) {
+	f := newFaceFixture(t)
+	f.maintain(t)
+	quiet := f.worker.upkeep.topUp
+	keepUp := func() {
+		t.Helper()
+		if err := f.worker.MaintainPreviews(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Somebody opens a photo. That says nothing about the rest of the library.
+	photo := f.photo(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	keepUp()
+	if !f.worker.upkeep.topUp.Equal(quiet) {
+		t.Error("a preview for somebody who waits makes the worker look through the library")
+	}
+
+	f.switchOn(t, true)
+	if _, err := f.faces.TopUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.unseenPhoto(t) // This one did not fit into the queue any more.
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	keepUp()
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 4})
+	if f.set(t, photo).Small == nil {
+		t.Error("the preview is gone")
+	}
+}
+
 func TestANewDetectorSearchesAgain(t *testing.T) {
 	f := newFaceFixture(t)
 	f.switchOn(t, true)

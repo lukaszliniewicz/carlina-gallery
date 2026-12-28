@@ -126,7 +126,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 	made := 0
 	for range 3 {
 		job := f.claim(t)
-		if job.FailureCount != 0 || job.LastErrorCode != "" || job.Priority != priorityRest {
+		if job.FailureCount != 0 || job.LastErrorCode != "" || job.Priority != PriorityRest {
 			t.Fatalf("job = %+v", job)
 		}
 		work, err := f.previews.Load(t.Context(), job)

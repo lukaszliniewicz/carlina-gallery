@@ -19,7 +19,7 @@ const (
 	PriorityNext int16 = 850 // the neighbours of an open photo
 	PriorityNew  int16 = 300 // a photo that was just imported
 	PriorityAI   int16 = 150 // an analysis waits for it
-	priorityRest int16 = 100
+	PriorityRest int16 = 100 // the rest of the library, and whatever else has a Backlog
 )
 
 // MaximumRequest is how many photos one request may name. It bounds how many jobs

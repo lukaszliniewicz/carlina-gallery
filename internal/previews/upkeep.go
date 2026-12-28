@@ -20,7 +20,7 @@ const (
 
 // backlog has the photos that lack a picture they should have. $1 is the current
 // round, $2 says whether every photo needs a large one.
-var backlog = Backlog{Kind: JobKind, Key: "preview:", Priority: priorityRest, Incomplete: `
+var backlog = Backlog{Kind: JobKind, Key: "preview:", Priority: PriorityRest, Incomplete: `
 	SELECT asset.asset_id, asset.library_id, revision.blob_id,
 		revision.created_at AS revision_created_at, COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at
 	FROM carlina.assets AS asset
@@ -47,7 +47,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 		if assetIDs, complete, err = backlog.Next(ctx, transaction, chosen.Round, chosen.LargeInAdvance); err != nil {
 			return err
 		}
-		_, err = Request(ctx, transaction, assetIDs, false, priorityRest)
+		_, err = Request(ctx, transaction, assetIDs, false, PriorityRest)
 		return err
 	})
 	if err != nil {
