@@ -284,6 +284,12 @@ SELECT asset_id, revision_id, 'caption', TRUE, CASE WHEN n % 8 = 0 THEN 'example
     'A ' || (ARRAY['red', 'green', 'white', 'small', 'old'])[1 + n % 5] || ' ' || (ARRAY['garden', 'house', 'boat', 'dog', 'table', 'bridge', 'church'])[1 + n % 7]
 FROM photo WHERE n % 2 = 0 ORDER BY asset_id;
 
+-- People have corrected one photo in fifteen, most of them only in the caption.
+INSERT INTO carlina.photo_corrections (asset_id, caption, text, landmarks, changed_by)
+SELECT asset_id, 'Our ' || (ARRAY['garden', 'summer', 'cat'])[1 + photo.n / 15 % 3], CASE WHEN photo.n % 60 = 0 THEN 'Welcome' END,
+    CASE WHEN photo.n % 45 = 0 THEN 'Old lighthouse' END, user_id
+FROM photo, person WHERE photo.n % 15 = 0 AND person.n = 2 ORDER BY asset_id;
+
 -- 40 albums in the first library, one of them with a 28th of all photos.
 CREATE TEMP TABLE album ON COMMIT DROP AS
 SELECT album, pg_temp.id('album', album) AS album_id, library_id,

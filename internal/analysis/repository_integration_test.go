@@ -269,51 +269,16 @@ func TestAnalysisPartialBatchSubmitAndAcceptedReplayAfterCancel(t *testing.T) {
 		t.Fatalf("accepted cancellation replay=%v", e)
 	}
 }
-func TestAnalysisHumanOverridesSearchAndCursorSnapshots(t *testing.T) {
+func TestAnalysisSearchFindsWordsOfItsRun(t *testing.T) {
 	f := newAnalysisFixture(t, 3)
 	run := f.run(t, "search", Caption)
 	batch := f.claim(t, run, "search-claim")
-	if _, e := f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "search-submit", "olduniqueneedle مشترک")); e != nil {
+	if _, e := f.repo.Submit(f.ctx, f.actor, submissionFor(batch, "search-submit", "harbour مشترک")); e != nil {
 		t.Fatal(e)
 	}
 	page, e := f.repo.Search(f.ctx, f.actor, SearchInput{RunID: run.ID, Query: "مشترک", Limit: 1})
 	if e != nil || len(page.Hits) != 1 || page.NextCursor == "" {
 		t.Fatalf("actual multilingual FTS=%+v err=%v", page, e)
-	}
-	replacement := "newuniqueneedle مشترک"
-	reviewInput := ReviewInput{AssetID: f.assets[0], RevisionID: f.revisions[0], RequestKey: "review", CaptionOverride: &replacement}
-	review, e := f.repo.WriteReview(f.ctx, f.human(), reviewInput)
-	if e != nil || review.Generation != 1 {
-		t.Fatalf("review=%v", e)
-	}
-	if _, e = f.repo.WriteReview(f.ctx, f.human(), reviewInput); e != nil {
-		t.Fatalf("review replay=%v", e)
-	}
-	if _, e = f.repo.Search(f.ctx, f.actor, SearchInput{RunID: run.ID, Query: "مشترک", Limit: 1, Cursor: page.NextCursor}); !errors.Is(e, ErrConflict) {
-		t.Fatalf("changed review cursor=%v", e)
-	}
-	hits, e := f.repo.Search(f.ctx, f.actor, SearchInput{RunID: run.ID, Query: "newuniqueneedle"})
-	if e != nil || len(hits.Hits) != 1 || hits.Hits[0].AssetID != f.assets[0] || strings.Contains(hits.Hits[0].Snippet, "olduniqueneedle") {
-		t.Fatalf("effective corrected FTS=%+v err=%v", hits, e)
-	}
-	rerun := f.run(t, "rerun", Caption)
-	b := f.claim(t, rerun, "rerun-claim")
-	if _, e = f.repo.Submit(f.ctx, f.actor, submissionFor(b, "rerun-submit", "olduniqueneedle")); e != nil {
-		t.Fatal(e)
-	}
-	hits, e = f.repo.Search(f.ctx, f.actor, SearchInput{RunID: rerun.ID, Query: "newuniqueneedle"})
-	if e != nil || len(hits.Hits) != 1 {
-		t.Fatalf("human overlay disappeared in rerun=%v", e)
-	}
-	invalid := reviewInput
-	invalid.RequestKey = "stale-cas"
-	if _, e = f.repo.WriteReview(f.ctx, f.human(), invalid); !errors.Is(e, ErrConflict) {
-		t.Fatalf("stale CAS=%v", e)
-	}
-	human := f.human()
-	human.CSRFHash = strings.Repeat("0", 64)
-	if _, e = f.repo.ReadReview(f.ctx, human, ReviewTarget{AssetID: f.assets[0], RevisionID: f.revisions[0]}); !errors.Is(e, ErrAccessDenied) {
-		t.Fatalf("forged human CSRF=%v", e)
 	}
 	other := f.run(t, "other-run", Caption)
 	if _, e = f.repo.Search(f.ctx, f.actor, SearchInput{RunID: other.ID, Query: "مشترک", Cursor: page.NextCursor}); !errors.Is(e, ErrConflict) {
@@ -650,78 +615,6 @@ func TestAnalysisExpiredLeaseReclaimNeverRevivesOldTuple(t *testing.T) {
 	}
 	if _, e = f.repo.Submit(f.ctx, f.actor, submissionFor(fresh, "current-reclaim", "yes")); e != nil {
 		t.Fatalf("current reclaim failed=%v", e)
-	}
-}
-func TestAnalysisBranchMasksUserTagsAndLiteralOCRRemainDistinct(t *testing.T) {
-	f := newAnalysisFixture(t, 1)
-	run := f.run(t, "branch", Tags, Caption, OCR, Landmarks)
-	manifest, e := f.repo.GetManifest(f.ctx, f.actor, run.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	var photograph, person, subject, artwork string
-	for _, n := range manifest.Nodes {
-		switch n.Key {
-		case "media.photograph":
-			photograph = n.ID
-		case "media.artwork":
-			artwork = n.ID
-		case "subject.person":
-			person = n.ID
-			subject = n.Ancestors[0]
-		}
-	}
-	if photograph == "" || artwork == "" || person == "" || subject == "" {
-		t.Fatal("eligible taxonomy nodes not loaded")
-	}
-	// Human user-tag selection retains its existing leaf-only contract;
-	// automatic assertions deliberately also admit eligible broader concepts.
-	if e = f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&artwork); e != nil {
-		t.Fatal(e)
-	}
-	blocked := ReviewInput{AssetID: f.assets[0], RevisionID: f.revisions[0], RequestKey: "branch-review", BlockedNodeIDs: []string{subject}, BlockedLandmarkNames: []string{"UniqueLandmark"}}
-	if _, e = f.repo.WriteReview(f.ctx, f.human(), blocked); e != nil {
-		t.Fatal(e)
-	}
-	if e = testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], artwork); e != nil {
-		t.Fatal(e)
-	}
-	publish := func(run Run, key string) {
-		t.Helper()
-		b := f.claim(t, run, key+"-claim")
-		input := submissionFor(b, key+"-submit", "independentcaption")
-		for i := range input.Items {
-			input.Items[i].Components = map[Component]json.RawMessage{
-				Tags: jsonBytes(TagPayload{Status: "ok", Assertions: []TagAssertion{{NodeID: photograph}, {NodeID: person}}}), Caption: jsonBytes(CaptionPayload{Status: "ok", Text: "independentcaption"}), OCR: jsonBytes(OCRPayload{Status: "ok", Assessment: "readable", Text: "UniqueLandmark literal OCR", Languages: []string{"en"}}), Landmarks: jsonBytes(LandmarkPayload{Status: "ok", Candidates: []Landmark{{Name: "UniqueLandmark", Context: "direct"}}})}
-		}
-		if _, e = f.repo.Submit(f.ctx, f.actor, input); e != nil {
-			t.Fatal(e)
-		}
-	}
-	publish(run, "branch")
-	for _, target := range []Run{run, f.run(t, "branch-rerun", Tags, Caption, OCR, Landmarks)} {
-		if target.ID != run.ID {
-			publish(target, "branch-rerun")
-		}
-		page, e := f.repo.Results(f.ctx, f.actor, ResultsInput{RunID: target.ID})
-		if e != nil || len(page.Items) != 1 {
-			t.Fatalf("masked results=%v", e)
-		}
-		var assertions TagPayload
-		var places LandmarkPayload
-		if json.Unmarshal(page.Items[0].Components[Tags].Data, &assertions) != nil || len(assertions.Assertions) != 0 {
-			t.Fatal("branch rejection or human media suppression lost")
-		}
-		if json.Unmarshal(page.Items[0].Components[Landmarks].Data, &places) != nil || len(places.Candidates) != 0 {
-			t.Fatal("landmark rejection lost")
-		}
-		if len(page.Items[0].UserTags) != 1 || page.Items[0].UserTags[0].NodeID != artwork {
-			t.Fatal("human tag not separate")
-		}
-		hits, e := f.repo.Search(f.ctx, f.actor, SearchInput{RunID: target.ID, Query: "UniqueLandmark"})
-		if e != nil || len(hits.Hits) != 1 {
-			t.Fatalf("faithful OCR was incorrectly treated as global word ban=%v", e)
-		}
 	}
 }
 func TestAnalysisSourceRevocationSerializesWithPublication(t *testing.T) {

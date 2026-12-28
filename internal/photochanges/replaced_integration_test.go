@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photoplaces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -24,16 +23,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		return testsupport.Original{Name: "photo.jpg", ObjectKey: "originals/" + letter, SHA256: strings.Repeat(letter, 64)}
 	}
 	photo := f.AddPhoto(t, original("a"))
-	descriptions, err := analysis.NewRepository(f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	travel := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'travel'`)
-	if _, err := descriptions.WriteReview(t.Context(), analysis.HumanActor(f.owner), analysis.ReviewInput{
-		AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "landmark", BlockedNodeIDs: []string{travel}, LandmarkOverride: &[]string{"Lighthouse"},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	holiday, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +31,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	for _, change := range []string{
 		`{"add_tags":["travel"]}`, `{"favourite":true}`, `{"rating":4}`, `{"add_to_album":"` + holiday + `"}`,
 		`{"taken":{"at":"1999-08-11T12:35:00","offset":120}}`, `{"location":{"latitude":48.5,"longitude":9.25}}`, `{"caption":"Boats on the lakeshore"}`,
+		`{"text":"Fish market"}`, `{"landmarks":["Lighthouse"]}`,
 	} {
 		f.apply(f.owner, change, photo.AssetID)
 	}
@@ -50,7 +41,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	isFound := func(when string) {
 		t.Helper()
 		for _, text := range []string{
-			`{"tag":"` + travel + `"}`, `{"words":"travel"}`, `{"words":"lakeshore"}`, `{"words":"lighthouse"}`,
+			`{"tag":"` + travel + `"}`, `{"words":"travel"}`, `{"words":"lakeshore"}`, `{"words":"lighthouse"}`, `{"words":"\"fish market\""}`,
 			`{"favourite":"mine"}`, `{"rating":{"min":4}}`, `{"taken":"1999-08-11"}`, `{"album":"` + holiday + `"}`,
 		} {
 			selection, err := photolist.ParseSelection(text)
@@ -75,7 +66,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	testsupport.CheckPhotoTags(t, f.pool)
 
 	// The next change continues the same history.
-	for _, change := range []string{`{"add_tags":["Sea"]}`, `{"favourite":false}`, `{"taken":null}`, `{"location":null}`, `{"caption":null}`} {
+	for _, change := range []string{`{"add_tags":["Sea"]}`, `{"favourite":false}`, `{"taken":null}`, `{"location":null}`, `{"caption":null}`, `{"text":""}`, `{"landmarks":null}`} {
 		if result := f.apply(f.owner, change, photo.AssetID); result.Changed != 1 {
 			t.Errorf("%s: %+v", change, result)
 		}

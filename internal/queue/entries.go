@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -431,9 +430,7 @@ func (results *Results) describe(ctx context.Context, transaction pgx.Tx, entry 
 		case descriptions.Text:
 			result.Text = &text
 		case descriptions.Landmarks:
-			if text != "" {
-				result.Landmarks = strings.Split(text, "\n")
-			}
+			result.Landmarks = descriptions.Names(text)
 		case descriptions.Tags:
 			result.Proposed = slices.Clone(proposed)
 			for place, tag := range tags {

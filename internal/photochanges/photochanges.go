@@ -8,13 +8,10 @@ package photochanges
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -126,7 +123,7 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 		actor.SessionID).Scan(&id, &program); err != nil {
 		return Result{}, err
 	}
-	entry := entryOf(actor, change, id)
+	entry := entryOf(actor, change)
 	if program {
 		entry.logged = id
 	}
@@ -158,10 +155,6 @@ func (service *Service) TakeBack(ctx context.Context, actor Actor, change change
 	for _, step := range change.Undo {
 		number += len(step.Photos)
 	}
-	var id string
-	if err := service.pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
-		return Result{}, err
-	}
 	report(Progress{Of: number})
 	var all outcome
 	for index, step := range change.Undo {
@@ -169,7 +162,7 @@ func (service *Service) TakeBack(ctx context.Context, actor Actor, change change
 		if err != nil {
 			return Result{}, err
 		}
-		entry := entryOf(actor, back, id+"."+strconv.Itoa(index))
+		entry := entryOf(actor, back)
 		entry.undoing, entry.leftAs = true, map[string]int64{}
 		for index, left := range step.LeftAs {
 			entry.leftAs[step.Photos[index]] = left
@@ -265,9 +258,6 @@ type rules struct {
 	// trash is about photos in the trash or on the way. Other changes refuse those
 	// in the trash or on the way there.
 	trash bool
-	// arrived is for changes that the database refuses for a photo that is on its
-	// way back from the trash. They wait until it is there.
-	arrived bool
 	// inside says that the gallery itself works for the person, without a session.
 	inside bool
 }
@@ -297,8 +287,8 @@ func (who who) refuses(photo photolist.Seen) string {
 
 // entry says who has made a change, for the history of each photo.
 type entry struct {
-	actor               Actor
-	change, key, digest string
+	actor  Actor
+	change string
 	// logged is the ID in the changelog, if a program makes the change, and asked is
 	// what it has asked for.
 	logged string
@@ -309,9 +299,8 @@ type entry struct {
 	leftAs  map[string]int64
 }
 
-func entryOf(actor Actor, change Change, id string) entry {
-	digest := sha256.Sum256(change.text)
-	return entry{actor: actor, change: change.name, asked: change.asked, key: "photos.changes." + id, digest: hex.EncodeToString(digest[:])}
+func entryOf(actor Actor, change Change) entry {
+	return entry{actor: actor, change: change.name, asked: change.asked}
 }
 
 // named are the arguments of a statement, with those that every history wants.
@@ -515,12 +504,10 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		seen[photo.ID] = true
 		refusal := rules.who.refuses(photo)
 		switch {
-		case !rules.trash && photo.State != "active" && !onItsWayBack(photo):
+		case !rules.trash && photo.State != "active" && photo.State != "restore_pending":
 			batch.refuse(photo.ID, Gone)
 		case refusal != "":
 			batch.refuse(photo.ID, refusal)
-		case rules.arrived && onItsWayBack(photo):
-			batch.again = append(batch.again, photo.ID)
 		default:
 			batch.photos = append(batch.photos, photo)
 		}
@@ -557,8 +544,6 @@ func Lock(ctx context.Context, transaction pgx.Tx, actor Actor, inside bool, ids
 	err := batch.lock(ctx, rules{who: contributors, inside: inside}, ids)
 	return batch.photos, err
 }
-
-func onItsWayBack(photo photolist.Seen) bool { return photo.State == "restore_pending" }
 
 // finish writes down who has changed photos. A serializable transaction that has
 // waited for one of them began with what was there before. The change of the row

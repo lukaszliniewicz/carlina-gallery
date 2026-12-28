@@ -67,60 +67,6 @@ func registerAnalysisRoutes(mux *routes, dependencies Dependencies) {
 		}
 		writeJSON(writer, http.StatusOK, result)
 	})
-	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/analysis-review", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		if dependencies.Analysis == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "analysis_unavailable", "analysis is unavailable")
-			return
-		}
-		query := request.URL.Query()
-		if len(query) != 1 || len(query["revision_id"]) != 1 {
-			writeAnalysisError(writer, request, dependencies, "review", analysis.ErrInvalidInput)
-			return
-		}
-		target := analysis.ReviewTarget{AssetID: request.PathValue("assetID"), RevisionID: query.Get("revision_id")}
-		if !analysis.ValidUUID(target.AssetID) || !analysis.ValidUUID(target.RevisionID) {
-			writeAnalysisError(writer, request, dependencies, "review", analysis.ErrInvalidInput)
-			return
-		}
-		review, err := dependencies.Analysis.ReadReview(request.Context(), analysisHumanActor(session, request), target)
-		if err != nil {
-			writeAnalysisError(writer, request, dependencies, "review", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, review)
-	})
-	mux.HandleFunc("PUT /api/v1/gallery/assets/{assetID}/analysis-review", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		if dependencies.Analysis == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "analysis_unavailable", "analysis is unavailable")
-			return
-		}
-		raw, ok := readAnalysisBody(writer, request)
-		if !ok {
-			return
-		}
-		var input analysis.ReviewInput
-		if analysis.DecodeStrict(raw, &input) != nil || (input.AssetID != "" && input.AssetID != request.PathValue("assetID")) {
-			writeAnalysisError(writer, request, dependencies, "review", analysis.ErrInvalidInput)
-			return
-		}
-		input.AssetID = request.PathValue("assetID")
-		review, err := dependencies.Analysis.WriteReview(request.Context(), analysisHumanActor(session, request), input)
-		if err != nil {
-			writeAnalysisError(writer, request, dependencies, "review", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, review)
-	})
 }
 
 func analysisHumanActor(session identity.Session, request *http.Request) analysis.HumanActor {

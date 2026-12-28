@@ -57,10 +57,6 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 		t.Fatalf("the way back: %+v, %v", back, err)
 	}
 	is("restore_pending")
-	// Nobody moves the file, and a change does not wait for ever.
-	if other := f.apply(f.owner, `{"caption":"Back"}`, kept); other.RefusedTotal != 1 || other.Refused[0].Reason != photochanges.Busy {
-		t.Errorf("a photo on its way back is changed: %+v", other)
-	}
 	if err := f.moves.ProcessSourceMutation(t.Context(), f.claimMove()); err != nil {
 		t.Fatal(err)
 	}
@@ -111,13 +107,14 @@ func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 	change(`{"restore":true}`, ids...)
 	for _, now := range []string{
 		`{"add_tags":["Wind"]}`, `{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"shift_minutes":60}}`, `{"location":{"latitude":50,"longitude":20}}`,
-		`{"add_to_album":"` + album + `"}`,
+		`{"add_to_album":"` + album + `"}`, `{"caption":"Back again"}`, `{"text":"Ahoy, sailor"}`, `{"landmarks":["Bridge"]}`,
 	} {
 		change(now, ids...)
 	}
 	change(`{"favourite":true}`, ids[:2]...) // the third one has a heart already
 	change(`{"rating":2}`, ids...)
 	change(`{"remove_tags":["Wind"]}`, ids[0])
+	change(`{"remove_tags":["Boat"]}`, ids[1], ids[3])
 	change(`{"remove_from_album":"`+album+`"}`, ids[0])
 	change(`{"favourite":false}`, ids[0])
 	if number := f.query(`SELECT count(*)::text FROM carlina.assets WHERE state = 'restore_pending'`); number != "4" {
@@ -126,24 +123,4 @@ func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 	before := f.everything(ids...)
 	moveAll(ids)
 	onlyTheStateIsDifferent("back from the trash", before)
-
-	// The database takes these only for a photo that has arrived, so they wait.
-	photo := ids[3]
-	for _, later := range []string{`{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
-		change(`{"trash":true}`, photo)
-		moveAll(ids[:1])
-		change(`{"restore":true}`, photo)
-		before := f.everything(photo)
-		job, finished := f.claimMove(), make(chan error)
-		go func() {
-			time.Sleep(400 * time.Millisecond)
-			finished <- f.moves.ProcessSourceMutation(t.Context(), job)
-		}()
-		result := f.apply(f.owner, later, photo)
-		if err := <-finished; err != nil || result.Changed != 1 || result.RefusedTotal != 0 {
-			t.Errorf("%s: %+v, %v", later, result, err)
-		}
-		f.takeBack(f.owner, result.Undo)
-		onlyTheStateIsDifferent(later+" taken back", before)
-	}
 }

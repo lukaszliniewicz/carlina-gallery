@@ -2,6 +2,7 @@ package photochanges
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -14,7 +15,8 @@ func TestAChangeHasTheRightForm(t *testing.T) {
 		`{"add_tags":[],"as_before":["a"]}`, `{"add_tags":["a"],"instead_of":["b"]}`, `{"add_to_album":"a"}`, `{"add_to_album":"a","positions":{"b":3},"cover":"00000000-0000-4000-8000-000000000001"}`,
 		`{"remove_from_album":"a"}`, `{"taken":null}`, `{"taken":{"at":"2024-07-19"}}`, `{"taken":{"at":"2024-07-19","offset":60}}`, `{"taken":{"at":"2024-07-19T14:03","offset":-840}}`,
 		`{"taken":{"at":"2024-07-19T14:03:07.123456"}}`, `{"taken":{"shift_minutes":-60}}`, `{"location":null}`, `{"location":{"latitude":0,"longitude":-180}}`,
-		`{"location":{"place":3099828}}`, `{"location":{"none":true}}`, `{"caption":""}`, `{"caption":null}`, `{"trash":true}`, `{"restore":true}`,
+		`{"location":{"place":3099828}}`, `{"location":{"none":true}}`, `{"caption":""}`, `{"caption":null}`,
+		`{"text":"Fish\nmarket"}`, `{"text":""}`, `{"text":null}`, `{"landmarks":["Old Lighthouse"]}`, `{"landmarks":[]}`, `{"landmarks":null}`, `{"trash":true}`, `{"restore":true}`,
 	} {
 		if _, err := Parse([]byte(change)); err != nil {
 			t.Errorf("%s: %v", change, err)
@@ -29,7 +31,9 @@ func TestAChangeHasTheRightForm(t *testing.T) {
 		`{"taken":{"shift_minutes":60,"offset":60}}`, `{"taken":{"at":"2024-07-19","shift_minutes":60}}`, `{"taken":{"shift_minutes":200000000}}`,
 		`{"taken":{"shift_minutes":9223372036854775807}}`, `{"taken":{"day":1}}`,
 		`{"location":{}}`, `{"location":{"latitude":50}}`, `{"location":{"latitude":91,"longitude":0}}`, `{"location":{"latitude":50,"longitude":20,"none":true}}`,
-		`{"location":{"place":1,"none":true}}`, `{"location":{"place":1,"latitude":50,"longitude":20}}`, `{"location":{"none":false}}`, `{"caption":3}`, `{"caption":"a\u0000b"}`, `{"trash":false}`, `{"restore":null}`,
+		`{"location":{"place":1,"none":true}}`, `{"location":{"place":1,"latitude":50,"longitude":20}}`, `{"location":{"none":false}}`, `{"caption":3}`, `{"caption":"a\u0000b"}`,
+		`{"caption":"` + strings.Repeat("a", 2049) + `"}`, `{"text":["a"]}`, `{"text":"a","landmarks":["b"]}`, `{"text":"` + strings.Repeat("a", 8193) + `"}`,
+		`{"landmarks":"a"}`, `{"landmarks":[1]}`, `{"landmarks":["a\u0000b"]}`, `{"landmarks":["1","2","3","4","5","6","7","8","9"]}`, `{"landmarks":["` + strings.Repeat("a", 161) + `"]}`, `{"trash":false}`, `{"restore":null}`,
 	} {
 		if parsed, err := Parse([]byte(change)); err == nil {
 			t.Errorf("%s is accepted as %+v", change, parsed.kind)

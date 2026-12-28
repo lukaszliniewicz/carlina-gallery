@@ -169,9 +169,6 @@ var rights = map[string]right{
 	"POST /api/v1/gallery/assets/{assetID}/managed-purge/commands":      {closed: forGood},
 
 	"POST /api/v1/analysis/{operation}":                                       {closed: ownKeys},
-	"GET /api/v1/gallery/assets/{assetID}/analysis":                           {closed: goesAway},
-	"GET /api/v1/gallery/assets/{assetID}/analysis-review":                    {closed: goesAway},
-	"PUT /api/v1/gallery/assets/{assetID}/analysis-review":                    {closed: goesAway},
 	"POST /api/v1/libraries/{libraryID}/analysis/eligible-assets":             {closed: goesAway},
 	"GET /api/v1/libraries/{libraryID}/analysis/options":                      {closed: goesAway},
 	"GET /api/v1/libraries/{libraryID}/analysis/runs":                         {closed: goesAway},
@@ -197,6 +194,8 @@ var changeScopes = map[string]identity.Scope{
 	"favourite":         identity.ScopeOrganise,
 	"rating":            identity.ScopeOrganise,
 	"caption":           identity.ScopeOrganise,
+	"text":              identity.ScopeOrganise,
+	"landmarks":         identity.ScopeOrganise,
 	"add_tags":          identity.ScopeOrganise,
 	"remove_tags":       identity.ScopeOrganise,
 	"add_to_album":      identity.ScopeOrganise,

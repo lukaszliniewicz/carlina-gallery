@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -72,19 +73,14 @@ func effectiveAuthorizedItems(ctx context.Context, tx pgx.Tx, g grant, run runRe
 	effective := []effectiveItem{}
 	signatures := make([]any, 0, len(items))
 	for _, i := range items {
-		review, e := readReview(ctx, tx, ReviewTarget{AssetID: i.AssetID, RevisionID: i.RevisionID})
-		if e != nil {
-			return nil, "", e
-		}
-		tags, tagSignature, e := readUserTags(ctx, tx, g.LibraryID, ReviewTarget{AssetID: i.AssetID, RevisionID: i.RevisionID})
+		tags, tagSignature, e := readUserTags(ctx, tx, g.LibraryID, i.AssetID)
 		if e != nil {
 			return nil, "", e
 		}
 		signatures = append(signatures, struct {
-			Item   string
-			Review int64
-			Tags   string
-		}{i.ID, review.Generation, tagSignature})
+			Item string
+			Tags string
+		}{i.ID, tagSignature})
 		rows, e := tx.Query(ctx, `SELECT component,result FROM carlina.analysis_component_results WHERE item_id=$1::uuid AND run_id=$2::uuid AND publication_generation<=$3 ORDER BY component`, i.ID, run.ID, highwater)
 		if e != nil {
 			return nil, "", safeDB(e)
@@ -112,14 +108,53 @@ func effectiveAuthorizedItems(ctx context.Context, tx pgx.Tx, g grant, run runRe
 		if len(components) == 0 {
 			continue
 		}
-		components = ApplyReview(run.Manifest, components, review, tags)
-		result := AssetResult{ItemID: i.ID, AssetID: i.AssetID, RevisionID: i.RevisionID, Components: components, UserTags: tags, ReviewGeneration: review.Generation}
+		result := AssetResult{ItemID: i.ID, AssetID: i.AssetID, RevisionID: i.RevisionID, Components: components, UserTags: tags}
 		effective = append(effective, effectiveItem{Ordinal: i.Ordinal, Result: result, Text: BuildSearchText(run.Manifest, components, tags)})
 	}
 	sort.Slice(effective, func(a, b int) bool { return effective[a].Ordinal < effective[b].Ordinal })
 	signature, e := CanonicalDigest(signatures)
 	return effective, signature, e
 }
+
+func readUserTags(ctx context.Context, tx pgx.Tx, library, assetID string) ([]UserTag, string, error) {
+	// Asset/library locks already serialize absent tag heads against their writers,
+	// so the generation signature also captures a newly created head.
+	signature := "0"
+	var generation int64
+	var head string
+	e := tx.QueryRow(ctx, `SELECT generation,COALESCE(active_user_tag_revision_id::text,'') FROM carlina.user_tag_states WHERE asset_id=$1::uuid FOR SHARE`, assetID).Scan(&generation, &head)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return []UserTag{}, signature, nil
+	}
+	if e != nil {
+		return nil, "", safeDB(e)
+	}
+	signature = string(jsonBytes(struct {
+		Generation int64
+		Head       string
+	}{generation, head}))
+	if head == "" {
+		return []UserTag{}, signature, nil
+	}
+	rows, e := tx.Query(ctx, `WITH RECURSIVE tree AS (
+ SELECT n.node_id,n.label,s.node_key AS facet,ARRAY[]::text[] AS ancestors FROM carlina.taxonomy_states state JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=state.active_taxonomy_version_id AND n.library_id=state.library_id JOIN carlina.taxonomy_stable_nodes s ON s.node_id=n.node_id AND s.library_id=n.library_id WHERE state.library_id=$1::uuid AND n.parent_node_id IS NULL
+ UNION ALL SELECT n.node_id,n.label,p.facet,p.ancestors||p.node_id::text FROM carlina.taxonomy_states state JOIN carlina.taxonomy_version_nodes n ON n.taxonomy_version_id=state.active_taxonomy_version_id AND n.library_id=state.library_id JOIN tree p ON p.node_id=n.parent_node_id WHERE state.library_id=$1::uuid
+ ) SELECT tree.node_id::text,tree.label,tree.facet,tree.ancestors FROM tree JOIN carlina.user_tag_revision_members m ON m.node_id=tree.node_id WHERE m.user_tag_revision_id=$2::uuid ORDER BY tree.node_id`, library, head)
+	if e != nil {
+		return nil, "", safeDB(e)
+	}
+	defer rows.Close()
+	tags := []UserTag{}
+	for rows.Next() {
+		var t UserTag
+		if e = rows.Scan(&t.NodeID, &t.Label, &t.Facet, &t.Ancestors); e != nil {
+			return nil, "", safeDB(e)
+		}
+		tags = append(tags, t)
+	}
+	return tags, signature, safeDB(rows.Err())
+}
+
 func preparePage(ctx context.Context, r *Repository, tx pgx.Tx, actor Actor, id, raw, query, kind string) (runRecord, []effectiveItem, pageCursor, error) {
 	var c pageCursor
 	g, e := authorize(ctx, tx, actor)

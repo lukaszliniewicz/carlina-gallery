@@ -56,14 +56,11 @@ func TestAPersonTakesBackWhatAProgramHasChanged(t *testing.T) {
 		`{"add_to_album":"` + album + `"}`, `{"remove_from_album":"` + album + `"}`,
 		`{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"at":"2001-02-03","offset":60}}`, `{"taken":{"shift_minutes":-90}}`, `{"taken":{"shift_minutes":2880}}`, `{"taken":null}`,
 		`{"location":{"latitude":50.1,"longitude":20.123456789}}`, `{"location":{"place":11}}`, `{"location":{"none":true}}`, `{"location":null}`,
-		`{"caption":"Sea <3 & sun"}`, `{"caption":null}`, `{"trash":true}`,
+		`{"caption":"Sea <3 & sun"}`, `{"caption":null}`, `{"text":""}`, `{"text":null}`, `{"landmarks":["Tower","Bridge"]}`, `{"landmarks":[]}`, `{"landmarks":null}`,
+		`{"trash":true}`,
 	} {
-		photos := ids
-		if strings.Contains(change, "caption") {
-			photos = []string{ids[0], ids[2]} // the others have no picture to describe
-		}
-		before := f.everything(photos...)
-		result := f.apply(program, change, photos...)
+		before := f.everything(ids...)
+		result := f.apply(program, change, ids...)
 		if result.ID == "" || result.Undo != nil || result.Changed == 0 {
 			t.Errorf("%s: %+v", change, result)
 			continue
@@ -111,6 +108,8 @@ func TestWhatAPersonHasChangedSinceStays(t *testing.T) {
 		{`{"favourite":false}`, `{"favourite":true}`, `{"favourite":false}`, false},
 		{`{"caption":"Sea"}`, `{"caption":"A beach"}`, `{"caption":"Our beach"}`, true},
 		{`{"caption":null}`, `{"caption":"A beach"}`, `{"caption":""}`, true},
+		{`{"text":null}`, `{"text":"Fish market"}`, `{"text":""}`, true},
+		{`{"landmarks":["Tower"]}`, `{"landmarks":["Tower","Bridge"]}`, `{"landmarks":["Bridge"]}`, true},
 		{`{"taken":null}`, `{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"at":"2001-02-03T04:06"}}`, true},
 		{`{"taken":null}`, `{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"at":"2001-02-03T04:05","offset":60}}`, true},
 		{`{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"shift_minutes":60}}`, `{"taken":{"at":"1999-01-01"}}`, true},

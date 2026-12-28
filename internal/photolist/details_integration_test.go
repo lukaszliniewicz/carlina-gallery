@@ -116,6 +116,28 @@ func TestDetailsSayWhatIsKnown(t *testing.T) {
 	if got := rest(t, details); got != want || details.Photo.Place != "Hel" {
 		t.Errorf("a photo with everything, in %q:\n%s\nwant\n%s", details.Photo.Place, got, want)
 	}
+
+	// A model has seen something, and somebody has corrected some of it.
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, shown, model, text, made_at)
+		SELECT $1::uuid, $2::uuid, detail, TRUE, 'example-large', text, '2026-12-20T10:00:00+02'
+		FROM (VALUES ('caption', 'Two boats'), ('text', 'HEL 24'), ('landmarks', E'Hel Lighthouse\nPier')) AS seen (detail, text)`, photo.AssetID, photo.RevisionID)
+	seen := func(want string) {
+		t.Helper()
+		details := detailsOf(t, pool, gallery.UserID, photo.AssetID)
+		if got, err := json.Marshal([]any{details.Caption, details.Description, details.Text, details.Landmarks}); err != nil || string(got) != want {
+			t.Errorf("seen are\n%s\nand not\n%s, %v", got, want, err)
+		}
+	}
+	const by = `"model":"example-large","at":"2026-12-20T08:00:00Z"`
+	seen(`["At the harbour",{"text":"Two boats",` + by + `},{"text":"HEL 24",` + by + `},{"names":["Hel Lighthouse","Pier"],` + by + `}]`)
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.photo_corrections (asset_id, caption, text, landmarks, changed_by) VALUES ($1::uuid, 'Our boats', 'HEL 42', '', $2::uuid)`,
+		photo.AssetID, gallery.UserID)
+	seen(`["Our boats",{"text":"Two boats",` + by + `},{"text":"HEL 42",` + by + `,"corrected":true},{"names":[],` + by + `,"corrected":true}]`)
+	testsupport.Exec(t, pool, `DELETE FROM carlina.photo_descriptions`)
+	seen(`["Our boats",null,{"text":"HEL 42","corrected":true},{"names":[],"corrected":true}]`)
+
 	for _, id := range []string{"", "photo", gallery.LibraryID} {
 		if _, err := photolist.New(pool).Details(t.Context(), gallery.UserID, id); !errors.Is(err, photolist.ErrNotFound) {
 			t.Errorf("photo %q: %v", id, err)

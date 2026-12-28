@@ -243,82 +243,6 @@ func TestNormalizeAccessAndRunDefaultsBoundsAndCopies(t *testing.T) {
 	}
 }
 
-func TestValidateReviewBoundsAndUnicodeComparison(t *testing.T) {
-	caption := "  user caption\nwith a second line  "
-	ocr := "こんにちは\n你好"
-	landmarks := []string{"  Eiffel Tower  "}
-	input := ReviewInput{
-		AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "review:1",
-		BlockedNodeIDs: []string{testUUID(1)}, BlockedLandmarkNames: []string{"E\u0301IFFEL TOWER"},
-		CaptionOverride: &caption, TextOverride: &ocr, LandmarkOverride: &landmarks,
-	}
-	normalized, err := ValidateReview(input)
-	if err != nil {
-		t.Fatalf("valid review rejected: %v", err)
-	}
-	if *normalized.TextOverride != ocr || *normalized.CaptionOverride != caption || (*normalized.LandmarkOverride)[0] != "Eiffel Tower" {
-		t.Fatalf("review normalization changed free text or failed to trim names: %+v", normalized)
-	}
-	if comparisonName(normalized.BlockedLandmarkNames[0]) != comparisonName("Éiffel tower") {
-		t.Fatal("canonically equivalent, case-insensitive landmark names do not compare equally")
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", ExpectedGeneration: -1}); err == nil {
-		t.Fatal("negative review generation accepted")
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", BlockedNodeIDs: []string{testUUID(1), testUUID(1)}}); err == nil {
-		t.Fatal("duplicate blocked node accepted")
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", BlockedLandmarkNames: []string{strings.Repeat("n", 129)}}); err == nil {
-		t.Fatal("oversized blocked name accepted")
-	}
-	badText := "bad\x00text"
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", TextOverride: &badText}); err == nil {
-		t.Fatal("NUL in OCR override accepted")
-	}
-	tooManyLandmarks := make([]string, 9)
-	for index := range tooManyLandmarks {
-		tooManyLandmarks[index] = fmt.Sprintf("place %d", index)
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", LandmarkOverride: &tooManyLandmarks}); err == nil {
-		t.Fatal("more than eight human landmark names accepted")
-	}
-	for name, mutate := range map[string]func(*ReviewInput){
-		"caption over limit": func(value *ReviewInput) {
-			text := strings.Repeat("c", MaxCaptionRunes+1)
-			value.CaptionOverride = &text
-		},
-		"text over limit": func(value *ReviewInput) { text := strings.Repeat("x", MaxTextRunes+1); value.TextOverride = &text },
-		"more than 1024 blocked nodes": func(value *ReviewInput) {
-			value.BlockedNodeIDs = make([]string, 1025)
-			for index := range value.BlockedNodeIDs {
-				value.BlockedNodeIDs[index] = testUUID(5000 + index)
-			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key"}
-			mutate(&bad)
-			if _, err := ValidateReview(bad); err == nil {
-				t.Fatal("out-of-bound review accepted")
-			}
-		})
-	}
-	blocked := make([]string, 64)
-	for index := range blocked {
-		blocked[index] = testUUID(6000 + index)
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", BlockedNodeIDs: blocked}); err != nil {
-		t.Fatalf("maximum blocked-node set rejected: %v", err)
-	}
-	maximumNames := make([]string, 8)
-	for index := range maximumNames {
-		maximumNames[index] = fmt.Sprintf("place %d", index)
-	}
-	if _, err := ValidateReview(ReviewInput{AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "key", LandmarkOverride: &maximumNames}); err != nil {
-		t.Fatalf("maximum landmark override rejected: %v", err)
-	}
-}
-
 func TestValidateComponentsMixedResultsAndOptionalOCRStates(t *testing.T) {
 	manifest := testManifest(Tags, Caption, OCR, Landmarks)
 	input := map[Component]json.RawMessage{
@@ -430,74 +354,6 @@ func TestValidateComponentsRejectsUnknownDuplicateAndForgedData(t *testing.T) {
 	}
 }
 
-func TestApplyReviewMasksBranchesPreservesHumanAuthorityAndCopies(t *testing.T) {
-	manifest := testManifest(Tags, Caption, OCR, Landmarks)
-	tagData, _ := json.Marshal(TagPayload{Status: "ok", Assertions: []TagAssertion{{NodeID: testUUID(2)}, {NodeID: testUUID(8)}, {NodeID: testUUID(5)}}})
-	landmarkData, _ := json.Marshal(LandmarkPayload{Status: "ok", Candidates: []Landmark{{Name: "E\u0301iffel Tower", Context: "direct", Confidence: floatPointer(0.9)}, {Name: "Colosseum", Context: "depiction"}}})
-	ocrData, _ := json.Marshal(OCRPayload{Status: "ok", Assessment: "readable", Text: "old text", Languages: []string{"ja"}, Truncated: false})
-	original := map[Component]ComponentResult{
-		Tags:      {Status: "ok", Source: "model", Data: tagData},
-		Caption:   {Status: "failed", Source: "model", Code: "executor_failed"},
-		OCR:       {Status: "ok", Source: "model", Data: ocrData},
-		Landmarks: {Status: "ok", Source: "model", Data: landmarkData},
-	}
-	caption := "Human caption"
-	text := "人間が確認した文字"
-	landmarkNames := []string{"Fuji"}
-	input, err := ValidateReview(ReviewInput{
-		AssetID: testUUID(910), RevisionID: testUUID(911), RequestKey: "review-1",
-		BlockedNodeIDs: []string{testUUID(7)}, BlockedLandmarkNames: []string{"ÉIFFEL TOWER"},
-		CaptionOverride: &caption, TextOverride: &text, LandmarkOverride: &landmarkNames,
-	})
-	if err != nil {
-		t.Fatalf("review fixture invalid: %v", err)
-	}
-	users := []UserTag{{NodeID: testUUID(2), Label: "human media choice", Facet: "media"}}
-	first := ApplyReview(manifest, original, Review{Generation: 1, Input: input}, users)
-	assertReviewedComponents(t, first, text, []string{"ja"})
-	if !bytes.Equal(original[Tags].Data, tagData) || !bytes.Equal(original[Landmarks].Data, landmarkData) || original[Caption].Status != "failed" {
-		t.Fatal("ApplyReview mutated its model result input")
-	}
-	var filteredTags TagPayload
-	if err := DecodeStrict(first[Tags].Data, &filteredTags); err != nil || len(filteredTags.Assertions) != 1 || filteredTags.Assertions[0].NodeID != testUUID(5) || first[Tags].Source != "model" {
-		t.Fatalf("human branch/media authority was not applied narrowly: %+v result=%+v err=%v", filteredTags, first[Tags], err)
-	}
-	var humanLandmarks LandmarkPayload
-	if err := DecodeStrict(first[Landmarks].Data, &humanLandmarks); err != nil || len(humanLandmarks.Candidates) != 1 || humanLandmarks.Candidates[0].Name != "Fuji" ||
-		humanLandmarks.Candidates[0].Context != "uncertain" || humanLandmarks.Candidates[0].Confidence != nil || first[Landmarks].Source != "user" {
-		t.Fatalf("human name inherited model-authored context or confidence: %+v result=%+v err=%v", humanLandmarks, first[Landmarks], err)
-	}
-
-	rerunCaption, _ := json.Marshal(CaptionPayload{Status: "ok", Text: "fresh model caption"})
-	rerunOCR, _ := json.Marshal(OCRPayload{Status: "ok", Assessment: "readable", Text: "fresh model text", Languages: []string{"de"}, Truncated: false})
-	rerun := map[Component]ComponentResult{
-		Tags: original[Tags], Caption: {Status: "ok", Source: "model", Data: rerunCaption},
-		OCR: {Status: "ok", Source: "model", Data: rerunOCR}, Landmarks: original[Landmarks],
-	}
-	second := ApplyReview(manifest, rerun, Review{Generation: 2, Input: input}, users)
-	assertReviewedComponents(t, second, text, []string{"de"})
-	if second[Tags].Source != "model" {
-		t.Fatalf("review generation incorrectly confirmed unrelated model tags: %+v", second[Tags])
-	}
-
-	empty := ""
-	noLandmarks := []string{}
-	emptyReview := Review{Input: ReviewInput{CaptionOverride: &empty, TextOverride: &empty, LandmarkOverride: &noLandmarks}}
-	suppressed := ApplyReview(manifest, rerun, emptyReview, nil)
-	for _, component := range []Component{Caption, OCR} {
-		if suppressed[component].Status != "suppressed" || suppressed[component].Source != "user" || len(suppressed[component].Data) != 0 {
-			t.Fatalf("empty %s override did not suppress the AI value: %+v", component, suppressed[component])
-		}
-	}
-	if suppressed[Landmarks].Source != "user" || suppressed[Landmarks].Status != "ok" {
-		t.Fatalf("empty landmark override did not record an explicit empty result: %+v", suppressed[Landmarks])
-	}
-	var none LandmarkPayload
-	if err := DecodeStrict(suppressed[Landmarks].Data, &none); err != nil || len(none.Candidates) != 0 {
-		t.Fatalf("empty landmark override retained candidates: %+v err=%v", none, err)
-	}
-}
-
 func TestBuildSearchTextUsesOnlyEffectiveContent(t *testing.T) {
 	manifest := testManifest(Tags, Caption, OCR, Landmarks)
 	manifest.Instructions = "private prompt that must not be indexed"
@@ -522,37 +378,7 @@ func TestBuildSearchTextUsesOnlyEffectiveContent(t *testing.T) {
 	}
 }
 
-func assertReviewedComponents(t *testing.T, results map[Component]ComponentResult, wantText string, wantLanguages []string) {
-	t.Helper()
-	if results[Caption].Status != "ok" || results[Caption].Source != "user" {
-		t.Fatalf("caption override did not win after model failure/rerun: %+v", results[Caption])
-	}
-	var caption CaptionPayload
-	if err := DecodeStrict(results[Caption].Data, &caption); err != nil || caption.Text != "Human caption" {
-		t.Fatalf("caption override content mismatch: %+v err=%v", caption, err)
-	}
-	if results[OCR].Status != "ok" || results[OCR].Source != "user" {
-		t.Fatalf("OCR override did not become human content: %+v", results[OCR])
-	}
-	var ocr OCRPayload
-	if err := DecodeStrict(results[OCR].Data, &ocr); err != nil || ocr.Assessment != "readable" || ocr.Text != wantText || ocr.Truncated || !equalStrings(ocr.Languages, wantLanguages) {
-		t.Fatalf("human OCR override or optional languages changed: %+v err=%v", ocr, err)
-	}
-}
-
 func equalComponents(left, right []Component) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func equalStrings(left, right []string) bool {
 	if len(left) != len(right) {
 		return false
 	}
@@ -584,8 +410,6 @@ func testManifest(components ...Component) Manifest {
 		{ID: testUUID(12), Key: "scene.night", Label: "night", Facet: "scene"},
 	}}
 }
-
-func floatPointer(value float64) *float64 { return &value }
 
 type failingJSON struct{}
 

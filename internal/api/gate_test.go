@@ -193,7 +193,7 @@ func TestWhatAProgramSaysAboutItself(t *testing.T) {
 func TestEachChangeNeedsItsScope(t *testing.T) {
 	t.Parallel()
 	changes := map[string]string{
-		"favourite": "true", "rating": "3", "caption": `"a"`, "add_tags": `["a"]`, "remove_tags": `["a"]`,
+		"favourite": "true", "rating": "3", "caption": `"a"`, "text": `"a"`, "landmarks": `["a"]`, "add_tags": `["a"]`, "remove_tags": `["a"]`,
 		"add_to_album": `"a"`, "remove_from_album": `"a"`, "taken": `{"at":"2026-07-01"}`, "location": `{"none":true}`, "trash": "true", "restore": "true",
 	}
 	for name, value := range changes {

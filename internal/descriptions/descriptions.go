@@ -1,13 +1,14 @@
 // Package descriptions keeps what AI services have seen in photos.
 //
 // Each detail of a photo shows one result, the newest. What people have corrected
-// is stored elsewhere, and whoever reads a result looks there first.
+// is in carlina.photo_corrections, and whoever reads a result looks there first.
 package descriptions
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,6 +37,14 @@ type Result struct {
 	Tags     []string `json:"tag_ids"`
 	Proposed []string `json:"proposed"`
 	Model    string   `json:"model"`
+}
+
+// Names are the landmarks in a text.
+func Names(text string) []string {
+	if text == "" {
+		return []string{}
+	}
+	return strings.Split(text, "\n")
 }
 
 // Store shows these results from now on. Those before them stay, except one of the

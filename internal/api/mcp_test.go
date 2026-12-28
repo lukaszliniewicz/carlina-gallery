@@ -506,7 +506,7 @@ func TestTheExamplesOfChanges(t *testing.T) {
 	if kinds := slices.Sorted(maps.Keys(changeScopes)); !slices.Equal(slices.Sorted(maps.Keys(found)), kinds) {
 		t.Errorf("the text has %v, and a program can ask for %q", found, kinds)
 	}
-	for _, kind := range []string{"rating", "caption", "taken", "location"} {
+	for _, kind := range []string{"rating", "caption", "text", "landmarks", "taken", "location"} {
 		if _, err := photochanges.Parse([]byte(`{"` + kind + `":null}`)); err != nil {
 			t.Errorf("%s with null: %v", kind, err)
 		}
