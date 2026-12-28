@@ -37,7 +37,9 @@
       const left = status.checking.folders_left;
       return left > 1 ? t.sources.lookingLeft(left) : t.sources.looking;
     }
-    return status.checked_at ? t.sources.looked(momentOf(status.checked_at)) : t.sources.looksSoon;
+    if (!status.checked_at) return t.sources.looksSoon;
+    const looked = t.sources.looked(momentOf(status.checked_at));
+    return status.changes_after_seconds === undefined ? looked : `${looked}. ${t.sources.notices(status.changes_after_seconds)}.`;
   });
 
   async function run(failure: string, action: () => Promise<void>) {

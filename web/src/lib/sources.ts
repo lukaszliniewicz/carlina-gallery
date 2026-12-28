@@ -7,6 +7,8 @@ export type SourceMembershipRole = Membership['role'];
 export type SourceStatus = {
   checking?: { folders_left: number };
   checked_at?: string;
+  /** How long a change by others can go unnoticed. It is 0 if the system tells the gallery. */
+  changes_after_seconds?: number;
   unavailable?: { since: string; reason: string };
   /** The account of whoever added it is switched off. */
   paused?: boolean;

@@ -42,6 +42,8 @@ export const settingsTexts = {
     lookingLeft: (folders: number) => `Looking for new photos, ${number(folders)} folders to go`,
     looked: ({ day, time }: Moment) => `Last looked through ${day ? `on ${day}` : 'today'} at ${time}`,
     looksSoon: 'The gallery looks through it in a moment',
+    notices: (seconds: number) =>
+      seconds === 0 ? 'Changes appear within seconds' : `The gallery looks for changes every ${seconds < 120 ? many('second', 'seconds')(seconds) : many('minute', 'minutes')(Math.round(seconds / 60))}`,
     unavailableSince: ({ day, time }: Moment) => `Not available since ${day ?? 'today'} at ${time}`,
     photosStay: 'The photos that are already here stay visible.',
     paused: 'Nothing new arrives',

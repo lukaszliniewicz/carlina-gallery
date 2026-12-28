@@ -41,6 +41,10 @@ export const polishSettingsTexts: typeof settingsTexts = {
     lookingLeft: (folders) => `Szukanie nowych zdjęć, do sprawdzenia: ${many('folder', 'foldery', 'folderów')(folders)}`,
     looked: ({ day, time }) => `Ostatnio sprawdzono ${day ?? 'dzisiaj'} o ${time}`,
     looksSoon: 'Galeria zaraz przejrzy ten folder',
+    notices: (seconds) =>
+      seconds === 0
+        ? 'Zmiany pojawiają się w ciągu kilku sekund'
+        : `Galeria szuka zmian co ${seconds < 120 ? many('sekundę', 'sekundy', 'sekund')(seconds) : many('minutę', 'minuty', 'minut')(Math.round(seconds / 60))}`,
     unavailableSince: ({ day, time }) => `Niedostępny od ${day ?? 'dzisiaj'}, od ${time}`,
     photosStay: 'Zdjęcia, które już są w galerii, pozostają widoczne.',
     paused: 'Nowe zdjęcia nie przychodzą',

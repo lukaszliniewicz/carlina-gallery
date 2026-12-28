@@ -65,6 +65,16 @@ describe('folders with photos', () => {
     expect(server.calls(`PUT ${consents}/far`)[0].body).toEqual({ uploaded: false, source_ids: [mine.id] });
   });
 
+  it('says how soon it notices what others change', async () => {
+    const after = (n: number, seconds: number) => ({ ...source, id: uuid(n), root_path: `/${n}`, status: { ...source.status, changes_after_seconds: seconds } });
+    fakeServer({ 'GET /api/v1/sources': { sources: [after(400, 0), after(401, 10), after(402, 900)] } });
+    show();
+    const card = async (n: number) => (await screen.findByRole('listitem', { name: String(n) })).textContent;
+    expect(await card(400)).toContain('Changes appear within seconds.');
+    expect(await card(401)).toContain('The gallery looks for changes every 10 seconds.');
+    expect(await card(402)).toContain('every 15 minutes.');
+  });
+
   it('says what is there, what is on the way and what is left out', async () => {
     fakeServer({
       'GET /api/v1/sources': {
