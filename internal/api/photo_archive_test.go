@@ -196,3 +196,23 @@ func TestOneArchiveAtATime(t *testing.T) {
 		t.Errorf("after the first one: %v", err)
 	}
 }
+
+func TestNamesInAnArchive(t *testing.T) {
+	t.Parallel()
+	names := archiveNames{missingName: 1}
+	for _, test := range [][2]string{
+		{"a.jpg", "a.jpg"}, {"A.JPG", "A (2).JPG"}, {"a (3).jpg", "a (3).jpg"}, {"a.jpg", "a (4).jpg"}, {"a (3).jpg", "a (3) (2).jpg"},
+		{"missing.txt", "missing (2).txt"}, {" .", "photo"}, {"", "photo (2)"},
+	} {
+		if got := names.next(test[0]); got != test[1] {
+			t.Errorf("%q is called %q, want %q", test[0], got, test[1])
+		}
+	}
+	// Many cameras begin again with the same names. To try all numbers for each would take minutes.
+	for range 50_000 {
+		names.next("IMG_0001.JPG")
+	}
+	if got := names.next("IMG_0001.JPG"); got != "IMG_0001 (50001).JPG" {
+		t.Errorf("the last one is called %q", got)
+	}
+}
