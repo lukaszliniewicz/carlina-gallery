@@ -31,6 +31,8 @@ type PreviewFile struct {
 	Width  int
 	Height int
 	Reader io.Reader
+	// Fingerprint is there for the small preview only.
+	Fingerprint *uint64
 }
 
 // previewEdge is the length of the longer side of a preview. A photo that is
@@ -156,7 +158,18 @@ func usePreview(path string, size PreviewSize, edge int, use func(PreviewFile) e
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return previewStorageFailure()
 	}
-	return use(PreviewFile{Size: size, Width: config.Width, Height: config.Height, Reader: file})
+	finished := PreviewFile{Size: size, Width: config.Width, Height: config.Height, Reader: file}
+	if size == PreviewSmall {
+		picture, err := jpeg.Decode(file)
+		if err != nil {
+			return renderFailure("media.preview_output", "the preview is not a JPEG", true)
+		}
+		finished.Fingerprint = new(Fingerprint(picture))
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return previewStorageFailure()
+		}
+	}
+	return use(finished)
 }
 
 func previewStorageFailure() error {

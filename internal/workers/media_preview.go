@@ -236,6 +236,7 @@ func storePreview(ctx context.Context, store storage.ObjectStore, id string, fil
 	}
 	return previews.Picture{
 		ID: id, Size: file.Size, Width: file.Width, Height: file.Height, Bytes: staged.Bytes, SHA256: staged.SHA256,
+		Fingerprint: file.Fingerprint,
 	}, nil
 }
 

@@ -259,12 +259,16 @@ func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Pict
 		return errors.New("a new preview file was already deleted")
 	}
 	for _, picture := range pictures {
+		var fingerprint *int64 // PostgreSQL has no numbers without a sign
+		if picture.Fingerprint != nil {
+			fingerprint = new(int64(*picture.Fingerprint))
+		}
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.previews (
-				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
-			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11)`,
+				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, fingerprint
+			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11, $12)`,
 			picture.ID, work.LibraryID, work.AssetID, work.RevisionID, work.StoreID, picture.Size,
-			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round); err != nil {
+			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round, fingerprint); err != nil {
 			return fmt.Errorf("record preview: %w", err)
 		}
 	}
