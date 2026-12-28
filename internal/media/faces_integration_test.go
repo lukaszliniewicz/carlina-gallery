@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -43,6 +44,7 @@ func TestFindFacesInPictures(t *testing.T) {
 	renderer, err := NewRenderer(RendererOptions{
 		VIPSCommand: "vips", TemporaryRoot: root,
 		PicturesCommand: "carlina-pictures", FacesCommand: "carlina-faces", FaceModel: "/usr/local/share/carlina-gallery/yunet.onnx",
+		SFaceModel: "/usr/local/share/carlina-gallery/sface.onnx",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +183,64 @@ func TestFindFacesInPictures(t *testing.T) {
 		contents, picture := facePicture(t, "no-face.jpg")
 		if faces, _ := find(t, contents, picture.Bounds().Size()); len(faces) != 0 {
 			t.Errorf("faces = %+v", faces)
+		}
+	})
+
+	t.Run("the same person", func(t *testing.T) {
+		describe := func(contents []byte, size image.Point) [][]float32 {
+			t.Helper()
+			faces, pictures := find(t, contents, size)
+			cutOuts := make([]CutOut, len(faces))
+			for index, face := range faces {
+				cutOuts[index] = CutOut{JPEG: pictures[index], Area: face.CutOut, Landmarks: face.Landmarks}
+			}
+			vectors, err := renderer.DescribeFaces(t.Context(), SFace, cutOuts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return vectors
+		}
+		alike := func(one, other []float32) (product float64) {
+			if len(one) != 128 || len(other) != 128 {
+				t.Fatalf("vectors of %d and %d numbers", len(one), len(other))
+			}
+			for index := range one {
+				product += float64(one[index]) * float64(other[index])
+			}
+			return product
+		}
+		contents, picture := facePicture(t, "group.jpg")
+		group := describe(contents, picture.Bounds().Size())
+		contents, picture = facePicture(t, "profile.jpg")
+		roosevelt := describe(contents, picture.Bounds().Size())
+		if len(roosevelt) != 1 {
+			t.Fatalf("%d faces in the profile", len(roosevelt))
+		}
+		// He is one of the eleven, seen from another side and much smaller. The code of
+		// OpenCV comes to 0.45 for him and 0.29 for the next one.
+		var likeness []float64
+		for _, face := range group {
+			likeness = append(likeness, alike(roosevelt[0], face))
+		}
+		slices.Sort(likeness)
+		if last := len(likeness) - 1; likeness[last] < 0.42 || likeness[last-1] > 0.35 {
+			t.Errorf("likeness to the faces in the group = %.2f, want one far above the others", likeness)
+		}
+
+		// A tilted head is turned upright for the model.
+		contents, picture = facePicture(t, "close-up.jpg")
+		size := picture.Bounds().Size()
+		upright := describe(contents, size)
+		tilted := image.NewGray(picture.Bounds())
+		sine, cosine := math.Sincos(math.Pi / 9)
+		for y := range size.Y {
+			for x := range size.X {
+				right, down := float64(x-size.X/2), float64(y-size.Y/2)
+				tilted.Set(x, y, picture.At(size.X/2+int(right*cosine-down*sine), size.Y/2+int(right*sine+down*cosine)))
+			}
+		}
+		if again := describe(previewJPEG(t, tilted), size); len(upright) != 1 || len(again) != 1 || alike(upright[0], again[0]) < 0.8 {
+			t.Errorf("%d and %d faces, or not the same one", len(upright), len(again))
 		}
 	})
 

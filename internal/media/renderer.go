@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -21,11 +22,12 @@ type RendererOptions struct {
 	MaximumSourceBytes int64
 	MaximumOutputBytes int64
 	TemporaryRoot      string
-	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c with the
-	// model in the file FaceModel.
+	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c. The two
+	// models are files: FaceModel finds faces, and SFaceModel tells them apart.
 	PicturesCommand string
 	FacesCommand    string
 	FaceModel       string
+	SFaceModel      string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are
@@ -77,6 +79,7 @@ type Renderer struct {
 	deepZoomRunner deepZoomCommandRunner
 	profile        []byte
 	detector       faceDetector
+	describers     map[string]faceDescriber
 }
 
 func NewRenderer(options RendererOptions) (*Renderer, error) {
@@ -129,7 +132,8 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	}
 	return &Renderer{
 		options: options, runner: runner, deepZoomRunner: deepZoomRunner, profile: profile,
-		detector: newFaceProgram(options.FacesCommand, options.FaceModel),
+		detector:   newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(minimumFaceScore, 'f', -1, 64)),
+		describers: map[string]faceDescriber{SFace: newFaceProgram(options.FacesCommand, "describe", options.SFaceModel)},
 	}, nil
 }
 

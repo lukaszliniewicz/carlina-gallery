@@ -1,19 +1,26 @@
-/* Looks for faces in plain pixels. It opens no photo and knows nothing about the
- * gallery.
+/* Looks for faces in plain pixels, and describes a face in numbers. It opens no
+ * photo and knows nothing about the gallery.
  *
  *   carlina-faces find MODEL SCORE
+ *   carlina-faces describe MODEL
  *
  * The input has any number of pictures: width and height as 32-bit integers, then
- * red, green and blue of every pixel. The answer to each is one line of JSON, a
- * list of places that look like a face with at least the given score:
+ * red, green and blue of every pixel. The answer to each is one line of JSON. The
+ * program ends with its input. MODEL is an ONNX file.
+ *
+ * With "find" and the model YuNet, the answer is a list of places that look like a
+ * face with at least the given score:
  *
  *   [[x, y, width, height, five times x and y, score], ...]
  *
  * in pixels of the picture. There are many for every face. The five points are the
  * eyes, the tip of the nose and the corners of the mouth, those on the left of
- * the picture first. The program ends with its input.
+ * the picture first.
  *
- * MODEL is YuNet as an ONNX file. */
+ * With "describe" and the model SFace, every picture shows one face, and has the
+ * size and the position of eyes and mouth that the model knows. The answer is a
+ * list of 128 numbers, which point in nearly the same direction for two pictures
+ * of the same person. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <onnxruntime_c_api.h>
@@ -30,6 +37,8 @@
 #define STEPS 3
 #define KINDS 4
 #define OUTPUTS (KINDS * STEPS)
+/* How many numbers SFace has for a face. */
+#define DESCRIPTION 128
 
 /* For squares of 8, 16 and 32 pixels: is it a face, is it an object, the box, and
  * the five points. */
@@ -114,64 +123,117 @@ print_places(float *const *values, size_t width, size_t height, float minimum)
 		fail("the answer could not be written");
 }
 
-/* Returns 0 at the end of the input. */
+/* A picture as the models want it: one colour after the other, as floats. */
+struct picture {
+	size_t width, height;
+	float *values;
+};
+
+/* Adds black on the right and at the bottom until the sides are multiples of the
+ * given number. Returns 0 at the end of the input. */
 static int
-find_faces(OrtSession *session, OrtMemoryInfo *memory, float minimum)
+read_picture(struct picture *picture, size_t multiple, int blue_first)
 {
-	static const char *const input_names[] = {"input"};
 	uint32_t size[2];
 	size_t started = fread(size, 1, sizeof(size), stdin);
-	size_t width, height, padded_width, padded_height, plane;
+	size_t plane;
 	unsigned char *line;
-	float *input;
-	OrtValue *tensor = NULL;
-	OrtValue *found[OUTPUTS] = {NULL};
-	float *values[OUTPUTS];
 
 	if (started == 0 && feof(stdin))
 		return 0;
 	if (started != sizeof(size) || size[0] < 1 || size[0] > MAX_SIDE || size[1] < 1 || size[1] > MAX_SIDE)
 		fail("the size of the picture is wrong");
-	width = size[0];
-	height = size[1];
-	padded_width = (width + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
-	padded_height = (height + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
-	plane = padded_width * padded_height;
+	picture->width = (size[0] + multiple - 1) / multiple * multiple;
+	picture->height = (size[1] + multiple - 1) / multiple * multiple;
+	plane = picture->width * picture->height;
 
-	/* The model wants blue first, one colour after the other, and black around. */
-	line = allocate(width, 3);
-	input = allocate(plane, 3 * sizeof(float));
-	for (size_t y = 0; y < height; y++) {
-		if (fread(line, 3, width, stdin) != width)
+	line = allocate(size[0], 3);
+	picture->values = allocate(plane, 3 * sizeof(float));
+	for (size_t y = 0; y < size[1]; y++) {
+		if (fread(line, 3, size[0], stdin) != size[0])
 			fail("the picture is incomplete");
-		for (size_t x = 0; x < width; x++)
+		for (size_t x = 0; x < size[0]; x++)
 			for (size_t colour = 0; colour < 3; colour++)
-				input[(2 - colour) * plane + y * padded_width + x] = line[3 * x + colour];
+				picture->values[(blue_first ? 2 - colour : colour) * plane + y * picture->width + x] = line[3 * x + colour];
 	}
 	free(line);
+	return 1;
+}
 
-	check(api->CreateTensorWithDataAsOrtValue(memory, input, 3 * plane * sizeof(float),
-		(const int64_t[]){1, 3, (int64_t) padded_height, (int64_t) padded_width}, 4,
+static void
+run_model(OrtSession *session, OrtMemoryInfo *memory, const struct picture *picture, const char *input,
+	const char *const *names, size_t count, OrtValue **found)
+{
+	OrtValue *tensor = NULL;
+
+	check(api->CreateTensorWithDataAsOrtValue(memory, picture->values,
+		3 * picture->width * picture->height * sizeof(float),
+		(const int64_t[]){1, 3, (int64_t) picture->height, (int64_t) picture->width}, 4,
 		ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &tensor));
-	check(api->Run(session, NULL, input_names, (const OrtValue *const *) &tensor, 1, outputs, OUTPUTS, found));
+	check(api->Run(session, NULL, &input, (const OrtValue *const *) &tensor, 1, names, count, found));
+	api->ReleaseValue(tensor);
+}
+
+/* Returns the numbers in a result, which has to have as many as expected. */
+static float *
+numbers_in(OrtValue *found, size_t expected)
+{
+	OrtTensorTypeAndShapeInfo *shape;
+	size_t count;
+	float *values;
+
+	check(api->GetTensorTypeAndShape(found, &shape));
+	check(api->GetTensorShapeElementCount(shape, &count));
+	api->ReleaseTensorTypeAndShapeInfo(shape);
+	if (count != expected)
+		fail("the model is another one");
+	check(api->GetTensorMutableData(found, (void **) &values));
+	return values;
+}
+
+/* Returns 0 at the end of the input, like describe_face. */
+static int
+find_faces(OrtSession *session, OrtMemoryInfo *memory, float minimum)
+{
+	struct picture picture;
+	OrtValue *found[OUTPUTS] = {NULL};
+	float *values[OUTPUTS];
+
+	if (!read_picture(&picture, MULTIPLE, 1))
+		return 0;
+	run_model(session, memory, &picture, "input", outputs, OUTPUTS, found);
 	for (size_t index = 0; index < OUTPUTS; index++) {
 		size_t square = (size_t) 8 << index % STEPS;
-		OrtTensorTypeAndShapeInfo *shape;
-		size_t count;
 
-		check(api->GetTensorTypeAndShape(found[index], &shape));
-		check(api->GetTensorShapeElementCount(shape, &count));
-		api->ReleaseTensorTypeAndShapeInfo(shape);
-		if (count != plane / (square * square) * numbers[index / STEPS])
-			fail("the model is another one");
-		check(api->GetTensorMutableData(found[index], (void **) &values[index]));
+		values[index] = numbers_in(found[index],
+			picture.width * picture.height / (square * square) * numbers[index / STEPS]);
 	}
-	print_places(values, padded_width, padded_height, minimum);
-
+	print_places(values, picture.width, picture.height, minimum);
 	for (size_t index = 0; index < OUTPUTS; index++)
 		api->ReleaseValue(found[index]);
-	api->ReleaseValue(tensor);
-	free(input);
+	free(picture.values);
+	return 1;
+}
+
+static int
+describe_face(OrtSession *session, OrtMemoryInfo *memory)
+{
+	static const char *const names[] = {"fc1"};
+	struct picture picture;
+	OrtValue *found = NULL;
+	const float *values;
+
+	if (!read_picture(&picture, 1, 0))
+		return 0;
+	run_model(session, memory, &picture, "data", names, 1, &found);
+	values = numbers_in(found, DESCRIPTION);
+	for (size_t index = 0; index < DESCRIPTION; index++)
+		(void) printf("%c%.6g", index == 0 ? '[' : ',', (double) values[index]);
+	(void) printf("]\n");
+	if (fflush(stdout) != 0)
+		fail("the answer could not be written");
+	api->ReleaseValue(found);
+	free(picture.values);
 	return 1;
 }
 
@@ -182,14 +244,17 @@ main(int argc, char **argv)
 	OrtSessionOptions *options;
 	OrtSession *session;
 	OrtMemoryInfo *memory;
-	float minimum;
+	int find = argc == 4 && strcmp(argv[1], "find") == 0;
+	float minimum = 0;
 	char *end;
 
-	if (argc != 4 || strcmp(argv[1], "find") != 0)
-		fail("usage: carlina-faces find MODEL SCORE");
-	minimum = strtof(argv[3], &end);
-	if (*end != '\0' || !(minimum > 0 && minimum <= 1))
-		fail("the score must be a number up to 1");
+	if (!find && !(argc == 3 && strcmp(argv[1], "describe") == 0))
+		fail("usage: carlina-faces find MODEL SCORE, or carlina-faces describe MODEL");
+	if (find) {
+		minimum = strtof(argv[3], &end);
+		if (*end != '\0' || !(minimum > 0 && minimum <= 1))
+			fail("the score must be a number up to 1");
+	}
 
 	api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
 	if (api == NULL)
@@ -199,7 +264,7 @@ main(int argc, char **argv)
 	check(api->SetIntraOpNumThreads(options, 1));
 	check(api->CreateSession(environment, argv[2], options, &session));
 	check(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory));
-	while (find_faces(session, memory, minimum))
+	while (find ? find_faces(session, memory, minimum) : describe_face(session, memory))
 		;
 	return EXIT_SUCCESS;
 }

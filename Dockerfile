@@ -75,7 +75,8 @@ RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c
     && cp /usr/local/bin/vips /usr/local/bin/vipsheader /usr/local/bin/carlina-* /out/bin/ \
     && strip --strip-unneeded /out/lib/*.so.* /out/bin/*
 
-# Finds the faces in photos with YuNet, a model from the collection of OpenCV.
+# Finds the faces in photos with YuNet and tells them apart with SFace, two models
+# from the collection of OpenCV.
 # Microsoft's current builds of ONNX Runtime send reports to Microsoft unless they
 # are told not to. That of Debian has no code for a network.
 FROM debian:${DEBIAN}-slim AS faces
@@ -87,12 +88,17 @@ ADD --checksum=sha256:ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c
   https://media.githubusercontent.com/media/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_detection_yunet/face_detection_yunet_2026may.onnx yunet.onnx
 ADD --checksum=sha256:c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958 \
   https://raw.githubusercontent.com/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_detection_yunet/LICENSE yunet-licence
+ADD --checksum=sha256:0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79 \
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/face_recognition_sface_2021dec.onnx sface.onnx
+ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 \
+  https://raw.githubusercontent.com/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/LICENSE sface-licence
 COPY scripts/faces.c ./
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic faces.c -o carlina-faces \
       -I/usr/include/onnxruntime -lonnxruntime -lm \
     && install -D --strip --target-directory=/out/bin carlina-faces \
-    && install -D --mode=0644 yunet.onnx /out/share/carlina-gallery/yunet.onnx \
+    && install -D --mode=0644 --target-directory=/out/share/carlina-gallery yunet.onnx sface.onnx \
     && install -D --mode=0644 yunet-licence /out/share/licences/yunet/LICENSE \
+    && install -D --mode=0644 sface-licence /out/share/licences/sface/LICENSE \
     && install -D --mode=0644 /usr/share/doc/libonnxruntime1.21/copyright /out/share/licences/onnxruntime/LICENSE
 
 FROM --platform=$BUILDPLATFORM node:24.24.0-${DEBIAN}-slim AS web
@@ -146,6 +152,7 @@ RUN ldconfig \
     && carlina-libraw-capabilities > /dev/null \
     && carlina-vipsheader-fields --inspection-contract > /dev/null \
     && carlina-faces find /usr/local/share/carlina-gallery/yunet.onnx 0.6 < /dev/null 2> /dev/null \
+    && carlina-faces describe /usr/local/share/carlina-gallery/sface.onnx < /dev/null 2> /dev/null \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /data gallery \
     && install --directory --owner=gallery --group=gallery --mode=0750 /data
 

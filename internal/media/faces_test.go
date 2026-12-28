@@ -68,7 +68,7 @@ func TestTheFaceProgramStaysUntilItFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program := newFaceProgram(command, "model")
+	program := newFaceProgram(command, "find", "model", "0.6")
 	find := func() float64 {
 		t.Helper()
 		found, err := program.find(t.Context(), []rgb{plainRGB(40, 30, 7), plainRGB(20, 15, 8)})
@@ -111,7 +111,7 @@ func TestTheFaceProgramStaysUntilItFails(t *testing.T) {
 		t.Errorf("the program did not end with its input: %v", err)
 	}
 
-	_, err = newFaceProgram(filepath.Join(t.TempDir(), "missing"), "model").find(t.Context(), []rgb{plainRGB(4, 4, 0)})
+	_, err = newFaceProgram(filepath.Join(t.TempDir(), "missing")).find(t.Context(), []rgb{plainRGB(4, 4, 0)})
 	if code, _, _ := ClassifyRenderError(err); code != "media.tool_unavailable" {
 		t.Errorf("a missing program is reported as %q: %v", code, err)
 	}
