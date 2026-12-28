@@ -43,6 +43,8 @@ export type NextcloudDAVSource = SourceBindingBase & {
   connector_display_name: string;
   connector_login_name: string;
   root_reference: string;
+  /** Where the gallery finds the same files on this server. Only for those who may change that. */
+  disk_copy?: { root_label: string; path: string };
 };
 
 export type LocalReadonlySource = SourceBindingBase & {
@@ -100,6 +102,8 @@ export type SourcePermissions = {
   canManageSelection: boolean;
   canRevoke: boolean;
   canScan: boolean;
+  /** Read a folder from Nextcloud from the disk of the server */
+  canUseDisk: boolean;
 };
 
 type SourcePermissionInput = {
@@ -121,17 +125,16 @@ export function sourcePermissions({
   const canContribute =
     membershipRole === 'owner' || membershipRole === 'manager' || membershipRole === 'contributor';
   const canManageSelection = membershipRole === 'owner' || membershipRole === 'manager';
-  const localAdministrator =
-    kind === 'local_readonly' &&
-    systemRole === 'admin' &&
-    (membershipRole === 'owner' || membershipRole === 'manager');
+  // Only an administrator may look into the folders of the server.
+  const mayUseServer = systemRole === 'admin' && canManageSelection;
+  const localAdministrator = kind === 'local_readonly' && mayUseServer;
   const providerOwner = kind === 'local_readonly' || connectorOwned;
 
   return {
-    // Only an administrator may look into the folders of the server.
     canManageSelection: kind === 'local_readonly' ? localAdministrator : canManageSelection && providerOwner,
     canRevoke: kind === 'local_readonly' ? localAdministrator : connectorOwned,
-    canScan: canContribute && providerOwner
+    canScan: canContribute && providerOwner,
+    canUseDisk: kind === 'nextcloud_dav' && mayUseServer
   };
 }
 
@@ -327,11 +330,25 @@ export async function forgetNextcloudFolder(sourceID: string, csrfToken: string,
 
 export type Comparison = { looked_at: number; same: number; missing: number; different: number };
 
-/** Reads a folder from Nextcloud from the disk of the server from now on. With `onlyLook`, the gallery just says how many files are the same there. */
-export async function changeOver(sourceID: string, root: string, path: string, onlyLook: boolean, csrfToken: string, fetcher: Fetcher = fetch): Promise<Comparison> {
-  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/change-over`, {
-    ...mutation('POST', csrfToken), body: JSON.stringify({ root_id: root, path, only_look: onlyLook })
-  });
+const onDisk = (sourceID: string, what: 'disk-copy' | 'change-over') => `/api/v1/sources/${encodeURIComponent(sourceID)}/${what}`;
+
+/** Compares a folder from Nextcloud with one on the disk of the server. Nothing changes. */
+export async function compareWithDisk(sourceID: string, root: string, path: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<Comparison> {
+  return requestJSON(fetcher, onDisk(sourceID, 'disk-copy'), { ...mutation('PUT', csrfToken), body: JSON.stringify({ root_id: root, path, only_look: true }) });
+}
+
+/** Reads the originals of a folder from Nextcloud from the disk from now on. Everything else still goes through Nextcloud. */
+export async function useDiskCopy(sourceID: string, root: string, path: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<NextcloudDAVSource> {
+  return requestJSON(fetcher, onDisk(sourceID, 'disk-copy'), { ...mutation('PUT', csrfToken), body: JSON.stringify({ root_id: root, path }) });
+}
+
+export async function forgetDiskCopy(sourceID: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<NextcloudDAVSource> {
+  return requestJSON(fetcher, onDisk(sourceID, 'disk-copy'), mutation('DELETE', csrfToken));
+}
+
+/** Makes a folder from Nextcloud one on the disk of the server, with the same photos. There is no way back. */
+export async function changeOver(sourceID: string, root: string, path: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<LocalReadonlySource> {
+  return requestJSON(fetcher, onDisk(sourceID, 'change-over'), { ...mutation('POST', csrfToken), body: JSON.stringify({ root_id: root, path }) });
 }
 
 /** The last ones first. Only the owner of a source may see them. */

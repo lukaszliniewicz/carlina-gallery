@@ -421,43 +421,78 @@ describe('what the gallery may do in a folder', () => {
     expect(card.queryByRole('radio')).toBeNull();
   });
 
-  it('reads a folder from the disk instead of Nextcloud, after it has compared both', async () => {
+  describe('with a folder from Nextcloud that is on the disk as well', () => {
     const mine = { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, connector_display_name: 'Ada', root_path: '/Holidays' };
+    const copy = { root_label: 'Nextcloud data', path: '/Pictures' };
+    const put = `PUT /api/v1/sources/${source.id}/disk-copy`;
     const post = `POST /api/v1/sources/${source.id}/change-over`;
-    const server = fakeServer({
-      'GET /api/v1/sources': { sources: [mine] },
-      'GET /api/v1/sources/local-roots': { roots: [{ id: 'other', label: 'Scans' }, { id: 'cloud', label: 'Nextcloud data' }] },
-      'GET /api/v1/connectors': { connectors: [account] },
-      'POST /api/v1/sources/local-roots/other/directories': { path: '/', directories: [] },
-      'POST /api/v1/sources/local-roots/cloud/directories': ({ body }: { body: { path: string } }) =>
-        ({ path: body.path, directories: body.path === '/' ? [{ name: 'Pictures', path: '/Pictures' }] : [] }),
-      [post]: status(409, { error: { code: 'not_the_same', message: '' } })
+
+    async function compare(folder: object = mine) {
+      const server = fakeServer({
+        'GET /api/v1/sources': { sources: [folder] },
+        'GET /api/v1/sources/local-roots': { roots: [{ id: 'other', label: 'Scans' }, { id: 'cloud', label: 'Nextcloud data' }] },
+        'GET /api/v1/connectors': { connectors: [account] },
+        'POST /api/v1/sources/local-roots/other/directories': { path: '/', directories: [] },
+        'POST /api/v1/sources/local-roots/cloud/directories': ({ body }: { body: { path: string } }) =>
+          ({ path: body.path, directories: body.path === '/' ? [{ name: 'Pictures', path: '/Pictures' }] : [] }),
+        [put]: status(409, { error: { code: 'not_the_same', message: '' } })
+      });
+      const user = userEvent.setup();
+      show('admin', true);
+      const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+      await user.click(await card.findByText('What the gallery may do here'));
+      await user.click(await card.findByRole('button', { name: 'Read it from the disk' }));
+      const question = within(await screen.findByRole('dialog', { name: 'Where on this server is “Holidays”?' }));
+      await user.selectOptions(question.getByLabelText('Place'), 'Nextcloud data');
+      await user.click(await question.findByRole('button', { name: /Pictures/ }));
+      await user.click(await question.findByRole('button', { name: 'Compare with “Pictures”' }));
+      expect((await question.findByRole('alert')).textContent).toContain('This is another folder');
+
+      server.on(put, { looked_at: 1000, same: 995, missing: 4, different: 1 });
+      await user.click(question.getByRole('button', { name: 'Compare with “Pictures”' }));
+      const sure = within(await screen.findByRole('dialog', { name: 'Read “Holidays” from the disk?' }));
+      expect(sure.getByText(/compared 1,000 files\. 5 are missing or different/)).toBeTruthy();
+      expect(sure.queryByRole('alert')).toBeNull();
+      expect(server.calls(put).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures', only_look: true });
+      return { user, server, card, sure };
+    }
+
+    it('reads it there and goes on changing it through Nextcloud, until somebody takes that back', async () => {
+      const { user, server, card, sure } = await compare();
+      expect(sure.getByRole<HTMLInputElement>('radio', { name: /^Through Nextcloud/ }).checked).toBe(true);
+      expect(sure.queryByText(/^You cannot switch back/)).toBeNull();
+      server.on(put, { ...mine, disk_copy: copy });
+      server.on('GET /api/v1/sources', { sources: [{ ...mine, disk_copy: copy }] });
+      await user.click(sure.getByRole('button', { name: 'Read from the disk' }));
+      expect(await card.findByText(/^It finds the files in “Nextcloud data\/Pictures” on this server/)).toBeTruthy();
+      expect(server.calls(put).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures' });
+      expect(server.calls(post)).toHaveLength(0);
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      server.on(`DELETE /api/v1/sources/${source.id}/disk-copy`, mine);
+      server.on('GET /api/v1/sources', { sources: [mine] });
+      await user.click(card.getByRole('button', { name: 'Fetch photos from Nextcloud again' }));
+      expect(await card.findByRole('button', { name: 'Read it from the disk' })).toBeTruthy();
     });
-    const user = userEvent.setup();
-    show('admin', true);
-    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
-    await user.click(await card.findByText('What the gallery may do here'));
-    await user.click(await card.findByRole('button', { name: 'Read it from the disk' }));
-    const question = within(await screen.findByRole('dialog', { name: 'Where on this server is “Holidays”?' }));
-    await user.selectOptions(question.getByLabelText('Place'), 'Nextcloud data');
-    await user.click(await question.findByRole('button', { name: /Pictures/ }));
-    await user.click(await question.findByRole('button', { name: 'Compare with “Pictures”' }));
-    expect((await question.findByRole('alert')).textContent).toContain('This is another folder');
 
-    server.on(post, { looked_at: 1000, same: 995, missing: 4, different: 1 });
-    await user.click(question.getByRole('button', { name: 'Compare with “Pictures”' }));
-    const sure = within(await screen.findByRole('dialog', { name: 'Read “Holidays” from the disk?' }));
-    expect(sure.getByText(/compared 1,000 files\. 5 are missing or different/)).toBeTruthy();
-    expect(sure.getByText(/^You cannot switch back/)).toBeTruthy();
-    expect(sure.queryByRole('alert')).toBeNull();
-    expect(server.calls(post).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures', only_look: true });
+    it('can also change it there, and says before that there is no way back', async () => {
+      const { user, server, card, sure } = await compare();
+      await user.click(sure.getByRole('radio', { name: /^On the disk/ }));
+      expect(sure.getByText(/^You cannot switch back/)).toBeTruthy();
+      server.on(post, source);
+      server.on('GET /api/v1/sources', { sources: [source] });
+      await user.click(sure.getByRole('button', { name: 'Read from the disk' }));
+      expect(await card.findByText('The gallery reads this folder from the disk now.')).toBeTruthy();
+      expect(server.calls(post).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(card.getAllByRole<HTMLInputElement>('radio')[0].checked).toBe(true);
+    });
 
-    server.on('GET /api/v1/sources', { sources: [source] });
-    await user.click(sure.getByRole('button', { name: 'Read from the disk' }));
-    expect(await card.findByText('The gallery reads this folder from the disk now.')).toBeTruthy();
-    expect(server.calls(post).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures', only_look: false });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(card.getAllByRole<HTMLInputElement>('radio')[0].checked).toBe(true);
+    it('only reads it there if it is in the Nextcloud of somebody else', async () => {
+      const { sure } = await compare({ ...mine, connector_account_id: 'of-ben', connector_display_name: 'Ben', yours: false });
+      expect(sure.queryByRole('radio')).toBeNull();
+      expect(sure.getByText(/^Nextcloud notices each change/)).toBeTruthy();
+    });
   });
 
   it('offers the disk only to administrators whose server has folders to choose from', async () => {

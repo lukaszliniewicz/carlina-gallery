@@ -140,8 +140,13 @@ export const settingsTexts = {
   /** For a folder in Nextcloud that is on a disk of this server */
   fromDisk: {
     title: 'Is this folder on this server too?',
-    help: 'Then the gallery can read it from the disk instead of through Nextcloud. This is faster, new photos appear within seconds, and it works while Nextcloud is off. Your photos keep their albums, tags, favourites and people.',
+    help: 'Then the gallery can read the photos from the disk instead of fetching each one from Nextcloud, which is much faster. They keep their albums, tags, favourites and people.',
     choose: 'Read it from the disk',
+    on: 'The gallery reads this folder from the disk',
+    onHelp: (root: string, path: string) =>
+      `It finds the files in “${path === '/' ? root : root + path}” on this server, and changes them through Nextcloud. It still fetches from Nextcloud what is missing or different there.`,
+    change: 'Change this',
+    stop: 'Fetch photos from Nextcloud again',
     question: (folder: string) => `Where on this server is “${folder}”?`,
     where: 'Place',
     whereHelp: 'Open the folder in which Nextcloud keeps these files. The gallery compares up to a thousand of them, and nothing changes yet.',
@@ -150,9 +155,14 @@ export const settingsTexts = {
     sure: (folder: string) => `Read “${folder}” from the disk?`,
     same: (looked: number) => `The gallery has compared ${many('one file', 'files')(looked)}, and all are the same.`,
     mostly: (looked: number, others: number) =>
-      `The gallery has compared ${many('one file', 'files')(looked)}. ${others === 1 ? 'One is' : `${number(others)} are`} missing or different on the disk. Afterwards the gallery shows what is on the disk.`,
+      `The gallery has compared ${many('one file', 'files')(looked)}. ${others === 1 ? 'One is' : `${number(others)} are`} missing or different on the disk.`,
+    ways: 'How should the gallery change these files?',
+    through: 'Through Nextcloud (recommended)',
+    throughHelp: 'Nextcloud notices each change, so shares, favourites and its trash go on working. What is missing or different on the disk still comes from Nextcloud. You can switch back at any time.',
+    without: 'On the disk',
+    withoutHelp: 'The gallery no longer needs Nextcloud for this folder. New photos appear within seconds, also while Nextcloud is off. But a photo that you move here is a new file for Nextcloud, without its shares and favourites.',
     means: [
-      'The gallery goes through the whole folder once. Until then you see all photos, but some cannot be opened in full size.',
+      'The gallery shows what is on the disk. It goes through the whole folder once. Until then you see all photos, but some cannot be opened in full size.',
       'It only looks at first. If you want to rename, move or delete photos from here again, you can allow it afterwards, and it tells Nextcloud of each change.',
       'It no longer sends photos from this folder to AI services until the owner of the library allows it.',
       'You cannot switch back. You could only remove the folder and add it from Nextcloud again, and its photos would be new ones.'
