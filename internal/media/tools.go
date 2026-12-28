@@ -16,6 +16,9 @@ type Tools struct {
 	VIPSHeader string
 	LibRaw     string
 	Pictures   string
+	Faces      string
+	// FaceModel is the file with the model that finds faces.
+	FaceModel string
 	// ICCProfile is the sRGB profile to use. When it is empty, the profile of the
 	// system is used.
 	ICCProfile string
@@ -25,7 +28,7 @@ type Tools struct {
 // are looked up on the PATH.
 func FindTools(tools Tools) (Tools, error) {
 	var missing []error
-	for _, command := range []*string{&tools.VIPS, &tools.VIPSHeader, &tools.LibRaw, &tools.Pictures} {
+	for _, command := range []*string{&tools.VIPS, &tools.VIPSHeader, &tools.LibRaw, &tools.Pictures, &tools.Faces} {
 		found, err := exec.LookPath(*command)
 		if err == nil {
 			found, err = filepath.Abs(found)

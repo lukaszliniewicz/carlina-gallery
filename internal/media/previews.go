@@ -21,8 +21,9 @@ const (
 	PreviewLarge  PreviewSize = "large"
 )
 
-// previewQuality is the JPEG quality of every preview.
-const previewQuality = 85
+// jpegOptions tell libvips how to write previews and cut-outs. Transparent parts
+// become white.
+const jpegOptions = "Q=85,keep=none,background=255,optimize-coding=true"
 
 // PreviewFile is one finished picture. Its Reader works until the function that
 // received it returns.
@@ -79,13 +80,15 @@ func (renderer *Renderer) RenderPreviews(
 		largest = max(largest, previewEdge(size, source.Width, source.Height))
 	}
 	picture := filepath.Join(directory, "preview.v")
-	if err := renderer.upright(ctx, directory, input, picture, largest); err != nil {
+	if shared := source.decoded; shared != nil && largest <= faceSearchEdge {
+		picture = shared.picture
+	} else if err := renderer.upright(ctx, directory, input, picture, largest); err != nil {
 		return err
 	}
 	path := func(size PreviewSize) string { return filepath.Join(directory, string(size)+".jpg") }
 	wanted := []string{""} // The picture has the right colours already.
 	for _, size := range sizes {
-		wanted = append(wanted, picture, jpegFile(path(size), directory), strconv.Itoa(previewEdge(size, source.Width, source.Height)))
+		wanted = append(wanted, picture, path(size)+"["+jpegOptions+",profile="+profilePath(directory)+"]", strconv.Itoa(previewEdge(size, source.Width, source.Height)))
 	}
 	if err := renderer.run(ctx, renderer.options.PicturesCommand, wanted...); err != nil {
 		return err
@@ -96,12 +99,6 @@ func (renderer *Renderer) RenderPreviews(
 		}
 	}
 	return nil
-}
-
-// jpegFile is the name of a file for libvips with how to write it. Transparent
-// parts become white.
-func jpegFile(path, directory string) string {
-	return path + "[Q=" + strconv.Itoa(previewQuality) + ",keep=none,background=255,optimize-coding=true,profile=" + profilePath(directory) + "]"
 }
 
 // prepare makes a private directory with the sRGB profile and a checked copy of
@@ -129,6 +126,9 @@ func (renderer *Renderer) prepare(ctx context.Context, source Original) (directo
 	}()
 	if err := writePrivateFile(profilePath(made), renderer.profile); err != nil {
 		return "", "", previewStorageFailure()
+	}
+	if source.decoded != nil {
+		return made, source.decoded.stored, nil
 	}
 	descriptor, _ := sourceDescriptor(source.Format)
 	original := source.verified
