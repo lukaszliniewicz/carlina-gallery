@@ -50,18 +50,10 @@ type ProcessingSelectionDecision struct {
 	PurposeIncluded bool `json:"purpose_included"`
 }
 
-type ProcessingSelectionPreviewPath struct {
-	SourceObjectID string                      `json:"source_object_id,omitempty"`
-	Decision       ProcessingSelectionDecision `json:"decision"`
-	PreviousAction SelectionAction             `json:"previous_action"`
-}
-
 type ProcessingSelectionPreview struct {
-	PolicyID         string                           `json:"policy_id,omitempty"`
-	Definition       SelectionDefinition              `json:"definition"`
-	Digest           string                           `json:"digest"`
-	CallerDecisions  []ProcessingSelectionDecision    `json:"caller_decisions"`
-	InventorySamples []ProcessingSelectionPreviewPath `json:"inventory_samples"`
-	Evaluation       SelectionEvaluation              `json:"evaluation"`
-	InventoryTotal   int64                            `json:"inventory_total"`
+	PolicyID        string                        `json:"policy_id,omitempty"`
+	Definition      SelectionDefinition           `json:"definition"`
+	Digest          string                        `json:"digest"`
+	CallerDecisions []ProcessingSelectionDecision `json:"caller_decisions"`
+	SelectionEffect
 }

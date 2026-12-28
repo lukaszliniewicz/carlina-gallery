@@ -281,7 +281,12 @@ func TestTryingOutRulesWritesNothing(t *testing.T) {
 	g := newGallery(t)
 	g.save(t, "keep/a.jpg", "a", 0)
 	g.save(t, "leave/b.jpg", "b", 1)
-	g.scan(t)
+	g.work(t)
+	var photo string
+	if err := g.pool.QueryRow(t.Context(), `SELECT asset_id::text FROM carlina.source_assets WHERE source_object_id = $1::uuid`,
+		g.identities(t)["leave/b.jpg"]).Scan(&photo); err != nil {
+		t.Fatal(err)
+	}
 	everything := func() (rows string) {
 		if err := g.pool.QueryRow(t.Context(), `
 			SELECT concat((SELECT count(*) FROM carlina.audit_events), ' ', (SELECT count(*) FROM carlina.source_selection_policies), ' ',
@@ -296,7 +301,8 @@ func TestTryingOutRulesWritesNothing(t *testing.T) {
 			Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: source.SelectionMatchPrefix, Pattern: "/leave"}}},
 		Samples: []string{"/leave/c.jpg", "/other/d.jpg"}})
 	if err != nil || preview.Evaluation.Evaluated != 2 || preview.Evaluation.Excluded != 1 || len(preview.CallerDecisions) != 2 ||
-		preview.CallerDecisions[0].Included || !preview.CallerDecisions[1].Included {
+		preview.CallerDecisions[0].Included || !preview.CallerDecisions[1].Included || len(preview.Coming) != 0 ||
+		len(preview.Leaving) != 1 || preview.Leaving[0].Path != "/leave/b.jpg" || preview.Leaving[0].Photo != photo {
 		t.Fatalf("the preview is %+v, %v", preview, err)
 	}
 	if after := everything(); after != before {

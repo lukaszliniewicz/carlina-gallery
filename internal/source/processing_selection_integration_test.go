@@ -157,7 +157,7 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		}
 	}
 	preview, err := coordinator.PreviewProcessingSelection(ctx, session, bindingID, ProcessingEmbedding, PreviewSelectionInput{PolicyID: created.Policy.ID, Samples: []string{"/Private/secret.jpg", "/trips/a.jpg"}})
-	if err != nil || preview.InventoryTotal != 3 || preview.Evaluation.Evaluated != 3 || preview.Evaluation.Included != 1 || preview.Evaluation.Hidden != 1 || preview.CallerDecisions[0].Included || !preview.CallerDecisions[0].PurposeIncluded || preview.CallerDecisions[0].GeneralIncluded {
+	if err != nil || preview.Evaluation.Evaluated != 3 || preview.Evaluation.Included != 1 || preview.Evaluation.Hidden != 1 || preview.CallerDecisions[0].Included || !preview.CallerDecisions[0].PurposeIncluded || preview.CallerDecisions[0].GeneralIncluded {
 		t.Fatalf("preview=%+v err=%v", preview, err)
 	}
 	activated, err := coordinator.ActivateProcessingSelection(ctx, session, bindingID, ProcessingEmbedding, ActivateProcessingSelectionInput{PolicyID: created.Policy.ID}, "processing-activate")
@@ -200,16 +200,6 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 	}
 	if afterGeneration != generalGeneration || afterAuthority != authorityRevision || afterDecisions != generalDecisions {
 		t.Fatal("processing activation changed general source authority")
-	}
-	// Preview evaluates one bounded subset and reports the full current total.
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length)
-		SELECT $1::uuid,$2::uuid,'processing-bulk:'||n::text,'local_statx','/chosen/Bulk/'||n::text||'.jpg',n::text||'.jpg','image/jpeg','test-bulk',1
-		FROM generate_series(1,$3) n`, bindingID, fixture.LibraryID, maximumPreviewSelectionObjects+1); err != nil {
-		t.Fatal(err)
-	}
-	bounded, err := coordinator.PreviewProcessingSelection(ctx, session, bindingID, ProcessingEmbedding, PreviewSelectionInput{PolicyID: created.Policy.ID})
-	if err != nil || bounded.InventoryTotal != int64(maximumPreviewSelectionObjects+4) || bounded.Evaluation.Evaluated != maximumPreviewSelectionObjects || !bounded.Evaluation.Truncated || len(bounded.InventorySamples) != maximumPreviewSelectionPaths {
-		t.Fatalf("bounded preview total=%d evaluated=%d truncated=%v samples=%d err=%v", bounded.InventoryTotal, bounded.Evaluation.Evaluated, bounded.Evaluation.Truncated, len(bounded.InventorySamples), err)
 	}
 	// DAV activation must retain both connector ownership and an active app password.
 	davTx, err := pool.Begin(ctx)
