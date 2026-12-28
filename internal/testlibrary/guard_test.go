@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
 )
 
@@ -206,6 +207,21 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			page, err := changelog.New(pool).Page(ctx, changelog.Actor{UserID: user}, "")
 			return len(page.Changes) + len(page.Changes[0].Names), err
 		}, 51},
+		{"a tag that becomes a part of another", 40000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			repository, err := tags.NewRepository(pool)
+			if err != nil {
+				return 0, err
+			}
+			actor, library := tags.Actor(worker.Actor), testlibrary.ID("library", 1)
+			before, err := repository.TaxonomyStatus(ctx, actor, library)
+			if err != nil {
+				return 0, err
+			}
+			after, err := repository.ApplyTaxonomy(ctx, actor, tags.TaxonomyInput{LibraryID: library, ExpectedGeneration: before.Generation, IdempotencyKey: "guard",
+				Operation: tags.TaxonomyMerge, NodeID: testlibrary.ID("tag of library 1", 3), ParentNodeID: testlibrary.ID("tag of library 1", 2)})
+			return int(after.Generation - before.Generation), err
+		}, 1},
+		{"photos with a tag that has another one in it", 24000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s"}`, testlibrary.ID("tag of library 1", 2))}), 200},
 	} {
 		t.Run(request.name, func(t *testing.T) {
 			found := 0

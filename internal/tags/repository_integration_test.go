@@ -167,31 +167,36 @@ func TestTaxonomySnapshotDirectSQLRejectsEmptyOrUnsafeCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPostgresCode(t, tx.Commit(ctx), "23514")
+}
 
-	for _, invalid := range []struct {
-		key       string
-		transform string
-	}{
-		{"direct-root-deprecated", "CASE WHEN source.parent_node_id IS NULL THEN true ELSE source.deprecated END"},
-		{"direct-cardinality", "CASE WHEN source.parent_node_id IS NULL THEN source.cardinality WHEN source.cardinality = 'multiple' THEN 'single' ELSE source.cardinality END"},
+// The database checks a new list as a whole, whatever writes it.
+func TestALibraryNeverGetsAWrongListOfTags(t *testing.T) {
+	f := newFixture(t)
+	for _, test := range []struct{ change, want string }{
+		{`DELETE FROM next WHERE label = 'night'`, "each stable node exactly once"},
+		{`UPDATE next SET deprecated = TRUE WHERE label = 'scene'`, "root facets"},
+		{`UPDATE next SET cardinality = 'single' WHERE label = 'night'`, "cardinality is immutable"},
+		{`UPDATE next SET slug = 'macro' WHERE label = 'night'`, "sibling slugs must be unique"},
+		{`UPDATE next SET parent_node_id = (SELECT node_id FROM next WHERE label = 'page') WHERE label = 'document'`, "contains a cycle"},
+		{`UPDATE next SET label = 'dusk' WHERE label = 'night'`, ""},
 	} {
-		tx, err = pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
+		err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			version := nextDirectTaxonomyVersionID(t, t.Context(), tx)
+			for _, statement := range []string{
+				`CREATE TEMP TABLE next ON COMMIT DROP AS SELECT * FROM carlina.taxonomy_version_nodes WHERE taxonomy_version_id = '` + f.seed.VersionID + `'`,
+				test.change, `UPDATE next SET taxonomy_version_id = '` + version + `'`, `INSERT INTO carlina.taxonomy_version_nodes SELECT * FROM next`,
+			} {
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			publishDirectTaxonomyVersion(t, t.Context(), tx, f.actor, f.libraryID, version, f.seed.Generation+1, f.seed.VersionID, "direct")
+			_, err := tx.Exec(t.Context(), `UPDATE carlina.taxonomy_states SET generation = generation + 1, active_taxonomy_version_id = $2::uuid WHERE library_id = $1::uuid`, f.libraryID, version)
+			return err
+		})
+		if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v, want %q", test.change, err, test.want)
 		}
-		// Snapshot membership is constructed before its immutable parent. The
-		// parent FK is deferred specifically for this publication ordering.
-		versionID = nextDirectTaxonomyVersionID(t, ctx, tx)
-		if invalid.key == "direct-root-deprecated" {
-			_, err = tx.Exec(ctx, `INSERT INTO carlina.taxonomy_version_nodes(taxonomy_version_id,library_id,node_id,parent_node_id,label,slug,cardinality,deprecated) SELECT $1::uuid,library_id,node_id,parent_node_id,label,slug,cardinality,`+invalid.transform+` FROM carlina.taxonomy_version_nodes source WHERE source.taxonomy_version_id=$2::uuid`, versionID, taxonomy.VersionID)
-		} else {
-			_, err = tx.Exec(ctx, `INSERT INTO carlina.taxonomy_version_nodes(taxonomy_version_id,library_id,node_id,parent_node_id,label,slug,cardinality,deprecated) SELECT $1::uuid,library_id,node_id,parent_node_id,label,slug,`+invalid.transform+`,deprecated FROM carlina.taxonomy_version_nodes source WHERE source.taxonomy_version_id=$2::uuid`, versionID, taxonomy.VersionID)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		publishDirectTaxonomyVersion(t, ctx, tx, actor, f.libraryID, versionID, taxonomy.Generation+101+int64(len(invalid.key)), taxonomy.VersionID, invalid.key)
-		assertPostgresCode(t, tx.Commit(ctx), "23514")
 	}
 }
 
