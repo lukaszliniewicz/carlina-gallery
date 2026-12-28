@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
@@ -56,7 +57,7 @@ func TestCompleteInspectionRequiresCurrentSourceAuthorityPostgreSQL(t *testing.T
 			_, err := prepared.repository.CompleteInspection(ctx, prepared.lease, prepared.target, media.Inspection{
 				Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 				Width: 32, Height: 24, Orientation: 1,
-			})
+			}, previews.Finished{})
 			if !errors.Is(err, ErrSourceAuthorityLost) {
 				t.Fatalf("CompleteInspection() error = %v, want ErrSourceAuthorityLost", err)
 			}
@@ -91,7 +92,7 @@ func TestCompleteInspectionAcceptsManagedOriginalAuthorityPostgreSQL(t *testing.
 	completed, err := prepared.repository.CompleteInspection(ctx, prepared.lease, prepared.target, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 		Width: 32, Height: 24, Orientation: 1,
-	})
+	}, previews.Finished{})
 	if err != nil || completed.State != jobs.StateSucceeded {
 		t.Fatalf("CompleteInspection(managed original) = %+v, %v", completed, err)
 	}

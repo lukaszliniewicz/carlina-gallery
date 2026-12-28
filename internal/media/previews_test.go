@@ -8,6 +8,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,6 +151,50 @@ func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 		}
 	}
 	assertEmptyDirectory(t, root)
+}
+
+// A photo that is read for the first time is not copied again for its previews.
+func TestInspectorHandsOverItsVerifiedCopy(t *testing.T) {
+	t.Parallel()
+	source := previewSource([]byte("photo"), 16, 24, imageformat.FormatJPEG)
+	inspect := func(runner *fakeInspectionRunner, then func(Original)) error {
+		inspector, err := newVIPSInspector(InspectionOptions{TemporaryRoot: t.TempDir()}, runner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = inspector.Inspect(t.Context(), InspectionSource{
+			Reader: bytes.NewReader([]byte("photo")), Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format, Then: then,
+		})
+		return err
+	}
+	runner := &previewRunner{}
+	renderer, root := previewRenderer(t, runner)
+	var copied string
+	if err := inspect(&fakeInspectionRunner{fields: inspectionFieldFixture()}, func(original Original) {
+		contents, err := io.ReadAll(original.Reader)
+		if err != nil || string(contents) != "photo" || original.Width != 16 || original.Height != 24 {
+			t.Errorf("original = %+v with %q, %v", original, contents, err)
+		}
+		copied = original.verified
+		if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, func(PreviewFile) error { return nil }); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 2 || !strings.HasPrefix(runner.calls[0][1], copied+"[") {
+		t.Errorf("the previews were made with %v, want %s", runner.calls, copied)
+	}
+	if _, err := os.Stat(copied); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	assertEmptyDirectory(t, root)
+
+	if err := inspect(&fakeInspectionRunner{fields: inspectionFieldFixture(), decodeError: errors.New("cut off")}, func(Original) {
+		t.Error("got the original of a photo that cannot be read")
+	}); err == nil {
+		t.Error("the damaged photo was accepted")
+	}
 }
 
 func TestRenderPreviewsReportsFailuresWithoutDetails(t *testing.T) {

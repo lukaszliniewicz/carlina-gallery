@@ -50,6 +50,10 @@ type InspectionSource struct {
 	Bytes  int64
 	SHA256 string
 	Format imageformat.Format
+	// Then, if it is set, gets the original of a photo that can be read. Its copy
+	// on this machine is gone afterwards, so whatever else needs the original has
+	// to be made now, or it is fetched again.
+	Then func(Original)
 }
 
 // Inspection is the normalized, persistence-safe result. It deliberately has
@@ -314,6 +318,17 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		inspection.CapturedAt = captureDate.ResolvedAt
 		inspection.CapturedLocal = captureDate.CapturedLocal
 		inspection.CapturedOffsetMinutes = captureDate.OffsetMinutes
+	}
+	if source.Then != nil {
+		copied, err := os.Open(inputPath)
+		if err != nil {
+			return Inspection{}, inspectFailure("media.temporary_storage", "media inspection temporary storage is unavailable", true)
+		}
+		defer copied.Close()
+		source.Then(Original{
+			Reader: copied, Bytes: source.Bytes, SHA256: source.SHA256, Width: displayWidth, Height: displayHeight,
+			Format: source.Format, verified: inputPath,
+		})
 	}
 	return inspection, nil
 }

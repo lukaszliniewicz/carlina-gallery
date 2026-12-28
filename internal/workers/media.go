@@ -616,9 +616,11 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 			_ = object.Reader.Close()
 		}
 	}()
+	var pictures previews.Finished
 	inspectContext, finishInspect := observability.Start(jobContext, observability.MediaInspect)
 	inspection, inspectErr := worker.inspector.Inspect(inspectContext, media.InspectionSource{
 		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat,
+		Then: func(original media.Original) { pictures = worker.makeNewPreviews(jobContext, target, original) },
 	})
 	finishInspect(observability.OutcomeForError(inspectErr))
 	closeErr := object.Reader.Close()
@@ -642,7 +644,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	}
 
 	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
-	completed, err := worker.catalog.CompleteInspection(publishContext, lease, target, inspection)
+	completed, err := worker.catalog.CompleteInspection(publishContext, lease, target, inspection, pictures)
 	finishPublish(observability.OutcomeForError(err))
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		cancelled, cancelErr := worker.jobs.AcknowledgeCancellation(ctx, lease)

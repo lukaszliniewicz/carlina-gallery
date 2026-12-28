@@ -32,6 +32,9 @@ type Original struct {
 	Width  int
 	Height int
 	Format imageformat.Format
+	// verified is the path of the file in Reader if this package has checked it
+	// already. It then needs no further copy.
+	verified string
 }
 
 // RenderError is safe to persist in a durable job. It never contains a
