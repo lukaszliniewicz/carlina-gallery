@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { AuthenticatedSession, Membership } from './auth';
+  import { LiveSetting } from './live-setting.svelte';
   import type { Approval } from './settings/approvals';
   import Approvals from './settings/Approvals.svelte';
-  import { settingsProblem, settingsRequest } from './settings-api';
   import { t } from './text';
 
   type Model = {
@@ -30,66 +30,26 @@
     onasking: (providers: string[]) => void;
   } = $props();
 
-  let status = $state<Status | null>(null);
   let enabled = $state(false);
-  let busy = $state(false);
-  let problem = $state('');
 
   const id = $props.id();
-  const path = $derived(`/api/v1/libraries/${membership.library_id}/search`);
-  const model = $derived(status?.models[0]);
-  const outside = $derived(status?.enabled && !status.paused ? status.models.filter((entry) => entry.external) : []);
-  const refreshAfter = 10_000;
-  // An answer that was already under way when something changed is out of date.
-  let changes = 0;
-
-  onMount(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let left = false;
-    async function refresh() {
-      try {
-        if (document.visibilityState !== 'hidden') {
-          const before = changes;
-          const current = await settingsRequest<Status>(path);
-          if (before === changes && !left) show(current);
-        }
-      } catch {
-        if (!status) problem = t.searchSettings.loadProblem;
-      }
-      if (!left) timer = setTimeout(refresh, refreshAfter);
-    }
-    void refresh();
-    return () => {
-      left = true;
-      clearTimeout(timer);
-    };
-  });
-
-  function show(current: Status) {
-    status = current;
+  // The page has one of these for each library, so the library stays the same.
+  // svelte-ignore state_referenced_locally
+  const setting = new LiveSetting<Status>(`/api/v1/libraries/${membership.library_id}/search`, t.searchSettings.loadProblem, (current) => {
     enabled = current.enabled;
     onasking(outside.map(({ provider }) => provider));
-  }
+  });
+  const status = $derived(setting.status);
+  const model = $derived(status?.models[0]);
+  const outside = $derived(status?.enabled && !status.paused ? status.models.filter((entry) => entry.external) : []);
 
-  async function change(change: string, method: 'PUT' | 'POST', failure: string, body?: unknown) {
-    busy = true;
-    changes += 1;
-    problem = '';
-    try {
-      show(await settingsRequest<Status>(path + change, { method, csrfToken: auth.csrf_token, body }));
-      return true;
-    } catch (error) {
-      if (status) enabled = status.enabled;
-      problem = settingsProblem(error, {
-        search_settings_forbidden: t.searchSettings.forbidden,
-        search_model_changed: t.searchSettings.modelChanged
-      }, failure);
-      return false;
-    } finally {
-      changes += 1;
-      busy = false;
-    }
-  }
+  onMount(() => setting.follow(10));
+
+  const change = (method: 'PUT' | 'POST', below: string, failure: string, body?: unknown) =>
+    setting.change(auth.csrf_token, method, below, failure, {
+      body,
+      texts: { search_settings_forbidden: t.searchSettings.forbidden, search_model_changed: t.searchSettings.modelChanged }
+    });
 </script>
 
 <article class="settings-card settings-form" aria-labelledby={`${id}-title`}>
@@ -101,11 +61,11 @@
       <div class="actions"><a class="secondary-action" href="/settings/ai">{t.searchSettings.connect}</a></div>
     {/if}
   {:else}
-    <fieldset disabled={!status || busy}>
+    <fieldset disabled={!status || setting.busy}>
       <label class="choice">
         <input
           type="checkbox" bind:checked={enabled}
-          onchange={() => change('', 'PUT', t.searchSettings.problem, { enabled })}
+          onchange={() => change('PUT', '', t.searchSettings.problem, { enabled })}
         />
         <span>
           <strong>{t.searchSettings.find}</strong>
@@ -118,7 +78,7 @@
           <div class="progress" role="status">
             <p>
               {t.searchSettings.paused}
-              <button class="text-action" type="button" onclick={() => change('', 'PUT', t.searchSettings.switchOnProblem, { enabled: true })}>{t.searchSettings.switchOn}</button>
+              <button class="text-action" type="button" onclick={() => change('PUT', '', t.searchSettings.switchOnProblem, { enabled: true })}>{t.searchSettings.switchOn}</button>
             </p>
           </div>
         {:else}
@@ -129,7 +89,7 @@
             {#if model.failed}
               <p>
                 {t.searchSettings.failed(model.failed)}
-                <button class="text-action" type="button" onclick={() => change('/retry', 'POST', t.searchSettings.retryProblem)}>{t.common.tryAgain}</button>
+                <button class="text-action" type="button" onclick={() => change('POST', '/retry', t.searchSettings.retryProblem)}>{t.common.tryAgain}</button>
               </p>
             {/if}
           </div>
@@ -142,9 +102,9 @@
         title={entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
         help={describing.includes(entry.provider) ? t.searchSettings.whichHelpBoth : t.searchSettings.whichHelp}
         approvals={entry.approvals}
-        onsave={(allowed) => change(`/models/${entry.space_id}`, 'PUT', t.searchSettings.problem, allowed)}
+        onsave={(allowed) => change('PUT', `/models/${entry.space_id}`, t.searchSettings.problem, allowed)}
       />
     {/each}
   {/if}
-  {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
+  {#if setting.problem}<p class="form-message error" role="alert">{setting.problem}</p>{/if}
 </article>

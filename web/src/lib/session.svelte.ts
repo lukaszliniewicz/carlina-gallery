@@ -83,6 +83,11 @@ class Session {
     if (found?.authenticated && this.phase === 'signed in') this.signedIn(found);
   }
 
+  /** After something has changed what this gallery can do. */
+  async refreshConfig() {
+    this.config = await getPublicConfig().catch(() => this.config);
+  }
+
   /** The server does not accept the session any more. */
   expire() {
     if (this.phase !== 'signed in') return;

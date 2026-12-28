@@ -193,7 +193,8 @@ export const pl: Text = {
     nextcloud: 'Nextcloud',
     map: 'Mapa',
     importing: 'Import',
-    previews: 'Podglądy'
+    previews: 'Podglądy',
+    faces: 'Twarze'
   },
 
   roles: {
