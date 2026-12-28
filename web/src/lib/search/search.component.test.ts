@@ -5,7 +5,7 @@ import { fakeServer, type RecordedRequest } from '../../test/fake-server';
 import { library, session, uuid } from '../../test/fixtures';
 import { pageOf, questionIn } from '../photos/question';
 import { session as current } from '../session.svelte';
-import { addressOf, conditionOf, conditionsIn, nameOf } from './labels';
+import { addressOf, conditionOf, conditionsIn, nameOf, sentence } from './labels';
 import Labels from './Labels.svelte';
 import Search from './Search.svelte';
 
@@ -112,6 +112,10 @@ describe('search', () => {
     await user.type(screen.getByRole('combobox'), 'stars');
     await user.click(await screen.findByRole('option', { name: 'Four stars or more' }));
     expect(goto).toHaveBeenLastCalledWith('/?is=four-stars');
+  });
+
+  it('have words for faces without a name, which only the server and programs ask for', () => {
+    expect(sentence([{ condition: { country: 'PL' }, label: 'Poland' }, { condition: { person: null } }])).toBe('Poland, Faces without a name');
   });
 
   it('asks for names that it does not know, and says when there is none', async () => {

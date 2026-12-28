@@ -169,13 +169,17 @@ describe('checking faces', () => {
 
 describe('the details of a photo', () => {
   const [photo] = monthOfPhotos('2024-07', 1).map((one) => ({ ...one, id: 'p', library: library.library_id }));
+  const area = { x: 0.1, y: 0.1, width: 0.1, height: 0.1 };
   const details: Details = {
     photo, file: { type: 'image/jpeg', size: 1 }, tags: [], albums: [], may: { change: true, correct: true, trash: true, download: true },
-    faces: [{ face: face('f1'), person: { id: 'anna', name: 'Anna' } }, { face: face('f2'), person: { id: 'one', name: '' } }]
+    faces: [
+      { face: face('f1'), area, person: { id: 'anna', name: 'Anna' } }, { face: face('f2'), area, person: { id: 'one', name: '' } },
+      { face: face('f3'), area, person: { id: 'stranger', name: '', hidden: true } }
+    ]
   };
   const props = { photo, changes: 0, readonly: false, onask: () => {}, onchange: async () => {} };
 
-  it('name the people in it, and let somebody correct them', async () => {
+  it('name the people in it but no hidden strangers, and let somebody correct them', async () => {
     server.on('GET /api/v1/photos/p', details);
     server.on('GET /api/v1/people/one', one);
     server.on('POST /api/v1/people/anna/faces', { undo: 'u' });
