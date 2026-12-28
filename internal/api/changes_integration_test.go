@@ -105,6 +105,38 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	}
 }
 
+func TestTheLogKnowsNewTags(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeOrganise, identity.ScopeQueue, identity.ScopeTagList)
+	testsupport.Exec(t, gallery.pool, `
+		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, text, tag_ids, proposed, model, shown)
+		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,Pier}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, gallery.own.AssetID)
+	tagging := func(photo testsupport.Photo, name string) string {
+		return `{"photos":["` + photo.AssetID + `"],"change":{"add_tags":["` + name + `"]}}`
+	}
+	for _, test := range []struct {
+		key, address, body string
+		want               []string
+	}{
+		{"", "/api/v1/photos/changes", tagging(gallery.own, "Pier"), nil},
+		{gallery.key, "/api/v1/photos/changes", tagging(gallery.own, "Lighthouse"),
+			[]string{`photos {"add_tags":["Lighthouse"]}`, `tag {"name":"Lighthouse","what":"created"}`}},
+		{gallery.key, "/api/v1/photos/changes", tagging(gallery.inFolder, "Lighthouse"), []string{`photos {"add_tags":["Lighthouse"]}`}},
+		{gallery.key, "/api/v1/queue/tags", `{"name":"kite","as":"new"}`, []string{`tag {"name":"kite","what":"created"}`}},
+		{gallery.key, "/api/v1/queue/tags", `{"name":"Pier","as":"new"}`, []string{`tag {"name":"Pier","what":"changed"}`}},
+	} {
+		before := len(gallery.changes(t, ""))
+		response := gallery.send(test.key, http.MethodPost, test.address, test.body)
+		var said []string
+		changes := gallery.changes(t, "")
+		for _, change := range changes[:len(changes)-before] {
+			said = append(said, change.About+" "+string(change.Change))
+		}
+		if response.Code/100 != 2 || !slices.Equal(said, test.want) {
+			t.Errorf("%s: %d %s, the log says %q, want %q", test.body, response.Code, response.Body, said, test.want)
+		}
+	}
+}
+
 func TestALogBelongsToOnePerson(t *testing.T) {
 	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeOrganise)
 	photo := gallery.own.AssetID

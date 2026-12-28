@@ -39,6 +39,7 @@ func (service *Service) Decide(ctx context.Context, actor Actor, decision Decisi
 	}
 	// tags has the tag for each library, or nothing where the name is no tag.
 	tags := map[string]string{}
+	made := false
 	if decision.Ignore {
 		roles, err := service.lists.Libraries(ctx, actor.UserID, photos)
 		if err != nil {
@@ -53,7 +54,7 @@ func (service *Service) Decide(ctx context.Context, actor Actor, decision Decisi
 		if tag == "" {
 			tag = name
 		}
-		if tags, err = service.changes.Tag(ctx, actor, photos, tag, decision.KnownOnly); err != nil {
+		if tags, made, err = service.changes.Tag(ctx, actor, photos, tag, decision.KnownOnly); err != nil {
 			return err
 		}
 		if len(tags) == 0 {
@@ -64,14 +65,12 @@ func (service *Service) Decide(ctx context.Context, actor Actor, decision Decisi
 	for library, tag := range tags {
 		libraries, ids = append(libraries, library), append(ids, tag)
 	}
-	what := "changed"
-	if tag == name && !decision.KnownOnly {
-		what = "created"
-	}
 	// First for later results, so that none slips through in between.
 	if err := service.write(ctx, actor, func(transaction pgx.Tx) error {
-		if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Tag, what, name); err != nil {
-			return err
+		if !made { // the log knows about a new tag already
+			if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Tag, "changed", name); err != nil {
+				return err
+			}
 		}
 		_, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.tag_decisions (library_id, called, tag_id)

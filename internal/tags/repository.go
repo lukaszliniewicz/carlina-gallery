@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
@@ -158,6 +159,11 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 	}
 	if err := insertAudit(ctx, tx, actor, input.LibraryID, taxonomyEvent(input.Operation), "library_taxonomy", input.LibraryID, map[string]any{"generation": state.generation + 1, "operation": input.Operation, "taxonomy_version_id": versionID, "node_id": newNodeID, "node_count": len(nodes), "command_sha256": digest}); err != nil {
 		return TaxonomyStatus{}, err
+	}
+	if input.Operation == TaxonomyCreate {
+		if err := changelog.Note(ctx, tx, actor.UserID, actor.SessionID, changelog.Tag, "created", input.Label); err != nil {
+			return TaxonomyStatus{}, err
+		}
 	}
 	status, err = readTaxonomyStatus(ctx, tx, input.LibraryID)
 	if err != nil {

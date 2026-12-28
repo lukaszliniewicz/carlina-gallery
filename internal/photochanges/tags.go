@@ -46,6 +46,8 @@ type wantedTag struct {
 	id string
 	// same are all tags of that name, also those of files. For people they are one.
 	same []string
+	// made says that there was no such tag before.
+	made bool
 }
 
 func (tagging *addTags) rules() rules    { return rules{photos: 1000, who: contributors} }
@@ -116,7 +118,7 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 				if wanted.id, err = service.newTag(ctx, actor, library, name); err != nil {
 					return nil, err
 				}
-				wanted.same = append(wanted.same, wanted.id)
+				wanted.same, wanted.made = append(wanted.same, wanted.id), true
 			}
 			known[library] = append(known[library], wanted)
 		}
@@ -127,20 +129,17 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 // Tag returns the tag of a name or an ID in each library of the photos in which the
 // person may give them tags. If a library has none, it gets a new one, or is left
 // out if this person may not make tags there, or if there are to be no new ones.
-func (service *Service) Tag(ctx context.Context, actor Actor, ids []string, name string, knownOnly bool) (map[string]string, error) {
+func (service *Service) Tag(ctx context.Context, actor Actor, ids []string, name string, knownOnly bool) (tags map[string]string, made bool, err error) {
 	others := addUnknown
 	if knownOnly {
 		others = refuseUnknown
 	}
 	known, err := service.findTags(ctx, actor, ids, []string{name}, others)
-	if err != nil {
-		return nil, err
-	}
-	tags := map[string]string{}
+	tags = map[string]string{}
 	for library, wanted := range known {
-		tags[library] = wanted[0].id
+		tags[library], made = wanted[0].id, made || wanted[0].made
 	}
-	return tags, nil
+	return tags, made, err
 }
 
 // tagNamed finds the tags of a name in a library. A photo can get the one that
