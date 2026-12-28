@@ -305,8 +305,8 @@ func TestOpenEmbeddingStoresUsesPreexistingReadOnlyStores(t *testing.T) {
 	stores, err := openEmbeddingStores(config.Config{
 		ManagedOriginalDirectory: originals,
 		ManagedOriginalStoreKey:  "originals.test",
-		DerivativeDirectory:      derivatives,
-		DerivativeStoreKey:       "derivatives.test",
+		PreviewDirectory:         derivatives,
+		PreviewStoreKey:          "derivatives.test",
 	})
 	if err != nil {
 		t.Fatalf("openEmbeddingStores() error = %v", err)

@@ -91,7 +91,7 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 	err := repository.pool.QueryRow(ctx, `
 		SELECT sm.materialization_id::text, object.source_object_id::text,
 			COALESCE(source_grant.source_grant_id::text, ''), asset.asset_id::text,
-			asset.library_id::text, derivative_store.backend_key,
+			asset.library_id::text, preview_store.backend_key,
 			COALESCE(connector.connector_account_id::text, ''),
 			COALESCE(connector.updated_at, 'epoch'::timestamptz),
 			COALESCE(connector.external_subject, ''), object.path,
@@ -137,8 +137,8 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 		 AND decision.source_binding_id = binding.source_binding_id
 		JOIN carlina.libraries AS library
 		  ON library.library_id = asset.library_id
-		JOIN carlina.stores AS derivative_store
-		  ON derivative_store.store_id = library.derivative_store_id
+		JOIN carlina.stores AS preview_store
+		  ON preview_store.store_id = library.preview_store_id
 		JOIN carlina.jobs AS job
 		  ON job.job_id = input.acquisition_job_id
 		LEFT JOIN carlina.source_grants AS source_grant
@@ -172,7 +172,7 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 		  AND current_revision_blob.byte_length = revision.byte_length
 		  AND current_revision_blob.media_type = revision.media_type
 		  AND current_revision_blob.sha256 = revision.sha256
-		  AND derivative_store.kind = 'local' AND derivative_store.state = 'active'
+		  AND preview_store.kind = 'local' AND preview_store.state = 'active'
 		  AND sm.state = 'cached' AND sm.revision_id = revision.revision_id
 		  AND sm.source_etag = object.etag
 		  AND sm.source_byte_length = object.content_length

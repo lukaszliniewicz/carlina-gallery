@@ -53,21 +53,21 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	}
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	var storeID, derivativeStoreID, libraryID string
+	var storeID, previewStoreID, libraryID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
 		"source.original."+suffix).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	derivativeStoreKey := "source.cache." + suffix
+	previewStoreKey := "source.cache." + suffix
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
-		derivativeStoreKey).Scan(&derivativeStoreID); err != nil {
+		previewStoreKey).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	var insertErr error
 	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
-		"source."+suffix, "Source integration", storeID, derivativeStoreID); insertErr != nil {
+		"source."+suffix, "Source integration", storeID, previewStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	hasher, err := identity.NewArgon2idHasher(identity.Argon2Parameters{
@@ -221,7 +221,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		}
 	}
 	exerciseDAVRevocationCancellation(t, ctx, pool, coordinator, session, connector.ID, storeID,
-		derivativeStoreID, created.Grant.ID, suffix)
+		previewStoreID, created.Grant.ID, suffix)
 	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, contributor.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleManager, LocationPrecision: places.PrecisionCoarse,
 	}, "source-integration"); err != nil {
@@ -531,7 +531,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	materializationOriginal, err := coordinator.OpenMaterialization(ctx, claimed.CurrentLease(),
 		materialization.Materialization.ID)
 	if err != nil || materializationOriginal.SourceObjectID != firstID ||
-		materializationOriginal.BackendKey != derivativeStoreKey {
+		materializationOriginal.BackendKey != previewStoreKey {
 		t.Fatalf("OpenMaterialization() = %+v, %v", materializationOriginal, err)
 	}
 	var expectedDAVModifiedAt *time.Time
@@ -541,7 +541,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("DAV materialization source modified snapshot = %v, want %v, error=%v",
 			materializationOriginal.SourceModifiedAt, expectedDAVModifiedAt, err)
 	}
-	cacheStore, err := storage.NewLocalStore(derivativeStoreKey, t.TempDir())
+	cacheStore, err := storage.NewLocalStore(previewStoreKey, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1176,14 +1176,14 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 }
 
 func exerciseDAVRevocationCancellation(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	coordinator *Coordinator, session identity.Session, connectorID, originalStoreID, derivativeStoreID,
+	coordinator *Coordinator, session identity.Session, connectorID, originalStoreID, previewStoreID,
 	mainBindingID, suffix string,
 ) {
 	t.Helper()
 	var libraryID string
 	var insertErr error
 	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
-		"source.revoke."+suffix, "DAV revocation integration", originalStoreID, derivativeStoreID); insertErr != nil {
+		"source.revoke."+suffix, "DAV revocation integration", originalStoreID, previewStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -2677,7 +2677,7 @@ func exercisePreparationFrontier(t *testing.T, ctx context.Context, pool *pgxpoo
 	offlineJobID, offlinePayload := sourcePreparationJob(t, ctx, pool, offline.Preparation.ID)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.stores SET state = 'offline'
-		WHERE store_id = (SELECT derivative_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
+		WHERE store_id = (SELECT preview_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
 		t.Fatal(err)
 	}
 	offlineLease := claimExactPreparationJob(t, ctx, pool, offlineJobID)
@@ -2691,7 +2691,7 @@ func exercisePreparationFrontier(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.stores SET state = 'active'
-		WHERE store_id = (SELECT derivative_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
+		WHERE store_id = (SELECT preview_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := coordinator.CancelPreparation(ctx, ownerSession, binding.Binding.ID, offline.Preparation.ID,
@@ -2854,7 +2854,7 @@ func seedPreparationStageMixedEvidence(t *testing.T, ctx context.Context, pool *
 	}
 	promote := func(value materialization, inspectionState string) {
 		var storeID, blobID, inspectionID, revisionID string
-		if err := pool.QueryRow(ctx, `SELECT derivative_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT preview_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'cache','stage-mixed/'||gen_random_uuid()::text,lpad(md5(gen_random_uuid()::text),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID).Scan(&blobID); err != nil {

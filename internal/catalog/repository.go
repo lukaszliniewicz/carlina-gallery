@@ -83,7 +83,7 @@ func (repository *Repository) GetLibraryByKey(ctx context.Context, libraryKey st
 			o.backend_key, d.backend_key, l.created_at, l.updated_at
 		FROM carlina.libraries AS l
 		JOIN carlina.stores AS o ON o.store_id = l.original_store_id
-		LEFT JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		LEFT JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		WHERE l.library_key = $1
 	`, libraryKey).Scan(
 		&library.ID, &library.Key, &library.Name, &library.OriginalStoreKey,
@@ -96,7 +96,7 @@ func (repository *Repository) GetLibraryByKey(ctx context.Context, libraryKey st
 		return Library{}, fmt.Errorf("read catalog library: %w", err)
 	}
 	if derivativeKey.Valid {
-		library.DerivativeStoreKey = derivativeKey.String
+		library.PreviewStoreKey = derivativeKey.String
 	}
 	return library, nil
 }

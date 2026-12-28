@@ -117,7 +117,7 @@ func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size, content str
 		INSERT INTO carlina.previews (
 			preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
 		)
-		SELECT gen_random_uuid(), revision.library_id, revision.asset_id, revision.revision_id, library.derivative_store_id,
+		SELECT gen_random_uuid(), revision.library_id, revision.asset_id, revision.revision_id, library.preview_store_id,
 			$2, 768, 512, $3, $4, 1
 		FROM carlina.asset_revisions AS revision
 		JOIN carlina.libraries AS library ON library.library_id = revision.library_id

@@ -40,18 +40,18 @@ type Repository struct {
 	passwordSlots           chan struct{}
 	credentialCipher        *CredentialCipher
 	managedOriginalStoreKey string
-	derivativeStoreKey      string
+	previewStoreKey         string
 }
 
 var _ places.ResultMapAccessResolver = (*Repository)(nil)
 
 type RepositoryOptions struct {
 	CredentialCipher *CredentialCipher
-	// ManagedOriginalStoreKey and DerivativeStoreKey are trusted process
+	// ManagedOriginalStoreKey and PreviewStoreKey are trusted process
 	// configuration for the fixed initial Photos library. They are never
 	// browser inputs or API response fields.
 	ManagedOriginalStoreKey string
-	DerivativeStoreKey      string
+	PreviewStoreKey         string
 }
 
 func New(pool *pgxpool.Pool, passwords PasswordHasher, policy SessionPolicy) (*Repository, error) {
@@ -78,7 +78,7 @@ func NewWithOptions(pool *pgxpool.Pool, passwords PasswordHasher, policy Session
 		pool: pool, passwords: passwords, dummyHash: dummyHash, policy: policy, now: time.Now,
 		passwordSlots: make(chan struct{}, policy.PasswordConcurrency), credentialCipher: options.CredentialCipher,
 		managedOriginalStoreKey: strings.TrimSpace(options.ManagedOriginalStoreKey),
-		derivativeStoreKey:      strings.TrimSpace(options.DerivativeStoreKey),
+		previewStoreKey:         strings.TrimSpace(options.PreviewStoreKey),
 	}, nil
 }
 

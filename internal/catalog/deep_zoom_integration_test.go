@@ -252,7 +252,7 @@ func TestDeepZoomPrepareRecoversPartialPyramidAndClosesRevokedAuthority(t *testi
 	if readErr != nil || closeErr != nil || len(data) == 0 || delivery.MediaType != "image/jpeg" {
 		t.Fatalf("OpenDeepZoomTile() bytes=%q delivery=%+v read=%v close=%v", data, delivery, readErr, closeErr)
 	}
-	// A later derivative-store selection does not strand already-published
+	// A later preview-store selection does not strand already-published
 	// tiles: delivery is always resolved from the tile blob's own store.
 	var replacementStoreID string
 	if err := pool.QueryRow(ctx, `
@@ -262,7 +262,7 @@ func TestDeepZoomPrepareRecoversPartialPyramidAndClosesRevokedAuthority(t *testi
 		t.Fatal(err)
 	}
 	mustCatalogVisibilityExec(t, ctx, pool, `
-		UPDATE carlina.libraries SET derivative_store_id = $2::uuid WHERE library_id = $1::uuid
+		UPDATE carlina.libraries SET preview_store_id = $2::uuid WHERE library_id = $1::uuid
 	`, fixture.LibraryID, replacementStoreID)
 	priorStoreDelivery, err := browser.OpenDeepZoomTile(ctx, fixture.UserID, fixture.SourceAssetID, request)
 	if err != nil {

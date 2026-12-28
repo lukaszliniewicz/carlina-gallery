@@ -673,21 +673,21 @@ func (repository *Repository) requestTargetedMaterialization(ctx context.Context
 	authority nextcloudUploadAuthority, session identity.Session, objectID string,
 	object normalizedVerifiedNextcloudUploadObject,
 ) (Materialization, bool, bool, error) {
-	var derivativeBackend, derivativeKind, derivativeState string
+	var previewBackend, previewKind, previewState string
 	err := transaction.QueryRow(ctx, `
 		SELECT store.backend_key, store.kind, store.state
 		FROM carlina.libraries AS library
-		JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id
+		JOIN carlina.stores AS store ON store.store_id = library.preview_store_id
 		WHERE library.library_id = $1::uuid
 		FOR KEY SHARE OF library, store
-	`, authority.libraryID).Scan(&derivativeBackend, &derivativeKind, &derivativeState)
+	`, authority.libraryID).Scan(&previewBackend, &previewKind, &previewState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Materialization{}, false, false, ErrConflict
 	}
 	if err != nil {
 		return Materialization{}, false, false, fmt.Errorf("lock targeted source materialization store: %w", err)
 	}
-	if derivativeKind != "local" || derivativeState != "active" || strings.TrimSpace(derivativeBackend) == "" {
+	if previewKind != "local" || previewState != "active" || strings.TrimSpace(previewBackend) == "" {
 		return Materialization{}, false, false, ErrConflict
 	}
 	assetID, err := ensureSourceAsset(ctx, transaction, objectID, authority.sourceBindingID, authority.grantID,

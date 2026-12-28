@@ -59,20 +59,20 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	t.Cleanup(func() { pool.Close() })
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	var originalStoreID, derivativeStoreID string
+	var originalStoreID, previewStoreID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
 		"source.input.original."+suffix).Scan(&originalStoreID); err != nil {
 		t.Fatal(err)
 	}
-	derivativeBackend := "source.input.derivative." + suffix
+	previewBackend := "source.input.derivative." + suffix
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
-		derivativeBackend).Scan(&derivativeStoreID); err != nil {
+		previewBackend).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	libraryID, err := testsupport.InsertLibrary(ctx, pool,
-		"source.input."+suffix, "Source input integration", originalStoreID, derivativeStoreID)
+		"source.input."+suffix, "Source input integration", originalStoreID, previewStoreID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		t.Fatalf("OpenMaterialization(admission denied) = %v, want admission error", err)
 	}
 	if admissionProbe.calls != 1 || admissionProbe.lastLease != materializeJob.CurrentLease() ||
-		admissionProbe.backend != derivativeBackend || admissionProbe.bytes != int64(len(localIntegrationOriginalBytes)) {
+		admissionProbe.backend != previewBackend || admissionProbe.bytes != int64(len(localIntegrationOriginalBytes)) {
 		t.Fatalf("materialization admission = calls=%d lease=%+v backend=%q bytes=%d",
 			admissionProbe.calls, admissionProbe.lastLease, admissionProbe.backend, admissionProbe.bytes)
 	}
@@ -240,7 +240,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	inputStore, err := storage.NewLocalStore(derivativeBackend, t.TempDir())
+	inputStore, err := storage.NewLocalStore(previewBackend, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,11 +248,11 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := catalogRepository.RegisterSourceInputBudget(ctx, derivativeBackend); err != nil {
+	if err := catalogRepository.RegisterSourceInputBudget(ctx, previewBackend); err != nil {
 		t.Fatal(err)
 	}
 	reservation, err := catalogRepository.ReserveSourceInput(ctx, materializeJob.CurrentLease(),
-		derivativeBackend, materialized.Bytes)
+		previewBackend, materialized.Bytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		t.Fatalf("OpenSourceInput(admission denied) = %v, want admission error", err)
 	}
 	if admissionProbe.calls != 2 || admissionProbe.lastLease != inputJob.CurrentLease() ||
-		admissionProbe.backend != derivativeBackend || admissionProbe.bytes != int64(len(localIntegrationOriginalBytes)) {
+		admissionProbe.backend != previewBackend || admissionProbe.bytes != int64(len(localIntegrationOriginalBytes)) {
 		t.Fatalf("source-input admission = calls=%d lease=%+v backend=%q bytes=%d",
 			admissionProbe.calls, admissionProbe.lastLease, admissionProbe.backend, admissionProbe.bytes)
 	}
@@ -638,7 +638,7 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		WHERE input_id=$1::uuid`, reservation.InputID); err != nil {
 		t.Fatal(err)
 	}
-	inputClaims, err := catalogRepository.ClaimSourceInputReclamation(ctx, derivativeBackend, 16)
+	inputClaims, err := catalogRepository.ClaimSourceInputReclamation(ctx, previewBackend, 16)
 	if err != nil || len(inputClaims) != 1 || inputClaims[0].InputID != reservation.InputID {
 		t.Fatalf("ClaimSourceInputReclamation(test source) = %+v, %v", inputClaims, err)
 	}

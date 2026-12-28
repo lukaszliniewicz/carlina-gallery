@@ -42,7 +42,7 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	var storeID, derivativeStoreID, libraryID string
+	var storeID, previewStoreID, libraryID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
 		"dense.dav.original."+suffix).Scan(&storeID); err != nil {
@@ -50,11 +50,11 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind) VALUES ($1, 'local') RETURNING store_id::text`,
-		"dense.dav.cache."+suffix).Scan(&derivativeStoreID); err != nil {
+		"dense.dav.cache."+suffix).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	if libraryID, err = testsupport.InsertLibrary(ctx, pool,
-		"dense-dav-"+suffix, "Dense DAV test", storeID, derivativeStoreID); err != nil {
+		"dense-dav-"+suffix, "Dense DAV test", storeID, previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 

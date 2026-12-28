@@ -40,7 +40,7 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 	if err := shareTx.QueryRow(ctx, `
 		SELECT TRUE
 		FROM carlina.libraries AS l
-		JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		JOIN carlina.source_bindings AS binding ON binding.library_id = l.library_id
 		JOIN carlina.users AS u ON u.user_id = binding.created_by
 		JOIN carlina.library_memberships AS m

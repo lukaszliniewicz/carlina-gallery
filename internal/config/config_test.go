@@ -24,13 +24,13 @@ func TestLoadWithLookupDefaults(t *testing.T) {
 	if cfg.WebDirectory != filepath.Clean("web/build") {
 		t.Errorf("WebDirectory = %q", cfg.WebDirectory)
 	}
-	if cfg.DerivativeDirectory != filepath.Clean("var/derivatives") {
-		t.Errorf("DerivativeDirectory = %q", cfg.DerivativeDirectory)
+	if cfg.PreviewDirectory != filepath.Clean("var/previews") {
+		t.Errorf("PreviewDirectory = %q", cfg.PreviewDirectory)
 	}
 	if cfg.ManagedOriginalDirectory != "" || cfg.ManagedOriginalStoreKey != "local-originals" {
 		t.Errorf("unexpected managed-original defaults: %+v", cfg)
 	}
-	if cfg.DerivativeStoreKey != "local-derivatives" ||
+	if cfg.PreviewStoreKey != "local-previews" ||
 		cfg.BrowserUploadSpoolDirectory != filepath.Clean("var/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 64<<20 || cfg.BrowserUploadTimeout != 30*time.Minute || cfg.BrowserUploadConcurrency != 2 {
 		t.Errorf("unexpected managed storage defaults: %+v", cfg)
@@ -68,8 +68,8 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		"CARLINA_ENVIRONMENT":                    "staging",
 		"CARLINA_HTTP_ADDRESS":                   "0.0.0.0:9090",
 		"CARLINA_WEB_DIRECTORY":                  "public",
-		"CARLINA_DERIVATIVE_DIRECTORY":           "media/derivatives",
-		"CARLINA_DERIVATIVE_STORE_KEY":           "test-derivatives",
+		"CARLINA_PREVIEW_DIRECTORY":              "media/previews",
+		"CARLINA_PREVIEW_STORE_KEY":              "test-previews",
 		"CARLINA_MANAGED_ORIGINAL_DIRECTORY":     "media/originals",
 		"CARLINA_MANAGED_ORIGINAL_STORE_KEY":     "test-originals",
 		"CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY": "media/upload-spool",
@@ -127,7 +127,7 @@ func TestLoadWithLookupOverrides(t *testing.T) {
 		t.Fatalf("unexpected identity/external overrides: %+v", cfg)
 	}
 	if cfg.ManagedOriginalDirectory != filepath.Clean("media/originals") ||
-		cfg.ManagedOriginalStoreKey != "test-originals" || cfg.DerivativeStoreKey != "test-derivatives" ||
+		cfg.ManagedOriginalStoreKey != "test-originals" || cfg.PreviewStoreKey != "test-previews" ||
 		cfg.BrowserUploadSpoolDirectory != filepath.Clean("media/upload-spool") ||
 		cfg.BrowserUploadChunkThreshold != 8388608 || cfg.BrowserUploadTimeout != 20*time.Minute ||
 		cfg.BrowserUploadConcurrency != 3 {
@@ -187,13 +187,13 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "database integer", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "many"}, wantErr: "integer"},
 		{name: "original path", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_DIRECTORY": "."}, wantErr: "ORIGINAL_DIRECTORY"},
 		{name: "original key", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "Bad Key"}, wantErr: "ORIGINAL_STORE_KEY"},
-		{name: "derivative key", values: map[string]string{"CARLINA_DERIVATIVE_STORE_KEY": "Bad Key"}, wantErr: "DERIVATIVE_STORE_KEY"},
+		{name: "preview key", values: map[string]string{"CARLINA_PREVIEW_STORE_KEY": "Bad Key"}, wantErr: "PREVIEW_STORE_KEY"},
 		{name: "embedding image byte limit", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "1024"}, wantErr: "EMBEDDING_MAX_IMAGE_BYTES"},
 		{name: "embedding image byte integer", values: map[string]string{"CARLINA_EMBEDDING_MAX_IMAGE_BYTES": "large"}, wantErr: "integer"},
 		{name: "embedding probe interval", values: map[string]string{"CARLINA_EMBEDDING_PROBE_INTERVAL": "30s"}, wantErr: "EMBEDDING_PROBE_INTERVAL"},
 		{name: "semantic search rate", values: map[string]string{"CARLINA_SEMANTIC_SEARCH_PER_MINUTE": "0"}, wantErr: "SEMANTIC_SEARCH_PER_MINUTE"},
 		{name: "semantic search concurrency", values: map[string]string{"CARLINA_SEMANTIC_SEARCH_CONCURRENCY": "0"}, wantErr: "SEMANTIC_SEARCH_CONCURRENCY"},
-		{name: "duplicate store keys", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "same", "CARLINA_DERIVATIVE_STORE_KEY": "same"}, wantErr: "must be distinct"},
+		{name: "duplicate store keys", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_STORE_KEY": "same", "CARLINA_PREVIEW_STORE_KEY": "same"}, wantErr: "must be distinct"},
 		{name: "public URL", values: map[string]string{"CARLINA_PUBLIC_URL": "relative"}, wantErr: "CARLINA_PUBLIC_URL"},
 		{name: "public URL path", values: map[string]string{"CARLINA_PUBLIC_URL": "http://localhost/gallery"}, wantErr: "must not contain a path"},
 		{name: "relative photo directory", values: map[string]string{"CARLINA_PHOTO_DIRECTORY": "photos"}, wantErr: "PHOTO_DIRECTORY"},

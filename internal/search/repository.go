@@ -482,7 +482,7 @@ func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.T
 	if err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT FROM carlina.libraries AS library
-			JOIN carlina.stores AS store ON store.store_id = library.derivative_store_id AND store.state = 'active'
+			JOIN carlina.stores AS store ON store.store_id = library.preview_store_id AND store.state = 'active'
 			WHERE library.library_id = $1::uuid
 		)`, request.LibraryID).Scan(&previewsPossible); err != nil {
 		return "", fmt.Errorf("check the store for previews: %w", err)

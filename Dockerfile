@@ -119,7 +119,7 @@ ENV CARLINA_ENVIRONMENT=production \
     CARLINA_WEB_DIRECTORY=/usr/local/share/carlina-gallery/web \
     CARLINA_DATABASE_URL="postgresql:///gallery?host=/run/postgresql&user=gallery" \
     CARLINA_CREDENTIAL_KEY_FILE=/data/credential.key \
-    CARLINA_DERIVATIVE_DIRECTORY=/data/previews \
+    CARLINA_PREVIEW_DIRECTORY=/data/previews \
     CARLINA_MANAGED_ORIGINAL_DIRECTORY=/data/originals \
     CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY=/data/uploads \
     CARLINA_PHOTO_DIRECTORY=/photos

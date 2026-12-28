@@ -21,10 +21,10 @@ type Schema54Actor struct {
 
 // Schema54Fixture is a new library whose owner is also an administrator.
 type Schema54Fixture struct {
-	LibraryID         string
-	OriginalStoreID   string
-	DerivativeStoreID string
-	Actor             Schema54Actor
+	LibraryID       string
+	OriginalStoreID string
+	PreviewStoreID  string
+	Actor           Schema54Actor
 }
 
 // NewSchema54Fixture adds a library with two local stores and its owner.
@@ -39,7 +39,7 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	var originalStoreID, derivativeStoreID string
+	var originalStoreID, previewStoreID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
 		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.original."+suffix).Scan(&originalStoreID); err != nil {
@@ -47,12 +47,12 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO carlina.stores (backend_key, kind)
-		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.derivative."+suffix).Scan(&derivativeStoreID); err != nil {
-		return Schema54Fixture{}, fmt.Errorf("insert schema54 derivative store: %w", err)
+		VALUES ($1, 'local') RETURNING store_id::text`, "schema54.derivative."+suffix).Scan(&previewStoreID); err != nil {
+		return Schema54Fixture{}, fmt.Errorf("insert schema54 preview store: %w", err)
 	}
 	libraryID, err := InsertLibrary(ctx, tx,
 		"schema54.library."+suffix, "Schema 54 library "+suffix,
-		originalStoreID, derivativeStoreID)
+		originalStoreID, previewStoreID)
 	if err != nil {
 		return Schema54Fixture{}, err
 	}
@@ -88,7 +88,7 @@ func NewSchema54Fixture(ctx context.Context, pool *pgxpool.Pool, suffix string) 
 	}
 
 	return Schema54Fixture{
-		LibraryID: libraryID, OriginalStoreID: originalStoreID, DerivativeStoreID: derivativeStoreID,
+		LibraryID: libraryID, OriginalStoreID: originalStoreID, PreviewStoreID: previewStoreID,
 		Actor: Schema54Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrfHash, RequestID: "schema54.request." + suffix},
 	}, nil
 }

@@ -36,16 +36,16 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("targeted upload integration database is not isolated: found %d users", users)
 	}
 
-	var originalStoreID, derivativeStoreID, libraryID string
+	var originalStoreID, previewStoreID, libraryID string
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-original', 'local') RETURNING store_id::text`).Scan(&originalStoreID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-derivative', 'local') RETURNING store_id::text`).Scan(&derivativeStoreID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores (backend_key, kind) VALUES ('source-upload-derivative', 'local') RETURNING store_id::text`).Scan(&previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	var insertErr error
 	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
-		"source-upload", "Source upload", originalStoreID, derivativeStoreID); insertErr != nil {
+		"source-upload", "Source upload", originalStoreID, previewStoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 
@@ -182,7 +182,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("changed verified facts error = %v", err)
 	}
 	// The target-specific reconciliation locks the concrete library and
-	// derivative-store rows before it can create an asset or enqueue a job.
+	// preview-store rows before it can create an asset or enqueue a job.
 	// An offline store must therefore reject the attempt without a partial
 	// observation, object, or materialization.
 	offlineTarget, err := coordinator.ResolveNextcloudUploadTarget(ctx, session, NextcloudUploadTargetInput{
@@ -194,15 +194,15 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	dav.stat = nextcloud.DAVObjectStat{
 		Path: "/Photos/Offline.jpg", FileID: "upload-file-offline", ETag: `"upload-offline-v1"`, Bytes: 42, MediaType: "image/jpeg",
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'offline' WHERE store_id = $1::uuid`, derivativeStoreID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'offline' WHERE store_id = $1::uuid`, previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, offlineTarget, VerifiedNextcloudUploadObject{
 		Path: offlineTarget.FinalPath, FileID: "upload-file-offline", ETag: `"upload-offline-v1"`, Bytes: 42, MediaType: "image/jpeg",
 	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("offline derivative store reconciliation error = %v", err)
+		t.Fatalf("offline preview store reconciliation error = %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'active' WHERE store_id = $1::uuid`, derivativeStoreID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.stores SET state = 'active' WHERE store_id = $1::uuid`, previewStoreID); err != nil {
 		t.Fatal(err)
 	}
 	dav.stat = lake

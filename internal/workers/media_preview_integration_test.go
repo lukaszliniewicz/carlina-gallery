@@ -286,7 +286,7 @@ func TestPreviewWorkerWaitsOutAnOutage(t *testing.T) {
 				return &media.DerivativeError{Code: "media.temporary_storage", Retryable: true}
 			}
 		}},
-		"store that takes no files": {"media.derivative_store", func(t *testing.T, f *previewFixture) {
+		"store that takes no files": {"media.preview_store", func(t *testing.T, f *previewFixture) {
 			if err := os.WriteFile(filepath.Join(f.root, "previews"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}

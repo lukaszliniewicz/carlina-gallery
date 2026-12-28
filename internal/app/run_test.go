@@ -23,17 +23,17 @@ func TestRunStopsCleanlyWhenContextIsCancelled(t *testing.T) {
 	cancel()
 
 	cfg := config.Config{
-		Environment:         "test",
-		ListenAddress:       "127.0.0.1:0",
-		WebDirectory:        filepath.Join(t.TempDir(), "web"),
-		DerivativeDirectory: filepath.Join(t.TempDir(), "derivatives"),
-		DerivativeStoreKey:  "test-derivatives",
-		LogFormat:           "text",
-		ReadHeaderTimeout:   time.Second,
-		ReadTimeout:         time.Second,
-		WriteTimeout:        time.Second,
-		IdleTimeout:         time.Second,
-		ShutdownTimeout:     2 * time.Second,
+		Environment:       "test",
+		ListenAddress:     "127.0.0.1:0",
+		WebDirectory:      filepath.Join(t.TempDir(), "web"),
+		PreviewDirectory:  filepath.Join(t.TempDir(), "previews"),
+		PreviewStoreKey:   "test-previews",
+		LogFormat:         "text",
+		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       time.Second,
+		WriteTimeout:      time.Second,
+		IdleTimeout:       time.Second,
+		ShutdownTimeout:   2 * time.Second,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -154,7 +154,7 @@ func TestRunWiresBrowserIdentityAuthoritiesAlongsideIdentityRepository(t *testin
 		"onboardingService = identityRepository",
 		"Onboarding: onboardingService",
 		"ManagedOriginalStoreKey: cfg.ManagedOriginalStoreKey",
-		"DerivativeStoreKey:      cfg.DerivativeStoreKey",
+		"PreviewStoreKey:         cfg.PreviewStoreKey",
 		"var tagsService tags.Service",
 		"tags.NewRepository(pool)",
 		"Tags:",

@@ -101,7 +101,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 	}
 
 	var kind, objectLibraryID, connectorID, bindingID, policyID, selectionDigest, sourceName string
-	var etag, mediaType, derivativeBackend, derivativeKind, derivativeState string
+	var etag, mediaType, previewBackend, previewKind, previewState string
 	var bytes, selectionGeneration int64
 	var sourceModifiedAt *time.Time
 	// Membership is a read witness already held by the preparation guard. Keep
@@ -127,7 +127,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 		JOIN carlina.library_memberships AS m
 		  ON m.library_id = binding.library_id AND m.user_id = $3::uuid
 		JOIN carlina.libraries AS l ON l.library_id = binding.library_id
-		LEFT JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		LEFT JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		WHERE binding.source_binding_id = $1::uuid AND o.source_object_id = $2::uuid
 		  AND binding.state = 'active' AND m.state = 'active' AND m.role IN ('owner', 'manager', 'contributor')
 		  AND o.state = 'active' AND o.mutation_state = 'active' AND o.is_collection = false
@@ -149,7 +149,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 		FOR UPDATE OF o, binding, policy
 		FOR SHARE OF m, l`, grantID, objectID, session.User.ID).Scan(
 		&kind, &objectLibraryID, &connectorID, &etag, &bytes, &mediaType, &sourceName, &sourceModifiedAt,
-		&derivativeBackend, &derivativeKind, &derivativeState,
+		&previewBackend, &previewKind, &previewState,
 		&bindingID, &policyID, &selectionGeneration, &selectionDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MaterializationResult{}, ErrNotFound
@@ -160,7 +160,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 	if bytes < 1 || sourceName == "" || !validMaterializationETag(etag) || !materializableMediaType(mediaType) {
 		return MaterializationResult{}, fmt.Errorf("%w: %w", ErrConflict, errSourceObjectNotMaterializable)
 	}
-	if derivativeKind != "local" || derivativeState != "active" || strings.TrimSpace(derivativeBackend) == "" {
+	if previewKind != "local" || previewState != "active" || strings.TrimSpace(previewBackend) == "" {
 		return MaterializationResult{}, ErrConflict
 	}
 	if !uuidPattern.MatchString(bindingID) || !uuidPattern.MatchString(policyID) ||
@@ -448,7 +448,7 @@ func (repository *Repository) loadMaterializationTarget(ctx context.Context, lea
 		JOIN carlina.library_memberships AS m
 		  ON m.library_id = g.library_id AND m.user_id = c.user_id
 		JOIN carlina.libraries AS l ON l.library_id = g.library_id
-		JOIN carlina.stores AS d ON d.store_id = l.derivative_store_id
+		JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		JOIN carlina.jobs AS j ON j.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.materialization_job_id = $2::uuid
 		  AND sm.state = 'requested' AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection
