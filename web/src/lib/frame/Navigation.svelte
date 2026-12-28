@@ -4,23 +4,23 @@
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import Thistle from '../ui/Thistle.svelte';
 
-  // The photo pages are still the old ones. They have styles of their own, so changing to them loads the page anew.
   const places: { address: string; name: string; icon: IconName }[] = [
     { address: '/', name: t.pages.photos, icon: 'photos' },
-    { address: '/?favorite=1', name: t.pages.favourites, icon: 'heart' },
-    { address: '/?view=albums', name: t.pages.albums, icon: 'album' },
-    { address: '/?view=folders', name: t.pages.folders, icon: 'folder' },
-    { address: '/?view=places', name: t.pages.places, icon: 'place' },
-    { address: '/?view=trash', name: t.pages.trash, icon: 'trash' }
+    { address: '/favourites', name: t.pages.favourites, icon: 'heart' },
+    { address: '/albums', name: t.pages.albums, icon: 'album' },
+    { address: '/folders', name: t.pages.folders, icon: 'folder' },
+    { address: '/places', name: t.pages.places, icon: 'place' },
+    { address: '/trash', name: t.pages.trash, icon: 'trash' }
   ];
-  const here = $derived(page.url.pathname + page.url.search);
+  /** An album is still among the albums. */
+  const here = $derived(`/${page.url.pathname.split('/')[1]}`);
 </script>
 
 <nav aria-label={t.pages.main}>
-  <a class="home" href="/" data-sveltekit-reload aria-label={t.gallery}><Thistle /><b>Carlina</b></a>
+  <a class="home" href="/" aria-label={t.gallery}><Thistle /><b>Carlina</b></a>
   {#each places as { address, name, icon } (address)}
     <a
-      class={['place', icon]} href={address} data-sveltekit-reload aria-current={here === address ? 'page' : undefined}
+      class={['place', icon]} href={address} aria-current={here === address ? 'page' : undefined}
     ><Icon name={icon} />{name}</a>
   {/each}
 </nav>

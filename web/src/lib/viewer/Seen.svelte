@@ -1,23 +1,22 @@
 <!-- What a model has seen in a photo. Its tags are among the others, and a caption takes the place of its description. -->
 <script lang="ts">
-  import { getAssetAnalysis, putAssetAnalysisReview, type AssetAnalysis, type AssetAnalysisReviewInput } from '../asset-analysis';
   import type { Photo } from '../photos/api';
-  import { session } from '../session.svelte';
   import { locale, t } from '../text';
+  import { correct, seenIn, type Corrections, type Seen } from './seen';
 
   let { photo, description, readonly }: { photo: Photo; description: string; readonly: boolean } = $props();
 
   let open = $state(false);
-  let known = $state.raw<AssetAnalysis>();
+  let known = $state.raw<Seen>();
   let draft = $state<string>();
   let busy = $state(false);
   let problem = $state('');
 
   const seen = $derived(known?.asset_id === photo.id ? known : undefined);
   const may = $derived(!readonly && seen?.can_review === true);
-  const text = $derived(String((seen?.components.ocr?.status === 'ok' && seen.components.ocr.data?.text) || ''));
+  const text = $derived((seen?.components.ocr?.status === 'ok' && seen.components.ocr.data?.text) || '');
   const landmarks = $derived([...new Set(
-    seen?.components.landmarks?.status === 'ok' ? (seen.components.landmarks.data?.candidates as { name: string }[]).map(({ name }) => name) : []
+    seen?.components.landmarks?.status === 'ok' ? seen.components.landmarks.data?.candidates.map(({ name }) => name) : []
   )]);
   const by = $derived(seen?.provenance.caption);
   const day = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
@@ -33,22 +32,18 @@
 
   async function load(signal?: AbortSignal) {
     try {
-      known = await getAssetAnalysis(photo.id, photo.version, fetch, signal);
+      known = await seenIn(photo, signal);
     } catch {
       if (!signal?.aborted) problem = t.common.loadProblem;
     }
   }
 
-  async function correct(what: Partial<AssetAnalysisReviewInput>) {
+  async function change(what: Partial<Corrections>) {
     if (!seen || busy) return;
     busy = true;
     problem = '';
-    const { generation, input } = seen.review;
     try {
-      await putAssetAnalysisReview(
-        { ...input, ...what, asset_id: photo.id, revision_id: seen.revision_id, expected_generation: generation, request_key: crypto.randomUUID() },
-        session.current?.csrf_token ?? ''
-      );
+      await correct(photo, seen, what);
       draft = undefined;
       await load();
     } catch {
@@ -59,7 +54,7 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    void correct({ text_override: draft?.trim() ?? '' });
+    void change({ text_override: draft?.trim() ?? '' });
   }
 </script>
 
@@ -73,7 +68,7 @@
         <li>
           {name}
           {#if may}
-            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => correct({ blocked_landmark_names: [...(seen?.review.input.blocked_landmark_names ?? []), name] })}>{t.seen.remove}</button>
+            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ blocked_landmark_names: [...(seen?.review.input.blocked_landmark_names ?? []), name] })}>{t.seen.remove}</button>
           {/if}
         </li>
       {/each}

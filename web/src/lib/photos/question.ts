@@ -24,7 +24,7 @@ export function pageOf(search: string) {
   if (album) return `/albums/${album}`;
   const inside = query.get('inside');
   if (inside) return `/folders/${inside}`;
-  return query.has('trash') ? '/trash' : addressOf(query.has('favourites') ? '/favourites' : '/photos', conditionsIn(search));
+  return query.has('trash') ? '/trash' : addressOf(query.has('favourites') ? '/favourites' : '/', conditionsIn(search));
 }
 
 export const isTrash = ({ sort }: Question) => sort === 'trashed';

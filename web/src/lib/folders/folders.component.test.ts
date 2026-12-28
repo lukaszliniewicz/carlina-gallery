@@ -41,7 +41,7 @@ describe('folders', () => {
     render(FolderPage, { id: 'c' });
     expect((await screen.findByRole('link', { name: /^Hel/ })).getAttribute('href')).toBe('/folders/d');
     expect(screen.getByRole('link', { name: 'Back to Photos' }).getAttribute('href')).toBe('/folders/a');
-    expect(screen.getByRole('link', { name: 'All in this folder and below it: 1,200 photos' }).getAttribute('href')).toBe('/photos?folder=c');
+    expect(screen.getByRole('link', { name: 'All in this folder and below it: 1,200 photos' }).getAttribute('href')).toBe('/?folder=c');
     expect(server.requests.some(({ path }) => path.includes('/photos'))).toBe(false);
   });
 

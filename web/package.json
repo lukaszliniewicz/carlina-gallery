@@ -27,8 +27,7 @@
   "dependencies": {
     "@fontsource-variable/atkinson-hyperlegible-next": "6.0.0",
     "@fontsource-variable/familjen-grotesk": "6.0.1",
-    "maplibre-gl": "6.4.1",
-    "openseadragon": "6.1.0"
+    "maplibre-gl": "6.4.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

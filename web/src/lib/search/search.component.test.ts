@@ -50,7 +50,7 @@ describe('search', () => {
     await user.type(screen.getByRole('combobox'), 'he');
     expect((await screen.findByRole('option', { name: /^Hel 120|^Hel120/ })).textContent).toContain('120 photos');
     await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
-    expect(goto).toHaveBeenLastCalledWith('/photos?place=7');
+    expect(goto).toHaveBeenLastCalledWith('/?place=7');
     render(Labels, { conditions: [['place', '7']] });
     expect(await screen.findByRole('link', { name: 'Remove Hel' })).toBeTruthy();
     expect(server.requests.some(({ path }) => path.endsWith('/labels'))).toBe(false);
@@ -65,10 +65,10 @@ describe('search', () => {
     fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [] } });
     render(Search);
     await user.type(screen.getByRole('combobox'), ' two boats {Enter}');
-    expect(goto).toHaveBeenLastCalledWith('/photos?words=two+boats');
+    expect(goto).toHaveBeenLastCalledWith('/?words=two+boats');
     await user.type(screen.getByRole('combobox'), 'stars');
     await user.click(await screen.findByRole('option', { name: 'Four stars or more' }));
-    expect(goto).toHaveBeenLastCalledWith('/photos?is=four-stars');
+    expect(goto).toHaveBeenLastCalledWith('/?is=four-stars');
   });
 
   it('asks for names that it does not know, and says when there is none', async () => {
@@ -77,7 +77,7 @@ describe('search', () => {
     await waitFor(() => expect(screen.getAllByRole('link').map((link) => link.getAttribute('aria-label')))
       .toEqual(['Remove Sea', 'Remove No longer there', 'Remove X-T5']));
     expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's' }, { tag: 'gone' }] });
-    expect(addressOf('/photos', [])).toBe('/photos');
+    expect(addressOf('/', [])).toBe('/');
   });
 
   it('finds photos by what they show', async () => {
@@ -86,10 +86,10 @@ describe('search', () => {
     render(Search);
     await user.type(screen.getByRole('combobox'), 'two boats');
     await user.click(await screen.findByRole('option', { name: 'Photos that show “two boats”' }));
-    expect(goto).toHaveBeenLastCalledWith('/photos?meaning=two+boats');
+    expect(goto).toHaveBeenLastCalledWith('/?meaning=two+boats');
     expect(questionIn('?meaning=two+boats&tag=t')).toEqual({
       selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't' }] }, sort: 'meaning'
     });
-    expect(pageOf('?like=p')).toBe('/photos?like=p');
+    expect(pageOf('?like=p')).toBe('/?like=p');
   });
 });

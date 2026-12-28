@@ -32,7 +32,7 @@
     <p><strong>{person.display_name}</strong>{#if person.username}<span>{person.username}</span>{/if}</p>
     <a href="/settings/account">{t.settings.account}</a>
     <a href="/settings">{t.account.settings}</a>
-    <a class="trash" href="/?view=trash" data-sveltekit-reload>{t.pages.trash}</a>
+    <a class="trash" href="/trash">{t.pages.trash}</a>
     <button type="button" onclick={leave}>{t.account.signOut}</button>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <fieldset>

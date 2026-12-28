@@ -1,5 +1,3 @@
-import { normalizeCatalogSelector, type CatalogFilter, type CatalogSelector } from './catalog-query';
-
 export type SystemRole = 'user' | 'admin';
 export type UserState = 'active' | 'disabled';
 
@@ -49,37 +47,13 @@ export type AuthenticatedSession = {
 export type AnonymousSession = { authenticated: false };
 export type SessionState = AuthenticatedSession | AnonymousSession;
 
+/** What this gallery can do. */
 export type PublicConfig = {
-  product_name: string;
-  environment: string;
-  authentication_enabled: boolean;
   nextcloud_linking_enabled: boolean;
   source_management_enabled: boolean;
-  gallery_enabled: boolean;
   browser_upload_enabled: boolean;
-  capture_date_correction_enabled: boolean;
-  /** Optional until the schema-63 audited location-authority API is enabled. */
-  location_authority_enabled?: boolean;
-  /** Optional until the schema-56 historical image-preparation API is enabled. */
   taxonomy_tags_enabled: boolean;
-  /** Optional for rolling compatibility; absent means private preferences are unavailable. */
-  preferences_enabled?: boolean;
-  /** Optional until collaborative library preference assertions are enabled. */
-  library_preferences_enabled?: boolean;
-  /** Optional until managed-original trash/restore is enabled. */
-  source_mutation_enabled?: boolean;
-  /** Optional until bounded Gallery bulk logical trash is enabled. */
-  source_mutation_batches_enabled?: boolean;
-  /** Optional until the metadata-only Trash view is enabled. */
-  trash_view_enabled?: boolean;
-  /** Optional until short-lived Places result Timelines are enabled. */
-  places_results_enabled?: boolean;
-  /** Optional until short-lived Search result Timelines are enabled. */
-  search_results_enabled?: boolean;
-  /** Optional until managed retention policy and hold projections are enabled. */
-  retention_policy_enabled?: boolean;
-  /** Optional until separately confirmed managed-original purge is enabled. */
-  managed_purge_enabled?: boolean;
+  search_results_enabled: boolean;
 };
 
 export type LibraryMember = {
@@ -147,45 +121,7 @@ export class APIError extends Error {
 }
 
 export async function getPublicConfig(fetcher: Fetcher = fetch): Promise<PublicConfig> {
-  const payload = await requestJSON<unknown>(fetcher, '/api/v1/config/public');
-  if (!isPublicConfig(payload)) throw new APIError('The public configuration is invalid.', 200, 'invalid_public_config');
-  return {
-    ...payload,
-    taxonomy_tags_enabled: payload.taxonomy_tags_enabled === true,
-    preferences_enabled: payload.preferences_enabled === true,
-    library_preferences_enabled: payload.library_preferences_enabled === true,
-    source_mutation_enabled: payload.source_mutation_enabled === true,
-    source_mutation_batches_enabled: payload.source_mutation_batches_enabled === true,
-    location_authority_enabled: payload.location_authority_enabled === true,
-    trash_view_enabled: payload.trash_view_enabled === true,
-    places_results_enabled: payload.places_results_enabled === true,
-    search_results_enabled: payload.search_results_enabled === true,
-    retention_policy_enabled: payload.retention_policy_enabled === true,
-    managed_purge_enabled: payload.managed_purge_enabled === true
-  };
-}
-
-export function isPublicConfig(value: unknown): value is PublicConfig {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const candidate = value as Partial<PublicConfig>;
-  const requiredBooleans: Array<keyof PublicConfig> = [
-    'authentication_enabled', 'nextcloud_linking_enabled', 'source_management_enabled', 'gallery_enabled',
-    'browser_upload_enabled',
-    'capture_date_correction_enabled'
-  ];
-  if (!requiredBooleans.every((key) => typeof candidate[key] === 'boolean')) return false;
-  if (candidate.taxonomy_tags_enabled !== undefined && typeof candidate.taxonomy_tags_enabled !== 'boolean') return false;
-  if (candidate.preferences_enabled !== undefined && typeof candidate.preferences_enabled !== 'boolean') return false;
-  if (candidate.library_preferences_enabled !== undefined && typeof candidate.library_preferences_enabled !== 'boolean') return false;
-  if (candidate.source_mutation_enabled !== undefined && typeof candidate.source_mutation_enabled !== 'boolean') return false;
-  if (candidate.source_mutation_batches_enabled !== undefined && typeof candidate.source_mutation_batches_enabled !== 'boolean') return false;
-  if (candidate.trash_view_enabled !== undefined && typeof candidate.trash_view_enabled !== 'boolean') return false;
-  if (candidate.places_results_enabled !== undefined && typeof candidate.places_results_enabled !== 'boolean') return false;
-  if (candidate.search_results_enabled !== undefined && typeof candidate.search_results_enabled !== 'boolean') return false;
-  if (candidate.retention_policy_enabled !== undefined && typeof candidate.retention_policy_enabled !== 'boolean') return false;
-  if (candidate.managed_purge_enabled !== undefined && typeof candidate.managed_purge_enabled !== 'boolean') return false;
-  if (candidate.location_authority_enabled !== undefined && typeof candidate.location_authority_enabled !== 'boolean') return false;
-  return typeof candidate.product_name === 'string' && typeof candidate.environment === 'string';
+  return requestJSON<PublicConfig>(fetcher, '/api/v1/config/public');
 }
 
 export async function getSession(fetcher: Fetcher = fetch): Promise<SessionState> {
@@ -304,28 +240,6 @@ export async function revokeMembership(
     `/api/v1/admin/libraries/${encodeURIComponent(libraryID)}/members/${encodeURIComponent(userID)}`,
     mutation('DELETE', csrfToken)
   );
-}
-
-export async function issueMapFilter(
-  libraryIDs: string[],
-  selector: CatalogSelector | CatalogFilter,
-  csrfToken: string,
-  fetcher: Fetcher = fetch,
-  signal?: AbortSignal
-): Promise<{ filter_token: string; expires_at: string }> {
-  const normalizedSelector = 'version' in selector && (selector.version === 7 || selector.version === 8 || selector.version === 9) &&
-    ('scalar' in selector || 'expression' in selector)
-    ? selector
-    : (() => {
-      const normalized = normalizeCatalogSelector(selector as CatalogFilter);
-      if ('error' in normalized) throw new APIError('The map filter is invalid.', 400, 'invalid_identity_request');
-      return normalized.selector;
-    })();
-  return requestJSON(fetcher, '/api/v1/maps/filter', {
-    ...mutation('POST', csrfToken),
-    body: JSON.stringify({ library_ids: libraryIDs, selector: normalizedSelector }),
-    signal
-  });
 }
 
 export async function listConnectors(

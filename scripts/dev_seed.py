@@ -157,7 +157,7 @@ def seed(scope: Scope) -> None:
 # checksums make sure that these are the patterns, and not photos with such a name.
 BORROW_PICTURES = """
 WITH pattern AS (
-    SELECT preview.*, row_number() OVER (alike ORDER BY preview_id) AS place, count(*) OVER alike AS total
+    SELECT preview.*, row_number() OVER (alike ORDER BY revision_id) AS place, count(*) OVER alike AS total
     FROM carlina.previews AS preview JOIN carlina.asset_revisions AS revision USING (revision_id)
     WHERE revision.sha256 IN (PATTERNS)
     WINDOW alike AS (PARTITION BY size, preview.height > preview.width)

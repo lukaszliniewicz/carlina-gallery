@@ -35,7 +35,7 @@
   // The way back leads to the same part of the world.
   snapshot<Camera | undefined>({ id: 'map', capture: () => camera, restore: (before) => (camera = before) });
 
-  const addressOfBox = (box: Box) => addressOf('/photos', [['area', box.join()]]);
+  const addressOfBox = (box: Box) => addressOf('/', [['area', box.join()]]);
 
   /** One photo opens above the map, and several are a page of their own. */
   let single = $state.raw<{ list: PhotoList; within: string }>();
@@ -70,7 +70,7 @@
     <ul>
       {#each frequent as { label, photos, condition } (label + JSON.stringify(condition))}
         {@const found = conditionOf(condition)}
-        {#if found}<li><a href={addressOf('/photos', [found])}>{label}{#if photos}<small>{photos.toLocaleString('en-GB')}</small>{/if}</a></li>{/if}
+        {#if found}<li><a href={addressOf('/', [found])}>{label}{#if photos}<small>{photos.toLocaleString('en-GB')}</small>{/if}</a></li>{/if}
       {/each}
     </ul>
   {/if}
