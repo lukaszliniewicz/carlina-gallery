@@ -17,13 +17,27 @@ import (
 func Fingerprint(picture image.Image) uint64 {
 	const fields, patterns = 32, 8
 	bounds := picture.Bounds()
-	var sum, count [fields][fields]float64
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		row := (y - bounds.Min.Y) * fields / bounds.Dy()
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			column := (x - bounds.Min.X) * fields / bounds.Dx()
-			sum[row][column] += float64(color.GrayModel.Convert(picture.At(x, y)).(color.Gray).Y)
-			count[row][column]++
+	// Every pixel belongs to one field. If there are fewer pixels than fields, a field
+	// without any takes the one that lies there.
+	pixels := func(field, start, length int) (from, to int) {
+		from, to = (field*length+fields-1)/fields, ((field+1)*length+fields-1)/fields
+		if from == to {
+			from = field * length / fields
+			to = from + 1
+		}
+		return start + from, start + to
+	}
+	var light [fields][fields]float64
+	for row := range fields {
+		top, bottom := pixels(row, bounds.Min.Y, bounds.Dy())
+		for column := range fields {
+			left, right := pixels(column, bounds.Min.X, bounds.Dx())
+			for y := top; y < bottom; y++ {
+				for x := left; x < right; x++ {
+					light[row][column] += float64(color.GrayModel.Convert(picture.At(x, y)).(color.Gray).Y)
+				}
+			}
+			light[row][column] /= float64((bottom - top) * (right - left))
 		}
 	}
 	strengths := make([]float64, 0, patterns*patterns)
@@ -32,10 +46,8 @@ func Fingerprint(picture image.Image) uint64 {
 			strength := 0.0
 			for row := range fields {
 				for column := range fields {
-					if count[row][column] > 0 {
-						strength += sum[row][column] / count[row][column] *
-							math.Cos(math.Pi*float64(v)*(float64(row)+0.5)/fields) * math.Cos(math.Pi*float64(u)*(float64(column)+0.5)/fields)
-					}
+					strength += light[row][column] *
+						math.Cos(math.Pi*float64(v)*(float64(row)+0.5)/fields) * math.Cos(math.Pi*float64(u)*(float64(column)+0.5)/fields)
 				}
 			}
 			// The first pattern is the brightness of the whole picture. Rounding

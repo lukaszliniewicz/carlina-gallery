@@ -8,8 +8,7 @@ import (
 	"syscall"
 )
 
-// CodeToolResources is the failure of a tool that was killed or had too little
-// memory or disk space.
+// CodeToolResources is the failure of a tool that was killed or had too little memory.
 const CodeToolResources = "media.tool_resources"
 
 // IsOutage says that a failure has nothing to do with the photo, so that it can be
@@ -23,17 +22,19 @@ func IsOutage(code string) bool {
 	return false
 }
 
-// resourceMessage matches what the image libraries and the system say. The
-// message itself is never kept.
-var resourceMessage = regexp.MustCompile(`(?i)out of memory|cannot allocate|unable to allocate|memory allocation|no space left|resource temporarily unavailable`)
+// What the image libraries and the system say. The message itself is never kept.
+// The two are apart, because a photo can be too much for the memory of this computer,
+// while a full disk stops every photo and only until somebody makes room.
+var diskFull = regexp.MustCompile(`(?i)no space left|disk quota exceeded`)
+var resourceMessage = regexp.MustCompile(`(?i)out of memory|cannot allocate|unable to allocate|memory allocation|resource temporarily unavailable`)
 
 // outOfResources tells a tool that the system has stopped from one that gives up
 // on a photo. A crash is not among them: a damaged photo can cause it every time.
 func outOfResources(err error, output []byte) bool {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signal() == syscall.SIGKILL {
-			return true
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return status.Signal() == syscall.SIGKILL
 		}
 	}
 	// libheif calls its own limits for the size of a photo a memory error too.
