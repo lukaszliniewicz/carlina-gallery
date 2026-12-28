@@ -1,15 +1,19 @@
 <script lang="ts">
   import FolderChoice from './FolderChoice.svelte';
   import MayChange from './MayChange.svelte';
+  import type { ConnectorAccount } from './auth';
   import { describeSource, momentOf } from './source-status';
   import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
+  import TellNextcloud from './TellNextcloud.svelte';
   import { t } from './text';
   import Dialog from './ui/Dialog.svelte';
   import Icon from './ui/Icon.svelte';
 
-  let { source, permissions, csrfToken, severalLibraries, onchanged, onremoved }: {
+  let { source, permissions, accounts, csrfToken, severalLibraries, onchanged, onremoved }: {
     source: SourceBinding;
     permissions: SourcePermissions;
+    /** The Nextcloud accounts of the person who is signed in, or nothing if the gallery uses no Nextcloud */
+    accounts?: ConnectorAccount[];
     csrfToken: string;
     severalLibraries: boolean;
     /** Something was asked for, so the numbers will change soon. */
@@ -150,7 +154,9 @@
     </details>
     <details>
       <summary><Icon name="right" />{t.mayChange.title}</summary>
-      {#if source.kind === 'local_readonly'}<MayChange {source} name={folder.name} {csrfToken} {onchanged} />
+      {#if source.kind === 'local_readonly'}
+        <MayChange {source} name={folder.name} {csrfToken} {onchanged} />
+        {#if source.may_change && (accounts || source.nextcloud_folder)}<TellNextcloud {source} name={folder.name} accounts={accounts ?? []} {csrfToken} {onchanged} />{/if}
       {:else}<p>{t.mayChange.inNextcloud}</p>{/if}
     </details>
   {/if}

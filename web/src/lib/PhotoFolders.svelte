@@ -219,6 +219,7 @@
         <PhotoFolder
           {source}
           permissions={permissionsFor(source)}
+          accounts={nextcloudEnabled ? connectors : undefined}
           csrfToken={auth.csrf_token}
           severalLibraries={auth.memberships.length > 1}
           onchanged={changed}

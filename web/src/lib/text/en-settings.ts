@@ -117,7 +117,7 @@ export const settingsTexts = {
     ],
     nextcloud: 'Does the folder belong to Nextcloud?',
     nextcloudHelp:
-      'Then Nextcloud only sees changes after it has scanned the folder. A photo that was moved is a new file for it, without its shares and favourites, and what is deleted here is not in the trash of Nextcloud. If you connect your Nextcloud account instead and add the folder there, none of this happens.',
+      'Then Nextcloud only sees changes after it has scanned the folder, or if you say here afterwards which folder it is there. A photo that was moved is a new file for it, without its shares and favourites, and what is deleted here is not in the trash of Nextcloud. If you connect your Nextcloud account instead and add the folder there, none of this happens.',
     inNextcloud:
       'It does what you ask it to do, as far as Nextcloud lets you: make folders, and rename, move or delete photos and folders. Nobody else can change these files from here. Shares and favourites stay, and what you delete goes to the trash of Nextcloud.',
     allow: 'Let it change files',
@@ -132,6 +132,68 @@ export const settingsTexts = {
       folder_disk_full: 'The disk with this folder is full.',
       folder_drive_unsuitable: 'On this drive, the gallery cannot move a file without the risk of replacing another one. So it only looks.',
       folder_changed: 'Something in the folder has just changed. Try again.'
+    } as Record<string, string>
+  },
+
+  /** For a folder on the server that Nextcloud shows as well */
+  tellNextcloud: {
+    title: 'Does Nextcloud show this folder too?',
+    help: 'Then choose it there. After each change, the gallery asks Nextcloud to look into it, so that the change soon appears there and in its apps. A photo that was moved is still a new file for Nextcloud, without its shares and favourites.',
+    connectFirst: 'To choose it, connect your Nextcloud account first.',
+    choose: 'Choose it in Nextcloud',
+    another: 'Choose another folder',
+    stop: 'Stop telling Nextcloud',
+    question: (folder: string) => `Which folder in Nextcloud is “${folder}”?`,
+    compares: 'The gallery compares a few photos, so that it cannot be the wrong one.',
+    account: 'Account',
+    take: (folder: string) => `Take “${folder}”`,
+    comparing: 'Comparing…',
+    waits: 'Nextcloud hears of the next change.',
+    worked: ({ day, time }: Moment) => `Nextcloud last heard of a change ${day ? `on ${day}` : 'today'} at ${time}.`,
+    problem: 'This could not be saved. Try again.',
+    other: 'Nextcloud could not be told of the last change.',
+    problems: {
+      not_the_same: 'This is another folder. The photos in it are different ones.',
+      nothing_to_compare: 'The gallery knows no photo in this folder yet, so it has nothing to compare. Try again when the first ones are here.',
+      may_not_change: 'The gallery only looks at this folder, so there is nothing to tell.',
+      unreachable: 'Nextcloud does not answer at the moment.',
+      password_refused: 'Nextcloud does not accept the connection any more. Connect the account again under My account.',
+      off: 'Nextcloud is switched off in the settings.',
+      folder_missing: 'Nextcloud does not have this folder any more.',
+      not_permitted: 'This account may not open the folder in Nextcloud.',
+      old_names_stay:
+        'Nextcloud sees what is new, but still shows files that are gone. If the folder is external storage there, set “Check for changes” to “Once every direct access” in its options. In the data folder of Nextcloud itself, only a scan helps.'
+    } as Record<string, string>
+  },
+
+  /** The address that hears of every change */
+  webhook: {
+    help: 'After the gallery has changed files in folders on this server, it can send their names to an address of your choice. Other programs then know about it at once, for example a backup or a media server. The instructions for installing it show what a message looks like.',
+    address: 'Address',
+    addressHelp: 'It starts with https://, or with http:// if it is on this computer or in your own network.',
+    secret: 'Secret',
+    secretHelp: 'The gallery signs each message with it, so that the other program can tell that the message is genuine. Enter the same one there. You see it only until you leave this page.',
+    keeps: 'Leave this empty to keep the present one.',
+    make: 'Make up a secret',
+    trying: 'Trying it…',
+    stop: 'Stop sending',
+    works: 'It works. The address has answered.',
+    stopped: 'The gallery sends nothing any more.',
+    worked: ({ day, time }: Moment) => `The address last answered ${day ? `on ${day}` : 'today'} at ${time}.`,
+    again: 'The address is saved, and the gallery tries again with the next change.',
+    loadProblem: 'The setting could not be loaded. Reload the page to try again.',
+    problem: 'The setting could not be saved. Try again.',
+    other: 'The last message did not arrive.',
+    refused: {
+      invalid_address: 'This address cannot be used. Enter it in full, starting with https://',
+      invalid_secret: 'The secret needs 16 to 256 characters. A new address also needs it entered again.'
+    } as Record<string, string>,
+    problems: {
+      unreachable: 'Nothing answers at this address.',
+      certificate: 'The address has no valid certificate.',
+      not_encrypted: 'This address is outside your own network, so it needs https://. Otherwise, others on the way could read the names of your files.',
+      redirected: 'The address sends the gallery on to another one. Enter that one.',
+      refused: 'The address answers with an error. Perhaps the secret there is a different one.'
     } as Record<string, string>
   },
 

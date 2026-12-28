@@ -51,6 +51,8 @@ export type LocalReadonlySource = SourceBindingBase & {
   may_change?: boolean;
   /** The names of other libraries that show photos from this folder. */
   also_in?: string[];
+  /** Nextcloud shows the same folder and hears of changes. */
+  nextcloud_folder?: { connector_account_id: string; account: string; path: string; worked_at?: string; problem?: string };
 };
 
 export type SourceBinding = NextcloudDAVSource | LocalReadonlySource;
@@ -308,6 +310,17 @@ export async function setMayChange(sourceID: string, mayChange: boolean, csrfTok
   return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}`, {
     ...mutation('PATCH', csrfToken), body: JSON.stringify({ may_change: mayChange })
   });
+}
+
+/** The gallery compares some files first, so that it is the same folder. */
+export async function setNextcloudFolder(sourceID: string, account: string, path: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<LocalReadonlySource> {
+  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/nextcloud-folder`, {
+    ...mutation('PUT', csrfToken), body: JSON.stringify({ connector_account_id: account, path })
+  });
+}
+
+export async function forgetNextcloudFolder(sourceID: string, csrfToken: string, fetcher: Fetcher = fetch): Promise<void> {
+  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/nextcloud-folder`, mutation('DELETE', csrfToken));
 }
 
 /** The last ones first. Only the owner of a source may see them. */
