@@ -186,9 +186,8 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var body struct {
-			RootID   string `json:"root_id"`
-			Path     string `json:"path"`
-			OnlyLook bool   `json:"only_look"`
+			RootID string `json:"root_id"`
+			Path   string `json:"path"`
 		}
 		if !decodeIdentityJSON(writer, request, &body) {
 			return
@@ -201,17 +200,13 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(maximumChangeTime + time.Minute))
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
 		defer cancel()
-		look, binding, err := dependencies.Sources.ChangeOver(ctx, session,
-			request.PathValue("sourceID"), source.ChangeOverInput{RootID: body.RootID, Path: body.Path, OnlyLook: body.OnlyLook},
+		_, binding, err := dependencies.Sources.ChangeOver(ctx, session,
+			request.PathValue("sourceID"), source.ChangeOverInput{RootID: body.RootID, Path: body.Path},
 			requestID(request))
 		if err != nil {
 			if !writeChangeOverError(writer, request, err) {
 				writeSourceError(writer, request, dependencies, "change a source over", err)
 			}
-			return
-		}
-		if body.OnlyLook {
-			writeJSON(writer, http.StatusOK, look)
 			return
 		}
 		writeJSON(writer, http.StatusOK, binding)

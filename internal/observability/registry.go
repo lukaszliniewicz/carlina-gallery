@@ -68,6 +68,7 @@ type Registry struct {
 	jobDuration    *prometheus.HistogramVec
 	jobInflight    *prometheus.GaugeVec
 	eligibility    *prometheus.HistogramVec
+	diskOriginals  *prometheus.CounterVec
 }
 
 // New creates an isolated registry for one supported process role.
@@ -87,12 +88,13 @@ func New(role string) (*Registry, error) {
 	r.jobDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "carlina_job_duration_seconds", Help: "Job execution duration.", Buckets: buckets}, []string{"kind", "outcome"})
 	r.jobInflight = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "carlina_job_inflight", Help: "Currently executing jobs."}, []string{"kind"})
 	r.eligibility = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "carlina_job_eligibility_wait_seconds", Help: "Time since a claimed job became eligible.", Buckets: buckets}, []string{"kind"})
+	r.diskOriginals = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "carlina_source_disk_originals_total", Help: "Originals of Nextcloud sources with a disk copy, by where they came from."}, []string{"result"})
 	for _, collector := range []prometheus.Collector{collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})} {
 		if err := prometheus.WrapRegistererWithPrefix("carlina_", r.registerer).Register(collector); err != nil {
 			return nil, fmt.Errorf("register observability collector")
 		}
 	}
-	for _, collector := range []prometheus.Collector{r.duration, r.inflight, r.bytes, r.nativeDuration, r.nativeCPU, r.jobDuration, r.jobInflight, r.eligibility} {
+	for _, collector := range []prometheus.Collector{r.duration, r.inflight, r.bytes, r.nativeDuration, r.nativeCPU, r.jobDuration, r.jobInflight, r.eligibility, r.diskOriginals} {
 		if err := r.registerer.Register(collector); err != nil {
 			return nil, fmt.Errorf("register observability collector")
 		}
@@ -162,6 +164,32 @@ func seconds(duration time.Duration) float64 {
 		return 0
 	}
 	return duration.Seconds()
+}
+
+// DiskOriginalResult says where an original of a Nextcloud source with a disk
+// copy was read from. Unknown values become other.
+type DiskOriginalResult string
+
+const (
+	DiskOriginalOnDisk    DiskOriginalResult = "disk"
+	DiskOriginalDifferent DiskOriginalResult = "different"
+	DiskOriginalMissing   DiskOriginalResult = "missing"
+)
+
+func diskOriginalLabel(result DiskOriginalResult) string {
+	switch result {
+	case DiskOriginalOnDisk, DiskOriginalDifferent, DiskOriginalMissing:
+		return string(result)
+	}
+	return "other"
+}
+
+// ObserveDiskOriginal counts an original of a Nextcloud source that has a disk
+// copy, without its path or identity.
+func ObserveDiskOriginal(ctx context.Context, result DiskOriginalResult) {
+	if r := FromContext(ctx); r != nil {
+		r.diskOriginals.WithLabelValues(diskOriginalLabel(result)).Inc()
+	}
 }
 
 // Start observes one stage; its concurrent-safe completion function acts once.

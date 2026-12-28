@@ -587,6 +587,18 @@ type stubSourceService struct {
 	changeOverBindingID        string
 	changeOverInput            source.ChangeOverInput
 	changeOverRequestID        string
+	diskCopyLook               source.ChangeOverLook
+	diskCopyBinding            source.Binding
+	diskCopyErr                error
+	diskCopyCalls              int
+	diskCopyBindingID          string
+	diskCopyInput              source.DiskCopyInput
+	diskCopyRequestID          string
+	clearDiskCopyBinding       source.Binding
+	clearDiskCopyErr           error
+	clearDiskCopyCalls         int
+	clearDiskCopyBindingID     string
+	clearDiskCopyRequestID     string
 }
 
 func (service *stubSourceService) CreateGrant(context.Context, identity.Session, source.CreateGrantInput,
@@ -735,6 +747,29 @@ func (service *stubSourceService) ChangeOver(ctx context.Context, _ identity.Ses
 		return service.changeOverLook, source.Binding{}, service.changeOverErr
 	}
 	return service.changeOverLook, service.changeOverBinding, nil
+}
+
+func (service *stubSourceService) SetDiskCopy(_ context.Context, _ identity.Session, bindingID string,
+	input source.DiskCopyInput, requestID string,
+) (source.ChangeOverLook, source.Binding, error) {
+	service.diskCopyCalls++
+	service.diskCopyBindingID = bindingID
+	service.diskCopyInput = input
+	service.diskCopyRequestID = requestID
+	if service.diskCopyErr != nil {
+		return service.diskCopyLook, source.Binding{}, service.diskCopyErr
+	}
+	return service.diskCopyLook, service.diskCopyBinding, nil
+}
+
+func (service *stubSourceService) ClearDiskCopy(_ context.Context, _ identity.Session, bindingID, requestID string) (source.Binding, error) {
+	service.clearDiskCopyCalls++
+	service.clearDiskCopyBindingID = bindingID
+	service.clearDiskCopyRequestID = requestID
+	if service.clearDiskCopyErr != nil {
+		return source.Binding{}, service.clearDiskCopyErr
+	}
+	return service.clearDiskCopyBinding, nil
 }
 
 func (service *stubSourceService) RetryFailed(context.Context, identity.Session, string) error {

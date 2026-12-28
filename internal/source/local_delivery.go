@@ -16,6 +16,12 @@ func (coordinator *Coordinator) openLocalOriginal(target originalTarget, method,
 	if err != nil {
 		return Original{}, localDeliveryError(err)
 	}
+	return localOriginalAnswer(target, file, method, normalizedRange)
+}
+
+// localOriginalAnswer answers with an open local file under the identity that
+// the source knows.
+func localOriginalAnswer(target originalTarget, file *localFile, method, normalizedRange string) (Original, error) {
 	original := Original{
 		ObjectID: target.ObjectID, Name: target.Name, MediaType: target.MediaType,
 		StatusCode: http.StatusOK, ContentLength: target.Bytes, TotalLength: target.Bytes,

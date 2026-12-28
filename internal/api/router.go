@@ -132,6 +132,7 @@ func register(dependencies Dependencies) *routes {
 	registerComputerRoute(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerNextcloudFolderRoutes(mux, dependencies)
+	registerDiskCopyRoutes(mux, dependencies)
 	registerFolderRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)

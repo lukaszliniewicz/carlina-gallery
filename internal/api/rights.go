@@ -183,6 +183,8 @@ var rights = map[string]right{
 	"DELETE /api/v1/admin/settings/faces":         {closed: forGood},
 	"PATCH /api/v1/sources/{sourceID}":            {closed: touching},
 	"POST /api/v1/sources/{sourceID}/change-over": {closed: touching},
+	"PUT /api/v1/sources/{sourceID}/disk-copy":    {closed: touching},
+	"DELETE /api/v1/sources/{sourceID}/disk-copy": {closed: touching},
 
 	"POST /api/v1/folders":                  {closed: arranging},
 	"PATCH /api/v1/folders/{folderID}":      {closed: arranging},
