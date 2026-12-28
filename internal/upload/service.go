@@ -156,14 +156,14 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 	return destinations, nil
 }
 
-func (repository *Repository) Locate(ctx context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error) {
+func (repository *Repository) Locate(ctx context.Context, session identity.Session, libraryID, folderID string) (destinationID, relativeChild string, err error) {
 	if folderID == "" {
 		return managedDestinationID(libraryID), "", nil
 	}
 	if repository.nextcloud == nil {
 		return "", "", ErrForbidden
 	}
-	target, err := repository.nextcloud.NextcloudUploadFolder(ctx, libraryID, folderID)
+	target, err := repository.nextcloud.NextcloudUploadFolder(ctx, session, libraryID, folderID)
 	if err != nil {
 		return "", "", mapSourceError(err)
 	}
