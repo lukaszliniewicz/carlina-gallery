@@ -2,6 +2,7 @@
 <script lang="ts">
   import { goto, snapshot } from '$app/navigation';
   import { page } from '$app/state';
+  import { untrack } from 'svelte';
   import Bar from '../frame/Bar.svelte';
   import { keepTrying } from '../keep-trying';
   import type { Photo } from '../photos/api';
@@ -11,7 +12,7 @@
   import { t } from '../text';
   import Toast from '../ui/Toast.svelte';
   import Viewer from '../viewer/Viewer.svelte';
-  import { chosenStyle, selectionIn, towns, type Box, type Group, type Town } from './api';
+  import { boxOf, chosenStyle, selectionIn, towns, type Box, type Group, type Town } from './api';
   import PhotoMap, { type Camera } from './PhotoMap.svelte';
   import PlaceNames from './PlaceNames.svelte';
 
@@ -43,24 +44,27 @@
   const addressOfBox = (box: Box) => addressOf('/', [['area', box.join()]]);
 
   /** One photo opens above the map, and several are a page of their own. */
-  let single = $state.raw<{ list: PhotoList; within: string }>();
-  const opened = $derived(page.shallow?.url.pathname.startsWith('/photo/') ? page.shallow.params?.id : undefined);
+  const opened = $derived(page.shallow?.url.pathname.startsWith('/photo/') ? page.shallow : undefined);
+  /** The part of the map that the photo is from. It is in the address, because the browser's own way forward leads there again. */
+  const within = $derived(opened?.url.searchParams.get('area') ?? '');
+  let list = $state.raw<PhotoList>();
 
   function open({ photos, photo, box }: Group) {
-    if (photos > 1) return void goto(addressOfBox(box));
-    single?.list.close();
-    single = { list: new PhotoList({ selection: selectionIn(box) }), within: addressOf('', [['area', box.join()]]) };
-    void single.list.refresh();
-    look(photo);
+    if (photos > 1) void goto(addressOfBox(box));
+    else look(photo, box.join());
   }
 
-  const look = ({ id }: Photo, replace = false) => void goto(`/photo/${id}${single!.within}`, { shallow: true, replace });
+  const look = ({ id }: Photo, area: string, replace = false) => void goto(`/photo/${id}${addressOf('', [['area', area]])}`, { shallow: true, replace });
 
-  const above = $derived(!!opened);
   $effect(() => {
-    if (above) return () => {
-      single?.list.close();
-      single = undefined;
+    const box = boxOf(within);
+    if (!box) return;
+    const photos = new PhotoList({ selection: selectionIn(box) });
+    list = photos;
+    void untrack(() => photos.refresh());
+    return () => {
+      photos.close();
+      list = undefined;
       // The photo may have another place now, or be in the trash.
       void map?.refresh();
     };
@@ -86,12 +90,12 @@
   {/if}
   {#if style}
     <div class="world">
-      <PhotoMap bind:this={map} bind:camera {style} onopen={open} onseen={(photos, box) => (seen = { photos, box })} />
+      <PhotoMap bind:this={map} bind:camera {style} onopen={open} onseen={(now) => (seen = now)} />
       {#if seen?.photos}<a href={addressOfBox(seen.box)}>{t.places.show(seen.photos)}</a>{/if}
     </div>
   {/if}
 </main>
-{#if opened && single}<Viewer list={single.list} id={opened} onstay={(photo) => look(photo, true)} onclose={() => history.back()} />{:else}<Toast />{/if}
+{#if opened?.params?.id && list}<Viewer {list} id={opened.params.id} onstay={(photo) => look(photo, within, true)} onclose={() => history.back()} />{:else}<Toast />{/if}
 
 <style>
   main {
