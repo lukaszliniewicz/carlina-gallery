@@ -79,7 +79,7 @@
       {t.places.none} {#if mayChoose}{t.places.noneHelp} <a class="text-action" href="/settings/map">{t.places.choose}</a>{:else}{t.places.noneHelpOthers}{/if}
     </p>
   {/if}
-  {#if known && style !== undefined}
+  {#if known && (style !== undefined || problems.style)}
     <div class="names">
       {#if known.length}<PlaceNames towns={known} />{:else}<h2>{t.places.nowhere}</h2><p>{t.places.nowhereHelp}</p>{/if}
     </div>

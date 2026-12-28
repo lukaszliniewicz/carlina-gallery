@@ -72,6 +72,13 @@ describe('places', () => {
     vi.useRealTimers();
   });
 
+  it('have names even while nobody knows whether there is a map', async () => {
+    server.on('GET /api/v1/maps/config', status(503));
+    render(Places);
+    expect(await screen.findByRole('link', { name: 'Hel' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('tries again by itself');
+  });
+
   it('do not send anybody else to a page that is not for them', async () => {
     const other = signedIn();
     session.signedIn({ ...other, user: { ...other.user, system_role: 'user' } });
