@@ -579,6 +579,13 @@ type stubSourceService struct {
 	activateSelectionGrantID   string
 	activateSelectionPolicyID  string
 	activateSelectionRequestID string
+	changeOverLook             source.ChangeOverLook
+	changeOverBinding          source.Binding
+	changeOverErr              error
+	changeOverCalls            int
+	changeOverBindingID        string
+	changeOverInput            source.ChangeOverInput
+	changeOverRequestID        string
 }
 
 func (service *stubSourceService) CreateGrant(context.Context, identity.Session, source.CreateGrantInput,
@@ -711,6 +718,19 @@ func (service *stubSourceService) ActivateSelectionPolicy(_ context.Context, _ i
 	service.activateSelectionPolicyID = policyID
 	service.activateSelectionRequestID = requestID
 	return service.activationResult, nil
+}
+
+func (service *stubSourceService) ChangeOver(_ context.Context, _ identity.Session, bindingID string,
+	input source.ChangeOverInput, requestID string,
+) (source.ChangeOverLook, source.Binding, error) {
+	service.changeOverCalls++
+	service.changeOverBindingID = bindingID
+	service.changeOverInput = input
+	service.changeOverRequestID = requestID
+	if service.changeOverErr != nil {
+		return service.changeOverLook, source.Binding{}, service.changeOverErr
+	}
+	return service.changeOverLook, service.changeOverBinding, nil
 }
 
 func (service *stubSourceService) RetryFailed(context.Context, identity.Session, string) error {
