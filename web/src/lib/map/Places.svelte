@@ -3,6 +3,7 @@
   import { goto, snapshot } from '$app/navigation';
   import { page } from '$app/state';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import type { Photo } from '../photos/api';
   import { PhotoList } from '../photos/list.svelte';
   import { addressOf, remember } from '../search/labels';
@@ -15,7 +16,7 @@
   import PlaceNames from './PlaceNames.svelte';
 
   let style = $state<string>();
-  let problem = $state(false);
+  let problems = $state({ style: false, towns: false });
   let known = $state.raw<Town[]>();
   /** On a phone, whether the names are there instead of the map */
   let named = $state(false);
@@ -23,18 +24,18 @@
   let seen = $state.raw<{ photos: number; box: Box }>();
   let map = $state<ReturnType<typeof PhotoMap>>();
 
-  $effect(() => {
-    const under = new AbortController();
-    chosenStyle(under.signal).then((found) => (style = found), () => (problem = !under.signal.aborted));
-    towns(under.signal).then((found) => {
-      for (const { id, name, region } of found) {
-        remember({ condition: { place: id }, label: name });
-        if (region) remember({ condition: { place: region.id }, label: region.name });
-      }
-      known = found;
-    }, () => (problem = !under.signal.aborted));
-    return () => under.abort();
-  });
+  $effect(() => keepTrying(chosenStyle, (found) => {
+    problems.style = false;
+    style = found;
+  }, () => (problems.style = true)));
+  $effect(() => keepTrying(towns, (found) => {
+    problems.towns = false;
+    for (const { id, name, region } of found) {
+      remember({ condition: { place: id }, label: name });
+      if (region) remember({ condition: { place: region.id }, label: region.name });
+    }
+    known = found;
+  }, () => (problems.towns = true)));
 
   // The way back leads to the same part of the world.
   snapshot<{ camera?: Camera; named: boolean }>({ id: 'map', capture: () => ({ camera, named }), restore: (before) => ({ camera, named } = before) });
@@ -72,7 +73,7 @@
   {#if style && known?.length}<button class="quiet-action switch" type="button" onclick={() => (named = !named)}>{named ? t.places.onMap : t.places.asList}</button>{/if}
 </Bar>
 <main class={{ beside: style, named }}>
-  {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
+  {#if problems.style || problems.towns}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
   {#if style === '' && known?.length}
     <p class="none">
       {t.places.none} {#if mayChoose}{t.places.noneHelp} <a class="text-action" href="/settings/map">{t.places.choose}</a>{:else}{t.places.noneHelpOthers}{/if}
