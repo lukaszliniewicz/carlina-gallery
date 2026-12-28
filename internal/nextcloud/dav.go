@@ -38,6 +38,8 @@ var (
 	ErrDAVNotFound     = errors.New("Nextcloud DAV object was not found")
 	ErrDAVPrecondition = errors.New("Nextcloud DAV object changed")
 	ErrDAVRange        = errors.New("Nextcloud DAV byte range is not satisfiable")
+
+	errDAVName = errors.New("Nextcloud DAV path is too long or not valid text")
 )
 
 // DAVEntry is a bounded projection of one successful DAV response. Path is an
@@ -55,6 +57,8 @@ type DAVEntry struct {
 	IsCollection  bool       `json:"is_collection"`
 	// Unreadable: it is there, but Nextcloud could not say anything about it.
 	Unreadable bool `json:"-"`
+	// BadName: the gallery cannot store its path, so only its name is known.
+	BadName bool `json:"-"`
 }
 
 // DAVFileRequest binds an original read to the exact facts observed during a
@@ -181,7 +185,7 @@ func (body *observedDAVReadCloser) Close() error {
 func NormalizeDAVPath(value string) (string, error) {
 	if len(value) > maxDAVPathBytes || !utf8.ValidString(value) || !strings.HasPrefix(value, "/") ||
 		strings.ContainsRune(value, 0) {
-		return "", fmt.Errorf("DAV path must be an absolute valid Unicode path of at most %d bytes", maxDAVPathBytes)
+		return "", errDAVName
 	}
 	if value == "/" {
 		return value, nil
@@ -214,8 +218,8 @@ func (client *Client) StatDAVDirectory(ctx context.Context, userID, loginName st
 }
 
 // ListDAVDirectory lists a folder of any size: the folder itself first, then
-// what is directly in it. It leaves out entries that make no sense, but never
-// returns half a folder.
+// what is directly in it. An answer that is not about this folder is an error,
+// because what is missing in a listing would count as deleted.
 func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
 	directory string) ([]DAVEntry, error) {
 	return client.propfind(ctx, userID, loginName, password, directory, "1")
@@ -494,12 +498,22 @@ func (client *Client) parseDAVListing(document io.Reader, davRoot *url.URL, dire
 				root = &item
 				continue
 			}
+			if item.Name != (xml.Name{Space: "DAV:", Local: "response"}) {
+				if err := decoder.Skip(); err != nil {
+					return nil, davReadError(err)
+				}
+				continue
+			}
 			var response davResponse
 			if err := decoder.DecodeElement(&response, &item); err != nil {
 				return nil, davReadError(err)
 			}
-			entry, ok := client.davEntry(response, davRoot, directory)
-			if !ok {
+			entry, err := client.davEntry(response, davRoot, directory)
+			if err != nil {
+				return nil, err
+			}
+			if entry.BadName {
+				entries = append(entries, entry)
 				continue
 			}
 			if _, duplicate := seen[entry.Path]; duplicate {
@@ -529,10 +543,14 @@ func davReadError(err error) error {
 	return err
 }
 
-func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory string) (DAVEntry, bool) {
+func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory string) (DAVEntry, error) {
 	entryPath, err := client.resolveDAVHref(response.Href, davRoot, directory)
+	if errors.Is(err, errDAVName) {
+		name, _ := url.PathUnescape(path.Base(strings.TrimSpace(response.Href)))
+		return DAVEntry{Name: name, BadName: true}, nil
+	}
 	if err != nil {
-		return DAVEntry{}, false
+		return DAVEntry{}, err
 	}
 	entry := DAVEntry{Path: entryPath, Name: path.Base(entryPath), Unreadable: true}
 	for _, propstat := range response.Propstats {
@@ -541,12 +559,12 @@ func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory
 			mergeDAVProperty(&entry, propstat.Prop)
 		}
 	}
-	return entry, true
+	return entry, nil
 }
 
 func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requestedPath string) (string, error) {
 	rawHref = strings.TrimSpace(rawHref)
-	if rawHref == "" || len(rawHref) > 8192 {
+	if rawHref == "" {
 		return "", ErrInvalidResponse
 	}
 	parsed, err := url.Parse(rawHref)
@@ -570,6 +588,9 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 		relative = "/"
 	}
 	canonical, err := NormalizeDAVPath(relative)
+	if errors.Is(err, errDAVName) {
+		return "", err
+	}
 	if err != nil {
 		return "", ErrInvalidResponse
 	}

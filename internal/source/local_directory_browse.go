@@ -58,7 +58,7 @@ func (coordinator *Coordinator) BrowseLocalRootDirectory(ctx context.Context, se
 	if err != nil {
 		return BrowseLocalDirectoryResult{}, fmt.Errorf("%w: local directory path is invalid", ErrInvalidInput)
 	}
-	directories, err := coordinator.localRoots.ListDirectories(rootID, canonicalPath)
+	directories, err := coordinator.localRoots.ListDirectories(ctx, rootID, canonicalPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocalUnsafe) {
 			return BrowseLocalDirectoryResult{}, ErrNotFound

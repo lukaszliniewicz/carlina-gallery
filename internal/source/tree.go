@@ -167,6 +167,9 @@ func (tree *nextcloudTree) List(ctx context.Context, path string) (listing, erro
 	for _, entry := range entries[1:] {
 		item := nextcloudEntry(entry)
 		switch {
+		case entry.BadName:
+			result.skipped.add(skippedName, entry.Name)
+			continue
 		case entry.Unreadable || len(item.ExternalID) > maximumExternalIDBytes || seen[item.ExternalID]:
 			result.leaveOut(skippedUnreadable, entry.Name, entry.Path)
 		case entry.IsCollection:
@@ -220,8 +223,8 @@ func (tree *localTree) Root(context.Context) (found, string, error) {
 	return found{ExternalID: cmp.Or(folder.identity, localPathIdentity(tree.chosen)), Path: tree.chosen}, folder.identity, nil
 }
 
-func (tree *localTree) List(_ context.Context, path string) (listing, error) {
-	entries, err := tree.folder.list(path, false)
+func (tree *localTree) List(ctx context.Context, path string) (listing, error) {
+	entries, err := tree.folder.list(ctx, path, false)
 	if err != nil {
 		return listing{}, err
 	}

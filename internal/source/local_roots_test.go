@@ -3,6 +3,7 @@
 package source
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,7 @@ func openTestFolder(t *testing.T, root, chosen string) *localFolder {
 
 func listTestFolder(t *testing.T, root, directory string) (map[string]LocalEntry, int) {
 	t.Helper()
-	entries, err := openTestFolder(t, root, "/").list(directory, false)
+	entries, err := openTestFolder(t, root, "/").list(t.Context(), directory, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestLocalFolderKeepsToItself(t *testing.T) {
 	if _, err := roots.openFolder("other", "/chosen"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("open a folder that nobody offers = %v", err)
 	}
-	directories, err := roots.ListDirectories("photos", "/chosen")
+	directories, err := roots.ListDirectories(t.Context(), "photos", "/chosen")
 	if err != nil || !slices.Equal(directories, []LocalDirectory{{Name: "inside", Path: "/chosen/inside"}}) {
 		t.Errorf("folders to choose from = %+v, %v", directories, err)
 	}
@@ -149,19 +150,30 @@ func TestLocalFolderDoesNotEnterAnotherDrive(t *testing.T) {
 	t.Parallel()
 	// /proc and /dev are other drives than what they are in.
 	folder := openTestFolder(t, "/", "/")
-	entries, err := folder.list("/", false)
+	entries, err := folder.list(t.Context(), "/", false)
 	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" && entry.Skipped == "other_drive" }) {
 		t.Fatalf("entries %+v, %v", entries, err)
 	}
-	if _, err := folder.list("/proc", false); !errors.Is(err, ErrLocalUnsafe) {
+	if _, err := folder.list(t.Context(), "/proc", false); !errors.Is(err, ErrLocalUnsafe) {
 		t.Fatalf("list another drive = %v", err)
 	}
 	// Somebody can choose one nevertheless.
-	entries, err = folder.list("/", true)
+	entries, err = folder.list(t.Context(), "/", true)
 	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" && entry.IsCollection }) {
 		t.Fatalf("folders to choose from = %+v, %v", entries, err)
 	}
 	openTestFolder(t, "/", "/proc")
+}
+
+func TestLocalFolderStopsWhenNobodyWaits(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeLocalFile(t, "image", root, "photo.jpg")
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if entries, err := openTestFolder(t, root, "/").list(ended, "/", false); entries != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("entries %+v, %v", entries, err)
+	}
 }
 
 func TestLocalFilesAreRecognised(t *testing.T) {

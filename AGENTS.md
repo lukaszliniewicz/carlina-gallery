@@ -32,7 +32,9 @@ These rules are for whoever, or whatever, changes code or runs commands here.
   has allowed it.
 - Image decoding runs in a separate process with limits on time, memory and
   threads.
-- Lists are read in pages. No request may load a whole library into memory.
+- Lists are read in pages. No request may load a whole library into memory. A scan
+  holds one folder of a source at a time, because only a whole folder shows what is
+  missing in it.
 - An applied migration does not change. Add a new one.
 
 ## Style

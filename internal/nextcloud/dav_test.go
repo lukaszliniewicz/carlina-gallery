@@ -132,37 +132,49 @@ func TestListDAVDirectoryKeepsNamesAsTheyAre(t *testing.T) {
 	}
 }
 
-// One entry that makes no sense does not spoil the folder. Nothing outside the
-// folder gets in.
-func TestListDAVDirectoryLeavesOutWhatMakesNoSense(t *testing.T) {
+// One entry that the gallery cannot use does not spoil the folder.
+func TestListDAVDirectoryNamesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	const folder = "/remote.php/dav/files/user/Photos/"
 	entries, err := listDAVPhotos(t, davListing(
 		davListed(folder+"first.jpg", `<oc:fileid>2</oc:fileid>`),
-		davListed("https://attacker.example.com"+folder+"a.jpg", ""),
-		davListed("/remote.php/dav/files/other/Photos/a.jpg", ""),
-		davListed(folder+"nested/a.jpg", ""),
-		davListed(folder+"a%2Fb.jpg", ""),
-		davListed(folder+"%2E%2E", ""),
 		davListed(folder+"%FF.jpg", ""),
-		davListed(folder+strings.Repeat("long", 600), ""),
+		davListed(folder+strings.Repeat("%6Cong", 1500), ""),
 		davListed(folder+"first.jpg", `<oc:fileid>3</oc:fileid>`),
 		`<d:response><d:href>`+folder+`unreadable.jpg</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:propstat></d:response>`,
 		`<d:sync-token>something new</d:sync-token>`,
 		davListed(folder+"odd.jpg", `<oc:fileid>4</oc:fileid><d:getlastmodified>yesterday</d:getlastmodified><d:getcontentlength>-1</d:getcontentlength><d:getcontenttype>;</d:getcontenttype>`),
 	))
-	if err != nil || len(entries) != 4 || entries[0].Path != "/Photos" || !entries[0].IsCollection {
+	if err != nil || len(entries) != 6 || entries[0].Path != "/Photos" || !entries[0].IsCollection {
 		t.Fatalf("entries = %+v, %v", entries, err)
 	}
 	if entries[1].Path != "/Photos/first.jpg" || entries[1].FileID != "2" || entries[1].Unreadable {
 		t.Errorf("the first file = %+v", entries[1])
 	}
-	// It must not look as if it were deleted.
-	if entries[2].Path != "/Photos/unreadable.jpg" || !entries[2].Unreadable {
-		t.Errorf("the file that Nextcloud could not read = %+v", entries[2])
+	for index, name := range []string{"\xff.jpg", strings.Repeat("long", 1500)} {
+		if entry := entries[2+index]; entry != (DAVEntry{Name: name, BadName: true}) {
+			t.Errorf("a file whose name cannot be stored = %+v", entry)
+		}
 	}
-	if odd := entries[3]; odd.Path != "/Photos/odd.jpg" || odd.FileID != "4" || odd.ModifiedAt != nil || odd.ContentLength != nil || odd.MediaType != "" {
+	// It must not look as if it were deleted.
+	if entries[4].Path != "/Photos/unreadable.jpg" || !entries[4].Unreadable {
+		t.Errorf("the file that Nextcloud could not read = %+v", entries[4])
+	}
+	if odd := entries[5]; odd.Path != "/Photos/odd.jpg" || odd.FileID != "4" || odd.ModifiedAt != nil || odd.ContentLength != nil || odd.MediaType != "" {
 		t.Errorf("the file with odd properties = %+v", odd)
+	}
+}
+
+// An answer that speaks of other places may have left out what is in this one.
+func TestListDAVDirectoryRefusesOtherPlaces(t *testing.T) {
+	t.Parallel()
+	const folder = "/remote.php/dav/files/user/Photos/"
+	for _, href := range []string{"https://attacker.example.com" + folder + "a.jpg", "/remote.php/dav/files/other/Photos/a.jpg",
+		folder + "nested/a.jpg", folder + "a%2Fb.jpg", folder + "%2E%2E", folder + "a.jpg?b", ""} {
+		entries, err := listDAVPhotos(t, davListing(davListed(folder+"first.jpg", `<oc:fileid>2</oc:fileid>`), davListed(href, "")))
+		if entries != nil || !errors.Is(err, ErrInvalidResponse) && !errors.Is(err, ErrUnexpectedServer) {
+			t.Errorf("%s: %d entries, %v", href, len(entries), err)
+		}
 	}
 }
 

@@ -2,7 +2,10 @@
 
 package source
 
-import "io"
+import (
+	"context"
+	"io"
+)
 
 // Folders on the server need Linux. Elsewhere the program builds, for work on
 // its other parts.
@@ -10,9 +13,11 @@ type localFolder struct{ identity string }
 
 func openLocalFolder(string, string) (*localFolder, error) { return nil, ErrLocalUnsupported }
 
-func (*localFolder) Close()                                  {}
-func (*localFolder) list(string, bool) ([]LocalEntry, error) { return nil, ErrLocalUnsupported }
-func (*localFolder) open(string) (*localFile, error)         { return nil, ErrLocalUnsupported }
+func (*localFolder) Close() {}
+func (*localFolder) list(context.Context, string, bool) ([]LocalEntry, error) {
+	return nil, ErrLocalUnsupported
+}
+func (*localFolder) open(string) (*localFile, error) { return nil, ErrLocalUnsupported }
 
 type localFile struct {
 	io.ReadCloser
