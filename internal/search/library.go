@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -196,6 +197,9 @@ func (repository *Repository) changeLibrary(ctx context.Context, actor Actor, li
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := access.RequireSession(ctx, transaction, actor.UserID, actor.SessionID); err != nil {
+			return err
+		}
 		if _, err := transaction.Exec(ctx, `SELECT FROM carlina.installation WHERE singleton FOR SHARE`); err != nil {
 			return fmt.Errorf("lock the search models: %w", err)
 		}

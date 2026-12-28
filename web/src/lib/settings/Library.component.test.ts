@@ -48,6 +48,18 @@ describe('what a library lets providers have', () => {
     expect(uploaded.checked).toBe(true);
   });
 
+  it('lets somebody take back what is out of date', async () => {
+    const former = { ...rented, approvals: [{ ...approvals[0], outdated: true }] };
+    const { server, user } = show([former], false, { [`PUT ${consents}/rented`]: { providers: [{ ...rented, approvals: [approvals[0]] }] } });
+    const uploaded = await screen.findByRole<HTMLInputElement>('checkbox', { name: /Uploaded photos/ });
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    expect([uploaded.checked, save.disabled]).toEqual([true, false]);
+    await user.click(uploaded);
+    await user.click(save);
+    await waitFor(() => expect(save.disabled).toBe(true));
+    expect(server.calls(`PUT ${consents}/rented`)[0].body).toEqual({ uploaded: false, source_ids: [] });
+  });
+
   it('asks only once about a provider that also searches', async () => {
     show([google, rented], true);
     expect(await screen.findByText(/It may also describe the photos/)).toBeTruthy();

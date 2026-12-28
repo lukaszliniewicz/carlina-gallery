@@ -5,6 +5,7 @@
   import FolderPicker from './FolderPicker.svelte';
   import LeaveOut from './LeaveOut.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
+  import Consents from './settings/Consents.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
   import { t } from './text';
 
@@ -56,6 +57,12 @@
   let left = false;
   // Only the answer to the newest question counts.
   let latest = 0;
+  /** How often folders have changed. The consents for them are asked for again then. */
+  let changes = $state(0);
+
+  /** Libraries that somebody else manages, and that have folders of this person */
+  const guests = $derived(auth.memberships.filter(({ role, library_id }) =>
+    role === 'contributor' && sources?.some((source) => source.yours && source.library_id === library_id)));
 
   onMount(() => {
     void refresh();
@@ -86,6 +93,11 @@
     if (left) return;
     const busy = sources?.some(({ status }) => status.checking || status.waiting > 0 || !(status.checked_at || status.unavailable));
     timer = setTimeout(refresh, busy ? 2_500 : 15_000);
+  }
+
+  function changed() {
+    changes += 1;
+    void refresh();
   }
 
   const permissionsFor = (source: SourceBinding) =>
@@ -132,7 +144,7 @@
       adding = false;
       startAgain();
       if (onfirst) onfirst();
-      else void refresh();
+      else changed();
     } catch (error) {
       saveProblem = ruleProblem(error) ?? ((error instanceof APIError && t.sources.problems[error.code]) || t.sources.addProblem);
     } finally {
@@ -209,13 +221,16 @@
           permissions={permissionsFor(source)}
           csrfToken={auth.csrf_token}
           severalLibraries={auth.memberships.length > 1}
-          onchanged={refresh}
-          onremoved={() => { sources = (sources ?? []).filter((one) => one.id !== source.id); void refresh(); }}
+          onchanged={changed}
+          onremoved={() => { sources = (sources ?? []).filter((one) => one.id !== source.id); changed(); }}
         />
       {/each}
     </ul>
   {/if}
 </div>
+{#each guests as membership (membership.library_id)}
+  <Consents {membership} own version={changes} />
+{/each}
 
 <style>
   header {

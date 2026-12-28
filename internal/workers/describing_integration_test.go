@@ -101,9 +101,18 @@ func (f *describingFixture) must(err error) {
 	}
 }
 
+func (f *describingFixture) session(userID string) testsupport.Session {
+	f.Helper()
+	if _, known := f.sessions[userID]; !known {
+		f.sessions[userID] = f.SignIn(f, userID)
+	}
+	return f.sessions[userID]
+}
+
 func (f *describingFixture) allow(uploaded bool, sources ...string) {
 	f.Helper()
-	f.must(consents.New(f.pool).Give(f.Context(), consents.Actor{UserID: f.UserID, RequestID: "test"}, f.LibraryID, "home", uploaded, append([]string{}, sources...)))
+	actor := consents.Actor{UserID: f.UserID, SessionID: f.session(f.UserID).SessionID, RequestID: "test"}
+	f.must(consents.New(f.pool).Give(f.Context(), actor, f.LibraryID, "home", uploaded, append([]string{}, sources...)))
 }
 
 // picture gives a photo a preview of one shade, by which the model knows it.
@@ -138,10 +147,7 @@ func (f *describingFixture) order(userID, detail string) string {
 		Writer: queue.Writer{Provider: "home", Model: "model"}}
 	forecast, err := f.entries.Forecast(f.Context(), userID, order)
 	f.must(err)
-	if _, known := f.sessions[userID]; !known {
-		f.sessions[userID] = f.SignIn(f, userID)
-	}
-	id, err := f.entries.Add(f.Context(), queue.Actor(f.sessions[userID]), order, forecast.Photos)
+	id, err := f.entries.Add(f.Context(), queue.Actor(f.session(userID)), order, forecast.Photos)
 	f.must(err)
 	return id
 }

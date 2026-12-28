@@ -11,6 +11,8 @@
 
   const models = $derived(providers.flatMap(({ name, models }) => models.map((model) => ({ id: model.space_id, name, model: model.name }))));
   const wanted = $derived(search.next_space_id || search.space_id);
+  // Also when the only one left has never been chosen, because the former model was removed.
+  const choice = $derived(!!search.next_space_id || models.some(({ id }) => id !== search.space_id));
   const nameOf = (id: string) => models.find((model) => model.id === id)?.name ?? t.ai.former;
 
   async function choose(id: string) {
@@ -27,7 +29,7 @@
   }
 </script>
 
-{#if models.length > 1 || search.next_space_id}
+{#if choice}
   <form class="settings-card settings-form" onsubmit={(event) => { event.preventDefault(); void choose(chosen!); }}>
     <fieldset disabled={busy}>
       <legend>{t.ai.searchTitle}</legend>

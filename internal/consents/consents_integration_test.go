@@ -27,6 +27,7 @@ type fixture struct {
 	consents *consents.Service
 	provider string
 	folder   string
+	sessions map[string]string
 }
 
 func open(t *testing.T) *fixture {
@@ -36,7 +37,7 @@ func open(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	f := &fixture{T: t, Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, consents: consents.New(pool)}
+	f := &fixture{T: t, Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, consents: consents.New(pool), sessions: map[string]string{}}
 	f.AddFolderPhoto(t, testsupport.Original{SHA256: fmt.Sprintf("%064d", 1), Bytes: 10, Width: 10, Height: 10})
 	for _, one := range []struct {
 		into *string
@@ -59,7 +60,10 @@ func (f *fixture) exec(sql string, arguments ...any) {
 }
 
 func (f *fixture) give(userID, provider string, uploaded bool, sources ...string) error {
-	return f.consents.Give(f.Context(), consents.Actor{UserID: userID, RequestID: "test"}, f.LibraryID, provider, uploaded, append([]string{}, sources...))
+	if f.sessions[userID] == "" {
+		f.sessions[userID] = f.SignIn(f, userID).SessionID
+	}
+	return f.consents.Give(f.Context(), consents.Actor{UserID: userID, SessionID: f.sessions[userID], RequestID: "test"}, f.LibraryID, provider, uploaded, append([]string{}, sources...))
 }
 
 // allowed are the parts that the provider may have, "uploads" and "folder".
@@ -165,8 +169,11 @@ func TestOnlyThoseWhoOwnPhotosGiveThemAway(t *testing.T) {
 	if got, want := f.approvals(admin), "uploads allowed true outdated false yours false; folder allowed false outdated false yours false; "; got != want {
 		t.Errorf("approvals for the administrator: %s, want %s", got, want)
 	}
-	if _, err := f.consents.Library(t.Context(), contributor, f.LibraryID, []string{"far"}); !errors.Is(err, consents.ErrForbidden) {
-		t.Errorf("a contributor reads the consents: %v", err)
+	if asked, err := f.consents.Library(t.Context(), contributor, f.LibraryID, []string{"far"}); err != nil || len(asked) != 0 {
+		t.Errorf("a contributor is asked about the photos of others: %+v, %v", asked, err)
+	}
+	if _, err := f.consents.Library(t.Context(), f.AddMember(t, "viewer", "viewer"), f.LibraryID, []string{"far"}); !errors.Is(err, consents.ErrForbidden) {
+		t.Errorf("somebody who only looks reads the consents: %v", err)
 	}
 	// The manager takes back what they decide about. The folder is not theirs.
 	if err := f.give(f.UserID, "far", true, f.folder); err != nil {

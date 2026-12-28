@@ -35,7 +35,7 @@ func (f *fixture) allow(uploaded, folder bool) {
 	if folder {
 		sources = append(sources, f.query(`SELECT source_binding_id::text FROM carlina.source_bindings`))
 	}
-	f.must(consents.New(f.pool).Give(f.Context(), consents.Actor{UserID: f.UserID, RequestID: "test"}, f.LibraryID, "home", uploaded, sources))
+	f.must(consents.New(f.pool).Give(f.Context(), consents.Actor{UserID: f.UserID, SessionID: f.owner.SessionID, RequestID: "test"}, f.LibraryID, "home", uploaded, sources))
 }
 
 func atHome(order *queue.Order) { order.Writer = queue.Writer{Provider: "home", Model: "small"} }

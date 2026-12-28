@@ -297,6 +297,8 @@ export const settingsTexts = {
   /** Which photos a provider outside the gallery may have */
   approvals: {
     title: (library: string) => `Descriptions in ${library}`,
+    ownTitle: (library: string) => `Your folders in ${library} and AI services`,
+    ownHelp: 'It does not belong to the gallery. It gets a smaller copy of the photos, so that people can look for what they show, or have them described.',
     which: (provider: string) => `Which photos may ${provider} have?`,
     help: 'It does not belong to the gallery. It gets a smaller copy of the photos that somebody wants it to describe.',
     uploaded: 'Uploaded photos',

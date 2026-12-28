@@ -30,6 +30,7 @@ type searchFixture struct {
 	lists    *photolist.Repository
 	embedder *EmbeddingWorker
 	pictures []string
+	session  testsupport.Session
 	// meanwhile runs while a picture is at the model.
 	meanwhile func()
 }
@@ -59,7 +60,8 @@ func newSearchFixture(t *testing.T) *searchFixture {
 			InputRecipeKey: model.InputRecipeKey, InputFormatKey: model.InputFormatKey, DefinitionDigest: digestOf("definition"),
 		}})
 	})
-	if err := f.search.SetLibrary(t.Context(), search.Actor{UserID: f.UserID}, f.LibraryID, true); err != nil {
+	f.session = f.SignIn(t, f.UserID)
+	if err := f.search.SetLibrary(t.Context(), search.Actor{UserID: f.UserID, SessionID: f.session.SessionID}, f.LibraryID, true); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -214,8 +216,7 @@ func TestAPhotoWhosePreviewFailedIsFoundOnceItHasOne(t *testing.T) {
 	if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1`, f.UserID); err != nil {
 		t.Fatal(err)
 	}
-	session := f.SignIn(t, f.UserID)
-	if err := f.previews.RetryFailed(t.Context(), settings.Actor{UserID: session.UserID, SessionID: session.SessionID}); err != nil {
+	if err := f.previews.RetryFailed(t.Context(), settings.Actor{UserID: f.UserID, SessionID: f.session.SessionID}); err != nil {
 		t.Fatal(err)
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})

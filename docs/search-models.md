@@ -15,12 +15,13 @@ was taken.
 Only the gallery's own search service, in your own network, needs no more than that. Any
 other model gets nothing until somebody has allowed it for the library: for the photos
 that were uploaded to the gallery, and for each folder. This also lets the same provider
-describe photos, if it can and somebody asks for it. Folders on the server are up to the
-owner of the library, and a Nextcloud is up to the person whose account it is. An
-approval ends when the address or key of the provider changes, or when somebody changes
-the folder. The library then shows that it has to be given again. The text of a search
-also goes to this model, and the text in a smart album does if the library of the album
-has allowed it.
+describe photos, if it can and somebody asks for it. The uploaded photos are up to the
+owner and the managers of the library, folders on the server to its owner alone, and a
+Nextcloud to the person whose account it is. An approval ends when the address or key of
+the provider changes, or when somebody changes the folder. The library then shows that it
+has to be given again. The text of a search also goes to this model while an owner or
+manager of the library lets it have any of the photos, and so does the text in a smart
+album of that library.
 
 The gallery remembers what the model has made of a text until it is restarted, so the model
 is asked once for each. If it does not answer, the page says so instead of showing no photos.

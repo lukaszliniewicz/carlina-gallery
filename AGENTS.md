@@ -31,8 +31,9 @@ These rules are for whoever, or whatever, changes code or runs commands here.
   to its order needs a test against PostgreSQL.
 - Error messages, logs and API answers contain no secrets, file paths, private
   coordinates, job contents or replies from AI services.
-- Photos and their details go to an outside service only after the library's owner
-  has allowed it.
+- Photos and their details go to an outside service only after an owner or manager of
+  the library has allowed it, and those from somebody's Nextcloud only after that
+  person has.
 - Image decoding runs in a separate process with limits on time, memory and
   threads. `launch` in `internal/media` starts it without a network and with no files
   but those of the photo.

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { config, session as signedIn, uuid } from '../../test/fixtures';
 import { session } from '../session.svelte';
@@ -163,6 +163,30 @@ describe('AI providers', () => {
     await waitFor(() => expect(screen.queryByText(/is looking at the photos/)).toBeNull());
     expect(server.calls(`PUT ${path}/search`)[1].body).toEqual({ space_id: uuid(1) });
     expect(present.checked).toBe(true);
+  });
+
+  it('offers the only model that is left after the one for search was removed', async () => {
+    const { server, user } = show([google], { [`PUT ${path}/search`]: { ...search, space_id: uuid(2) } });
+    const only = await screen.findByRole<HTMLInputElement>('radio', { name: /Google Cloud/ });
+    expect(only.checked).toBe(false);
+    await user.click(only);
+    await user.click(screen.getByRole('button', { name: 'Change the model' }));
+    await waitFor(() => expect(screen.queryByRole('radio', { name: /Google Cloud/ })).toBeNull());
+    expect(server.calls(`PUT ${path}/search`)[0].body).toEqual({ space_id: uuid(2) });
+  });
+
+  it('looks again if the model for search could not be loaded', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { server } = show([local, google], { [`GET ${path}/search`]: status(503, { error: { code: 'unavailable', message: '' } }) });
+      expect(await screen.findByRole('heading', { name: 'Google Cloud' })).toBeTruthy();
+      expect(screen.queryByRole('radio')).toBeNull();
+      server.on(`GET ${path}/search`, search);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await screen.findByRole('radio', { name: /Google Cloud/ })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('offers no choice between one model', async () => {

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -82,15 +83,17 @@ const liveSource = `binding.state = 'active' AND binding.authority_revision > 0
 				WHERE credential.connector_account_id = connector.connector_account_id
 				  AND credential.secret_kind = 'app_password' AND credential.state = 'active')))`
 
-// giver joins somebody who may send photos of a library out of the house: an owner or a
-// manager who is a member, being an administrator is not enough.
+// giver joins a member who may send some photos of a library out of the house. Being an
+// administrator is not enough.
 const giver = `carlina.library_memberships AS giver
 	JOIN carlina.users AS person ON person.user_id = giver.user_id AND person.state = 'active'
-	  AND giver.state = 'active' AND giver.role IN ('owner', 'manager')`
+	  AND giver.state = 'active' AND giver.role IN ('owner', 'manager', 'contributor')`
 
-// giverOfSource is true if the giver may also decide about a source: folders on the
-// server belong to the owner of the library, a Nextcloud to the person whose account it
-// is.
+// giverForLibrary is true if the giver decides about the uploaded photos.
+const giverForLibrary = `giver.role IN ('owner', 'manager')`
+
+// giverOfSource is true if the giver decides about a source: folders on the server belong
+// to the owner of the library, a Nextcloud to the person whose account it is.
 const giverOfSource = `(binding.kind = 'local_readonly' AND giver.role = 'owner'
 	OR binding.kind = 'nextcloud_dav' AND EXISTS (
 		SELECT FROM carlina.source_grants AS source_grant
@@ -115,7 +118,8 @@ func Allowed(ctx context.Context, database Querier, providerID string, purpose s
 		SELECT library.library_id::text, '', 0::bigint, 0::bigint, 0::bigint, ''
 		FROM library
 		WHERE NOT external OR EXISTS (
-			SELECT FROM consent WHERE consent.library_id = library.library_id AND consent.source_binding_id IS NULL)
+			SELECT FROM consent AS giver
+			WHERE giver.library_id = library.library_id AND giver.source_binding_id IS NULL AND `+giverForLibrary+`)
 		UNION ALL
 		SELECT library.library_id::text, binding.source_binding_id::text, binding.authority_revision, binding.selection_generation,
 			COALESCE(rules.generation, 0), COALESCE(rules.active_policy_id::text, '')
@@ -135,6 +139,28 @@ func Allowed(ctx context.Context, database Querier, providerID string, purpose s
 		return nil, fmt.Errorf("read what an AI service may have: %w", err)
 	}
 	return parts, nil
+}
+
+// ForSearches returns those of some libraries whose searches a provider may get. One
+// outside the house may have the words that people look for as long as somebody who runs
+// the library lets it have photos. Other folders of a source make no difference to that.
+func ForSearches(ctx context.Context, database Querier, providerID string, libraries []string) ([]string, error) {
+	rows, _ := database.Query(ctx, `
+		SELECT library.library_id::text
+		FROM unnest($2::uuid[]) AS library (library_id)
+		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = $1::uuid
+		WHERE NOT provider.requires_disclosure OR EXISTS (
+			SELECT FROM carlina.consents AS consent
+			JOIN (`+giver+`) ON giver.library_id = consent.library_id AND giver.user_id = consent.given_by
+			LEFT JOIN carlina.source_bindings AS binding ON binding.source_binding_id = consent.source_binding_id
+			WHERE consent.library_id = library.library_id AND consent.provider_id = provider.provider_id
+			  AND consent.provider_config_digest = provider.config_digest AND `+giverForLibrary+`
+			  AND (consent.source_binding_id IS NULL OR `+liveSource+` AND `+giverOfSource+`))`, providerID, libraries)
+	allowed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read whose searches an AI service may have: %w", err)
+	}
+	return allowed, nil
 }
 
 // ForDescriptions returns what the gallery may send to a provider for descriptions at this
@@ -205,7 +231,8 @@ func Approvals(ctx context.Context, database Querier, userID, libraryID, provide
 		), given AS (
 			SELECT source_binding_id FROM carlina.consents WHERE library_id = $2::uuid AND provider_id = $1::uuid
 		)
-		SELECT '' AS source_id, EXISTS (SELECT FROM given WHERE source_binding_id IS NULL), EXISTS (SELECT FROM giver), timestamptz '-infinity' AS added
+		SELECT '' AS source_id, EXISTS (SELECT FROM given WHERE source_binding_id IS NULL),
+			EXISTS (SELECT FROM giver WHERE `+giverForLibrary+`), timestamptz '-infinity' AS added
 		UNION ALL
 		SELECT binding.source_binding_id::text, EXISTS (SELECT FROM given WHERE given.source_binding_id = binding.source_binding_id),
 			EXISTS (SELECT FROM giver WHERE `+giverOfSource+`), binding.created_at
@@ -228,6 +255,7 @@ func Approvals(ctx context.Context, database Querier, userID, libraryID, provide
 // Actor is a signed-in person who decides about photos.
 type Actor struct {
 	UserID    string
+	SessionID string
 	RequestID string
 }
 
@@ -261,14 +289,15 @@ func Give(ctx context.Context, transaction pgx.Tx, actor Actor, libraryID, provi
 			mine = append(mine, one.SourceID)
 		}
 	}
-	if !current[0].Yours || slices.ContainsFunc(sourceIDs, func(id string) bool { return !slices.Contains(mine, id) }) {
+	runs := current[0].Yours
+	if !runs && (uploaded || len(mine) == 0) || slices.ContainsFunc(sourceIDs, func(id string) bool { return !slices.Contains(mine, id) }) {
 		return ErrForbidden
 	}
 	if _, err := transaction.Exec(ctx, `
 		DELETE FROM carlina.consents AS consent
-		WHERE library_id = $1::uuid AND provider_id = $2::uuid AND (source_binding_id IS NULL OR source_binding_id = ANY($3::uuid[])
+		WHERE library_id = $1::uuid AND provider_id = $2::uuid AND (source_binding_id = ANY($3::uuid[]) OR $4 AND (source_binding_id IS NULL
 			OR NOT EXISTS (SELECT FROM carlina.source_bindings AS binding
-				WHERE binding.source_binding_id = consent.source_binding_id AND `+liveSource+`))`, libraryID, providerID, mine); err != nil {
+				WHERE binding.source_binding_id = consent.source_binding_id AND `+liveSource+`)))`, libraryID, providerID, mine, runs); err != nil {
 		return fmt.Errorf("replace what a library allows an AI service: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
@@ -317,15 +346,23 @@ type Provider struct {
 }
 
 // Library returns what a library lets some providers have, for people who manage it.
+// Others who add photos are asked about their own Nextcloud, and here also for the models
+// that search uses, because they do not see the settings of search.
 func (service *Service) Library(ctx context.Context, userID, libraryID string, providers []string) ([]Provider, error) {
 	known := []Provider{}
 	err := pgx.BeginTxFunc(ctx, service.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
-		if err := manages(ctx, transaction, userID, libraryID); err != nil {
+		all, err := manages(ctx, transaction, userID, libraryID)
+		if err != nil {
 			return err
 		}
 		rows, _ := transaction.Query(ctx, `
-			SELECT provider_id::text, provider_key, display_name FROM carlina.embedding_provider_profiles
-			WHERE provider_key = ANY($1::text[]) AND requires_disclosure AND state <> 'disabled' ORDER BY display_name, provider_key`, providers)
+			SELECT provider_id::text, provider_key, display_name FROM carlina.embedding_provider_profiles AS provider
+			WHERE requires_disclosure AND state <> 'disabled' AND (provider_key = ANY($1::text[]) OR NOT $2 AND EXISTS (
+				SELECT FROM carlina.library_search AS setting
+				CROSS JOIN carlina.installation AS installation
+				JOIN carlina.embedding_spaces AS space ON space.space_id IN (installation.search_space_id, installation.next_search_space_id)
+				WHERE setting.library_id = $3::uuid AND setting.enabled AND space.provider_id = provider.provider_id AND space.state <> 'retired'))
+			ORDER BY display_name, provider_key`, providers, all, libraryID)
 		var ids []string
 		var id string
 		var provider Provider
@@ -341,34 +378,46 @@ func (service *Service) Library(ctx context.Context, userID, libraryID string, p
 				source.ProcessingEmbedding, source.ProcessingVisualAnalysis); err != nil {
 				return err
 			}
+			if !all {
+				known[index].Approvals = slices.DeleteFunc(known[index].Approvals, func(one Approval) bool { return !one.Yours })
+			}
 		}
+		known = slices.DeleteFunc(known, func(one Provider) bool { return len(one.Approvals) == 0 })
 		return nil
 	})
 	return known, err
 }
 
-func manages(ctx context.Context, transaction pgx.Tx, userID, libraryID string) error {
+// manages says whether somebody manages a library or the gallery. The error is
+// ErrForbidden for those who do not even add photos to the library.
+func manages(ctx context.Context, transaction pgx.Tx, userID, libraryID string) (bool, error) {
 	if !uuidPattern.MatchString(libraryID) {
-		return ErrInvalid
+		return false, ErrInvalid
 	}
-	found, err := transaction.Exec(ctx, `
-		SELECT FROM carlina.users AS person WHERE user_id = $1::uuid AND state = 'active' AND (system_role = 'admin' OR EXISTS (
-			SELECT FROM carlina.library_memberships AS member
-			WHERE member.user_id = person.user_id AND member.library_id = $2::uuid AND member.state = 'active' AND member.role IN ('owner', 'manager')))`,
-		userID, libraryID)
+	var all bool
+	err := transaction.QueryRow(ctx, `
+		SELECT person.system_role = 'admin' OR member.role <> 'contributor'
+		FROM carlina.users AS person
+		LEFT JOIN carlina.library_memberships AS member
+		  ON member.user_id = person.user_id AND member.library_id = $2::uuid AND member.state = 'active'
+		WHERE person.user_id = $1::uuid AND person.state = 'active'
+		  AND (person.system_role = 'admin' OR member.role IN ('owner', 'manager', 'contributor'))`, userID, libraryID).Scan(&all)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrForbidden
+	}
 	if err != nil {
-		return fmt.Errorf("check who manages a library: %w", err)
+		return false, fmt.Errorf("check who manages a library: %w", err)
 	}
-	if found.RowsAffected() == 0 {
-		return ErrForbidden
-	}
-	return nil
+	return all, nil
 }
 
 // Give is Give for a provider by its key.
 func (service *Service) Give(ctx context.Context, actor Actor, libraryID, provider string, uploaded bool, sourceIDs []string) error {
 	return pgx.BeginFunc(ctx, service.pool, func(transaction pgx.Tx) error {
-		if err := manages(ctx, transaction, actor.UserID, libraryID); err != nil {
+		if err := access.RequireSession(ctx, transaction, actor.UserID, actor.SessionID); err != nil {
+			return err
+		}
+		if _, err := manages(ctx, transaction, actor.UserID, libraryID); err != nil {
 			return err
 		}
 		var id string

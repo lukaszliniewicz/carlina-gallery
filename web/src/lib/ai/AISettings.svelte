@@ -24,7 +24,7 @@
   onMount(() => {
     void load();
     const timer = setInterval(() => {
-      if (search?.next_space_id && document.visibilityState !== 'hidden') void loadSearch();
+      if (known && (!search || search.next_space_id) && document.visibilityState !== 'hidden') void loadSearch();
     }, 10_000);
     return () => clearInterval(timer);
   });
@@ -45,7 +45,7 @@
       const current = await searchModels();
       if (before === changes) search = current;
     } catch {
-      // The providers can be changed without it. The next look may succeed.
+      // The providers can be changed without it. The next look follows in a moment.
     }
   }
 

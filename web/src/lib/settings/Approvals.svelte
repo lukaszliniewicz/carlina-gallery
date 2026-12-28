@@ -17,8 +17,8 @@
   let busy = $state(false);
 
   const ticked = $derived(chosen ?? approvals.filter((one) => one.yours && (one.allowed || one.outdated)).map((one) => one.source_id));
-  /** Whether saving would change something, or confirm what is out of date */
-  const unsaved = $derived(approvals.some((one) => one.yours && one.allowed !== ticked.includes(one.source_id)));
+  /** Whether saving would change something, or confirm or take back what is out of date */
+  const unsaved = $derived(approvals.some((one) => one.yours && (one.outdated || one.allowed !== ticked.includes(one.source_id))));
 
   $effect(() => {
     // The rest of the form works without the names.

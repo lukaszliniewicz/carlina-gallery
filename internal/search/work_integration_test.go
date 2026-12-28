@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -80,7 +81,7 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 			change{"uploaded photo in the trash", 0, external, force(trash, asset(0)), ErrNotPermitted},
 			change{"photo of a source in the trash", 1, external, force(trash, asset(1)), ErrNotPermitted},
 			change{"search switched off", 0, external, func(t *testing.T, f *searchFixture) {
-				if err := f.repository.SetLibrary(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, false); err != nil {
+				if err := f.repository.SetLibrary(t.Context(), f.actor(t, f.UserID), f.LibraryID, false); err != nil {
 					t.Fatal(err)
 				}
 			}, ErrNotPermitted},
@@ -114,12 +115,14 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 		change{"the provider is outside the house after all", 0, false,
 			provider(func(changed *ProviderDefinition) { changed.RequiresDisclosure = true }), ErrProviderConfigChanged},
 		change{"approval taken back", 0, true, func(t *testing.T, f *searchFixture) {
-			if err := f.repository.Allow(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, f.space.ID, false, []string{}); err != nil {
+			if err := f.repository.Allow(t.Context(), f.actor(t, f.UserID), f.LibraryID, f.space.ID, false, []string{}); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrNotPermitted},
 		change{"who allowed the source is disabled", 1, true, set(disable, manager), ErrNotPermitted},
-		change{"who allowed the source is no longer a manager", 1, true, set(`
+		change{"who allowed the source only looks now", 1, true, set(demote, manager), ErrNotPermitted},
+		// The manager was the last one who allowed the uploaded photos as well.
+		change{"who allowed the uploaded photos is no longer a manager", 0, true, set(`
 			UPDATE carlina.library_memberships SET role = 'contributor' WHERE user_id = $1::uuid`, manager), ErrNotPermitted},
 	)
 	for _, change := range changes {
@@ -212,7 +215,7 @@ func TestAResultWaitsForAChange(t *testing.T) {
 
 func TestAnExternalModelGetsOnlyWhatWasAllowed(t *testing.T) {
 	f := newSearchFixture(t, true)
-	owner, manager := Actor{UserID: f.UserID}, Actor{UserID: f.nextcloud.SourceOwnerID}
+	owner, manager := f.actor(t, f.UserID), f.actor(t, f.nextcloud.SourceOwnerID)
 	allow := func(actor Actor, uploaded bool, sources ...string) error {
 		return f.repository.Allow(t.Context(), actor, f.LibraryID, f.space.ID, uploaded, append([]string{}, sources...))
 	}
@@ -230,8 +233,8 @@ func TestAnExternalModelGetsOnlyWhatWasAllowed(t *testing.T) {
 	admin := f.member(t, "admin", "")
 	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, admin)
 	for name, err := range map[string]error{
-		"an administrator who is no member":       allow(Actor{UserID: admin}, true),
-		"a contributor":                           allow(Actor{UserID: f.member(t, "contributor", "contributor")}, true),
+		"an administrator who is no member":       allow(f.actor(t, admin), true),
+		"a contributor":                           allow(f.actor(t, f.member(t, "contributor", "contributor")), true),
 		"the owner, for somebody's Nextcloud":     allow(owner, true, f.nextcloud.SourceGrantID),
 		"the owner, for an unknown source":        allow(owner, true, "00000000-0000-4000-8000-000000000001"),
 		"the manager, for a folder on the server": allow(manager, false, f.localFolder(t)),
@@ -281,6 +284,63 @@ func TestAnExternalModelGetsOnlyWhatWasAllowed(t *testing.T) {
 }
 
 // localFolder is a source on the server without photos.
+// Somebody who may only add photos to a library decides about their own Nextcloud, as
+// nobody else can. The rest of the library, and its searches, are not theirs to give.
+func TestWhoAddsPhotosDecidesAboutTheirNextcloud(t *testing.T) {
+	f := newSearchFixture(t, true)
+	owner, folder := f.nextcloud.SourceOwnerID, f.nextcloud.SourceGrantID
+	f.exec(t, `UPDATE carlina.library_memberships SET role = 'contributor' WHERE user_id = $1::uuid`, owner)
+	service := consents.New(f.pool)
+	give := func(uploaded bool, folders ...string) error {
+		return service.Give(t.Context(), consents.Actor{UserID: owner, SessionID: f.actor(t, owner).SessionID}, f.LibraryID, "first", uploaded, append([]string{}, folders...))
+	}
+	asked := func(want ...consents.Approval) {
+		t.Helper()
+		providers, err := service.Library(t.Context(), owner, f.LibraryID, []string{})
+		if err != nil || len(want) != len(providers) || len(want) != 0 && !slices.Equal(providers[0].Approvals, want) {
+			t.Fatalf("asked about %+v, %v, want %+v", providers, err, want)
+		}
+	}
+	asked(consents.Approval{SourceID: folder, Yours: true})
+	if err := give(true, folder); !errors.Is(err, consents.ErrForbidden) {
+		t.Fatalf("they gave the photos of others: %v", err)
+	}
+	if err := give(false, folder); err != nil {
+		t.Fatal(err)
+	}
+	f.missing(t, f.space, 1)
+	asked(consents.Approval{SourceID: folder, Allowed: true, Yours: true})
+	if models := f.models(t); models.Progress != (Progress{Waiting: 1}) {
+		t.Fatalf("models = %+v", models)
+	}
+
+	// The owner answers for the rest, and neither of them changes the answer of the other.
+	if err := f.repository.Allow(t.Context(), f.actor(t, f.UserID), f.LibraryID, f.space.ID, true, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	f.missing(t, f.space, 0, 1)
+	if err := give(false); err != nil {
+		t.Fatal(err)
+	}
+	f.missing(t, f.space, 0)
+
+	// A session that ends while the request is on the way decides nothing.
+	f.exec(t, `UPDATE carlina.sessions SET revoked_at = now(), revocation_reason = 'test' WHERE user_id = $1::uuid`, owner)
+	if err := give(false, folder); !errors.Is(err, access.ErrSignedOut) {
+		t.Errorf("after signing out: %v", err)
+	}
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, owner), f.LibraryID, false); !errors.Is(err, access.ErrSignedOut) {
+		t.Errorf("search switched after signing out: %v", err)
+	}
+	f.missing(t, f.space, 0)
+
+	// A library without search has no question to ask.
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, f.UserID), f.LibraryID, false); err != nil {
+		t.Fatal(err)
+	}
+	asked()
+}
+
 func (f *searchFixture) localFolder(t *testing.T) string {
 	t.Helper()
 	var sourceID string
@@ -381,7 +441,7 @@ func TestAFailedPhotoGetsAFewMoreChances(t *testing.T) {
 	fail(false)
 	later()
 	f.missing(t, f.space, 1)
-	if err := f.repository.RetryFailed(t.Context(), Actor{UserID: f.UserID}, f.LibraryID); err != nil {
+	if err := f.repository.RetryFailed(t.Context(), f.actor(t, f.UserID), f.LibraryID); err != nil {
 		t.Fatal(err)
 	}
 	f.missing(t, f.space, 0, 1)
@@ -475,7 +535,7 @@ func TestLibrarySettings(t *testing.T) {
 	if _, err := f.repository.Library(t.Context(), viewer, f.LibraryID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a viewer reads the settings: %v", err)
 	}
-	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: viewer}, f.LibraryID, false); !errors.Is(err, ErrForbidden) {
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, viewer), f.LibraryID, false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a viewer changes the settings: %v", err)
 	}
 	f.exec(t, `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = $1::uuid`, f.UserID)
@@ -484,7 +544,7 @@ func TestLibrarySettings(t *testing.T) {
 	if err != nil || !status.Enabled || !status.Paused {
 		t.Fatalf("status after the owner left = %+v, %v", status, err)
 	}
-	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: manager}, f.LibraryID, true); err != nil {
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, manager), f.LibraryID, true); err != nil {
 		t.Fatal(err)
 	}
 	status, err = f.repository.Library(t.Context(), manager, f.LibraryID)
