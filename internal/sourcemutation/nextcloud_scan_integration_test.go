@@ -21,9 +21,9 @@ import (
 type folder struct {
 	files   []nextcloud.DAVEntry
 	changes int
-	// listing, if set, is called while the folder is listed, and after when the answer
-	// is known.
-	listing, after func()
+	// listing, if set, is called once while the folder is listed. The answer is from
+	// before that.
+	listing func()
 	// trash is what is in the trash, and trashErr why nobody can tell.
 	trash    []nextcloud.DAVTrashEntry
 	trashErr error
@@ -38,15 +38,11 @@ func (folder *folder) StatDAVDirectory(context.Context, string, string, []byte, 
 }
 
 func (folder *folder) ListDAVDirectory(ctx context.Context, _, _ string, _ []byte, _ string) ([]nextcloud.DAVEntry, error) {
-	if folder.listing != nil {
-		folder.listing()
-		folder.listing = nil
-	}
 	self, err := folder.StatDAVDirectory(ctx, "", "", nil, "")
 	answer := append([]nextcloud.DAVEntry{self}, folder.files...)
-	if folder.after != nil {
-		folder.after()
-		folder.after = nil
+	if listing := folder.listing; listing != nil {
+		folder.listing = nil
+		listing()
 	}
 	return answer, err
 }
@@ -252,6 +248,25 @@ func TestARestoreDoesNotHideANewerFileForGood(t *testing.T) {
 	newer("after the next scan", "active")
 }
 
+// The restore is done while a scan reads the folder, so the photo is not in what the
+// scan has read. It stays, because the next scan finds it.
+func TestAScanFromBeforeARestoreDoesNotHideThePhoto(t *testing.T) {
+	photo := openScannedPhoto(t)
+	const restored = "active active active /Photos/a.jpg 11 completed"
+	photo.folder.listing = func() {
+		photo.Restore(photo.coordinator)
+		photo.assert(t, "the restore", restored)
+		photo.folder.files = []nextcloud.DAVEntry{file("remote-file-17", "/Photos/a.jpg", "a.jpg", 11)}
+		photo.folder.changes++
+	}
+	photo.scan(t)
+	photo.assert(t, "a scan from before the restore", restored)
+	photo.scanAgain(t)
+	photo.assert(t, "the next scan", restored)
+	photo.scan(t)
+	photo.assert(t, "a scan after the file was deleted", "active missing active /Photos/a.jpg 11 completed")
+}
+
 // The photo is given up while a scan reads the folder. What it reads can be from
 // before the photo went to the trash, so only the next listing counts.
 func TestAListingFromBeforeProvesNothing(t *testing.T) {
@@ -266,8 +281,8 @@ func TestAListingFromBeforeProvesNothing(t *testing.T) {
 			photo := openScannedPhoto(t)
 			found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
 			photo.scan(t)
-			photo.folder.listing = func() { photo.GiveUpRestore(t.Context(), t) }
-			photo.folder.after = func() {
+			photo.folder.listing = func() {
+				photo.GiveUpRestore(t.Context(), t)
 				if test.left {
 					photo.folder.files = nil
 				}
