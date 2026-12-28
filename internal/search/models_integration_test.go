@@ -182,7 +182,7 @@ func TestTheChoiceFollowsTheProviders(t *testing.T) {
 	f := newSearchFixture(t, false)
 	first, second := f.space, f.connect(t, "second", false)
 	choice := func(spaceID string) error {
-		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return f.repository.ChooseModelTx(t.Context(), tx, spaceID) })
+		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return f.repository.ChooseModelTx(t.Context(), tx, Actor{}, spaceID) })
 	}
 
 	// Choosing the present model takes the change back.

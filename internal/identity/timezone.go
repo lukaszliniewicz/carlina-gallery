@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
@@ -30,7 +31,7 @@ const timeZoneNames = `
 
 func (repository *Repository) TimeZone(ctx context.Context, session Session, libraryID string) (zone TimeZone, err error) {
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if zone.Name, err = repository.ownTimeZone(ctx, transaction, session, libraryID, false); err != nil {
+		if _, zone.Name, err = repository.ownTimeZone(ctx, transaction, session, libraryID, false); err != nil {
 			return err
 		}
 		rows, err := transaction.Query(ctx, timeZoneNames+` ORDER BY name`)
@@ -53,7 +54,8 @@ var ErrDatesLater = errors.New("the time zone is saved, and the dates of photos 
 // dates are what a clock showed, and stay.
 func (repository *Repository) SetTimeZone(ctx context.Context, session Session, libraryID, name, requestID string) error {
 	if err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if _, err := repository.ownTimeZone(ctx, transaction, session, libraryID, true); err != nil {
+		library, before, err := repository.ownTimeZone(ctx, transaction, session, libraryID, true)
+		if err != nil {
 			return err
 		}
 		command, err := transaction.Exec(ctx, `
@@ -63,6 +65,11 @@ func (repository *Repository) SetTimeZone(ctx context.Context, session Session, 
 		}
 		if command.RowsAffected() == 0 {
 			return ErrInvalidInput
+		}
+		if err := changelog.LogSetting(ctx, transaction, session.User.ID, session.ID, changelog.SettingChange{
+			Of: changelog.TimeZone, ID: libraryID, Name: library, Before: before, After: name,
+		}); err != nil {
+			return err
 		}
 		return insertAudit(ctx, transaction, session.User.ID, session.ID, "library.time_zone_changed", "library", libraryID,
 			"success", requestID, map[string]any{"time_zone": name})
@@ -76,31 +83,32 @@ func (repository *Repository) SetTimeZone(ctx context.Context, session Session, 
 	return nil
 }
 
-// ownTimeZone returns the zone if the library belongs to the person. If it is to change,
-// the library is locked before the membership, as when somebody changes its members.
-func (repository *Repository) ownTimeZone(ctx context.Context, transaction pgx.Tx, session Session, libraryID string, toChange bool) (name string, err error) {
+// ownTimeZone returns the zone and the name of a library that belongs to the person. If the
+// zone is to change, the library is locked before the membership, as when somebody changes
+// its members.
+func (repository *Repository) ownTimeZone(ctx context.Context, transaction pgx.Tx, session Session, libraryID string, toChange bool) (library, zone string, err error) {
 	if !uuidPattern.MatchString(libraryID) {
-		return "", ErrForbidden
+		return "", "", ErrForbidden
 	}
 	if _, err := loadUserForSession(ctx, transaction, session.ID, session.User.ID, repository.now().UTC()); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if toChange {
 		if _, err := transaction.Exec(ctx, `SELECT FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE`, libraryID); err != nil {
-			return "", fmt.Errorf("lock a library to change its time zone: %w", err)
+			return "", "", fmt.Errorf("lock a library to change its time zone: %w", err)
 		}
 	}
 	err = transaction.QueryRow(ctx, `
-		SELECT library.time_zone FROM carlina.libraries AS library
+		SELECT library.name, library.time_zone FROM carlina.libraries AS library
 		JOIN carlina.library_memberships AS membership ON membership.library_id = library.library_id
 		WHERE library.library_id = $1::uuid AND membership.user_id = $2::uuid
 		  AND membership.state = 'active' AND membership.role = 'owner'
-		FOR SHARE OF membership`, libraryID, session.User.ID).Scan(&name)
+		FOR SHARE OF membership`, libraryID, session.User.ID).Scan(&library, &zone)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrForbidden
+		return "", "", ErrForbidden
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the time zone of a library: %w", err)
+		return "", "", fmt.Errorf("read the time zone of a library: %w", err)
 	}
-	return name, nil
+	return library, zone, nil
 }

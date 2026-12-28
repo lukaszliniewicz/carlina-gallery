@@ -11,6 +11,20 @@ import (
 
 // Kinds of settings, which an entry names.
 const (
+	// The settings of the whole gallery have the name of their topic.
+	Importing   = "importing"
+	Previews    = "previews"
+	Faces       = "faces"
+	Map         = "map"
+	Nextcloud   = "nextcloud"
+	SearchModel = "search_model"
+
+	// Library is its name.
+	Library  = "library"
+	TimeZone = "time_zone"
+	Search   = "search"
+	Member   = "member"
+
 	Folder = "folder"
 	Rules  = "rules"
 )
@@ -24,6 +38,8 @@ type SettingChange struct {
 	// Before and After are what it takes to put it back, or nil for something that is
 	// not there.
 	Before, After any
+	// ForGood says that there is no way back.
+	ForGood bool
 }
 
 // SettingStep takes the change of a setting back.
@@ -71,6 +87,9 @@ func LogSetting(ctx context.Context, transaction pgx.Tx, userID, sessionID strin
 		VALUES ($1::uuid, $2::uuid, $3, $4, 0, '{}') RETURNING change_id::text`, sessionID, userID, Setting,
 		map[string]string{"what": what, "of": setting.Of, "name": setting.Name}).Scan(&changeID); err != nil {
 		return fmt.Errorf("log a setting: %w", err)
+	}
+	if setting.ForGood {
+		return nil
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO carlina.change_log_undo (change_id, photos, change) VALUES ($1::uuid, '{}', $2)`,
 		changeID, SettingStep{Of: setting.Of, ID: setting.ID, Before: before, After: after}); err != nil {

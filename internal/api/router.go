@@ -33,6 +33,7 @@ import (
 type Dependencies struct {
 	Config             config.Config
 	Readiness          readiness.Provider
+	Settings           SettingRecords
 	MapSettings        MapSettings
 	Identity           identity.Service
 	FirstAdministrator FirstAdministratorService

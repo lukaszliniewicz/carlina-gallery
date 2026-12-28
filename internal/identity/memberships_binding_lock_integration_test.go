@@ -4,6 +4,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 		{
 			name: "membership revocation",
 			revoke: func(revocationContext context.Context, targetUserID string) error {
-				return repository.RevokeMembership(revocationContext, adminID, libraryID, targetUserID,
+				return repository.RevokeMembership(revocationContext, Session{User: User{ID: adminID}}, libraryID, targetUserID,
 					"binding-lock-membership-"+suffix)
 			},
 			verify: assertBindingLockMembershipRevocation,
@@ -46,6 +47,11 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := insertBindingLockRevocationTarget(t, ctx, pool, libraryID, suffix+"."+test.name)
+			// Nobody but the member could connect the folders again, so no program may do this.
+			program := Session{User: User{ID: adminID}, Program: &Program{}}
+			if err := repository.RevokeMembership(ctx, program, libraryID, fixture.TargetUserID, "by-a-program"); !errors.Is(err, ErrOwnFolders) {
+				t.Fatalf("a program takes the folders of a member away: %v", err)
+			}
 			publication, err := pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)

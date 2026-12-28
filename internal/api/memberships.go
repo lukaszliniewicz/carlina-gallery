@@ -33,7 +33,7 @@ func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependenci
 	mux.HandleFunc("PUT /api/v1/admin/libraries/{libraryID}/members/{userID}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) || !mayChangeAccess(writer, request, session) {
 			return
 		}
 		if dependencies.Admin == nil {
@@ -44,7 +44,7 @@ func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependenci
 		if !decodeIdentityJSON(writer, request, &body) {
 			return
 		}
-		membership, err := dependencies.Admin.SetMembership(request.Context(), session.User.ID,
+		membership, err := dependencies.Admin.SetMembership(request.Context(), session,
 			request.PathValue("libraryID"), request.PathValue("userID"), identity.SetMembershipInput{
 				Role: body.Role, LocationPrecision: body.LocationPrecision,
 			}, requestID(request))
@@ -58,20 +58,29 @@ func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependenci
 	mux.HandleFunc("DELETE /api/v1/admin/libraries/{libraryID}/members/{userID}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) || !mayChangeAccess(writer, request, session) {
 			return
 		}
 		if dependencies.Admin == nil {
 			writeError(writer, request, http.StatusServiceUnavailable, "administration_unavailable", "membership administration is not configured")
 			return
 		}
-		if err := dependencies.Admin.RevokeMembership(request.Context(), session.User.ID,
+		if err := dependencies.Admin.RevokeMembership(request.Context(), session,
 			request.PathValue("libraryID"), request.PathValue("userID"), requestID(request)); err != nil {
 			writeIdentityServiceError(writer, request, dependencies, "revoke library membership", err)
 			return
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// mayChangeAccess keeps programs away from what their own person may see and do.
+func mayChangeAccess(writer http.ResponseWriter, request *http.Request, session identity.Session) bool {
+	if session.Program != nil && request.PathValue("userID") == session.User.ID {
+		writeError(writer, request, http.StatusForbidden, "not_for_programs", "a program cannot change what its own person may see")
+		return false
+	}
+	return true
 }
 
 func registerLibraryRoutes(mux *routes, dependencies Dependencies) {

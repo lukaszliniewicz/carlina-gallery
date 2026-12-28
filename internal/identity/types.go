@@ -99,8 +99,8 @@ type SetMembershipInput struct {
 // ordinary browser identity contract.
 type AdministrationService interface {
 	ListLibraryDirectory(context.Context, string) ([]LibraryDirectory, error)
-	SetMembership(context.Context, string, string, string, SetMembershipInput, string) (Membership, error)
-	RevokeMembership(context.Context, string, string, string, string) error
+	SetMembership(ctx context.Context, session Session, libraryID, userID string, input SetMembershipInput, requestID string) (Membership, error)
+	RevokeMembership(ctx context.Context, session Session, libraryID, userID, requestID string) error
 	CreateLibrary(ctx context.Context, session Session, name, ownerID, requestID string) (id string, err error)
 	RenameLibrary(ctx context.Context, session Session, libraryID, name, requestID string) error
 }

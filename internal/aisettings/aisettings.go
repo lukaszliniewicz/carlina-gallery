@@ -389,7 +389,7 @@ func (service *Service) SearchModels(ctx context.Context) (search.SearchModels, 
 // ChooseSearchModel makes a connected model the one for search in all libraries.
 func (service *Service) ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error) {
 	err := service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, saved []byte) (any, error) {
-		return json.RawMessage(saved), service.search.ChooseModelTx(ctx, transaction, spaceID)
+		return json.RawMessage(saved), service.search.ChooseModelTx(ctx, transaction, search.Actor(actor), spaceID)
 	})
 	switch {
 	case errors.Is(err, search.ErrInvalidInput):

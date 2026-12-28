@@ -101,14 +101,14 @@ func (administration *stubAdministration) ListLibraryDirectory(context.Context, 
 	return administration.directories, nil
 }
 
-func (administration *stubAdministration) SetMembership(_ context.Context, _, libraryID, _ string,
+func (administration *stubAdministration) SetMembership(_ context.Context, _ identity.Session, libraryID, _ string,
 	input identity.SetMembershipInput, _ string) (identity.Membership, error) {
 	administration.setCalls++
 	administration.input = input
 	return identity.Membership{LibraryID: libraryID, Role: input.Role, LocationPrecision: input.LocationPrecision}, nil
 }
 
-func (administration *stubAdministration) RevokeMembership(context.Context, string, string, string, string) error {
+func (administration *stubAdministration) RevokeMembership(context.Context, identity.Session, string, string, string) error {
 	administration.revokeCalls++
 	return nil
 }

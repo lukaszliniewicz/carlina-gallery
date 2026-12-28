@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
@@ -33,7 +34,7 @@ func lockModelsTx(ctx context.Context, transaction pgx.Tx) error {
 
 // ChooseModelTx makes a connected model the one for search. If another one
 // answers searches now, that goes on until the new one knows all photos.
-func (repository *Repository) ChooseModelTx(ctx context.Context, transaction pgx.Tx, spaceID string) error {
+func (repository *Repository) ChooseModelTx(ctx context.Context, transaction pgx.Tx, actor Actor, spaceID string) error {
 	if !uuidPattern.MatchString(spaceID) {
 		return ErrInvalidInput
 	}
@@ -46,6 +47,17 @@ func (repository *Repository) ChooseModelTx(ctx context.Context, transaction pgx
 	}
 	if len(chosen) == 0 {
 		return ErrNotFound
+	}
+	var before string
+	if err := transaction.QueryRow(ctx, `
+		SELECT COALESCE(next_search_space_id, search_space_id)::text FROM carlina.installation
+		WHERE singleton AND COALESCE(next_search_space_id, search_space_id) IS NOT NULL`).Scan(&before); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read the search model: %w", err)
+	}
+	if err := changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{
+		Of: changelog.SearchModel, Name: chosen[0].DisplayName, Before: before, After: chosen[0].ID, ForGood: before == "",
+	}); err != nil {
+		return err
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.installation SET next_search_space_id = NULLIF($1::uuid, search_space_id) WHERE singleton`, spaceID); err != nil {

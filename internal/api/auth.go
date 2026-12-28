@@ -327,6 +327,8 @@ func writeIdentityServiceError(writer http.ResponseWriter, request *http.Request
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
 	case errors.Is(err, identity.ErrForbidden):
 		writeError(writer, request, http.StatusForbidden, "operation_forbidden", "the operation is not permitted")
+	case errors.Is(err, identity.ErrOwnFolders):
+		writeError(writer, request, http.StatusForbidden, "not_for_programs", identity.ErrOwnFolders.Error())
 	case errors.Is(err, identity.ErrConflict):
 		writeError(writer, request, http.StatusConflict, "identity_conflict", "the requested identity state conflicts with an existing record")
 	default:

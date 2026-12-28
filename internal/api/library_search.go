@@ -72,7 +72,7 @@ func changeLibrarySearch(writer http.ResponseWriter, request *http.Request, depe
 	if input != nil && !decodeIdentityJSONWithLimit(writer, request, input, maximumLibrarySearchBodyBytes) {
 		return
 	}
-	if err := change(search.Actor{UserID: session.User.ID, RequestID: requestID(request)}, request.PathValue("libraryID")); err != nil {
+	if err := change(search.Actor{UserID: session.User.ID, SessionID: session.ID, RequestID: requestID(request)}, request.PathValue("libraryID")); err != nil {
 		writeLibrarySearchError(writer, request, dependencies, err)
 		return
 	}
