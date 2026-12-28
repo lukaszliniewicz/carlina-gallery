@@ -378,6 +378,9 @@ type NextcloudUploadDestination struct {
 	Kind        string `json:"kind"`
 	LibraryID   string `json:"library_id"`
 	LibraryName string `json:"library_name"`
+	// The chosen folder. Both are empty before the first scan.
+	FolderID   string `json:"-"`
+	FolderName string `json:"-"`
 }
 
 // NextcloudUploadTargetInput is the untrusted, root-relative location chosen
@@ -471,6 +474,7 @@ type NextcloudUploadReconcileResult struct {
 // The upload package receives this internal coordinator contract directly.
 type NextcloudUploadAuthority interface {
 	ListNextcloudUploadDestinations(context.Context, identity.Session) ([]NextcloudUploadDestination, error)
+	NextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error)
 	ResolveNextcloudUploadTarget(context.Context, identity.Session, NextcloudUploadTargetInput) (NextcloudUploadTarget, error)
 	PublishNextcloudUpload(context.Context, identity.Session, NextcloudUploadTarget, NextcloudUploadPublishRequest) (VerifiedNextcloudUploadObject, error)
 	ReconcileUploadedNextcloudObject(context.Context, identity.Session, NextcloudUploadTarget, VerifiedNextcloudUploadObject, string) (NextcloudUploadReconcileResult, error)

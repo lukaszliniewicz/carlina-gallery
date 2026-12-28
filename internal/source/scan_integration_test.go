@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -660,6 +661,34 @@ func TestADriveOnWhichEverythingWasEdited(t *testing.T) {
 	g.wantAvailable(t, g.nextcloud)
 	g.wantIdentities(t, "connected again", first)
 	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a with a description"})
+}
+
+// A person uploads into a folder that the gallery shows, and not to a path.
+func TestAFolderOfTheGalleryTakesUploads(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.save(t, "cloud:trip/day/b.jpg", "b", 1)
+	g.scan(t)
+	destinations, err := g.sources.ListNextcloudUploadDestinations(t.Context(), g.session)
+	if err != nil || len(destinations) != 1 || destinations[0].FolderName != path.Base(cloudFolder) {
+		t.Fatalf("the places for uploads are %+v, %v", destinations, err)
+	}
+	for folder, below := range map[string]string{cloudFolder: "/", cloudFolder + "/trip": "/trip", cloudFolder + "/trip/day": "/trip/day"} {
+		var id string
+		if err := g.pool.QueryRow(t.Context(), `SELECT folder_id::text FROM carlina.source_folders WHERE path = $1`, folder).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if (id == destinations[0].FolderID) != (folder == cloudFolder) {
+			t.Fatalf("%s is %s, and the chosen folder is %s", folder, id, destinations[0].FolderID)
+		}
+		target, err := g.sources.NextcloudUploadFolder(t.Context(), g.library, id)
+		if want := (source.NextcloudUploadTargetInput{DestinationID: destinations[0].ID, RelativeChild: below}); err != nil || target != want {
+			t.Fatalf("%s is %+v, %v, want %+v", folder, target, err, want)
+		}
+		if _, err := g.sources.NextcloudUploadFolder(t.Context(), id, id); !errors.Is(err, source.ErrNotFound) {
+			t.Fatalf("%s in another library: %v", folder, err)
+		}
+	}
 }
 
 // Nobody has seen the photo in its folder, and nobody can look there any more.

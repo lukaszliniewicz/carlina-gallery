@@ -203,6 +203,27 @@ func TestUploadStatusAndCancelAreScopedAndCSRFProtected(t *testing.T) {
 	}
 }
 
+func TestUploadsGoToAFolderOfTheGallery(t *testing.T) {
+	for query, want := range map[string]struct {
+		status             int
+		destination, below string
+	}{
+		"library=l&filename=a.jpg":                  {http.StatusAccepted, "in l", "/"},
+		"library=l&folder=f&filename=a.jpg":         {http.StatusAccepted, "in l", "/f"},
+		"library=l&folder=missing&filename=a.jpg":   {http.StatusForbidden, "", ""},
+		"library=l&destination_id=x&filename=a.jpg": {http.StatusBadRequest, "", ""},
+		"folder=f&filename=a.jpg":                   {http.StatusBadRequest, "", ""},
+	} {
+		service := &stubUploadService{}
+		response := httptest.NewRecorder()
+		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), service, 1024, config.Config{BrowserUploadConcurrency: 1}).
+			ServeHTTP(response, uploadRequest("/api/v1/uploads?"+query, "photo", true))
+		if response.Code != want.status || service.request.DestinationID != want.destination || service.request.RelativeChild != want.below {
+			t.Errorf("%s: status %d, upload to %q below %q", query, response.Code, service.request.DestinationID, service.request.RelativeChild)
+		}
+	}
+}
+
 func uploadRequest(path, body string, withCSRF bool) *http.Request {
 	request := authenticatedRequest(http.MethodPost, path, "", withCSRF)
 	request.Body = io.NopCloser(strings.NewReader(body))
@@ -240,6 +261,13 @@ func (service *stubUploadService) ListDestinations(context.Context, identity.Ses
 	defer service.mu.Unlock()
 	service.listCalls++
 	return append([]upload.Destination(nil), service.destinations...), nil
+}
+
+func (service *stubUploadService) Locate(_ context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error) {
+	if folderID == "missing" {
+		return "", "", upload.ErrForbidden
+	}
+	return "in " + libraryID, "/" + folderID, nil
 }
 
 func (service *stubUploadService) Create(ctx context.Context, session identity.Session,

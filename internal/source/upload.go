@@ -76,8 +76,11 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		return nil, err
 	}
 	rows, err := transaction.Query(ctx, `
-		SELECT binding.source_binding_id::text, binding.library_id::text, library.name
+		SELECT binding.source_binding_id::text, binding.library_id::text, library.name,
+			COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, '')
 		FROM carlina.source_bindings AS binding
+		LEFT JOIN carlina.source_folders AS folder
+		  ON folder.source_binding_id = binding.source_binding_id AND folder.parent_id IS NULL
 		JOIN carlina.source_grants AS source_grant
 		  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
 		JOIN carlina.connector_accounts AS connector
@@ -104,13 +107,18 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 	defer rows.Close()
 	destinations := make([]NextcloudUploadDestination, 0)
 	for rows.Next() {
-		var bindingID, libraryID, libraryName string
-		if err := rows.Scan(&bindingID, &libraryID, &libraryName); err != nil {
+		var bindingID, libraryID, libraryName, folderID, folderPath string
+		if err := rows.Scan(&bindingID, &libraryID, &libraryName, &folderID, &folderPath); err != nil {
 			return nil, fmt.Errorf("scan Nextcloud upload destination: %w", err)
+		}
+		folderName := path.Base(folderPath)
+		if folderName == "/" {
+			folderName = "Nextcloud" // everything there, which has no name
 		}
 		destinations = append(destinations, NextcloudUploadDestination{
 			ID: nextcloudUploadDestinationPrefix + bindingID, Kind: "nextcloud_dav",
 			LibraryID: libraryID, LibraryName: libraryName,
+			FolderID: folderID, FolderName: folderName,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -120,6 +128,27 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		return nil, fmt.Errorf("commit Nextcloud upload destination listing: %w", err)
 	}
 	return destinations, nil
+}
+
+func (repository *Repository) nextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
+	if !uuidPattern.MatchString(libraryID) || !uuidPattern.MatchString(folderID) {
+		return NextcloudUploadTargetInput{}, ErrInvalidInput
+	}
+	var bindingID, below string
+	err := repository.pool.QueryRow(ctx, `
+		SELECT binding.source_binding_id::text, '/' || ltrim(substr(folder.path, length(top.path) + 1), '/')
+		FROM carlina.source_folders AS folder
+		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
+		JOIN carlina.source_bindings AS binding ON binding.source_binding_id = folder.source_binding_id
+		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.kind = 'nextcloud_dav'
+		  AND folder.absent_since IS NULL`, folderID, libraryID).Scan(&bindingID, &below)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NextcloudUploadTargetInput{}, ErrNotFound
+	}
+	if err != nil {
+		return NextcloudUploadTargetInput{}, fmt.Errorf("find the folder of an upload: %w", err)
+	}
+	return NextcloudUploadTargetInput{DestinationID: nextcloudUploadDestinationPrefix + bindingID, RelativeChild: below}, nil
 }
 
 func (repository *Repository) resolveNextcloudUploadTarget(ctx context.Context, session identity.Session,

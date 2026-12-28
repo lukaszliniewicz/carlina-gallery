@@ -456,7 +456,7 @@ function isUploadDestinationsResult(value: unknown): value is UploadDestinations
 
 function isUploadDestination(value: unknown): value is UploadDestination {
   return (
-    hasExactKeys(value, ['id', 'kind', 'label', 'library_id', 'can_select_child', 'can_create_child']) &&
+    hasExactKeys(value, ['id', 'kind', 'label', 'library_id', 'can_select_child', 'can_create_child'], ['library', 'folder', 'name']) &&
     isSafeID(value.id) &&
     (value.kind === 'managed_originals' || value.kind === 'nextcloud_dav') &&
     isSafeLabel(value.label) &&

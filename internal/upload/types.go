@@ -74,6 +74,11 @@ type Destination struct {
 	LibraryID      string `json:"library_id"`
 	CanSelectChild bool   `json:"can_select_child"`
 	CanCreateChild bool   `json:"can_create_child"`
+	// Folder is the chosen folder of a source, and empty where the gallery keeps
+	// the files itself. The fields above are for the old pages.
+	Library string `json:"library"`
+	Folder  string `json:"folder,omitempty"`
+	Name    string `json:"name,omitempty"`
 }
 
 // CreateRequest carries only immutable browser metadata. RelativeChild is
@@ -116,6 +121,9 @@ type Status struct {
 // than accepting provider-specific paths or credentials in this API.
 type Service interface {
 	ListDestinations(context.Context, identity.Session) ([]Destination, error)
+	// Locate finds the destination for a folder of the gallery, or for what the
+	// gallery keeps itself if there is no folder.
+	Locate(ctx context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error)
 	Create(context.Context, identity.Session, CreateRequest, io.Reader) (Status, error)
 	Get(context.Context, identity.Session, string) (Status, error)
 	Cancel(context.Context, identity.Session, string, string) (Status, error)
