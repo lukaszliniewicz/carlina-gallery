@@ -244,19 +244,6 @@ func (service *Service) Picture(ctx context.Context, worker Worker, digest, clai
 	return file, err
 }
 
-// GiveBack returns the photos of a claim to the queue, where they wait for some minutes.
-// It counts against nobody.
-func (service *Service) GiveBack(ctx context.Context, worker Worker, claim string, minutes int) error {
-	if _, err := service.pool.Exec(ctx, `
-		UPDATE carlina.queue_photos AS photo SET state = 'waiting', claim_id = NULL, not_before = now() + $3 * interval '1 minute'
-		FROM carlina.queue_entries AS entry
-		WHERE photo.claim_id = $1::uuid AND photo.state = 'claimed' AND entry.entry_id = photo.entry_id AND entry.user_id = $2::uuid`,
-		claim, worker.UserID, minutes); err != nil {
-		return fmt.Errorf("give back photos of the queue: %w", err)
-	}
-	return nil
-}
-
 // Rest keeps the gallery from asking a model for a while because of a problem. The
 // longer the problem lasts, the longer is the rest, from one minute up to 30.
 func (service *Service) Rest(ctx context.Context, writer Writer, problem string) error {

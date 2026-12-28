@@ -62,7 +62,7 @@ func TestTheGalleryDescribesPhotosItself(t *testing.T) {
 	f.same("the caption", f.caption(photos[0]), "small: A garden")
 	batch = f.next(itself, "", 1)
 	entry = f.entry(id)
-	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, entry.Writer), "running [{small   1}] {home small}")
+	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, entry.Writer), "running [{small  1}] {home small}")
 	f.must(f.queue.Change(t.Context(), f.owner, id, queue.Change{Writer: &queue.Writer{}}))
 	f.same("an answer after the change", f.handIn(itself, batch.Claim, says(1, "A house")), "[stored]")
 	f.same("the entry", f.counts(id), "finished 2: 2 done, 0 skipped, 0 failed")

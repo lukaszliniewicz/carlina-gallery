@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -52,11 +54,9 @@ type May struct {
 // Working is a model that has photos of an entry now.
 type Working struct {
 	Model string `json:"model"`
-	// Program is the name that the person has given to the key of the program. Without
-	// keys for programs, nothing has one.
+	// Program is the name that the person has given to the key of the program. The
+	// gallery itself has none.
 	Program string `json:"program,omitempty"`
-	// Session is that of the program, and empty for the gallery itself.
-	Session string `json:"-"`
 	Photos  int    `json:"photos"`
 }
 
@@ -111,11 +111,12 @@ func (service *Service) entries(ctx context.Context, which string, arguments pgx
 			return fmt.Errorf("read the queue: %w", err)
 		}
 		rows, _ = transaction.Query(ctx, `
-			SELECT entry_id::text, model, COALESCE(session_id::text, ''), count(*) FROM carlina.queue_photos
-			WHERE state = 'claimed' AND claimed_until > now() GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC, 2, 3`)
+			SELECT photo.entry_id::text, photo.model, COALESCE(program.name, ''), count(*)
+			FROM carlina.queue_photos AS photo LEFT JOIN carlina.programs AS program USING (session_id)
+			WHERE photo.state = 'claimed' AND photo.claimed_until > now() GROUP BY 1, 2, 3, photo.session_id ORDER BY 1, 4 DESC, 2, 3`)
 		var id string
 		var working Working
-		if _, err := pgx.ForEachRow(rows, []any{&id, &working.Model, &working.Session, &working.Photos}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&id, &working.Model, &working.Program, &working.Photos}, func() error {
 			if index := slices.IndexFunc(entries, func(entry Entry) bool { return entry.ID == id }); index >= 0 {
 				entries[index].Working = append(entries[index].Working, working)
 				if entries[index].State == "waiting" {
@@ -214,7 +215,7 @@ func (service *Service) Change(ctx context.Context, actor Actor, id string, chan
 		}
 	}
 	return service.write(ctx, actor, func(transaction pgx.Tx) error {
-		changed, err := transaction.Exec(ctx, `
+		return noted(ctx, transaction, actor, "changed", arguments, `
 			UPDATE carlina.queue_entries AS entry SET
 				name = COALESCE(@name, name), instructions = COALESCE(@instructions, instructions), paused = COALESCE(@paused, paused),
 				trial = CASE WHEN NOT @go_on::boolean THEN trial END,
@@ -225,18 +226,29 @@ func (service *Service) Change(ctx context.Context, actor Actor, id string, chan
 				turn = CASE @place::text WHEN '' THEN turn ELSE (
 					SELECT CASE @place::text WHEN 'first' THEN min(other.turn) - 1 ELSE max(other.turn) + 1 END
 					FROM carlina.queue_entries AS other WHERE other.user_id = entry.user_id AND other.removed_at IS NULL) END
-			WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL, arguments)
-		return oneEntry(changed.RowsAffected(), err)
+			WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` RETURNING name`)
 	})
+}
+
+// noted runs a statement that returns the name of the entry that it is about, or
+// nothing if there is none. If a program does it, that gets into the log.
+func noted(ctx context.Context, transaction pgx.Tx, actor Actor, what string, arguments pgx.NamedArgs, statement string) error {
+	var name string
+	err := transaction.QueryRow(ctx, statement, arguments).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("change an entry of the queue: %w", err)
+	}
+	return changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Description, what, name)
 }
 
 // Retry gives the photos that have failed another chance, and says how many.
 func (service *Service) Retry(ctx context.Context, actor Actor, id string) (photos int, err error) {
 	err = service.write(ctx, actor, func(transaction pgx.Tx) error {
-		held, err := transaction.Exec(ctx, `
-			SELECT FROM carlina.queue_entries AS entry WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` FOR SHARE`,
-			pgx.NamedArgs{"entry": id, "person": actor.UserID})
-		if err := oneEntry(held.RowsAffected(), err); err != nil {
+		if err := noted(ctx, transaction, actor, "changed", pgx.NamedArgs{"entry": id, "person": actor.UserID}, `
+			SELECT name FROM carlina.queue_entries AS entry WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` FOR SHARE`); err != nil {
 			return err
 		}
 		changed, err := transaction.Exec(ctx, `
@@ -252,14 +264,12 @@ func (service *Service) Retry(ctx context.Context, actor Actor, id string) (phot
 // have again what they had before. An entry with many results needs some time for
 // that, and if it is interrupted, the entry is still there.
 func (service *Service) Remove(ctx context.Context, actor Actor, id string, discard bool) error {
-	arguments := pgx.NamedArgs{"entry": id, "person": actor.UserID}
 	if err := service.write(ctx, actor, func(transaction pgx.Tx) error {
-		changed, err := transaction.Exec(ctx, `
-			UPDATE carlina.queue_entries AS entry SET paused = TRUE WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL, arguments)
-		if err := oneEntry(changed.RowsAffected(), err); err != nil {
+		if err := noted(ctx, transaction, actor, "deleted", pgx.NamedArgs{"entry": id, "person": actor.UserID}, `
+			UPDATE carlina.queue_entries AS entry SET paused = TRUE WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` RETURNING name`); err != nil {
 			return err
 		}
-		_, err = transaction.Exec(ctx, `DELETE FROM carlina.queue_photos WHERE entry_id = $1::uuid`, id)
+		_, err := transaction.Exec(ctx, `DELETE FROM carlina.queue_photos WHERE entry_id = $1::uuid`, id)
 		return err
 	}); err != nil {
 		return err
@@ -303,13 +313,6 @@ func (service *Service) write(ctx context.Context, actor Actor, change func(pgx.
 		}
 		return change(transaction)
 	})
-}
-
-func oneEntry(found int64, err error) error {
-	if err == nil && found == 0 {
-		return ErrNotFound
-	}
-	return err
 }
 
 const pageOfResults = 50
@@ -361,8 +364,11 @@ func (service *Service) Results(ctx context.Context, userID, id, state, after st
 			arguments["at"], arguments["photo"] = from.At, from.Photo
 		}
 		found, err := transaction.Exec(ctx, `SELECT FROM carlina.queue_entries AS entry WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL, arguments)
-		if err := oneEntry(found.RowsAffected(), err); err != nil {
-			return err
+		if err != nil {
+			return fmt.Errorf("find an entry of the queue: %w", err)
+		}
+		if found.RowsAffected() == 0 {
+			return ErrNotFound
 		}
 		rows, _ := transaction.Query(ctx, `
 			SELECT asset_id::text, state, CASE WHEN state = 'done' THEN '' ELSE COALESCE(reason, '') END, COALESCE(model, ''), finished_at FROM carlina.queue_photos

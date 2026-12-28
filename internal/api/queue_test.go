@@ -73,8 +73,8 @@ func (stub *stubQueue) TryAgain(_ context.Context, provider string) error {
 	return stub.did("try %s again", provider)
 }
 
-func (stub *stubQueue) Decide(_ context.Context, _ queue.Actor, name, tag string, ignore bool) error {
-	return stub.did("decide %s %q %t", name, tag, ignore)
+func (stub *stubQueue) Decide(_ context.Context, _ queue.Actor, decision queue.Decision) error {
+	return stub.did("decide %+v", decision)
 }
 
 func askQueue(t *testing.T, stub *stubQueue, person *stubIdentityService, method, address, body string, csrf bool) *httptest.ResponseRecorder {
@@ -121,9 +121,9 @@ func TestTheQueueDoesWhatThePageAsks(t *testing.T) {
 		{"DELETE", "/1?results=keep", "", "remove 1, discard false", ""},
 		{"DELETE", "/1?results=discard", "", "remove 1, discard true", ""},
 		{"POST", "/1/retry", "{}", "retry 1, entry 1", fmt.Sprintf(entry, "1")},
-		{"POST", "/tags", `{"name":"kite","as":"new"}`, `decide kite "" false`, ""},
-		{"POST", "/tags", `{"name":"kite","as":"ignore"}`, `decide kite "" true`, ""},
-		{"POST", "/tags", `{"name":"ship","as":{"tag":"b"}}`, `decide ship "b" false`, ""},
+		{"POST", "/tags", `{"name":"kite","as":"new"}`, "decide {Name:kite Tag: Ignore:false KnownOnly:false}", ""},
+		{"POST", "/tags", `{"name":"kite","as":"ignore"}`, "decide {Name:kite Tag: Ignore:true KnownOnly:false}", ""},
+		{"POST", "/tags", `{"name":"ship","as":{"tag":"b"}}`, "decide {Name:ship Tag:b Ignore:false KnownOnly:false}", ""},
 	} {
 		name := test.method + " " + test.address + " " + test.body
 		stub := &stubQueue{}

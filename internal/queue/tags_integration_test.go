@@ -122,14 +122,14 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	viewer := f.AddMember(t, "viewer", "viewer")
 	f.same("proposed tags for a viewer", f.proposed(viewer), "")
 	var problem photolist.InputError
-	if err := f.queue.Decide(t.Context(), helper, "kite", "", false); !errors.As(err, &problem) {
+	if err := f.queue.Decide(t.Context(), helper, queue.Decision{Name: "kite"}); !errors.As(err, &problem) {
 		t.Errorf("a contributor makes a tag: %v", err)
 	}
-	f.must(f.queue.Decide(t.Context(), helper, "hound", dog, false))
-	f.must(f.queue.Decide(t.Context(), f.owner, "kite", "", false))
-	f.must(f.queue.Decide(t.Context(), f.owner, "Ship", dog, false))
-	f.must(f.queue.Decide(t.Context(), f.owner, "Nonsense", "", true))
-	if err := f.queue.Decide(t.Context(), f.owner, "Nonsense", "", true); !errors.Is(err, photolist.ErrNotFound) {
+	f.must(f.queue.Decide(t.Context(), helper, queue.Decision{Name: "hound", Tag: dog}))
+	f.must(f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "kite"}))
+	f.must(f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "Ship", Tag: dog}))
+	f.must(f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "Nonsense", Ignore: true}))
+	if err := f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "Nonsense", Ignore: true}); !errors.Is(err, photolist.ErrNotFound) {
 		t.Errorf("a name that nobody proposes: %v", err)
 	}
 	f.same("proposed tags afterwards", f.proposed(f.UserID), "")

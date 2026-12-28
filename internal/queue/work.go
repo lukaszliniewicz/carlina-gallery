@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	// MaximumPhotos is how many photos one claim can have.
+	// MaximumPhotos is how many photos one claim can have, and MaximumLarge how many
+	// with a large picture. More would be too long an answer for some programs.
 	MaximumPhotos  = 8
+	MaximumLarge   = 2
 	maximumMinutes = 120
 
 	// maximumFailures is how often a model may fail with a photo, and maximumLapses
@@ -75,6 +77,17 @@ type Wanted struct {
 	Minutes int
 }
 
+// Check says what is wrong with a wish.
+func (wanted Wanted) Check() error {
+	if wanted.Photos < 1 || wanted.Photos > MaximumPhotos {
+		return photolist.InputError(fmt.Sprintf("a claim has from 1 to %d photos", MaximumPhotos))
+	}
+	if wanted.Minutes < 1 || wanted.Minutes > maximumMinutes {
+		return photolist.InputError(fmt.Sprintf("a claim lasts from 1 to %d minutes", maximumMinutes))
+	}
+	return nil
+}
+
 // Batch is what a worker gets. All photos are of one library.
 type Batch struct {
 	Claim string    `json:"claim,omitempty"`
@@ -111,11 +124,8 @@ func (service *Service) Next(ctx context.Context, worker Worker, wanted Wanted) 
 	if worker.Model, err = tidy("the name of the model", worker.Model, 1, 128); err != nil {
 		return Batch{}, err
 	}
-	if wanted.Photos < 1 || wanted.Photos > MaximumPhotos {
-		return Batch{}, photolist.InputError(fmt.Sprintf("a claim has from 1 to %d photos", MaximumPhotos))
-	}
-	if wanted.Minutes < 1 || wanted.Minutes > maximumMinutes {
-		return Batch{}, photolist.InputError(fmt.Sprintf("a claim lasts from 1 to %d minutes", maximumMinutes))
+	if err := wanted.Check(); err != nil {
+		return Batch{}, err
 	}
 	if err := service.takeBack(ctx); err != nil {
 		return Batch{}, err
@@ -207,15 +217,19 @@ func (service *Service) claim(ctx context.Context, worker Worker, id string, wan
 		if err != nil {
 			return fmt.Errorf("read an entry of the queue: %w", err)
 		}
+		count := wanted.Photos
+		if entry.Size == media.PreviewLarge {
+			count = min(count, MaximumLarge)
+		}
 		var waiting []string
 		if worker.Provider == "" {
 			rows, _ := transaction.Query(ctx, `
 				SELECT asset_id::text FROM carlina.queue_photos AS photo WHERE `+freePhoto+` ORDER BY position LIMIT $3 FOR UPDATE SKIP LOCKED`,
-				id, before, wanted.Photos)
+				id, before, count)
 			if waiting, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 				return fmt.Errorf("claim photos of the queue: %w", err)
 			}
-		} else if waiting, err = service.allowedPhotos(ctx, transaction, worker.Provider, id, before, wanted.Photos); err != nil {
+		} else if waiting, err = service.allowedPhotos(ctx, transaction, worker.Provider, id, before, count); err != nil {
 			return err
 		}
 		if len(waiting) == 0 {
@@ -374,18 +388,46 @@ func (service *Service) Keep(ctx context.Context, worker Worker, claim string, m
 	return photos, err
 }
 
+// GiveBack returns photos of a claim to the queue, where they wait for some minutes.
+// It counts against nobody. Without numbers, these are all of them.
+func (service *Service) GiveBack(ctx context.Context, worker Worker, claim string, minutes int, numbers ...int) error {
+	if _, err := service.pool.Exec(ctx, `
+		UPDATE carlina.queue_photos AS photo SET state = 'waiting', claim_id = NULL, not_before = now() + $3 * interval '1 minute'
+		FROM carlina.queue_entries AS entry
+		WHERE photo.claim_id = $1::uuid AND photo.state = 'claimed' AND entry.entry_id = photo.entry_id AND entry.user_id = $2::uuid
+		  AND (cardinality($4::integer[]) = 0 OR photo.number = ANY($4))`, claim, worker.UserID, minutes, append([]int{}, numbers...)); err != nil {
+		return fmt.Errorf("give back photos of the queue: %w", err)
+	}
+	return nil
+}
+
+// Claimed returns the entry of a claim and the model that has made it, or nothing if no
+// photo has this claim any more.
+func (service *Service) Claimed(ctx context.Context, worker Worker, claim string) (entry, model string, err error) {
+	if err := checkClaim(claim); err != nil {
+		return "", "", err
+	}
+	err = service.pool.QueryRow(ctx, `
+		SELECT entry_id::text, photo.model FROM carlina.queue_photos AS photo JOIN carlina.queue_entries AS entry USING (entry_id)
+		WHERE photo.claim_id = $1::uuid AND entry.user_id = $2::uuid LIMIT 1`, claim, worker.UserID).Scan(&entry, &model)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", "", fmt.Errorf("find a claim: %w", err)
+	}
+	return entry, model, nil
+}
+
 // Answer is what a model says about a photo of a batch. A detail that is nil is
 // missing. An empty one says that there is nothing of this kind.
 type Answer struct {
 	Number    int      `json:"number"`
-	Caption   *string  `json:"caption"`
-	Tags      []string `json:"tags"`
-	Text      *string  `json:"text"`
-	Landmarks []string `json:"landmarks"`
+	Caption   *string  `json:"caption,omitempty"`
+	Tags      []string `json:"tags,omitzero"`
+	Text      *string  `json:"text,omitempty"`
+	Landmarks []string `json:"landmarks,omitzero"`
 	// Skip is why the photo does not meet the condition of the entry.
-	Skip string `json:"skip"`
+	Skip string `json:"skip,omitempty"`
 	// Failed is why there is no result.
-	Failed string `json:"failed"`
+	Failed string `json:"failed,omitempty"`
 }
 
 // What has become of an answer.

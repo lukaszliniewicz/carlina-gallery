@@ -25,7 +25,7 @@ type Queue interface {
 	Retry(ctx context.Context, actor queue.Actor, id string) (photos int, err error)
 	Remove(ctx context.Context, actor queue.Actor, id string, discard bool) error
 	Results(ctx context.Context, userID, id, state, after string) (queue.Results, error)
-	Decide(ctx context.Context, actor queue.Actor, name, tag string, ignore bool) error
+	Decide(ctx context.Context, actor queue.Actor, decision queue.Decision) error
 	TryAgain(ctx context.Context, provider string) error
 }
 
@@ -127,13 +127,17 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			var known struct {
 				Tag string `json:"tag"`
 			}
+			decision := queue.Decision{Name: body.Name}
 			switch as := string(body.As); {
-			case as == `"new"`, as == `"ignore"`:
-				return nil, entries.Decide(ctx, person.actor, body.Name, "", as == `"ignore"`)
+			case as == `"new"`:
+			case as == `"ignore"`:
+				decision.Ignore = true
 			case json.Unmarshal(body.As, &known) == nil && known.Tag != "":
-				return nil, entries.Decide(ctx, person.actor, body.Name, known.Tag, false)
+				decision.Tag = known.Tag
+			default:
+				return nil, photolist.InputError(`a name becomes "new", "ignore", or a tag with its ID`)
 			}
-			return nil, photolist.InputError(`a name becomes "new", "ignore", or a tag with its ID`)
+			return nil, entries.Decide(ctx, person.actor, decision)
 		}))
 }
 
