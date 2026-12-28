@@ -23,7 +23,6 @@ const (
 	forGood    = "a person decides what is gone for good"
 	leaving    = "a person decides which photos may leave the house"
 	signingIn  = "signing in to Nextcloud needs a person, in a browser"
-	goesAway   = "the queue of descriptions replaces this"
 	needsNoKey = "this needs no key"
 )
 
@@ -182,10 +181,10 @@ var rights = map[string]right{
 	"POST /api/v1/gallery/assets/{assetID}/managed-purge/confirmations": {closed: forGood},
 	"POST /api/v1/gallery/assets/{assetID}/managed-purge/commands":      {closed: forGood},
 
-	"GET /api/v1/sources/{sourceID}/processing/{purpose}/selection":           {closed: goesAway},
-	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection":          {closed: goesAway},
-	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection/preview":  {closed: goesAway},
-	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection/activate": {closed: goesAway},
+	"GET /api/v1/sources/{sourceID}/processing/{purpose}/selection":           {closed: notYet},
+	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection":          {closed: notYet},
+	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection/preview":  {closed: notYet},
+	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection/activate": {closed: notYet},
 
 	"GET /api/v1/health/live":   {closed: needsNoKey},
 	"GET /api/v1/health/ready":  {closed: needsNoKey},
