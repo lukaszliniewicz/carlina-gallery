@@ -1,5 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { months, photosOfMonth, undated, type Month, type Photo, type Question } from './api';
+import { monthOf, months, photosOfMonth, undated, type Month, type Photo, type Question } from './api';
+import { applied, type Change } from './changes';
 
 /** One or several months that are loaded and laid out together, so that months with few photos do not leave gaps. */
 export type Block = Omit<Month, 'month'> & { key: string; months: Month[] };
@@ -25,6 +26,13 @@ export function blocksOf(months: Month[]): Block[] {
   return blocks.reverse();
 }
 
+// Which lists are open does not concern the page.
+// eslint-disable-next-line svelte/prefer-svelte-reactivity
+const lists = new Set<PhotoList>();
+
+/** The way back may be taken on another page than the one where something was changed. */
+export const refreshLists = (months?: string[]) => Promise.all([...lists].map((list) => list.refresh(months)));
+
 /** All photos that belong to a question. The numbers of all months come first, and the photos when they are wanted. */
 export class PhotoList {
   readonly question: Question;
@@ -49,22 +57,70 @@ export class PhotoList {
 
   constructor(question: Question) {
     this.question = question;
+    lists.add(this);
   }
 
-  /** Asks what there is, for the first time or again. Months that have changed are loaded anew if they were loaded. */
-  async refresh() {
+  /**
+   * Asks what there is, for the first time or again. Months with other numbers than before are loaded anew, and those
+   * in which something else has changed.
+   */
+  async refresh(again: string[] = []) {
     try {
       const now = await months(this.question);
       const known = (this.months ?? []).map((month) => JSON.stringify(month));
-      const changed = now.filter((month) => this.loaded.has(month.month) && !known.includes(JSON.stringify(month)));
-      for (const month of [...this.loaded.keys()]) if (!now.some((other) => other.month === month)) this.loaded.delete(month);
+      const same = now.filter((month) => !again.includes(month.month) && known.includes(JSON.stringify(month)));
+      const old = [...this.loaded.keys()].filter((month) => !same.some((other) => other.month === month));
       if (JSON.stringify(now) !== JSON.stringify(this.months)) this.months = now;
       this.problem = false;
-      for (const { month } of changed) this.outdated.add(month);
-      await Promise.all(changed.map(({ month }) => this.load(month)));
+      const wanted = [...this.wanted.photo, ...this.wanted.page];
+      await Promise.all(old.map((month) => {
+        // What is on the screen stays there until the new photos have come.
+        if (wanted.includes(month) && now.some((other) => other.month === month)) {
+          this.outdated.add(month);
+          return this.load(month);
+        }
+        this.loaded.delete(month);
+        this.outdated.delete(month);
+        return undefined;
+      }));
     } catch {
       this.problem = true;
     }
+  }
+
+  /** Shows what has happened to photos, and returns the months they were in. */
+  show(change: Change, touches: (id: string) => boolean): string[] {
+    const touched = [...this.loaded].filter(([, photos]) => photos.some(({ id }) => touches(id)));
+    for (const [month, photos] of touched) {
+      this.loaded.set(month, photos.flatMap((photo) => (touches(photo.id) ? (applied(photo, change) ?? []) : photo)));
+    }
+    return touched.map(([month]) => month);
+  }
+
+  /** All photos that are loaded. */
+  get present(): Photo[] {
+    return [...this.loaded.values()].flat();
+  }
+
+  /** A photo by its ID, if it is loaded. */
+  known(id: string): Photo | undefined {
+    for (const photos of this.loaded.values()) {
+      const photo = photos.find((candidate) => candidate.id === id);
+      if (photo) return photo;
+    }
+    return undefined;
+  }
+
+  /** All photos from one to another, as they follow each other here. */
+  async stretch(one: Photo, other: Photo): Promise<Photo[]> {
+    const order = (this.months ?? []).map(({ month }) => month);
+    const [from, to] = [one, other].map((photo) => order.indexOf(monthOf(photo, this.question))).sort((a, b) => a - b);
+    const photos = (await Promise.all(order.slice(from, to + 1).map(async (month) => {
+      if (!this.loaded.has(month)) this.loaded.set(month, await photosOfMonth(this.question, month));
+      return this.loaded.get(month) ?? [];
+    }))).flat();
+    const [first, last] = [one, other].map(({ id }) => photos.findIndex((photo) => photo.id === id)).sort((a, b) => a - b);
+    return first < 0 ? [] : photos.slice(first, last + 1);
   }
 
   /** The photos of a block, as soon as all its months are there. */
@@ -125,6 +181,7 @@ export class PhotoList {
 
   /** Stops everything. The list is not needed any more. */
   close() {
+    lists.delete(this);
     this.wanted = { page: [], photo: [] };
     this.loadWanted();
     clearTimeout(this.again);

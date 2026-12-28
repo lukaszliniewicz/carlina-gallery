@@ -7,12 +7,15 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Viewer from '../viewer/Viewer.svelte';
+  import Toast from '../ui/Toast.svelte';
   import type { Photo, Question } from './api';
+  import { Chosen } from './chosen.svelte';
   import { monthName } from './dates';
   import { PhotoList } from './list.svelte';
+  import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp }: {
+  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp, help }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -20,10 +23,13 @@
     title?: string;
     none?: string;
     noneHelp?: string;
+    /** Something to know about these photos, above them. */
+    help?: string;
   } = $props();
 
   // Another question is another page, so the list is made once.
   const list = untrack(() => new PhotoList(question));
+  const chosen = new Chosen(list);
   let month = $state<string>();
   const empty = $derived(list.months?.length === 0);
   const mayAdd = $derived(!question.selection && session.config?.source_management_enabled
@@ -62,6 +68,7 @@
 </script>
 
 <Bar title={title ?? (month ? monthName(month) : t.pages.photos)} />
+<Picked {list} {chosen} />
 <main>
   {#if list.problem}<p class="form-message error problem" role="alert">{t.photos.problem}</p>{/if}
   {#if empty}
@@ -71,14 +78,22 @@
       {#if mayAdd}<a class="primary-action" href="/settings/folders">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
-    <Timeline bind:this={timeline} {list} {hrefOf} onopen={open} bind:month />
+    {#if help}<p class="help">{help}</p>{/if}
+    <Timeline bind:this={timeline} {list} {chosen} {hrefOf} onopen={open} bind:month />
   {/if}
 </main>
+{#if !opened}<Toast />{/if}
 {#if opened}<Viewer {list} id={opened} bind:shown={seen} onstay={(photo) => open(photo, true)} onclose={() => history.back()} />{/if}
 
 <style>
   .problem {
     margin: 8px 72px 8px 8px;
+  }
+
+  .help {
+    max-width: 70ch;
+    padding: 4px 8px 14px;
+    color: var(--quiet);
   }
 
   .none {
@@ -99,7 +114,8 @@
       margin: 8px 12px;
     }
 
-    .none {
+    .none,
+    .help {
       padding-inline: 12px;
     }
   }

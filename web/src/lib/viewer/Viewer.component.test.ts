@@ -14,7 +14,7 @@ const all = [...july, ...june];
 const details = (photo: Photo): Details => ({
   photo, camera: { make: 'FUJIFILM', model: 'X-T5', iso: 200 }, taken_from: 'person',
   file: { type: 'image/jpeg', size: 8_123_456, source: 'Family photos', folder: { id: 'f', path: '2024/Hel' } },
-  tags: [{ id: 't', name: 'Sea' }], albums: [], may: { change: true, trash: true, download: true }
+  tags: [{ id: 't', name: 'Sea', from: 'person' }], albums: [], may: { change: true, correct: true, trash: true, download: true }
 });
 
 let server: ReturnType<typeof fakeServer>;
@@ -91,6 +91,18 @@ describe('viewer', () => {
     await waitFor(() => expect(server.calls(`GET /api/v1/photos/${encodeURIComponent(july[1].id)}`)).toHaveLength(1));
     await user.click(button);
     expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('goes on to the next photo when this one goes to the trash', async () => {
+    const { user, list, onclose } = await open(july[1]);
+    server.on('POST /api/v1/photos/changes', { changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    server.on('GET /api/v1/photos/months', () => new Promise(() => {}));
+    await user.keyboard('{Delete}');
+    await waitFor(() => expect(list.known(july[1].id)).toBeUndefined());
+    expect(server.calls('POST /api/v1/photos/changes')[0].body).toEqual({ photos: [july[1].id], change: { trash: true } });
+    expect(position()).toBe(1);
+    expect(document.querySelector('[role=status]')!.textContent).toContain('1 photo moved to the trash');
+    expect(onclose).not.toHaveBeenCalled();
   });
 
   it('closes with Escape and says which photo was shown last', async () => {
