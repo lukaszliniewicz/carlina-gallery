@@ -1,5 +1,6 @@
 <!-- A new album, or the settings of one. -->
 <script lang="ts">
+  import { APIError } from '../auth';
   import type { Selection } from '../photos/api';
   import { session } from '../session.svelte';
   import { t } from '../text';
@@ -17,8 +18,8 @@
     onclose: () => void;
   } = $props();
 
-  // Other people have other favourites, so an album of these cannot be the same for everyone.
-  const personal = $derived(JSON.stringify(selection ?? {}).includes('"favourite":"mine"'));
+  // Other people have other favourites and stars, so an album of these cannot be the same for everyone.
+  const personal = $derived(/"favourite":"mine"|"rating":/.test(JSON.stringify(selection ?? {})));
   const memberships = $derived(session.current?.memberships ?? []);
   let library = $derived(album?.library ?? near ?? memberships[0]?.library_id);
   const chosen = $derived(memberships.find(({ library_id }) => library_id === library));
@@ -28,13 +29,15 @@
   let shared = $derived(album ? !album.private : false);
   let sure = $state(false);
   let busy = $state(false);
-  let problem = $state(false);
+  let problem = $state('');
 
   async function run(work: () => Promise<void>) {
     if (busy) return;
     busy = true;
-    problem = false;
-    await work().catch(() => (problem = true));
+    problem = '';
+    await work().catch((error: unknown) => {
+      problem = error instanceof APIError && error.code === 'album_needed' ? t.albumDialog.needed : t.common.saveProblem;
+    });
     busy = false;
   }
 
@@ -74,7 +77,7 @@
     {#if chosen && chosen.role !== 'viewer' && !personal && (!album || album.private || album.may.hide)}
       <label class="choice"><input type="checkbox" bind:checked={shared} /><span>{t.albumDialog.shared(chosen.library_name)}</span></label>
     {/if}
-    {#if problem}<p class="form-message error" role="alert">{t.common.saveProblem}</p>{/if}
+    {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
       <button class="primary-action" disabled={busy || !name.trim()}>{album ? t.common.save : t.albumDialog.create(name.trim() || t.albums.create)}</button>
       <button class="secondary-action" type="button" onclick={onclose}>{t.common.cancel}</button>

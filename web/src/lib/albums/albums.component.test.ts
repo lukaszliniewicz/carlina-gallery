@@ -133,6 +133,18 @@ describe('albums', () => {
     await waitFor(() => expect(server.calls('PATCH /api/v1/albums/a')[0].body).toMatchObject({ private: false }));
   });
 
+  it('say why they cannot be taken back while another album needs them', async () => {
+    const user = userEvent.setup();
+    session.signedIn({ ...signedIn(), memberships: [{ ...signedIn().memberships[0], library_id: 'photos', library_name: 'Photos', role: 'owner' }] });
+    server.on('GET /api/v1/albums/a', album({ private: false }));
+    server.on('PATCH /api/v1/albums/a', status(409, { error: { code: 'album_needed', message: 'needed' } }));
+    render(AlbumPage, { id: 'a' });
+    await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Everyone in Photos can see it' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/An album that everyone sees takes its photos from this one/);
+  });
+
   it('are deleted only when somebody says so twice', async () => {
     const user = userEvent.setup();
     render(AlbumPage, { id: 'a' });

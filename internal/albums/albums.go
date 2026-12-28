@@ -28,6 +28,10 @@ type Actor = changelog.Actor
 // ErrNotAllowed is the answer to a person who may only look at an album.
 var ErrNotAllowed = errors.New("this person may not change the album")
 
+// ErrNeeded is the answer to a person who wants to have an album for themselves
+// while one for the library is made from it.
+var ErrNeeded = errors.New("an album for the library is made from this one")
+
 // errSmart is about photos that somebody wants to arrange in a smart album.
 const errSmart = photolist.InputError("a smart album finds and arranges its photos by itself")
 
@@ -197,6 +201,18 @@ func mayHide(ctx context.Context, transaction pgx.Tx, userID, id string, album l
 	}
 	if !may {
 		return ErrNotAllowed
+	}
+	if private {
+		var needed bool
+		if err := transaction.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM carlina.albums
+				WHERE library_id = $2::uuid AND NOT private AND album_id <> $1::uuid AND lower(selection::text) LIKE '%' || $1::uuid::text || '%')`,
+			id, album.Library).Scan(&needed); err != nil {
+			return err
+		}
+		if needed {
+			return ErrNeeded
+		}
 	}
 	if album.Selection == nil {
 		return nil
@@ -370,7 +386,7 @@ func missing(err error) error {
 
 // failed says what went wrong, except for answers that a person gets to see.
 func failed(what string, err error) error {
-	if _, isInput := errors.AsType[photolist.InputError](err); err == nil || isInput || errors.Is(err, photolist.ErrNotFound) || errors.Is(err, ErrNotAllowed) {
+	if _, isInput := errors.AsType[photolist.InputError](err); err == nil || isInput || errors.Is(err, photolist.ErrNotFound) || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrNeeded) {
 		return err
 	}
 	return fmt.Errorf("%s: %w", what, err)

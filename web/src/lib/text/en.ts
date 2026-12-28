@@ -1030,6 +1030,7 @@ export const en = {
     name: 'Find an album, or name a new one',
     create: (name: string) => `Create “${name}”`,
     shared: (library: string) => `Everyone in ${library} can see it`,
+    needed: 'An album that everyone sees takes its photos from this one, so this one cannot be only for you.',
     none: 'There are no albums yet. Write a name to make the first one.'
   },
 
