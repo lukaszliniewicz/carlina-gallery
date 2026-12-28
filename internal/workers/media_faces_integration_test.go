@@ -35,6 +35,10 @@ type faceFixture struct {
 	broken error
 	// searched has the pictures that were searched: the words in their files.
 	searched []string
+	// described has the model and the cut-outs of every request for vectors.
+	described []string
+	// unable is the model that fails.
+	unable string
 }
 
 func newFaceFixture(t *testing.T) *faceFixture {
@@ -52,7 +56,7 @@ func newFaceFixture(t *testing.T) *faceFixture {
 	f.sees = []media.Face{
 		{Box: media.Box{X: 0.25, Y: 0.5, Width: 0.125, Height: 0.25}, Landmarks: [10]float64{0.3, 0.6, 0.35, 0.6, 0.32, 0.65, 0.3, 0.7, 0.35, 0.7},
 			Score: 0.875, Pixels: 96, CutOut: media.Box{X: 0.125, Y: 0.25, Width: 0.25, Height: 0.5}, Path: path},
-		{Box: media.Box{Width: 0.5, Height: 0.5}, Landmarks: [10]float64{-0.01, 0.1}, Score: 0.625, Pixels: 200, CutOut: media.Box{Width: 1, Height: 1}, Path: path},
+		{Box: media.Box{Width: 0.5, Height: 0.5}, Landmarks: [10]float64{-0.01, 0.1}, Score: 0.8125, Pixels: 200, CutOut: media.Box{Width: 1, Height: 1}, Path: path},
 	}
 	return f
 }
@@ -67,6 +71,43 @@ func (f *faceFixture) FindFaces(_ context.Context, picture media.Original, use f
 		return f.broken
 	}
 	return use(f.sees)
+}
+
+func (f *faceFixture) DescribeFaces(_ context.Context, model string, cutOuts []media.CutOut) ([][]float32, error) {
+	var vectors [][]float32
+	request := model + ":"
+	for _, face := range cutOuts {
+		request += " " + string(face.JPEG)
+		vectors = append(vectors, []float32{float32(face.Area.Width), float32(face.Landmarks[0]), 0})
+	}
+	f.described = append(f.described, request)
+	if model == f.unable {
+		return nil, &media.RenderError{Code: "media.faces_failed", Message: "the program for faces failed", Retryable: true}
+	}
+	return vectors, nil
+}
+
+func (f *faceFixture) useModels(t *testing.T, models ...string) {
+	t.Helper()
+	if err := f.faces.UseModels(t.Context(), f.admin, models...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// vectors counts the faces that each model knows.
+func (f *faceFixture) vectors(t *testing.T) map[string]int {
+	t.Helper()
+	rows, err := f.pool.Query(t.Context(), `SELECT model, count(*) FROM carlina.face_vectors GROUP BY model`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	var model string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&model, &count}, func() error { counts[model] = count; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return counts
 }
 
 func (f *faceFixture) switchOn(t *testing.T, enabled bool) {
@@ -132,6 +173,7 @@ func TestNobodyLooksForFacesUntilAnAdministratorWantsIt(t *testing.T) {
 		"switch on":  func() error { return f.faces.SetEnabled(t.Context(), stranger, true) },
 		"retry":      func() error { return f.faces.RetryFailed(t.Context(), stranger) },
 		"delete all": func() error { return f.faces.DeleteAll(t.Context(), stranger) },
+		"models":     func() error { return f.faces.UseModels(t.Context(), stranger, "another") },
 	} {
 		if err := change(); !errors.Is(err, settings.ErrForbidden) {
 			t.Errorf("%s by a member: %v", name, err)
@@ -147,7 +189,7 @@ func TestFacesOfANewPhotoAreFoundWhileItIsRead(t *testing.T) {
 	if set := f.set(t, photo); set.Small == nil || f.opened != 1 || len(f.searched) != 1 {
 		t.Fatalf("previews = %+v, original opened %d times, searched %d times", set, f.opened, len(f.searched))
 	}
-	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Waiting: 1, Faces: 2}) // Their vectors come next.
 
 	var face media.Face
 	var landmarks []float64
@@ -213,7 +255,7 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	f.photo(t)
 	f.upload(t)
 	var order []string
-	for range 6 {
+	for range 7 {
 		if _, err := f.worker.RunOnce(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +265,8 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 		}
 		order = append(order, kind)
 	}
-	if want := []string{"media.preview", "media.preview", "media.preview", "media.inspect", "media.faces", "media.faces"}; !slices.Equal(order, want) {
+	want := []string{"media.preview", "media.preview", "media.preview", "media.inspect", "media.faces", "media.faces", "media.faces"}
+	if !slices.Equal(order, want) {
 		t.Errorf("order = %q, want %q", order, want)
 	}
 	found := f.searched[len(f.searched)-2:]
@@ -380,7 +423,8 @@ func TestDeletingAllFacesLeavesThePhotos(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.expect(t, faces.Status{})
-	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches)`); rows != 0 {
+	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches) +
+		(SELECT count(*) FROM carlina.face_vectors)`); rows != 0 {
 		t.Errorf("%d rows are left", rows)
 	}
 	f.maintain(t)
@@ -423,10 +467,154 @@ func TestASearchThatEndsAfterTheDeletionKeepsNothing(t *testing.T) {
 	if err := f.faces.DeleteAll(t.Context(), f.admin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.faces.Publish(t.Context(), job.CurrentLease(), work.Work, nil); !errors.Is(err, previews.ErrGone) {
+	if err := f.faces.Publish(t.Context(), job.CurrentLease(), work.Work, nil); !errors.Is(err, previews.ErrGone) {
 		t.Fatalf("publish = %v, want ErrGone", err)
 	}
 	f.expect(t, faces.Status{})
+}
+
+// The faces of a new photo and of one from before get their vectors from the same
+// kind of job. Nobody has to look through the library for a new photo.
+func TestEveryFaceGetsAVector(t *testing.T) {
+	f := newFaceFixture(t)
+	f.sees[1].Score = 0.625 // This is not certain to be a face, and does not count.
+	f.switchOn(t, true)
+	f.upload(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 1})
+	if want := []string{media.SFace + ": a cut-out a cut-out"}; !slices.Equal(f.described, want) {
+		t.Errorf("described %q, want %q", f.described, want)
+	}
+	// Which vector belongs to which face shows in its numbers.
+	if right := f.number(t, `
+		SELECT count(*) FROM carlina.face_vectors AS vector JOIN carlina.faces AS face USING (face_id)
+		WHERE vector.model = $1 AND vector.embedding <-> ARRAY[face.cutout_width, face.landmarks[1], 0]::real[]::halfvec < 0.001`, media.SFace); right != 2 {
+		t.Errorf("%d faces have their own vector, want 2", right)
+	}
+
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 2})
+	if got := f.vectors(t); got[media.SFace] != 4 {
+		t.Errorf("vectors = %v", got)
+	}
+	f.maintain(t)
+	f.run(t, MediaSummary{})
+}
+
+// Without its vectors, a face can still be seen. The search is not repeated.
+func TestAModelThatFailsKeepsTheFaces(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.unable = media.SFace
+	f.maintain(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1}) // The previews.
+	for range 4 {
+		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, Faces: 2})
+	f.unable = ""
+	if err := f.faces.RetryFailed(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	if len(f.searched) != 1 {
+		t.Errorf("searched %d times, want once", len(f.searched))
+	}
+
+	// A cut-out that is gone will not come back by itself.
+	testsupport.Exec(t, f.pool, `DELETE FROM carlina.face_vectors`)
+	for _, file := range f.cutOuts(t) {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.maintain(t)
+	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, Faces: 2})
+}
+
+func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+
+	// The new one cannot do anything yet. That does not concern the present one.
+	f.useModels(t, media.SFace, "another")
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Waiting: 1, Faces: 2})
+	f.unable = "another"
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	if got := f.vectors(t); got[media.SFace] != 4 || got["another"] != 0 {
+		t.Errorf("vectors = %v, want only those of the present model", got)
+	}
+	f.unable = ""
+	if err := f.faces.RetryFailed(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 4})
+	if got := f.vectors(t); got[media.SFace] != 4 || got["another"] != 4 || len(f.searched) != 2 {
+		t.Errorf("vectors = %v after %d searches", got, len(f.searched))
+	}
+
+	// Changing over costs nothing, and the way back is open. The choice outlasts the
+	// other switch.
+	f.useModels(t, "another", media.SFace)
+	f.switchOn(t, false)
+	f.switchOn(t, true)
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 4})
+
+	// Without the old model, its vectors go. A job that had begun adds none.
+	f.useModels(t, "another")
+	if got := f.vectors(t); len(got) != 1 || got["another"] != 4 {
+		t.Errorf("vectors = %v, want only those of the new model", got)
+	}
+	f.unseenPhoto(t)
+	f.maintain(t)
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", faces.JobKind, "test")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	work, err := f.faces.Load(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.worker.searchPhoto(t.Context(), job.CurrentLease(), work); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.vectors(t); got[media.SFace] != 0 {
+		t.Errorf("vectors = %v", got)
+	}
+}
+
+// After an update of the gallery, the model that comes with it may have another
+// name. The vectors of the one before go face by face.
+func TestAnUpdatedModelReplacesItsVectors(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.face_vectors SET model = 'an older one'`)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Waiting: 1, Faces: 2})
+	f.maintain(t)
+	f.runAll(t)
+	if got := f.vectors(t); len(got) != 1 || got[media.SFace] != 2 || len(f.searched) != 1 {
+		t.Errorf("vectors = %v after %d searches", got, len(f.searched))
+	}
 }
 
 func TestANewVersionHasItsOwnFaces(t *testing.T) {
@@ -448,7 +636,7 @@ func TestANewVersionHasItsOwnFaces(t *testing.T) {
 	f.in(t, func(tx pgx.Tx) error { return faces.Forget(t.Context(), tx, []string{photo.AssetID}) })
 	f.passTime(t, "7 days")
 	f.maintain(t)
-	if rows := f.number(t, `SELECT count(*) FROM carlina.faces`); rows != 0 || len(f.cutOuts(t)) != 0 {
+	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_vectors)`); rows != 0 || len(f.cutOuts(t)) != 0 {
 		t.Errorf("%d faces and %d cut-outs are left of a photo that is gone", rows, len(f.cutOuts(t)))
 	}
 }

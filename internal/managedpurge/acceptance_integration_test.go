@@ -85,6 +85,9 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 		FROM search JOIN carlina.libraries USING (library_id)`, f.asset); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO carlina.face_vectors (face_id, model, embedding) SELECT face_id, 'test', '[1]' FROM carlina.faces`); err != nil {
+		t.Fatal(err)
+	}
 	confirm, err := svc.CreateConfirmation(ctx, f.actor, ConfirmationInput{AssetID: f.asset, ExpectedRevisionID: f.revision, ExpectedLifecycleGeneration: 2, ExpectedPolicyGeneration: 0, ExpectedHoldGeneration: 0})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +143,8 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 		}
 	}
 	var pictures, files int
-	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.previews) + (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches),
+	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.previews) + (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches) +
+		(SELECT count(*) FROM carlina.face_vectors),
 		(SELECT count(*) FROM carlina.preview_files_to_delete)`).Scan(&pictures, &files); err != nil || pictures != 0 || files != 3 {
 		t.Fatalf("after the purge %d previews and faces are left and %d files are to be deleted, want 0 and 3: %v", pictures, files, err)
 	}

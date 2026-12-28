@@ -442,7 +442,7 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 	case previews.JobKind:
 		return worker.processPictures(jobContext, job, summary, worker.makePreviews)
 	case faces.JobKind:
-		return worker.processPictures(jobContext, job, summary, worker.searchPhoto)
+		return worker.processPictures(jobContext, job, summary, worker.useFaces)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:

@@ -32,6 +32,7 @@ const (
 	MediaInspect       Stage = "media_inspect"
 	MediaRender        Stage = "media_render"
 	MediaFaces         Stage = "media_faces"
+	MediaFaceVectors   Stage = "media_face_vectors"
 	MediaStage         Stage = "media_stage"
 	MediaCommit        Stage = "media_commit"
 	MediaPublish       Stage = "media_publish"
@@ -117,7 +118,7 @@ func FromContext(ctx context.Context) *Registry {
 }
 func stageLabel(stage Stage) string {
 	switch stage {
-	case StartupRuntime, StartupTools, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaRender, MediaFaces, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
+	case StartupRuntime, StartupTools, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaRender, MediaFaces, MediaFaceVectors, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
 		return string(stage)
 	}
 	return "other"

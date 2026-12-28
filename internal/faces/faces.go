@@ -1,9 +1,11 @@
-// Package faces keeps where the faces in photos are, and a cut-out of each. It
-// does not know who somebody is. An administrator has to switch it on.
+// Package faces keeps where the faces in photos are, a cut-out of each, and the
+// vectors by which a model tells them apart. It does not know who somebody is. An
+// administrator has to switch it on.
 //
-// The faces are found while a photo is read for the first time. Photos that the
-// gallery had before are searched by jobs in the media queue, after everything
-// else. The jobs and the files work like those of the previews.
+// The faces are found while a photo is read for the first time. A job in the media
+// queue makes their vectors, after everything else, and also searches the photos
+// that the gallery had before. The jobs and the files work like those of the
+// previews.
 package faces
 
 import (
@@ -21,14 +23,15 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
-// JobKind is the kind of the jobs in the media queue that search a photo.
+// JobKind is the kind of the jobs in the media queue that search a photo and make
+// the vectors of its faces.
 const JobKind = "media.faces"
 
 var (
 	files = previews.Files{Table: "carlina.faces", ID: "face_id", Folder: "faces"}
 
 	// backlog has the photos that the detector $1 has not seen in their current
-	// version.
+	// version, and those with a face that one of the models $2 does not know.
 	backlog = previews.Backlog{Kind: JobKind, Key: "faces:", Priority: 50, Incomplete: `
 		SELECT asset.asset_id, asset.library_id, revision.blob_id,
 			revision.created_at AS revision_created_at, COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at
@@ -37,7 +40,14 @@ var (
 		  ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id
 		LEFT JOIN carlina.face_searches AS search
 		  ON search.revision_id = asset.current_revision_id AND search.detector = $1::text
-		WHERE asset.state = 'active' AND revision.state = 'ready' AND search.revision_id IS NULL`}
+		LEFT JOIN (
+			SELECT DISTINCT face.revision_id
+			FROM carlina.faces AS face CROSS JOIN unnest($2::text[]) AS wanted (model)
+			WHERE NOT EXISTS (
+				SELECT FROM carlina.face_vectors AS vector WHERE vector.face_id = face.face_id AND vector.model = wanted.model)
+		) AS undescribed ON undescribed.revision_id = asset.current_revision_id
+		WHERE asset.state = 'active' AND revision.state = 'ready'
+		  AND (search.revision_id IS NULL OR undescribed.revision_id IS NOT NULL)`}
 )
 
 // Repository reads and writes everything about faces in the database.
@@ -63,9 +73,13 @@ type Face struct {
 // Work is what one job has to do.
 type Work struct {
 	previews.Work
+	// Searched says that the faces are known already.
+	Searched bool
 	// Preview is the large preview, which is searched instead of the original. It is
 	// empty if there is none.
 	Preview previews.File
+	// Models are to have a vector of every face, the most important one first.
+	Models []string
 }
 
 // Load works out what a job has to do. It returns previews.ErrGone when there is
@@ -77,24 +91,25 @@ func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, err
 	if err := json.Unmarshal(job.Payload, &wanted); err != nil {
 		return Work{}, errors.New("face job has no valid payload")
 	}
-	if enabled, err := repository.Enabled(ctx); err != nil {
+	chosen, err := repository.settings(ctx)
+	if err != nil {
 		return Work{}, err
-	} else if !enabled {
+	}
+	if !chosen.Enabled {
 		return Work{}, previews.ErrGone
 	}
 	photo, err := repository.previews.LoadPhoto(ctx, wanted.AssetID)
 	if err != nil {
 		return Work{}, err
 	}
-	work := Work{Work: photo}
-	var searched bool
+	work := Work{Work: photo, Models: chosen.models()}
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT FROM carlina.face_searches WHERE revision_id = $1::uuid AND detector = $2)`,
-		work.RevisionID, media.FaceDetector).Scan(&searched); err != nil {
+		work.RevisionID, media.FaceDetector).Scan(&work.Searched); err != nil {
 		return work, fmt.Errorf("load face work: %w", err)
 	}
-	if searched {
-		return work, previews.ErrGone
+	if work.Searched {
+		return work, nil
 	}
 	work.Preview, err = previews.Find(ctx, repository.pool, work.RevisionID, media.PreviewLarge)
 	if err != nil && !errors.Is(err, previews.ErrNotFound) {
@@ -108,34 +123,51 @@ func (repository *Repository) Reserve(ctx context.Context, storeID string, count
 	return files.Reserve(ctx, repository.pool, storeID, count)
 }
 
-// Publish keeps what was found and ends the job. It returns previews.ErrGone, and
-// keeps nothing, when the photo has changed or the search was switched off.
-func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, work previews.Work, found []Face) (jobs.Job, error) {
-	var job jobs.Job
-	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+// step is a transaction of a job. It returns previews.ErrGone, and changes nothing,
+// when the photo has changed or the search was switched off.
+func (repository *Repository) step(
+	ctx context.Context, lease jobs.Lease, work previews.Work, change func(pgx.Tx, record) error,
+) error {
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		if err := previews.LockPhoto(ctx, transaction, work); err != nil {
 			return err
 		}
-		if chosen, err := lockSettings(ctx, transaction); err != nil {
+		chosen, err := lockSettings(ctx, transaction)
+		if err != nil {
 			return err
-		} else if !chosen.Enabled {
+		}
+		if !chosen.Enabled {
 			return previews.ErrGone
 		}
 		if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
 			return err
 		}
+		return change(transaction, chosen)
+	})
+}
+
+// Publish keeps what was found, see step.
+func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, work previews.Work, found []Face) error {
+	err := repository.step(ctx, lease, work, func(transaction pgx.Tx, _ record) error {
 		if err := remove(ctx, transaction, []string{work.AssetID}); err != nil {
 			return err
 		}
-		if err := save(ctx, transaction, work, found); err != nil {
-			return err
-		}
-		var err error
+		return save(ctx, transaction, work, found)
+	})
+	if err != nil {
+		return fmt.Errorf("publish faces: %w", err)
+	}
+	return nil
+}
+
+// Complete ends a job that has done its work, see step.
+func (repository *Repository) Complete(ctx context.Context, lease jobs.Lease, work previews.Work) (job jobs.Job, err error) {
+	err = repository.step(ctx, lease, work, func(transaction pgx.Tx, _ record) (err error) {
 		job, err = repository.previews.Complete(ctx, transaction, lease)
 		return err
 	})
 	if err != nil {
-		return jobs.Job{}, fmt.Errorf("publish faces: %w", err)
+		return jobs.Job{}, fmt.Errorf("complete a job for faces: %w", err)
 	}
 	return job, nil
 }
@@ -149,7 +181,7 @@ type Finished struct {
 }
 
 // PublishNew keeps the faces of a new version of a photo in the transaction that
-// shows it, and removes those of the version before.
+// shows it, and removes those of the version before. A job makes the vectors.
 func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, found Finished) error {
 	chosen, err := lockSettings(ctx, transaction)
 	if err != nil {
@@ -161,7 +193,24 @@ func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, found F
 	if !found.Searched || !chosen.Enabled {
 		return nil
 	}
-	return save(ctx, transaction, found.Work, found.Faces)
+	if err := save(ctx, transaction, found.Work, found.Faces); err != nil || len(found.Faces) == 0 {
+		return err
+	}
+	return request(ctx, transaction, []string{assetID})
+}
+
+// request makes a job for each photo that has none.
+func request(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+	_, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.jobs (queue, kind, idempotency_key, priority, payload)
+		SELECT 'media', $2, $3 || asset_id, $4, jsonb_build_object('asset_id', asset_id)
+		FROM unnest($1::uuid[]) AS asset_id ORDER BY asset_id
+		ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
+		assetIDs, backlog.Kind, backlog.Key, backlog.Priority)
+	if err != nil {
+		return fmt.Errorf("request work on faces: %w", err)
+	}
+	return nil
 }
 
 // Forget removes the faces of photos that are about to be purged. The caller holds
