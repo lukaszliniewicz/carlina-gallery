@@ -116,8 +116,9 @@ dev-reset:
 dev-test:
 	python3 -m unittest discover -s scripts -p 'test_dev*.py'
 
+# PHOTOS=142000 adds a whole invented library.
 dev-seed:
-	python3 scripts/dev_seed.py
+	python3 scripts/dev_seed.py $(if $(PHOTOS),--photos $(PHOTOS))
 
 dev-web:
 	$(NPM) --prefix web run build

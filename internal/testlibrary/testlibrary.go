@@ -1,0 +1,77 @@
+// Package testlibrary fills a test database with the photos of an invented
+// family: people, folders, dates, places, tags, albums and a trash, as many
+// photos as a test wants. It shows how a query behaves in a grown gallery.
+//
+// "make dev-seed PHOTOS=142000" puts the same library into the development
+// gallery, with pictures.
+package testlibrary
+
+import (
+	"context"
+	"crypto/md5"
+	_ "embed"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+)
+
+//go:embed library.sql
+var script string
+
+// CSRFHash belongs to the session of every person.
+const CSRFHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+// Library is a filled database that is dropped after the test.
+type Library struct {
+	Pool *pgxpool.Pool
+	url  string
+}
+
+// New needs a few seconds, and a minute and a half for 142,000 photos.
+func New(t testing.TB, photos int) *Library {
+	t.Helper()
+	library := &Library{url: testdb.URL(t)}
+	pool, err := database.Open(t.Context(), library.url, database.PoolSettings{MaxConnections: 8, ConnectTimeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	library.Pool = pool
+	if err := fill(t.Context(), library.url, photos); err != nil {
+		t.Fatalf("fill the library: %v", err)
+	}
+	return library
+}
+
+// fill uses a connection of its own, because the script leaves settings and
+// functions behind.
+func fill(ctx context.Context, url string, photos int) error {
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer connection.Close(ctx) //nolint:errcheck
+	if _, err := connection.Exec(ctx, `SELECT set_config('library.photos', $1, false)`, fmt.Sprint(photos)); err != nil {
+		return err
+	}
+	if _, err := connection.PgConn().Exec(ctx, script).ReadAll(); err != nil {
+		return err
+	}
+	_, err = connection.Exec(ctx, `VACUUM ANALYZE`)
+	return err
+}
+
+// ID returns the ID of the n-th thing of a kind, counted from 1. The kinds are
+// in library.sql, for example "person", "session", "library", "photo" and "album".
+func ID(kind string, n int) string {
+	id := md5.Sum(fmt.Appendf(nil, "%s %d", kind, n)) //nolint:gosec // only has to be the same every time
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x0f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}

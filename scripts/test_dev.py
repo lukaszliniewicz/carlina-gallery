@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from collections.abc import Iterator
@@ -12,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+
+from dev_seed import link_pictures
 
 from dev import (
     Client,
@@ -318,6 +321,17 @@ print("outer:" + sys.stdin.read(), end="")
         self.assertIn("Reset cannot erase externally backed storage", message)
         self.assertNotIn(private_device, message)
         self.assertNotIn("device", message)
+
+    def test_a_picture_gets_the_name_of_an_invented_photo(self) -> None:
+        archive = io.BytesIO()
+        self.assertEqual(link_pictures([b"ab12 cd34\n"], archive), 1)
+        archive.seek(0)
+        folder = self.root / "store"
+        (folder / "previews/cd").mkdir(parents=True)
+        (folder / "previews/cd/cd34.jpg").write_bytes(b"picture")
+        with tarfile.open(fileobj=archive) as links:
+            links.extractall(folder, filter="data")
+        self.assertEqual((folder / "previews/ab/ab12.jpg").read_bytes(), b"picture")
 
 
 if __name__ == "__main__":

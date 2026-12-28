@@ -122,6 +122,20 @@ class Scope:
             raise DevError(f"{label} failed; inspect local log {log}.")
         return ""
 
+    def compose_command(self, *args: str) -> list[str]:
+        self.env["CARLINA_DEV_PORT"] = str(self.port)
+        return [
+            "docker",
+            "compose",
+            "--env-file",
+            "/dev/null",
+            "--project-name",
+            self.project,
+            "--file",
+            str(self.root / "dev" / "compose.yaml"),
+            *args,
+        ]
+
     def compose(
         self,
         *args: str,
@@ -129,23 +143,7 @@ class Scope:
         timeout: int = 300,
         capture: bool = False,
     ) -> str:
-        self.env["CARLINA_DEV_PORT"] = str(self.port)
-        return self.run(
-            [
-                "docker",
-                "compose",
-                "--env-file",
-                "/dev/null",
-                "--project-name",
-                self.project,
-                "--file",
-                str(self.root / "dev" / "compose.yaml"),
-                *args,
-            ],
-            label=label,
-            timeout=timeout,
-            capture=capture,
-        )
+        return self.run(self.compose_command(*args), label=label, timeout=timeout, capture=capture)
 
     def initialize(self, create: bool = False) -> None:
         is_new = False

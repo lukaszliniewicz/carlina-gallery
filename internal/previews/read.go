@@ -101,6 +101,8 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 		return File{}, ErrNotFound
 	}
 	file := File{ID: previewID}
+	// The joins are in the order in which PostgreSQL should go. With currentPhoto
+	// as one block, it would first put all photos of the gallery together.
 	err := repository.pool.QueryRow(ctx, `
 		SELECT preview.width, preview.height, store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
 		FROM carlina.previews AS preview
@@ -109,7 +111,10 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 		  ON membership.library_id = preview.library_id AND membership.user_id = $2::uuid AND membership.state = 'active'
 		JOIN carlina.users AS gallery_user
 		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-		JOIN `+currentPhoto+` ON asset.asset_id = preview.asset_id AND revision.revision_id = preview.revision_id
+		JOIN carlina.assets AS asset ON asset.asset_id = preview.asset_id AND asset.current_revision_id = preview.revision_id
+		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id
+		JOIN carlina.blobs AS current_revision_blob
+		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id
 		WHERE preview.preview_id = $1::uuid AND `+mayHavePreviews, previewID, userID).Scan(
 		&file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
 	if errors.Is(err, pgx.ErrNoRows) {

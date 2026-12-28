@@ -4,11 +4,9 @@ package albums
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -543,140 +541,6 @@ func TestStaticAlbumReorderImmutablePublicationGuardsPostgreSQL(t *testing.T) {
 	})
 }
 
-func TestStaticAlbumReorderScalePostgreSQL(t *testing.T) {
-	if os.Getenv("CARLINA_ALBUMS_SCALE") != "1" {
-		t.Skip("CARLINA_ALBUMS_SCALE=1 is required for the 140k acceptance fixture")
-	}
-	ctx, pool := openAlbumsAcceptance(t)
-	actor, libraryID, seedAsset, seedRevision := insertAlbumFixture(t, ctx, pool)
-	repository, err := NewRepository(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := repository.Apply(ctx, actor, Input{LibraryID: libraryID, Operation: Create, Name: "Order scale", IdempotencyKey: "order-scale-create"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	added, err := repository.Apply(ctx, actor, Input{AlbumID: created.Album.ID, AssetID: seedAsset, RevisionID: seedRevision, ExpectedGeneration: 1, Operation: Add, IdempotencyKey: "order-scale-seed"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var memberHead, orderHead, blobID string
-	if err = pool.QueryRow(ctx, `SELECT head_album_member_revision_id::text FROM carlina.album_member_states WHERE album_id=$1::uuid AND asset_id=$2::uuid`, added.Album.ID, seedAsset).Scan(&memberHead); err != nil {
-		t.Fatal(err)
-	}
-	if err = pool.QueryRow(ctx, `SELECT head_album_member_order_revision_id::text FROM carlina.album_member_order_states WHERE album_id=$1::uuid AND asset_id=$2::uuid`, added.Album.ID, seedAsset).Scan(&orderHead); err != nil {
-		t.Fatal(err)
-	}
-	if err = pool.QueryRow(ctx, `SELECT blob_id::text FROM carlina.blobs WHERE library_id=$1::uuid ORDER BY created_at DESC LIMIT 1`, libraryID).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	const scaleMembers = 140000
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE order_scale_seed(n bigint PRIMARY KEY,asset_id uuid NOT NULL,revision_id uuid NOT NULL,job_id uuid NOT NULL) ON COMMIT DROP`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO order_scale_seed SELECT n,gen_random_uuid(),gen_random_uuid(),gen_random_uuid() FROM generate_series(1,$1::bigint) AS series(n)`, scaleMembers); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.assets(asset_id,library_id) SELECT asset_id,$1::uuid FROM order_scale_seed`, libraryID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.jobs(job_id,queue,kind,state,result,finished_at) SELECT job_id,'media','media.inspect','succeeded','{}'::jsonb,clock_timestamp() FROM order_scale_seed`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.asset_revisions(revision_id,asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT revision_id,asset_id,$1::uuid, $2::uuid,1,'order-scale-'||n||'.jpg','image/jpeg',1,repeat('a',64),'ready',1,1,1,1,1,'order-scale-v1',clock_timestamp(),job_id FROM order_scale_seed`, libraryID, blobID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets AS asset SET current_revision_id=seed.revision_id FROM order_scale_seed AS seed WHERE asset.asset_id=seed.asset_id`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.album_member_states(album_id,asset_id,library_id,generation,head_album_member_revision_id,included,ordinal) SELECT $1::uuid,asset_id,$2::uuid,1,$3::uuid,true,n+1 FROM order_scale_seed`, added.Album.ID, libraryID, memberHead); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.album_member_order_states(album_id,asset_id,library_id,member_ordinal,generation,head_album_member_order_revision_id,included,rank) SELECT $1::uuid,asset_id,$2::uuid,n+1,1,$3::uuid,true,(n+1)*1024 FROM order_scale_seed`, added.Album.ID, libraryID, orderHead); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.album_states SET next_ordinal=$2::bigint WHERE album_id=$1::uuid`, added.Album.ID, scaleMembers+2); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"assets", "asset_revisions", "album_member_states", "album_member_order_states"} {
-		if _, err = pool.Exec(ctx, fmt.Sprintf(`ANALYZE carlina.%s`, table)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, err := repository.Items(ctx, actor, added.Album.ID, "", 100)
-	if err != nil || len(page.Items) != 100 || page.NextCursor == "" {
-		t.Fatalf("order scale first page = %d cursor=%q err=%v", len(page.Items), page.NextCursor, err)
-	}
-	continuation, err := repository.Items(ctx, actor, added.Album.ID, page.NextCursor, 100)
-	if err != nil || len(continuation.Items) != 100 || continuation.Items[0].Ordinal <= page.Items[len(page.Items)-1].Ordinal {
-		t.Fatalf("order scale continuation = %d first=%+v err=%v", len(continuation.Items), continuation.Items, err)
-	}
-	if page.Items[0].Item.AssetID == "" || page.Items[0].Ordinal < 1 || continuation.Items[0].Ordinal <= page.Items[0].Ordinal {
-		t.Fatalf("order scale functional frontier is vacuous: first=%+v continuation=%+v", page.Items[0], continuation.Items[0])
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(page.NextCursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytesContain(decoded, page.Items[0].Item.AssetID) {
-		t.Fatalf("order cursor exposed asset identity: %q", decoded)
-	}
-
-	itemCursor, err := decodeItemCursor(page.NextCursor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	productionFrontier := `SELECT member.asset_id::text,asset.current_revision_id::text,member.ordinal,ordering.rank::text FROM carlina.album_member_order_states ordering JOIN carlina.album_member_states member ON member.album_id=ordering.album_id AND member.asset_id=ordering.asset_id AND member.library_id=ordering.library_id AND member.ordinal=ordering.member_ordinal AND member.included JOIN carlina.assets asset ON asset.asset_id=member.asset_id AND asset.library_id=member.library_id JOIN carlina.asset_revisions revision ON revision.revision_id=asset.current_revision_id AND revision.asset_id=asset.asset_id AND revision.library_id=asset.library_id JOIN carlina.blobs current_revision_blob ON current_revision_blob.blob_id=revision.blob_id AND current_revision_blob.library_id=revision.library_id WHERE ordering.album_id=$1::uuid AND ordering.library_id=$2::uuid AND ordering.included AND (NOT $3::boolean OR (ordering.rank,member.ordinal)>($4::numeric,$5::bigint)) AND asset.state='active' AND revision.state='ready' AND current_revision_blob.state='available' AND current_revision_blob.purpose IN ('original','cache') AND ` + access.CurrentAssetSourceVisibilitySQL + ` ORDER BY ordering.rank,member.ordinal LIMIT $6`
-	productionArgs := [][]any{
-		{added.Album.ID, libraryID, false, "0", int64(0), 101},
-		{added.Album.ID, libraryID, true, itemCursor.Rank, itemCursor.Ordinal, 101},
-	}
-	for index, args := range productionArgs {
-		var plan []byte
-		if err = pool.QueryRow(ctx, `EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) `+productionFrontier, args...).Scan(&plan); err != nil {
-			t.Fatal(err)
-		}
-		assertOrderProductionPlan(t, plan, index)
-	}
-	// The exact production join can legitimately choose a parallel scan on a
-	// synthetic 140k source-visibility fixture. Keep independent direct-index
-	// evidence for the sparse current frontier without planner hints.
-	indexFrontier := `SELECT ordering.asset_id::text,ordering.member_ordinal,ordering.rank FROM carlina.album_member_order_states ordering WHERE ordering.album_id=$1::uuid AND ordering.library_id=$2::uuid AND ordering.included AND (ordering.rank,ordering.member_ordinal)>($3::numeric,$4::bigint) ORDER BY ordering.rank,ordering.member_ordinal LIMIT $5`
-	indexArgs := [][]any{
-		{added.Album.ID, libraryID, "0", int64(0), 101},
-		{added.Album.ID, libraryID, itemCursor.Rank, itemCursor.Ordinal, 101},
-	}
-	for index, args := range indexArgs {
-		var plan []byte
-		if err = pool.QueryRow(ctx, `EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) `+indexFrontier, args...).Scan(&plan); err != nil {
-			t.Fatal(err)
-		}
-		text := strings.ToLower(string(plan))
-		if strings.Contains(text, "offset") || strings.Contains(text, "album_member_order_revisions") || strings.Contains(text, "album_member_revisions") || strings.Contains(text, "album_member_caption_revisions") {
-			t.Fatalf("order scale plan %d scanned forbidden history/offset: %s", index, text)
-		}
-		if !strings.Contains(text, "album_member_order_states") {
-			t.Fatalf("order scale plan %d omitted order-state current frontier: %s", index, text)
-		}
-		if !strings.Contains(text, "album_member_order_states_current_order") {
-			t.Fatalf("order scale plan %d did not use the partial current-order index: %s", index, text)
-		}
-		t.Logf("order scale index plan %d: %s", index, summarizePlan(plan))
-	}
-}
-
 func assertOrderAssetIDs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, albumID string, want []string) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `SELECT asset_id::text FROM carlina.album_member_order_states WHERE album_id=$1::uuid AND included ORDER BY rank,member_ordinal`, albumID)
@@ -786,55 +650,4 @@ func expectOrderCheckConstraintFailure(t *testing.T, ctx context.Context, pool *
 			t.Fatalf("rank CHECK error code=%s constraint=%q, want 23514/%q", pgErr.Code, pgErr.ConstraintName, constraint)
 		}
 	}
-}
-
-func bytesContain(haystack []byte, needle string) bool {
-	return needle != "" && strings.Contains(string(haystack), needle)
-}
-
-func summarizePlan(raw []byte) string {
-	var explain []map[string]any
-	if json.Unmarshal(raw, &explain) != nil || len(explain) == 0 {
-		return string(raw)
-	}
-	return fmt.Sprintf("planning=%v execution=%v", explain[0]["Planning Time"], explain[0]["Execution Time"])
-}
-
-func assertOrderProductionPlan(t *testing.T, raw []byte, frontier int) {
-	t.Helper()
-	text := strings.ToLower(string(raw))
-	for _, forbidden := range []string{"offset", "album_member_order_revisions", "album_member_revisions", "album_member_caption_revisions"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("production order frontier %d scanned forbidden %s: %s", frontier, forbidden, text)
-		}
-	}
-	if !strings.Contains(text, "album_member_order_states") || !strings.Contains(text, "actual rows") || !strings.Contains(text, "actual loops") {
-		t.Fatalf("production order frontier %d omitted bounded order-state plan evidence: %s", frontier, text)
-	}
-	var explain []map[string]any
-	if err := json.Unmarshal(raw, &explain); err != nil || len(explain) == 0 {
-		t.Fatalf("production order frontier %d has invalid EXPLAIN JSON", frontier)
-	}
-	root, _ := explain[0]["Plan"].(map[string]any)
-	if root == nil {
-		root, _ = explain[0]["plan"].(map[string]any)
-	}
-	if root == nil {
-		t.Fatalf("production order frontier %d has no root plan", frontier)
-	}
-	rows := planNumber(root, "Actual Rows", "actual rows")
-	loops := planNumber(root, "Actual Loops", "actual loops")
-	if rows < 1 || rows > 101 || loops < 1 || loops > 8 {
-		t.Fatalf("production order frontier %d root rows=%v loops=%v, want bounded 1..101/1..8", frontier, rows, loops)
-	}
-	t.Logf("production order frontier %d root=%v rows=%v loops=%v", frontier, root["Node Type"], rows, loops)
-}
-
-func planNumber(plan map[string]any, keys ...string) float64 {
-	for _, key := range keys {
-		if value, ok := plan[key].(float64); ok {
-			return value
-		}
-	}
-	return 0
 }
