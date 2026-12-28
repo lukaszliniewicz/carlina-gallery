@@ -3,6 +3,7 @@
 package albums_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -349,5 +350,181 @@ func TestAlbumsRefuseWhatMakesNoSense(t *testing.T) {
 	}
 	if err := errors.Join(create(strings.Repeat("ł", 160)), change(albums.Change{Description: text(strings.Repeat("ł", 2000)), Cover: text("")})); err != nil {
 		t.Error(err)
+	}
+}
+
+func isInput(err error) bool {
+	_, isInput := errors.AsType[photolist.InputError](err)
+	return isInput
+}
+
+func smart(name, library, selection string) albums.New {
+	return albums.New{Name: name, Library: library, Selection: json.RawMessage(selection)}
+}
+
+func TestASmartAlbumFindsItsPhotos(t *testing.T) {
+	pool, gallery := openGallery(t)
+	repository, lists := albums.NewRepository(pool), photolist.New(pool)
+	other := testsupport.NewGallery(t, pool, "other")
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by) VALUES ($1::uuid, $2::uuid, 'contributor', $2::uuid)`, other.LibraryID, gallery.UserID)
+	add := func(gallery *testsupport.Gallery, name, day string) testsupport.Photo {
+		return date(t, pool, gallery.AddPhoto(t, testsupport.Original{Name: name + ".jpg"}), day)
+	}
+	add(gallery, "a", "2023-12-31")
+	b := add(gallery, "b", "2024-07-01")
+	add(gallery, "c", "2024-07-05")
+	add(other, "elsewhere", "2024-07-06")
+	id := create(t, pool, gallery.UserID, smart("Year", gallery.LibraryID, `{"taken":"2024"}`))
+	is := func(id, cover, from, until string) {
+		t.Helper()
+		album := albumOf(t, pool, gallery.UserID, id)
+		if !album.Smart || names(album.Cover) != cover || album.Photos != len(album.Cover) || *album.From != from || *album.Until != until || album.Order != "date" {
+			t.Errorf("album = %+v", album)
+		}
+		if page, err := lists.Page(t.Context(), gallery.UserID, photolist.Query{Selection: chosen(t, `{"album":"`+id+`"}`), Limit: 10}); err != nil || names(page.Photos) != cover {
+			t.Errorf("its page has %s, %v", names(page.Photos), err)
+		}
+	}
+	is(id, "c b", "2024-07-01", "2024-07-05")
+	add(gallery, "d", "2024-08-01")
+	is(id, "d c b", "2024-07-01", "2024-08-01")
+	if album := albumOf(t, pool, gallery.UserID, id); string(album.Selection) != `{"taken": "2024"}` {
+		t.Errorf("its selection is %s", album.Selection)
+	}
+	inner := create(t, pool, gallery.UserID, smart("July", gallery.LibraryID, `{"all":[{"album":"`+id+`"},{"taken":"2024-07"}]}`))
+	is(inner, "c b", "2024-07-01", "2024-07-05")
+	ordinary := create(t, pool, gallery.UserID, albums.New{Name: "Ordinary", Library: gallery.LibraryID}, b)
+	var order []string
+	all, err := lists.Albums(t.Context(), gallery.UserID)
+	for _, album := range all {
+		order = append(order, album.Name)
+	}
+	if err != nil || strings.Join(order, " ") != "Year July Ordinary" {
+		t.Errorf("the albums are %v, %v", order, err)
+	}
+
+	hand, day := "hand", "date"
+	for what, err := range map[string]error{
+		"an order by hand": repository.Change(t.Context(), gallery.UserID, id, albums.Change{Order: &hand}),
+		"a cover":          repository.Change(t.Context(), gallery.UserID, id, albums.Change{Cover: &b.AssetID}),
+		"another place":    repository.Move(t.Context(), gallery.UserID, id, []string{b.AssetID}, ""),
+		"a page by hand": func() error {
+			_, err := lists.Page(t.Context(), gallery.UserID, photolist.Query{Selection: chosen(t, `{"album":"`+id+`"}`), Sort: "album", Limit: 10})
+			return err
+		}(),
+	} {
+		if !isInput(err) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	name, private := "The year", true
+	if err := repository.Change(t.Context(), gallery.UserID, id, albums.Change{Name: &name, Order: &day, Private: &private}); err != nil {
+		t.Error(err)
+	}
+
+	// Its condition is about an album that is gone.
+	rest := create(t, pool, gallery.UserID, smart("Rest", gallery.LibraryID, `{"album":"`+ordinary+`"}`))
+	if err := repository.Delete(t.Context(), gallery.UserID, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	page, err := lists.Page(t.Context(), gallery.UserID, photolist.Query{Selection: chosen(t, `{"album":"`+rest+`"}`), Limit: 10})
+	if err != nil || len(page.Photos) != 0 || len(page.Missing) != 1 || page.Missing[0]["album"] != ordinary {
+		t.Errorf("%d photos, missing %v, %v", len(page.Photos), page.Missing, err)
+	}
+	if album := albumOf(t, pool, gallery.UserID, rest); album.Photos != 0 || !album.Smart {
+		t.Errorf("album = %+v", album)
+	}
+}
+
+func chosen(t *testing.T, text string) photolist.Selection {
+	t.Helper()
+	selection, err := photolist.ParseSelection(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selection
+}
+
+func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
+	pool, gallery := openGallery(t)
+	repository := albums.NewRepository(pool)
+	viewer := gallery.AddMember(t, "vera", "viewer")
+	photo := gallery.AddPhoto(t, testsupport.Original{})
+	private := create(t, pool, gallery.UserID, albums.New{Name: "Private", Library: gallery.LibraryID, Private: true}, photo)
+	theirs := create(t, pool, viewer, albums.New{Name: "Theirs", Library: gallery.LibraryID, Private: true}, photo)
+	shared := false
+	for selection, privately := range map[string]bool{
+		`{"favourite":"mine"}`:                               true,
+		`{"not":{"any":[{"rating":{"min":3,"of":"mine"}}]}}`: true,
+		`{"album":"` + private + `"}`:                        true,
+		`{"album":"` + theirs + `"}`:                         false,
+		`{"album":"` + gallery.LibraryID + `"}`:              false,
+		`{"tag":"` + gallery.LibraryID + `"}`:                false,
+		`{"trashed":true}`:                                   false,
+		`{"all":[{"trashed":false}]}`:                        false,
+		`{"colour":"red"}`:                                   false,
+		`null`:                                               false,
+		`"2024"`:                                             false,
+	} {
+		album := smart("Album", gallery.LibraryID, selection)
+		if _, err := repository.Create(t.Context(), gallery.UserID, album); !isInput(err) {
+			t.Errorf("%s for the library: %v", selection, err)
+		}
+		album.Private = true
+		id, err := repository.Create(t.Context(), gallery.UserID, album)
+		if privately != (err == nil) || !privately && !isInput(err) {
+			t.Errorf("%s for oneself: %v", selection, err)
+		}
+		if privately {
+			if err := repository.Change(t.Context(), gallery.UserID, id, albums.Change{Private: &shared}); !isInput(err) {
+				t.Errorf("%s is shared: %v", selection, err)
+			}
+		}
+	}
+
+	// Albums of albums that would never come to an end.
+	id := create(t, pool, gallery.UserID, smart("All", gallery.LibraryID, `{"all":[]}`))
+	twice := func(id string) string { return `{"any":[{"album":"` + id + `"},{"album":"` + id + `"}]}` }
+	for level := 1; ; level++ {
+		next, err := repository.Create(t.Context(), gallery.UserID, smart("More", gallery.LibraryID, twice(id)))
+		if err != nil {
+			if !isInput(err) || level != 5 {
+				t.Errorf("level %d: %v", level, err)
+			}
+			break
+		}
+		id = next
+	}
+	if album := albumOf(t, pool, gallery.UserID, id); album.Photos != 1 {
+		t.Errorf("album = %+v", album)
+	}
+}
+
+// A smart album has the photos that the person who looks at it may see. Whoever
+// may not change it does not get its conditions.
+func TestASmartAlbumTellsNothingAboutHiddenPhotos(t *testing.T) {
+	pool, gallery := openGallery(t)
+	lists := photolist.New(pool)
+	viewer, contributor := gallery.AddMember(t, "vera", "viewer"), gallery.AddMember(t, "carla", "contributor")
+	date(t, pool, gallery.AddPhoto(t, testsupport.Original{Name: "kept.jpg"}), "2020-01-01")
+	date(t, pool, gallery.AddFolderPhoto(t, testsupport.Original{Name: "hidden.jpg", SHA256: strings.Repeat("a", 64)}), "2024-07-05")
+	both := create(t, pool, gallery.UserID, smart("Both", gallery.LibraryID, `{"all":[]}`))
+	secret := create(t, pool, gallery.UserID, smart("Secret", gallery.LibraryID, `{"name":"hidden"}`))
+	if album := albumOf(t, pool, viewer, both); album.Photos != 2 || !album.Smart || album.Selection != nil {
+		t.Errorf("before: %+v", album)
+	}
+	if album := albumOf(t, pool, contributor, secret); album.Photos != 1 || album.Selection == nil {
+		t.Errorf("before: %+v", album)
+	}
+	gallery.WithdrawFolder(t)
+	if album := albumOf(t, pool, viewer, both); album.Photos != 1 || *album.Until != "2020-01-01" || names(album.Cover) != "kept" {
+		t.Errorf("after: %+v", album)
+	}
+	if all, err := lists.Albums(t.Context(), viewer); err != nil || len(all) != 1 {
+		t.Errorf("a viewer gets %+v, %v", all, err)
+	}
+	if _, err := lists.Album(t.Context(), viewer, secret); !errors.Is(err, photolist.ErrNotFound) {
+		t.Errorf("an album with only hidden photos: %v", err)
 	}
 }

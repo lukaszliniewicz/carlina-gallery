@@ -296,6 +296,18 @@ FROM (
     JOIN photo ON photo.n = 1 + (album::bigint * 997 + place * 20) % floor(photos * 0.74)::integer
 ) AS chosen;
 
+-- Five smart ones with selections of every kind.
+INSERT INTO carlina.albums (album_id, library_id, created_by, private, name, selection)
+SELECT pg_temp.id('smart album', smart.n), library_id, user_id, false, 'Smart ' || smart.n, smart.selection
+FROM library, person, (VALUES
+    (1, jsonb_build_object('tag', pg_temp.id('tag of library 1', 1), 'below', true)),
+    (2, '{"taken": "2019"}'),
+    (3, '{"all": [{"camera": "X-T4"}, {"rating": {"min": 4, "of": "library"}}]}'),
+    (4, '{"words": "garden"}'),
+    (5, jsonb_build_object('not', jsonb_build_object('album', pg_temp.id('album', 1))))
+) AS smart (n, selection)
+WHERE library.n = 1 AND person.n = 2;
+
 -- Favourites and ratings, of the first two people and of the library.
 INSERT INTO carlina.asset_preference_revisions (asset_preference_revision_id, asset_id, library_id, scope_user_id, observed_revision_id, generation, operation,
     favorite, rating, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)

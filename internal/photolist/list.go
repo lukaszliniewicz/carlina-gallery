@@ -174,6 +174,9 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 			return err
 		}
 		if query.Sort == "album" {
+			if slices.Contains(search.smart, query.Selection.album) {
+				return InputError("a smart album has no order by hand")
+			}
 			search.from += " JOIN carlina.album_photos AS member ON member.asset_id = photo.asset_id AND member.album_id = " +
 				search.argument(query.Selection.album) + "::uuid"
 		}

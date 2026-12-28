@@ -1,8 +1,13 @@
 package photolist
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -18,7 +23,10 @@ type Album struct {
 	Library     string `json:"library"`
 	// Private albums are those that the person who asks has created for themselves.
 	Private bool `json:"private"`
-	Smart   bool `json:"smart"`
+	// Smart albums have the photos that their selection finds. Only those who may
+	// change the album get the selection.
+	Smart     bool            `json:"smart"`
+	Selection json.RawMessage `json:"selection,omitempty"`
 	// Order is "date", the oldest first, or "hand".
 	Order string `json:"order"`
 	// Photos counts those that this person may see. From and Until are the days of
@@ -29,6 +37,9 @@ type Album struct {
 	// Cover has up to three photos: the chosen one, and then the newest.
 	Cover []Photo      `json:"cover"`
 	May   MayWithAlbum `json:"may"`
+
+	// covers are the IDs of the photos in Cover.
+	covers []string
 }
 
 type MayWithAlbum struct {
@@ -76,35 +87,19 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 		if err != nil {
 			return err
 		}
-		libraries, viewer, only := search.argument(search.libraries()), search.argument(userID), search.argument(id)
-		rows, _ := search.query(ctx, `
-			WITH known AS MATERIALIZED (
-				SELECT album.*, `+MayChangeAlbumSQL+` AS may_change, `+MayHideAlbumSQL+` AS may_hide
-				FROM carlina.albums AS album
-				JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = `+viewer+`::uuid
-				WHERE album.library_id = ANY(`+libraries+`::uuid[]) AND `+VisibleAlbumSQL+` AND (`+only+`::uuid IS NULL OR album.album_id = `+only+`::uuid)
-			)
-			SELECT album.album_id::text, album.name, album.description, album.library_id::text, album.private, album.photo_order,
-				COALESCE(shown.photos, 0), shown.first::text, shown.last::text, COALESCE(shown.cover, '{}')::text[], album.may_change, album.may_hide
-			FROM known AS album LEFT JOIN (
-				SELECT known.album_id, count(*)::integer AS photos, min(`+taken.day+`) AS first, max(`+taken.day+`) AS last,
-					(array_agg(photo.asset_id ORDER BY photo.asset_id IS NOT DISTINCT FROM known.cover_id DESC, photo.taken_at DESC, photo.asset_id))[1:3] AS cover
-				FROM known JOIN carlina.album_photos AS member USING (album_id)
-				JOIN carlina.listed_photos AS photo ON photo.asset_id = member.asset_id
-				WHERE `+search.where+` GROUP BY known.album_id
-			) AS shown USING (album_id)
-			WHERE album.may_change OR shown.photos > 0
-			ORDER BY shown.photos IS NOT NULL, shown.last DESC NULLS LAST, lower(album.name), album.album_id`)
-		var album Album
-		var cover, covers []string
-		wanted := [][]string{}
-		if _, err := pgx.ForEachRow(rows, []any{&album.ID, &album.Name, &album.Description, &album.Library, &album.Private, &album.Order,
-			&album.Photos, &album.From, &album.Until, &cover, &album.May.Change, &album.May.Hide}, func() error {
-			albums, wanted, covers = append(albums, album), append(wanted, cover), append(covers, cover...)
-			album, cover = Album{}, nil
-			return nil
-		}); err != nil {
+		if albums, err = search.knownAlbums(ctx, id); err != nil {
 			return fmt.Errorf("read albums: %w", err)
+		}
+		if err := search.describe(ctx, albums); err != nil {
+			return fmt.Errorf("read the photos of albums: %w", err)
+		}
+		albums = slices.DeleteFunc(albums, func(album Album) bool { return album.Photos == 0 && !album.May.Change })
+		var covers []string
+		for index := range albums {
+			covers = append(covers, albums[index].covers...)
+			if !albums[index].May.Change {
+				albums[index].Selection = nil
+			}
 		}
 		photos, err := Load(ctx, transaction, userID, covers)
 		if err != nil {
@@ -115,14 +110,114 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 			loaded[photo.ID] = photo
 		}
 		for index := range albums {
-			albums[index].Cover = []Photo{}
-			for _, id := range wanted[index] {
+			album := &albums[index]
+			album.Cover = []Photo{}
+			for _, id := range album.covers {
 				if photo, shown := loaded[id]; shown {
-					albums[index].Cover = append(albums[index].Cover, photo)
+					album.Cover = append(album.Cover, photo)
 				}
 			}
 		}
 		return nil
 	})
+	slices.SortFunc(albums, func(a, b Album) int {
+		until := func(album Album) string {
+			if album.Until == nil {
+				return ""
+			}
+			return *album.Until
+		}
+		return cmp.Or(min(a.Photos, 1)-min(b.Photos, 1), strings.Compare(until(b), until(a)),
+			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
+	})
 	return albums, err
+}
+
+// knownAlbums are those that the person may see if there is a photo in them.
+func (search *search) knownAlbums(ctx context.Context, id *string) ([]Album, error) {
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT album.album_id::text, album.name, album.description, album.library_id::text, album.private, album.photo_order, album.selection,
+			`+MayChangeAlbumSQL+`, `+MayHideAlbumSQL+`
+		FROM carlina.albums AS album
+		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $1::uuid
+		WHERE album.library_id = ANY($2::uuid[]) AND `+VisibleAlbumSQL+` AND ($3::uuid IS NULL OR album.album_id = $3::uuid)`,
+		search.userID, search.libraries(), id)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (album Album, err error) {
+		err = row.Scan(&album.ID, &album.Name, &album.Description, &album.Library, &album.Private, &album.Order, &album.Selection, &album.May.Change, &album.May.Hide)
+		album.Smart = album.Selection != nil
+		return album, err
+	})
+}
+
+// describe adds the number, the days and the covers of the photos that the person
+// sees in the albums. Each smart album is a question of its own.
+func (search *search) describe(ctx context.Context, albums []Album) error {
+	known := map[string]*Album{}
+	for index := range albums {
+		album := &albums[index]
+		if !album.Smart {
+			known[album.ID] = album
+			continue
+		}
+		some, err := search.and(ctx, smartAlbum(album.ID, album.Library, string(album.Selection)))
+		if err != nil {
+			return err
+		}
+		rows, _ := some.query(ctx, `
+			WITH chosen AS MATERIALIZED (
+				SELECT photo.asset_id, photo.taken_at, `+taken.day+` AS day FROM carlina.listed_photos AS photo WHERE `+some.where+`
+			)
+			SELECT count(*)::integer, min(day)::text, max(day)::text,
+				ARRAY(SELECT asset_id::text FROM chosen ORDER BY taken_at DESC, asset_id LIMIT 3)
+			FROM chosen`)
+		if _, err := pgx.ForEachRow(rows, []any{&album.Photos, &album.From, &album.Until, &album.covers}, func() error { return nil }); err != nil {
+			return err
+		}
+	}
+	chosen := len(search.arguments) + 1
+	rows, _ := search.query(ctx, fmt.Sprintf(`
+		SELECT album.album_id::text, count(*)::integer, min(%[1]s)::text, max(%[1]s)::text,
+			(array_agg(photo.asset_id::text ORDER BY photo.asset_id IS NOT DISTINCT FROM album.cover_id DESC, photo.taken_at DESC, photo.asset_id))[1:3]
+		FROM carlina.albums AS album JOIN carlina.album_photos AS member USING (album_id)
+		JOIN carlina.listed_photos AS photo ON photo.asset_id = member.asset_id
+		WHERE album.album_id = ANY($%[2]d::uuid[]) AND %[3]s GROUP BY album.album_id`, taken.day, chosen, search.where), slices.Collect(maps.Keys(known)))
+	var id string
+	var shown Album
+	_, err := pgx.ForEachRow(rows, []any{&id, &shown.Photos, &shown.From, &shown.Until, &shown.covers}, func() error {
+		album := known[id]
+		album.Photos, album.From, album.Until, album.covers = shown.Photos, shown.From, shown.Until, shown.covers
+		shown = Album{}
+		return nil
+	})
+	return err
+}
+
+// CheckSmartAlbum says what is wrong with the selection of a smart album. What is
+// shared has to mean the same for everybody, apart from the photos that they do
+// not see.
+func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, text string, private bool) error {
+	selection, err := ParseSelection(text)
+	if err != nil {
+		return err
+	}
+	if selection.trash {
+		return InputError("an album cannot have photos from the trash")
+	}
+	if selection.mine && !private {
+		return InputError("an album for the library cannot depend on your own favourites or stars")
+	}
+	search, err := newSearch(ctx, transaction, userID, selection)
+	if err != nil {
+		return err
+	}
+	if len(search.missing) > 0 {
+		return InputError("something that the selection names is gone")
+	}
+	if len(search.smart) == maximumSmart { // the album itself is one more
+		return errManySmart
+	}
+	if search.private && !private {
+		return InputError("an album for the library cannot be made from a private one")
+	}
+	return nil
 }

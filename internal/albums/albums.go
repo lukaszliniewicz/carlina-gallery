@@ -6,6 +6,7 @@ package albums
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,6 +24,9 @@ import (
 // ErrNotAllowed is the answer to a person who may only look at an album.
 var ErrNotAllowed = errors.New("this person may not change the album")
 
+// errSmart is about photos that somebody wants to arrange in a smart album.
+const errSmart = photolist.InputError("a smart album finds and arranges its photos by itself")
+
 const (
 	maximumName = 160
 	maximumText = 2000
@@ -32,6 +36,8 @@ type New struct {
 	Name    string `json:"name"`
 	Library string `json:"library"`
 	Private bool   `json:"private"`
+	// Selection makes a smart album, which has the photos that it finds.
+	Selection json.RawMessage `json:"selection"`
 }
 
 // A Change has what is to become different.
@@ -50,7 +56,7 @@ type Repository struct{ pool *pgxpool.Pool }
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 
-// Create adds an empty album and returns its ID. Everybody can have albums of
+// Create adds an album without photos, or a smart one, and returns its ID. Everybody can have albums of
 // their own in a library whose photos they see.
 func (repository *Repository) Create(ctx context.Context, userID string, album New) (id string, err error) {
 	name, err := text(album.Name, maximumName)
@@ -71,9 +77,15 @@ func (repository *Repository) Create(ctx context.Context, userID string, album N
 		if role == "viewer" && !album.Private {
 			return ErrNotAllowed
 		}
+		if album.Selection != nil {
+			if err := photolist.CheckSmartAlbum(ctx, transaction, userID, string(album.Selection), album.Private); err != nil {
+				return err
+			}
+		}
 		return transaction.QueryRow(ctx, `
-			INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, $3, $4) RETURNING album_id::text`,
-			album.Library, userID, album.Private, name).Scan(&id)
+			INSERT INTO carlina.albums (library_id, created_by, private, name, selection)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::jsonb) RETURNING album_id::text`,
+			album.Library, userID, album.Private, name, album.Selection).Scan(&id)
 	})
 	return id, failed("create an album", err)
 }
@@ -94,7 +106,10 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 	if change.Order != nil && *change.Order != "date" && *change.Order != "hand" {
 		return photolist.InputError(`the order of an album is "date" or "hand"`)
 	}
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx, album locked) error {
+		if album.Selection != nil && (change.Order != nil && *change.Order == "hand" || change.Cover != nil && *change.Cover != "") {
+			return errSmart
+		}
 		if change.Private != nil {
 			var mayHide bool
 			if err := transaction.QueryRow(ctx, `
@@ -105,6 +120,11 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 			}
 			if !mayHide {
 				return ErrNotAllowed
+			}
+			if album.Selection != nil {
+				if err := photolist.CheckSmartAlbum(ctx, transaction, userID, *album.Selection, *change.Private); err != nil {
+					return err
+				}
 			}
 		}
 		if change.Cover != nil && *change.Cover != "" {
@@ -123,7 +143,7 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 
 // Delete removes an album for good. Its photos stay.
 func (repository *Repository) Delete(ctx context.Context, userID, id string) error {
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx, _ locked) error {
 		_, err := transaction.Exec(ctx, `DELETE FROM carlina.albums WHERE album_id = $1::uuid`, id)
 		return err
 	})
@@ -140,7 +160,10 @@ func (repository *Repository) Move(ctx context.Context, userID, id string, photo
 	if slices.Contains(photoIDs, before) {
 		return photolist.InputError("a photo cannot be moved in front of itself")
 	}
-	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx, album locked) error {
+		if album.Selection != nil {
+			return errSmart
+		}
 		if before != "" {
 			if err := inAlbum(ctx, transaction, userID, id, before); err != nil {
 				return err
@@ -162,36 +185,52 @@ func (repository *Repository) Move(ctx context.Context, userID, id string, photo
 	})
 }
 
-func (repository *Repository) change(ctx context.Context, userID, id string, change func(pgx.Tx) error) error {
+func (repository *Repository) change(ctx context.Context, userID, id string, change func(pgx.Tx, locked) error) error {
 	return failed("change an album", pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if _, err := Lock(ctx, transaction, userID, id); err != nil {
+		album, err := lock(ctx, transaction, userID, id)
+		if err != nil {
 			return err
 		}
-		return change(transaction)
+		return change(transaction, album)
 	}))
 }
 
-// Lock makes sure that a person may change an album until the end of the
-// transaction, and returns its library.
+// locked is an album that nobody else changes until the end of the transaction.
+type locked struct {
+	Library string
+	// Selection is that of a smart album.
+	Selection *string
+}
+
+// Lock makes sure that a person may put photos into an album, or take them out,
+// until the end of the transaction. It returns the library of the album.
 func Lock(ctx context.Context, transaction pgx.Tx, userID, id string) (libraryID string, err error) {
+	album, err := lock(ctx, transaction, userID, id)
+	if err == nil && album.Selection != nil {
+		err = errSmart
+	}
+	return album.Library, err
+}
+
+func lock(ctx context.Context, transaction pgx.Tx, userID, id string) (album locked, err error) {
 	if !isID(id) {
-		return "", photolist.ErrNotFound
+		return locked{}, photolist.ErrNotFound
 	}
 	var allowed bool
 	if err := transaction.QueryRow(ctx, `
-		SELECT album.library_id::text, `+photolist.MayChangeAlbumSQL+`
+		SELECT album.library_id::text, album.selection::text, `+photolist.MayChangeAlbumSQL+`
 		FROM carlina.albums AS album
 		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id
 		JOIN carlina.users AS person ON person.user_id = membership.user_id
 		WHERE album.album_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
 		  AND `+photolist.VisibleAlbumSQL+`
-		FOR UPDATE OF album FOR SHARE OF membership, person`, id, userID).Scan(&libraryID, &allowed); err != nil {
-		return "", missing(err)
+		FOR UPDATE OF album FOR SHARE OF membership, person`, id, userID).Scan(&album.Library, &album.Selection, &allowed); err != nil {
+		return locked{}, missing(err)
 	}
 	if !allowed {
-		return "", ErrNotAllowed
+		return locked{}, ErrNotAllowed
 	}
-	return libraryID, nil
+	return album, nil
 }
 
 // inAlbum makes sure that a photo is in an album, and that the person sees it.
