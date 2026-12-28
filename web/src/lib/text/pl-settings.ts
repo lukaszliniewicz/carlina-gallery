@@ -228,7 +228,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     qualities: {
       compact: { name: 'Mniejsze pliki', help: 'Wyglądają dobrze. W pełnym rozmiarze drobna wełna albo trawa bywa trochę mniej ostra niż w oryginale.' },
       balanced: { name: 'Złoty środek', help: 'Większość osób nie zauważy różnicy, nawet w pełnym rozmiarze.' },
-      fine: { name: 'Najlepsza jakość', help: 'Dla dużych ekranów i uważnego oka. Pliki są o jakieś 40% większe.' }
+      fine: { name: 'Najlepsza jakość', help: 'Dla dużych ekranów i uważnego oka. Pliki są większe.' }
     },
     format: 'Jaki rodzaj plików',
     formats: {

@@ -227,7 +227,7 @@ export const settingsTexts = {
     qualities: {
       compact: { name: 'Smaller files', help: 'They look good. At full size, fine wool or grass can be a little softer than in the original.' },
       balanced: { name: 'Balanced', help: 'Most people see no difference from the original, not even at full size.' },
-      fine: { name: 'Finest', help: 'For large screens and a close look. The files are about 40% larger.' }
+      fine: { name: 'Finest', help: 'For large screens and a close look. The files are larger.' }
     } as Record<string, { name: string; help: string }>,
     format: 'What kind of file',
     formats: {

@@ -12,7 +12,7 @@ const people = 'GET /api/v1/admin/users';
 const choices = 'GET /api/v1/admin/settings/previews/choices';
 const chosen = { format: 'jpeg', quality: 'balanced', large_in_advance: true };
 /** What the previews take, and how many of the photos have theirs. */
-const meanings = (photos: number, ready: number) => ({ photos, ready, measured: false, free_bytes: 1e12, choices: [{ ...chosen, bytes: 80.4e9, seconds: 172_800, opens_ms: 330, first_opens_ms: 330 }] });
+const meanings = (photos: number, ready: number) => ({ photos, ready, measured: false, free_bytes: 1e12, choices: [{ ...chosen, bytes: 75.4e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 }] });
 const heading = () => screen.queryByRole('heading')?.textContent;
 
 beforeEach(() => {
@@ -60,10 +60,10 @@ describe('the next step in a new gallery', () => {
   });
 
   it('asks about the previews first, while most of them are still to be made', async () => {
-    const server = fakeServer({ [choices]: meanings(142_000, 1200), 'GET /api/v1/admin/settings/previews': { ...chosen, waiting: 0, failed: 0, others: 0 }, [search]: { enabled: false, models: [] } });
+    const server = fakeServer({ [choices]: meanings(100_000, 1200), 'GET /api/v1/admin/settings/previews': { ...chosen, waiting: 0, failed: 0, others: 0 }, [search]: { enabled: false, models: [] } });
     const page = render(Next);
     expect((await screen.findByRole('link', { name: 'Look at the choices' })).getAttribute('href')).toBe('/settings/previews');
-    expect(screen.getByText(/they take about 80 GB and 2 days/)).toBeTruthy();
+    expect(screen.getByText(/they take about 75 GB and 2 days/)).toBeTruthy();
     page.unmount();
 
     // As long as folders are looked through, nobody knows how many there will be.
@@ -71,7 +71,7 @@ describe('the next step in a new gallery', () => {
     const early = render(Next);
     await vi.waitFor(() => expect(heading()).toBe('Find photos by what they show'));
     early.unmount();
-    server.on(choices, meanings(142_000, 90_000));
+    server.on(choices, meanings(100_000, 90_000));
     render(Next);
     await vi.waitFor(() => expect(heading()).toBe('Find photos by what they show'));
     expect(localStorage.getItem('steps-behind')).toBe('previews');
