@@ -85,7 +85,7 @@ func changeAlbum[Body any](dependencies Dependencies, change func(request *http.
 		if _, without := any(body).(noBody); !without && !decodeIdentityJSONWithLimit(writer, request, &body, maximumAlbumBody) {
 			return
 		}
-		id, err := change(request, actorOf(request, session.User.ID), body)
+		id, err := change(request, actorOf(session), body)
 		if err != nil {
 			writeListError(writer, request, dependencies, err)
 			return
@@ -107,10 +107,9 @@ func changeAlbum[Body any](dependencies Dependencies, change func(request *http.
 }
 
 // actorOf is who asks, with their program if it is one.
-func actorOf(request *http.Request, userID string) changelog.Actor {
-	actor := changelog.Actor{UserID: userID}
-	if session, isProgram := request.Context().Value(programSession{}).(identity.Session); isProgram {
-		actor.ProgramID = session.ID
+func actorOf(session identity.Session) changelog.Actor {
+	if session.Program != nil {
+		return changelog.Actor{UserID: session.User.ID, ProgramID: session.ID}
 	}
-	return actor
+	return changelog.Actor{UserID: session.User.ID, SessionID: session.ID}
 }

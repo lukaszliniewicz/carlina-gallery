@@ -7,6 +7,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -23,23 +24,23 @@ type ChangeLog interface {
 }
 
 func registerChangeRoutes(mux *routes, dependencies Dependencies) {
-	mux.HandleFunc("GET /api/v1/changes", showList(dependencies, []string{"before", "files"},
-		func(request *http.Request, userID string, values url.Values) (any, error) {
+	mux.HandleFunc("GET /api/v1/changes", show(dependencies, []string{"before", "files"},
+		func(request *http.Request, session identity.Session, values url.Values) (any, error) {
 			switch values.Get("files") {
 			case "":
 			case "true":
-				return dependencies.ChangeLog.Files(request.Context(), actorOf(request, userID), values.Get("before"))
+				return dependencies.ChangeLog.Files(request.Context(), actorOf(session), values.Get("before"))
 			default:
 				return nil, photolist.InputError("files can only be true")
 			}
-			return dependencies.ChangeLog.Page(request.Context(), actorOf(request, userID), values.Get("before"))
+			return dependencies.ChangeLog.Page(request.Context(), actorOf(session), values.Get("before"))
 		}))
 	mux.HandleFunc("POST /api/v1/changes/{changeID}/undo", func(writer http.ResponseWriter, request *http.Request) {
 		session, ok := readAboutPhotos(writer, request, dependencies, &struct{}{})
 		if !ok {
 			return
 		}
-		actor := actorOf(request, session.User.ID)
+		actor := actorOf(session)
 		change, err := dependencies.ChangeLog.Find(request.Context(), actor, request.PathValue("changeID"))
 		if err != nil {
 			writeListError(writer, request, dependencies, err)

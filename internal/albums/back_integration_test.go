@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
@@ -54,7 +55,7 @@ func latest(t *testing.T, pool *pgxpool.Pool, userID string) (what string, entry
 func TestAPersonTakesBackWhatAProgramHasDoneWithAlbums(t *testing.T) {
 	pool, gallery := openGallery(t)
 	repository := albums.NewRepository(pool)
-	owner := person(gallery.UserID)
+	owner := person(t, pool, gallery.UserID)
 	program := albums.Actor{UserID: gallery.UserID, ProgramID: gallery.ConnectProgram(t, gallery.UserID, "Claude").SessionID}
 	var photos []testsupport.Photo
 	for index := range 5 {
@@ -136,7 +137,7 @@ func TestAPersonTakesBackWhatAProgramHasDoneWithAlbums(t *testing.T) {
 func TestWhatAPersonHasDoneWithAnAlbumSinceStays(t *testing.T) {
 	pool, gallery := openGallery(t)
 	repository := albums.NewRepository(pool)
-	owner := person(gallery.UserID)
+	owner := person(t, pool, gallery.UserID)
 	program := albums.Actor{UserID: gallery.UserID, ProgramID: gallery.ConnectProgram(t, gallery.UserID, "Claude").SessionID}
 	photos := []testsupport.Photo{gallery.AddPhoto(t, testsupport.Original{Name: "a.jpg"}), gallery.AddPhoto(t, testsupport.Original{Name: "b.jpg"}), gallery.AddPhoto(t, testsupport.Original{Name: "c.jpg"})}
 	check := func(err error) {
@@ -194,8 +195,8 @@ func TestWhatAPersonHasDoneWithAnAlbumSinceStays(t *testing.T) {
 	}
 }
 
-// A key can end while the program is about to change an album.
-func TestAProgramWithoutAKeyChangesNoAlbum(t *testing.T) {
+// Somebody can sign out, or disconnect a program, while an album is about to change.
+func TestNobodyChangesAnAlbumAfterTheirSession(t *testing.T) {
 	pool, gallery := openGallery(t)
 	repository := albums.NewRepository(pool)
 	program := albums.Actor{UserID: gallery.UserID, ProgramID: gallery.ConnectProgram(t, gallery.UserID, "Claude").SessionID}
@@ -207,24 +208,29 @@ func TestAProgramWithoutAKeyChangesNoAlbum(t *testing.T) {
 	}
 	_, entry := latest(t, pool, gallery.UserID)
 	before := stateOf(t, pool, id)
-	try := func(who string, program albums.Actor) {
+	try := func(who string, actor albums.Actor, want error) {
 		t.Helper()
 		other := "Other"
-		_, created := repository.Create(t.Context(), program, albums.New{Name: "New", Library: gallery.LibraryID})
+		_, created := repository.Create(t.Context(), actor, albums.New{Name: "New", Library: gallery.LibraryID})
 		for what, err := range map[string]error{
-			"create": created, "change": repository.Change(t.Context(), program, id, albums.Change{Name: &other}),
-			"move": repository.Move(t.Context(), program, id, []string{photo.AssetID}, ""), "delete": repository.Delete(t.Context(), program, id),
-			"take back": repository.TakeBack(t.Context(), program, entry),
+			"create": created, "change": repository.Change(t.Context(), actor, id, albums.Change{Name: &other}),
+			"move": repository.Move(t.Context(), actor, id, []string{photo.AssetID}, ""), "delete": repository.Delete(t.Context(), actor, id),
+			"take back": repository.TakeBack(t.Context(), actor, entry),
 		} {
-			if !errors.Is(err, changelog.ErrEnded) {
+			if !errors.Is(err, want) {
 				t.Errorf("%s, %s: %v", who, what, err)
 			}
 		}
 	}
-	try("the program of somebody else", albums.Actor{UserID: gallery.AddMember(t, "ben", "owner"), ProgramID: program.ProgramID})
-	try("a browser", albums.Actor{UserID: gallery.UserID, ProgramID: gallery.SignIn(t, gallery.UserID).SessionID})
+	owner, ben := person(t, pool, gallery.UserID), gallery.AddMember(t, "ben", "owner")
+	try("the program of somebody else", albums.Actor{UserID: ben, ProgramID: program.ProgramID}, changelog.ErrEnded)
+	try("a browser as a program", albums.Actor{UserID: gallery.UserID, ProgramID: owner.SessionID}, changelog.ErrEnded)
+	try("the session of somebody else", albums.Actor{UserID: ben, SessionID: owner.SessionID}, access.ErrSignedOut)
+	try("nobody's session", albums.Actor{UserID: gallery.UserID}, access.ErrSignedOut)
+	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'logout' WHERE session_id = $1::uuid`, owner.SessionID)
+	try("somebody who has signed out", owner, access.ErrSignedOut)
 	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'disconnected' WHERE session_id = $1::uuid`, program.ProgramID)
-	try("a program that is disconnected", program)
+	try("a program that is disconnected", program, changelog.ErrEnded)
 	if stateOf(t, pool, id) != before || len(albumsNamed(t, pool, gallery.UserID, "New")) != 0 {
 		t.Error("something has changed")
 	}
@@ -248,7 +254,7 @@ func TestWhoHasSeveralLibrariesNamesOne(t *testing.T) {
 	pool, gallery := openGallery(t)
 	other := testsupport.NewGallery(t, pool, "others")
 	testsupport.Exec(t, pool, `INSERT INTO carlina.library_memberships (library_id, user_id, role, created_by) VALUES ($1::uuid, $2::uuid, 'contributor', $2::uuid)`, other.LibraryID, gallery.UserID)
-	_, err := albums.NewRepository(pool).Create(t.Context(), person(gallery.UserID), albums.New{Name: "New"})
+	_, err := albums.NewRepository(pool).Create(t.Context(), person(t, pool, gallery.UserID), albums.New{Name: "New"})
 	if !isInput(err) || !strings.Contains(err.Error(), gallery.LibraryID) || !strings.Contains(err.Error(), other.LibraryID) {
 		t.Errorf("without a library: %v", err)
 	}

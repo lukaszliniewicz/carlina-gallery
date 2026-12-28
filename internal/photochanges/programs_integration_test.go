@@ -46,7 +46,7 @@ func TestAPersonTakesBackWhatAProgramHasChanged(t *testing.T) {
 	f := open(t)
 	ids, tag := f.differentPhotos()
 	program := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Claude"))
-	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestWhatAPersonHasChangedSinceStays(t *testing.T) {
 	f := open(t)
 	program := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Claude"))
 	repository := albums.NewRepository(f.pool)
-	album, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestWhatAPersonHasChangedSinceStays(t *testing.T) {
 
 	photo := f.AddPhoto(t, testsupport.Original{}).AssetID
 	added := f.apply(program, `{"add_to_album":"`+album+`"}`, photo)
-	if err := repository.Delete(t.Context(), albums.Actor{UserID: f.UserID}, album); err != nil {
+	if err := repository.Delete(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, album); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.undo(added.ID); !errors.Is(err, changelog.ErrChangedSince) {

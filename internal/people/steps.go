@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -133,10 +134,8 @@ func begin(ctx context.Context, transaction pgx.Tx, actor changelog.Actor, find,
 	if !isID(id) {
 		return nil, photolist.ErrNotFound
 	}
-	if actor.ProgramID != "" {
-		if err := changelog.Hold(ctx, transaction, actor); err != nil {
-			return nil, err
-		}
+	if err := changelog.Hold(ctx, transaction, actor); err != nil {
+		return nil, err
 	}
 	step := &step{Tx: transaction}
 	if err := step.QueryRow(ctx, find, id).Scan(&step.library); err != nil {
@@ -470,7 +469,7 @@ func without[T comparable](list, other []T) []T {
 // failed adds what was going on to an error, but not to one that is an answer.
 func failed(what string, err error) error {
 	var wrong photolist.InputError
-	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, changelog.ErrEnded} {
+	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, access.ErrSignedOut, changelog.ErrEnded} {
 		if errors.Is(err, answer) {
 			return err
 		}

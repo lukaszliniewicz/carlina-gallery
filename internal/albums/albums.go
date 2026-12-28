@@ -271,13 +271,11 @@ func (repository *Repository) change(ctx context.Context, actor Actor, id string
 	}))
 }
 
-// begin does something in one transaction. The key of a program works until its end.
+// begin does something in one transaction. The person is signed in until its end.
 func (repository *Repository) begin(ctx context.Context, actor Actor, do func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if actor.ProgramID != "" {
-			if err := changelog.Hold(ctx, transaction, actor); err != nil {
-				return err
-			}
+		if err := changelog.Hold(ctx, transaction, actor); err != nil {
+			return err
 		}
 		return do(transaction)
 	})

@@ -45,7 +45,7 @@ func TestPhotosOfTwoLibraries(t *testing.T) {
 		t.Errorf("each library has its own tag: %+v", result)
 	}
 
-	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,12 +61,12 @@ func TestTheSelectionOfASmartAlbum(t *testing.T) {
 	photo := f.AddPhoto(t, testsupport.Original{Name: "a.jpg"}).AssetID
 	f.AddPhoto(t, testsupport.Original{Name: "b.jpg"})
 	repository := albums.NewRepository(f.pool)
-	ordinary, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
+	ordinary, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.apply(f.owner, `{"add_to_album":"`+ordinary+`"}`, photo)
-	smart, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "The rest", Library: f.LibraryID, Selection: json.RawMessage(`{"not":{"album":"` + ordinary + `"}}`)})
+	smart, err := repository.Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "The rest", Library: f.LibraryID, Selection: json.RawMessage(`{"not":{"album":"` + ordinary + `"}}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestTheSelectionOfASmartAlbum(t *testing.T) {
 	if result, err := mark(1); err != nil || result.Changed != 1 {
 		t.Errorf("%+v, %v", result, err)
 	}
-	if err := repository.Delete(t.Context(), albums.Actor{UserID: f.UserID}, ordinary); err != nil {
+	if err := repository.Delete(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, ordinary); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := mark(2); !isInput(err) {

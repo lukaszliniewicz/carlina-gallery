@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
@@ -139,6 +140,7 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		people.ErrNameTaken:           `409 "code":"name_taken"`,
 		people.ErrChangedSince:        `409 "code":"changed_since"`,
 		changelog.ErrEnded:            `401 "code":"authentication_required"`,
+		access.ErrSignedOut:           `401 "code":"authentication_required"`,
 		errors.New("no database"):     `500 "code":"photos_failed"`,
 	} {
 		response := serve(peopleHandler(&stubPeople{err: err}, nil), authenticatedRequest("PATCH", "/api/v1/people/1", "{}", true))

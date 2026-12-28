@@ -111,7 +111,7 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
 			return
 		}
-		if err := dependencies.People.Undo(request.Context(), actorOf(request, session.User.ID), request.PathValue("stepID")); err != nil {
+		if err := dependencies.People.Undo(request.Context(), actorOf(session), request.PathValue("stepID")); err != nil {
 			writeListError(writer, request, dependencies, err)
 			return
 		}
@@ -131,7 +131,7 @@ func changePeople[Body any](dependencies Dependencies, change func(request *http
 		if !decodeIdentityJSONWithLimit(writer, request, &body, maximumPeopleBody) {
 			return
 		}
-		undo, err := change(request, actorOf(request, session.User.ID), body)
+		undo, err := change(request, actorOf(session), body)
 		if err != nil {
 			writeListError(writer, request, dependencies, err)
 			return

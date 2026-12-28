@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 )
 
 var (
@@ -32,6 +34,8 @@ const samples = 3
 // Actor is who changes something.
 type Actor struct {
 	UserID string
+	// SessionID is the session of a person in a browser. For a program it is empty.
+	SessionID string
 	// ProgramID is the program that does it for them, or nothing for a person in a browser.
 	ProgramID string
 }
@@ -75,8 +79,12 @@ func Hash(value any) int64 {
 	return int64(binary.BigEndian.Uint64(sum[:8])) //nolint:gosec // any number is as good
 }
 
-// Hold makes sure that the key of a program works until the end of the transaction.
+// Hold makes sure that a person stays signed in, or that the key of their program works,
+// until the end of the transaction. It comes before all other locks.
 func Hold(ctx context.Context, transaction pgx.Tx, actor Actor) error {
+	if actor.ProgramID == "" {
+		return access.RequireSession(ctx, transaction, actor.UserID, actor.SessionID)
+	}
 	var live bool
 	err := transaction.QueryRow(ctx, `
 		SELECT TRUE FROM carlina.sessions AS session JOIN carlina.users AS person ON person.user_id = session.user_id

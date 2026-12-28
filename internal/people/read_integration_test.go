@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -272,7 +273,7 @@ func TestStepsOfAProgram(t *testing.T) {
 		if got := entry(step); got != "person changed Anna f 1" {
 			t.Errorf("the entry is %q", got)
 		}
-		if err := g.Undo(t.Context(), by(g.UserID), step); err != nil {
+		if err := g.Undo(t.Context(), g.by(t, g.UserID), step); err != nil {
 			t.Fatal(err)
 		}
 		if got := entry(step); got != "person changed Anna t 0" {
@@ -286,5 +287,16 @@ func TestStepsOfAProgram(t *testing.T) {
 	testsupport.Exec(t, g.pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'disconnected' WHERE session_id = $1::uuid`, program.SessionID)
 	if _, err := g.Change(t.Context(), actor, group, Change{Name: &name}); !errors.Is(err, changelog.ErrEnded) || g.everything(t) != before {
 		t.Errorf("a program whose key has ended gets %v", err)
+	}
+	owner := g.by(t, g.UserID)
+	step, err := g.Change(t.Context(), owner, group, Change{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = g.everything(t)
+	testsupport.Exec(t, g.pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'logout' WHERE session_id = $1::uuid`, owner.SessionID)
+	_, changed := g.Join(t.Context(), owner, other, group, Faces{})
+	if undone := g.Undo(t.Context(), owner, step); !errors.Is(changed, access.ErrSignedOut) || !errors.Is(undone, access.ErrSignedOut) || g.everything(t) != before {
+		t.Errorf("somebody who has signed out gets %v and %v", changed, undone)
 	}
 }
