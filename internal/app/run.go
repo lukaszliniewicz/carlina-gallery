@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -42,6 +43,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -225,7 +227,14 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if searchErr != nil {
 			return fmt.Errorf("prepare semantic-search repository: %w", searchErr)
 		}
-		aiSettings = aisettings.New(pool, credentialCipher, searchRepository)
+		here, err := computer.Look(cfg.PreviewDirectory)
+		if err != nil {
+			logger.Warn("the model for search runs as on a small computer, because this one cannot be measured", "error", observability.Cause(err))
+		}
+		// Somebody waits for each text, whatever the pace of the import is.
+		ownModel := searchmodel.New(cfg.ModelDirectory, importsettings.PaceFull.ModelThreads(here))
+		defer ownModel.Close()
+		aiSettings = aisettings.New(pool, credentialCipher, searchRepository, ownModel)
 		givenConsents = consents.New(pool)
 		// Settings that cannot be used must not keep the gallery from starting: an
 		// administrator can put them right in the running app.
@@ -306,6 +315,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		defer inBackground(func(ctx context.Context) {
 			runAIProviderChecks(ctx, aiSettings, cfg.EmbeddingProbeInterval, logger)
 		})()
+		defer inBackground(func(ctx context.Context) { aiSettings.RunOwnModel(ctx, logger) })()
 	}
 	if repairPhotoList != nil {
 		defer inBackground(func(ctx context.Context) {
@@ -463,6 +473,7 @@ const aiProviderRetry = 15 * time.Second
 // later than the gallery. A provider that somebody connects in between was tested when
 // it was saved.
 func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interval time.Duration, logger *slog.Logger) {
+	const fetching = "provider.fetching" // RunOwnModel checks the model of the gallery when it is there.
 	retry := aiProviderRetry
 	for ctx.Err() == nil {
 		results, err := checker.CheckAll(ctx)
@@ -470,7 +481,7 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 			logger.Error("check the AI providers", "error", err)
 		}
 		wait := interval
-		if err != nil || slices.ContainsFunc(results, func(result providers.ProbeResult) bool { return !result.Healthy }) {
+		if err != nil || slices.ContainsFunc(results, func(result providers.ProbeResult) bool { return !result.Healthy && result.Code != fetching }) {
 			wait = min(retry, interval)
 			retry = min(2*retry, interval)
 		} else {
@@ -480,7 +491,7 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 			if result.Healthy {
 				logger.Debug("AI provider works", "provider", result.ProviderKey,
 					"kind", result.Kind, "dimension", result.Dimension, "latency_ms", result.LatencyMS)
-			} else if result.Code != "" {
+			} else if result.Code != "" && result.Code != fetching {
 				logger.Warn("AI provider does not work", "provider", result.ProviderKey,
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}

@@ -20,6 +20,8 @@ const (
 	ProblemUnusableAnswers    Problem = "provider_unusable_answers"
 	ProblemFailed             Problem = "provider_failed"
 	ProblemCredentialRequired Problem = "credential_required"
+	// ProblemFetching means that the files of the model of the gallery are not there yet.
+	ProblemFetching Problem = "provider_fetching"
 )
 
 func problemFor(code string) Problem {
@@ -42,6 +44,8 @@ func problemFor(code string) Problem {
 		return ProblemNoImages
 	case "provider.wrong_address":
 		return ProblemWrongAddress
+	case "provider.fetching":
+		return ProblemFetching
 	case "provider.unusable_answers":
 		return ProblemUnusableAnswers
 	default:

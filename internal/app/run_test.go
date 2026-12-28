@@ -151,7 +151,7 @@ func TestRunChecksTheEncryptionKeyBeforeItsConsumers(t *testing.T) {
 		"encryptionkey.Load(",
 		"jobs.New(pool, jobs.Options{})",
 		"identity.NewWithOptions(",
-		"aisettings.New(pool, credentialCipher, searchRepository)",
+		"aisettings.New(pool, credentialCipher, searchRepository, ownModel)",
 	)
 }
 

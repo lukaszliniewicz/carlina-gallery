@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -57,7 +58,8 @@ func openGallery(t *testing.T) gallery {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := gallery{ctx: ctx, pool: pool, server: New(pool, cipher, searchRepository), worker: New(pool, cipher, searchRepository)}
+	own := searchmodel.New(t.TempDir(), 1)
+	g := gallery{ctx: ctx, pool: pool, server: New(pool, cipher, searchRepository, own), worker: New(pool, cipher, searchRepository, own)}
 	g.admin.RequestID = "ai-settings-test"
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO carlina.users (username, display_name, state, system_role)

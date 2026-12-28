@@ -133,13 +133,17 @@ func modelsInUse(ctx context.Context, database querier) ([]Space, error) {
 		ORDER BY (space.space_id = installation.search_space_id) DESC`)
 }
 
-// WorkingModels returns the models that need vectors and whose last check was
-// good. The one that answers searches comes first.
+// WorkingModels returns the models of other services that need vectors and whose last
+// check was good. The one that answers searches comes first.
 func (repository *Repository) WorkingModels(ctx context.Context) ([]Space, error) {
+	return repository.workingModels(ctx, false)
+}
+
+func (repository *Repository) workingModels(ctx context.Context, own bool) ([]Space, error) {
 	models, err := modelsInUse(ctx, repository.pool)
 	working := make([]Space, 0, len(models))
 	for _, model := range models {
-		if model.State == "active" {
+		if model.State == "active" && (model.ProviderKind == ProviderOwn) == own {
 			working = append(working, model)
 		}
 	}

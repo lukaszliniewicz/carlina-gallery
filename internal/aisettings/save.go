@@ -83,6 +83,9 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 // Change tests a connected provider with other settings and saves them if it
 // passes. A kept key is only ever used for the address that it was entered for.
 func (service *Service) Change(ctx context.Context, actor settings.Actor, key string, input ProviderChange) (Provider, error) {
+	if key == providers.OwnKey {
+		return Provider{}, ErrInvalid // It has no address, no key and no limit.
+	}
 	current, err := service.load(ctx)
 	if err != nil {
 		return Provider{}, err
@@ -178,6 +181,9 @@ func (service *Service) checkDescribing(ctx context.Context, actor settings.Acto
 
 // Remove forgets a provider and its key. What it has computed stays.
 func (service *Service) Remove(ctx context.Context, actor settings.Actor, key string) error {
+	if key == providers.OwnKey {
+		return service.RemoveOwnModel(ctx, actor)
+	}
 	return service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, value []byte) (any, error) {
 		var saved record
 		if err := json.Unmarshal(value, &saved); err != nil {

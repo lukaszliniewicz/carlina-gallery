@@ -39,20 +39,25 @@ const (
 	ProviderOpenAIMultimodal ProviderKind = "openai_multimodal"
 	// ProviderOpenAICompatible only describes photos and is of no use for search.
 	ProviderOpenAICompatible ProviderKind = "openai_compatible"
+	// ProviderOwn is the model that the gallery runs itself, see package searchmodel.
+	ProviderOwn ProviderKind = "own"
 )
 
 func (kind ProviderKind) valid() bool {
 	return kind == ProviderOpenCLIP || kind == ProviderVertex || kind == ProviderLlamaCPP ||
-		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible
+		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible || kind == ProviderOwn
 }
 
 type ProviderDefinition struct {
 	RequiresDisclosure bool
-	Key                string
-	Kind               ProviderKind
-	DisplayName        string
-	ConfigDigest       string
-	Capabilities       json.RawMessage
+	// Unready means that the provider is saved although it cannot work yet. A check says
+	// when it can.
+	Unready      bool
+	Key          string
+	Kind         ProviderKind
+	DisplayName  string
+	ConfigDigest string
+	Capabilities json.RawMessage
 }
 
 type SpaceDefinition struct {
@@ -131,7 +136,7 @@ type TextEmbedder interface {
 }
 
 func normalizeProviderDefinition(value ProviderDefinition) (ProviderDefinition, error) {
-	if value.Kind != ProviderOpenCLIP {
+	if value.Kind != ProviderOpenCLIP && value.Kind != ProviderOwn {
 		value.RequiresDisclosure = true
 	}
 	value.Key = strings.TrimSpace(value.Key)

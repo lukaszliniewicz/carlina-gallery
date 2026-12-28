@@ -79,14 +79,17 @@ const visible = `(
 // Alone does work that only one process should do at a time. It does nothing if
 // another one is at it, so a second worker sends no photo twice.
 func (repository *Repository) Alone(ctx context.Context, work func(context.Context) error) error {
+	return repository.alone(ctx, "carlina.search.worker", work)
+}
+
+func (repository *Repository) alone(ctx context.Context, name string, work func(context.Context) error) error {
 	connection, err := repository.pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("connect for search by meaning: %w", err)
 	}
 	defer connection.Release()
-	const key = `hashtextextended('carlina.search.worker', 0)`
 	var free bool
-	if err := connection.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+key+`)`).Scan(&free); err != nil {
+	if err := connection.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, name).Scan(&free); err != nil {
 		return fmt.Errorf("look for another search worker: %w", err)
 	}
 	if !free {
@@ -95,7 +98,7 @@ func (repository *Repository) Alone(ctx context.Context, work func(context.Conte
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if _, err := connection.Exec(cleanup, `SELECT pg_advisory_unlock(`+key+`)`); err != nil {
+		if _, err := connection.Exec(cleanup, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, name); err != nil {
 			// The lock ends with the connection.
 			_ = connection.Conn().Close(cleanup)
 		}

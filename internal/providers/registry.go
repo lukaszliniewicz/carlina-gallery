@@ -81,6 +81,8 @@ type providerRuntime struct {
 
 // Registry holds the connected providers, ready for use.
 type Registry struct {
+	// Own is the model that the gallery runs itself, if this process has it.
+	Own       OwnModel
 	providers map[string]providerRuntime
 }
 
@@ -98,7 +100,7 @@ func (registry *Registry) Add(config ProviderConfig, credential []byte) error {
 	if _, duplicate := registry.providers[config.Key]; duplicate {
 		return fmt.Errorf("embedding provider key %q is duplicated", config.Key)
 	}
-	runtime, err := newProviderRuntime(config, credential)
+	runtime, err := newProviderRuntime(config, credential, registry.Own)
 	if err != nil {
 		return err
 	}
@@ -106,7 +108,7 @@ func (registry *Registry) Add(config ProviderConfig, credential []byte) error {
 	return nil
 }
 
-func newProviderRuntime(config ProviderConfig, credential []byte) (providerRuntime, error) {
+func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) (providerRuntime, error) {
 	var implementation adapter
 	var chat *chatAdapter
 	var identity string
@@ -114,6 +116,8 @@ func newProviderRuntime(config ProviderConfig, credential []byte) (providerRunti
 	switch config.Kind {
 	case search.ProviderOpenCLIP:
 		implementation, identity, err = newOpenCLIPAdapter(config, credential)
+	case search.ProviderOwn:
+		implementation = ownAdapter{own}
 	case search.ProviderVertex:
 		implementation, identity, err = newVertexAdapter(config, credential)
 	case search.ProviderLlamaCPP:

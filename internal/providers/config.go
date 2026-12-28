@@ -130,6 +130,8 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 		if provider.Location != "" {
 			return ProviderConfig{}, fmt.Errorf("embedding provider %q must not have a location", provider.Key)
 		}
+	case search.ProviderOwn:
+		// There is nothing to reach.
 	case search.ProviderVertex:
 		if provider.Location != "global" {
 			return ProviderConfig{}, fmt.Errorf("Vertex provider %q must use the location global", provider.Key)
@@ -164,14 +166,14 @@ func (provider ProviderConfig) destinationDigest() string {
 	}{provider.Key, provider.Kind, provider.Endpoint, provider.Location})
 }
 
-// NormalizeEndpoint accepts the address of a server without a path, and none for
-// Google, whose addresses are fixed. Only OpenAI-compatible services have a path, most
-// of them /v1. Whether plain HTTP is safe there is decided
+// NormalizeEndpoint accepts the address of a server without a path, and none for the
+// model of the gallery and for Google, whose addresses are fixed. Only OpenAI-compatible
+// services have a path, most of them /v1. Whether plain HTTP is safe there is decided
 // when a connection is opened, because it depends on the addresses that the name
 // has at that moment.
 func NormalizeEndpoint(kind search.ProviderKind, value string) (string, error) {
 	value = strings.TrimSuffix(strings.TrimSpace(value), "/")
-	if kind == search.ProviderVertex {
+	if kind == search.ProviderVertex || kind == search.ProviderOwn {
 		if value != "" {
 			return "", fmt.Errorf("must be empty")
 		}
@@ -369,7 +371,7 @@ func privateCredentialIdentity(domain string, components ...[]byte) string {
 // nothing.
 func (provider ProviderConfig) requiresDisclosure() bool {
 	if provider.Kind != search.ProviderOpenCLIP {
-		return true
+		return provider.Kind != search.ProviderOwn
 	}
 	endpoint, err := url.Parse(provider.Endpoint)
 	if err != nil {
