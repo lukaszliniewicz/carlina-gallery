@@ -20,7 +20,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, album, collect, before, end }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, album, collect, before, end }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -32,6 +32,8 @@
     noneHelp?: string;
     /** Something to know about these photos, above them. */
     help?: string;
+    /** What else is on the page, above them. */
+    above?: Snippet;
     /** The album with these photos, which can be taken out and put in order. */
     album?: Album;
     /** The album for which photos are being chosen here. Nothing else can be done with them then. */
@@ -109,6 +111,7 @@
   {#if conditions.length}
     <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total ? () => (keeping = true) : undefined} />
   {/if}
+  {@render above?.()}
   {#if list.problem}<p class="form-message error problem" role="alert">{t.photos.problem}</p>{/if}
   {#if empty}
     <div class="none">

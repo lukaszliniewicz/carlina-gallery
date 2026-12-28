@@ -1,0 +1,169 @@
+<!-- The map itself. It is loaded only on this page, because it is as large as the rest of the gallery together. -->
+<script lang="ts" module>
+  export type Camera = { center: [number, number]; zoom: number };
+</script>
+
+<script lang="ts">
+  import type { Map as WorldMap, Marker } from 'maplibre-gl';
+  import { mount, onMount, unmount } from 'svelte';
+  import { getAppearance } from '../appearance';
+  import { MAPLIBRE_WORKER_URL, OPEN_FREE_MAP_STYLE } from '../maps';
+  import { t } from '../text';
+  import { around, boxOnScreen, groupsIn, type Box, type Group } from './api';
+  import Pin from './Pin.svelte';
+
+  let { style, camera = $bindable(), onopen, onseen }: {
+    /** The address of a MapLibre style */
+    style: string;
+    camera?: Camera;
+    onopen: (group: Group) => void;
+    /** Says how many photos are in the part that is on the screen. */
+    onseen: (photos: number, box: Box) => void;
+  } = $props();
+
+  let place: HTMLDivElement;
+  let problem = $state('');
+  let map: WorldMap | undefined;
+  let MarkerOf: typeof Marker;
+  let asked: AbortController | undefined;
+  const chosen = getAppearance();
+  const dark = chosen === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : chosen === 'dark';
+  // Only the map shows them, so nothing on the page has to follow.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const pins = new Map<string, { element: HTMLElement; remove: () => void }>();
+
+  /** Asks again for the photos in the part that is on the screen. */
+  export async function refresh() {
+    if (!map) return;
+    asked?.abort();
+    const { signal } = (asked = new AbortController());
+    const bounds = map.getBounds();
+    const box = boxOnScreen(bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth());
+    try {
+      const { photos, groups } = await groupsIn(Math.max(0, Math.round(map.getZoom())), box, signal);
+      problem = '';
+      show(groups);
+      onseen(photos, box);
+    } catch {
+      if (!signal.aborted) problem = t.common.loadProblem;
+    }
+  }
+
+  function show(groups: Group[]) {
+    // A group that has not changed keeps its pin, so that nothing flickers and the keyboard stays where it is.
+    const wanted = new Map(groups.map((group) => [JSON.stringify([group.box, group.photos, group.photo.id]), group]));
+    for (const [key, { remove }] of pins) {
+      if (wanted.has(key)) continue;
+      remove();
+      pins.delete(key);
+    }
+    for (const [key, group] of wanted) {
+      if (pins.has(key)) continue;
+      const element = document.createElement('div');
+      const pin = mount(Pin, { target: element, props: { group, onopen } });
+      const marker = new MarkerOf({ element }).setLngLat([group.longitude, group.latitude]).addTo(map!);
+      // The button inside has a name of its own.
+      for (const name of ['aria-label', 'role', 'tabindex']) element.removeAttribute(name);
+      pins.set(key, { element, remove: () => {
+        marker.remove();
+        void unmount(pin);
+      } });
+    }
+    // The largest groups come first, and lie above the others.
+    [...wanted.keys()].forEach((key, index) => (pins.get(key)!.element.style.zIndex = String(wanted.size - index)));
+  }
+
+  onMount(() => {
+    const under = new AbortController();
+    void start(under.signal);
+    return () => {
+      under.abort();
+      asked?.abort();
+      for (const { remove } of pins.values()) remove();
+      map?.remove();
+    };
+  });
+
+  async function start(signal: AbortSignal) {
+    try {
+      const [{ Map: World, Marker: One, NavigationControl, setWorkerUrl }] = await Promise.all([
+        import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')
+      ]);
+      const area = camera ? undefined : around((await groupsIn(0, undefined, signal)).groups);
+      if (signal.aborted) return;
+      setWorkerUrl(MAPLIBRE_WORKER_URL);
+      MarkerOf = One;
+      map = new World({
+        container: place, style: dark && style === OPEN_FREE_MAP_STYLE ? style.replace('liberty', 'dark') : style,
+        ...(camera ?? { center: [10, 30], zoom: 1 }), ...(area && { bounds: area, fitBoundsOptions: { padding: 70, maxZoom: 11 } }),
+        maxZoom: 19, dragRotate: false, pitchWithRotate: false, touchPitch: false, locale: t.places.map
+      });
+      map.touchZoomRotate.disableRotation();
+      map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
+      let loaded = false;
+      map.on('load', () => (loaded = true));
+      // Later on, a missing piece of the map is no reason to say anything.
+      map.on('error', () => {
+        if (!loaded) problem = t.places.noServer;
+      });
+      map.on('moveend', () => {
+        const { lng, lat } = map!.getCenter();
+        camera = { center: [lng, lat], zoom: map!.getZoom() };
+        void refresh();
+      });
+      await refresh();
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error('The map could not be started', error);
+      problem = t.places.notHere;
+    }
+  }
+</script>
+
+<div class={['map', { dark }]} bind:this={place}></div>
+{#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
+
+<style>
+  .map {
+    height: 100%;
+    background: var(--panel);
+    font: inherit;
+  }
+
+  .map :global(.maplibregl-marker:hover),
+  .map :global(.maplibregl-marker:focus-within) {
+    z-index: 1000 !important;
+  }
+
+  .map :global(.maplibregl-ctrl) {
+    color: var(--ink);
+    background: var(--ground);
+    box-shadow: var(--shade);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .map :global(.maplibregl-ctrl a) {
+    color: inherit;
+  }
+
+  .map :global(.maplibregl-ctrl-group button) {
+    width: 44px;
+    height: 44px;
+  }
+
+  .map :global(.maplibregl-ctrl-group button + button) {
+    border-color: var(--line);
+  }
+
+  .dark :global(:is(.maplibregl-ctrl button, .maplibregl-ctrl-attrib-button)) {
+    filter: invert(1);
+  }
+
+  p {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 70px;
+  }
+</style>

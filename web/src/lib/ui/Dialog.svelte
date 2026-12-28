@@ -31,6 +31,11 @@
     overscroll-behavior: contain;
   }
 
+  /* It has the focus itself when there is nothing to fill in. */
+  dialog:focus-visible {
+    outline: 0;
+  }
+
   dialog::backdrop {
     background: #0008;
   }
