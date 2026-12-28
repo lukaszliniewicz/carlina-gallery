@@ -139,13 +139,13 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 		onlyViewer bool
 	}{
 		"the viewer leaves the library": {onlyViewer: true, lose: func(ctx context.Context, photo *folderPhoto) error {
-			return photo.identities.RevokeMembership(ctx, identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, photo.viewerID, request)
+			return photo.identities.RevokeMembership(ctx, photo.admin, photo.libraryID, photo.viewerID, request)
 		}},
 		"the viewer is disabled": {onlyViewer: true, lose: func(ctx context.Context, photo *folderPhoto) error {
-			return photo.identities.DisableUser(ctx, photo.adminID, photo.viewerID, request)
+			return photo.identities.DisableUser(ctx, photo.admin, photo.viewerID, request)
 		}},
 		"the owner of the folder leaves the library": {lose: func(ctx context.Context, photo *folderPhoto) error {
-			return photo.identities.RevokeMembership(ctx, identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, photo.targetUserID, request)
+			return photo.identities.RevokeMembership(ctx, photo.admin, photo.libraryID, photo.targetUserID, request)
 		}},
 		"the account is disconnected": {lose: func(ctx context.Context, photo *folderPhoto) error {
 			return photo.identities.RevokeNextcloudConnector(ctx, photo.session, photo.connectorID, request)
@@ -154,7 +154,7 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 			return photo.coordinator.RevokeGrant(ctx, photo.session, photo.bindingID, request)
 		}},
 		"the folder is not selected any more": {lose: func(ctx context.Context, photo *folderPhoto) error {
-			if _, err := photo.identities.SetMembership(ctx, identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
+			if _, err := photo.identities.SetMembership(ctx, photo.admin, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
 				Role: identity.MembershipRoleManager, LocationPrecision: identity.LocationCoarse,
 			}, request); err != nil {
 				return err
@@ -216,18 +216,18 @@ func TestASwitchedOffAccountKeepsItsPhotos(t *testing.T) {
 	const request = "folder-photo-off"
 	setRole := func(userID, role string) {
 		t.Helper()
-		if _, err := photo.identities.SetMembership(t.Context(), identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, userID,
+		if _, err := photo.identities.SetMembership(t.Context(), photo.admin, photo.libraryID, userID,
 			identity.SetMembershipInput{Role: role}, request); err != nil {
 			t.Fatal(err)
 		}
 	}
 	setRole(photo.targetUserID, identity.MembershipRoleOwner)
 	setRole(photo.adminID, identity.MembershipRoleManager)
-	if err := photo.identities.DisableUser(t.Context(), photo.adminID, photo.targetUserID, request); !errors.Is(err, identity.ErrConflict) {
+	if err := photo.identities.DisableUser(t.Context(), photo.admin, photo.targetUserID, request); !errors.Is(err, identity.ErrConflict) {
 		t.Fatalf("the only owner of the library can be switched off: %v", err)
 	}
 	setRole(photo.adminID, identity.MembershipRoleOwner)
-	if err := photo.identities.DisableUser(t.Context(), photo.adminID, photo.targetUserID, request); err != nil {
+	if err := photo.identities.DisableUser(t.Context(), photo.admin, photo.targetUserID, request); err != nil {
 		t.Fatal(err)
 	}
 	photo.assertVisible(t, true, true)
@@ -252,18 +252,11 @@ func TestASwitchedOffAccountKeepsItsPhotos(t *testing.T) {
 		t.Errorf("while the account is off, Nextcloud was asked for %q", asked)
 	}
 	// Its owner is not somebody whom the library can be left to.
-	if err := photo.identities.RevokeMembership(t.Context(), identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, photo.adminID, request); !errors.Is(err, identity.ErrConflict) {
+	if err := photo.identities.RevokeMembership(t.Context(), photo.admin, photo.libraryID, photo.adminID, request); !errors.Is(err, identity.ErrConflict) {
 		t.Errorf("the library was left to somebody who cannot sign in: %v", err)
 	}
 
-	admin := identity.Session{User: identity.User{ID: photo.adminID}}
-	if err := photo.pool.QueryRow(t.Context(), `
-		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
-		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, clock_timestamp() + interval '1 hour', clock_timestamp() + interval '2 hours'
-		FROM carlina.users WHERE user_id = $1::uuid RETURNING session_id::text`, photo.adminID).Scan(&admin.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := photo.identities.EnableUser(t.Context(), admin, photo.targetUserID, request); err != nil {
+	if err := photo.identities.EnableUser(t.Context(), photo.admin, photo.targetUserID, request); err != nil {
 		t.Fatal(err)
 	}
 	ScanNow(t, photo.coordinator)
@@ -280,7 +273,7 @@ func TestARefusedPasswordHidesNothing(t *testing.T) {
 	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
 	// Whoever is only a viewer now keeps showing the folder, as before.
-	if _, err := photo.identities.SetMembership(t.Context(), identity.Session{User: identity.User{ID: photo.adminID}}, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
+	if _, err := photo.identities.SetMembership(t.Context(), photo.admin, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleViewer, LocationPrecision: identity.LocationCoarse,
 	}, "folder-photo-password"); err != nil {
 		t.Fatal(err)

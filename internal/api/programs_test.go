@@ -38,7 +38,7 @@ func (stub *stubPrograms) DisconnectProgram(_ context.Context, _ identity.Sessio
 	return nil
 }
 
-func (stub *stubPrograms) AllowPrograms(_ context.Context, _, userID string, allowed bool, _ string) error {
+func (stub *stubPrograms) AllowPrograms(_ context.Context, _ identity.Session, userID string, allowed bool, _ string) error {
 	stub.done = fmt.Sprintf("%s may connect programs: %t", userID, allowed)
 	return nil
 }

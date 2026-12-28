@@ -571,8 +571,9 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("connectors after revocation = %+v, %v", connectors, err)
 	}
 
+	adminSession := Session{ID: testsupport.SignedIn(t, pool, admin.ID), User: admin}
 	viewerPassword := []byte("integration viewer password")
-	viewer, err := repository.CreateLocalUser(ctx, admin.ID, CreateLocalUserInput{
+	viewer, err := repository.CreateLocalUser(ctx, adminSession, CreateLocalUserInput{
 		Username: "viewer." + suffix, DisplayName: "Integration Viewer", SystemRole: SystemRoleUser,
 		Password: viewerPassword,
 	}, "integration-"+suffix)
@@ -604,7 +605,7 @@ func TestIdentityLifecycleAgainstPostgreSQL(t *testing.T) {
 	if _, err := repository.ListUsers(ctx, viewer.ID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("viewer ListUsers() = %v", err)
 	}
-	if err := repository.DisableUser(ctx, admin.ID, viewer.ID, "integration-"+suffix); err != nil {
+	if err := repository.DisableUser(ctx, adminSession, viewer.ID, "integration-"+suffix); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repository.ResolveSession(ctx, viewerSession.Token); !errors.Is(err, ErrUnauthenticated) {

@@ -199,6 +199,17 @@ func (repository *Repository) requireAdminSession(ctx context.Context, transacti
 	return repository.holdSession(ctx, transaction, session)
 }
 
+// requireAdminFor is requireAdminSession for a change of somebody's account. Two
+// administrators can do that to each other at the same moment, so it locks both
+// accounts, always in the same order.
+func (repository *Repository) requireAdminFor(ctx context.Context, transaction pgx.Tx, session Session, userID string) error {
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.users WHERE user_id IN ($1::uuid, $2::uuid) ORDER BY user_id FOR NO KEY UPDATE`, session.User.ID, userID); err != nil {
+		return fmt.Errorf("lock both accounts: %w", err)
+	}
+	return repository.requireAdminSession(ctx, transaction, session)
+}
+
 func (repository *Repository) SetPassword(ctx context.Context, session Session, userID string, next []byte, requestID string) error {
 	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(userID) {
 		return ErrInvalidInput
@@ -215,12 +226,7 @@ func (repository *Repository) SetPassword(ctx context.Context, session Session, 
 	}
 	defer release()
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		// Two administrators can do this for each other at the same moment.
-		if _, err := transaction.Exec(ctx, `
-			SELECT FROM carlina.users WHERE user_id IN ($1::uuid, $2::uuid) ORDER BY user_id FOR UPDATE`, session.User.ID, userID); err != nil {
-			return fmt.Errorf("lock both accounts: %w", err)
-		}
-		if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
+		if err := repository.requireAdminFor(ctx, transaction, session, userID); err != nil {
 			return err
 		}
 		return repository.replacePassword(ctx, transaction, userID, next, session, requestID)
@@ -281,7 +287,7 @@ func (repository *Repository) EnableUser(ctx context.Context, session Session, u
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
+		if err := repository.requireAdminFor(ctx, transaction, session, userID); err != nil {
 			return err
 		}
 		result, err := transaction.Exec(ctx, `

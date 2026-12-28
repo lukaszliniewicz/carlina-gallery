@@ -169,7 +169,7 @@ func registerIdentityRoutes(mux *routes, dependencies Dependencies) {
 		}
 		password := []byte(body.Password)
 		defer clearSecret(password)
-		user, err := dependencies.Identity.CreateLocalUser(request.Context(), session.User.ID, identity.CreateLocalUserInput{
+		user, err := dependencies.Identity.CreateLocalUser(request.Context(), session, identity.CreateLocalUserInput{
 			Username: body.Username, DisplayName: body.DisplayName, Email: body.Email,
 			SystemRole: body.SystemRole, Password: password,
 		}, requestID(request))
@@ -193,7 +193,7 @@ func registerIdentityRoutes(mux *routes, dependencies Dependencies) {
 		if !requireUnsafeAuthorization(writer, request, dependencies, session) {
 			return
 		}
-		if err := dependencies.Identity.DisableUser(request.Context(), session.User.ID, request.PathValue("userID"), requestID(request)); err != nil {
+		if err := dependencies.Identity.DisableUser(request.Context(), session, request.PathValue("userID"), requestID(request)); err != nil {
 			writeIdentityServiceError(writer, request, dependencies, "disable user", err)
 			return
 		}

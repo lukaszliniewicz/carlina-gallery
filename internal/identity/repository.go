@@ -373,7 +373,7 @@ func (repository *Repository) ListUsers(ctx context.Context, actorUserID string)
 	return users, nil
 }
 
-func (repository *Repository) CreateLocalUser(ctx context.Context, actorUserID string, input CreateLocalUserInput, requestID string) (User, error) {
+func (repository *Repository) CreateLocalUser(ctx context.Context, session Session, input CreateLocalUserInput, requestID string) (User, error) {
 	username, displayName, email, err := normalizeUserInput(input.Username, input.DisplayName, input.Email)
 	if err != nil {
 		return User{}, err
@@ -399,14 +399,14 @@ func (repository *Repository) CreateLocalUser(ctx context.Context, actorUserID s
 		return User{}, fmt.Errorf("begin local user creation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+	if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
 		return User{}, err
 	}
 	user, err := insertLocalUser(ctx, transaction, username, displayName, email, role, passwordHash)
 	if err != nil {
 		return User{}, err
 	}
-	if err := insertAudit(ctx, transaction, actorUserID, "", "identity.user_created", "user", user.ID,
+	if err := insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.user_created", "user", user.ID,
 		"success", requestID, map[string]any{"system_role": role, "authentication": "local"}); err != nil {
 		return User{}, err
 	}
@@ -428,11 +428,11 @@ func (repository *Repository) acquirePasswordSlot(ctx context.Context) (func(), 
 // DisableUser switches an account off: the person is signed out and cannot sign in.
 // Nothing else ends. Their photos stay in the libraries, and scans of their folders
 // wait until the account is switched on again.
-func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targetUserID, requestID string) error {
-	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(targetUserID) {
+func (repository *Repository) DisableUser(ctx context.Context, session Session, targetUserID, requestID string) error {
+	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(targetUserID) {
 		return ErrInvalidInput
 	}
-	if actorUserID == targetUserID {
+	if session.User.ID == targetUserID {
 		return fmt.Errorf("%w: an administrator cannot disable their current account", ErrForbidden)
 	}
 	transaction, err := repository.pool.Begin(ctx)
@@ -440,7 +440,7 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		return fmt.Errorf("begin user disable: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+	if err := repository.requireAdminFor(ctx, transaction, session, targetUserID); err != nil {
 		return err
 	}
 	// Whoever removes or switches off another owner at the same time waits here, and
@@ -487,7 +487,7 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		WHERE user_id = $1::uuid AND revoked_at IS NULL`, targetUserID, repository.now().UTC()); err != nil {
 		return fmt.Errorf("revoke disabled user sessions: %w", err)
 	}
-	if err := insertAudit(ctx, transaction, actorUserID, "", "identity.user_disabled", "user", targetUserID,
+	if err := insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.user_disabled", "user", targetUserID,
 		"success", requestID, map[string]any{}); err != nil {
 		return err
 	}

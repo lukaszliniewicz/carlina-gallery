@@ -163,7 +163,7 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("changed-name replay = %v, want conflict", err)
 	}
 
-	if _, err := repository.CreateLocalUser(ctx, admin.ID, CreateLocalUserInput{
+	if _, err := repository.CreateLocalUser(ctx, sessionOne, CreateLocalUserInput{
 		Username: viewerUsername, DisplayName: "Onboarding Viewer", SystemRole: SystemRoleUser, Password: password,
 	}, requestPrefix+"-viewer"); err != nil {
 		t.Fatal(err)

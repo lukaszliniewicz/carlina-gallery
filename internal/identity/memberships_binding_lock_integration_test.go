@@ -31,6 +31,7 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 	repository, adminID, libraryID, cleanup := newBindingLockIdentityFixture(t, ctx, pool, suffix)
 	t.Cleanup(func() { cleanup(t) })
 
+	admin := Session{ID: testsupport.SignedIn(t, pool, adminID), User: User{ID: adminID}}
 	for _, test := range []struct {
 		name   string
 		revoke func(context.Context, string) error
@@ -39,7 +40,7 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 		{
 			name: "membership revocation",
 			revoke: func(revocationContext context.Context, targetUserID string) error {
-				return repository.RevokeMembership(revocationContext, Session{User: User{ID: adminID}}, libraryID, targetUserID,
+				return repository.RevokeMembership(revocationContext, admin, libraryID, targetUserID,
 					"binding-lock-membership-"+suffix)
 			},
 			verify: assertBindingLockMembershipRevocation,
@@ -48,7 +49,7 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := insertBindingLockRevocationTarget(t, ctx, pool, libraryID, suffix+"."+test.name)
 			// Nobody but the member could connect the folders again, so no program may do this.
-			program := Session{User: User{ID: adminID}, Program: &Program{}}
+			program := Session{ID: admin.ID, User: admin.User, Program: &Program{}}
 			if err := repository.RevokeMembership(ctx, program, libraryID, fixture.TargetUserID, "by-a-program"); !errors.Is(err, ErrOwnFolders) {
 				t.Fatalf("a program takes the folders of a member away: %v", err)
 			}

@@ -58,6 +58,6 @@ func registerProgramRoutes(mux *routes, dependencies Dependencies) {
 		func(ctx context.Context, session identity.Session, request *http.Request, body struct {
 			Allowed bool `json:"allowed"`
 		}) error {
-			return dependencies.Identity.AllowPrograms(ctx, session.User.ID, request.PathValue("userID"), body.Allowed, requestID(request))
+			return dependencies.Identity.AllowPrograms(ctx, session, request.PathValue("userID"), body.Allowed, requestID(request))
 		}))
 }

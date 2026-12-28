@@ -10,6 +10,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 const (
@@ -47,7 +48,7 @@ func newAccountsTest(t *testing.T) *accountsTest {
 	if test.admin, err = repository.BootstrapAdmin(t.Context(), BootstrapInput{Username: "ada", DisplayName: "Ada", Password: []byte(firstPassword)}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if test.bea, err = repository.CreateLocalUser(t.Context(), test.admin.ID, CreateLocalUserInput{
+	if test.bea, err = repository.CreateLocalUser(t.Context(), test.ada(t), CreateLocalUserInput{
 		Username: "bea", DisplayName: "Bea", Password: []byte(firstPassword)}, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +62,29 @@ func (test *accountsTest) signIn(t *testing.T, username, password, browser strin
 		t.Fatalf("%s cannot sign in with %q: %v", username, password, err)
 	}
 	return issued
+}
+
+// ada is the administrator with a new session.
+func (test *accountsTest) ada(t *testing.T) Session {
+	t.Helper()
+	return test.signIn(t, "ada", firstPassword, "").Session
+}
+
+// library is a library with these owners.
+func (test *accountsTest) library(t *testing.T, owners ...string) (libraryID string) {
+	t.Helper()
+	if err := test.pool.QueryRow(t.Context(), `
+		WITH store AS (INSERT INTO carlina.stores (backend_key, kind) VALUES ('shared', 'local') RETURNING store_id)
+		INSERT INTO carlina.libraries (library_key, name, original_store_id) SELECT 'shared', 'Shared', store_id FROM store
+		RETURNING library_id::text`).Scan(&libraryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := test.pool.Exec(t.Context(), `
+		INSERT INTO carlina.library_memberships (library_id, user_id, role)
+		SELECT $1::uuid, unnest($2::uuid[]), 'owner'`, libraryID, owners); err != nil {
+		t.Fatal(err)
+	}
+	return libraryID
 }
 
 func (test *accountsTest) wantRefused(t *testing.T, username, password string) {
@@ -140,19 +164,27 @@ func TestSomebodySignedInDoesNotWaitForOthers(t *testing.T) {
 func TestNothingChangesForASessionThatHasEnded(t *testing.T) {
 	test := newAccountsTest(t)
 	ada, bea, other := test.signIn(t, "ada", firstPassword, ""), test.signIn(t, "bea", firstPassword, ""), test.signIn(t, "bea", firstPassword, "")
-	cid, err := test.CreateLocalUser(t.Context(), test.admin.ID, CreateLocalUserInput{Username: "cid", DisplayName: "Cid", Password: []byte(firstPassword)}, "test")
+	cid, err := test.CreateLocalUser(t.Context(), test.ada(t), CreateLocalUserInput{Username: "cid", DisplayName: "Cid", Password: []byte(firstPassword)}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := test.DisableUser(t.Context(), test.admin.ID, cid.ID, "test"); err != nil {
+	if err := test.DisableUser(t.Context(), test.ada(t), cid.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
+	libraryID := test.library(t, test.bea.ID, test.admin.ID)
 	for _, ended := range []IssuedSession{ada, bea} {
 		if err := test.RevokeSession(t.Context(), ended.Session, "logout", "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	_, create := test.CreateLocalUser(t.Context(), ada.Session, CreateLocalUserInput{Username: "dee", DisplayName: "Dee", Password: []byte(firstPassword)}, "test")
+	_, setMembership := test.SetMembership(t.Context(), ada.Session, libraryID, test.bea.ID, SetMembershipInput{Role: MembershipRoleViewer}, "test")
 	for name, err := range map[string]error{
+		"create a user":     create,
+		"disable a user":    test.DisableUser(t.Context(), ada.Session, test.bea.ID, "test"),
+		"allow programs":    test.AllowPrograms(t.Context(), ada.Session, test.bea.ID, true, "test"),
+		"set a role":        setMembership,
+		"remove a member":   test.RevokeMembership(t.Context(), ada.Session, libraryID, test.bea.ID, "test"),
 		"change a password": test.ChangePassword(t.Context(), bea.Session, []byte(firstPassword), []byte(secondPassword), "test"),
 		"sign out others":   test.SignOut(t.Context(), bea.Session, "", "test"),
 		"set a password":    test.SetPassword(t.Context(), ada.Session, test.bea.ID, []byte(secondPassword), "test"),
@@ -165,23 +197,49 @@ func TestNothingChangesForASessionThatHasEnded(t *testing.T) {
 	test.wantSignedIn(t, true, other)
 	test.signIn(t, "bea", firstPassword, "")
 	test.wantRefused(t, "cid", firstPassword)
+	test.wantRefused(t, "dee", firstPassword)
+	if memberships, err := test.ListMemberships(t.Context(), test.bea.ID); err != nil || len(memberships) != 1 || memberships[0].Role != MembershipRoleOwner {
+		t.Errorf("Bea is in %+v, %v", memberships, err)
+	}
 }
 
 // Both administrators hold what the other one needs, unless they begin with the same.
-func TestTwoAdministratorsSetTheirPasswordsAtOnce(t *testing.T) {
+func TestTwoAdministratorsChangeEachOther(t *testing.T) {
 	test := newAccountsTest(t)
 	if _, err := test.pool.Exec(t.Context(), `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, test.bea.ID); err != nil {
 		t.Fatal(err)
 	}
-	for range 8 {
-		ada, bea := test.signIn(t, "ada", firstPassword, "").Session, test.signIn(t, "bea", firstPassword, "").Session
-		results := make(chan error, 2)
-		go func() { results <- test.SetPassword(t.Context(), ada, bea.User.ID, []byte(firstPassword), "test") }()
-		go func() { results <- test.SetPassword(t.Context(), bea, ada.User.ID, []byte(firstPassword), "test") }()
-		// The first one signs the other one out.
-		one, other := <-results, <-results
-		if one != nil && !errors.Is(one, ErrUnauthenticated) || other != nil && !errors.Is(other, ErrUnauthenticated) || (one == nil) == (other == nil) {
-			t.Fatalf("they got %v and %v", one, other)
+	for name, change := range map[string]struct {
+		do func(Session, string) error
+		// The first one signs the other one out or switches the account off.
+		both bool
+	}{
+		"set a password": {do: func(by Session, whose string) error {
+			return test.SetPassword(t.Context(), by, whose, []byte(firstPassword), "test")
+		}},
+		"switch off": {do: func(by Session, whose string) error { return test.DisableUser(t.Context(), by, whose, "test") }},
+		"programs":   {both: true, do: func(by Session, whose string) error { return test.AllowPrograms(t.Context(), by, whose, true, "test") }},
+	} {
+		for range 8 {
+			if _, err := test.pool.Exec(t.Context(), `UPDATE carlina.users SET state = 'active', disabled_at = NULL`); err != nil {
+				t.Fatal(err)
+			}
+			ada := Session{ID: testsupport.SignedIn(t, test.pool, test.admin.ID), User: test.admin}
+			bea := Session{ID: testsupport.SignedIn(t, test.pool, test.bea.ID), User: test.bea}
+			results := make(chan error, 2)
+			go func() { results <- change.do(ada, bea.User.ID) }()
+			go func() { results <- change.do(bea, ada.User.ID) }()
+			refused := 0
+			for range 2 {
+				if err := <-results; errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
+					refused++
+				} else if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if refused == 1 == change.both || refused == 2 {
+				t.Fatalf("%s: %d of them were refused", name, refused)
+			}
 		}
 	}
 }
@@ -210,7 +268,7 @@ func TestAnAdministratorSetsAPassword(t *testing.T) {
 	for range 3 {
 		test.wantRefused(t, "bea", "a wrong long password")
 	}
-	ada := test.signIn(t, "ada", firstPassword, "").Session
+	ada := test.ada(t)
 	if err := test.SetPassword(t.Context(), bea.Session, test.admin.ID, []byte(secondPassword), "test"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("by somebody who is no administrator: %v", err)
 	}
@@ -235,11 +293,11 @@ func TestAnAdministratorSetsAPassword(t *testing.T) {
 
 func TestAnAccountIsSwitchedOnAgain(t *testing.T) {
 	test := newAccountsTest(t)
-	before, ada := test.signIn(t, "bea", firstPassword, ""), test.signIn(t, "ada", firstPassword, "").Session
+	before, ada := test.signIn(t, "bea", firstPassword, ""), test.ada(t)
 	if err := test.EnableUser(t.Context(), ada, test.bea.ID, "test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("one that is on: %v", err)
 	}
-	if err := test.DisableUser(t.Context(), test.admin.ID, test.bea.ID, "test"); err != nil {
+	if err := test.DisableUser(t.Context(), test.ada(t), test.bea.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
 	test.wantRefused(t, "bea", firstPassword)
@@ -298,33 +356,28 @@ func TestSigningOutOtherDevices(t *testing.T) {
 // Two owners of a library lose their accounts at the same moment, or one of them
 // the membership. Somebody who can sign in has to be left.
 func TestTheLastTwoOwnersAreNotSwitchedOffTogether(t *testing.T) {
-	for name, second := range map[string]func(test *accountsTest, libraryID, userID string) error{
-		"both are switched off": func(test *accountsTest, _, userID string) error {
-			return test.DisableUser(context.Background(), test.admin.ID, userID, "test")
+	for name, second := range map[string]func(test *accountsTest, by Session, libraryID, userID string) error{
+		"both are switched off": func(test *accountsTest, by Session, _, userID string) error {
+			return test.DisableUser(context.Background(), by, userID, "test")
 		},
-		"one is removed": func(test *accountsTest, libraryID, userID string) error {
-			return test.RevokeMembership(context.Background(), Session{User: User{ID: test.admin.ID}}, libraryID, userID, "test")
+		"one is removed": func(test *accountsTest, by Session, libraryID, userID string) error {
+			return test.RevokeMembership(context.Background(), by, libraryID, userID, "test")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			test := newAccountsTest(t)
-			cem, err := test.CreateLocalUser(t.Context(), test.admin.ID, CreateLocalUserInput{
+			cem, err := test.CreateLocalUser(t.Context(), test.ada(t), CreateLocalUserInput{
 				Username: "cem", DisplayName: "Cem", Password: []byte(firstPassword)}, "test")
 			if err != nil {
 				t.Fatal(err)
 			}
-			var libraryID string
-			if err := test.pool.QueryRow(t.Context(), `
-				WITH store AS (INSERT INTO carlina.stores (backend_key, kind) VALUES ('shared', 'local') RETURNING store_id)
-				INSERT INTO carlina.libraries (library_key, name, original_store_id) SELECT 'shared', 'Shared', store_id FROM store
-				RETURNING library_id::text`).Scan(&libraryID); err != nil {
+			// Two administrators, because one would have to wait for themselves.
+			dee, err := test.CreateLocalUser(t.Context(), test.ada(t), CreateLocalUserInput{
+				Username: "dee", DisplayName: "Dee", SystemRole: SystemRoleAdmin, Password: []byte(firstPassword)}, "test")
+			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := test.pool.Exec(t.Context(), `
-				INSERT INTO carlina.library_memberships (library_id, user_id, role)
-				VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'owner')`, libraryID, test.bea.ID, cem.ID); err != nil {
-				t.Fatal(err)
-			}
+			libraryID := test.library(t, test.bea.ID, cem.ID)
 			// Both wait for the library, so that neither has a head start.
 			busy, err := test.pool.Begin(t.Context())
 			if err != nil {
@@ -334,9 +387,10 @@ func TestTheLastTwoOwnersAreNotSwitchedOffTogether(t *testing.T) {
 			if _, err := busy.Exec(t.Context(), `SELECT FROM carlina.libraries FOR UPDATE`); err != nil {
 				t.Fatal(err)
 			}
-			results := make(chan error, 2)
-			go func() { results <- test.DisableUser(context.Background(), test.admin.ID, test.bea.ID, "test") }()
-			go func() { results <- second(test, libraryID, cem.ID) }()
+			ada, results := test.ada(t), make(chan error, 2)
+			byDee := Session{ID: testsupport.SignedIn(t, test.pool, dee.ID), User: dee}
+			go func() { results <- test.DisableUser(context.Background(), ada, test.bea.ID, "test") }()
+			go func() { results <- second(test, byDee, libraryID, cem.ID) }()
 			for waiting := 0; waiting < 2; {
 				if len(results) > 0 {
 					t.Fatalf("one did not wait for the library: %v", <-results)
