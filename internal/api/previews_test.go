@@ -92,6 +92,10 @@ func (stub *stubPreviews) Choices(_ context.Context, atOnce int, searchFaces boo
 	return previews.Choices{Photos: 9, Ready: 7, Choices: []previews.Choice{{PreviewEncoding: stub.status.PreviewEncoding, LargeInAdvance: true, Bytes: 6, Seconds: 5, OpensMS: 4, FirstOpensMS: 3}}}, stub.err
 }
 
+func (stub *stubPreviews) PhotoToCompare(context.Context, string, string, []string, int64) (string, media.Original, error) {
+	return "", media.Original{}, previews.ErrNotFound
+}
+
 func previewHandler(role string, stub *stubPreviews, log io.Writer) http.Handler {
 	return New(Dependencies{
 		Identity: authenticatedStub(role), Gallery: stub, PreviewSettings: stub, Logger: slog.New(slog.NewTextHandler(log, nil)),

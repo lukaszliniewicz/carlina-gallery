@@ -140,6 +140,8 @@ var rights = map[string]right{
 	"PUT /api/v1/admin/settings/nextcloud":                 by("change_settings", identity.ScopeAdmin),
 	"POST /api/v1/admin/settings/nextcloud/test":           by("change_settings", identity.ScopeAdmin),
 	"PUT /api/v1/admin/settings/previews":                  by("change_settings", identity.ScopeAdmin),
+	"POST /api/v1/admin/settings/previews/samples":         {closed: forPeople},
+	"GET /api/v1/admin/settings/previews/samples/{name}":   {closed: forPeople},
 	"POST /api/v1/admin/settings/previews/retry":           by("change_settings", identity.ScopeAdmin),
 	"POST /api/v1/admin/settings/previews/remake":          by("change_settings", identity.ScopeAdmin),
 	"PUT /api/v1/admin/settings/faces":                     by("change_settings", identity.ScopeAdmin),

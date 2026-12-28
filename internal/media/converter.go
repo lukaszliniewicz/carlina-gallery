@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,9 +20,9 @@ const (
 	// Every one needs up to 90 MB, 0.03 s for a small preview and 0.3 s for a large one.
 	conversionsAtOnce = 3
 	conversionTime    = 30 * time.Second
-	// convertedQuality is that of jpegli. A preview loses 3 or 4 more points of its
-	// SSIMULACRA 2 score with it. With 95 that would be 2, for files 20% larger.
-	convertedQuality = "[jpegli=90]"
+	// A preview loses 3 or 4 more points of its SSIMULACRA 2 score with this quality of
+	// jpegli. With 95 that would be 2, for files 20% larger.
+	convertedJPEG = "preview.jpg[jpegli=90]"
 )
 
 // Converter makes JPEGs of previews that are JPEG XL, for browsers, programs and
@@ -66,7 +67,7 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 		if err != nil {
 			return nil, err
 		}
-		if contents, err = converter.convert(ctx, contents); err != nil {
+		if contents, err = converter.convert(ctx, contents, convertedJPEG); err != nil {
 			return nil, err
 		}
 		converter.newest.add(id, contents)
@@ -78,20 +79,23 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 	return slices.Clone(converted.([]byte)), nil
 }
 
-func (converter *Converter) convert(ctx context.Context, contents []byte) ([]byte, error) {
+// convert writes a JPEG XL as another file, whose name can have options for
+// scripts/pictures.c.
+func (converter *Converter) convert(ctx context.Context, contents []byte, wanted string) ([]byte, error) {
 	directory, err := privateFolder("", "convert")
 	if err != nil {
 		return nil, previewStorageFailure()
 	}
 	defer os.RemoveAll(directory)
-	input, output := filepath.Join(directory, "preview.jxl"), filepath.Join(directory, "preview.jpg")
+	input, output := filepath.Join(directory, "preview.jxl"), filepath.Join(directory, wanted)
 	if err := writePrivateFile(input, contents); err != nil {
 		return nil, previewStorageFailure()
 	}
-	if message, err := converter.runner.Run(ctx, converter.command, "", input, output+convertedQuality, "0"); err != nil {
+	if message, err := converter.runner.Run(ctx, converter.command, "", input, output, "0"); err != nil {
 		return nil, classifyRenderCommandFailure(ctx, err, message)
 	}
-	converted, err := os.ReadFile(output)
+	path, _, _ := strings.Cut(output, "[")
+	converted, err := os.ReadFile(path)
 	if err != nil {
 		return nil, previewStorageFailure()
 	}

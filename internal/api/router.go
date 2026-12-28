@@ -45,6 +45,7 @@ type Dependencies struct {
 	NextcloudSettings  NextcloudSettings
 	ImportSettings     ImportSettings
 	PreviewSettings    PreviewSettings
+	PreviewSamples     PreviewSamples
 	FaceSettings       FaceSettings
 	Sources            source.Service
 	Gallery            catalog.GalleryService
@@ -133,6 +134,7 @@ func register(dependencies Dependencies) *routes {
 	registerSourceSelectionActivationRoutes(mux, dependencies)
 	registerGalleryRoutes(mux, dependencies)
 	registerPreviewRoutes(mux, dependencies)
+	registerPreviewSampleRoutes(mux, dependencies)
 	registerFaceRoutes(mux, dependencies)
 	registerPeopleRoutes(mux, dependencies)
 	registerLibrarySearchRoutes(mux, dependencies)

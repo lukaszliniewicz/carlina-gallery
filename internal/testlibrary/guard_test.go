@@ -204,6 +204,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			choices, err := previews.New(pool, nil).Choices(ctx, 4, true)
 			return choices.Ready, err
 		}, 141_432},
+		{"a photo to compare previews", 25000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			chosen, _, err := previews.New(pool, nil).PhotoToCompare(ctx, testlibrary.ID("person", 1), "", page, 1<<30)
+			return len(chosen), err
+		}, 36},
 		{"photos by meaning", 55000, byMeaning(`{"meaning":"a garden"}`), 200},
 		{"photos by meaning in a folder", 55000, byMeaning(`{"all":[{"meaning":"a garden"},{"folder":"` + top + `","subfolders":true}]}`), 200},
 		{"photos like another", 55000, byMeaning(`{"like":"` + page[0] + `"}`), 200},

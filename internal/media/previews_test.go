@@ -186,6 +186,32 @@ func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 	assertEmptyDirectory(t, root)
 }
 
+func TestSamplesAreTheLargePreviewInEveryQuality(t *testing.T) {
+	t.Parallel()
+	for format, want := range map[PreviewFormat][]string{
+		PreviewJPEG: {"compact.jpg[jpegli=68]", "balanced.jpg[jpegli=79]", "fine.jpg[jpegli=88]"},
+		PreviewJXL:  {"compact.jxl[Q=67,effort=3,keep=none]", "balanced.jxl[Q=76,effort=3,keep=none]", "fine.jxl[Q=85,effort=3,keep=none]"},
+	} {
+		runner := &previewRunner{}
+		renderer, root := previewRenderer(t, runner)
+		samples, err := renderer.RenderSamples(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF), format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, quality := range Qualities {
+			got = append(got, string(samples.Pictures[quality]))
+		}
+		if original := string(samples.Original); samples.Width != 2560 || samples.Height != 1706 || original != "original.png"+losslessPNG || !slices.Equal(got, want) {
+			t.Errorf("%s: %d x %d, %q, %q", format, samples.Width, samples.Height, original, got)
+		}
+		if len(runner.calls) != 2 {
+			t.Errorf("%s: %d programs ran, want 2", format, len(runner.calls))
+		}
+		assertEmptyDirectory(t, root)
+	}
+}
+
 func TestPreviewsAreWrittenAsChosen(t *testing.T) {
 	t.Parallel()
 	for _, format := range []PreviewFormat{PreviewJPEG, PreviewJXL} {
