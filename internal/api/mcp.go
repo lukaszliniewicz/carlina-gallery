@@ -43,6 +43,9 @@ func instructionsFor(session identity.Session) string {
 	if mayUse(session, "next_photos") {
 		text += ` To describe the photos in the queue, call next_photos once, and then submit_results, which gives you the next ones, until none is left.`
 	}
+	if maySetUp(session) {
+		text += ` To help with the set-up, begin with check_setup.`
+	}
 	return text
 }
 
@@ -52,12 +55,16 @@ func registerMCPRoute(mux *routes, dependencies Dependencies) {
 	schemas := mcp.NewSchemaCache()
 	server := mcp.NewStreamableHTTPHandler(func(request *http.Request) *mcp.Server {
 		session, _ := request.Context().Value(programSession{}).(identity.Session)
+		capabilities := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}
+		if maySetUp(session) {
+			capabilities.Prompts = &mcp.PromptCapabilities{}
+		}
 		server := mcp.NewServer(&mcp.Implementation{Name: buildinfo.ServiceName, Title: "Carlina Gallery", Version: dependencies.Version},
 			&mcp.ServerOptions{
 				Instructions: instructionsFor(session),
 				SchemaCache:  schemas,
 				// The tools depend on the key and never change while a program is connected.
-				Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+				Capabilities: capabilities,
 				SetCacheable: func(_ context.Context, _ mcp.Request, answer *mcp.Cacheable) { answer.CacheScope = "private" },
 			})
 		visit := &visit{request: request, gallery: mux.mux, dependencies: dependencies}
@@ -65,6 +72,9 @@ func registerMCPRoute(mux *routes, dependencies Dependencies) {
 			if mayUse(session, name) {
 				offer(visit, server, name)
 			}
+		}
+		if maySetUp(session) {
+			server.AddPrompt(&mcp.Prompt{Name: "set_up_gallery", Title: "Set up this gallery", Description: "Goes through the folders, the settings and the people with you."}, setUpPrompt)
 		}
 		return server
 	}, &mcp.StreamableHTTPOptions{
@@ -147,6 +157,12 @@ type visit struct {
 	request      *http.Request
 	gallery      http.Handler
 	dependencies Dependencies
+}
+
+// session is that of the program.
+func (visit *visit) session() identity.Session {
+	session, _ := visit.request.Context().Value(programSession{}).(identity.Session)
+	return session
 }
 
 // origin is the address under which a program and its person reach the gallery.

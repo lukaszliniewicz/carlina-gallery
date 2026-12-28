@@ -208,9 +208,9 @@ func TestAnAdministratorChangesPreviews(t *testing.T) {
 		calls              []string
 		answer             string
 	}{
-		{http.MethodPut, path, `{"large_in_advance":true}`, []string{"save", "top up"}, `{"large_in_advance":true,"waiting":7,"failed":2}`},
-		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2}`},
-		{http.MethodPost, path + "/remake", "", []string{"remake", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2}`},
+		{http.MethodPut, path, `{"large_in_advance":true}`, []string{"save", "top up"}, `{"large_in_advance":true,"waiting":7,"failed":2,"photos":0}`},
+		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2,"photos":0}`},
+		{http.MethodPost, path + "/remake", "", []string{"remake", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2,"photos":0}`},
 	} {
 		stub := &stubPreviews{status: previews.Status{Waiting: 7, Failed: 2}}
 		administrator := previewHandler(identity.SystemRoleAdmin, stub, io.Discard)
@@ -242,7 +242,7 @@ func TestAnAdministratorChangesPreviews(t *testing.T) {
 		}
 	}
 	if response := serve(administrator, authenticatedRequest(http.MethodGet, path, "", false)); response.Code != http.StatusOK ||
-		strings.TrimSpace(response.Body.String()) != `{"large_in_advance":false,"waiting":7,"failed":0}` {
+		strings.TrimSpace(response.Body.String()) != `{"large_in_advance":false,"waiting":7,"failed":0,"photos":0}` {
 		t.Errorf("read: status=%d body=%s", response.Code, response.Body)
 	}
 	if response := serve(previewHandler(identity.SystemRoleUser, stub, io.Discard), authenticatedRequest(http.MethodGet, path, "", false)); response.Code != http.StatusForbidden {

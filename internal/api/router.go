@@ -123,6 +123,7 @@ func register(dependencies Dependencies) *routes {
 	registerNextcloudRoutes(mux, dependencies)
 	registerNextcloudSettingsRoutes(mux, dependencies)
 	registerImportSettingsRoutes(mux, dependencies)
+	registerComputerRoute(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)

@@ -61,7 +61,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	if want := []string{imported, recent, middle, old}; done || !slices.Equal(queued, want) {
 		t.Fatalf("queue = %v, want %v, complete %t", queued, want, done)
 	}
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Waiting: 4, Failed: 1}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Waiting: 4, Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	for range queued {
@@ -70,7 +70,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	if done, queued := f.topUp(t); !done || len(queued) != 0 {
 		t.Fatalf("queue = %v, complete %t", queued, done)
 	}
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Failed: 1}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 
@@ -80,7 +80,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	}
 	// A photo that is being made still waits for its picture.
 	lease, work := f.load(t)
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{LargeInAdvance: true, Waiting: 5, Failed: 1}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{LargeInAdvance: true, Waiting: 5, Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	if _, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil {
@@ -111,18 +111,18 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 			t.Fatalf("status = %+v, %v, want %+v", got, err, want)
 		}
 	}
-	status(Status{Failed: 2})
+	status(Status{Failed: 2, Photos: 2})
 	actor := f.administrator(t)
 	signedOut := actor
 	signedOut.SessionID = "00000000-0000-4000-8000-000000000000"
 	if err := f.previews.RetryFailed(t.Context(), signedOut); !errors.Is(err, settings.ErrForbidden) {
 		t.Fatalf("RetryFailed without a session = %v", err)
 	}
-	status(Status{Failed: 2})
+	status(Status{Failed: 2, Photos: 2})
 	if err := f.previews.RetryFailed(t.Context(), actor); err != nil {
 		t.Fatal(err)
 	}
-	status(Status{Waiting: 2})
+	status(Status{Waiting: 2, Photos: 2})
 	made := 0
 	for range 3 {
 		job := f.claim(t)
@@ -143,7 +143,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 	if made != 2 {
 		t.Fatalf("%d photos made, want 2", made)
 	}
-	status(Status{})
+	status(Status{Photos: 2})
 }
 
 func TestTopUpKeepsTheQueueShort(t *testing.T) {

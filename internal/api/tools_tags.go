@@ -12,7 +12,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
 
@@ -178,8 +177,7 @@ func (visit *visit) library(given string) (string, error) {
 	if given != "" {
 		return given, nil
 	}
-	session, _ := visit.request.Context().Value(programSession{}).(identity.Session)
-	memberships, err := visit.dependencies.Identity.ListMemberships(visit.request.Context(), session.User.ID)
+	memberships, err := visit.dependencies.Identity.ListMemberships(visit.request.Context(), visit.session().User.ID)
 	if err != nil {
 		return "", err
 	}

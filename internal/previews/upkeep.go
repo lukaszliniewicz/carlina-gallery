@@ -64,6 +64,8 @@ type Status struct {
 	Waiting int `json:"waiting"`
 	// Failed photos stay as they are until RetryFailed or MakeAgain is called.
 	Failed int `json:"failed"`
+	// Photos is how many there are in all libraries.
+	Photos int `json:"photos"`
 }
 
 func (repository *Repository) Status(ctx context.Context) (Status, error) {
@@ -73,6 +75,9 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 	}
 	status := Status{LargeInAdvance: chosen.LargeInAdvance}
 	status.Waiting, status.Failed, err = backlog.Count(ctx, repository.pool, chosen.Round, chosen.LargeInAdvance)
+	if err == nil {
+		err = repository.pool.QueryRow(ctx, `SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL`).Scan(&status.Photos)
+	}
 	if err != nil {
 		return Status{}, fmt.Errorf("previews: %w", err)
 	}

@@ -41,6 +41,9 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"prepare_upload":  offerTool(works, "Gives you addresses to which you can send new photos, and says which files are in the gallery already. undo_change moves what you have sent to the trash.", prepareUpload),
 	"check_folders":   offerTool(looks, "Lists the folders whose photos are in the gallery with how they are doing, and the places that have more folders: those on the server, and Nextcloud accounts.", checkFolders),
 	"change_folder":   offerTool(changes, "Adds a folder with what is to stay out, changes what stays out, scans, or removes the folder from the gallery. Files are never touched. undo_change takes it back.", changeFolder),
+	"check_setup":     offerTool(looks, "Says how far the set-up of the gallery is, what is missing or would suit this computer, and shows the settings, libraries and people.", checkSetup),
+	"change_settings": offerTool(changes, "Changes settings of the whole gallery. What you leave out stays as it is. undo_change takes it back.", changeSettings),
+	"change_library":  offerTool(changes, "Makes a library, or changes its settings and who may see it. undo_change takes it back, but a library stays.", changeLibrary),
 	"change_queue":    offerTool(changes, "Changes, pauses or removes an entry of the queue, shows its results, and decides about tags that models have proposed.", changeEntry),
 }
 

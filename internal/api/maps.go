@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
@@ -19,17 +20,15 @@ type MapSettings interface {
 func registerMapRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/maps/config", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
-		if _, ok := requireSession(writer, request, dependencies); !ok {
-			return
+		if session, ok := requireSession(writer, request, dependencies); ok {
+			writeMap(writer, request, dependencies, session)
 		}
-		writeMap(writer, request, dependencies)
 	})
 	mux.HandleFunc("GET /api/v1/admin/settings/map", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
-		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
-			return
+		if session, ok := requireAdministrator(writer, request, dependencies); ok {
+			writeMap(writer, request, dependencies, session)
 		}
-		writeMap(writer, request, dependencies)
 	})
 	mux.HandleFunc("PUT /api/v1/admin/settings/map", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -58,11 +57,15 @@ func registerMapRoutes(mux *routes, dependencies Dependencies) {
 	})
 }
 
-func writeMap(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
+func writeMap(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, session identity.Session) {
 	chosen, err := dependencies.MapSettings.Map(request.Context())
 	if err != nil {
 		writeMapUnavailable(writer, request, dependencies, err)
 		return
+	}
+	if address, key, _ := strings.Cut(chosen.StyleURL, "?"); session.Program != nil && key != "" {
+		// Services for maps have their keys here, and programs see none.
+		chosen.StyleURL = address + "?..."
 	}
 	writeJSON(writer, http.StatusOK, chosen)
 }

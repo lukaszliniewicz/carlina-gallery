@@ -66,6 +66,33 @@ Photos in Nextcloud need no folder. An administrator enters the address of the s
 in the settings, and then everybody connects their own account. The address takes
 effect at once.
 
+## Let an assistant set it up
+
+An assistant such as Claude Code, Codex or opencode can do most of this with you.
+
+**Before the first account** it needs a terminal on the server. Give it this page. It can
+install and start the gallery, write your photo folders into `compose.override.yaml`, and
+prepare the address and HTTPS as described below. Create the account yourself, right after
+the start, and keep the password to yourself.
+
+**From then on** it works through the gallery. Connect it under **Connected programs** in the
+settings with the choice **Everything**. The page shows what to enter in your program. Then
+choose the prompt **Set up this gallery** there, or say:
+
+> Set up this gallery with me.
+
+The assistant sees what is missing and what your computer has. It asks which folders to add
+and what has to stay out, such as screenshots or the pictures of a security camera, and goes
+through the settings, the libraries and who may see them.
+
+Some things stay with you, and the assistant only tells you on which page they are:
+passwords and new accounts, the keys of AI services, signing in to Nextcloud, whether
+photos may leave the house, and deleting for good.
+
+**Connected programs** also lists what the assistant has changed, and you can take most of
+it back there. When everything is ready, you can disconnect it, or connect it again with
+fewer rights.
+
 ## Address and HTTPS
 
 To reach the gallery from other places, put it behind a proxy that provides HTTPS.

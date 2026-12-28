@@ -26,6 +26,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -89,13 +91,19 @@ func (*wholeGallery) OpenPreview(_ context.Context, _, id string) (catalog.Deliv
 }
 
 func mcpDependencies(scopes ...identity.Scope) Dependencies {
-	person := programStub(identity.SystemRoleUser, scopes...)
+	person := programStub(identity.SystemRoleAdmin, scopes...)
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
-	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
+	pictures := &stubPreviews{status: previews.Status{Photos: 9}}
+	return Dependencies{
+		MapSettings: &stubMapSettings{chosen: mapsettings.Map{StyleURL: "https://maps.example.com/style.json?key=secret-key"}}, FaceSettings: &stubFaces{}, PreviewSettings: pictures,
+		NextcloudSettings: &stubNextcloudSettings{server: nextcloudsettings.Server{URL: "https://photos.example.com/cloud"}}, LibrarySearch: &stubLibrarySearch{}, TimeZones: stubTimeZones{},
+		Admin: &stubAdministration{directories: []identity.LibraryDirectory{{LibraryID: authTestUUID(8), Name: "Photos", Members: []identity.LibraryMember{
+			{UserID: authTestUUID(4), Role: identity.MembershipRoleOwner, LocationPrecision: identity.LocationExact}}}}},
+		Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
 		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Uploads: &stubUploadService{destinations: []upload.Destination{{Library: "l"}}}, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1024}},
 		Sources: someFolders(), Nextcloud: &stubNextcloudService{connectors: []identity.ConnectorAccount{{ID: authTestUUID(7), LoginName: "ada", State: "active"}}},
-		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com", BrowserUploadConcurrency: 3}}
+		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com", BrowserUploadConcurrency: 3, PreviewDirectory: "."}}
 }
 
 // foldersService has a folder of the server, for which new rules are on their way.
@@ -169,7 +177,8 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		scopes []identity.Scope
 		tools  []string
 	}{
-		{[]identity.Scope{identity.ScopeAdmin}, nil},
+		{[]identity.Scope{identity.ScopeAdminRead}, []string{"check_setup"}},
+		{[]identity.Scope{identity.ScopeAdmin}, []string{"change_library", "change_settings", "check_setup", "undo_change"}},
 		{[]identity.Scope{identity.ScopeImportRead}, []string{"check_folders"}},
 		{[]identity.Scope{identity.ScopeImport}, []string{"change_folder", "check_folders", "undo_change"}},
 		{[]identity.Scope{identity.ScopeTagList}, []string{"change_tag_list", "undo_change"}},
@@ -177,7 +186,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		{[]identity.Scope{identity.ScopeQueue}, []string{"change_queue", "queue_photos", "queue_status"}},
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
 		{[]identity.Scope{identity.ScopePictures}, []string{"view_photos"}},
-		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdminRead}, []string{"download_photos"}},
+		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdminRead}, []string{"check_setup", "download_photos"}},
 		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "prepare_upload", "undo_change"}},
@@ -193,7 +202,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			names = append(names, tool.Name)
 			kind := changes
 			switch tool.Name {
-			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder":
+			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder", "change_settings", "change_library":
 			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
@@ -212,9 +221,43 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		if !slices.Equal(names, test.tools) {
 			t.Errorf("a key for %q has %q, want %q", test.scopes, names, test.tools)
 		}
-		if len(names) == 0 {
-			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_photos"}); err == nil {
-				t.Error("a tool that is not in the list works")
+		for name := range tools {
+			if !slices.Contains(names, name) {
+				if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name}); err == nil {
+					t.Errorf("a key for %q can use %s, which is not in its list", test.scopes, name)
+				}
+			}
+		}
+	}
+}
+
+func TestTheSetUpNeedsEveryRightForIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		scopes  []identity.Scope
+		offered bool
+	}{
+		{identity.Scopes, true},
+		{[]identity.Scope{identity.ScopeAdmin, identity.ScopeImport}, true},
+		{[]identity.Scope{identity.ScopeAdmin}, false},
+		{[]identity.Scope{identity.ScopeAdminRead, identity.ScopeImport}, false},
+	} {
+		session := connect(t, New(mcpDependencies(test.scopes...)), authTestKey)
+		prompt, err := session.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: "set_up_gallery"})
+		if (err == nil) != test.offered || strings.Contains(session.InitializeResult().Instructions, "check_setup") != test.offered {
+			t.Errorf("a key for %q has the prompt %v, %v", test.scopes, prompt, err)
+		}
+		if err != nil {
+			continue
+		}
+		list, err := session.ListPrompts(t.Context(), nil)
+		if err != nil || len(list.Prompts) != 1 || list.Prompts[0].Title != "Set up this gallery" {
+			t.Errorf("the prompts are %+v, %v", list, err)
+		}
+		text := prompt.Messages[0].Content.(*mcp.TextContent).Text
+		for _, name := range regexp.MustCompile(`\w+_\w+`).FindAllString(text, -1) {
+			if tools[name] == nil {
+				t.Errorf("the prompt names %s, which is no tool", name)
 			}
 		}
 	}
@@ -225,10 +268,13 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 	t.Parallel()
 	dependencies := mcpDependencies(identity.Scopes...)
+	dependencies.ImportSettings = &stubImportSettings{limits: importsettings.Default()}
 	asked := map[string]bool{}
 	dependencies.Now = time.Now
 	routes := register(dependencies)
-	visit := &visit{request: programRequest(http.MethodPost, "/mcp", ""), dependencies: dependencies,
+	request := programRequest(http.MethodPost, "/mcp", "")
+	person := identity.Session{User: identity.User{ID: authTestUUID(4)}, Program: &identity.Program{Scopes: identity.Scopes}}
+	visit := &visit{request: request.WithContext(context.WithValue(request.Context(), programSession{}, person)), dependencies: dependencies,
 		gallery: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			routes.mux.ServeHTTP(writer, request)
 			asked[request.Pattern] = true
@@ -301,6 +347,24 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Show: "done"}) },
 			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Remove: true}) },
 		},
+		"check_setup": {func() ([]mcp.Content, error) { return checkSetup(visit, struct{}{}) }},
+		"change_settings": {
+			func() ([]mcp.Content, error) {
+				return changeSettings(visit, settingsInput{Nextcloud: new("https://cloud.example.com"), Expected: new(3), RescanMinutes: new(30), LargeInAdvance: new(true),
+					Faces: new(true), MapStyle: new(""), SearchModel: "space", CheckService: "model-1", Again: "failed_previews"})
+			},
+			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{Again: "all_previews"}) },
+			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{Again: "failed_faces"}) },
+		},
+		"change_library": {
+			func() ([]mcp.Content, error) { return changeLibrary(visit, libraryInput{New: "Holidays"}) },
+			func() ([]mcp.Content, error) {
+				return changeLibrary(visit, libraryInput{Library: authTestUUID(8), Name: "Ours", TimeZone: "Europe/Warsaw", Search: new(true), TryAgain: true, Person: authTestUUID(5), Role: "viewer"})
+			},
+			func() ([]mcp.Content, error) {
+				return changeLibrary(visit, libraryInput{Library: authTestUUID(8), Person: authTestUUID(5), Role: "none"})
+			},
+		},
 		"check_folders": {
 			func() ([]mcp.Content, error) { return checkFolders(visit, foldersInput{}) },
 			func() ([]mcp.Content, error) { return checkFolders(visit, foldersInput{In: "photos"}) },
@@ -345,11 +409,6 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 		slices.Sort(want)
 		if got := slices.Sorted(maps.Keys(asked)); !slices.Equal(got, want) {
 			t.Errorf("%s asks %q, and the table has %q", tool, got, want)
-		}
-	}
-	for pattern, right := range rights {
-		if right.tool != "" && pattern != "/mcp" && tools[right.tool] == nil {
-			t.Errorf("%s has the tool %s, which does not exist", pattern, right.tool)
 		}
 	}
 }
