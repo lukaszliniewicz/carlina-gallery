@@ -337,13 +337,12 @@ function localDateMidnightISO(value: string, field: 'after' | 'before', _now: Da
   if (year < 1 || year > 9_999 || month < 1 || month > 12 || day < 1 || day > 31) {
     return { error: `The ${field} command must use a real calendar date.` };
   }
-  const local = new Date(0);
-  local.setFullYear(year, month - 1, day);
-  local.setHours(0, 0, 0, 0);
-  if (local.getFullYear() !== year || local.getMonth() !== month - 1 || local.getDate() !== day || local.getHours() !== 0 || local.getMinutes() !== 0) {
+  const midnight = new Date(0);
+  midnight.setUTCFullYear(year, month - 1, day);
+  if (midnight.getUTCMonth() !== month - 1) {
     return { error: `The ${field} command must use a real calendar date.` };
   }
-  return { value: local.toISOString() };
+  return { value: midnight.toISOString() };
 }
 
 function activeTaxonomyPath(node: TaxonomyNode, byID: Map<string, TaxonomyNode>): string | undefined {

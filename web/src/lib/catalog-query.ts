@@ -251,9 +251,9 @@ export function normalizeCatalogExpression(value: unknown): CatalogExpression | 
     const filenameTermsResult = normalizeExpressionFilenameTerms(rawClause.filenameTerms);
     if ('error' in filenameTermsResult) return filenameTermsResult;
     const after = rawClause.captureAfter === undefined ? undefined : normalizeExpressionUTCInstant(rawClause.captureAfter);
-    if (rawClause.captureAfter !== undefined && !after) return { error: 'Boolean clause capture dates must be valid UTC instants.' };
+    if (rawClause.captureAfter !== undefined && !after) return { error: 'Boolean clause capture dates must be valid dates.' };
     const before = rawClause.captureBefore === undefined ? undefined : normalizeExpressionUTCInstant(rawClause.captureBefore);
-    if (rawClause.captureBefore !== undefined && !before) return { error: 'Boolean clause capture dates must be valid UTC instants.' };
+    if (rawClause.captureBefore !== undefined && !before) return { error: 'Boolean clause capture dates must be valid dates.' };
     if (after && before && compareExpressionUTCInstants(after, before) >= 0) {
       return { error: 'Boolean clause Captured Before must be later than Captured From.' };
     }
@@ -659,9 +659,9 @@ export function normalizeCatalogFilter(input: CatalogFilterLike | null | undefin
   if (fullText.error) return { error: fullText.error.replace(/Filename/gu, 'Search').replace(/filename/gu, 'search') };
 
   const captureAfter = input?.captureAfter ? normalizeUTCInstant(input.captureAfter) : undefined;
-  if (input?.captureAfter && !captureAfter) return { error: 'Enter a valid UTC Captured From value.' };
+  if (input?.captureAfter && !captureAfter) return { error: 'Enter a valid Captured From value.' };
   const captureBefore = input?.captureBefore ? normalizeUTCInstant(input.captureBefore) : undefined;
-  if (input?.captureBefore && !captureBefore) return { error: 'Enter a valid UTC Captured Before value.' };
+  if (input?.captureBefore && !captureBefore) return { error: 'Enter a valid Captured Before value.' };
   if (captureAfter && captureBefore && Date.parse(captureAfter) >= Date.parse(captureBefore)) {
     return { error: 'Captured Before must be later than Captured From.' };
   }
@@ -1072,6 +1072,7 @@ function normalizeTagValues(values: unknown[] | undefined, tolerateMalformed: bo
   return [...normalized].sort();
 }
 
+/** Dates are what a clock showed. They travel as if that clock were in UTC. */
 export function datetimeLocalToRFC3339(value: string): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
   if (!match) return null;
@@ -1082,22 +1083,13 @@ export function datetimeLocalToRFC3339(value: string): string | null {
   const hour = Number(hourText);
   const minute = Number(minuteText);
   const second = Number(secondText ?? '0');
-  const local = new Date(year, month - 1, day, hour, minute, second, 0);
-  if (
-    local.getFullYear() !== year ||
-    local.getMonth() !== month - 1 ||
-    local.getDate() !== day ||
-    local.getHours() !== hour ||
-    local.getMinutes() !== minute ||
-    local.getSeconds() !== second
-  ) return null;
-  return local.toISOString();
+  const clock = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return clock.toISOString().startsWith(`${yearText}-${monthText}-${dayText}T${hourText}:${minuteText}`) ? clock.toISOString() : null;
 }
 
 export function rfc3339ToDatetimeLocal(value: string): string {
   const date = new Date(value);
-  if (!Number.isFinite(date.valueOf())) return '';
-  return `${date.getFullYear().toString().padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return Number.isFinite(date.valueOf()) ? date.toISOString().slice(0, 16) : '';
 }
 
 function utf8ByteLength(value: string): number {

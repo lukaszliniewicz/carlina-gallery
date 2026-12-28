@@ -37,7 +37,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	f := newFixture(t)
 	taken := func(date string) string {
 		photo := f.photo(t)
-		f.exec(t, `UPDATE carlina.asset_revisions SET captured_at = $2 WHERE revision_id = $1`, photo.RevisionID, date)
+		f.exec(t, `UPDATE carlina.asset_revisions SET captured_local = $2::text::timestamp WHERE revision_id = $1`, photo.RevisionID, date)
 		return photo.AssetID
 	}
 	old, recent := taken("1999-05-01"), taken("2024-05-01")

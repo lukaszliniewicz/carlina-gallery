@@ -63,18 +63,6 @@ func TestNormalizeFolderOptionsKeepsNamesAsTheyAre(t *testing.T) {
 	}
 }
 
-func TestNormalizeFolderOptionsMakesV3AnExplicitSuperset(t *testing.T) {
-	t.Parallel()
-
-	options, err := normalizeFolderOptions(FolderOptions{CaptureFactProjectionV3: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !options.CaptureFactProjection || !options.CaptureFactProjectionV2 || !options.CaptureFactProjectionV3 {
-		t.Fatalf("normalized projection = %+v", options)
-	}
-}
-
 func TestNormalizeFolderOptionsRejectsExpressionWithAnyScalarFilter(t *testing.T) {
 	t.Parallel()
 	expression := CatalogExpression{Version: CatalogExpressionVersion, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{{FilenameTerms: []string{"alpha"}}, {FilenameTerms: []string{"bravo"}}}}}
@@ -302,7 +290,7 @@ func TestSelectiveFolderCandidatesPrecedeSourceAndCaptureHydration(t *testing.T)
 	identity := strings.Index(sql, "authorized_source_identities AS MATERIALIZED")
 	filtered := strings.Index(sql, "filtered_authorized_source_assets AS MATERIALIZED")
 	visible := strings.Index(sql, "\nvisible_source_assets AS")
-	selector := strings.Index(sql, "LEFT JOIN carlina.capture_timezone_policy_states")
+	selector := strings.Index(sql, "FROM carlina.listed_photos AS photo")
 	if candidate < 0 || identity < candidate || filtered < identity || visible < filtered || selector < visible {
 		t.Fatalf("selective folder frontier ordering = candidate %d identity %d filtered %d visible %d selector %d", candidate, identity, filtered, visible, selector)
 	}
@@ -401,12 +389,12 @@ func TestFolderSourceFrontierHydratesCaptureFactsAfterCatalogFilter(t *testing.T
 	authorized := strings.Index(sql, "authorized_visible_source_assets AS")
 	filtered := strings.Index(sql, "filtered_authorized_source_assets AS MATERIALIZED")
 	visible := strings.Index(sql, "\nvisible_source_assets AS")
-	selector := strings.Index(sql, "LEFT JOIN carlina.capture_timezone_policy_states")
+	selector := strings.Index(sql, "FROM carlina.listed_photos AS photo")
 	if authorized < 0 || filtered < 0 || visible < 0 || selector < 0 || !(authorized < filtered && filtered < visible && visible < selector) {
 		t.Fatalf("folder source frontier ordering = authorized %d, filtered %d, visible %d, selector %d", authorized, filtered, visible, selector)
 	}
 	frontier := sql[authorized:filtered]
-	if strings.Contains(frontier, "capture_effective") || strings.Contains(frontier, "capture_timezone_policy_states") {
+	if strings.Contains(frontier, "capture_effective") {
 		t.Fatal("authorized source frontier hydrated effective capture facts before catalog filtering")
 	}
 	filteredSQL := sql[filtered:visible]

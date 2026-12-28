@@ -64,7 +64,6 @@ describe('identity API client', () => {
           source_management_enabled: false,
           gallery_enabled: true,
           browser_upload_enabled: true,
-          capture_timezone_enabled: true,
           capture_date_correction_enabled: true,
           taxonomy_tags_enabled: true,
           albums_enabled: true,
@@ -77,7 +76,6 @@ describe('identity API client', () => {
     );
     await expect(getPublicConfig(fetcher)).resolves.toMatchObject({
       browser_upload_enabled: true,
-      capture_timezone_enabled: true,
       capture_date_correction_enabled: true,
       albums_enabled: true,
       album_covers_enabled: true,
@@ -95,7 +93,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, location_authority_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ location_authority_enabled: true });
@@ -110,7 +108,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, library_preferences_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ library_preferences_enabled: true });
@@ -125,7 +123,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, source_mutation_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ source_mutation_enabled: true });
@@ -140,7 +138,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, source_mutation_batches_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ source_mutation_batches_enabled: true });
@@ -155,7 +153,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, trash_view_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ trash_view_enabled: true });
@@ -170,7 +168,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, places_results_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ places_results_enabled: true });
@@ -185,7 +183,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, search_results_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ search_results_enabled: true });
@@ -200,7 +198,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, retention_policy_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ retention_policy_enabled: true });
@@ -215,7 +213,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const enabled: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, managed_purge_enabled: true }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(enabled)).resolves.toMatchObject({ managed_purge_enabled: true });
@@ -244,7 +242,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(fetcher)).resolves.toMatchObject({ taxonomy_tags_enabled: false, albums_enabled: false, album_covers_enabled: false, search_results_enabled: false });
   });
@@ -254,7 +252,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false,
+      capture_date_correction_enabled: false,
       albums_enabled: 'yes', source_path: '/private'
     }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(fetcher)).rejects.toMatchObject({ code: 'invalid_public_config' });
@@ -265,7 +263,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false,
+      capture_date_correction_enabled: false,
       album_covers_enabled: 'yes'
     }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(fetcher)).rejects.toMatchObject({ code: 'invalid_public_config' });
@@ -276,7 +274,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(absent)).resolves.toMatchObject({ album_captions_enabled: false });
@@ -289,7 +287,7 @@ describe('identity API client', () => {
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
-      capture_timezone_enabled: false, capture_date_correction_enabled: false
+      capture_date_correction_enabled: false
     };
     const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(absent)).resolves.toMatchObject({ album_reorder_enabled: false });

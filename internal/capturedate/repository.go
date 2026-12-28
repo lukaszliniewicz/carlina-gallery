@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
 var (
@@ -254,6 +255,9 @@ func (repository *Repository) applyOnce(ctx context.Context, actor Actor, input 
 	}
 	if epochResult.RowsAffected() != 1 {
 		return Status{}, ErrGeneration
+	}
+	if err := photos.Refresh(ctx, transaction, []string{input.AssetID}); err != nil {
+		return Status{}, err
 	}
 	eventType := "capture_date_correction.set"
 	if input.Operation == OperationClear {

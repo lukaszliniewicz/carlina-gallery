@@ -36,8 +36,8 @@ describe('structured command query parser', () => {
       }
     });
     if (result.mode !== 'command') throw new Error('expected command');
-    expect(result.command.after).toBe(new Date(2026, 1, 3).toISOString());
-    expect(result.command.before).toBe(new Date(2026, 1, 4).toISOString());
+    expect(result.command.after).toBe('2026-02-03T00:00:00.000Z');
+    expect(result.command.before).toBe('2026-02-04T00:00:00.000Z');
   });
 
   it('supports tag and under values as quoted paths or unquoted labels', () => {
@@ -78,7 +78,7 @@ describe('structured command query parser', () => {
       command: {
         sort: 'filename_ascending',
         orClauses: [
-          { filenameTerms: ['summer lake'], after: new Date(2026, 1, 3).toISOString() },
+          { filenameTerms: ['summer lake'], after: '2026-02-03T00:00:00.000Z' },
           { tagQueries: ['Forest'], underQueries: ['Nature / Lake'] }
         ]
       }

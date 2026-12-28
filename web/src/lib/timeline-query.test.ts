@@ -71,10 +71,11 @@ describe('Timeline query normalization', () => {
     expect(query).not.toHaveProperty('direction');
   });
 
-  it('converts a local datetime exactly through the device timezone into RFC3339 UTC', () => {
-    const converted = datetimeLocalToRFC3339('2026-02-03T04:05');
-    expect(converted).toBe(new Date(2026, 1, 3, 4, 5, 0, 0).toISOString());
-    expect(rfc3339ToDatetimeLocal(converted!)).toBe('2026-02-03T04:05');
+  // In much of Europe, no clock showed the second time. A camera may have.
+  it.each(['2026-02-03T04:05', '2026-03-29T02:30'])('sends the clock as it was typed: %s', (typed) => {
+    const sent = datetimeLocalToRFC3339(typed);
+    expect(sent).toBe(`${typed}:00.000Z`);
+    expect(rfc3339ToDatetimeLocal(sent!)).toBe(typed);
   });
 
   it('rejects impossible local dates and equal or reversed ranges before a request is made', () => {

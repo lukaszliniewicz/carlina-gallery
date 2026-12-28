@@ -30,50 +30,29 @@ func rawCaptureTestJSON(dateState, date, offsetState, offset, subsecondState, su
 
 func TestRawCaptureMetadataNormalizedOriginalTags(t *testing.T) {
 	for _, test := range []struct {
-		name, dateState, date, offsetState, offset, subsecState, subsec, status, rejection, warning string
-		nanos                                                                                       int
+		name, dateState, date, offsetState, offset, subsecState, subsec, clock, wantOffset, warning string
 	}{
-		{name: "resolved", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "present", offset: "+02:00", subsecState: "present", subsec: "123456789123", status: CaptureDateStatusResolved, nanos: 123456789},
-		{name: "no offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "absent", status: CaptureDateStatusUnresolvedLocal},
+		{name: "resolved", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "present", offset: "+02:00", subsecState: "present", subsec: "123456789123", clock: "2026-08-04T12:34:56.123456789", wantOffset: "120"},
+		{name: "no offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "absent", clock: "2026-08-04T12:34:56"},
 		{name: "no original", dateState: "absent", offsetState: "present", offset: "+02:00", subsecState: "present", subsec: "123"},
-		{name: "sentinel", dateState: "present", date: "0000:00:00 00:00:00", offsetState: "absent", subsecState: "absent", status: CaptureDateStatusRejected, rejection: CaptureDateRejectionDateTimeInvalid, warning: CaptureDateRejectionDateTimeInvalid},
-		{name: "invalid date", dateState: "invalid", offsetState: "absent", subsecState: "absent", status: CaptureDateStatusRejected, rejection: CaptureDateRejectionDateTimeInvalid, warning: CaptureDateRejectionDateTimeInvalid},
-		{name: "ambiguous date", dateState: "ambiguous", offsetState: "absent", subsecState: "absent", status: CaptureDateStatusRejected, rejection: CaptureDateRejectionDateTimeInvalid, warning: CaptureDateRejectionDateTimeInvalid},
-		{name: "invalid offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "invalid", subsecState: "absent", status: CaptureDateStatusUnresolvedLocal, rejection: CaptureDateRejectionOffsetInvalid, warning: CaptureDateRejectionOffsetInvalid},
-		{name: "ambiguous offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "ambiguous", subsecState: "absent", status: CaptureDateStatusUnresolvedLocal, rejection: CaptureDateRejectionOffsetInvalid, warning: CaptureDateRejectionOffsetInvalid},
-		{name: "invalid subsecond", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "invalid", status: CaptureDateStatusUnresolvedLocal, warning: "capture_subsecond_invalid"},
-		{name: "ambiguous subsecond", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "ambiguous", status: CaptureDateStatusUnresolvedLocal, warning: "capture_subsecond_invalid"},
-		{name: "date junk", dateState: "present", date: "2026:08:04 12:34:56 (annotation)", offsetState: "absent", subsecState: "absent", status: CaptureDateStatusRejected, rejection: CaptureDateRejectionDateTimeInvalid, warning: CaptureDateRejectionDateTimeInvalid},
-		{name: "offset junk", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "present", offset: "+02:00 junk", subsecState: "absent", status: CaptureDateStatusUnresolvedLocal, rejection: CaptureDateRejectionOffsetInvalid, warning: CaptureDateRejectionOffsetInvalid},
-		{name: "subsecond junk", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "present", subsec: "123 junk", status: CaptureDateStatusUnresolvedLocal, warning: "capture_subsecond_invalid"},
+		{name: "sentinel", dateState: "present", date: "0000:00:00 00:00:00", offsetState: "absent", subsecState: "absent", warning: "capture_datetime_invalid"},
+		{name: "invalid date", dateState: "invalid", offsetState: "absent", subsecState: "absent", warning: "capture_datetime_invalid"},
+		{name: "ambiguous date", dateState: "ambiguous", offsetState: "absent", subsecState: "absent", warning: "capture_datetime_invalid"},
+		{name: "invalid offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "invalid", subsecState: "absent", warning: "capture_offset_invalid", clock: "2026-08-04T12:34:56"},
+		{name: "ambiguous offset", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "ambiguous", subsecState: "absent", warning: "capture_offset_invalid", clock: "2026-08-04T12:34:56"},
+		{name: "invalid subsecond", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "invalid", warning: "capture_subsecond_invalid", clock: "2026-08-04T12:34:56"},
+		{name: "ambiguous subsecond", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "ambiguous", warning: "capture_subsecond_invalid", clock: "2026-08-04T12:34:56"},
+		{name: "date junk", dateState: "present", date: "2026:08:04 12:34:56 (annotation)", offsetState: "absent", subsecState: "absent", warning: "capture_datetime_invalid"},
+		{name: "offset junk", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "present", offset: "+02:00 junk", subsecState: "absent", warning: "capture_offset_invalid", clock: "2026-08-04T12:34:56"},
+		{name: "subsecond junk", dateState: "present", date: "2026:08:04 12:34:56", offsetState: "absent", subsecState: "present", subsec: "123 junk", warning: "capture_subsecond_invalid", clock: "2026-08-04T12:34:56"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			values, err := parseRawCaptureMetadata(rawCaptureTestJSON(test.dateState, test.date, test.offsetState, test.offset, test.subsecState, test.subsec))
 			if err != nil {
 				t.Fatal(err)
 			}
-			candidate, warnings := parseCaptureMetadata(values)
-			if test.status == "" {
-				if candidate != nil || len(warnings) != 0 {
-					t.Fatalf("candidate=%+v warnings=%v", candidate, warnings)
-				}
-				return
-			}
-			if candidate == nil || candidate.Status != test.status || candidate.RuleVersion != CaptureDateRuleEXIFOriginalV1 || candidate.RejectionCode != test.rejection {
-				t.Fatalf("candidate=%+v", candidate)
-			}
-			if test.warning == "" {
-				if len(warnings) != 0 {
-					t.Fatal(warnings)
-				}
-			} else if len(warnings) != 1 || warnings[0] != test.warning {
-				t.Fatal(warnings)
-			}
-			if candidate.CapturedLocal != nil && candidate.CapturedLocal.Nanosecond() != test.nanos {
-				t.Fatal(candidate)
-			}
-			if test.status == CaptureDateStatusResolved && (candidate.ResolvedAt.Hour() != 10 || *candidate.OffsetMinutes != 120) {
-				t.Fatal(candidate)
+			if clock, offset, warning := readClock(values); clock != test.clock || offset != test.wantOffset || warning != test.warning {
+				t.Errorf("clock %q, offset %q, warnings %q", clock, offset, warning)
 			}
 		})
 	}
@@ -127,7 +106,7 @@ func TestRawInspectorUsesOnlyHelperOriginalTagsAfterStrictDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := inspector.Inspect(context.Background(), rawInspectionSource(imageformat.FormatNEF))
-	if err != nil || result.CaptureDate != nil || result.CapturedAt != nil || helperCalls != 1 {
+	if err != nil || result.CapturedLocal != nil || result.CapturedOffsetMinutes != nil || helperCalls != 1 {
 		t.Fatalf("result=%+v error=%v calls=%d", result, err, helperCalls)
 	}
 	if base.headerCalls != 1 || !base.rawHeaderTimestampsNull {

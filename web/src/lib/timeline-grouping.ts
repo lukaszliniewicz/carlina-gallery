@@ -28,5 +28,6 @@ export function groupTimelineItems(values: readonly TimelineItem[], sort: Catalo
 
 function timelineItemDate(item: TimelineItem, sort: CatalogSort | undefined): Date {
   if (sort?.startsWith('import_')) return new Date(item.created_at);
-  return new Date(item.date_basis === 'capture' ? item.captured_at! : item.created_at);
+  // Without a zone, the browser takes the clock as it is.
+  return new Date(item.date_basis === 'capture' ? item.captured_local! : item.created_at);
 }

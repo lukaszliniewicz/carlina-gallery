@@ -15,12 +15,32 @@ import (
 // listed says which photos belong into carlina.listed_photos, and with what. The
 // columns are in the order of the table. Whether a person may see the source is
 // not part of it.
+//
+// The date is what a clock showed where the photo was taken: as somebody has
+// corrected it, or by the camera, the name of the file or the file itself.
 const listed = `
 	SELECT asset.asset_id, revision.revision_id, COALESCE(source_asset.source_binding_id, asset.library_id) AS origin_id,
-		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at
+		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at,
+		COALESCE(correction.captured_local, revision.captured_local, revision.name_date, file.taken_at,
+			asset.created_at AT TIME ZONE 'UTC' - interval '2000 years') AS taken_at,
+		CASE WHEN correction.captured_local IS NOT NULL THEN 'correction'
+			WHEN revision.captured_local IS NOT NULL THEN 'camera'
+			WHEN revision.name_date IS NOT NULL THEN CASE WHEN revision.name_date_is_day THEN 'day in name' ELSE 'name' END
+			WHEN file.taken_at IS NOT NULL THEN 'file'
+			ELSE 'import' END AS taken_from,
+		CASE WHEN correction.captured_local IS NOT NULL THEN correction.offset_minutes
+			WHEN revision.captured_local IS NOT NULL THEN revision.captured_offset_minutes
+			WHEN revision.name_date IS NULL
+				THEN (EXTRACT(EPOCH FROM file.taken_at - revision.source_modified_at AT TIME ZONE 'UTC') / 60)::smallint
+			END AS taken_offset
 	FROM carlina.assets AS asset
+	JOIN carlina.libraries AS library ON library.library_id = asset.library_id
 	JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
 	JOIN carlina.blobs AS original ON original.blob_id = revision.blob_id AND original.state = 'available'
+	CROSS JOIN LATERAL (SELECT revision.source_modified_at AT TIME ZONE library.time_zone AS taken_at) AS file
+	LEFT JOIN carlina.capture_date_correction_states AS correction_state ON correction_state.asset_id = asset.asset_id
+	LEFT JOIN carlina.capture_date_correction_revisions AS correction
+	  ON correction.correction_revision_id = correction_state.active_correction_revision_id
 	LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id
 	LEFT JOIN carlina.source_objects AS source_object ON source_object.source_object_id = source_asset.source_object_id
 	LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id
@@ -30,7 +50,7 @@ const listed = `
 	WHERE asset.state = 'active'
 	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.PermittedFileSQL + ` END`
 
-const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at`
+const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset`
 
 // refreshLimit is how many photos Repair puts right in one transaction.
 const refreshLimit = 1000

@@ -115,7 +115,7 @@
       </div>
 
       <p class="timeline-query-help">
-        Photo text, filename terms and effective capture ranges apply to every result. Capture metadata without a resolvable UTC instant is not included in a capture range.
+        Photo text, filename terms and effective capture ranges apply to every result.
       </p>
 
       {#if context}

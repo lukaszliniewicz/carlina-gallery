@@ -50,7 +50,7 @@ func TestCaptureDateCorrectionsPostgreSQL(t *testing.T) {
 		t.Fatalf("set status = %+v", setStatus)
 	}
 	assertCorrectionAuditAndEpoch(t, ctx, pool, fixture.libraryID, fixture.assetID, 1, 1)
-	assertImmutableFactUnchanged(t, ctx, pool, fixture)
+	assertClock(t, ctx, pool, fixture, "2026-08-20 12:34:56 120 correction")
 
 	replayed, err := repository.Apply(ctx, fixture.owner, setInput)
 	if err != nil || !replayed.Replayed || replayed.Generation != 1 {
@@ -92,6 +92,7 @@ func TestCaptureDateCorrectionsPostgreSQL(t *testing.T) {
 	if err != nil || clearStatus.Generation != 3 || clearStatus.Active != nil {
 		t.Fatalf("clear = %+v, %v", clearStatus, err)
 	}
+	assertClock(t, ctx, pool, fixture, "2026-08-19 12:34:56 120 camera")
 	var clearLocal, clearResolved, clearOffset any
 	if err := pool.QueryRow(ctx, `
 		SELECT captured_local, resolved_at, offset_minutes
@@ -112,6 +113,7 @@ func TestCaptureDateCorrectionsPostgreSQL(t *testing.T) {
 	if err != nil || restored.Generation != 4 || restored.Active == nil || restored.Active.Operation != OperationRestore {
 		t.Fatalf("restore = %+v, %v", restored, err)
 	}
+	assertClock(t, ctx, pool, fixture, "2026-08-20 12:34:56 120 correction")
 	var restoreSource string
 	if err := pool.QueryRow(ctx, `
 		SELECT restores_revision_id::text
@@ -178,7 +180,6 @@ func TestCaptureDateCorrectionsPostgreSQL(t *testing.T) {
 		t.Fatalf("concurrent results successes=%d generation-conflicts=%d", successes, generations)
 	}
 	assertCorrectionAuditAndEpoch(t, ctx, pool, fixture.libraryID, fixture.assetID, 5, 5)
-	assertImmutableFactUnchanged(t, ctx, pool, fixture)
 
 	identicalInput := Input{
 		AssetID: fixture.assetID, RevisionID: fixture.revisionID, ExpectedGeneration: 5,
@@ -313,14 +314,10 @@ func createCorrectionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.asset_revision_date_facts (
-			revision_id, asset_id, library_id, source, rule_version, status,
-			confidence, captured_local, resolved_at, offset_minutes
-		) VALUES ($1::uuid, $2::uuid, $3::uuid, 'exif', 'exif-original-v1', 'resolved',
-			'camera_reported', '2026-08-19 12:34:56', '2026-08-19 10:34:56+00', 120)`, revisionID, assetID, libraryID); err != nil {
-		t.Fatalf("insert immutable date fact: %v", err)
-	}
+	testsupport.Exec(t, pool, `
+		UPDATE carlina.asset_revisions SET captured_local = '2026-08-19 12:34:56', captured_offset_minutes = 120
+		WHERE revision_id = $1::uuid`, revisionID)
+
 	actor := func(principal principal, csrf string) Actor {
 		return Actor{UserID: principal.userID, SessionID: principal.sessionID, CSRFHash: csrf, RequestID: "phase3c-" + suffix}
 	}
@@ -356,19 +353,19 @@ func assertCorrectionAuditAndEpoch(t *testing.T, ctx context.Context, pool *pgxp
 	}
 }
 
-func assertImmutableFactUnchanged(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture correctionFixture) {
+// assertClock compares what the camera wrote, which stays, and what is shown.
+func assertClock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture correctionFixture, shown string) {
 	t.Helper()
-	var local time.Time
-	var resolved time.Time
-	var offset int16
+	var camera, listed string
 	if err := pool.QueryRow(ctx, `
-		SELECT captured_local, resolved_at, offset_minutes
-		FROM carlina.asset_revision_date_facts
-		WHERE revision_id = $1::uuid AND source = 'exif' AND rule_version = 'exif-original-v1'`, fixture.revisionID).Scan(&local, &resolved, &offset); err != nil {
-		t.Fatalf("read immutable fact: %v", err)
+		SELECT revision.captured_local || ' ' || revision.captured_offset_minutes,
+			concat_ws(' ', photo.taken_at, photo.taken_offset, photo.taken_from)
+		FROM carlina.asset_revisions AS revision JOIN carlina.listed_photos AS photo USING (revision_id)
+		WHERE revision.revision_id = $1::uuid`, fixture.revisionID).Scan(&camera, &listed); err != nil {
+		t.Fatal(err)
 	}
-	if local.Format("2006-01-02 15:04:05") != "2026-08-19 12:34:56" || !resolved.Equal(time.Date(2026, 8, 19, 10, 34, 56, 0, time.UTC)) || offset != 120 {
-		t.Fatalf("immutable fact changed: local=%s resolved=%s offset=%d", local, resolved, offset)
+	if camera != "2026-08-19 12:34:56 120" || listed != shown {
+		t.Fatalf("the camera wrote %q, shown is %q, want %q", camera, listed, shown)
 	}
 }
 

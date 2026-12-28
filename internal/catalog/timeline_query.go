@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 )
@@ -247,47 +246,20 @@ func (catalog *BrowserCatalog) queryTimeline(ctx context.Context, transaction pg
 	items := make([]TimelineItem, 0, normalized.Limit+1)
 	for rows.Next() {
 		var (
-			item              TimelineItem
-			capturedAt        pgtype.Timestamptz
-			capturedLocal     pgtype.Timestamp
-			captureProvenance pgtype.Text
-			captureTimezone   pgtype.Text
-			capturePrecision  pgtype.Text
-			captureOffset     pgtype.Int2
+			item TimelineItem
+			date captureDate
 		)
 		if err := rows.Scan(
 			&item.AssetID, &item.RevisionID, &item.LibraryID, &item.LibraryName,
-			&item.Filename, &item.Width, &item.Height, &capturedAt, &item.CreatedAt,
-			&capturedLocal, &captureProvenance, &captureTimezone, &capturePrecision, &captureOffset, &item.SortAt, &item.DateBasis, &item.CaptureRank, &item.SortFilename,
+			&item.Filename, &item.Width, &item.Height, &item.CreatedAt,
+			&date.local, &date.source, &date.precision, &date.offset, &item.SortAt, &item.DateBasis, &item.CaptureRank, &item.SortFilename,
 		); err != nil {
 			rows.Close()
 			return TimelinePage{}, fmt.Errorf("scan gallery timeline: %w", err)
 		}
-		if capturedAt.Valid {
-			captured := capturedAt.Time.UTC()
-			item.CapturedAt = &captured
-		}
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.SortAt = item.SortAt.UTC()
-		projectionAllowed := captureProvenance.Valid && captureFactProjectionAllowed(
-			captureProvenance.String, normalized.CaptureFactProjectionV2, normalized.CaptureFactProjectionV3,
-		)
-		if normalized.CaptureFactProjection && capturedLocal.Valid && projectionAllowed {
-			item.CapturedLocal = capturedLocal.Time.Format("2006-01-02T15:04:05.999999999")
-		}
-		if normalized.CaptureFactProjection && projectionAllowed {
-			item.CaptureProvenance = captureProvenance.String
-		}
-		if normalized.CaptureFactProjectionV2 && projectionAllowed && captureTimezone.Valid {
-			item.CaptureTimezone = captureTimezone.String
-		}
-		if normalized.CaptureFactProjectionV2 && projectionAllowed && capturePrecision.Valid {
-			item.CapturePrecision = capturePrecision.String
-		}
-		if normalized.CaptureFactProjectionV3 && projectionAllowed && captureOffset.Valid {
-			offset := captureOffset.Int16
-			item.CaptureOffsetMinutes = &offset
-		}
+		date.addTo(&item)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -328,12 +300,6 @@ func normalizeTimelineUserID(userID string) (string, error) {
 // NormalizeTimelineOptions canonicalizes the public Timeline filter contract
 // before it is bound to authorization-scoped SQL and cursor state.
 func NormalizeTimelineOptions(options TimelineOptions) (TimelineOptions, error) {
-	if options.CaptureFactProjectionV3 {
-		options.CaptureFactProjectionV2 = true
-	}
-	if options.CaptureFactProjectionV2 {
-		options.CaptureFactProjection = true
-	}
 	if options.Limit == 0 {
 		options.Limit = 60
 	}
@@ -513,25 +479,17 @@ func timelineQueryDigestWithInternalScopeChecked(options TimelineOptions, dateSc
 
 // captureDateScopeDigest is calculated inside the same repeatable-read
 // transaction as a page. It binds a cursor to the sorted complete visible
-// library scope plus current policy and correction authorities, preventing a
+// library scope, the time zones and the corrections, preventing a
 // page-two projection from silently changing after either authority mutates.
 func captureDateScopeDigest(ctx context.Context, transaction pgx.Tx, userID string, libraryIDs []string) (string, error) {
 	rows, err := transaction.Query(ctx, `
-		SELECT membership.library_id::text, COALESCE(state.generation, 0),
-			COALESCE(state.active_policy_revision_id::text, ''),
-			COALESCE(active.interpretation_scope, ''), COALESCE(active.tzdata_version, ''),
-			COALESCE(active.resolver_version, ''), COALESCE(correction_state.generation, 0),
-			COALESCE(backfill_state.cursor_epoch, 0)
+		SELECT membership.library_id::text, library.time_zone, COALESCE(correction_state.generation, 0)
 		FROM carlina.library_memberships AS membership
 		JOIN carlina.users AS gallery_user
 		  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
-		LEFT JOIN carlina.capture_timezone_policy_states AS state ON state.library_id = membership.library_id
-		LEFT JOIN carlina.capture_timezone_policy_revisions AS active
-		  ON active.policy_revision_id = state.active_policy_revision_id AND active.library_id = state.library_id
+		JOIN carlina.libraries AS library ON library.library_id = membership.library_id
 		LEFT JOIN carlina.capture_date_correction_library_states AS correction_state
 		  ON correction_state.library_id = membership.library_id
-		LEFT JOIN carlina.capture_date_candidate_backfill_library_states AS backfill_state
-		  ON backfill_state.library_id = membership.library_id
 		WHERE membership.user_id = $1::uuid AND membership.state = 'active'
 		  AND (cardinality($2::text[]) = 0 OR membership.library_id::text = ANY($2::text[]))
 		ORDER BY membership.library_id`, userID, libraryIDs)
@@ -539,15 +497,14 @@ func captureDateScopeDigest(ctx context.Context, transaction pgx.Tx, userID stri
 		return "", fmt.Errorf("read capture-date cursor scope: %w", err)
 	}
 	defer rows.Close()
-	parts := []string{"capture-date-scope-v4", effectiveCaptureDateSelectorVersion}
+	parts := []string{"capture-date-scope-v5", effectiveCaptureDateSelectorVersion}
 	for rows.Next() {
-		var libraryID, revisionID, interpretationScope, tzdataVersion, resolverVersion string
-		var policyGeneration, correctionGeneration, backfillEpoch int64
-		if err := rows.Scan(&libraryID, &policyGeneration, &revisionID, &interpretationScope, &tzdataVersion, &resolverVersion, &correctionGeneration, &backfillEpoch); err != nil {
+		var libraryID, timeZone string
+		var correctionGeneration int64
+		if err := rows.Scan(&libraryID, &timeZone, &correctionGeneration); err != nil {
 			return "", fmt.Errorf("scan capture-date cursor scope: %w", err)
 		}
-		parts = append(parts, libraryID, fmt.Sprintf("%d", policyGeneration), revisionID, interpretationScope,
-			tzdataVersion, resolverVersion, fmt.Sprintf("%d", correctionGeneration), fmt.Sprintf("%d", backfillEpoch))
+		parts = append(parts, libraryID, timeZone, fmt.Sprintf("%d", correctionGeneration))
 	}
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("iterate capture-date cursor scope: %w", err)
@@ -853,9 +810,9 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	SELECT
 		asset.asset_id::text, revision.revision_id::text,
 		library.library_id::text, library.name, revision.source_filename,
-		revision.width, revision.height, capture_effective.captured_at, asset.created_at,
+		revision.width, revision.height, asset.created_at,
 		capture_effective.captured_local, capture_effective.capture_provenance,
-		capture_effective.capture_timezone, capture_effective.precision, capture_effective.offset_minutes,
+		capture_effective.precision, capture_effective.offset_minutes,
 		CASE
 			WHEN $3::text = 'capture' AND capture_effective.captured_at IS NOT NULL THEN 'capture'
 			WHEN $3::text = 'capture' THEN 'import_fallback'
@@ -900,8 +857,8 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	` + expressionCompiled.Predicate + `
 	` + timelineSourceLocationScopeSQL + `
 )
-SELECT asset_id, revision_id, library_id, name, source_filename, width, height, captured_at,
-	created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes, sort_at, date_basis, capture_rank, filename_sort_key
+SELECT asset_id, revision_id, library_id, name, source_filename, width, height,
+	created_at, captured_local, capture_provenance, precision, offset_minutes, sort_at, date_basis, capture_rank, filename_sort_key
 FROM timeline_items
 ` + cursorPredicate + `
 LIMIT $21`
@@ -1074,9 +1031,9 @@ timeline_items AS (
 	SELECT
 		asset.asset_id::text, revision.revision_id::text,
 		library.library_id::text, library.name, revision.source_filename,
-		revision.width, revision.height, capture_effective.captured_at, asset.created_at,
+		revision.width, revision.height, asset.created_at,
 		capture_effective.captured_local, capture_effective.capture_provenance,
-		capture_effective.capture_timezone, capture_effective.precision, capture_effective.offset_minutes,
+		capture_effective.precision, capture_effective.offset_minutes,
 		CASE WHEN capture_effective.captured_at IS NOT NULL THEN 'capture' ELSE 'import_fallback' END AS date_basis,
 		CASE WHEN capture_effective.captured_at IS NULL THEN 1 ELSE 0 END AS capture_rank,
 		COALESCE(capture_effective.captured_at, asset.created_at) AS sort_at,
@@ -1101,8 +1058,8 @@ timeline_items AS (
 	  ON gallery_user.user_id = membership.user_id AND gallery_user.state = 'active'
 ` + effectiveCaptureDateSelectorSQL + `
 )
-SELECT asset_id, revision_id, library_id, name, source_filename, width, height, captured_at,
-	created_at, captured_local, capture_provenance, capture_timezone, precision, offset_minutes,
+SELECT asset_id, revision_id, library_id, name, source_filename, width, height,
+	created_at, captured_local, capture_provenance, precision, offset_minutes,
 	sort_at, date_basis, capture_rank, filename_sort_key
 FROM timeline_items
 ORDER BY filename_sort_key ASC, asset_id::uuid ASC`

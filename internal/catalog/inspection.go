@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
@@ -37,6 +36,9 @@ type InspectionTarget struct {
 	// SourceFormat is the closed normalized source format. The persisted
 	// filename and media type never cross the catalog/worker boundary.
 	SourceFormat imageformat.Format
+	// NameDate is the date in the name of the file.
+	NameDate      *time.Time
+	NameDateIsDay bool
 }
 
 // LoadInspectionTarget resolves only a currently leased media.inspect job and
@@ -81,6 +83,9 @@ func (repository *Repository) LoadInspectionTarget(ctx context.Context, lease jo
 		return InspectionTarget{}, ErrNotFound
 	}
 	target.SourceFormat = format
+	if date := capturedate.FilenameV1(sourceFilename); date != nil {
+		target.NameDate, target.NameDateIsDay = &date.CapturedLocal, date.Precision == capturedate.PrecisionDay
+	}
 	return target, nil
 }
 
@@ -114,10 +119,6 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("media inspection target does not match the claimed job")
 	}
 	if err := validateInspection(target, inspection); err != nil {
-		return jobs.Job{}, err
-	}
-	captureDate, err := normalizedInspectionCaptureDate(inspection)
-	if err != nil {
 		return jobs.Job{}, err
 	}
 	warnings := inspection.Warnings
@@ -200,28 +201,13 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("lock current inspection source authority: %w", err)
 	}
 
-	if err := appendRevisionCaptureDateCandidates(ctx, transaction, lease, target); err != nil {
-		return jobs.Job{}, err
-	}
-	_, err = replaceInspectionCaptureDateFact(ctx, transaction, target, captureDate)
-	if err != nil {
-		return jobs.Job{}, err
-	}
-	if repository.captureTimezonePublisher != nil {
-		if _, err := repository.captureTimezonePublisher.PublishActiveCaptureFact(ctx, transaction, capturetime.ActiveFactInput{
-			RevisionID: target.RevisionID, AssetID: target.AssetID, LibraryID: target.LibraryID,
-		}); err != nil {
-			return jobs.Job{}, fmt.Errorf("publish active capture timezone result: %w", err)
-		}
-	}
-
 	command, err := transaction.Exec(ctx, `
 		UPDATE carlina.asset_revisions
 		SET state = 'ready',
 			source_width = $5, source_height = $6,
 			width = $7, height = $8, orientation = $9,
-			captured_at = $10, captured_local = $11,
-			captured_offset_minutes = $12,
+			captured_local = $10, captured_offset_minutes = $11,
+			name_date = $12, name_date_is_day = $15,
 			inspection_version = $13, inspection_error_code = NULL,
 			inspection_warnings = $14, inspected_at = clock_timestamp()
 		WHERE revision_id = $1::uuid AND asset_id = $2::uuid
@@ -229,9 +215,8 @@ func (repository *Repository) CompleteInspection(
 		  AND state = 'pending_metadata'
 	`, target.RevisionID, target.AssetID, target.LibraryID, lease.JobID,
 		inspection.SourceWidth, inspection.SourceHeight, inspection.Width,
-		inspection.Height, inspection.Orientation, captureDateResolvedAt(captureDate),
-		captureDateLocal(captureDate), captureDateOffset(captureDate),
-		inspection.Version, warnings)
+		inspection.Height, inspection.Orientation, inspection.CapturedLocal, inspection.CapturedOffsetMinutes,
+		target.NameDate, inspection.Version, warnings, target.NameDateIsDay)
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("publish media inspection facts: %w", err)
 	}
@@ -281,107 +266,6 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("commit media inspection completion: %w", err)
 	}
 	return job, nil
-}
-
-// appendRevisionCaptureDateCandidates derives only from immutable revision
-// fields while the inspection completion fence is held. Neither the worker nor
-// a later source-object lookup receives or decides these candidate facts.
-func appendRevisionCaptureDateCandidates(ctx context.Context, transaction pgx.Tx, lease jobs.Lease,
-	target InspectionTarget,
-) error {
-	var filename string
-	var sourceModifiedAt *time.Time
-	err := transaction.QueryRow(ctx, `
-		SELECT source_filename, source_modified_at
-		FROM carlina.asset_revisions
-		WHERE revision_id = $1::uuid AND asset_id = $2::uuid AND library_id = $3::uuid
-		  AND inspection_job_id = $4::uuid AND state = 'pending_metadata'
-		FOR KEY SHARE
-	`, target.RevisionID, target.AssetID, target.LibraryID, lease.JobID).Scan(&filename, &sourceModifiedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("load revision capture date candidates: inspection target is stale")
-	}
-	if err != nil {
-		return fmt.Errorf("load revision capture date candidates: %w", err)
-	}
-	if candidate := capturedate.FilenameV1(filename); candidate != nil {
-		if _, err := transaction.Exec(ctx, `
-			INSERT INTO carlina.asset_revision_date_facts (
-				revision_id, asset_id, library_id, source, rule_version, status,
-				confidence, captured_local, precision
-			)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, 'filename', 'filename-date-v1', 'unresolved_local',
-				'filename_structured', $4, $5)
-			ON CONFLICT (revision_id, source, rule_version) DO NOTHING
-		`, target.RevisionID, target.AssetID, target.LibraryID, candidate.CapturedLocal, candidate.Precision); err != nil {
-			return fmt.Errorf("publish filename date fact: %w", err)
-		}
-	}
-	if sourceModifiedAt != nil {
-		resolvedAt := sourceModifiedAt.Round(0).UTC().Truncate(time.Second)
-		if _, err := transaction.Exec(ctx, `
-			INSERT INTO carlina.asset_revision_date_facts (
-				revision_id, asset_id, library_id, source, rule_version, status,
-				confidence, resolved_at, precision
-			)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, 'source', 'source-modified-v1', 'resolved',
-				'source_reported', $4, 'second')
-			ON CONFLICT (revision_id, source, rule_version) DO NOTHING
-		`, target.RevisionID, target.AssetID, target.LibraryID, resolvedAt); err != nil {
-			return fmt.Errorf("publish source modified date fact: %w", err)
-		}
-	}
-	return nil
-}
-
-// replaceInspectionCaptureDateFact appends the exact current EXIF rule once.
-// A revision's original inspection facts are immutable input to later policy
-// derivations, so a replay can only observe the existing identical fact.
-func replaceInspectionCaptureDateFact(ctx context.Context, transaction pgx.Tx, target InspectionTarget, candidate *media.CaptureDateCandidate) (bool, error) {
-	if candidate == nil {
-		return false, nil
-	}
-	command, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.asset_revision_date_facts (
-			revision_id, asset_id, library_id, source, rule_version, status,
-			confidence, captured_local, resolved_at, offset_minutes, rejection_code
-		)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'exif', $4, $5, 'camera_reported', $6, $7, $8, $9)
-		ON CONFLICT (revision_id, source, rule_version) DO NOTHING
-	`, target.RevisionID, target.AssetID, target.LibraryID, candidate.RuleVersion, candidate.Status,
-		candidate.CapturedLocal, candidate.ResolvedAt, candidate.OffsetMinutes, nullableInspectionCode(candidate.RejectionCode))
-	if err != nil {
-		return false, fmt.Errorf("publish EXIF date fact: %w", err)
-	}
-	return command.RowsAffected() == 1, nil
-}
-
-func captureDateResolvedAt(candidate *media.CaptureDateCandidate) *time.Time {
-	if candidate == nil {
-		return nil
-	}
-	return candidate.ResolvedAt
-}
-
-func captureDateLocal(candidate *media.CaptureDateCandidate) *time.Time {
-	if candidate == nil {
-		return nil
-	}
-	return candidate.CapturedLocal
-}
-
-func captureDateOffset(candidate *media.CaptureDateCandidate) *int16 {
-	if candidate == nil {
-		return nil
-	}
-	return candidate.OffsetMinutes
-}
-
-func nullableInspectionCode(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
 }
 
 // InspectionTargetInvalid is the failure of an inspection that is no longer
@@ -503,124 +387,5 @@ func validateInspection(target InspectionTarget, inspection media.Inspection) er
 		}
 		seen[warning] = struct{}{}
 	}
-	captureDate, err := normalizedInspectionCaptureDate(inspection)
-	if err != nil {
-		return err
-	}
-	if err := validateInspectionCaptureWarnings(captureDate, seen); err != nil {
-		return err
-	}
 	return nil
-}
-
-func validateInspectionCaptureWarnings(candidate *media.CaptureDateCandidate, warnings map[string]struct{}) error {
-	for _, code := range []string{
-		media.CaptureDateRejectionDateTimeInvalid,
-		media.CaptureDateRejectionOffsetInvalid,
-	} {
-		_, present := warnings[code]
-		matches := candidate != nil && candidate.RejectionCode == code
-		if present != matches {
-			return fmt.Errorf("media capture date warning is inconsistent")
-		}
-	}
-	return nil
-}
-
-// normalizedInspectionCaptureDate is the catalog boundary for the closed
-// parser candidate. The legacy compact fields are accepted only as a narrow
-// test-worker compatibility shim, then immediately normalized into the same
-// candidate used for every persisted date fact and revision capture column.
-func normalizedInspectionCaptureDate(inspection media.Inspection) (*media.CaptureDateCandidate, error) {
-	candidate := inspection.CaptureDate
-	if candidate == nil {
-		var err error
-		candidate, err = legacyInspectionCaptureDate(inspection)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if candidate == nil {
-		return nil, nil
-	}
-	if candidate.RuleVersion != media.CaptureDateRuleEXIFOriginalV1 {
-		return nil, fmt.Errorf("media capture date rule is invalid")
-	}
-	if !equalCaptureDateMirrors(inspection, candidate) {
-		return nil, fmt.Errorf("media capture date mirrors are inconsistent")
-	}
-	switch candidate.Status {
-	case media.CaptureDateStatusResolved:
-		if candidate.CapturedLocal == nil || candidate.ResolvedAt == nil || candidate.OffsetMinutes == nil ||
-			candidate.RejectionCode != "" || candidate.CapturedLocal.Location() != time.UTC || candidate.ResolvedAt.Location() != time.UTC ||
-			*candidate.OffsetMinutes < -840 || *candidate.OffsetMinutes > 840 {
-			return nil, fmt.Errorf("media resolved capture date facts are invalid")
-		}
-		local := candidate.CapturedLocal
-		zone := time.FixedZone("capture-offset", int(*candidate.OffsetMinutes)*60)
-		resolved := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), local.Nanosecond(), zone).UTC()
-		if !candidate.ResolvedAt.Equal(resolved) {
-			return nil, fmt.Errorf("media resolved capture date facts are inconsistent")
-		}
-	case media.CaptureDateStatusUnresolvedLocal:
-		if candidate.CapturedLocal == nil || candidate.ResolvedAt != nil || candidate.OffsetMinutes != nil ||
-			candidate.CapturedLocal.Location() != time.UTC ||
-			(candidate.RejectionCode != "" && candidate.RejectionCode != media.CaptureDateRejectionOffsetInvalid) {
-			return nil, fmt.Errorf("media unresolved capture date facts are invalid")
-		}
-	case media.CaptureDateStatusRejected:
-		if candidate.CapturedLocal != nil || candidate.ResolvedAt != nil || candidate.OffsetMinutes != nil ||
-			candidate.RejectionCode != media.CaptureDateRejectionDateTimeInvalid {
-			return nil, fmt.Errorf("media rejected capture date facts are invalid")
-		}
-	default:
-		return nil, fmt.Errorf("media capture date status is invalid")
-	}
-	return candidate, nil
-}
-
-func legacyInspectionCaptureDate(inspection media.Inspection) (*media.CaptureDateCandidate, error) {
-	if inspection.CapturedAt == nil && inspection.CapturedLocal == nil && inspection.CapturedOffsetMinutes == nil {
-		return nil, nil
-	}
-	if inspection.CapturedAt != nil && inspection.CapturedLocal != nil && inspection.CapturedOffsetMinutes != nil {
-		return &media.CaptureDateCandidate{
-			RuleVersion:   media.CaptureDateRuleEXIFOriginalV1,
-			Status:        media.CaptureDateStatusResolved,
-			CapturedLocal: inspection.CapturedLocal,
-			ResolvedAt:    inspection.CapturedAt,
-			OffsetMinutes: inspection.CapturedOffsetMinutes,
-		}, nil
-	}
-	if inspection.CapturedAt == nil && inspection.CapturedLocal != nil && inspection.CapturedOffsetMinutes == nil {
-		return &media.CaptureDateCandidate{
-			RuleVersion:   media.CaptureDateRuleEXIFOriginalV1,
-			Status:        media.CaptureDateStatusUnresolvedLocal,
-			CapturedLocal: inspection.CapturedLocal,
-		}, nil
-	}
-	return nil, fmt.Errorf("media capture timestamp facts are invalid")
-}
-
-func equalCaptureDateMirrors(inspection media.Inspection, candidate *media.CaptureDateCandidate) bool {
-	if inspection.CapturedAt == nil && inspection.CapturedLocal == nil && inspection.CapturedOffsetMinutes == nil {
-		return true
-	}
-	return equalInspectionTime(inspection.CapturedAt, candidate.ResolvedAt) &&
-		equalInspectionTime(inspection.CapturedLocal, candidate.CapturedLocal) &&
-		equalInspectionOffset(inspection.CapturedOffsetMinutes, candidate.OffsetMinutes)
-}
-
-func equalInspectionTime(left, right *time.Time) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return left.Equal(*right)
-}
-
-func equalInspectionOffset(left, right *int16) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
 }

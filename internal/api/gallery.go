@@ -318,11 +318,7 @@ func parseTimelineOptions(request *http.Request) (catalog.TimelineOptions, error
 			return catalog.TimelineOptions{}, fmt.Errorf("unknown timeline query parameter")
 		}
 	}
-	options := catalog.TimelineOptions{
-		CaptureFactProjection:   true,
-		CaptureFactProjectionV2: true,
-		CaptureFactProjectionV3: true,
-	}
+	options := catalog.TimelineOptions{}
 	if value, present, err := timelineQueryValue(values, "limit"); err != nil {
 		return catalog.TimelineOptions{}, err
 	} else if present {
@@ -553,12 +549,7 @@ func parseFolderOptions(request *http.Request) (catalog.FolderOptions, error) {
 			return catalog.FolderOptions{}, fmt.Errorf("unknown folder query parameter")
 		}
 	}
-	options := catalog.FolderOptions{
-		Path:                    "/",
-		CaptureFactProjection:   true,
-		CaptureFactProjectionV2: true,
-		CaptureFactProjectionV3: true,
-	}
+	options := catalog.FolderOptions{Path: "/"}
 	if value, present, err := folderQueryValue(values, "source_id"); err != nil {
 		return catalog.FolderOptions{}, err
 	} else if present {

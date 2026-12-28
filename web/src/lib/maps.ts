@@ -23,7 +23,6 @@ export type MapFeature = {
     precision: 'exact' | 'coarse';
     asset_id?: string;
     revision_id?: string;
-    captured_at?: string;
     width?: number;
     height?: number;
   };

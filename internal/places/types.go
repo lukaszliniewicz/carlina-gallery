@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
@@ -91,14 +90,13 @@ type Geometry struct {
 
 // FeatureProperties contains either one authorized photo or an aggregate.
 type FeatureProperties struct {
-	Kind       string     `json:"kind"`
-	Count      int64      `json:"count"`
-	Precision  Precision  `json:"precision"`
-	AssetID    string     `json:"asset_id,omitempty"`
-	RevisionID string     `json:"revision_id,omitempty"`
-	CapturedAt *time.Time `json:"captured_at,omitempty"`
-	Width      int        `json:"width,omitempty"`
-	Height     int        `json:"height,omitempty"`
+	Kind       string    `json:"kind"`
+	Count      int64     `json:"count"`
+	Precision  Precision `json:"precision"`
+	AssetID    string    `json:"asset_id,omitempty"`
+	RevisionID string    `json:"revision_id,omitempty"`
+	Width      int       `json:"width,omitempty"`
+	Height     int       `json:"height,omitempty"`
 }
 
 // Feature is a renderer-neutral GeoJSON feature.

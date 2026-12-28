@@ -83,9 +83,10 @@ Early milestone overview (1–28; migration files are the authoritative full set
     coordinates, durable partial publication, and one leased parent job for
     explicit Original-pixels preparation.
 26. bounded, lease-fenced reclamation of private deep-zoom cache entries.
-27. immutable normalized EXIF and legacy capture-date facts.
+27. immutable normalized EXIF and legacy capture-date facts (removed in 138).
 28. append-only, owner-scoped library capture-timezone policy revisions,
-    immutable derived EXIF interpretations, and resumable media reprocessing.
+    immutable derived EXIF interpretations, and resumable media reprocessing
+    (removed in 138).
 
 Migration 76 adds finite per-store temporary-input reservations, current job
 holds, and deletion claims. It coordinates resource ownership; source read and

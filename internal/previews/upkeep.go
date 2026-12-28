@@ -26,7 +26,7 @@ const (
 // source is still permitted is left to stillPermitted.
 const incomplete = `
 	SELECT asset.asset_id, asset.library_id, asset.current_revision_id, revision.blob_id,
-		revision.created_at AS revision_created_at, COALESCE(revision.captured_at, asset.created_at) AS taken_at
+		revision.created_at AS revision_created_at, COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at
 	FROM carlina.assets AS asset
 	LEFT JOIN carlina.previews AS small
 	  ON small.revision_id = asset.current_revision_id AND small.size = 'small' AND small.made_with >= $1::integer

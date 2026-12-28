@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,106 +17,53 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
 )
 
-func TestParseCaptureMetadataEmitsResolvedDateTimeOriginalCandidate(t *testing.T) {
-	t.Parallel()
-
-	candidate, warnings := parseCaptureMetadata(metadataValues{
-		fieldDateTimeOriginal:   "2026:08:04 12:34:56 (2026:08:04 12:34:56)",
-		fieldOffsetTimeOriginal: "+02:00 (+02:00)",
-		fieldSubSecTimeOriginal: "125 (125, 3 bytes)",
-	})
-	if candidate == nil || candidate.Status != CaptureDateStatusResolved || candidate.RuleVersion != CaptureDateRuleEXIFOriginalV1 ||
-		candidate.ResolvedAt == nil || candidate.CapturedLocal == nil || candidate.OffsetMinutes == nil || candidate.RejectionCode != "" {
-		t.Fatalf("candidate = %+v", candidate)
-	}
-	if got := candidate.ResolvedAt.Format("2006-01-02T15:04:05.000000000Z"); got != "2026-08-04T10:34:56.125000000Z" {
-		t.Fatalf("ResolvedAt = %s", got)
-	}
-	if got := candidate.CapturedLocal.Format("2006-01-02T15:04:05.000000000"); got != "2026-08-04T12:34:56.125000000" {
-		t.Fatalf("CapturedLocal = %s", got)
-	}
-	if *candidate.OffsetMinutes != 120 || len(warnings) != 0 {
-		t.Fatalf("offset = %d, warnings = %v", *candidate.OffsetMinutes, warnings)
-	}
-}
-
-func TestParseCaptureMetadataEmitsUnresolvedLocalCandidateWithoutValidOffset(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name        string
-		offset      string
-		wantWarning string
+func TestTheClockOfTheCamera(t *testing.T) {
+	for name, test := range map[string]struct {
+		values  metadataValues
+		clock   string
+		offset  string
+		warning string
 	}{
-		{name: "missing"},
-		{name: "invalid", offset: "+14:30", wantWarning: "capture_offset_invalid"},
-		{name: "trailing digit", offset: "+02:000", wantWarning: "capture_offset_invalid"},
+		"nothing": {values: metadataValues{fieldOffsetTimeOriginal: "+02:00"}},
+		"everything": {clock: "2026-08-04T12:34:56.125", offset: "120", values: metadataValues{
+			fieldDateTimeOriginal:   "2026:08:04 12:34:56 (2026:08:04 12:34:56)",
+			fieldOffsetTimeOriginal: "+02:00 (+02:00)", fieldSubSecTimeOriginal: "125 (125, 3 bytes)",
+		}},
+		"behind UTC": {clock: "2026-08-04T12:34:56", offset: "-210", values: metadataValues{
+			fieldDateTimeOriginal: "2026:08:04 12:34:56", fieldOffsetTimeOriginal: "-03:30",
+		}},
+		"no offset": {clock: "2026-08-04T12:34:56", values: metadataValues{fieldDateTimeOriginal: "2026:08:04 12:34:56"}},
+		"offset too large": {clock: "2026-08-04T12:34:56", warning: "capture_offset_invalid", values: metadataValues{
+			fieldDateTimeOriginal: "2026:08:04 12:34:56", fieldOffsetTimeOriginal: "+14:30",
+		}},
+		"offset with another digit": {clock: "2026-08-04T12:34:56", warning: "capture_offset_invalid", values: metadataValues{
+			fieldDateTimeOriginal: "2026:08:04 12:34:56", fieldOffsetTimeOriginal: "+02:000",
+		}},
+		"endless fraction": {clock: "2026-08-04T12:34:56", offset: "120", warning: "capture_subsecond_invalid", values: metadataValues{
+			fieldDateTimeOriginal: "2026:08:04 12:34:56", fieldOffsetTimeOriginal: "+02:00", fieldSubSecTimeOriginal: "1234567890123456789",
+		}},
+		"month 99":            {warning: "capture_datetime_invalid", values: metadataValues{fieldDateTimeOriginal: "2026:99:04 12:34:56"}},
+		"one digit too many":  {warning: "capture_datetime_invalid", values: metadataValues{fieldDateTimeOriginal: "2026:08:04 12:34:560"}},
+		"clock was never set": {warning: "capture_datetime_invalid", values: metadataValues{fieldDateTimeOriginal: "0001:01:01 00:00:00"}},
+		"before photography":  {warning: "capture_datetime_invalid", values: metadataValues{fieldDateTimeOriginal: "1895:06:01 12:00:00"}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			values := metadataValues{fieldDateTimeOriginal: "2026:08:04 12:34:56"}
-			if test.offset != "" {
-				values[fieldOffsetTimeOriginal] = test.offset
-			}
-			candidate, warnings := parseCaptureMetadata(values)
-			if candidate == nil || candidate.Status != CaptureDateStatusUnresolvedLocal || candidate.RuleVersion != CaptureDateRuleEXIFOriginalV1 ||
-				candidate.ResolvedAt != nil || candidate.CapturedLocal == nil || candidate.OffsetMinutes != nil {
-				t.Fatalf("candidate = %+v", candidate)
-			}
-			if test.wantWarning == "" && candidate.RejectionCode != "" {
-				t.Fatalf("candidate rejection = %q", candidate.RejectionCode)
-			}
-			if test.wantWarning != "" && candidate.RejectionCode != test.wantWarning {
-				t.Fatalf("candidate rejection = %q", candidate.RejectionCode)
-			}
-			if test.wantWarning == "" && len(warnings) != 0 {
-				t.Fatalf("warnings = %v", warnings)
-			}
-			if test.wantWarning != "" && (len(warnings) != 1 || warnings[0] != test.wantWarning) {
-				t.Fatalf("warnings = %v", warnings)
+		t.Run(name, func(t *testing.T) {
+			if clock, offset, warning := readClock(test.values); clock != test.clock || offset != test.offset || warning != test.warning {
+				t.Errorf("clock %q, offset %q, warnings %q", clock, offset, warning)
 			}
 		})
 	}
 }
 
-func TestParseCaptureMetadataEmitsRejectedCandidateForInvalidDateTimeOriginal(t *testing.T) {
-	t.Parallel()
-
-	for _, value := range []string{"2026:99:04 12:34:56", "2026:08:04 12:34:560", "0001:01:01 00:00:00", "1895:06:01 12:00:00"} {
-		candidate, warnings := parseCaptureMetadata(metadataValues{fieldDateTimeOriginal: value})
-		if candidate == nil || candidate.RuleVersion != CaptureDateRuleEXIFOriginalV1 || candidate.Status != CaptureDateStatusRejected ||
-			candidate.CapturedLocal != nil || candidate.ResolvedAt != nil || candidate.OffsetMinutes != nil ||
-			candidate.RejectionCode != CaptureDateRejectionDateTimeInvalid {
-			t.Fatalf("value %q candidate = %+v", value, candidate)
-		}
-		if len(warnings) != 1 || warnings[0] != CaptureDateRejectionDateTimeInvalid {
-			t.Fatalf("value %q warnings = %v", value, warnings)
-		}
+func readClock(values metadataValues) (clock, offset, warning string) {
+	local, minutes, warnings := parseCaptureMetadata(values)
+	if local != nil {
+		clock = local.Format("2006-01-02T15:04:05.999999999")
 	}
-}
-
-func TestParseCaptureMetadataRejectsOverlongSubsecondToken(t *testing.T) {
-	t.Parallel()
-
-	candidate, warnings := parseCaptureMetadata(metadataValues{
-		fieldDateTimeOriginal:   "2026:08:04 12:34:56",
-		fieldOffsetTimeOriginal: "+02:00",
-		fieldSubSecTimeOriginal: "1234567890123456789",
-	})
-	if candidate == nil || candidate.Status != CaptureDateStatusResolved || candidate.CapturedLocal == nil || candidate.CapturedLocal.Nanosecond() != 0 {
-		t.Fatalf("candidate = %+v", candidate)
+	if minutes != nil {
+		offset = strconv.Itoa(int(*minutes))
 	}
-	if len(warnings) != 1 || warnings[0] != "capture_subsecond_invalid" {
-		t.Fatalf("warnings = %v", warnings)
-	}
-}
-
-func TestParseCaptureMetadataOmitsCandidateWhenDateTimeOriginalIsAbsent(t *testing.T) {
-	t.Parallel()
-
-	candidate, warnings := parseCaptureMetadata(metadataValues{})
-	if candidate != nil || len(warnings) != 0 {
-		t.Fatalf("candidate = %+v warnings=%v", candidate, warnings)
-	}
+	return clock, offset, strings.Join(warnings, " ")
 }
 
 func TestVIPSInspectorVerifiesSourceAndNormalizesAllowlistedFields(t *testing.T) {
@@ -145,7 +93,7 @@ func TestVIPSInspectorVerifiesSourceAndNormalizesAllowlistedFields(t *testing.T)
 		result.SourceHeight != 16 || result.Width != 16 || result.Height != 24 || result.Orientation != 6 {
 		t.Fatalf("result = %+v decoded = %v header calls = %d calls = %d", result, runner.decoded, runner.headerCalls, runner.calls)
 	}
-	if result.CaptureDate == nil || result.CaptureDate.Status != CaptureDateStatusResolved || result.CapturedAt == nil || result.CapturedAt.Hour() != 10 || len(result.Warnings) != 0 {
+	if result.CapturedLocal == nil || result.CapturedLocal.Hour() != 12 || result.CapturedOffsetMinutes == nil || *result.CapturedOffsetMinutes != 120 || len(result.Warnings) != 0 {
 		t.Fatalf("result = %+v", result)
 	}
 	if len(runner.commands) != 2 || runner.commands[0].command != "test-vipsheader" ||
@@ -199,7 +147,7 @@ func TestVIPSInspectorAgainstConfiguredCommands(t *testing.T) {
 		t.Fatalf("Inspect() error = %v", err)
 	}
 	if result.SourceWidth != 24 || result.SourceHeight != 16 || result.Width != 16 || result.Height != 24 ||
-		result.Orientation != 6 || result.CaptureDate == nil || result.CapturedAt == nil || result.Details.Location == nil ||
+		result.Orientation != 6 || result.CapturedLocal == nil || result.CapturedOffsetMinutes == nil || result.Details.Location == nil ||
 		!closeFloat(result.Details.Location.Latitude, 50.05833333333333) ||
 		!closeFloat(result.Details.Location.Longitude, 19.9375) || result.Details.Location.AltitudeM == nil ||
 		!closeFloat(*result.Details.Location.AltitudeM, 250.3) || len(result.Warnings) != 0 {

@@ -2,17 +2,7 @@ import { APIError } from './auth';
 import type { Previews } from './previews.svelte';
 import { encodeCatalogExpression, isCatalogSort, normalizeAlbumID, normalizeCatalogFilter, type CatalogExpression, type CatalogSort } from './catalog-query';
 
-export type CaptureProvenance =
-  | 'exif_offset'
-  | 'exif_local_unresolved'
-  | 'legacy_resolved'
-  | 'exif_timezone_resolved'
-  | 'filename_timezone_resolved'
-  | 'source_modified'
-  | 'exif_timezone_ambiguous'
-  | 'exif_timezone_nonexistent'
-  | 'filename_local_unresolved'
-  | 'user_correction';
+export type CaptureProvenance = 'correction' | 'camera' | 'name' | 'file';
 
 export type TimelineItem = {
   asset_id: string;
@@ -22,11 +12,9 @@ export type TimelineItem = {
   filename: string;
   width: number;
   height: number;
-  captured_at?: string;
-  // A camera wall timestamp is metadata, never an implicit UTC instant.
+  /** What a clock showed where the photo was taken, without a time zone. */
   captured_local?: string;
   capture_provenance?: CaptureProvenance;
-  capture_timezone?: string;
   capture_precision?: 'day' | 'second';
   capture_offset_minutes?: number;
   created_at: string;
@@ -412,7 +400,7 @@ export function isTimelineItem(value: unknown): value is TimelineItem {
         'date_basis',
         'previews'
       ],
-      ['captured_at', 'captured_local', 'capture_provenance', 'capture_timezone', 'capture_precision', 'capture_offset_minutes']
+      ['captured_local', 'capture_provenance', 'capture_precision', 'capture_offset_minutes']
     ) ||
     !isRecord(value.previews)
   ) {
@@ -428,56 +416,18 @@ export function isTimelineItem(value: unknown): value is TimelineItem {
     positiveNumberField(value, 'height') &&
     isRFC3339Instant(value.created_at) &&
     (value.date_basis === 'capture' || value.date_basis === 'import_fallback' || value.date_basis === 'import') &&
-    (value.date_basis !== 'capture' || isRFC3339Instant(value.captured_at)) &&
-    (value.captured_at === undefined || isRFC3339Instant(value.captured_at)) &&
-    (value.capture_timezone === undefined || isSafeCaptureTimezone(value.capture_timezone)) &&
-    (value.capture_precision === undefined || value.capture_precision === 'day' || value.capture_precision === 'second') &&
     (value.capture_offset_minutes === undefined || isCaptureOffsetMinutes(value.capture_offset_minutes)) &&
     hasValidCaptureFacts(value)
   );
 }
 
 function hasValidCaptureFacts(value: Record<string, unknown>): boolean {
-  const capturedLocal = value.captured_local;
-  const provenance = value.capture_provenance;
-  if (capturedLocal !== undefined && !isCanonicalLocalCameraTimestamp(capturedLocal)) return false;
-  if (provenance !== undefined && !isCaptureProvenance(provenance)) return false;
-  if (provenance === undefined) return capturedLocal === undefined;
-
-  switch (provenance) {
-    case 'exif_local_unresolved':
-      return capturedLocal !== undefined && value.captured_at === undefined && value.date_basis !== 'capture';
-    case 'exif_offset':
-      return capturedLocal !== undefined && isRFC3339Instant(value.captured_at);
-    case 'legacy_resolved':
-      return isRFC3339Instant(value.captured_at);
-    case 'exif_timezone_resolved':
-    case 'filename_timezone_resolved':
-      return capturedLocal !== undefined && isRFC3339Instant(value.captured_at) && value.capture_timezone !== undefined;
-    case 'source_modified':
-      return isRFC3339Instant(value.captured_at) && capturedLocal === undefined;
-    case 'exif_timezone_ambiguous':
-    case 'exif_timezone_nonexistent':
-    case 'filename_local_unresolved':
-      return capturedLocal !== undefined && value.captured_at === undefined && value.date_basis !== 'capture';
-    case 'user_correction':
-      return value.date_basis === 'capture' &&
-        capturedLocal !== undefined &&
-        isRFC3339Instant(value.captured_at) &&
-        isCaptureOffsetMinutes(value.capture_offset_minutes);
+  if (value.captured_local === undefined) {
+    return value.date_basis !== 'capture' && value.capture_provenance === undefined && value.capture_precision === undefined;
   }
-}
-
-function isCaptureProvenance(value: unknown): value is CaptureProvenance {
-  return value === 'exif_offset' || value === 'exif_local_unresolved' || value === 'legacy_resolved' ||
-    value === 'exif_timezone_resolved' || value === 'filename_timezone_resolved' || value === 'source_modified' ||
-    value === 'exif_timezone_ambiguous' || value === 'exif_timezone_nonexistent' || value === 'filename_local_unresolved' ||
-    value === 'user_correction';
-}
-
-function isSafeCaptureTimezone(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
-    /^[A-Za-z0-9][A-Za-z0-9._+/-]*$/.test(value);
+  return isCanonicalLocalCameraTimestamp(value.captured_local) &&
+    ['correction', 'camera', 'name', 'file'].includes(value.capture_provenance as string) &&
+    (value.capture_precision === 'day' || value.capture_precision === 'second');
 }
 
 function isCaptureOffsetMinutes(value: unknown): value is number {

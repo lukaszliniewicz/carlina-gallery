@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -47,17 +46,16 @@ type DeepZoomRenderer interface {
 // MediaOptions bounds one explicit worker run. A service-mode polling loop can
 // wrap this later without changing job semantics.
 type MediaOptions struct {
-	WorkerID                   string
-	JobTimeout                 time.Duration
-	MaximumConcurrentJobs      int
-	DeepZoomRenderer           DeepZoomRenderer
-	Previews                   *previews.Repository
-	PreviewRenderer            PreviewRenderer
-	MaximumTileBytes           int64
-	MaximumDecodeBytes         int64
-	MaximumSourcePixels        int64
-	MaximumSourceDimension     int
-	CaptureTimezoneReprocessor capturetime.MediaReprocessor
+	WorkerID               string
+	JobTimeout             time.Duration
+	MaximumConcurrentJobs  int
+	DeepZoomRenderer       DeepZoomRenderer
+	Previews               *previews.Repository
+	PreviewRenderer        PreviewRenderer
+	MaximumTileBytes       int64
+	MaximumDecodeBytes     int64
+	MaximumSourcePixels    int64
+	MaximumSourceDimension int
 }
 
 // MediaSummary reports only aggregate outcomes; it contains no media names,
@@ -80,7 +78,6 @@ type MediaWorker struct {
 	deepZoomRenderer DeepZoomRenderer
 	decodeBudget     *semaphore.Weighted
 	inspectionBudget *semaphore.Weighted
-	captureTimezone  capturetime.MediaReprocessor
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -159,7 +156,6 @@ func NewMedia(
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
 		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
 		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
-		captureTimezone: options.CaptureTimezoneReprocessor,
 	}
 	return worker, nil
 }
@@ -418,61 +414,11 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:
 		return worker.processDeepZoomReclaim(jobContext, job, summary)
-	case capturetime.ReprocessJobKind:
-		return worker.processCaptureTimezoneReprocess(jobContext, job, summary)
 	default:
 		return worker.recordGenericFailure(jobContext, job.CurrentLease(), jobs.Failure{
 			Code: "media.unsupported_job", Message: "unsupported media job kind", Retryable: false,
 		}, summary)
 	}
-}
-
-func (worker *MediaWorker) processCaptureTimezoneReprocess(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.captureTimezone == nil {
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{
-			Code: "media.capture_timezone_unavailable", Message: "capture timezone reprocessor is unavailable", Retryable: true,
-		}, summary)
-	}
-	timeout := worker.options.JobTimeout
-	if timeout == 0 {
-		timeout = defaultMediaJobTimeout
-	}
-	jobContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := worker.captureTimezone.ProcessCaptureTimezoneReprocess(jobContext, job)
-	if err != nil {
-		failure := jobs.Failure{Code: "media.capture_timezone_failed", Message: "capture timezone reprocess failed", Retryable: true}
-		if errors.Is(err, capturetime.ErrInvalidInput) {
-			failure = jobs.Failure{Code: "media.capture_timezone_invalid", Message: "capture timezone reprocess payload is invalid", Retryable: false}
-		}
-		failureContext := ctx
-		if jobContext.Err() != nil {
-			failure = jobs.Failure{Code: "capture_timezone.timeout", Message: "capture timezone reprocess timed out", Retryable: true}
-			var cleanupCancel context.CancelFunc
-			failureContext, cleanupCancel = context.WithTimeout(context.Background(), 5*time.Second)
-			defer cleanupCancel()
-		}
-		return worker.recordCaptureTimezoneFailure(failureContext, job, failure, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("capture timezone reprocess returned job state %q", state)
-	}
-	return nil
-}
-
-func (worker *MediaWorker) recordCaptureTimezoneFailure(ctx context.Context, job jobs.Job, failure jobs.Failure, summary *MediaSummary) error {
-	failed, err := worker.captureTimezone.FailCaptureTimezoneReprocess(ctx, job, failure)
-	if err != nil {
-		return fmt.Errorf("record capture timezone reprocess failure: %w", err)
-	}
-	return countMediaFailure(failed, summary)
 }
 
 func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, summary *MediaSummary) (result error) {

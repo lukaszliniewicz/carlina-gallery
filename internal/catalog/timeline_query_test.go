@@ -43,32 +43,6 @@ func TestNormalizeTimelineOptionsCanonicalizesTypedScope(t *testing.T) {
 	}
 }
 
-func TestNormalizeTimelineOptionsMakesV3AnExplicitSuperset(t *testing.T) {
-	t.Parallel()
-
-	options, err := NormalizeTimelineOptions(TimelineOptions{CaptureFactProjectionV3: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !options.CaptureFactProjection || !options.CaptureFactProjectionV2 || !options.CaptureFactProjectionV3 {
-		t.Fatalf("normalized projection = %+v", options)
-	}
-}
-
-func TestCaptureFactProjectionVocabulariesStayFrozen(t *testing.T) {
-	t.Parallel()
-
-	if captureFactProjectionAllowed("user_correction", false, false) ||
-		captureFactProjectionAllowed("user_correction", true, false) ||
-		!captureFactProjectionAllowed("user_correction", true, true) {
-		t.Fatal("user correction escaped the exact v3 projection")
-	}
-	if !captureFactProjectionAllowed("filename_timezone_resolved", true, false) ||
-		captureFactProjectionAllowed("filename_timezone_resolved", false, false) {
-		t.Fatal("v1/v2 capture-fact vocabularies changed")
-	}
-}
-
 func TestNormalizeTimelineOptionsRejectsInvalidCombinations(t *testing.T) {
 	t.Parallel()
 
@@ -474,13 +448,6 @@ func TestTimelineSQLKeepsDateSourceAndLocationPoliciesInTheQuery(t *testing.T) {
 	for _, fragment := range []string{
 		"capture_effective.captured_at >= $4::timestamptz", "asset.created_at >= $4::timestamptz",
 		"capture_effective.captured_at < $5::timestamptz", "asset.created_at < $5::timestamptz",
-		"FROM carlina.asset_revision_date_facts AS fact",
-		"FROM carlina.capture_date_correction_states AS capture_correction_state",
-		"JOIN carlina.capture_date_correction_revisions AS capture_correction",
-		"'user_correction'::text AS capture_provenance",
-		"'exif_offset'::text AS capture_provenance", "'exif_local_unresolved'",
-		"'exif_timezone_resolved'::text", "'filename_timezone_resolved'::text", "'filename_local_unresolved'::text", "'source_modified'::text",
-		"SELECT revision.captured_at, revision.captured_local",
 		"left(visible_source_asset.normalized_path, length($8::text) + 1) = $8::text || '/'",
 		"membership.location_precision IN ('exact', 'coarse')", "releasable_location.release_policy IN ('exact', 'coarse')",
 		"NOT EXISTS (\n\t\t\t\tSELECT 1 FROM carlina.source_assets AS managed_source_asset",
@@ -493,12 +460,6 @@ func TestTimelineSQLKeepsDateSourceAndLocationPoliciesInTheQuery(t *testing.T) {
 		!strings.Contains(oldest, "ORDER BY capture_rank ASC, sort_at ASC, asset_id::uuid ASC") ||
 		!strings.Contains(newest, "asset_id::uuid < NULLIF") || !strings.Contains(oldest, "asset_id::uuid > NULLIF") {
 		t.Fatalf("timeline ordering or literal source filtering is unsafe")
-	}
-	correction := strings.Index(effectiveCaptureDateSelectorSQL, "'user_correction'::text")
-	exif := strings.Index(effectiveCaptureDateSelectorSQL, "'exif_offset'::text")
-	if correction < 0 || exif < 0 || correction >= exif ||
-		strings.Contains(effectiveCaptureDateSelectorSQL, "capture_correction.observed_revision_id = revision.revision_id") {
-		t.Fatal("asset-scoped correction is not the first independent effective-date authority")
 	}
 }
 

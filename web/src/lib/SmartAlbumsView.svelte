@@ -507,10 +507,10 @@
   function buildDraftExpression(): SmartAlbumExpression | { error: string } {
     const query = normalizeFilenameQuery(draftTerms);
     if (query.error) return { error: query.error };
-    const after = normalizeUTCInput(draftAfter);
-    if (draftAfter.trim() && !after) return { error: 'Enter a valid UTC Captured From value.' };
-    const before = normalizeUTCInput(draftBefore);
-    if (draftBefore.trim() && !before) return { error: 'Enter a valid UTC Captured Before value.' };
+    const after = normalizeDateInput(draftAfter);
+    if (draftAfter.trim() && !after) return { error: 'Enter a valid Captured From value.' };
+    const before = normalizeDateInput(draftBefore);
+    if (draftBefore.trim() && !before) return { error: 'Enter a valid Captured Before value.' };
     return smartAlbumExpressionFromCatalogValues({
       filename_terms: query.terms,
       capture_after: after,
@@ -651,7 +651,7 @@
     requestReviewRefresh(context);
   }
 
-  function setDraftUTC(which: 'after' | 'before', value: string) {
+  function setDraftDate(which: 'after' | 'before', value: string) {
     if (which === 'after') draftAfter = value;
     else draftBefore = value;
     editorMessage = '';
@@ -676,7 +676,7 @@
     return value.replace('T', ' ').replace(/\.000Z$/, ' UTC').replace(/Z$/, ' UTC');
   }
 
-  function normalizeUTCInput(value: string): string | undefined {
+  function normalizeDateInput(value: string): string | undefined {
     const trimmed = value.trim();
     if (!trimmed) return undefined;
     const candidate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed) ? `${trimmed}:00.000Z` : trimmed;
@@ -701,14 +701,14 @@
         <div class="smart-editor-heading"><div><span class="eyebrow">{editorMode === 'edit' ? 'Edit definition' : 'New definition'}</span><h3>{editorMode === 'edit' ? selectedSmartAlbum?.name : 'Create a smart album'}</h3></div><button class="quiet-action" type="button" onclick={() => (editorOpen = false)}>Cancel</button></div>
         <label><span>Name</span><input value={editorMode === 'edit' ? draftName : createName} oninput={(event) => editorMode === 'edit' ? (draftName = (event.currentTarget as HTMLInputElement).value) : (createName = (event.currentTarget as HTMLInputElement).value)} maxlength="160" required /></label>
         <label><span>Filename terms</span><input value={draftTerms} oninput={(event) => (draftTerms = (event.currentTarget as HTMLInputElement).value)} maxlength="256" placeholder="e.g. mountain lake" /></label>
-        <div class="smart-date-fields"><label><span>Captured from (UTC)</span><input value={draftAfter} oninput={(event) => setDraftUTC('after', (event.currentTarget as HTMLInputElement).value)} placeholder="2026-08-01T00:00:00Z" inputmode="numeric" /></label><label><span>Captured before (UTC)</span><input value={draftBefore} oninput={(event) => setDraftUTC('before', (event.currentTarget as HTMLInputElement).value)} placeholder="2026-09-01T00:00:00Z" inputmode="numeric" /></label></div>
+        <div class="smart-date-fields"><label><span>Captured from</span><input value={draftAfter} oninput={(event) => setDraftDate('after', (event.currentTarget as HTMLInputElement).value)} placeholder="2026-08-01T00:00:00Z" inputmode="numeric" /></label><label><span>Captured before</span><input value={draftBefore} oninput={(event) => setDraftDate('before', (event.currentTarget as HTMLInputElement).value)} placeholder="2026-09-01T00:00:00Z" inputmode="numeric" /></label></div>
         <label><span>Sort</span><select bind:value={draftSort}>{#each CATALOG_SORTS as sort (sort)}<option value={sort}>{sort === 'capture_newest' ? 'Captured — newest first' : sort === 'capture_oldest' ? 'Captured — oldest first' : sort === 'import_newest' ? 'Added — newest first' : sort === 'import_oldest' ? 'Added — oldest first' : 'Filename — A to Z'}</option>{/each}</select></label>
         <label><span>Optional static album condition</span><select bind:value={draftStaticAlbumID}><option value="">Any static album</option>{#each staticAlbumChoices as album (album.id)}<option value={album.id}>{album.name}{album.archived ? ' · Archived' : ''}</option>{/each}</select></label>
         {#if taxonomyTagsEnabled}
           {#key libraryID}<CatalogFilterBar filter={draftFilter} tagPickerOnly={true} taxonomyTagsEnabled={taxonomyTagsEnabled} taxonomyLibraries={taxonomyMemberships} preferencesEnabled={false} onapply={setTagFilter} onreset={() => setTagFilter({})} />{/key}
           {#if draftFilter.tagIDs?.length || draftFilter.tagBranchIDs?.length}<button class="secondary-action" type="button" onclick={() => setTagFilter({})}>Clear selected tag conditions</button>{/if}
         {/if}
-        <p class="smart-editor-help">Filename terms are literal and joined with AND. Capture boundaries are UTC and half-open. Private preference predicates are intentionally unavailable in collaborative smart albums.</p>
+        <p class="smart-editor-help">Filename terms are literal and joined with AND. Capture times are what a clock showed where the photo was taken. Private preference predicates are intentionally unavailable in collaborative smart albums.</p>
         {#if editorMessage}<p class="smart-status error" role="alert">{editorMessage}</p>{/if}
         <button class="primary-action" type="submit" disabled={createState === 'saving' || commandState === 'saving'}>{createState === 'saving' || commandState === 'saving' ? 'Saving…' : editorMode === 'edit' ? 'Save definition' : 'Create smart album'}</button>
       </form>

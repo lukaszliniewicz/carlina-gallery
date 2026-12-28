@@ -28,7 +28,9 @@ const timeline = {
       filename: 'flower.jpg',
       width: 1200,
       height: 800,
-      captured_at: '2026-08-04T11:00:00Z',
+      captured_local: '2026-08-04T13:00:00',
+      capture_provenance: 'camera',
+      capture_precision: 'second',
       created_at: '2026-08-04T12:00:00Z',
       date_basis: 'capture',
       previews: { small: { id: 'preview-id', width: 540, height: 360 } }
@@ -264,61 +266,28 @@ describe('gallery API client', () => {
     await expect(getTimeline({}, fetcher)).rejects.toThrow('invalid timeline');
   });
 
-  it('accepts both the legacy item shape and the closed capture-fact projection shapes', () => {
-    const legacy = timeline.items[0];
-    const exifOffset = {
-      ...legacy,
-      captured_local: '2026-08-04T13:00:00.125',
-      capture_provenance: 'exif_offset'
-    };
-    const unresolved = {
-      ...legacy,
-      captured_at: undefined,
-      captured_local: '2026-08-04T13:00:00.125',
-      capture_provenance: 'exif_local_unresolved',
-      date_basis: 'import_fallback'
-    };
-    const legacyResolved = { ...legacy, capture_provenance: 'legacy_resolved' };
-    const userCorrection = {
-      ...legacy,
-      captured_local: '2026-08-04T13:00:00',
-      capture_provenance: 'user_correction',
-      capture_precision: 'second',
-      capture_offset_minutes: 120
-    };
-
-    expect(isTimelineItem(legacy)).toBe(true);
-    expect(isTimelineItem(exifOffset)).toBe(true);
-    expect(isTimelineItem(unresolved)).toBe(true);
-    expect(isTimelineItem(legacyResolved)).toBe(true);
-    expect(isTimelineItem(userCorrection)).toBe(true);
+  it('accepts a photo with a date from any source, and one without', () => {
+    const { captured_local: _clock, capture_provenance: _from, capture_precision: _precision, ...undated } = timeline.items[0]!;
+    expect(isTimelineItem({ ...undated, date_basis: 'import_fallback' })).toBe(true);
+    for (const facts of [
+      { capture_provenance: 'camera' }, { capture_provenance: 'camera', captured_local: '2026-08-04T13:00:00.125', capture_offset_minutes: 120 },
+      { capture_provenance: 'correction', capture_offset_minutes: -210 }, { capture_provenance: 'name', capture_precision: 'day' },
+      { capture_provenance: 'file' }, { date_basis: 'import' }
+    ]) expect(isTimelineItem({ ...timeline.items[0], ...facts })).toBe(true);
   });
 
   it.each([
-    { captured_local: '2026-08-04T13:00:00', capture_provenance: 'not-a-provenance' },
-    { captured_local: '2026-08-04T13:00:00' },
-    { capture_provenance: 'exif_offset' },
-    {
-      captured_at: '2026-08-04T11:00:00Z',
-      captured_local: '2026-08-04T13:00:00',
-      capture_provenance: 'exif_local_unresolved',
-      date_basis: 'capture'
-    },
-    { captured_at: undefined, capture_provenance: 'legacy_resolved' },
-    { captured_local: '2026-08-04T13:00:00Z', capture_provenance: 'exif_local_unresolved' },
-    { captured_local: '2026-02-30T13:00:00', capture_provenance: 'exif_local_unresolved' },
-    { captured_local: '2026-08-04T13:00:00.1234567890', capture_provenance: 'exif_local_unresolved' },
-    { captured_local: '2026-08-04T13:00:00', capture_provenance: 'user_correction', capture_offset_minutes: 60 },
-    { captured_local: '2026-08-04T13:00:00', capture_provenance: 'user_correction', capture_offset_minutes: 900, captured_at: '2026-08-04T11:00:00Z', date_basis: 'capture' },
-    { captured_local: '2026-08-04T13:00:00', capture_provenance: 'exif_timezone_resolved', captured_at: '2026-08-04T11:00:00Z', capture_timezone: '/private/zone' }
-  ])('rejects malformed capture-fact item shape %#', (captureFacts) => {
-    const candidate = {
-      ...timeline.items[0],
-      captured_at: undefined,
-      date_basis: 'import_fallback',
-      ...captureFacts
-    };
-    expect(isTimelineItem(candidate)).toBe(false);
+    { capture_provenance: 'not-a-provenance' },
+    { capture_provenance: undefined },
+    { capture_precision: undefined },
+    { captured_local: undefined },
+    { captured_local: '2026-08-04T13:00:00Z' },
+    { captured_local: '2026-02-30T13:00:00' },
+    { captured_local: '2026-08-04T13:00:00.1234567890' },
+    { capture_offset_minutes: 900 },
+    { captured_at: '2026-08-04T11:00:00Z' }
+  ])('rejects a malformed date %#', (facts) => {
+    expect(isTimelineItem({ ...timeline.items[0], ...facts })).toBe(false);
   });
 
   it('keeps opaque object identities in same-origin paths', () => {

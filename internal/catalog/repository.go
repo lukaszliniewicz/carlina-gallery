@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturetime"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
@@ -26,19 +25,11 @@ const (
 // Repository commits catalog effects and media jobs in one PostgreSQL
 // transaction.
 type Repository struct {
-	pool                     *pgxpool.Pool
-	jobs                     *jobs.Repository
-	captureTimezonePublisher capturetime.ActiveFactPublisher
+	pool *pgxpool.Pool
+	jobs *jobs.Repository
 	// Background reconciliation is intentionally process-local.  The durable
 	// coordinator remains the authority; this cursor merely prevents a small
 	// periodic pass from forever revisiting the first UUIDs.
-}
-
-// SetCaptureTimezonePublisher installs the worker-only active-policy result
-// publisher before media work begins. A nil publisher preserves deployments
-// that have no capture-timezone policy service configured.
-func (repository *Repository) SetCaptureTimezonePublisher(publisher capturetime.ActiveFactPublisher) {
-	repository.captureTimezonePublisher = publisher
 }
 
 // New returns a catalog repository using the durable job implementation.

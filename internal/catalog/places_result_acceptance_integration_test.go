@@ -434,10 +434,7 @@ func TestPlacesResultSelectorParityPostgreSQL(t *testing.T) {
 	}
 	albumID, _ := insertCatalogAlbum(t, ctx, p, fixture.LibraryID, actor.UserID, actor.SessionID, "Places selector "+suffix,
 		[]struct{ assetID, revisionID string }{{fixture.ManagedAssetID, fixture.ManagedRevisionID}})
-	rawCapturedAt := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := p.Exec(ctx, `UPDATE carlina.asset_revisions SET captured_at=$1 WHERE revision_id=$2::uuid`, rawCapturedAt, fixture.SourceRevisionID); err != nil {
-		t.Fatal(err)
-	}
+	mustCatalogVisibilityExec(t, ctx, p, `UPDATE carlina.asset_revisions SET captured_local='1999-01-01' WHERE revision_id=$1::uuid`, fixture.SourceRevisionID)
 	correctedAt := time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC)
 	appendCatalogCorrection(t, ctx, p, fixture, suffix+"-selector", 1, "set", correctedAt, correctedAt, 0, "")
 	captureAfter := correctedAt.Add(-time.Second)
