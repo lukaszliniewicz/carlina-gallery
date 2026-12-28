@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	scanLeaseDuration             = 2 * time.Minute
+	scanLeaseDuration             = nextcloud.DAVListingTimeout + 2*time.Minute
 	grantAdvisorySeed       int64 = 0x4361726c536f75
 	selectionAdvisorySeed   int64 = 0x4361726c53656c
 	maximumScanPaths              = 100000
@@ -2116,7 +2116,7 @@ type discoveredObject struct {
 
 func (repository *Repository) applyStep(ctx context.Context, step scanStep, objects []discoveredObject,
 	ignored int, binding nextcloudBinding) (Scan, error) {
-	if !validStep(step) || step.Selection == nil || ignored < 0 || len(objects) == 0 || len(objects) > nextcloud.MaxDAVDirectoryEntries {
+	if !validStep(step) || step.Selection == nil || ignored < 0 || len(objects) == 0 {
 		return Scan{}, ErrInvalidInput
 	}
 	transaction, err := repository.pool.Begin(ctx)

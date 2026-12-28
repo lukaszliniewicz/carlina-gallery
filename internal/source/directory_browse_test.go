@@ -186,7 +186,7 @@ func TestBrowseNextcloudDirectoryRejectsOversizeSnapshot(t *testing.T) {
 	connectorID := "00000000-0000-4000-8000-000000000110"
 	entries := make([]nextcloud.DAVEntry, 0, 1200)
 	for index := 0; index < 1200; index++ {
-		entries = append(entries, nextcloud.DAVEntry{Path: "/" + strings.Repeat("x", 4000-index%3) + fmt.Sprintf("%04d", index), IsCollection: true})
+		entries = append(entries, nextcloud.DAVEntry{Path: "/" + strings.Repeat("x", 2000-index%3) + fmt.Sprintf("%04d", index), IsCollection: true})
 	}
 	coordinator := browseCoordinator(t, &browseCredentialLoader{credential: browseCredential(connectorID,
 		[]byte("directory browse app password")), cloneAppPassword: true}, &browseDAV{entries: entries}, 1)
@@ -195,24 +195,6 @@ func TestBrowseNextcloudDirectoryRejectsOversizeSnapshot(t *testing.T) {
 	}
 	if len(coordinator.browseDirectoryCache.snapshots) != 0 {
 		t.Fatal("oversize snapshot was retained")
-	}
-}
-
-func TestBrowseNextcloudDirectoryRejectsEntryCountBeyondDAVCeiling(t *testing.T) {
-	t.Parallel()
-	connectorID := "00000000-0000-4000-8000-000000000112"
-	entries := make([]nextcloud.DAVEntry, maximumBrowseDAVEntries+1)
-	for index := range entries {
-		entries[index] = nextcloud.DAVEntry{Path: fmt.Sprintf("/Folder%05d", index), IsCollection: true}
-	}
-	dav := &browseDAV{entries: entries}
-	coordinator := browseCoordinator(t, &browseCredentialLoader{credential: browseCredential(connectorID,
-		[]byte("directory browse app password")), cloneAppPassword: true}, dav, 1)
-	if _, err := coordinator.BrowseNextcloudDirectory(t.Context(), browseSession(), connectorID, "/"); !errors.Is(err, ErrDirectoryBrowseTooLarge) {
-		t.Fatalf("entry ceiling error=%v", err)
-	}
-	if dav.calls != 1 || len(coordinator.browseDirectoryCache.snapshots) != 0 {
-		t.Fatalf("entry ceiling DAV calls=%d snapshots=%d", dav.calls, len(coordinator.browseDirectoryCache.snapshots))
 	}
 }
 
@@ -235,7 +217,7 @@ func TestBrowseNextcloudDirectoryProjectsDenseMixedDAVListing(t *testing.T) {
 	}) || result.NextCursor != "" || len(coordinator.browseDirectoryCache.snapshots) != 0 {
 		t.Fatalf("dense directory projection = %+v, error=%v", result, err)
 	}
-	if remaining := time.Until(dav.deadline); remaining < 20*time.Second || remaining > batchRemoteBudget {
+	if remaining := time.Until(dav.deadline); remaining < 20*time.Second || remaining > directoryBrowseRemoteBudget {
 		t.Fatalf("dense directory remote budget = %s; want the bounded discovery budget", remaining)
 	}
 }

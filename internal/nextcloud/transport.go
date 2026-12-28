@@ -51,29 +51,39 @@ func newBoundClient(server nextcloudsettings.Server, timeout time.Duration, opti
 	if server.OwnNetwork {
 		dialer.Allowed = safedial.OwnNetwork
 	}
-	transport := newBoundTransport(baseURL, dialer, timeout, options)
-	var roundTripper http.RoundTripper = transport
-	if options.Preflight != nil {
-		roundTripper = preflightRoundTripper{Transport: transport, preflight: options.Preflight}
+	newHTTPClient := func(timeout, headerTimeout time.Duration) *http.Client {
+		transport := newBoundTransport(baseURL, dialer, timeout, headerTimeout, options)
+		var roundTripper http.RoundTripper = transport
+		if options.Preflight != nil {
+			roundTripper = preflightRoundTripper{Transport: transport, preflight: options.Preflight}
+		}
+		return &http.Client{
+			Timeout:   timeout,
+			Transport: roundTripper,
+			CheckRedirect: func(request *http.Request, via []*http.Request) error {
+				if len(via) >= boundClientMaxRedirects {
+					return fmt.Errorf("too many nextcloud redirects")
+				}
+				if !sameBoundAuthority(baseURL, request.URL) {
+					return fmt.Errorf("nextcloud redirect left the configured server")
+				}
+				return nil
+			},
+		}
 	}
-	client := &Client{baseURL: baseURL, userAgent: defaultUserAgent}
-	client.httpClient = &http.Client{
-		Timeout:   timeout,
-		Transport: roundTripper,
-		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if len(via) >= boundClientMaxRedirects {
-				return fmt.Errorf("too many nextcloud redirects")
-			}
-			if !sameBoundAuthority(baseURL, request.URL) {
-				return fmt.Errorf("nextcloud redirect left the configured server")
-			}
-			return nil
-		},
-	}
-	return client, nil
+	return &Client{
+		baseURL: baseURL, userAgent: defaultUserAgent,
+		httpClient:    newHTTPClient(timeout, minDuration(timeout, 30*time.Second)),
+		listingClient: newHTTPClient(DAVListingTimeout, DAVListingTimeout),
+	}, nil
 }
 
-func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout time.Duration, options boundClientOptions) *http.Transport {
+func (client *Client) closeIdleConnections() {
+	client.httpClient.CloseIdleConnections()
+	client.listingClient.CloseIdleConnections()
+}
+
+func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout, headerTimeout time.Duration, options boundClientOptions) *http.Transport {
 	return &http.Transport{
 		Proxy:                 nil,
 		DialContext:           boundDialContext(baseURL, dialer, options.Preflight),
@@ -82,7 +92,7 @@ func newBoundTransport(baseURL *url.URL, dialer safedial.Dialer, timeout time.Du
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   minDuration(timeout, 10*time.Second),
-		ResponseHeaderTimeout: minDuration(timeout, 30*time.Second),
+		ResponseHeaderTimeout: headerTimeout,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    options.RootCAs,

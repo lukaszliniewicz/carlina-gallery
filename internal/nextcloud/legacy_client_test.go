@@ -33,5 +33,6 @@ func newLegacyClient(rawBaseURL string, timeout time.Duration) (*Client, error) 
 			return nil
 		},
 	}
+	client.listingClient = client.httpClient
 	return client, nil
 }

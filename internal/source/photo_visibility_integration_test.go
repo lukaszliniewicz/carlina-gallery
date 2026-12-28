@@ -4,6 +4,7 @@ package source
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,4 +253,40 @@ func TestARefusedPasswordHidesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	photo.assertVisible(t, true, true)
+}
+
+// Every name that Nextcloud allows can be scanned, shown and opened as a folder.
+func TestPhotosAndFoldersWithOddNames(t *testing.T) {
+	photo := openFolderPhoto(t)
+	const folder, name = "/Existing/ Cafe\u0301\t\\ ", "line\nbreak .jpg "
+	lists := func(files ...discoveredObject) Scan {
+		t.Helper()
+		step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, "odd-names")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step.Directory != files[0].Path {
+			t.Fatalf("the scan wants %q, not %q", step.Directory, files[0].Path)
+		}
+		scan, err := photo.sources.applyStep(t.Context(), step, files, 0, testDAVBinding{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scan
+	}
+	inside := discoveredObject{ExternalID: "fileid:8", IdentityKind: "fileid", Path: folder, Name: strings.TrimPrefix(folder, "/Existing/"), IsCollection: true}
+	lists(discoveredObject{ExternalID: "fileid:1", IdentityKind: "fileid", Path: "/Existing", Name: "Existing", IsCollection: true}, inside)
+	moved := photo.file
+	moved.Path, moved.Name = folder+"/"+name, name
+	if scan := lists(inside, moved); scan.State != "completed" {
+		t.Fatalf("scan = %+v", scan)
+	}
+	photo.assertVisible(t, true, true)
+	place := strings.TrimPrefix(folder, "/Existing")
+	for path, want := range map[string]string{"/": inside.Name, place: name} {
+		page, err := photo.browser.Folders(t.Context(), photo.viewerID, catalog.FolderOptions{SourceID: photo.bindingID, Path: path})
+		if err != nil || len(page.Entries) != 1 || page.Entries[0].Name != want {
+			t.Errorf("folder %q = %+v, %v, want %q", path, page.Entries, err, want)
+		}
+	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -78,7 +79,7 @@ func TestSourceScanHTTPResponseSurvivesSocketDeadline(t *testing.T) {
 			}
 			select {
 			case remaining := <-deadlines:
-				if remaining <= 55*time.Second || remaining > 60*time.Second {
+				if remaining < nextcloud.DAVListingTimeout || remaining > nextcloud.DAVListingTimeout+time.Minute {
 					t.Fatalf("production work deadline remaining = %s", remaining)
 				}
 			default:

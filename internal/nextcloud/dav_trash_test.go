@@ -328,6 +328,7 @@ func TestDAVTrashOriginalLocationCanonicalizesRelativeAndRootForms(t *testing.T)
 		{value: "Album/Sub", want: "/Album/Sub"},
 		{value: "/Album/Sub", want: "/Album/Sub"},
 		{value: "Album/Sub/", want: "/Album/Sub"},
+		{value: " Album\\\t/Sub ", want: "/ Album\\\t/Sub "},
 	} {
 		test := test
 		t.Run(test.value, func(t *testing.T) {
@@ -338,7 +339,7 @@ func TestDAVTrashOriginalLocationCanonicalizesRelativeAndRootForms(t *testing.T)
 		})
 	}
 	for _, value := range []string{
-		"./", "/.", "../Album", "Album/../Photo", "/Album/../Photo", "Album//Photo", "Album\\Photo", " Album", "Album ", "Album\nPhoto",
+		"./", "/.", "../Album", "Album/../Photo", "/Album/../Photo", "Album//Photo", "Album\x00Photo",
 	} {
 		if got, err := normalizeDAVTrashOriginalLocation(value); err == nil {
 			t.Errorf("normalizeDAVTrashOriginalLocation(%q) = %q, nil; want invalid", value, got)

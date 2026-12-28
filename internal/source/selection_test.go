@@ -17,7 +17,8 @@ func TestNormalizeSelectionPath(t *testing.T) {
 	}{
 		{name: "root", input: "/", want: "/"},
 		{name: "single trailing slash", input: "/Photos/", want: "/Photos"},
-		{name: "NFC each segment", input: decomposed, want: "/Photos/Carliná"},
+		{name: "an accent stays as it is written", input: decomposed, want: decomposed},
+		{name: "odd characters", input: "/Photos\\Albums/a\tb", want: "/Photos\\Albums/a\tb"},
 		{name: "meaningful whitespace is preserved", input: "/ Photos/Album ", want: "/ Photos/Album "},
 		{name: "asterisk is a valid literal path character", input: "/Photos/*", want: "/Photos/*"},
 	} {
@@ -30,7 +31,7 @@ func TestNormalizeSelectionPath(t *testing.T) {
 	}
 	for _, input := range []string{
 		"", "Photos", "//", "//Photos", "/Photos//Albums", "/Photos//", "/Photos/.", "/Photos/..",
-		"/Photos\\Albums", "/Photos/\x00", "/Photos/\n", string([]byte{'/', 0xff}),
+		"/Photos/\x00", string([]byte{'/', 0xff}),
 		"/" + strings.Repeat("a", maximumSelectionPathBytes),
 	} {
 		if _, err := NormalizeSelectionPath(input); !errors.Is(err, ErrInvalidInput) {
@@ -124,9 +125,24 @@ func TestSelectionMatchersAndPrecedence(t *testing.T) {
 		}
 	}
 
-	decision, err := compiled.Decide("/Photos/Carlin\u0061\u0301")
-	if err != nil || decision.Path != "/Photos/Carliná" {
-		t.Fatalf("Decide(NFC candidate) = %+v, %v", decision, err)
+}
+
+// The rules are about names as people read them.
+func TestSelectionRulesApplyToOddNames(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []SelectionRule{
+		{Matcher: SelectionMatchPrefix, Pattern: "/Carlin\u00e1"},
+		{Matcher: SelectionMatchGlob, Pattern: "/Carlin\u00e1/**"},
+		{Matcher: SelectionMatchRegex, Pattern: "/Carlin\u00e1/.*"},
+	} {
+		rule.Action = SelectionExclude
+		compiled := mustCompileSelection(t, SelectionDefinition{
+			Name: "odd names", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive, Rules: []SelectionRule{rule},
+		})
+		const path = "/Carlina\u0301/new\nline \\.jpg"
+		if decision, err := compiled.Decide(path); err != nil || decision.Included || decision.Path != path {
+			t.Errorf("%s decides %+v, %v", rule.Matcher, decision, err)
+		}
 	}
 }
 

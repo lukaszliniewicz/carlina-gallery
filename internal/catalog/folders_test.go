@@ -36,23 +36,23 @@ func folderDescendantTail(path, normalizedPath string) (string, bool) {
 	return normalizedPath[len(prefix):], true
 }
 
-func TestNormalizeFolderOptionsCanonicalizesSafeRelativePath(t *testing.T) {
+func TestNormalizeFolderOptionsKeepsNamesAsTheyAre(t *testing.T) {
 	t.Parallel()
 
 	options, err := normalizeFolderOptions(FolderOptions{
 		LibraryIDs: []string{strings.ToUpper(folderTestLibraryB), folderTestLibraryA, folderTestLibraryA},
 		SourceID:   strings.ToUpper(folderTestSourceA),
-		Path:       "/Photos/Carlin\u0061\u0301/",
+		Path:       "/ Photos\\/Carlina\u0301\t/",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.Limit != 60 || options.SourceID != folderTestSourceA || options.Path != "/Photos/Carliná" ||
+	if options.Limit != 60 || options.SourceID != folderTestSourceA || options.Path != "/ Photos\\/Carlina\u0301\t" ||
 		len(options.LibraryIDs) != 2 || options.LibraryIDs[0] != folderTestLibraryA || options.LibraryIDs[1] != folderTestLibraryB {
 		t.Fatalf("normalizeFolderOptions() = %+v", options)
 	}
 
-	for _, path := range []string{"Photos", "//Photos", "/Photos//Trips", "/Photos/.", "/Photos/..", "/Photos\\Trips", "/Photos/\nTrips", "/" + strings.Repeat("a", 4096)} {
+	for _, path := range []string{"Photos", "//Photos", "/Photos//Trips", "/Photos/.", "/Photos/..", "/Photos\x00", "/" + strings.Repeat("a", 4096)} {
 		_, err := normalizeFolderOptions(FolderOptions{SourceID: folderTestSourceA, Path: path})
 		if !errors.Is(err, ErrInvalidFolderQuery) {
 			t.Errorf("normalizeFolderOptions(path=%q) error = %v, want ErrInvalidFolderQuery", path, err)
@@ -133,7 +133,7 @@ func TestFolderCursorIsStrictAndQueryBound(t *testing.T) {
 	if _, err := decodeFolderCursor(unknownField, digest, "entries"); !errors.Is(err, ErrInvalidFolderQuery) {
 		t.Fatalf("unknown cursor field error = %v, want ErrInvalidFolderQuery", err)
 	}
-	for _, name := range []string{"", "lake\n.jpg"} {
+	for _, name := range []string{"", strings.Repeat("a", 4097)} {
 		encoded := encodeFolderCursor(folderCursor{
 			Digest: digest, Mode: "entries", Rank: 1, Name: name, AssetID: folderTestAsset,
 		})

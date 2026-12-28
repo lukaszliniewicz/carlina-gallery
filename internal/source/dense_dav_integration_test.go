@@ -410,10 +410,7 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 	}
 	installDenseLateDecisionTrigger(t, ctx, pool)
 	rootEntries := dav.directoryEntries("/Dense")
-	converted, ignored, err := convertDAVEntries(rootEntries)
-	if err != nil {
-		t.Fatalf("convertDAVEntries(dense rollback root): %v", err)
-	}
+	converted, ignored := convertDAVEntries(rootEntries)
 	if len(converted) != denseDAVConvertedCount || ignored != denseDAVUnsupportedCount {
 		t.Fatalf("rollback root projection objects=%d ignored=%d", len(converted), ignored)
 	}

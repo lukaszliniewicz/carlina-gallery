@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -291,7 +292,7 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, status, result)
 	})
 
-	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies, 60*time.Second))
+	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies, nextcloud.DAVListingTimeout+time.Minute))
 
 	mux.HandleFunc("POST /api/v1/sources/{sourceID}/preparations", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

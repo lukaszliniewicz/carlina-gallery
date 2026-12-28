@@ -34,20 +34,18 @@ const (
 	// than this count, admits several small originals without admitting several
 	// maximum-sized private copies at once.
 	defaultLocalOriginalSpoolConcurrency = 2
-	batchRemoteBudget                    = 25 * time.Second
-	directoryBrowseRemoteBudget          = batchRemoteBudget
-	ordinaryFailurePersistenceTimeout    = 5 * time.Second
+	// batchTime is after how long a batch starts no other folder.
+	batchTime                         = 25 * time.Second
+	directoryBrowseRemoteBudget       = 25 * time.Second
+	ordinaryFailurePersistenceTimeout = 5 * time.Second
 	// Bulk invalidation atomically updates the complete grant/connector cohort.
 	// The 10k hosted diagnostic took 7.1s; a five-second cleanup context rolled
 	// back its authority changes. Keep finite headroom without extending remote
 	// requests, single-object invalidation, or the caller's work budget.
-	bulkFailurePersistenceTimeout = 15 * time.Second
-	defaultOriginalMaxBytes       = int64(2 << 30)
-	defaultOriginalTimeout        = 10 * time.Minute
-	// Raw DAV rows share the discovery ceiling. The picker retains only child
-	// collections, under its independent folder count and snapshot byte bounds.
+	bulkFailurePersistenceTimeout   = 15 * time.Second
+	defaultOriginalMaxBytes         = int64(2 << 30)
+	defaultOriginalTimeout          = 10 * time.Minute
 	browseDirectoryCapacityHint     = 1000
-	maximumBrowseDAVEntries         = nextcloud.MaxDAVDirectoryEntries
 	maximumBrowseDirectoryEntries   = 20000
 	maximumBrowseDirectoryPage      = 250
 	browseDirectorySnapshotTTL      = 5 * time.Minute
@@ -422,9 +420,6 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 		return BrowseNextcloudDirectoryResult{}, fmt.Errorf("%w: browse Nextcloud directory", ErrRemote)
 	}
 
-	if len(entries) > maximumBrowseDAVEntries {
-		return BrowseNextcloudDirectoryResult{}, ErrDirectoryBrowseTooLarge
-	}
 	directories := make([]NextcloudDirectory, 0, min(len(entries), browseDirectoryCapacityHint))
 	seen := make(map[string]struct{}, min(len(entries), browseDirectoryCapacityHint))
 	for _, entry := range entries {
@@ -1439,12 +1434,11 @@ func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session
 
 func (coordinator *Coordinator) reconcileBatch(ctx context.Context, step scanStep,
 	credential identity.ConnectorCredential, binding nextcloudBinding) (Scan, error) {
-	remoteContext, cancelRemote := context.WithTimeout(ctx, batchRemoteBudget)
-	defer cancelRemote()
+	started := time.Now()
 	var result Scan
 	var err error
 	for directoryIndex := 0; directoryIndex < maximumDirectoriesPerBatch; directoryIndex++ {
-		if err := coordinator.acquireRemote(remoteContext); err != nil {
+		if err := coordinator.acquireRemote(ctx); err != nil {
 			if persistErr := coordinator.persistFailure(step, stepFailure{Code: "dav_request_interrupted"}, binding); persistErr != nil {
 				return Scan{}, persistErr
 			}
@@ -1453,22 +1447,11 @@ func (coordinator *Coordinator) reconcileBatch(ctx context.Context, step scanSte
 			}
 			return Scan{}, err
 		}
-		var discovered []discoveredObject
-		var ignored int
-		var listErr error
-		func() {
-			defer coordinator.releaseRemote()
-			reader := davBindingReader{client: binding.DAV(), user: step.CanonicalUserID,
-				login: credential.LoginName, password: credential.AppPassword}
-			discovered, ignored, listErr = reader.List(remoteContext, step.Directory)
-		}()
+		reader := davBindingReader{client: binding.DAV(), user: step.CanonicalUserID,
+			login: credential.LoginName, password: credential.AppPassword}
+		discovered, ignored, listErr := reader.List(ctx, step.Directory)
+		coordinator.releaseRemote()
 		if listErr != nil {
-			if errors.Is(listErr, ErrRemote) {
-				if persistErr := coordinator.persistFailure(step, stepFailure{Code: "dav_listing_invalid", Terminal: true}, binding); persistErr != nil {
-					return Scan{}, persistErr
-				}
-				return Scan{}, listErr
-			}
 			failure := classifyDAVFailure(listErr)
 			if persistErr := coordinator.persistFailure(step, failure, binding); persistErr != nil {
 				return Scan{}, persistErr
@@ -1488,11 +1471,8 @@ func (coordinator *Coordinator) reconcileBatch(ctx context.Context, step scanSte
 		if result.State == "completed" {
 			return result, nil
 		}
-		if directoryIndex == maximumDirectoriesPerBatch-1 {
+		if directoryIndex == maximumDirectoriesPerBatch-1 || time.Since(started) > batchTime {
 			break
-		}
-		if deadline, ok := remoteContext.Deadline(); ok && time.Until(deadline) < time.Second {
-			return result, nil
 		}
 		step, err = coordinator.reacquireStep(ctx, step)
 		if err != nil {
@@ -1664,11 +1644,10 @@ func (original *originalReadCloser) Close() error {
 	return err
 }
 
-func convertDAVEntries(entries []nextcloud.DAVEntry) ([]discoveredObject, int, error) {
-	if len(entries) == 0 || len(entries) > nextcloud.MaxDAVDirectoryEntries {
-		return nil, 0, fmt.Errorf("%w: DAV listing is empty or too large", ErrRemote)
-	}
+// convertDAVEntries leaves out what is no photo, and counts it.
+func convertDAVEntries(entries []nextcloud.DAVEntry) ([]discoveredObject, int) {
 	discovered := make([]discoveredObject, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	ignored := 0
 	for _, entry := range entries {
 		mediaType := ""
@@ -1687,9 +1666,11 @@ func convertDAVEntries(entries []nextcloud.DAVEntry) ([]discoveredObject, int, e
 			identityKind = "path"
 		}
 		externalID = identityKind + ":" + externalID
-		if len(externalID) > 1024 {
-			return nil, 0, fmt.Errorf("%w: DAV external identity is too long", ErrRemote)
+		if _, duplicate := seen[externalID]; duplicate || len(externalID) > 1024 {
+			ignored++
+			continue
 		}
+		seen[externalID] = struct{}{}
 		discovered = append(discovered, discoveredObject{
 			ExternalID: externalID, IdentityKind: identityKind, Path: entry.Path, Name: entry.Name,
 			IsCollection: entry.IsCollection, MediaType: mediaType, ETag: entry.ETag,
@@ -1697,10 +1678,7 @@ func convertDAVEntries(entries []nextcloud.DAVEntry) ([]discoveredObject, int, e
 			OwnerID: entry.OwnerID, MountType: entry.MountType, Encrypted: entry.Encrypted,
 		})
 	}
-	if len(discovered) == 0 {
-		return nil, ignored, fmt.Errorf("%w: DAV listing omitted the requested directory", ErrRemote)
-	}
-	return discovered, ignored, nil
+	return discovered, ignored
 }
 
 func clearBytes(value []byte) {

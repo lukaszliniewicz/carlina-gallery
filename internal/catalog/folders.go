@@ -10,14 +10,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
-	"golang.org/x/text/unicode/norm"
 )
 
 const maximumFolderPage = 200
@@ -242,28 +240,19 @@ func normalizeFolderPath(value string) (string, error) {
 	if value == "" {
 		return "/", nil
 	}
-	if !utf8.ValidString(value) || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") ||
-		strings.Contains(value, "\\") || strings.ContainsRune(value, 0) {
+	if !utf8.ValidString(value) || len(value) > 4096 || !strings.HasPrefix(value, "/") || strings.ContainsRune(value, 0) {
 		return "", fmt.Errorf("%w: path format", ErrInvalidFolderQuery)
 	}
-	if value != "/" {
-		value = strings.TrimSuffix(value, "/")
-	}
 	if value == "/" {
-		return "/", nil
+		return value, nil
 	}
-	segments := strings.Split(strings.TrimPrefix(value, "/"), "/")
-	for index, segment := range segments {
-		if segment == "" || segment == "." || segment == ".." || strings.IndexFunc(segment, unicode.IsControl) >= 0 {
+	value = strings.TrimSuffix(value, "/")
+	for _, segment := range strings.Split(value[1:], "/") {
+		if segment == "" || segment == "." || segment == ".." {
 			return "", fmt.Errorf("%w: path segment", ErrInvalidFolderQuery)
 		}
-		segments[index] = norm.NFC.String(segment)
 	}
-	canonical := "/" + strings.Join(segments, "/")
-	if len(canonical) > 4096 {
-		return "", fmt.Errorf("%w: path length", ErrInvalidFolderQuery)
-	}
-	return canonical, nil
+	return value, nil
 }
 
 func authorizeFolderLibraries(ctx context.Context, transaction pgx.Tx, userID string, libraryIDs []string) error {
@@ -321,12 +310,6 @@ const folderAuthorizedVisibleSourceAssetsSQLTemplate = `(
 	WHERE asset.state = 'active' AND revision.state = 'ready'
 	  AND ` + access.CurrentAssetSourceVisibilitySQL + `
 	  AND (cardinality($2::text[]) = 0 OR asset.library_id = ANY($2::text[]::uuid[]))
-	  AND octet_length(source_selection_decision.normalized_path) BETWEEN 1 AND 4096
-	  AND source_selection_decision.normalized_path LIKE '/%'
-	  AND position(E'\\' IN source_selection_decision.normalized_path) = 0
-	  AND source_selection_decision.normalized_path !~ '//'
-	  AND source_selection_decision.normalized_path !~ E'(^|/)(\\.{1,2})(/|$)'
-	  AND source_selection_decision.normalized_path !~ '[[:cntrl:]]'
 )
 `
 
@@ -490,12 +473,6 @@ func folderBindingAuthorizedSourceIdentitiesCTE() string {
 		  AND source_asset.library_id = source_binding.library_id
 		  AND asset.state = 'active' AND revision.state = 'ready'
 		  AND ` + access.CurrentAssetSourceVisibilitySQL + `
-		  AND octet_length(source_selection_decision.normalized_path) BETWEEN 1 AND 4096
-		  AND source_selection_decision.normalized_path LIKE '/%'
-		  AND position(E'\\' IN source_selection_decision.normalized_path) = 0
-		  AND source_selection_decision.normalized_path !~ '//'
-		  AND source_selection_decision.normalized_path !~ E'(^|/)(\\.{1,2})(/|$)'
-		  AND source_selection_decision.normalized_path !~ '[[:cntrl:]]'
 	  )
 )`
 }
@@ -973,7 +950,7 @@ func decodeFolderCursor(value, expectedDigest, expectedMode string) (*folderCurs
 	if cursor.Version != folderCursorVersion || cursor.Mode != expectedMode ||
 		subtle.ConstantTimeCompare([]byte(cursor.Digest), []byte(expectedDigest)) != 1 ||
 		cursor.Rank < 0 || cursor.Rank > 1 || cursor.Name == "" || !utf8.ValidString(cursor.Name) ||
-		strings.IndexFunc(cursor.Name, unicode.IsControl) >= 0 || len(cursor.Name) > 4096 {
+		len(cursor.Name) > 4096 {
 		return nil, fmt.Errorf("%w: cursor scope", ErrInvalidFolderQuery)
 	}
 	switch expectedMode {

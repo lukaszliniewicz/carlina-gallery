@@ -385,8 +385,9 @@ func parseNextcloudUploadDestination(value string) (string, error) {
 }
 
 func normalizeNextcloudUploadChild(value string) (string, error) {
+	value = norm.NFC.String(value)
 	canonical, err := NormalizeSelectionPath(value)
-	if err != nil || canonical != norm.NFC.String(value) || strings.Contains(canonical, "%") {
+	if err != nil || canonical != value || strings.ContainsAny(canonical, `%\`) || containsSelectionControl(canonical) {
 		return "", ErrInvalidInput
 	}
 	for _, segment := range strings.Split(strings.TrimPrefix(canonical, "/"), "/") {

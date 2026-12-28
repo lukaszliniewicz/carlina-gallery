@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	maximumIdempotencyBytes    = 512
-	maximumFilenameRunes       = 255
-	maximumSourceFilenameRunes = 1024
+	maximumIdempotencyBytes = 512
+	maximumFilenameRunes    = 255
 )
 
 var (
@@ -185,17 +184,9 @@ func normalizeManagedOriginal(original ManagedOriginal) (ManagedOriginal, error)
 }
 
 func normalizeFilename(value string) (string, error) {
-	return normalizeFilenameBound(value, maximumFilenameRunes)
-}
-
-func normalizeSourceFilename(value string) (string, error) {
-	return normalizeFilenameBound(value, maximumSourceFilenameRunes)
-}
-
-func normalizeFilenameBound(value string, maximumRunes int) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || len([]rune(value)) > maximumRunes || !utf8.ValidString(value) || strings.ContainsAny(value, "/\\\x00") {
-		return "", fmt.Errorf("filename must be a basename of 1 to %d valid Unicode characters", maximumRunes)
+	if value == "" || len([]rune(value)) > maximumFilenameRunes || !utf8.ValidString(value) || strings.ContainsAny(value, "/\\\x00") {
+		return "", fmt.Errorf("filename must be a basename of 1 to %d valid Unicode characters", maximumFilenameRunes)
 	}
 	for _, character := range value {
 		if unicode.IsControl(character) {
