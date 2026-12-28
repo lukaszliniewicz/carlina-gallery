@@ -1,0 +1,95 @@
+name: Release
+
+# A tag such as v1.2.3 publishes the images of that version, for ordinary computers and for
+# ARM, such as a Raspberry Pi. A pull request that changes how they are built only tries it.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, Dockerfile, docker/**, scripts/test-image.sh]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  RELEASE: ${{ github.event_name == 'push' }}
+
+jobs:
+  build:
+    name: Build for ${{ matrix.processor }}
+    runs-on: ${{ matrix.machine }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { processor: amd64, machine: ubuntu-24.04 }
+          - { processor: arm64, machine: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: Read the version
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "BUILD_TIME=$(git log -1 --format=%cI)" >> "$GITHUB_ENV"
+
+      - name: Build the gallery
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ matrix.processor }}
+          build-args: |
+            VERSION=${{ env.RELEASE == 'true' && env.VERSION || 'dev' }}
+            REVISION=${{ github.sha }}
+            BUILD_TIME=${{ env.BUILD_TIME }}
+          cache-from: type=gha,scope=${{ matrix.processor }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.processor }}
+
+      - name: Build its database
+        run: docker build --file docker/database.Dockerfile --tag "$IMAGE-database:${{ matrix.processor }}" .
+
+      - name: Read and render photos inside the image
+        run: scripts/test-image.sh "$IMAGE:${{ matrix.processor }}"
+
+      - name: Publish
+        if: env.RELEASE == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for image in "$IMAGE" "$IMAGE-database"; do
+            docker tag "$image:${{ matrix.processor }}" "$image:$VERSION-${{ matrix.processor }}"
+            docker push "$image:$VERSION-${{ matrix.processor }}"
+          done
+
+  publish:
+    name: Put both under one name
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      TOKEN: ${{ github.token }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for image in "$IMAGE" "$IMAGE-database"; do
+            names=(--tag "$image:$version")
+            # A version to try, such as 1.2.0-beta.1, is not what people get without asking for it.
+            if [[ $version != *-* ]]; then names+=(--tag "$image:${version%.*}" --tag "$image:latest"); fi
+            docker buildx imagetools create "${names[@]}" "$image:$version-amd64" "$image:$version-arm64"
+          done
