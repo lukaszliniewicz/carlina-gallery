@@ -494,7 +494,7 @@ export const settingsTexts = {
       provider_model_not_found: 'The provider has no model with this name.',
       provider_no_images: 'This model answers, but it cannot see pictures.',
       provider_unusable_answers: 'This model answers, but not in a form that the gallery can use. A larger model may do better, or one that does not think first.',
-      provider_model_changed: 'A different model answers under this name now. If you entered the model yourself, save the provider again to use it. Otherwise put the former model back.',
+      provider_model_changed: 'A different model answers under this name now. If you entered the model yourself, save the provider again to use it. Otherwise put the former model back, or connect another one.',
       provider_changed: 'Somebody else has just changed this provider. Reload the page to see how it is now.',
       provider_not_found: 'This provider is no longer connected. Reload the page.',
       provider_failed: 'The provider answered with an error. Try again later.',

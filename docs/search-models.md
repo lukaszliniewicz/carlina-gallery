@@ -87,7 +87,8 @@ The numbers of the old model are kept for a week. Until then, going back takes a
 - **Another name, time limit, key or address** keeps everything that was computed, as
   long as the same model answers. Work in progress for other providers is not affected.
 - **Another key or address** ends the approvals for this provider. They count again if it
-  gets back the key and the address that they were given for.
+  gets back the key and the address that they were given for, unless somebody has decided
+  anew in the meantime.
 - **A key** is stored encrypted and only ever sent to the address it was entered for.
   With another address you have to enter it again.
 - **Another model behind the same name** gives other numbers. The gallery notices it at

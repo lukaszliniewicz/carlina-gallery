@@ -491,7 +491,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
       provider_model_not_found: 'Dostawca nie ma modelu o tej nazwie.',
       provider_no_images: 'Ten model odpowiada, ale nie widzi obrazów.',
       provider_unusable_answers: 'Ten model odpowiada, ale w sposób, którego galeria nie może użyć. Lepszy może być większy model albo taki, który nie myśli przed odpowiedzią.',
-      provider_model_changed: 'Pod tą nazwą odpowiada teraz inny model. Jeśli model został wpisany przez Ciebie, zapisz dostawcę ponownie, aby go używać. W przeciwnym razie przywróć poprzedni model.',
+      provider_model_changed: 'Pod tą nazwą odpowiada teraz inny model. Jeśli model został wpisany przez Ciebie, zapisz dostawcę ponownie, aby go używać. W przeciwnym razie przywróć poprzedni model albo połącz inny.',
       provider_changed: 'Ktoś inny właśnie zmienił tego dostawcę. Załaduj stronę ponownie, aby zobaczyć obecny stan.',
       provider_not_found: 'Ten dostawca nie jest już podłączony. Załaduj stronę ponownie.',
       provider_failed: 'Dostawca odpowiedział błędem. Spróbuj później.',
