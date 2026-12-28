@@ -48,6 +48,42 @@ const CertainFace = 0.75
 // the upright photo.
 type Box struct{ X, Y, Width, Height float64 }
 
+// Overlap is what two boxes have in common, as a share of what they cover together.
+func Overlap(one, other Box) float64 {
+	width := min(one.X+one.Width, other.X+other.Width) - max(one.X, other.X)
+	height := min(one.Y+one.Height, other.Y+other.Height) - max(one.Y, other.Y)
+	if width <= 0 || height <= 0 {
+		return 0
+	}
+	common := width * height
+	return common / (one.Width*one.Height + other.Width*other.Height - common)
+}
+
+// MarkMatches says whether a frame somebody drew and a face the detector found
+// are the same place. A frame is usually a square with room around the head, so
+// the boxes need not overlap as closely as two finds do; each must contain the
+// other's centre.
+func MarkMatches(mark, find Box) bool {
+	if Overlap(mark, find) < 0.25 {
+		return false
+	}
+	return centreInside(mark, find) && centreInside(find, mark)
+}
+
+func centreInside(inner, outer Box) bool {
+	x, y := inner.X+inner.Width/2, inner.Y+inner.Height/2
+	return x >= outer.X && x <= outer.X+outer.Width &&
+		y >= outer.Y && y <= outer.Y+outer.Height
+}
+
+// FaceMarkJobKind is the kind of the jobs in the media queue that refine a face
+// somebody has marked.
+const FaceMarkJobKind = "media.face_mark"
+
+// FaceMarkJobPriority is after what somebody is looking at, and before everything
+// that is done in advance.
+const FaceMarkJobPriority int16 = 800
+
 // Face is one face in a photo.
 type Face struct {
 	Box Box

@@ -12,12 +12,14 @@ package people
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 // JobKind is the kind of the jobs in the media queue that sort faces. There is at
@@ -61,7 +63,7 @@ func wake(ctx context.Context, transaction pgx.Tx, libraryID string) error {
 func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, faceIDs []string) error {
 	// A face that belongs to somebody already comes from a new version of a photo, see
 	// Memory, or was known to an older model.
-	if _, err := transaction.Exec(ctx, `
+	exemplars, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.exemplars (face_id, person_id, library_id, confirmed, model, embedding)
 		SELECT member.face_id, member.person_id, $3::uuid, member.confirmed, vector.model, vector.embedding
 		FROM carlina.person_faces AS member
@@ -70,14 +72,15 @@ func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 		CROSS JOIN LATERAL `+exemplarsSQL("member.person_id", "$2")+` AS present
 		WHERE member.face_id = ANY($1::uuid[]) AND face.pixels >= $4 AND present.number < $5 AND (member.confirmed OR NOT present.decided)
 		ON CONFLICT (face_id) DO UPDATE SET model = excluded.model, embedding = excluded.embedding`,
-		faceIDs, model, libraryID, exemplarPixels, maximumExemplars); err != nil {
+		faceIDs, model, libraryID, exemplarPixels, maximumExemplars)
+	if err != nil {
 		return fmt.Errorf("compare with a face that is known: %w", err)
 	}
 	added, err := transaction.Exec(ctx, `
 		WITH added AS MATERIALIZED (
 			SELECT face.face_id, search.asset_id, gen_random_uuid() AS person_id
 			FROM carlina.faces AS face JOIN carlina.face_searches AS search USING (revision_id)
-			WHERE face.face_id = ANY($1::uuid[]) AND face.score >= $3
+			WHERE face.face_id = ANY($1::uuid[]) AND NOT face.by_hand AND face.score >= $3
 			  AND NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.face_id = face.face_id)
 		), person AS (
 			INSERT INTO carlina.people (person_id, library_id, waiting_since) SELECT person_id, $2::uuid, clock_timestamp() FROM added
@@ -89,7 +92,7 @@ func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 	if err != nil {
 		return fmt.Errorf("take in new faces: %w", err)
 	}
-	if added.RowsAffected() == 0 {
+	if added.RowsAffected() == 0 && exemplars.RowsAffected() == 0 {
 		return nil
 	}
 	return wake(ctx, transaction, libraryID)
@@ -173,6 +176,9 @@ type Memory struct {
 }
 
 type remembered struct {
+	FaceID        string
+	AssetID       string
+	RevisionID    string
 	Box           media.Box
 	Width, Height int // of the photo
 	PersonID      string
@@ -180,6 +186,8 @@ type remembered struct {
 	Likeness      float32
 	Cover         bool
 	TakenFrom     []string
+	ByHand        bool
+	SkipPoints    bool
 }
 
 // Remember is called before the faces of photos in one library are removed.
@@ -203,9 +211,12 @@ func Remember(ctx context.Context, transaction pgx.Tx, assetIDs []string) (Memor
 		return memory, err
 	}
 	rows, _ = transaction.Query(ctx, `
-		SELECT face.x, face.y, face.width, face.height, revision.width, revision.height, member.person_id::text, member.confirmed, member.likeness,
+		SELECT face.face_id::text, member.asset_id::text, face.revision_id::text,
+			face.x, face.y, face.width, face.height, revision.width, revision.height,
+			member.person_id::text, member.confirmed, member.likeness,
 			person.cover_id IS NOT DISTINCT FROM member.face_id,
-			ARRAY(SELECT person_id::text FROM carlina.faces_taken_away AS taken WHERE taken.face_id = member.face_id)
+			ARRAY(SELECT person_id::text FROM carlina.faces_taken_away AS taken WHERE taken.face_id = member.face_id),
+			face.by_hand, face.skip_points
 		FROM carlina.person_faces AS member
 		JOIN carlina.people AS person USING (person_id)
 		JOIN carlina.faces AS face USING (face_id)
@@ -213,8 +224,9 @@ func Remember(ctx context.Context, transaction pgx.Tx, assetIDs []string) (Memor
 		WHERE member.asset_id = ANY($1::uuid[])
 		ORDER BY member.confirmed DESC, member.face_id`, assetIDs)
 	memory.faces, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (face remembered, err error) {
-		err = row.Scan(&face.Box.X, &face.Box.Y, &face.Box.Width, &face.Box.Height, &face.Width, &face.Height,
-			&face.PersonID, &face.Confirmed, &face.Likeness, &face.Cover, &face.TakenFrom)
+		err = row.Scan(&face.FaceID, &face.AssetID, &face.RevisionID,
+			&face.Box.X, &face.Box.Y, &face.Box.Width, &face.Box.Height, &face.Width, &face.Height,
+			&face.PersonID, &face.Confirmed, &face.Likeness, &face.Cover, &face.TakenFrom, &face.ByHand, &face.SkipPoints)
 		return face, err
 	})
 	if err != nil {
@@ -243,39 +255,70 @@ func (memory Memory) GiveBack(ctx context.Context, transaction pgx.Tx, revisionI
 	return forgetEmpty(ctx, transaction, people)
 }
 
+type foundFace struct {
+	id    string
+	box   media.Box
+	score float64
+}
+
 func (memory Memory) giveBack(ctx context.Context, transaction pgx.Tx, revisionID string) error {
-	rows, _ := transaction.Query(ctx, `
-		SELECT face.face_id::text, face.x, face.y, face.width, face.height, face.score, revision.width, revision.height
-		FROM carlina.faces AS face JOIN carlina.asset_revisions AS revision USING (revision_id)
-		WHERE face.revision_id = $1::uuid ORDER BY face.face_id`, revisionID)
-	type found struct {
-		id            string
-		box           media.Box
-		score         float64
-		width, height int
+	var assetID string
+	var newWidth, newHeight int
+	err := transaction.QueryRow(ctx, `
+		SELECT asset_id::text, width, height FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, revisionID).Scan(&assetID, &newWidth, &newHeight)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	faces, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (face found, err error) {
-		err = row.Scan(&face.id, &face.box.X, &face.box.Y, &face.box.Width, &face.box.Height, &face.score, &face.width, &face.height)
+	if err != nil {
+		return err
+	}
+	rows, _ := transaction.Query(ctx, `
+		SELECT face.face_id::text, face.x, face.y, face.width, face.height, face.score
+		FROM carlina.faces AS face
+		WHERE face.revision_id = $1::uuid AND NOT face.by_hand ORDER BY face.face_id`, revisionID)
+	faces, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (face foundFace, err error) {
+		err = row.Scan(&face.id, &face.box.X, &face.box.Y, &face.box.Width, &face.box.Height, &face.score)
 		return face, err
 	})
 	if err != nil {
 		return err
 	}
 	for _, old := range memory.faces {
-		best, share := -1, 0.5
-		for index, face := range faces {
-			if face.width != old.Width || face.height != old.Height {
-				return nil
-			}
-			if covered := overlap(old.Box, face.box); covered >= share && (old.Confirmed || face.score >= media.CertainFace) {
-				best, share = index, covered
+		sameSize := newWidth == old.Width && newHeight == old.Height
+		best := -1
+		var bestOverlap float64
+		if sameSize {
+			for index, face := range faces {
+				matches := media.Overlap(old.Box, face.box) >= 0.5 && (old.Confirmed || face.score >= media.CertainFace)
+				if old.ByHand {
+					matches = media.MarkMatches(old.Box, face.box)
+				}
+				if !matches {
+					continue
+				}
+				covered := media.Overlap(old.Box, face.box)
+				certain := face.score >= media.CertainFace
+				bestCertain := best >= 0 && faces[best].score >= media.CertainFace
+				if best < 0 || covered > bestOverlap || covered == bestOverlap && certain && !bestCertain {
+					best, bestOverlap = index, covered
+				}
 			}
 		}
 		if best < 0 {
+			if old.ByHand && old.RevisionID != revisionID {
+				if err := resetMark(ctx, transaction, old.FaceID, assetID, revisionID, !sameSize); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		id := faces[best].id
 		faces = slices.Delete(faces, best, best+1)
+		if old.ByHand {
+			if err := previews.Faces.Remove(ctx, transaction, `face_id = $1::uuid`, old.FaceID); err != nil {
+				return err
+			}
+		}
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, likeness, again)
 			SELECT $1::uuid, $2::uuid, search.asset_id, photo.origin_id, $4, $5,
@@ -295,18 +338,14 @@ func (memory Memory) giveBack(ctx context.Context, transaction pgx.Tx, revisionI
 			}
 		}
 	}
-	return nil
-}
-
-// overlap is what two areas have in common, as a share of what they cover together.
-func overlap(one, other media.Box) float64 {
-	width := min(one.X+one.Width, other.X+other.Width) - max(one.X, other.X)
-	height := min(one.Y+one.Height, other.Y+other.Height) - max(one.Y, other.Y)
-	if width <= 0 || height <= 0 {
-		return 0
-	}
-	common := width * height
-	return common / (one.Width*one.Height + other.Width*other.Height - common)
+	_, err = transaction.Exec(ctx, `
+		UPDATE carlina.person_faces AS face SET again = counted.again
+		FROM (
+			SELECT face_id, row_number() OVER (PARTITION BY asset_id, person_id ORDER BY face_id) > 1 AS again
+			FROM carlina.person_faces WHERE asset_id = $1::uuid
+		) AS counted
+		WHERE counted.face_id = face.face_id AND counted.again <> face.again`, assetID)
+	return err
 }
 
 // forgetEmpty deletes those of the people who have no face left.

@@ -19,10 +19,7 @@ import (
 // keepSteps is how long somebody can take back what they have done.
 const keepSteps = "90 days"
 
-const (
-	ofPerson = `SELECT library_id::text FROM carlina.people WHERE person_id = $1::uuid`
-	ofStep   = `SELECT library_id::text FROM carlina.people_steps WHERE step_id = $1::uuid`
-)
+const ofPerson = `SELECT library_id::text FROM carlina.people WHERE person_id = $1::uuid`
 
 // step is one thing that somebody does to people of a library.
 type step struct {
@@ -46,6 +43,24 @@ type before struct {
 	Faces  []face   `json:"faces"`
 	Said   said     `json:"said"`
 	Added  said     `json:"added"`
+	// Marks and faces made or removed by a step that marks a face by hand.
+	AddedPeople  []string     `json:"added_people,omitempty"`
+	AddedMarks   []markedFace `json:"added_marks,omitempty"`
+	AddedMembers []string     `json:"added_members,omitempty"`
+	RemovedMarks []markedFace `json:"removed_marks,omitempty"`
+}
+
+// markedFace is a row of carlina.faces that somebody has marked by hand, as it
+// is needed to make it again or take it away.
+type markedFace struct {
+	ID         string  `json:"id"`
+	Asset      string  `json:"asset"`
+	Revision   string  `json:"revision"`
+	X          float32 `json:"x"`
+	Y          float32 `json:"y"`
+	Width      float32 `json:"width"`
+	Height     float32 `json:"height"`
+	SkipPoints bool    `json:"skip_points"`
 }
 
 type person struct {
@@ -65,6 +80,9 @@ type face struct {
 	Confirmed bool    `json:"confirmed"`
 	Likeness  float32 `json:"likeness"`
 	Step      string  `json:"step"`
+	Asset     string  `json:"asset,omitempty"`
+	Origin    string  `json:"origin,omitempty"`
+	Again     bool    `json:"again,omitempty"`
 }
 
 // said is what somebody has said that is not about one face of one person, and the
@@ -100,9 +118,30 @@ type joined struct {
 func (repository *Repository) step(
 	ctx context.Context, actor changelog.Actor, find, id string, change func(context.Context, *step) error,
 ) (undo string, err error) {
+	if !isID(id) {
+		return "", photolist.ErrNotFound
+	}
+	return repository.stepIn(ctx, actor, func(transaction pgx.Tx) (library string, err error) {
+		err = transaction.QueryRow(ctx, find, id).Scan(&library)
+		return library, missing(err)
+	}, change)
+}
+
+// stepIn is a step in the library that prepare returns. The locks on photos and
+// settings that a change needs come before those on people, so prepare takes them.
+func (repository *Repository) stepIn(
+	ctx context.Context, actor changelog.Actor, prepare func(pgx.Tx) (library string, err error), change func(context.Context, *step) error,
+) (undo string, err error) {
 	undo, err = database.Retry(ctx, func() (undo string, err error) {
 		err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-			step, err := begin(ctx, transaction, actor, find, id)
+			if err := changelog.Hold(ctx, transaction, actor); err != nil {
+				return err
+			}
+			library, err := prepare(transaction)
+			if err != nil {
+				return err
+			}
+			step, err := begin(ctx, transaction, actor, library)
 			if err != nil {
 				return err
 			}
@@ -130,17 +169,8 @@ func (repository *Repository) step(
 }
 
 // begin locks the people of a library for somebody who belongs to it.
-func begin(ctx context.Context, transaction pgx.Tx, actor changelog.Actor, find, id string) (*step, error) {
-	if !isID(id) {
-		return nil, photolist.ErrNotFound
-	}
-	if err := changelog.Hold(ctx, transaction, actor); err != nil {
-		return nil, err
-	}
-	step := &step{Tx: transaction}
-	if err := step.QueryRow(ctx, find, id).Scan(&step.library); err != nil {
-		return nil, missing(err)
-	}
+func begin(ctx context.Context, transaction pgx.Tx, actor changelog.Actor, library string) (*step, error) {
+	step := &step{Tx: transaction, library: library}
 	if err := lock(ctx, step, step.library); err != nil {
 		return nil, err
 	}
@@ -205,7 +235,8 @@ func (step *step) touch(ctx context.Context, people, faces []string) (err error)
 		return err
 	}
 	rows, _ = step.Query(ctx, `
-		SELECT face_id::text, person_id::text, confirmed, likeness, COALESCE(step_id::text, '') FROM carlina.person_faces
+		SELECT face_id::text, person_id::text, confirmed, likeness, COALESCE(step_id::text, ''),
+			asset_id::text, COALESCE(origin_id::text, ''), again FROM carlina.person_faces
 		WHERE face_id = ANY($1::uuid[]) ORDER BY face_id FOR UPDATE`, faces)
 	if step.before.Faces, err = pgx.CollectRows(rows, pgx.RowToStructByPos[face]); err != nil {
 		return err
@@ -219,7 +250,25 @@ func (step *step) people() []string {
 }
 
 func (step *step) faces() []string {
-	return each(step.before.Faces, func(face face) string { return face.ID })
+	ids := each(step.before.Faces, func(face face) string { return face.ID })
+	ids = append(ids, step.before.AddedMembers...)
+	for _, mark := range step.before.AddedMarks {
+		ids = append(ids, mark.ID)
+	}
+	return ids
+}
+
+// assets are those of the marked faces that a step has added or removed.
+func (step *step) assets() []string { return step.before.assets() }
+
+func (before before) assets() []string {
+	var assets []string
+	for _, mark := range slices.Concat(before.AddedMarks, before.RemovedMarks) {
+		if mark.Asset != "" && !slices.Contains(assets, mark.Asset) {
+			assets = append(assets, mark.Asset)
+		}
+	}
+	return assets
 }
 
 // said reads what is known about the people and faces of the step.
@@ -266,11 +315,12 @@ func (step *step) finish(ctx context.Context) error {
 		}
 	}
 	step.before.People = people
+	peopleTouched := slices.Concat(step.people(), step.before.AddedPeople)
 	for _, change := range []struct {
 		sql       string
 		arguments []any
 	}{
-		{`UPDATE carlina.people SET step_id = $1::uuid WHERE person_id = ANY($2::uuid[])`, []any{step.id, step.people()}},
+		{`UPDATE carlina.people SET step_id = $1::uuid WHERE person_id = ANY($2::uuid[])`, []any{step.id, peopleTouched}},
 		{`UPDATE carlina.person_faces SET step_id = $1::uuid WHERE face_id = ANY($2::uuid[])`, []any{step.id, step.faces()}},
 		{`UPDATE carlina.people_steps SET before = $2 WHERE step_id = $1::uuid`, []any{step.id, step.before}},
 	} {
@@ -304,9 +354,11 @@ func (step *step) settle(ctx context.Context, people []string) error {
 		{`UPDATE carlina.person_faces AS face SET again = counted.again
 			FROM (
 				SELECT face_id, row_number() OVER (PARTITION BY asset_id, person_id ORDER BY face_id) > 1 AS again
-				FROM carlina.person_faces WHERE asset_id IN (SELECT asset_id FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]))
+				FROM carlina.person_faces
+				WHERE asset_id IN (SELECT asset_id FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]))
+				   OR asset_id = ANY($2::uuid[])
 			) AS counted
-			WHERE counted.face_id = face.face_id AND counted.again <> face.again`, []any{step.faces()}},
+			WHERE counted.face_id = face.face_id AND counted.again <> face.again`, []any{step.faces(), step.assets()}},
 		{`DELETE FROM carlina.exemplars AS exemplar USING carlina.person_faces AS face
 			WHERE exemplar.face_id = ANY($1::uuid[]) AND face.face_id = exemplar.face_id AND face.person_id <> exemplar.person_id`, []any{step.faces()}},
 		{`UPDATE carlina.people AS person SET cover_id = NULL
@@ -333,7 +385,25 @@ func (step *step) settle(ctx context.Context, people []string) error {
 func (repository *Repository) Undo(ctx context.Context, actor changelog.Actor, id string) error {
 	_, err := database.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-			step, err := begin(ctx, transaction, actor, ofStep, id)
+			if !isID(id) {
+				return photolist.ErrNotFound
+			}
+			if err := changelog.Hold(ctx, transaction, actor); err != nil {
+				return err
+			}
+			var library string
+			var then before
+			if err := transaction.QueryRow(ctx, `
+				SELECT library_id::text, before FROM carlina.people_steps WHERE step_id = $1::uuid AND user_id = $2::uuid`,
+				id, actor.UserID).Scan(&library, &then); err != nil {
+				return missing(err)
+			}
+			if marked := then.assets(); len(marked) > 0 {
+				if err := lockMarkPhotos(ctx, transaction, marked); err != nil {
+					return err
+				}
+			}
+			step, err := begin(ctx, transaction, actor, library)
 			if err != nil {
 				return err
 			}
@@ -359,15 +429,26 @@ func (step *step) undo(ctx context.Context) error {
 	if _, err := step.Exec(ctx, `SELECT FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]) ORDER BY face_id FOR UPDATE`, step.faces()); err != nil {
 		return err
 	}
+	addedMarks := markedIDs(step.before.AddedMarks)
+	removedMarks := markedIDs(step.before.RemovedMarks)
 	var same bool
 	if err := step.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM carlina.people WHERE person_id = ANY($2::uuid[]) AND step_id = $1::uuid) = cardinality($2::uuid[])
-			AND NOT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = ANY($3::uuid[]) AND step_id IS DISTINCT FROM $1::uuid)`,
-		step.id, each(changed, func(person person) string { return person.ID }), step.faces()).Scan(&same); err != nil {
+			AND (SELECT count(*) FROM carlina.people WHERE person_id = ANY(COALESCE($4::uuid[], '{}'::uuid[])) AND step_id = $1::uuid) = cardinality(COALESCE($4::uuid[], '{}'::uuid[]))
+			AND NOT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = ANY($3::uuid[]) AND step_id IS DISTINCT FROM $1::uuid)
+			AND (SELECT count(*) FROM carlina.person_faces WHERE face_id = ANY(COALESCE($5::uuid[], '{}'::uuid[])) AND step_id = $1::uuid) = cardinality(COALESCE($5::uuid[], '{}'::uuid[]))
+			AND (SELECT count(*) FROM carlina.person_faces WHERE face_id = ANY(COALESCE($6::uuid[], '{}'::uuid[])) AND step_id = $1::uuid) = cardinality(COALESCE($6::uuid[], '{}'::uuid[]))
+			AND (SELECT count(*) FROM carlina.faces WHERE face_id = ANY(COALESCE($7::uuid[], '{}'::uuid[]))) = cardinality(COALESCE($7::uuid[], '{}'::uuid[]))
+			AND NOT EXISTS (SELECT FROM carlina.faces WHERE face_id = ANY(COALESCE($8::uuid[], '{}'::uuid[])))`,
+		step.id, each(changed, func(person person) string { return person.ID }), step.faces(),
+		step.before.AddedPeople, step.before.AddedMembers, addedMarks, addedMarks, removedMarks).Scan(&same); err != nil {
 		return err
 	}
 	if !same {
 		return ErrChangedSince
+	}
+	if err := restoreRemovedMarks(ctx, step); err != nil {
+		return err
 	}
 	for _, person := range step.before.People {
 		if err := step.nameIsFree(ctx, person.Name, person.ID); errors.Is(err, ErrNameTaken) {
@@ -406,6 +487,11 @@ func (step *step) undo(ctx context.Context) error {
 	}{
 		{`UPDATE carlina.person_faces AS face SET person_id = was.person, confirmed = was.confirmed, likeness = was.likeness, step_id = NULLIF(was.step, '')::uuid
 			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, person uuid, confirmed boolean, likeness real, step text) WHERE face.face_id = was.id`, []any{step.before.Faces}},
+		{`INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, likeness, again, step_id)
+			SELECT was.id, was.person, was.asset, NULLIF(was.origin, '')::uuid, was.confirmed, was.likeness, COALESCE(was.again, FALSE), NULLIF(was.step, '')::uuid
+			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, person uuid, asset uuid, origin text, confirmed boolean, likeness real, again boolean, step text)
+			WHERE was.asset IS NOT NULL AND NOT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = was.id)
+			  AND EXISTS (SELECT FROM carlina.faces WHERE face_id = was.id)`, []any{step.before.Faces}},
 		{`DELETE FROM carlina.faces_taken_away AS taken USING jsonb_to_recordset($1::jsonb) AS added (face uuid, person uuid)
 			WHERE taken.face_id = added.face AND taken.person_id = added.person`, []any{step.before.Added.TakenAway}},
 		{`INSERT INTO carlina.faces_taken_away (face_id, person_id)
@@ -429,12 +515,20 @@ func (step *step) undo(ctx context.Context) error {
 	}
 	var decided bool // Somebody may have given a name to a face that is about to leave.
 	if err := step.QueryRow(ctx, `
-		SELECT EXISTS (SELECT FROM carlina.people AS person WHERE person_id = ANY($1::uuid[]) AND (name <> '' OR hidden)
-			AND NOT EXISTS (SELECT FROM carlina.person_faces AS face WHERE face.person_id = person.person_id))`, holders).Scan(&decided); err != nil {
+		SELECT EXISTS (SELECT FROM carlina.people AS person WHERE person_id = ANY($1::uuid[])
+			AND NOT person_id = ANY(COALESCE($2::uuid[], '{}'::uuid[])) AND (name <> '' OR hidden)
+			AND NOT EXISTS (SELECT FROM carlina.person_faces AS face WHERE face.person_id = person.person_id))`,
+		holders, step.before.AddedPeople).Scan(&decided); err != nil {
 		return err
 	}
 	if decided {
 		return ErrChangedSince
+	}
+	if err := deleteAddedFaces(ctx, step); err != nil {
+		return err
+	}
+	if err := requeueRestoredMarks(ctx, step); err != nil {
+		return err
 	}
 	for _, face := range step.before.Faces {
 		step.waiting = append(step.waiting, face.Person)
@@ -469,7 +563,7 @@ func without[T comparable](list, other []T) []T {
 // failed adds what was going on to an error, but not to one that is an answer.
 func failed(what string, err error) error {
 	var wrong photolist.InputError
-	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, access.ErrSignedOut, changelog.ErrEnded} {
+	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, ErrFacesOff, ErrSomebodyThere, ErrFoundByGallery, access.ErrSignedOut, changelog.ErrEnded} {
 		if errors.Is(err, answer) {
 			return err
 		}

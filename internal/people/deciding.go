@@ -23,6 +23,12 @@ var (
 	ErrNameTaken = errors.New("somebody else has this name")
 	// ErrChangedSince says that a step cannot be taken back.
 	ErrChangedSince = errors.New("this cannot be taken back, because it has been changed since")
+	// ErrFacesOff says that the gallery does not look for faces now.
+	ErrFacesOff = errors.New("the search for faces is switched off")
+	// ErrSomebodyThere says that somebody with a name already has a face in this place.
+	ErrSomebodyThere = errors.New("somebody with a name is there already")
+	// ErrFoundByGallery says that a face was found by the gallery and cannot be deleted as a mark.
+	ErrFoundByGallery = errors.New("this face was found by the gallery")
 )
 
 const maximumName = 120

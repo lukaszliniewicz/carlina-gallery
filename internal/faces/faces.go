@@ -44,7 +44,8 @@ var (
 		LEFT JOIN (
 			SELECT DISTINCT face.revision_id
 			FROM carlina.faces AS face CROSS JOIN unnest($2::text[]) AS wanted (model)
-			WHERE NOT EXISTS (
+			WHERE (NOT face.by_hand OR face.landmarks IS NOT NULL)
+			  AND NOT EXISTS (
 				SELECT FROM carlina.face_vectors AS vector WHERE vector.face_id = face.face_id AND vector.model = wanted.model)
 		) AS undescribed ON undescribed.revision_id = asset.current_revision_id
 		WHERE asset.state = 'active' AND revision.state = 'ready'
@@ -222,7 +223,7 @@ func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 	if err := backlog.Forget(ctx, transaction, assetIDs); err != nil {
 		return fmt.Errorf("forget failed searches for faces: %w", err)
 	}
-	memory, err := remove(ctx, transaction, assetIDs)
+	memory, err := remove(ctx, transaction, assetIDs, false)
 	if err != nil {
 		return err
 	}
@@ -232,7 +233,7 @@ func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 // replace keeps what was found in a photo instead of the faces that it had. A face
 // in the same place belongs to the same person.
 func replace(ctx context.Context, transaction pgx.Tx, work previews.Work, found []Face) error {
-	memory, err := remove(ctx, transaction, []string{work.AssetID})
+	memory, err := remove(ctx, transaction, []string{work.AssetID}, true)
 	if err != nil {
 		return err
 	}
@@ -242,13 +243,16 @@ func replace(ctx context.Context, transaction pgx.Tx, work previews.Work, found 
 	return memory.GiveBack(ctx, transaction, work.RevisionID)
 }
 
-func remove(ctx context.Context, transaction pgx.Tx, assetIDs []string) (people.Memory, error) {
+func remove(ctx context.Context, transaction pgx.Tx, assetIDs []string, keepMarks bool) (people.Memory, error) {
 	memory, err := people.Remember(ctx, transaction, assetIDs)
 	if err != nil {
 		return memory, err
 	}
-	err = files.Remove(ctx, transaction, `revision_id IN (
-		SELECT revision_id FROM carlina.face_searches WHERE asset_id = ANY($1::uuid[]))`, assetIDs)
+	condition := `revision_id IN (SELECT revision_id FROM carlina.asset_revisions WHERE asset_id = ANY($1::uuid[]))`
+	if keepMarks {
+		condition = `NOT by_hand AND ` + condition
+	}
+	err = files.Remove(ctx, transaction, condition, assetIDs)
 	if err == nil {
 		_, err = transaction.Exec(ctx, `DELETE FROM carlina.face_searches WHERE asset_id = ANY($1::uuid[])`, assetIDs)
 	}

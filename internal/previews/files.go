@@ -82,6 +82,6 @@ func (files Files) Remove(ctx context.Context, transaction pgx.Tx, condition str
 			DELETE FROM `+files.Table+` WHERE `+condition+` RETURNING store_id, `+files.Key()+` AS object_key
 		)
 		INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
-		SELECT store_id, object_key, statement_timestamp() + interval '7 days' FROM removed`, arguments...)
+		SELECT store_id, object_key, statement_timestamp() + interval '7 days' FROM removed WHERE store_id IS NOT NULL`, arguments...)
 	return err
 }

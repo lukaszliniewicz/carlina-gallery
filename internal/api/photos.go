@@ -194,6 +194,12 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusForbidden, "not_for_programs", errOnlyPeople.Error())
 	case errors.Is(err, people.ErrNameTaken):
 		writeError(writer, request, http.StatusConflict, "name_taken", people.ErrNameTaken.Error())
+	case errors.Is(err, people.ErrFacesOff):
+		writeError(writer, request, http.StatusConflict, "faces_off", people.ErrFacesOff.Error())
+	case errors.Is(err, people.ErrSomebodyThere):
+		writeError(writer, request, http.StatusConflict, "somebody_there", people.ErrSomebodyThere.Error())
+	case errors.Is(err, people.ErrFoundByGallery):
+		writeError(writer, request, http.StatusConflict, "found_by_gallery", people.ErrFoundByGallery.Error())
 	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, people.ErrNotAllowed), errors.Is(err, errOnlyLooks), errors.Is(err, tags.ErrAccessDenied):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:
