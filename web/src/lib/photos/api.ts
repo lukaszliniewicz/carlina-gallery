@@ -38,8 +38,11 @@ export type Month = {
 /** Which photos are wanted. Nothing means all of them. The server explains the conditions. */
 export type Selection = { [condition: string]: unknown };
 
-/** `album` is the order that somebody has given to the photos of an album. It has no months. */
-export type Sort = 'taken' | 'added' | 'trashed' | 'album';
+/**
+ * `album` is the order that somebody has given to the photos of an album, and `meaning` begins with those that fit best.
+ * These two have no months.
+ */
+export type Sort = 'taken' | 'added' | 'trashed' | 'album' | 'meaning';
 
 export type Question = {
   selection?: Selection;
@@ -50,8 +53,10 @@ export type Question = {
 
 /** Stands for the photos without a date. */
 export const undated = 'none';
-/** Stands for all photos of an album that somebody has put in order. */
-export const byHand = 'all';
+/** Stands for all photos of a list that has no months. */
+export const whole = 'all';
+
+export const withoutMonths = ({ sort }: Question) => sort === 'album' || sort === 'meaning';
 
 function address(path: string, { selection, sort }: Question, more: Record<string, string> = {}) {
   const query = new URLSearchParams(more);
@@ -69,7 +74,7 @@ export async function months(question: Question, signal?: AbortSignal): Promise<
   const all = found.undated.photos ? [...dated, { month: undated, days: 1, ...found.undated }] : dated;
   if (question.sort !== 'album' || !all.length) return all;
   const sum = (count: (month: Month) => number) => all.reduce((total, month) => total + count(month), 0);
-  return [{ month: byHand, days: 1, photos: sum(({ photos }) => photos), width: sum(({ width }) => width) }];
+  return [{ month: whole, days: 1, photos: sum(({ photos }) => photos), width: sum(({ width }) => width) }];
 }
 
 export async function photosOfMonth(question: Question, month: string, signal?: AbortSignal): Promise<Photo[]> {
@@ -77,7 +82,7 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
   let after = '';
   do {
     const page = await ask<{ photos: Photo[]; next: string | null }>(
-      address('/api/v1/photos', question, { ...(month === byHand ? {} : { month }), limit: '500', ...(after ? { after } : {}) }), { signal }
+      address('/api/v1/photos', question, { ...(month === whole ? {} : { month }), limit: '500', ...(after ? { after } : {}) }), { signal }
     );
     photos.push(...page.photos);
     after = page.next ?? '';
@@ -90,7 +95,7 @@ export type Details = {
   photo: Photo;
   /** Where the date comes from. */
   taken_from?: string;
-  location?: { latitude: number; longitude: number; from: string };
+  location?: { latitude: number; longitude: number; from: string; /** The number of the place in the list of places */ place?: number };
   camera?: {
     make?: string;
     model?: string;
@@ -109,7 +114,7 @@ export type Details = {
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
   added_by?: string;
-  may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean };
+  may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean; /** There are others that look like it. */ like?: boolean };
 };
 
 export const detailsOf = (id: string, signal?: AbortSignal) =>
@@ -117,7 +122,7 @@ export const detailsOf = (id: string, signal?: AbortSignal) =>
 
 /** The day under which a list has a photo, empty for one without a date. */
 export const dayOf = (photo: Photo, { sort }: Question) =>
-  (sort === 'album' ? undefined : sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
+  (withoutMonths({ sort }) ? undefined : sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
 
 export const monthOf = (photo: Photo, question: Question) =>
-  question.sort === 'album' ? byHand : dayOf(photo, question).slice(0, 7) || undated;
+  withoutMonths(question) ? whole : dayOf(photo, question).slice(0, 7) || undated;

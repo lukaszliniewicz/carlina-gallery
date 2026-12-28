@@ -79,4 +79,17 @@ describe('search', () => {
     expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's' }, { tag: 'gone' }] });
     expect(addressOf('/photos', [])).toBe('/photos');
   });
+
+  it('finds photos by what they show', async () => {
+    const user = userEvent.setup();
+    fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [{ kind: 'meaning', label: 'two boats', condition: { meaning: 'two boats' } }] } });
+    render(Search);
+    await user.type(screen.getByRole('combobox'), 'two boats');
+    await user.click(await screen.findByRole('option', { name: 'Photos that show “two boats”' }));
+    expect(goto).toHaveBeenLastCalledWith('/photos?meaning=two+boats');
+    expect(questionIn('?meaning=two+boats&tag=t')).toEqual({
+      selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't' }] }, sort: 'meaning'
+    });
+    expect(pageOf('?like=p')).toBe('/photos?like=p');
+  });
 });

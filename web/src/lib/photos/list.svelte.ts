@@ -1,6 +1,7 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { monthOf, months, photosOfMonth, undated, type Month, type Photo, type Question } from './api';
+import { monthOf, months, photosOfMonth, undated, whole, type Month, type Photo, type Question } from './api';
 import { applied, type Change } from './changes';
+import { proportion } from './wall';
 
 /** One or several months that are loaded and laid out together, so that months with few photos do not leave gaps. */
 export type Block = Omit<Month, 'month'> & { key: string; months: Month[] };
@@ -67,6 +68,7 @@ export class PhotoList {
    */
   async refresh(again: string[] = []) {
     try {
+      if (this.question.sort === 'meaning') return await this.best();
       const now = await months(this.question);
       const known = (this.months ?? []).map((month) => JSON.stringify(month));
       const same = now.filter((month) => !again.includes(month.month) && known.includes(JSON.stringify(month)));
@@ -87,6 +89,15 @@ export class PhotoList {
     } catch {
       this.problem = true;
     }
+  }
+
+  /** The photos that fit best come in one answer, which also says how many there are. */
+  private async best() {
+    const photos = await photosOfMonth(this.question, whole);
+    this.loaded.set(whole, photos);
+    const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
+    this.months = photos.length ? [{ month: whole, photos: photos.length, days: 1, width }] : [];
+    this.problem = false;
   }
 
   /** Shows what has happened to photos, and returns the months they were in. */

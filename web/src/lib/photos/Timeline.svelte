@@ -7,7 +7,7 @@
   import { page } from '$app/state';
   import { tick, untrack } from 'svelte';
   import { anchorAt, arrange, between, find, isLoaded, monthAt, spans, topOf, type Anchor, type Place } from './places';
-  import { dayOf, monthOf, type Photo } from './api';
+  import { dayOf, monthOf, withoutMonths, type Photo } from './api';
   import type { Chosen } from './chosen.svelte';
   import { dayName } from './dates';
   import type { PhotoList } from './list.svelte';
@@ -39,7 +39,7 @@
   let bar = 0;
 
   // An order by hand has no days, so it needs no room for them.
-  const withDays = $derived(list.question.sort !== 'album');
+  const withDays = $derived(!withoutMonths(list.question));
   const frame = $derived({ ...frameFor(width), ...(withDays ? {} : { head: 0 }) });
   const places = $derived(width ? arrange(list, frame, dateOf) : []);
   const height = $derived((places.at(-1)?.top ?? 0) + (places.at(-1)?.height ?? 0));

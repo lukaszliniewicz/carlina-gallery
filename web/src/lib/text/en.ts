@@ -88,6 +88,16 @@ export const en = {
     description: 'Description by AI'
   },
 
+  /** What a model has found in a photo */
+  seen: {
+    landmarks: 'Landmarks',
+    remove: 'Remove',
+    removeName: (name: string) => `Remove ${name}`,
+    text: 'Text in the photo',
+    changeText: 'Change the text in the photo',
+    by: (model: string, day: string) => `${model}, ${day}`
+  },
+
   account: {
     menu: 'Your account',
     settings: 'Settings',
@@ -333,6 +343,8 @@ export const en = {
     placeholder: 'Places, tags, dates, folders',
     found: 'Suggestions',
     words: (text: string) => `Everything with “${text}”`,
+    showing: (text: string) => `Photos that show “${text}”`,
+    similar: 'Similar photos',
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',
@@ -406,6 +418,22 @@ export const en = {
       read_only: (photos: string) => `${photos} stayed where they are, because the gallery may only read that folder.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
     }
+  },
+
+  /** Photos on their way to the trash or back */
+  moves: {
+    title: 'What became of moved photos',
+    pending: (photos: number) => (photos === 1 ? '1 photo is still being moved.' : `${photos.toLocaleString('en-GB')} photos are still being moved.`),
+    problems: (photos: number) => `${count(photos)} could not be moved`,
+    outcome: { trash: 'It is not in the trash.', restore: 'It is still in the trash.' },
+    reasons: {
+      refused: 'Nextcloud refused. The file may have changed, or you may not have the permission.',
+      busy: 'Its file was in use in Nextcloud.',
+      not_allowed: 'The gallery can no longer reach its folder.',
+      unknown: 'The gallery could not find out what became of its file. The photo appears again as soon as the gallery finds it.',
+      failed: 'Something went wrong on the way.'
+    },
+    all: (photos: number) => `Show all ${photos}`
   },
 
   albums: {

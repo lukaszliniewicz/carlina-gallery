@@ -26,14 +26,14 @@
 
   const folded = (words: string) => words.normalize('NFD').replace(/\p{Mn}/gu, '').toLowerCase();
   // Until the answer for these words has come, the last one helps as far as it fits.
-  const fitting = $derived((answer?.suggestions ?? []).filter(({ label }) => answer?.text === wanted || folded(label).includes(folded(wanted))));
+  const fitting = $derived((answer?.suggestions ?? []).filter(({ kind, label }) => answer?.text === wanted || (kind !== 'meaning' && folded(label).includes(folded(wanted)))));
   const choices = $derived<Choice[]>([
     ...(wanted ? [{ icon: 'search', label: t.search.words(wanted), go: more(['words', wanted]) } satisfies Choice] : []),
     ...fitting.flatMap((suggestion): Choice[] => {
       const { kind, label, photos, condition } = suggestion;
       if (kind === 'album') return [{ icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ icon: icons[found[0]], label, photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
+      return found ? [{ icon: icons[found[0]], label: kind === 'meaning' ? t.search.showing(label) : label, photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
     }),
     ...names.filter((name) => wanted && folded(t.search.named[name]).includes(folded(wanted)))
       .map((name): Choice => ({ icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))

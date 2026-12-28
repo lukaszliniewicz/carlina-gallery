@@ -10,8 +10,11 @@ export function questionIn(search: string): Question {
   // Only what is directly in the folder. The label for a folder has what is below it as well.
   const inside = query.get('inside');
   if (inside) return { selection: { folder: inside } };
-  const all = [...(query.has('favourites') ? [{ favourite: 'mine' }] : []), ...conditionsIn(search).map(selectionOf)];
-  return all.length ? { selection: all.length > 1 ? { all } : all[0] } : {};
+  const conditions = conditionsIn(search);
+  const all = [...(query.has('favourites') ? [{ favourite: 'mine' }] : []), ...conditions.map(selectionOf)];
+  if (!all.length) return {};
+  const best = conditions.some(([kind]) => kind === 'meaning' || kind === 'like');
+  return { selection: all.length > 1 ? { all } : all[0], ...(best && { sort: 'meaning' }) };
 }
 
 /** The page with these photos. */

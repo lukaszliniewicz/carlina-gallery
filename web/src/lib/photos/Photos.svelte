@@ -99,7 +99,8 @@
   // New photos appear by themselves, sooner while there are none at all.
   $effect(() => {
     const again = setInterval(() => {
-      if (document.visibilityState === 'visible') void list.refresh();
+      // Asking again what fits best is work for a model, and the answer would be the same.
+      if (document.visibilityState === 'visible' && (question.sort !== 'meaning' || list.problem)) void list.refresh();
     }, empty || list.problem ? 10_000 : 60_000);
     return () => clearInterval(again);
   });

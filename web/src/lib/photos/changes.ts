@@ -59,7 +59,8 @@ export const archive = (which: Which) =>
   ask<{ address: string }>('/api/v1/photos/archive', { method: 'POST', body: which });
 
 export type Suggestion = {
-  kind: 'place' | 'tag' | 'date' | 'camera' | 'person' | 'folder' | 'album';
+  /** `meaning` is the text itself, for photos that show it. It comes where the gallery can search for that. */
+  kind: 'place' | 'tag' | 'date' | 'camera' | 'person' | 'folder' | 'album' | 'meaning';
   label: string;
   condition: Selection;
   photos?: number;
@@ -85,3 +86,11 @@ export function applied(photo: Photo, change: Change, { selection }: Question): 
   if ('rating' in change) return { ...photo, rating: change.rating ?? undefined };
   return photo;
 }
+
+/** What this person has moved to the trash or back, as far as it is not simply done. */
+export type Moves = {
+  pending: number;
+  problems: { photo: Photo; tried: 'trash' | 'restore'; reason: 'refused' | 'busy' | 'not_allowed' | 'unknown' | 'failed'; at: string }[];
+};
+
+export const moves = (signal?: AbortSignal) => ask<Moves>('/api/v1/photos/trash/problems', { signal });
