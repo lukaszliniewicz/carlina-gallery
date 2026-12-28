@@ -25,7 +25,8 @@
     onask: (question: Question) => void;
     /** Somebody is in the photo whom the gallery has not found. */
     onmark: () => void;
-    onchange: (change: Change) => Promise<void>;
+    /** Whether that has worked */
+    onchange: (change: Change) => Promise<boolean>;
   } = $props();
 
   let answer = $state.raw<Details>();
@@ -38,6 +39,7 @@
   const memberships = $derived(session.current?.memberships ?? []);
   const library = $derived(memberships.length > 1 ? memberships.find(({ library_id }) => library_id === photo.library) : undefined);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
+  const camera = $derived(details?.camera ? cameraName(details.camera) : '');
 
   /** Another number means that somebody here has got a name or lost one. */
   let names = $state(0);
@@ -53,9 +55,11 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    const text = draft?.text.trim() ?? '';
-    if (text !== (details?.caption ?? '')) await onchange({ caption: text });
-    draft = undefined;
+    const written = draft;
+    const text = written?.text.trim() ?? '';
+    // What somebody has written stays there if it could not be saved, and so does what they write about the next photo.
+    if (text !== (details?.caption ?? '') && !(await onchange({ caption: text }))) return;
+    if (draft === written) draft = undefined;
   }
 
   $effect(() => {
@@ -119,9 +123,9 @@
     {#if details?.camera}
       <div>
         <dt><Icon name="camera" /><span class="sr-only">{t.photo.camera}</span></dt>
-        <dd>{#if details.camera.model}<a href={alike('camera', details.camera.model)}>{cameraName(details.camera)}</a>{:else}{settings}{/if}</dd>
+        <dd>{#if details.camera.model}<a href={alike('camera', details.camera.model)}>{camera}</a>{:else}{camera || settings}{/if}</dd>
         {#if details.camera.lens}<dd>{details.camera.lens}</dd>{/if}
-        {#if settings && details.camera.model}<dd>{settings}</dd>{/if}
+        {#if settings && camera}<dd>{settings}</dd>{/if}
       </div>
     {/if}
     <div>
