@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { APIError, listConnectors, type AuthenticatedSession, type ConnectorAccount } from './auth';
+  import { everything, isSame, mostFolders, rulesFrom, type Choice } from './folder-choice';
   import FolderPicker from './FolderPicker.svelte';
+  import FolderTree from './FolderTree.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
   import { t } from './text';
@@ -26,6 +28,11 @@
   let libraryID = $state('');
   /** The folder that is open in the list, once it is there. */
   let path = $state('');
+  /** Where the list of folders begins after somebody has looked into the chosen one. */
+  let begin = $state('');
+  /** What of the chosen folder comes in, once somebody wants to leave something out. */
+  let choice = $state.raw<Choice>();
+  let form = $state<HTMLFormElement>();
 
   const id = $props.id();
   const administrator = $derived(auth.user.system_role === 'admin');
@@ -36,9 +43,13 @@
   const chosen = $derived(origins.some(({ key }) => key === origin) ? origin : (origins[0]?.key ?? ''));
   const onServer = $derived(chosen.startsWith('server '));
   const chosenID = $derived(chosen.slice(chosen.indexOf(' ') + 1));
+  const where = $derived(onServer ? { server: chosenID } : { account: chosenID });
   const libraries = $derived(auth.memberships.filter(({ role }) => role === 'owner' || role === 'manager' || (role === 'contributor' && !onServer)));
   const chosenLibrary = $derived(libraries.some(({ library_id }) => library_id === libraryID) ? libraryID : (libraries[0]?.library_id ?? ''));
   const mayAdd = $derived(auth.memberships.some(({ role }) => role !== 'viewer'));
+
+  const place = $derived(path === '/' ? (origins.find(({ key }) => key === chosen)?.name ?? '') : path.slice(path.lastIndexOf('/') + 1));
+  const empty = $derived(!!choice && !choice.all && ![...choice.folders.values()].some(Boolean));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let left = false;
@@ -84,22 +95,41 @@
       connectorOwned: source.kind === 'local_readonly' || connectors.some((account) => account.id === source.connector_account_id)
     });
 
+  function startAgain(from = '') {
+    begin = from;
+    choice = undefined;
+    saveProblem = '';
+  }
+
+  async function leaveOut(wanted: boolean) {
+    startAgain(path);
+    if (wanted) choice = everything;
+    await tick();
+    form?.querySelector<HTMLElement>(wanted ? '.tree input' : '.everything button')?.focus();
+  }
+
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || !path || !chosenLibrary) return;
+    if (saving || !path || !chosenLibrary || empty) return;
+    if (choice && choice.folders.size > mostFolders) {
+      saveProblem = t.folderChoice.tooManyFolders;
+      return;
+    }
+    const selection = choice && !isSame(choice, everything) ? rulesFrom(choice) : undefined;
     saving = true;
     saveProblem = '';
     try {
       const result = await createSource(
         onServer
-          ? { kind: 'local_readonly', library_id: chosenLibrary, root_id: chosenID, root_path: path }
-          : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: path },
+          ? { kind: 'local_readonly', library_id: chosenLibrary, root_id: chosenID, root_path: path, selection }
+          : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: path, selection },
         auth.csrf_token
       );
       const source = result.grant ?? result.binding;
       sources = [source, ...(sources ?? []).filter((one) => one.id !== source.id)];
       problem = '';
       adding = false;
+      startAgain();
       if (onfirst) onfirst();
       else void refresh();
     } catch (error) {
@@ -125,17 +155,28 @@
   {/if}
 
   {#if adding && origins.length > 0}
-    <form class="settings-form" onsubmit={add} aria-label={t.sources.add}>
+    <form class="settings-form" bind:this={form} onsubmit={add} aria-label={t.sources.add}>
       <fieldset disabled={saving}>
         {#if origins.length > 1}
           <div class="field">
             <label for={`${id}-origin`}>{t.sources.where}</label>
-            <select id={`${id}-origin`} value={chosen} onchange={(event) => { origin = event.currentTarget.value; }}>
+            <select id={`${id}-origin`} value={chosen} onchange={(event) => { origin = event.currentTarget.value; startAgain(); }}>
               {#each origins as entry (entry.key)}<option value={entry.key}>{entry.name}</option>{/each}
             </select>
           </div>
         {/if}
-        <FolderPicker origin={onServer ? { server: chosenID } : { account: chosenID }} start={onServer ? '/' : '/Photos'} csrfToken={auth.csrf_token} bind:path />
+        {#if choice}
+          <div class="folders">
+            <p class="hint">{t.folderChoice.help.gallery}</p>
+            <FolderTree origin={where} root={path} name={place} csrfToken={auth.csrf_token} bind:choice={() => choice ?? everything, (next) => { choice = next; }} />
+            <button class="text-action" type="button" onclick={() => leaveOut(false)}>{t.sources.another}</button>
+          </div>
+        {:else}
+          <div class="folders">
+            <FolderPicker origin={where} start={begin || (onServer ? '/' : '/Photos')} csrfToken={auth.csrf_token} bind:path />
+            <p class="hint everything">{t.sources.everything} <button class="text-action" type="button" disabled={!path} onclick={() => leaveOut(true)}>{t.sources.leaveOut}</button></p>
+          </div>
+        {/if}
         {#if libraries.length > 1}
           <div class="field">
             <label for={`${id}-library`}>{t.sources.whose}</label>
@@ -145,8 +186,8 @@
           </div>
         {/if}
         <div class="actions">
-          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary}>{path && path !== '/' ? t.sources.addThis(path.slice(path.lastIndexOf('/') + 1)) : t.sources.addAll}</button>
-          <button class="quiet-action" type="button" onclick={() => { adding = false; saveProblem = ''; }}>{t.common.cancel}</button>
+          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary || empty}>{choice ? t.sources.addTicked : path && path !== '/' ? t.sources.addThis(place) : t.sources.addAll}</button>
+          <button class="quiet-action" type="button" onclick={() => { adding = false; startAgain(); }}>{t.common.cancel}</button>
         </div>
       </fieldset>
       {#if saveProblem}<p class="form-message error" role="alert">{saveProblem}</p>{/if}
@@ -190,6 +231,21 @@
 
   .hint {
     color: var(--quiet);
+  }
+
+  .folders {
+    display: grid;
+    gap: 10px;
+    justify-items: start;
+  }
+
+  .folders > button {
+    min-height: 44px;
+  }
+
+  .folders > :global(.picker),
+  .folders > :global(.tree) {
+    width: 100%;
   }
 
   form {

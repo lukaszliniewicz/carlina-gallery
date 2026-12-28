@@ -123,7 +123,7 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 		kind := strings.TrimSpace(body.Kind)
 		if kind == "local_readonly" {
 			result, err = dependencies.Sources.CreateLocalBinding(request.Context(), session,
-				source.CreateLocalBindingInput{LibraryID: body.LibraryID, RootID: body.RootID, RootPath: body.RootPath}, requestID(request))
+				source.CreateLocalBindingInput{LibraryID: body.LibraryID, RootID: body.RootID, RootPath: body.RootPath, Selection: body.Selection}, requestID(request))
 		} else if kind != "" && kind != "nextcloud_dav" {
 			err = source.ErrInvalidInput
 		} else {

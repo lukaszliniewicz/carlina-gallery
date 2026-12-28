@@ -80,6 +80,8 @@ type CreateGrantInput struct {
 	RootPath           string `json:"root_path"`
 	Kind               string `json:"kind,omitempty"`
 	RootID             string `json:"root_id,omitempty"`
+	// Selection says what of the new folder comes in. Without it, everything does.
+	Selection *SelectionDefinition `json:"selection,omitempty"`
 }
 
 type CreateGrantResult struct {
@@ -91,6 +93,8 @@ type CreateLocalBindingInput struct {
 	LibraryID string `json:"library_id"`
 	RootID    string `json:"root_id"`
 	RootPath  string `json:"root_path"`
+	// Selection says what of the new folder comes in. Without it, everything does.
+	Selection *SelectionDefinition `json:"selection,omitempty"`
 	// folderIdentity is what the folder was when it was chosen.
 	folderIdentity string
 }

@@ -21,6 +21,10 @@ export const settingsTexts = {
     whose: 'Which library do they belong to?',
     addThis: (folder: string) => `Add “${folder}”`,
     addAll: 'Add all of it',
+    addTicked: 'Add what is ticked',
+    everything: 'Everything in it comes in, new folders too.',
+    leaveOut: 'Leave folders out',
+    another: 'Choose another folder',
     problems: {
       source_conflict: 'This folder, or one above or below it, is already in the gallery.',
       source_forbidden: 'You may not add this folder to the library.',

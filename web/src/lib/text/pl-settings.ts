@@ -20,6 +20,10 @@ export const polishSettingsTexts: typeof settingsTexts = {
     whose: 'Do której biblioteki należą?',
     addThis: (folder) => `Dodaj „${folder}”`,
     addAll: 'Dodaj wszystko',
+    addTicked: 'Dodaj zaznaczone',
+    everything: 'Trafi tu wszystko, co w nim jest, także nowe foldery.',
+    leaveOut: 'Pomiń niektóre foldery',
+    another: 'Wybierz inny folder',
     problems: {
       source_conflict: 'Ten folder albo folder nad nim lub pod nim jest już w galerii.',
       source_forbidden: 'Nie możesz dodać tego folderu do tej biblioteki.',

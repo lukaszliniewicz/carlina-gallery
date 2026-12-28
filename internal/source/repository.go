@@ -193,6 +193,9 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 			bindingID, requestID, map[string]any{"kind": "local_readonly", "root_id": input.RootID}); err != nil {
 			return CreateBindingResult{}, err
 		}
+		if err := repository.selectFromNew(ctx, transaction, session, bindingID, input.Selection, requestID); err != nil {
+			return CreateBindingResult{}, err
+		}
 	}
 	binding, err := queryBinding(ctx, transaction, bindingID)
 	if err != nil {
@@ -390,6 +393,9 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 	if created {
 		if err := insertAudit(ctx, transaction, session, input.LibraryID, "source.grant_created", "source_grant",
 			grantID, requestID, map[string]any{"root_path": input.RootPath, "connector_account_id": input.ConnectorAccountID}); err != nil {
+			return CreateGrantResult{}, err
+		}
+		if err := repository.selectFromNew(ctx, transaction, session, grantID, input.Selection, requestID); err != nil {
 			return CreateGrantResult{}, err
 		}
 	}
@@ -774,15 +780,24 @@ func (repository *Repository) createSelectionPolicy(ctx context.Context, session
 	if err != nil {
 		return CreateSelectionPolicyResult{}, err
 	}
-	policy, found, err := findSelectionPolicyByDigest(ctx, transaction, authorization.SourceBindingID, compiled.Digest())
+	result, err := saveSelectionPolicy(ctx, transaction, session, authorization, compiled, requestID)
 	if err != nil {
 		return CreateSelectionPolicyResult{}, err
 	}
-	if found {
-		if err := transaction.Commit(ctx); err != nil {
-			return CreateSelectionPolicyResult{}, fmt.Errorf("commit source selection idempotency lookup: %w", err)
-		}
-		return CreateSelectionPolicyResult{Policy: policy, Created: false}, nil
+	if err := transaction.Commit(ctx); err != nil {
+		return CreateSelectionPolicyResult{}, fmt.Errorf("commit source selection creation: %w", err)
+	}
+	return result, nil
+}
+
+// saveSelectionPolicy stores rules that are not in effect yet. The same rules are
+// stored only once.
+func saveSelectionPolicy(ctx context.Context, transaction pgx.Tx, session identity.Session,
+	authorization selectionAuthorization, compiled *CompiledSelection, requestID string,
+) (CreateSelectionPolicyResult, error) {
+	policy, found, err := findSelectionPolicyByDigest(ctx, transaction, authorization.SourceBindingID, compiled.Digest())
+	if err != nil || found {
+		return CreateSelectionPolicyResult{Policy: policy}, err
 	}
 	var version int
 	if err := transaction.QueryRow(ctx, `
@@ -825,10 +840,48 @@ func (repository *Repository) createSelectionPolicy(ctx context.Context, session
 		map[string]any{"version": policy.Version, "digest": policy.Digest, "rule_count": len(policy.Rules)}); err != nil {
 		return CreateSelectionPolicyResult{}, err
 	}
-	if err := transaction.Commit(ctx); err != nil {
-		return CreateSelectionPolicyResult{}, fmt.Errorf("commit source selection creation: %w", err)
-	}
 	return CreateSelectionPolicyResult{Policy: policy, Created: true}, nil
+}
+
+// selectFromNew puts the rules of a source into effect in the transaction that adds
+// it, so that no scan sees the source without them.
+func (repository *Repository) selectFromNew(ctx context.Context, transaction pgx.Tx, session identity.Session,
+	sourceID string, wanted *SelectionDefinition, requestID string,
+) error {
+	if wanted == nil {
+		return nil
+	}
+	definition, err := normalizeSelectionDefinition(*wanted)
+	if err != nil {
+		return err
+	}
+	compiled, err := CompileSelection(definition)
+	if err != nil {
+		return err
+	}
+	if requestID, err = normalizeSelectionRequestID(requestID); err != nil {
+		return err
+	}
+	authorization, err := repository.lockProcessingSelection(ctx, transaction, session, sourceID)
+	if err != nil {
+		return err
+	}
+	saved, err := saveSelectionPolicy(ctx, transaction, session, authorization, compiled, requestID)
+	if err != nil || saved.Policy.ID == authorization.ActivePolicyID {
+		return err
+	}
+	// A source that is connected again can hold more photos than fit into one
+	// transaction. Then this goes on in the background.
+	pending, err := repository.startSelectionActivationIfNeeded(ctx, transaction, session, authorization, saved.Policy, requestID)
+	if err != nil || pending != nil {
+		return err
+	}
+	var evaluation SelectionEvaluation
+	if err := repository.activateSelectionDecisions(ctx, transaction, authorization, saved.Policy, compiled, &evaluation); err != nil {
+		return err
+	}
+	_, err = repository.flipSelectionAuthority(ctx, transaction, session, authorization, saved.Policy, requestID, evaluation)
+	return err
 }
 
 func (repository *Repository) previewSelection(ctx context.Context, session identity.Session,

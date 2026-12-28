@@ -929,6 +929,67 @@ func TestASourceThatIsConnectedAgain(t *testing.T) {
 	g.wantPhotos(t, map[string]string{"cloud:folder/a.jpg": "a"})
 }
 
+// Somebody says what stays out while they add a folder. Nothing of that is ever
+// imported, not even for a moment.
+func TestAFolderThatIsAddedWithRules(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		g.save(t, where+"new/a.jpg", "a", 0)
+		g.save(t, where+"new/camera/b.jpg", "b", 0)
+		sourceID := g.server
+		if where != "" {
+			sourceID = g.nextcloud
+		}
+		if err := g.sources.RevokeBinding(t.Context(), g.session, sourceID, "test"); err != nil {
+			t.Fatal(err)
+		}
+		add := func(rules ...source.SelectionRule) error {
+			selection := &source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: "sensitive", Rules: rules}
+			if where == "" {
+				_, err := g.sources.CreateLocalBinding(t.Context(), g.session, source.CreateLocalBindingInput{
+					LibraryID: g.library, RootID: "photos", RootPath: "/new", Selection: selection}, "test")
+				return err
+			}
+			_, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+				ConnectorAccountID: g.account, LibraryID: g.library, RootPath: cloudFolder + "/new", Selection: selection}, "test")
+			return err
+		}
+		if err := add(source.SelectionRule{Action: source.SelectionExclude, Matcher: "regex", Pattern: "("}); !errors.Is(err, source.ErrInvalidInput) {
+			t.Fatalf("a rule that makes no sense was answered with %v", err)
+		}
+		if added := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE state = 'active'`); added != 1 {
+			t.Fatal("the folder was added without its rules")
+		}
+		if err := add(source.SelectionRule{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/camera"}); err != nil {
+			t.Fatal(err)
+		}
+		g.work(t)
+		g.wantPhotos(t, map[string]string{where + "new/a.jpg": "a"})
+		if imported := number(t, g, `SELECT count(*) FROM carlina.assets`); imported != 1 {
+			t.Fatalf("%d photos were imported", imported)
+		}
+	})
+}
+
+// The rules also hold for photos that are known from before.
+func TestAFolderThatIsConnectedAgainWithRules(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.save(t, "cloud:camera/b.jpg", "b", 0)
+	g.work(t)
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+		ConnectorAccountID: g.account, LibraryID: g.library, RootPath: cloudFolder,
+		Selection: &source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: "sensitive",
+			Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/camera"}}},
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a"})
+}
+
 // Somebody else can use a Nextcloud account after it was disconnected. Until then it
 // is taken, and what the one had stays theirs.
 func TestANextcloudAccountForTheNextPerson(t *testing.T) {
