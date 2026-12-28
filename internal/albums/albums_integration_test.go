@@ -354,6 +354,15 @@ func TestAnAlbumTellsNothingAboutHiddenPhotos(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
+	// Whoever still knows the ID of such a photo cannot give it another place.
+	if err := repository.Move(t.Context(), person(t, pool, gallery.UserID), both, []string{hidden.AssetID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	if err := pool.QueryRow(t.Context(), `
+		SELECT asset_id::text FROM carlina.album_photos WHERE album_id = $1::uuid ORDER BY position LIMIT 1`, both).Scan(&first); err != nil || first != hidden.AssetID {
+		t.Errorf("a photo that cannot be seen has another place, %v", err)
+	}
 }
 
 func TestAlbumsRefuseWhatMakesNoSense(t *testing.T) {
