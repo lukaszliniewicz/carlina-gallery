@@ -85,6 +85,17 @@ func TestFindFacesInPictures(t *testing.T) {
 		return true
 	}
 
+	alike := func(t *testing.T, one, other []float32) (product float64) {
+		t.Helper()
+		if len(one) != 128 || len(other) != 128 {
+			t.Fatalf("vectors of %d and %d numbers", len(one), len(other))
+		}
+		for index := range one {
+			product += float64(one[index]) * float64(other[index])
+		}
+		return product
+	}
+
 	colour, picture := facePicture(t, "colour.jpg")
 	size := picture.Bounds().Size()
 	upright, _ := find(t, colour, size)
@@ -97,6 +108,39 @@ func TestFindFacesInPictures(t *testing.T) {
 		want := [5][2]float64{{280, 160}, {322, 160}, {312, 205}, {278, 235}, {325, 232}}
 		if got := points(upright[0], size); !near(got, want, upright[0].Pixels) {
 			t.Errorf("points = %v, want about %v", got, want)
+		}
+	})
+
+	t.Run("a cut-out that was lost", func(t *testing.T) {
+		faces, cutOuts := find(t, colour, size)
+		if err := renderer.CutOutAgain(t.Context(), previewSource(colour, size.X, size.Y, imageformat.FormatJPEG), faces, func(again []Face) error {
+			contents, err := os.ReadFile(again[0].Path)
+			if err != nil {
+				return err
+			}
+			before, err := jpeg.Decode(bytes.NewReader(cutOuts[0]))
+			if err != nil {
+				return err
+			}
+			after, err := jpeg.Decode(bytes.NewReader(contents))
+			if err != nil {
+				return err
+			}
+			if after.Bounds() != before.Bounds() {
+				t.Errorf("the cut-out has %v, want %v", after.Bounds(), before.Bounds())
+			}
+			vectors, err := renderer.DescribeFaces(t.Context(), SFace, []CutOut{
+				{JPEG: cutOuts[0], Area: faces[0].CutOut, Landmarks: faces[0].Landmarks}, {JPEG: contents, Area: again[0].CutOut, Landmarks: again[0].Landmarks},
+			})
+			if err != nil {
+				return err
+			}
+			if likeness := alike(t, vectors[0], vectors[1]); likeness < 0.98 {
+				t.Errorf("the likeness of the two is %.3f", likeness)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -200,15 +244,6 @@ func TestFindFacesInPictures(t *testing.T) {
 			}
 			return vectors
 		}
-		alike := func(one, other []float32) (product float64) {
-			if len(one) != 128 || len(other) != 128 {
-				t.Fatalf("vectors of %d and %d numbers", len(one), len(other))
-			}
-			for index := range one {
-				product += float64(one[index]) * float64(other[index])
-			}
-			return product
-		}
 		contents, picture := facePicture(t, "group.jpg")
 		group := describe(contents, picture.Bounds().Size())
 		contents, picture = facePicture(t, "profile.jpg")
@@ -220,7 +255,7 @@ func TestFindFacesInPictures(t *testing.T) {
 		// OpenCV comes to 0.45 for him and 0.29 for the next one.
 		var likeness []float64
 		for _, face := range group {
-			likeness = append(likeness, alike(roosevelt[0], face))
+			likeness = append(likeness, alike(t, roosevelt[0], face))
 		}
 		slices.Sort(likeness)
 		if last := len(likeness) - 1; likeness[last] < 0.42 || likeness[last-1] > 0.35 {
@@ -239,7 +274,7 @@ func TestFindFacesInPictures(t *testing.T) {
 				tilted.Set(x, y, picture.At(size.X/2+int(right*cosine-down*sine), size.Y/2+int(right*sine+down*cosine)))
 			}
 		}
-		if again := describe(previewJPEG(t, tilted), size); len(upright) != 1 || len(again) != 1 || alike(upright[0], again[0]) < 0.8 {
+		if again := describe(previewJPEG(t, tilted), size); len(upright) != 1 || len(again) != 1 || alike(t, upright[0], again[0]) < 0.8 {
 			t.Errorf("%d and %d faces, or not the same one", len(upright), len(again))
 		}
 	})

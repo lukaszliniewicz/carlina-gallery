@@ -40,6 +40,8 @@ type faceFixture struct {
 	described []string
 	// unable is the model that fails.
 	unable string
+	// cutAgain has the faces that were cut out a second time.
+	cutAgain []media.Face
 }
 
 func newFaceFixture(t *testing.T) *faceFixture {
@@ -72,6 +74,15 @@ func (f *faceFixture) FindFaces(_ context.Context, picture media.Original, use f
 		return f.broken
 	}
 	return use(f.sees)
+}
+
+func (f *faceFixture) CutOutAgain(_ context.Context, _ media.Original, lost []media.Face, use func([]media.Face) error) error {
+	f.cutAgain = append(f.cutAgain, lost...)
+	made := slices.Clone(lost)
+	for index := range made {
+		made[index].Path = f.sees[0].Path
+	}
+	return use(made)
 }
 
 func (f *faceFixture) DescribeFaces(_ context.Context, model string, cutOuts []media.CutOut) ([][]float32, error) {
@@ -528,17 +539,33 @@ func TestAModelThatFailsKeepsTheFaces(t *testing.T) {
 	if len(f.searched) != 1 {
 		t.Errorf("searched %d times, want once", len(f.searched))
 	}
+}
 
-	// A cut-out that is gone will not come back by itself.
+// A new search would find the same faces under other IDs, and nobody would know any
+// more whose they are.
+func TestALostCutOutIsMadeAgain(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	files, before := f.cutOuts(t), f.belongings(t)
 	testsupport.Exec(t, f.pool, `DELETE FROM carlina.face_vectors`)
-	for _, file := range f.cutOuts(t) {
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
 	}
 	f.maintain(t)
-	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
-	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, Faces: 2})
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	if got := f.vectors(t); got[media.SFace] != 2 || len(f.searched) != 1 || len(f.cutAgain) != 1 {
+		t.Errorf("vectors = %v after %d searches, %d faces cut out again", got, len(f.searched), len(f.cutAgain))
+	}
+	if now := f.cutOuts(t); !slices.Equal(now, files) || f.belongings(t) != before {
+		t.Errorf("cut-outs = %q, want %q", now, files)
+	}
+	if lost := f.cutAgain[0]; lost.CutOut != f.sees[0].CutOut && lost.CutOut != f.sees[1].CutOut || lost.Pixels != 96 && lost.Pixels != 200 {
+		t.Errorf("cut out again: %+v", lost)
+	}
 }
 
 // belongings says which person each place in a photo belongs to.
@@ -692,7 +719,7 @@ func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
 	if _, err := f.worker.searchPhoto(t.Context(), job.CurrentLease(), work); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
+	if _, err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.vectors(t); got[media.SFace] != 0 {

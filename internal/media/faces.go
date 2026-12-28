@@ -128,6 +128,33 @@ func (renderer *Renderer) FindFaces(ctx context.Context, source Original, use fu
 	return use(faces)
 }
 
+// CutOutAgain makes the pictures of faces that FindFaces has found before in the same
+// photo. CutOut and Pixels say which part of it they show.
+func (renderer *Renderer) CutOutAgain(ctx context.Context, source Original, faces []Face, use func([]Face) error) error {
+	directory, input, err := renderer.prepare(ctx, source)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(directory)
+	decoded := decodeInto(directory)
+	if err := renderer.run(ctx, renderer.options.PicturesCommand, decoded.arguments(profilePath(directory), input)...); err != nil {
+		return err
+	}
+	pixel := func(share float64, edge int) int { return int(math.Round(share * float64(edge))) }
+	arguments, faces := []string{profilePath(directory)}, slices.Clone(faces)
+	for index := range faces {
+		face := &faces[index]
+		area := image.Rect(pixel(face.CutOut.X, source.Width), pixel(face.CutOut.Y, source.Height),
+			pixel(face.CutOut.X+face.CutOut.Width, source.Width), pixel(face.CutOut.Y+face.CutOut.Height, source.Height))
+		face.Path = filepath.Join(directory, strconv.Itoa(index)+".jpg")
+		arguments = append(arguments, cut(decoded.stored, face.Path, area, float64(face.Pixels))...)
+	}
+	if err := renderer.run(ctx, renderer.options.PicturesCommand, arguments...); err != nil {
+		return err
+	}
+	return use(faces)
+}
+
 // pixels is a file of libvips and its size when it is upright.
 type pixels struct {
 	path          string
@@ -147,17 +174,14 @@ func (renderer *Renderer) cutOut(
 		if small := place.scaled(float64(smaller.width) / float64(photo.width)); small.longerSide() >= cutOutFace {
 			from, there = smaller, small
 		}
-		face, area, longest := describeFace(there, from.width, from.height)
+		face, area := describeFace(there, from.width, from.height)
 		if area.Empty() {
 			continue
 		}
 		face.Pixels = int(math.Round(place.longerSide()))
 		face.Path = filepath.Join(directory, strconv.Itoa(len(faces))+".jpg")
 		faces = append(faces, face)
-		// The profile would be larger than the picture of a small face. Without one, a
-		// JPEG is taken for sRGB, which it is.
-		arguments = append(arguments, from.path, face.Path+"["+jpegOptions+"]",
-			fmt.Sprintf("%d,%d,%d,%d,%d", longest, area.Min.X, area.Min.Y, area.Dx(), area.Dy()))
+		arguments = append(arguments, cut(from.path, face.Path, area, there.longerSide())...)
 	}
 	if len(faces) == 0 {
 		return nil, nil
@@ -165,27 +189,34 @@ func (renderer *Renderer) cutOut(
 	return faces, renderer.run(ctx, renderer.options.PicturesCommand, arguments...)
 }
 
-// describeFace also returns the pixels to cut out, and the longer side of the
-// cut-out. It is made smaller if the face has more pixels than a model needs. The
-// box of a face at the edge ends with the photo.
-func describeFace(place candidate, width, height int) (face Face, area image.Rectangle, longest int) {
+// cut has the arguments for scripts/pictures.c to cut out a face of some size. The
+// picture is made smaller if the face has more pixels than a model needs. The profile
+// would be larger than the picture of a small face. Without one, a JPEG is taken for
+// sRGB, which it is.
+func cut(from, to string, area image.Rectangle, face float64) []string {
+	longest := max(1, int(math.Round(float64(max(area.Dx(), area.Dy()))*min(1, cutOutFace/face))))
+	return []string{from, to + "[" + jpegOptions + "]", fmt.Sprintf("%d,%d,%d,%d,%d", longest, area.Min.X, area.Min.Y, area.Dx(), area.Dy())}
+}
+
+// describeFace also returns the pixels to cut out. The box of a face at the edge ends
+// with the photo.
+func describeFace(place candidate, width, height int) (face Face, area image.Rectangle) {
 	photo := image.Rect(0, 0, width, height)
 	box := image.Rect(int(math.Round(place[0])), int(math.Round(place[1])),
 		int(math.Round(place[0]+place[2])), int(math.Round(place[1]+place[3]))).Intersect(photo)
 	if box.Empty() {
-		return Face{}, image.Rectangle{}, 0
+		return Face{}, image.Rectangle{}
 	}
 	side := place.longerSide()
 	middleX, middleY, reach := place[0]+place[2]/2, place[1]+place[3]/2, side*(0.5+cutOutMargin)
 	area = image.Rect(int(math.Floor(middleX-reach)), int(math.Floor(middleY-reach)),
 		int(math.Ceil(middleX+reach)), int(math.Ceil(middleY+reach))).Intersect(photo)
-	longest = max(1, int(math.Round(float64(max(area.Dx(), area.Dy()))*min(1, cutOutFace/side))))
 	face = Face{Box: part(box, photo), CutOut: part(area, photo), Score: place.score()}
 	for point := 0; point < len(face.Landmarks); point += 2 {
 		face.Landmarks[point] = place[4+point] / float64(width)
 		face.Landmarks[point+1] = place[5+point] / float64(height)
 	}
-	return face, area, longest
+	return face, area
 }
 
 func part(area, photo image.Rectangle) Box {
