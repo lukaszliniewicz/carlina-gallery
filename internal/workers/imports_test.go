@@ -1,0 +1,58 @@
+package workers
+
+import (
+	"context"
+	"io"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+)
+
+// lookedAt is a queue without jobs that counts how often somebody looks.
+type lookedAt struct {
+	importQueue
+	importer
+	inputStore
+	looks atomic.Int32
+}
+
+func (queue *lookedAt) ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error) {
+	queue.looks.Add(1)
+	return jobs.Job{}, false, nil
+}
+
+func (*lookedAt) TopUpImports(context.Context) (bool, error) { return false, nil }
+
+func (*lookedAt) Reclaim(context.Context) (int, error) { return 0, nil }
+
+func TestAnUrgentJobEndsThePauseOfTheImports(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		queue := &lookedAt{}
+		worker, err := NewImports(queue, queue, queue, SourceOptions{WorkerID: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		urgent, done, started := make(chan struct{}, 1), make(chan error), time.Now()
+		go func() { done <- worker.Run(ctx, time.Hour, urgent, false, io.Discard) }()
+		synctest.Wait()
+		urgent <- struct{}{}
+		synctest.Wait()
+		if queue.looks.Load() != 2 || time.Since(started) != 0 {
+			t.Errorf("%d looks after %s, want a second one at once", queue.looks.Load(), time.Since(started))
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if queue.looks.Load() != 3 {
+			t.Errorf("%d looks, want one more after the pause", queue.looks.Load())
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}

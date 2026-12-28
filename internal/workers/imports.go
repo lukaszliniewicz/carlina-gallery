@@ -84,8 +84,8 @@ type importResult struct {
 }
 
 // Run imports photos until the context ends, or until there is nothing left to
-// do if once is set.
-func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, once bool, errorOutput io.Writer) error {
+// do if once is set. It looks for more after each poll, and as soon as one is urgent.
+func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, urgent <-chan struct{}, once bool, errorOutput io.Writer) error {
 	results := make(chan importResult)
 	var failure error
 	for active := 0; ; {
@@ -125,6 +125,7 @@ func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, once bo
 			if result.noSpace {
 				worker.full = time.Now().Add(sourceInputRetryDelay)
 			}
+		case <-urgent:
 		case <-time.After(poll):
 		case <-ctx.Done():
 		}

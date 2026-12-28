@@ -45,7 +45,7 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 
-	for _, kind := range []string{"inspection", "preview"} {
+	for _, kind := range []string{"inspection", "preview", "zoom"} {
 		t.Run(kind+" is eligible immediately with all other job fields preserved", func(t *testing.T) {
 			fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+kind)
 			consumer := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+kind, kind)
@@ -74,8 +74,6 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 
 	t.Run("only exact mapped input delays wake", func(t *testing.T) {
 		fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+"scope")
-		legacy := newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix+"legacy", 2)
-		assertRevisionInputPriorityDeferred(t, ctx, repository, legacy, fixture.RevisionID)
 		inspection := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+"scope", "inspection")
 		assertRevisionInputPriorityDeferred(t, ctx, repository, inspection, fixture.RevisionID)
 		other := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+"other")
@@ -96,14 +94,14 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 		if _, err := queue.DeferFor(ctx, unmapped, jobs.Failure{Code: sourceInputPendingCode, Retryable: true}, time.Minute); err != nil {
 			t.Fatal(err)
 		}
-		before := []jobs.Job{snapshotRevisionInputWakeJob(t, ctx, pool, queue, legacy.JobID), snapshotRevisionInputWakeJob(t, ctx, pool, queue, otherConsumer.JobID), snapshotRevisionInputWakeJob(t, ctx, pool, queue, unmapped.JobID)}
+		before := []jobs.Job{snapshotRevisionInputWakeJob(t, ctx, pool, queue, otherConsumer.JobID), snapshotRevisionInputWakeJob(t, ctx, pool, queue, unmapped.JobID)}
 		producer, request, reservation := prepareRevisionInputWakePublication(t, ctx, pool, repository, queue, fixture, suffix+"scope")
 		if err := repository.PublishReacquiredSourceInput(ctx, producer, request, reservation); err != nil {
 			t.Fatal(err)
 		}
 		for _, job := range before {
 			if after := revisionInputPriorityJob(t, ctx, queue, job.ID); !reflect.DeepEqual(job, after) {
-				t.Fatalf("unrelated or legacy job changed: before=%+v after=%+v", job, after)
+				t.Fatalf("unrelated job changed: before=%+v after=%+v", job, after)
 			}
 		}
 	})
@@ -244,8 +242,11 @@ func newRevisionInputWakeFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 
 func newRevisionInputWakeConsumer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository, queue *jobs.Repository, fixture revisionSourceInputFixture, suffix, kind string) jobs.Lease {
 	t.Helper()
-	if kind == "inspection" {
+	switch kind {
+	case "inspection":
 		return newRevisionSourceInputInspectionLease(t, ctx, pool, queue, fixture, suffix)
+	case "zoom":
+		return newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix, 1)
 	}
 	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions
 		SET state='ready', inspection_version='fixture-v1', inspected_at=clock_timestamp(),

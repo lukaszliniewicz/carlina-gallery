@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
@@ -240,7 +242,7 @@ func TestRunMediaWorkerBatchesPreservesMediaProcessingErrors(t *testing.T) {
 			}
 			runner := &errorMediaBatchRunner{err: errors.Join(workers.ErrMediaJobProcessing, test.cause)}
 			var stdout bytes.Buffer
-			err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout)
+			err := runMediaWorkerBatches(ctx, runner, 1, true, 0, nil, true, &stdout)
 			if !errors.Is(err, workers.ErrMediaJobProcessing) || !errors.Is(err, test.cause) {
 				t.Fatalf("runMediaWorkerBatches() error = %v, want processing and underlying causes", err)
 			}
@@ -256,12 +258,46 @@ func TestRunMediaWorkerBatchesStopsCleanlyOnCancelledContext(t *testing.T) {
 	cancel()
 	runner := &errorMediaBatchRunner{err: context.Canceled}
 	var stdout bytes.Buffer
-	if err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout); err != nil {
+	if err := runMediaWorkerBatches(ctx, runner, 1, true, 0, nil, true, &stdout); err != nil {
 		t.Fatalf("runMediaWorkerBatches() error = %v, want clean cancellation", err)
 	}
 	if runner.calls != 1 || stdout.Len() != 0 {
 		t.Fatalf("RunOnce calls = %d, stdout = %q; want one call and no output", runner.calls, stdout.String())
 	}
+}
+
+type mediaRunnerFunc func()
+
+func (look mediaRunnerFunc) RunOnce(context.Context, int) (workers.MediaSummary, error) {
+	look()
+	return workers.MediaSummary{}, nil
+}
+
+func TestAnUrgentJobEndsThePauseOfTheMediaWorker(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var looks atomic.Int32
+		urgent, done, started := make(chan struct{}, 1), make(chan error), time.Now()
+		go func() {
+			done <- runMediaWorkerBatches(ctx, mediaRunnerFunc(func() { looks.Add(1) }), 1, true, time.Hour, urgent, false, io.Discard)
+		}()
+		synctest.Wait()
+		urgent <- struct{}{}
+		synctest.Wait()
+		if looks.Load() != 2 || time.Since(started) != 0 {
+			t.Errorf("%d looks after %s, want a second one at once", looks.Load(), time.Since(started))
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if looks.Load() != 3 {
+			t.Errorf("%d looks, want one more after the pause", looks.Load())
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 type stoppingPreviewKeeper struct {
