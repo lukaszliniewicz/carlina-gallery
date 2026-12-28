@@ -146,8 +146,8 @@ describe('library semantic search wire contract', () => {
 
   it('offers only live sources in the selected library and omits unrelated server fields', async () => {
     const fetcher: Fetcher = vi.fn(async () => response({ sources: [
-      { source_binding_id: providerID, library_id: libraryID, state: 'active', kind: 'local_readonly', runtime_available: true, root_label: 'Family', private_field: 'unused' },
-      { source_binding_id: spaceID, library_id: libraryID, state: 'active', kind: 'local_readonly', runtime_available: false },
+      { source_binding_id: providerID, library_id: libraryID, state: 'active', kind: 'local_readonly', root_label: 'Family', private_field: 'unused' },
+      { source_binding_id: spaceID, library_id: libraryID, state: 'revoked', kind: 'local_readonly' },
       { source_binding_id: runID, library_id: providerID, state: 'active', kind: 'nextcloud_dav' }
     ] }));
     expect(await loadEmbeddingProcessingSources(libraryID, signal(), fetcher)).toEqual([{ id: providerID, kind: 'local_readonly', name: 'Family' }]);

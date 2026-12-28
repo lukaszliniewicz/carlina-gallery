@@ -121,7 +121,7 @@ export async function loadLibrarySearch(
 export async function loadEmbeddingProcessingSources(libraryID: string, signal: AbortSignal, fetcher: Fetcher = fetch): Promise<EmbeddingProcessingSource[]> {
   requireUUID(libraryID);
   const value = await requestJSON<unknown>(fetcher, '/api/v1/sources', readOptions(signal));
-  return arrayPayload(value, 'sources', 4096).filter((value) => record(value) && value.library_id === libraryID && value.state === 'active' && (value.kind !== 'local_readonly' || value.runtime_available === true)).map((value) => {
+  return arrayPayload(value, 'sources', 4096).filter((value) => record(value) && value.library_id === libraryID && value.state === 'active').map((value) => {
     if (!record(value) || !isUUID(value.source_binding_id) || !['local_readonly', 'nextcloud_dav'].includes(String(value.kind))) throw invalidResponse();
     if (value.kind === 'local_readonly') return { id: value.source_binding_id, kind: 'local_readonly' as const, name: shortText(value.root_label, 200) ? value.root_label : 'Local source folders' };
     const connector = shortText(value.connector_display_name, 200) ? value.connector_display_name : 'Nextcloud';

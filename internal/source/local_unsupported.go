@@ -10,9 +10,9 @@ type localFolder struct{ identity string }
 
 func openLocalFolder(string, string) (*localFolder, error) { return nil, ErrLocalUnsupported }
 
-func (*localFolder) Close()                                       {}
-func (*localFolder) list(string, bool) ([]LocalEntry, int, error) { return nil, 0, ErrLocalUnsupported }
-func (*localFolder) open(string) (*localFile, error)              { return nil, ErrLocalUnsupported }
+func (*localFolder) Close()                                  {}
+func (*localFolder) list(string, bool) ([]LocalEntry, error) { return nil, ErrLocalUnsupported }
+func (*localFolder) open(string) (*localFile, error)         { return nil, ErrLocalUnsupported }
 
 type localFile struct {
 	io.ReadCloser
@@ -24,3 +24,5 @@ func (*localFile) section(int64, int64) error { return ErrLocalUnsupported }
 func localMountBackedDirectoriesOverlap(string, string, *localFolder) (bool, error) {
 	return false, nil
 }
+
+func localPathIdentity(string) string { return "" }

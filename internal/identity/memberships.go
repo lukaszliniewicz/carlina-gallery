@@ -253,17 +253,6 @@ func revokeMemberSources(ctx context.Context, transaction pgx.Tx, libraryID, use
 		return fmt.Errorf("revoke member source grants: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans AS s
-		SET state = 'cancelled', completed_at = $3, updated_at = $3,
-			lease_token = NULL, lease_expires_at = NULL
-		FROM carlina.source_grants AS g, carlina.connector_accounts AS c
-		WHERE s.source_grant_id = g.source_grant_id
-		  AND g.connector_account_id = c.connector_account_id
-		  AND g.library_id = $1::uuid AND c.user_id = $2::uuid AND s.state = 'running'`,
-		libraryID, userID, now); err != nil {
-		return fmt.Errorf("cancel member source scans: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects AS o
 		SET state = 'missing', missing_at = $3, updated_at = $3
 		FROM carlina.connector_accounts AS c

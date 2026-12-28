@@ -785,7 +785,7 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	}
 	defer tx.Rollback(ctx)
 	var out fixtureSourceAuthority
-	var connector, binding, scan, object, blob, inspection, materialization string
+	var connector, binding, object, blob, inspection, materialization string
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.connector_accounts(user_id,provider,server_url,external_subject,login_name) VALUES($1::uuid,'nextcloud','https://library-preferences.example.test',$2,$2) RETURNING connector_account_id::text`, fx.contributor.UserID, "lp-"+fx.asset).Scan(&connector); err != nil {
 		t.Fatal(err)
 	}
@@ -798,10 +798,7 @@ func attachFixtureSourceAuthority(t *testing.T, ctx context.Context, p *pgxpool.
 	if err = tx.QueryRow(ctx, `SELECT source_binding_id::text FROM carlina.source_bindings WHERE nextcloud_source_grant_id=$1::uuid`, out.grant).Scan(&binding); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES($1::uuid,1,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, out.grant, fx.contributor.UserID).Scan(&scan); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,is_collection,media_type,etag,content_length,seen_scan_id) SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,'fileid','/Photos/'||source_filename,source_filename,source_modified_at,false,'image/jpeg','"lp-v1"',1,$6::uuid FROM carlina.asset_revisions WHERE revision_id=$7::uuid RETURNING source_object_id::text`, out.grant, binding, connector, fx.library, "lp-"+fx.asset, scan, fx.revision).Scan(&object); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,media_type,etag,content_length) SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,'fileid','/Photos/'||source_filename,source_filename,source_modified_at,'image/jpeg','"lp-v1"',1 FROM carlina.asset_revisions WHERE revision_id=$6::uuid RETURNING source_object_id::text`, out.grant, binding, connector, fx.library, "lp-"+fx.asset, fx.revision).Scan(&object); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid)`, object, out.grant, binding, connector, fx.library, fx.asset); err != nil {

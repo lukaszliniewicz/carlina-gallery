@@ -39,22 +39,26 @@ const (
 	// fileToImport is true for files whose present content is not in the gallery
 	// and has not been given up. The index source_objects_to_import has the same
 	// condition.
-	fileToImport = `file.state = 'active' AND file.mutation_state = 'active' AND NOT file.is_collection
+	fileToImport = `file.state = 'active' AND file.mutation_state = 'active'
 		AND file.handled_version IS DISTINCT FROM file.version AND file.failed_etag IS DISTINCT FROM COALESCE(file.etag, '')`
 	// selectedFile is a sub-select, so that PostgreSQL looks at one file at a time.
 	selectedFile = `(SELECT decision.action FROM carlina.source_selection_decisions AS decision
 		WHERE decision.source_object_id = file.source_object_id AND decision.policy_id = source.active_policy_id) = 'include'`
 
-	// readableSource is true while the gallery may read from a source: its owner
-	// may still add photos to the library, and there is a folder that the operator
-	// offers or a password for the saved Nextcloud server.
-	readableSource = `source.state = 'active' AND EXISTS (
+	// readableSource is true while the gallery may read from a source.
+	readableSource = ownedSource + ` AND ` + connectedSource
+
+	// ownedSource: its owner may still add photos to the library.
+	ownedSource = `source.state = 'active' AND EXISTS (
 			SELECT FROM carlina.users AS owner
 			JOIN carlina.library_memberships AS membership ON membership.user_id = owner.user_id
 			WHERE owner.user_id = source.created_by AND owner.state = 'active'
 			  AND membership.library_id = source.library_id AND membership.state = 'active'
 			  AND membership.role IN ('owner', 'manager', 'contributor')
-		) AND ((source.kind = 'local_readonly' AND source.runtime_available) OR EXISTS (
+		)`
+
+	// connectedSource: a Nextcloud account has a password for the saved server.
+	connectedSource = `(source.kind = 'local_readonly' OR EXISTS (
 			SELECT FROM carlina.source_grants AS source_grant
 			JOIN carlina.connector_accounts AS account ON account.connector_account_id = source_grant.connector_account_id
 			JOIN carlina.connector_credentials AS password ON password.connector_account_id = account.connector_account_id
@@ -107,7 +111,7 @@ func (repository *Repository) topUpImports(ctx context.Context, largest int64) (
 		WHERE (
 			SELECT count(*) FROM carlina.jobs
 			WHERE queue = 'media' AND state = 'queued' AND priority >= $1 AND available_at <= clock_timestamp()
-		) < $2 AND `+readableSource+` AND EXISTS (
+		) < $2 AND source.unavailable_since IS NULL AND `+readableSource+` AND EXISTS (
 			SELECT FROM carlina.libraries AS library JOIN carlina.stores AS store ON store.store_id = library.preview_store_id
 			WHERE library.library_id = source.library_id AND store.kind = 'local' AND store.state = 'active'
 		  )
@@ -232,7 +236,7 @@ func (repository *Repository) importNow(ctx context.Context, session identity.Se
 			FROM carlina.source_bindings AS source
 			WHERE file.source_object_id = $1::uuid AND file.source_binding_id = $2::uuid
 			  AND source.source_binding_id = file.source_binding_id AND file.state = 'active'
-			  AND file.mutation_state = 'active' AND NOT file.is_collection AND `+selectedFile+`
+			  AND file.mutation_state = 'active' AND `+selectedFile+`
 			RETURNING COALESCE(file.media_type, ''), COALESCE(file.content_length, 0)`,
 			objectID, sourceID).Scan(&mediaType, &bytes)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -398,11 +402,14 @@ func (repository *Repository) endImport(ctx context.Context, lease jobs.Lease, e
 			WITH file AS (
 				UPDATE carlina.source_objects
 				SET failed_etag = $4, failure = $2, failed_at = clock_timestamp()
-				WHERE source_object_id = $1::uuid AND version = $3 AND COALESCE(etag, '') = $4 RETURNING source_binding_id
+				WHERE source_object_id = $1::uuid AND version = $3 AND COALESCE(etag, '') = $4 RETURNING folder_id
+			), folder AS (
+				UPDATE carlina.source_folders AS folder SET listed_etag = NULL
+				FROM file WHERE folder.folder_id = file.folder_id AND $5
 			)
-			UPDATE carlina.source_bindings AS source SET next_reconcile_at = clock_timestamp()
-			FROM file WHERE source.source_binding_id = file.source_binding_id
-			  AND $2 IN ('`+failedMissing+`', '`+failedForbidden+`', '`+FailedChanged+`')`, objectID, reason, version, etag)
+			UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()
+			WHERE source_binding_id = $6::uuid AND $5`, objectID, reason, version, etag,
+			reason == failedMissing || reason == failedForbidden || reason == FailedChanged, sourceID)
 		return err
 	})
 	if err != nil {

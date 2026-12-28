@@ -57,7 +57,7 @@ func (repository *Repository) resolveLocalOriginal(ctx context.Context, session 
 		  AND binding.state = 'active' AND binding.runtime_available AND membership.state = 'active'
 		  AND creator.state = 'active' AND creator_membership.state = 'active'
 		  AND creator_membership.role IN ('owner', 'manager', 'contributor')
-		  AND o.state = 'active' AND o.mutation_state = 'active' AND o.is_collection = false AND decision.action = 'include'`,
+		  AND o.state = 'active' AND o.mutation_state = 'active' AND decision.action = 'include'`,
 		bindingID, objectID, session.User.ID).Scan(
 		&target.ObjectID, &target.RootID, &target.FolderPath, &target.Path, &target.Name, &target.MediaType,
 		&target.ETag, &target.Bytes, &target.ModifiedAt)

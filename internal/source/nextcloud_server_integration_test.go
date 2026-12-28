@@ -43,60 +43,58 @@ func saveNextcloudServer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 // then answers must not reach the gallery.
 func TestAnAnswerFromBeforeAChangeIsNotStored(t *testing.T) {
 	const address, folder = "https://cloud.example.test", "/Photos"
-	photo := nextcloud.DAVEntry{Path: folder + "/a.jpg", Name: "a.jpg", FileID: "17", ETag: "one", MediaType: "image/jpeg"}
 	for _, test := range []struct {
 		name, address string
 		answer        error
-		want          error
 		wantAccount   string
+		wantReason    string
 	}{
-		{"moved, photos found", "https://new.example.test", nil, nextcloudsettings.ErrChanged, "reauthorization_required"},
-		{"moved, folder gone", "https://new.example.test", nextcloud.ErrDAVNotFound, nextcloudsettings.ErrChanged, "reauthorization_required"},
-		{"switched off, photos found", "", nil, nextcloudsettings.ErrSwitchedOff, "active"},
-		{"switched off, password refused", "", nextcloud.ErrUnauthorized, nextcloudsettings.ErrSwitchedOff, "active"},
+		{"moved, photos found", "https://new.example.test", nil, "reauthorization_required", "password_refused"},
+		{"moved, folder gone", "https://new.example.test", nextcloud.ErrDAVNotFound, "reauthorization_required", "password_refused"},
+		{"switched off, photos found", "", nil, "active", "nextcloud_off"},
+		{"switched off, password refused", "", nextcloud.ErrUnauthorized, "active", "nextcloud_off"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, person := t.Context(), connectPerson(t, address)
-			dav := &listingDAV{entries: []nextcloud.DAVEntry{denseCollectionEntry(folder, "Photos", "1", "one"), photo}, err: test.answer}
-			dav.before = func() { person.save(test.address) }
-			coordinator, err := newCoordinatorWithBinder(person.repository, person.identities, testDAVBinder{client: dav,
+			cloud := NewFakeNextcloud(folder)
+			cloud.Put(folder+"/a.jpg", []byte("a photo"), time.Now())
+			coordinator, err := newCoordinatorWithBinder(person.repository, person.identities, testDAVBinder{client: cloud,
 				publish: func(ctx context.Context, transaction pgx.Tx) error {
 					return nextcloudsettings.RequireAddress(ctx, transaction, address)
 				}}, CoordinatorOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			grant, err := coordinator.CreateGrant(ctx, person.session, CreateGrantInput{
+			if _, err := coordinator.CreateGrant(ctx, person.session, CreateGrantInput{
 				ConnectorAccountID: person.accountID, LibraryID: person.libraryID, RootPath: folder,
-			}, "nextcloud-change")
-			if err != nil {
+			}, "nextcloud-change"); err != nil {
 				t.Fatal(err)
 			}
-
-			if _, err := coordinator.ReconcileBatch(ctx, person.session, grant.Grant.ID, "nextcloud-change"); !errors.Is(err, test.want) {
-				t.Fatalf("ReconcileBatch() = %v, want %v", err, test.want)
+			cloud.Fault = func(string, string) error {
+				person.save(test.address)
+				return test.answer
 			}
+			ScanNow(t, coordinator)
 			var photos int
-			var accountState, folderState string
+			var accountState string
 			if err := person.pool.QueryRow(ctx, `
-				SELECT (SELECT count(*) FROM carlina.source_objects), account.state, source_grant.state
-				FROM carlina.connector_accounts AS account
-				JOIN carlina.source_grants AS source_grant USING (connector_account_id)`).Scan(&photos, &accountState, &folderState); err != nil {
+				SELECT (SELECT count(*) FROM carlina.source_objects), state FROM carlina.connector_accounts`).Scan(&photos, &accountState); err != nil {
 				t.Fatal(err)
 			}
-			if photos != 0 || accountState != test.wantAccount || folderState != "active" {
-				t.Fatalf("%d photos were stored, the account is %s and the folder %s, want 0, %s and active",
-					photos, accountState, folderState, test.wantAccount)
+			if photos != 0 || accountState != test.wantAccount {
+				t.Fatalf("%d photos were stored and the account is %s, want 0 and %s", photos, accountState, test.wantAccount)
 			}
-			if due, err := coordinator.ScheduleReconciliations(ctx, time.Hour, 10); err != nil || due.Eligible != 0 {
-				t.Fatalf("ScheduleReconciliations() = %+v, %v, want nothing to do", due, err)
+			sources, err := coordinator.ListBindings(ctx, person.session)
+			if err != nil || len(sources) != 1 || sources[0].Status.Unavailable == nil || sources[0].Status.Unavailable.Reason != test.wantReason {
+				t.Fatalf("the sources are %+v, %v, want %s", sources, err, test.wantReason)
 			}
 			if test.address != "" {
 				return
 			}
+			cloud.Fault = nil
 			person.save(address)
-			if due, err := coordinator.ScheduleReconciliations(ctx, time.Hour, 10); err != nil || due.Eligible != 1 {
-				t.Fatalf("ScheduleReconciliations() after switching on again = %+v, %v, want the folder", due, err)
+			if _, due, err := coordinator.scansDue(ctx); err != nil || len(due) != 1 {
+				t.Fatalf("due after switching on again: %v, %v, want the folder", due, err)
 			}
 		})
 	}
@@ -193,7 +191,7 @@ func TestSavingTheAddressDoesNotWaitForAnUploadThatWaitsForIt(t *testing.T) {
 	defer cancel()
 	saved := make(chan struct{})
 	var once sync.Once
-	coordinator, err := newCoordinatorWithBinder(person.repository, person.identities, testDAVBinder{client: &listingDAV{},
+	coordinator, err := newCoordinatorWithBinder(person.repository, person.identities, testDAVBinder{client: NewFakeNextcloud(),
 		publish: func(ctx context.Context, transaction pgx.Tx) error {
 			err := nextcloudsettings.RequireAddress(ctx, transaction, address)
 			once.Do(func() {
@@ -308,16 +306,4 @@ func waitForALock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			t.Fatal(err)
 		}
 	}
-}
-
-type listingDAV struct {
-	davClient
-	entries []nextcloud.DAVEntry
-	err     error
-	before  func()
-}
-
-func (dav *listingDAV) ListDAVDirectory(context.Context, string, string, []byte, string) ([]nextcloud.DAVEntry, error) {
-	dav.before()
-	return dav.entries, dav.err
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 )
@@ -47,9 +46,8 @@ type sourceAccess struct {
 	Kind             string
 	RootReference    string
 	FolderPath       string
-	FolderIdentity   string
+	RootIdentity     string
 	GrantID          string
-	GrantRevision    int64
 	ConnectorID      string
 	ConnectorUpdated time.Time
 	CanonicalUserID  string
@@ -57,8 +55,10 @@ type sourceAccess struct {
 
 const (
 	sourceAccessColumns = `source.kind, source.root_reference, COALESCE(source.local_root_path, ''),
-			source.local_folder_identity, COALESCE(source.nextcloud_source_grant_id::text, ''),
-			COALESCE(source_grant.grant_revision, 0), COALESCE(account.connector_account_id::text, ''),
+			COALESCE((SELECT root.external_id FROM carlina.source_folders AS root
+				WHERE root.source_binding_id = source.source_binding_id AND root.parent_id IS NULL), source.local_folder_identity),
+			COALESCE(source.nextcloud_source_grant_id::text, ''),
+			COALESCE(account.connector_account_id::text, ''),
 			COALESCE(account.updated_at, 'epoch'), COALESCE(account.external_subject, '')`
 	sourceAccessJoins = `
 		LEFT JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = source.nextcloud_source_grant_id
@@ -66,8 +66,8 @@ const (
 )
 
 func (access *sourceAccess) columns() []any {
-	return []any{&access.Kind, &access.RootReference, &access.FolderPath, &access.FolderIdentity, &access.GrantID,
-		&access.GrantRevision, &access.ConnectorID, &access.ConnectorUpdated, &access.CanonicalUserID}
+	return []any{&access.Kind, &access.RootReference, &access.FolderPath, &access.RootIdentity, &access.GrantID,
+		&access.ConnectorID, &access.ConnectorUpdated, &access.CanonicalUserID}
 }
 
 // importTarget is a file that a job may read.
@@ -108,7 +108,7 @@ const (
 		LEFT JOIN carlina.asset_revisions AS revision ON revision.revision_id = import.revision_id` + sourceAccessJoins + `
 		JOIN carlina.jobs AS job ON job.job_id = $2::uuid AND job.state = 'running' AND job.lease_owner = $3
 		 AND job.lease_token = $4::uuid AND job.lease_expires_at > clock_timestamp() AND job.cancel_requested_at IS NULL`
-	importTargetWhere = ` AND file.state = 'active' AND file.mutation_state = 'active' AND NOT file.is_collection
+	importTargetWhere = ` AND file.state = 'active' AND file.mutation_state = 'active'
 		  AND asset.state = 'active' AND store.kind = 'local' AND store.state = 'active'
 		  AND ` + readableSource + ` AND ` + selectedFile
 )
@@ -187,8 +187,7 @@ func (coordinator *Coordinator) openImportTarget(ctx context.Context, lease jobs
 		Name: target.Name, MediaType: target.MediaType, Version: target.Version, ETag: target.ETag, Bytes: target.Bytes,
 	}
 	if target.Kind == "local_readonly" {
-		file, err := coordinator.localRoots.openFile(target.RootReference, target.FolderPath, target.Path,
-			localPin{ETag: target.ETag, Size: target.Bytes, ModifiedAt: target.ModifiedAt})
+		file, err := coordinator.localRoots.openFile(target.RootReference, target.FolderPath, target.Path, target.ETag)
 		if err != nil {
 			return original, sourceFault(err)
 		}
@@ -223,7 +222,7 @@ func (coordinator *Coordinator) openNextcloudFile(ctx context.Context, target im
 	if err != nil {
 		release()
 		if errors.Is(err, nextcloud.ErrUnauthorized) {
-			return nil, nil, coordinator.passwordRejected(target.sourceAccess, binding)
+			return nil, nil, coordinator.passwordRejected(ctx, target.sourceAccess, binding)
 		}
 		return nil, nil, sourceFault(err)
 	}
@@ -237,72 +236,21 @@ func (coordinator *Coordinator) openNextcloudFile(ctx context.Context, target im
 	return body, binding, nil
 }
 
-// passwordRejected asks the owner of a source for a new password.
-func (coordinator *Coordinator) passwordRejected(source sourceAccess, binding nextcloudBinding) error {
-	if err := coordinator.persistRejectedPassword(originalTarget{
-		GrantID: source.GrantID, GrantRevision: source.GrantRevision,
-		ConnectorID: source.ConnectorID, ConnectorUpdatedAt: source.ConnectorUpdated,
-	}, binding); err != nil {
+// passwordRejected records that Nextcloud refused an app password, so that its
+// owner is asked for another one. For everybody else, the file is not there.
+func (coordinator *Coordinator) passwordRejected(ctx context.Context, source sourceAccess, binding nextcloudBinding) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := pgx.BeginFunc(ctx, coordinator.repository.pool, func(tx pgx.Tx) error {
+		if err := publish(ctx, tx, binding); err != nil {
+			return err
+		}
+		_, err := refusePassword(ctx, tx, source)
+		return err
+	}); err != nil {
 		return err
 	}
 	return ErrNotFound
-}
-
-// SourceAnswers tells a file that cannot be read from a source that is out of
-// reach: it looks for the chosen folder.
-func (coordinator *Coordinator) SourceAnswers(ctx context.Context, sourceID string) bool {
-	var source sourceAccess
-	if err := coordinator.repository.pool.QueryRow(ctx, `
-		SELECT `+sourceAccessColumns+` FROM carlina.source_bindings AS source`+sourceAccessJoins+`
-		WHERE source.source_binding_id = $1::uuid AND `+readableSource, sourceID).Scan(source.columns()...); err != nil {
-		return false
-	}
-	if source.Kind == "local_readonly" {
-		folder, err := coordinator.localRoots.openFolder(source.RootReference, source.FolderPath)
-		if err != nil {
-			return false
-		}
-		defer folder.Close()
-		// The place of a drive that is not there is an empty folder.
-		if folder.identity != "" && folder.identity == source.FolderIdentity {
-			return true
-		}
-		entries, _, err := folder.list(source.FolderPath, false)
-		return err == nil && len(entries) > 0
-	}
-	credential, binding, err := coordinator.sourceCredential(ctx, source)
-	defer clearBytes(credential.AppPassword)
-	if err != nil {
-		return false
-	}
-	reader := davBindingReader{client: binding.DAV(), user: source.CanonicalUserID,
-		login: credential.LoginName, password: credential.AppPassword}
-	_, _, err = reader.List(ctx, source.RootReference)
-	if errors.Is(err, nextcloud.ErrUnauthorized) {
-		_ = coordinator.passwordRejected(source, binding)
-	}
-	return err == nil
-}
-
-// sourceCredential loads the password for the Nextcloud account of a source and
-// connects to its server. The caller clears the password in any case.
-func (coordinator *Coordinator) sourceCredential(ctx context.Context, target sourceAccess) (identity.ConnectorCredential, nextcloudBinding, error) {
-	credential, err := coordinator.credentials.LoadNextcloudCredentialForWorker(ctx, target.ConnectorID)
-	if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-		return credential, nil, ErrNotFound
-	}
-	if err != nil {
-		return credential, nil, fmt.Errorf("load source worker connector credential: %w", err)
-	}
-	if credential.Account.ID != target.ConnectorID || credential.Account.ExternalSubject != target.CanonicalUserID ||
-		credential.Account.State != "active" || !credential.Account.UpdatedAt.Equal(target.ConnectorUpdated) {
-		return credential, nil, ErrNotFound
-	}
-	binding, err := coordinator.nextcloud.Bind(ctx, credential)
-	if err != nil {
-		return credential, nil, sourceFault(err)
-	}
-	return credential, binding, nil
 }
 
 // ImportFault is an error of the source: it did not give the file away. An error

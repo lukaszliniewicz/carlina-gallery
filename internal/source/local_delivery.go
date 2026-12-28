@@ -42,8 +42,7 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 	if input.IfRange != "" && input.IfRange != target.ETag {
 		normalizedRange = ""
 	}
-	file, err := coordinator.localRoots.openFile(target.RootID, target.FolderPath, target.Path,
-		localPin{ETag: target.ETag, Size: target.Bytes, ModifiedAt: target.ModifiedAt})
+	file, err := coordinator.localRoots.openFile(target.RootID, target.FolderPath, target.Path, target.ETag)
 	if err != nil {
 		return Original{}, localDeliveryError(err)
 	}

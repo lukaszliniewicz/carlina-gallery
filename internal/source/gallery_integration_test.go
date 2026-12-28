@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -38,6 +39,8 @@ import (
 type gallery struct {
 	pool    *pgxpool.Pool
 	session identity.Session
+	library string
+	account string // of Nextcloud
 	sources *source.Coordinator
 	queue   *jobs.Repository
 	cloud   *source.FakeNextcloud
@@ -54,20 +57,26 @@ const cloudFolder = "/Photos"
 
 func newGallery(t *testing.T) *gallery {
 	t.Helper()
-	ctx := t.Context()
-	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 16, ConnectTimeout: 5 * time.Second})
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 16, ConnectTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newGalleryIn(t, pool)
+}
+
+func newGalleryIn(t *testing.T, pool *pgxpool.Pool) *gallery {
+	t.Helper()
+	ctx := t.Context()
 	t.Cleanup(pool.Close)
 	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, "photos")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &gallery{pool: pool, folder: t.TempDir(), cloud: source.NewFakeNextcloud(cloudFolder),
+	g := &gallery{pool: pool, library: fixture.LibraryID, folder: t.TempDir(), cloud: source.NewFakeNextcloud(cloudFolder),
 		session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}},
 		inspect: func(string) error { return nil }}
 	identities, accountID := source.ConnectAccountForTest(t, pool, g.session)
+	g.account = accountID
 	// Nobody wants to wait for the next attempt in a test.
 	if g.queue, err = jobs.New(pool, jobs.Options{LeaseDuration: time.Minute, RetryBase: time.Millisecond, RetryMax: time.Millisecond, ReapLimit: 100}); err != nil {
 		t.Fatal(err)
@@ -104,6 +113,26 @@ func newGallery(t *testing.T) *gallery {
 	}
 	g.server, g.nextcloud = local.Binding.ID, remote.Grant.ID
 	return g
+}
+
+// person is somebody else with a session, and with a role in the library unless
+// it is empty.
+func (g *gallery) person(t *testing.T, name, systemRole, role string) identity.Session {
+	t.Helper()
+	var session identity.Session
+	if err := g.pool.QueryRow(t.Context(), `
+		WITH person AS (
+			INSERT INTO carlina.users (username, display_name, system_role) VALUES ($1, $1, $2) RETURNING user_id, auth_revision
+		), member AS (
+			INSERT INTO carlina.library_memberships (library_id, user_id, role) SELECT $3::uuid, user_id, $4 FROM person WHERE $4 <> ''
+		)
+		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+		SELECT user_id, md5($1) || md5($1), md5($1) || md5($1), auth_revision,
+			clock_timestamp() + interval '1 hour', clock_timestamp() + interval '2 hours' FROM person
+		RETURNING session_id::text, user_id::text`, name, systemRole, g.library, role).Scan(&session.ID, &session.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	return session
 }
 
 func previewsOf(g *gallery) *previews.Repository { return previews.New(g.pool, g.queue) }
@@ -160,18 +189,83 @@ func (g *gallery) save(t *testing.T, name, content string, age int) {
 	}
 }
 
-// scan looks through both sources.
+// scan looks through both sources until there is nothing left to find out.
 func (g *gallery) scan(t *testing.T) {
 	t.Helper()
-	for _, sourceID := range []string{g.server, g.nextcloud} {
-		for state := ""; state != "completed"; {
-			scan, err := g.sources.ReconcileBatch(t.Context(), g.session, sourceID, "test")
-			if err != nil {
-				t.Fatalf("scan a source: %v", err)
-			}
-			state = scan.State
+	source.ScanNow(t, g.sources)
+}
+
+// status is what the owner of a source sees.
+func (g *gallery) status(t *testing.T, sourceID string) source.Status {
+	t.Helper()
+	bindings, err := g.sources.ListBindings(t.Context(), g.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range bindings {
+		if binding.ID == sourceID {
+			return binding.Status
 		}
 	}
+	t.Fatal("the source is not in the list")
+	return source.Status{}
+}
+
+func (g *gallery) wantUnavailable(t *testing.T, sourceID, reason string) {
+	t.Helper()
+	status := g.status(t, sourceID)
+	if status.Unavailable == nil || status.Unavailable.Reason != reason || status.Checking != nil {
+		t.Fatalf("the source is %+v, want it to be out of reach because of %s", status.Unavailable, reason)
+	}
+}
+
+func (g *gallery) wantAvailable(t *testing.T, sourceID string) {
+	t.Helper()
+	if status := g.status(t, sourceID); status.Unavailable != nil || status.Checking != nil || status.CheckedAt == nil {
+		t.Fatalf("the source is %+v, want it to be checked", status)
+	}
+}
+
+// identities gives every active photo that has a file by the name of the file.
+func (g *gallery) identities(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := g.pool.Query(t.Context(), `
+		SELECT CASE source.kind WHEN 'local_readonly' THEN '' ELSE 'cloud:' END, file.path, file.source_object_id::text
+		FROM carlina.source_objects AS file
+		JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
+		WHERE file.state = 'active' AND file.mutation_state = 'active'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	photos := make(map[string]string)
+	var where, file, id string
+	if _, err := pgx.ForEachRow(rows, []any{&where, &file, &id}, func() error {
+		name := where + strings.TrimPrefix(strings.TrimPrefix(file, cloudFolder), "/")
+		if photos[name] != "" {
+			t.Errorf("two photos are at %s", name)
+		}
+		photos[name] = id
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return photos
+}
+
+// rows describes everything that scans write, including when each row was last
+// written, except the rows of the sources themselves.
+func (g *gallery) rows(t *testing.T) string {
+	t.Helper()
+	var rows string
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT concat(
+			(SELECT string_agg(concat(file.xmin, file), E'\n' ORDER BY source_object_id) FROM carlina.source_objects AS file), E'\n',
+			(SELECT string_agg(concat(folder.xmin, folder), E'\n' ORDER BY folder_id) FROM carlina.source_folders AS folder), E'\n',
+			(SELECT string_agg(concat(decision.xmin, decision), E'\n' ORDER BY source_object_id, policy_id)
+			 FROM carlina.source_selection_decisions AS decision))`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }
 
 // later lets the time pass that jobs wait for.
@@ -220,6 +314,48 @@ func (g *gallery) work(t *testing.T) {
 			return
 		}
 		before = done
+	}
+}
+
+// recordUpload tells the gallery that somebody has uploaded a file through it. It
+// returns the ID of the photo.
+func (g *gallery) recordUpload(t *testing.T, folder, name string) string {
+	t.Helper()
+	destinations, err := g.sources.ListNextcloudUploadDestinations(t.Context(), g.session)
+	if err != nil || len(destinations) != 1 {
+		t.Fatalf("the places for uploads are %+v, %v", destinations, err)
+	}
+	target, err := g.sources.ResolveNextcloudUploadTarget(t.Context(), g.session, source.NextcloudUploadTargetInput{
+		DestinationID: destinations[0].ID, RelativeChild: "/" + strings.TrimPrefix(folder, "/"), Filename: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := g.cloud.StatDAVObject(t.Context(), "", "", nil, nextcloud.DAVObjectStatRequest{Path: target.FinalPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploaded, err := g.sources.ReconcileUploadedNextcloudObject(t.Context(), g.session, target, source.VerifiedNextcloudUploadObject{
+		Path: file.Path, FileID: file.FileID, ETag: file.ETag, Bytes: file.Bytes, MediaType: file.MediaType, ModifiedAt: file.ModifiedAt}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uploaded.SourceObjectID
+}
+
+// setTrashed moves the photo of a file to the trash of the gallery or back. The
+// triggers of the real move want its whole history, which no scan looks at.
+func (g *gallery) setTrashed(t *testing.T, photo string, trashed bool) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), g.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `
+			UPDATE carlina.source_objects SET mutation_state = CASE WHEN $2 THEN 'trashed' ELSE 'active' END, absent_since = NULL
+			WHERE source_object_id = $1::uuid`, photo, trashed)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

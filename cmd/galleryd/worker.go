@@ -422,9 +422,6 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := sourceRepository.SyncLocalRootRuntime(ctx, localRoots); err != nil {
-		return fmt.Errorf("synchronize local source root runtime: %w", err)
-	}
 	catalogRepository, err := catalog.NewWithJobs(pool, jobRepository)
 	if err != nil {
 		return err
@@ -465,16 +462,17 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	worker.SetManagedPurgeProcessor(purgeProcessor)
 	finishStartup(observability.OK)
-	// Fetching photos and everything else that is done with sources do not wait
-	// for each other.
+	// Looking for photos, fetching them and everything else that is done with
+	// sources do not wait for each other.
 	group, groupContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
 		return imports.Run(groupContext, *pollInterval, !*watch, stderr)
 	})
 	group.Go(func() error {
-		return runSourceWorkerBatches(groupContext, worker, materializer, *maximumJobs, *watch, *pollInterval,
-			cfg.NextcloudSchedulerInterval, importSettings, int(cfg.NextcloudScheduleBatch),
-			*jsonOutput, stdout)
+		return runSourceWorkerBatches(groupContext, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+	})
+	group.Go(func() error {
+		return materializer.RunScans(groupContext, *pollInterval, !*watch, stderr)
 	})
 	return group.Wait()
 }
@@ -558,39 +556,13 @@ func runEmbeddingWorkerBatches(ctx context.Context, worker *workers.EmbeddingWor
 	}
 }
 
-type sourceReconcileScheduler interface {
-	ScheduleReconciliations(context.Context, time.Duration, int) (gallerysource.ReconcileScheduleResult, error)
-}
-
 type sourceWorkerBatchRunner interface {
 	RunOnce(context.Context, int) (workers.SourceSummary, error)
 }
 
-func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner, scheduler sourceReconcileScheduler,
-	maximumJobs int, watch bool, pollInterval, schedulerInterval time.Duration, importLimits gallerysource.ImportLimits,
-	scheduleBatch int, jsonOutput bool, stdout io.Writer) error {
-	var nextSchedule time.Time
+func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner, maximumJobs int, watch bool,
+	pollInterval time.Duration, jsonOutput bool, stdout io.Writer) error {
 	for {
-		if watch && (nextSchedule.IsZero() || !time.Now().Before(nextSchedule)) {
-			limits, err := importLimits.Limits(ctx)
-			var scheduled gallerysource.ReconcileScheduleResult
-			if err == nil {
-				scheduled, err = scheduler.ScheduleReconciliations(ctx, limits.RescanInterval(), scheduleBatch)
-			}
-			if err != nil {
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("schedule source reconciliations: %w", err)
-			}
-			nextSchedule = time.Now().Add(schedulerInterval)
-			if scheduled.Created > 0 {
-				if _, err := fmt.Fprintf(stdout, "Source scheduler: eligible %d, queued %d\n",
-					scheduled.Eligible, scheduled.Created); err != nil {
-					return err
-				}
-			}
-		}
 		summary, err := worker.RunOnce(ctx, maximumJobs)
 		if err != nil {
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {

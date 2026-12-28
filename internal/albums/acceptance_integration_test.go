@@ -408,7 +408,7 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	var ownerID, connectorID, inspectionJobID, materializationJobID, blobID, revisionID, scanID string
+	var ownerID, connectorID, inspectionJobID, materializationJobID, blobID, revisionID string
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.users(display_name) VALUES($1) RETURNING user_id::text`, "Albums source owner "+suffix).Scan(&ownerID); err != nil {
 		t.Fatal(err)
 	}
@@ -426,10 +426,7 @@ func attachAlbumSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatal(err)
 	}
 	authority.BindingID = authority.SourceGrantID
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES($1::uuid,1,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, authority.SourceGrantID, ownerID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,is_collection,media_type,etag,content_length,seen_scan_id) SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid','/Photos/'||revision.source_filename,revision.source_filename,revision.source_modified_at,false,'image/jpeg','"albums-source-v1"',128,$5::uuid FROM carlina.assets AS asset JOIN carlina.asset_revisions AS revision ON revision.revision_id=asset.current_revision_id WHERE asset.asset_id=$6::uuid RETURNING source_object_id::text`, authority.SourceGrantID, connectorID, libraryID, "albums-source-object-"+suffix, scanID, assetID).Scan(&authority.SourceObjectID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,modified_at,media_type,etag,content_length) SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid','/Photos/'||revision.source_filename,revision.source_filename,revision.source_modified_at,'image/jpeg','"albums-source-v1"',128 FROM carlina.assets AS asset JOIN carlina.asset_revisions AS revision ON revision.revision_id=asset.current_revision_id WHERE asset.asset_id=$5::uuid RETURNING source_object_id::text`, authority.SourceGrantID, connectorID, libraryID, "albums-source-object-"+suffix, assetID).Scan(&authority.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`, authority.SourceObjectID, authority.SourceGrantID, connectorID, libraryID, assetID); err != nil {

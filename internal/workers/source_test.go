@@ -3,177 +3,28 @@ package workers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
-	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
-func TestDecodeReconcilePayloadIsStrict(t *testing.T) {
+func TestTheTrashWaitsWhileNextcloudIsOff(t *testing.T) {
 	t.Parallel()
-
-	payload, err := decodeReconcilePayload(json.RawMessage(`{
-		"source_grant_id":"00000000-0000-4000-8000-000000000010",
-		"grant_revision":2,"generation":3,"interval_seconds":900
-	}`))
-	if err != nil || payload.GrantRevision != 2 || payload.Generation != 3 || payload.IntervalSeconds != 900 {
-		t.Fatalf("decodeReconcilePayload() = %+v, %v", payload, err)
-	}
-	payload, err = decodeReconcilePayload(json.RawMessage(`{
-		"source_binding_id":"00000000-0000-4000-8000-000000000011",
-		"authority_revision":4,"generation":3,"interval_seconds":900
-	}`))
-	if err != nil || payload.SourceBindingID == "" || payload.AuthorityRevision != 4 || payload.GrantID != "" {
-		t.Fatalf("decodeReconcilePayload(generic) = %+v, %v", payload, err)
-	}
-	for _, document := range []string{
-		`{}`,
-		`{"source_grant_id":"x","grant_revision":1,"generation":1,"interval_seconds":60,"extra":true}`,
-		`{"source_grant_id":"x","grant_revision":0,"generation":1,"interval_seconds":60}`,
-		`{"source_grant_id":"x","grant_revision":1,"generation":1,"interval_seconds":60}{}`,
-		`{"source_binding_id":"x","authority_revision":1,"source_grant_id":"y","grant_revision":1,"generation":1,"interval_seconds":60}`,
-		`{"source_binding_id":"x","authority_revision":0,"generation":1,"interval_seconds":60}`,
-		`[]`,
-	} {
-		if _, err := decodeReconcilePayload(json.RawMessage(document)); err == nil {
-			t.Errorf("decodeReconcilePayload(%s) error = nil", document)
-		}
-	}
-}
-
-func TestSourceWorkerResumesScheduledReconciliationToCompletion(t *testing.T) {
-	t.Parallel()
-
-	materializer := &sourceMaterializerTestDouble{reconcileScans: []gallerysource.Scan{
-		{ID: "00000000-0000-4000-8000-000000000020", GrantID: "00000000-0000-4000-8000-000000000010",
-			State: "running", PendingDirectories: 3, DirectoriesProcessed: 8, ObjectsSeen: 17},
-		{ID: "00000000-0000-4000-8000-000000000020", GrantID: "00000000-0000-4000-8000-000000000010",
-			State: "completed", DirectoriesProcessed: 11, ObjectsSeen: 23, IgnoredSeen: 1},
-	}}
-	jobRepository := &sourceJobRepositoryTestDouble{}
-	worker := &SourceWorker{
-		jobs: jobRepository, materializer: materializer,
-		options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
-	}
-	summary := SourceSummary{Claimed: 1}
-	if err := worker.process(context.Background(), sourceReconcileTestJob(), &summary); err != nil {
+	queue := &sourceJobRepositoryTestDouble{}
+	mutations := &sourceMutationProcessorTestDouble{
+		processErr: fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, nextcloudsettings.ErrSwitchedOff)}
+	worker := &SourceWorker{jobs: queue, mutations: mutations, options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second}}
+	var summary SourceSummary
+	if err := worker.process(t.Context(), sourceWorkerTestJob("source.mutation"), &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary.Succeeded != 1 || materializer.reconcileCalls != 2 || jobRepository.heartbeatCount != 2 {
-		t.Fatalf("reconciliation summary=%+v calls=%d heartbeats=%d",
-			summary, materializer.reconcileCalls, jobRepository.heartbeatCount)
-	}
-	if materializer.reconcileTarget.GrantID != "00000000-0000-4000-8000-000000000010" ||
-		materializer.reconcileTarget.Generation != 3 {
-		t.Fatalf("scheduled target = %+v", materializer.reconcileTarget)
-	}
-	var result map[string]any
-	if err := json.Unmarshal(jobRepository.completion.Result, &result); err != nil || result["scan_id"] == "" ||
-		len(result) != 4 {
-		t.Fatalf("completion result = %s, %v", jobRepository.completion.Result, err)
-	}
-}
-
-func TestWorkWaitsWhileNextcloudIsOff(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name                    string
-		job                     jobs.Job
-		reconcileErr, mutateErr error
-	}{
-		{name: "look for new photos", job: sourceReconcileTestJob(),
-			reconcileErr: fmt.Errorf("%w: %w", gallerysource.ErrRemote, nextcloudsettings.ErrSwitchedOff)},
-		{name: "trash a photo", job: sourceWorkerTestJob("source.mutation"),
-			mutateErr: fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, nextcloudsettings.ErrSwitchedOff)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			queue := &sourceJobRepositoryTestDouble{}
-			mutations := &sourceMutationProcessorTestDouble{processErr: test.mutateErr}
-			worker := &SourceWorker{
-				jobs: queue, materializer: &sourceMaterializerTestDouble{reconcileErr: test.reconcileErr}, mutations: mutations,
-				options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
-			}
-			var summary SourceSummary
-			if err := worker.process(t.Context(), test.job, &summary); err != nil {
-				t.Fatal(err)
-			}
-			if queue.deferDelay != nextcloudRetryDelay || queue.failCalls != 0 || mutations.failCalls != 0 || summary != (SourceSummary{Retried: 1}) {
-				t.Fatalf("deferred for %s, failed %d and %d times, summary %+v",
-					queue.deferDelay, queue.failCalls, mutations.failCalls, summary)
-			}
-		})
-	}
-}
-
-func TestSourceWorkerHonorsScheduledReconciliationCancellationBeforeDAV(t *testing.T) {
-	t.Parallel()
-
-	materializer := &sourceMaterializerTestDouble{}
-	jobRepository := &sourceJobRepositoryTestDouble{cancelOnHeartbeat: true}
-	worker := &SourceWorker{
-		jobs: jobRepository, materializer: materializer,
-		options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
-	}
-	summary := SourceSummary{Claimed: 1}
-	if err := worker.process(context.Background(), sourceReconcileTestJob(), &summary); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Cancelled != 1 || materializer.reconcileCalls != 0 || jobRepository.acknowledged != 1 {
-		t.Fatalf("cancelled summary=%+v calls=%d acknowledgements=%d",
-			summary, materializer.reconcileCalls, jobRepository.acknowledged)
-	}
-}
-
-func TestSourceWorkerDurablyRequeuesScheduledReconciliationOnJobDeadline(t *testing.T) {
-	t.Parallel()
-
-	materializer := &sourceMaterializerTestDouble{}
-	jobRepository := &sourceJobRepositoryTestDouble{
-		heartbeatWaitForContext: true,
-		failState:               jobs.StateQueued,
-	}
-	worker := &SourceWorker{
-		jobs: jobRepository, materializer: materializer,
-		options: SourceOptions{WorkerID: "source-test", JobTimeout: 5 * time.Millisecond},
-	}
-	summary := SourceSummary{Claimed: 1}
-	if err := worker.process(context.Background(), sourceReconcileTestJob(), &summary); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Retried != 1 || materializer.reconcileCalls != 0 ||
-		jobRepository.failure.Code != "source.reconcile_timeout" || !jobRepository.failure.Retryable {
-		t.Fatalf("deadline summary=%+v calls=%d failure=%+v",
-			summary, materializer.reconcileCalls, jobRepository.failure)
-	}
-}
-
-func TestClassifyReconcileFailure(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		err       error
-		code      string
-		retryable bool
-	}{
-		{gallerysource.ErrInvalidInput, "source.reconcile_invalid", false},
-		{gallerysource.ErrNotFound, "source.reconcile_target_invalid", false},
-		{gallerysource.ErrConflict, "source.reconcile_conflict", false},
-		{gallerysource.ErrBusy, "source.reconcile_busy", true},
-		{context.DeadlineExceeded, "source.reconcile_timeout", true},
-		{gallerysource.ErrRemote, "source.reconcile_remote", true},
-		{errors.New("unexpected"), "source.reconcile_failed", true},
-	}
-	for _, test := range tests {
-		failure := classifyReconcileFailure(test.err)
-		if failure.Code != test.code || failure.Retryable != test.retryable {
-			t.Errorf("classifyReconcileFailure(%v) = %+v", test.err, failure)
-		}
+	if queue.deferDelay != nextcloudRetryDelay || queue.failCalls != 0 || mutations.failCalls != 0 || summary != (SourceSummary{Retried: 1}) {
+		t.Fatalf("deferred for %s, failed %d and %d times, summary %+v",
+			queue.deferDelay, queue.failCalls, mutations.failCalls, summary)
 	}
 }
 
@@ -220,7 +71,7 @@ func TestSourceWorkerRunsBothMutationDomainReapers(t *testing.T) {
 		batchReapSummary: sourcemutation.BatchReapSummary{Dead: 1, Cancelled: 1},
 	}
 	worker := &SourceWorker{
-		jobs: &sourceJobRepositoryTestDouble{}, mutations: mutations,
+		jobs: &sourceJobRepositoryTestDouble{}, selections: &selectionActivationDouble{}, mutations: mutations,
 		options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
 	}
 	summary, err := worker.RunOnce(context.Background(), 1)
@@ -232,53 +83,14 @@ func TestSourceWorkerRunsBothMutationDomainReapers(t *testing.T) {
 	}
 }
 
-func sourceReconcileTestJob() jobs.Job {
-	return jobs.Job{
-		ID:    "00000000-0000-4000-8000-000000000005",
-		Kind:  "source.reconcile",
-		State: jobs.StateRunning,
-		Payload: json.RawMessage(`{
-			"source_grant_id":"00000000-0000-4000-8000-000000000010",
-			"grant_revision":2,"generation":3,"interval_seconds":900
-		}`),
-		LeaseOwner: "source-test",
-		LeaseToken: "00000000-0000-4000-8000-000000000006",
-	}
-}
-
-type sourceMaterializerTestDouble struct {
-	reconcileScans  []gallerysource.Scan
-	reconcileErr    error
-	reconcileCalls  int
-	reconcileTarget gallerysource.ScheduledReconcile
-}
-
-func (double *sourceMaterializerTestDouble) ReconcileScheduledBatch(_ context.Context, _ jobs.Lease,
-	target gallerysource.ScheduledReconcile) (gallerysource.Scan, error) {
-	double.reconcileTarget = target
-	if double.reconcileErr != nil {
-		return gallerysource.Scan{}, double.reconcileErr
-	}
-	if double.reconcileCalls >= len(double.reconcileScans) {
-		return gallerysource.Scan{}, errors.New("unexpected scheduled reconciliation call")
-	}
-	scan := double.reconcileScans[double.reconcileCalls]
-	double.reconcileCalls++
-	return scan, nil
-}
-
 type sourceJobRepositoryTestDouble struct {
-	claimedJobs             []jobs.Job
-	claimIndex              int
-	heartbeatCount          int
-	cancelOnHeartbeat       bool
-	heartbeatWaitForContext bool
-	completion              jobs.Completion
-	failure                 jobs.Failure
-	failState               jobs.State
-	failCalls               int
-	acknowledged            int
-	deferDelay              time.Duration
+	claimedJobs  []jobs.Job
+	claimIndex   int
+	failure      jobs.Failure
+	failState    jobs.State
+	failCalls    int
+	acknowledged int
+	deferDelay   time.Duration
 }
 
 type sourceMutationProcessorTestDouble struct {
@@ -333,27 +145,6 @@ func (double *sourceJobRepositoryTestDouble) ClaimChoice(context.Context, string
 	job := double.claimedJobs[double.claimIndex]
 	double.claimIndex++
 	return job, true, nil
-}
-
-func (double *sourceJobRepositoryTestDouble) Heartbeat(ctx context.Context, lease jobs.Lease,
-	_ json.RawMessage) (jobs.Job, error) {
-	double.heartbeatCount++
-	if double.heartbeatWaitForContext {
-		<-ctx.Done()
-		return jobs.Job{}, ctx.Err()
-	}
-	job := jobs.Job{ID: lease.JobID, State: jobs.StateRunning}
-	if double.cancelOnHeartbeat {
-		now := time.Now()
-		job.CancelRequestedAt = &now
-	}
-	return job, nil
-}
-
-func (double *sourceJobRepositoryTestDouble) Complete(_ context.Context, lease jobs.Lease,
-	completion jobs.Completion) (jobs.Job, error) {
-	double.completion = completion
-	return jobs.Job{ID: lease.JobID, State: jobs.StateSucceeded}, nil
 }
 
 func (double *sourceJobRepositoryTestDouble) Fail(_ context.Context, lease jobs.Lease,

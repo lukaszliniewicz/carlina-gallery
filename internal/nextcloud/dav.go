@@ -51,10 +51,10 @@ type DAVEntry struct {
 	ContentLength *int64     `json:"content_length,omitempty"`
 	ModifiedAt    *time.Time `json:"modified_at,omitempty"`
 	Permissions   string     `json:"permissions,omitempty"`
-	OwnerID       string     `json:"owner_id,omitempty"`
 	MountType     string     `json:"mount_type,omitempty"`
-	Encrypted     *bool      `json:"encrypted,omitempty"`
 	IsCollection  bool       `json:"is_collection"`
+	// Unreadable: it is there, but Nextcloud could not say anything about it.
+	Unreadable bool `json:"-"`
 }
 
 // DAVFileRequest binds an original read to the exact facts observed during a
@@ -199,15 +199,30 @@ const davListingPropfindBody = `<?xml version="1.0" encoding="UTF-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
   <d:prop>
     <d:resourcetype/><d:getetag/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/>
-    <oc:fileid/><oc:permissions/><oc:owner-id/><nc:mount-type/><nc:is-encrypted/>
+    <oc:fileid/><oc:permissions/><nc:mount-type/>
   </d:prop>
 </d:propfind>`
 
+// StatDAVDirectory describes a folder without what is in it.
+func (client *Client) StatDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
+	directory string) (DAVEntry, error) {
+	entries, err := client.propfind(ctx, userID, loginName, password, directory, "0")
+	if err != nil {
+		return DAVEntry{}, err
+	}
+	return entries[0], nil
+}
+
 // ListDAVDirectory lists a folder of any size: the folder itself first, then
-// what is directly in it. It leaves out entries that make no sense, and those
-// that Nextcloud could not read, but never returns half a folder.
+// what is directly in it. It leaves out entries that make no sense, but never
+// returns half a folder.
 func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
-	directory string) (entries []DAVEntry, resultErr error) {
+	directory string) ([]DAVEntry, error) {
+	return client.propfind(ctx, userID, loginName, password, directory, "1")
+}
+
+func (client *Client) propfind(ctx context.Context, userID, loginName string, password []byte,
+	directory, depth string) (entries []DAVEntry, resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.DAVList)
 	defer func() { finish(observability.OutcomeForError(resultErr)) }()
 
@@ -226,7 +241,7 @@ func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName st
 		return nil, fmt.Errorf("create Nextcloud DAV listing request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/xml; charset=utf-8")
-	request.Header.Set("Depth", "1")
+	request.Header.Set("Depth", depth)
 	client.setAuthenticatedHeaders(request, loginName, password)
 	response, err := client.listingClient.Do(request)
 	if err != nil {
@@ -451,9 +466,7 @@ type davProperty struct {
 	LastModified  string          `xml:"getlastmodified"`
 	FileID        string          `xml:"fileid"`
 	Permissions   string          `xml:"permissions"`
-	OwnerID       string          `xml:"owner-id"`
 	MountType     string          `xml:"mount-type"`
-	Encrypted     string          `xml:"is-encrypted"`
 }
 
 type davResourceType struct {
@@ -521,14 +534,14 @@ func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory
 	if err != nil {
 		return DAVEntry{}, false
 	}
-	entry, found := DAVEntry{Path: entryPath, Name: path.Base(entryPath)}, false
+	entry := DAVEntry{Path: entryPath, Name: path.Base(entryPath), Unreadable: true}
 	for _, propstat := range response.Propstats {
 		if strings.Contains(propstat.Status, " 200 ") {
-			found = true
+			entry.Unreadable = false
 			mergeDAVProperty(&entry, propstat.Prop)
 		}
 	}
-	return entry, found
+	return entry, true
 }
 
 func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requestedPath string) (string, error) {
@@ -585,7 +598,6 @@ func mergeDAVProperty(entry *DAVEntry, property davProperty) {
 		{&entry.FileID, property.FileID, 512},
 		{&entry.ETag, property.ETag, 1024},
 		{&entry.Permissions, property.Permissions, 256},
-		{&entry.OwnerID, property.OwnerID, 512},
 		{&entry.MountType, property.MountType, 128},
 	} {
 		if value, err := boundedDAVText(text.value, text.maximum); err == nil && value != "" {
@@ -602,14 +614,6 @@ func mergeDAVProperty(entry *DAVEntry, property davProperty) {
 	if modified, err := http.ParseTime(strings.TrimSpace(property.LastModified)); err == nil {
 		modified = modified.UTC()
 		entry.ModifiedAt = &modified
-	}
-	switch strings.ToLower(strings.TrimSpace(property.Encrypted)) {
-	case "1", "true", "yes":
-		encrypted := true
-		entry.Encrypted = &encrypted
-	case "0", "false", "no":
-		encrypted := false
-		entry.Encrypted = &encrypted
 	}
 }
 

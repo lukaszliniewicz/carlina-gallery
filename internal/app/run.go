@@ -330,11 +330,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if sourceErr != nil {
 			return fmt.Errorf("prepare source repository: %w", sourceErr)
 		}
-		// Also without any folder, because the operator may have taken the last
-		// one away.
-		if sourceErr := sourceRepository.SyncLocalRootRuntime(ctx, localRoots); sourceErr != nil {
-			return fmt.Errorf("synchronize local source root runtime: %w", sourceErr)
-		}
 		options := source.CoordinatorOptions{
 			RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 			OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,

@@ -26,9 +26,6 @@ func OpenTrashedPhoto(t *testing.T) TrashedPhoto {
 		ConnectorID: photo.ConnectorID, UserID: photo.UserID, Session: photo.Actor.SessionID, operations: operations}
 }
 
-// AskForRestore is somebody taking the photo out of the trash.
-func (photo TrashedPhoto) AskForRestore() { photo.operations.request(Restore, 2) }
-
 // GiveUpRestore asks Nextcloud for the photo and finds it nowhere.
 func (photo TrashedPhoto) GiveUpRestore(ctx context.Context, t *testing.T) {
 	t.Helper()

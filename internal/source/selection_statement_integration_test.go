@@ -62,13 +62,12 @@ func assertSelectionActivationLatePageRollback(t *testing.T, ctx context.Context
 		`SELECT row_to_json(row)::text FROM carlina.source_grants row WHERE source_grant_id=$1::uuid`,
 		`SELECT row_to_json(row)::text FROM carlina.source_selection_decisions row WHERE source_binding_id=$1::uuid ORDER BY source_object_id,policy_id`,
 		`SELECT row_to_json(row)::text FROM carlina.source_selection_activations row WHERE source_binding_id=$1::uuid ORDER BY activation_id`,
-		`SELECT row_to_json(row)::text FROM carlina.source_scans row WHERE source_binding_id=$1::uuid ORDER BY scan_id`,
 		`SELECT row_to_json(row)::text FROM carlina.jobs row WHERE $1::uuid IS NOT NULL ORDER BY job_id`,
 		`SELECT row_to_json(row)::text FROM carlina.audit_events row WHERE $1::uuid IS NOT NULL ORDER BY event_id`,
 	}
-	before := make([]denseWitness, len(queries))
+	before := make([]string, len(queries))
 	for index, query := range queries {
-		witness, err := denseRowWitness(ctx, pool, query, bindingID)
+		witness, err := rowWitness(ctx, pool, query, bindingID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +79,7 @@ func assertSelectionActivationLatePageRollback(t *testing.T, ctx context.Context
 		t.Fatalf("late-page fault=%v", err)
 	}
 	for index, query := range queries {
-		witness, err := denseRowWitness(ctx, pool, query, bindingID)
+		witness, err := rowWitness(ctx, pool, query, bindingID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,4 +95,10 @@ func assertSelectionActivationLatePageRollback(t *testing.T, ctx context.Context
 		t.Fatal(err)
 	}
 
+}
+
+// rowWitness changes with everything that a query returns.
+func rowWitness(ctx context.Context, pool *pgxpool.Pool, query string, arguments ...any) (witness string, err error) {
+	err = pool.QueryRow(ctx, `SELECT md5(COALESCE(string_agg(line, E'\n'), '')) FROM (`+query+`) AS lines(line)`, arguments...).Scan(&witness)
+	return witness, err
 }

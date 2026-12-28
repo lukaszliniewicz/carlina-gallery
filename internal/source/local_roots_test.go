@@ -38,12 +38,16 @@ func openTestFolder(t *testing.T, root, chosen string) *localFolder {
 
 func listTestFolder(t *testing.T, root, directory string) (map[string]LocalEntry, int) {
 	t.Helper()
-	entries, skipped, err := openTestFolder(t, root, "/").list(directory, false)
+	entries, err := openTestFolder(t, root, "/").list(directory, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byName := make(map[string]LocalEntry, len(entries))
+	byName, skipped := make(map[string]LocalEntry, len(entries)), 0
 	for _, entry := range entries {
+		if entry.Skipped != "" {
+			skipped++
+			continue
+		}
 		byName[entry.Name] = entry
 	}
 	return byName, skipped
@@ -121,7 +125,7 @@ func TestLocalFolderKeepsToItself(t *testing.T) {
 	roots := localRootsForTest(t, root)
 	for _, path := range []string{"/neighbour.jpg", "/chosen/../neighbour.jpg", "/chosen/file.jpg", "/chosen/up/neighbour.jpg",
 		"/chosen/far/private.jpg", "/chosen/inside", "/chosen", "/chosen/missing.jpg"} {
-		if file, err := roots.openFile("photos", "/chosen", path, localPin{}); err == nil {
+		if file, err := roots.openFile("photos", "/chosen", path, ""); err == nil {
 			_ = file.Close()
 			t.Errorf("opened %q", path)
 		}
@@ -145,16 +149,16 @@ func TestLocalFolderDoesNotEnterAnotherDrive(t *testing.T) {
 	t.Parallel()
 	// /proc and /dev are other drives than what they are in.
 	folder := openTestFolder(t, "/", "/")
-	entries, skipped, err := folder.list("/", false)
-	if err != nil || skipped == 0 || slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" }) {
-		t.Fatalf("skipped %d of %+v, %v", skipped, entries, err)
+	entries, err := folder.list("/", false)
+	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" && entry.Skipped == "other_drive" }) {
+		t.Fatalf("entries %+v, %v", entries, err)
 	}
-	if _, _, err := folder.list("/proc", false); !errors.Is(err, ErrLocalUnsafe) {
+	if _, err := folder.list("/proc", false); !errors.Is(err, ErrLocalUnsafe) {
 		t.Fatalf("list another drive = %v", err)
 	}
 	// Somebody can choose one nevertheless.
-	entries, _, err = folder.list("/", true)
-	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" }) {
+	entries, err = folder.list("/", true)
+	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" && entry.IsCollection }) {
 		t.Fatalf("folders to choose from = %+v, %v", entries, err)
 	}
 	openTestFolder(t, "/", "/proc")
@@ -209,27 +213,6 @@ func TestLocalFilesAreRecognised(t *testing.T) {
 	}
 }
 
-func TestLocalFilePin(t *testing.T) {
-	t.Parallel()
-	modified := time.Date(2024, time.May, 6, 7, 8, 9, 0, time.UTC)
-	later := modified.Add(time.Second)
-	entry := LocalEntry{ETag: `"local-v2-1"`, Size: 5, ModifiedAt: modified}
-	for name, test := range map[string]struct {
-		pin  localPin
-		want bool
-	}{
-		"same":                     {localPin{ETag: `"local-v2-1"`}, true},
-		"other content":            {localPin{ETag: `"local-v2-2"`, Size: 5, ModifiedAt: &modified}, false},
-		"scanned before an update": {localPin{ETag: oldLocalETag + `x"`, Size: 5, ModifiedAt: &modified}, true},
-		"edited since":             {localPin{ETag: oldLocalETag + `x"`, Size: 5, ModifiedAt: &later}, false},
-		"other size since":         {localPin{ETag: oldLocalETag + `x"`, Size: 6, ModifiedAt: &modified}, false},
-	} {
-		if got := test.pin.matches(entry); got != test.want {
-			t.Errorf("%s: matches = %t", name, got)
-		}
-	}
-}
-
 // A download that has begun cannot be taken back. It must not end as if it were
 // complete, though.
 func TestLocalFileEndsEarlyIfItChanges(t *testing.T) {
@@ -276,75 +259,6 @@ func TestLocalFileEndsEarlyIfItChanges(t *testing.T) {
 				t.Errorf("%s, bytes %v: read %d bytes and %v, want an early end", name, part, len(first)+len(rest), err)
 			}
 		}
-	}
-}
-
-func TestReadLocalFolder(t *testing.T) {
-	t.Parallel()
-	parent := t.TempDir()
-	root := filepath.Join(parent, "photos")
-	if err := os.MkdirAll(filepath.Join(root, "2024"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeLocalFile(t, "image", root, "2024", "photo.jpg")
-	roots := localRootsForTest(t, root)
-	first := localScanStep{RootID: "photos", LocalRootPath: "/", Directory: "/"}
-	listing, fault := readLocalFolder(roots, first, 1<<20)
-	if fault != "" || len(listing.objects) != 1 || listing.folder == "" {
-		t.Fatalf("the chosen folder = %+v, %q", listing, fault)
-	}
-	first.FolderIdentity = listing.folder
-	inside := first
-	inside.Directory = "/2024"
-	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || len(listing.objects) != 1 || listing.unread {
-		t.Fatalf("a folder in it = %+v, %q", listing, fault)
-	}
-	if listing, _ = readLocalFolder(roots, inside, 4); !listing.objects[0].TooLarge {
-		t.Fatalf("a file over the limit = %+v", listing)
-	}
-
-	// A folder that cannot be read says nothing about its photos, unlike one that
-	// is gone.
-	if err := os.Rename(filepath.Join(root, "2024"), filepath.Join(parent, "2024")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../2024", filepath.Join(root, "2024")); err != nil {
-		t.Fatal(err)
-	}
-	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || !listing.unread {
-		t.Fatalf("an unreadable folder = %+v, %q", listing, fault)
-	}
-	if err := os.Remove(filepath.Join(root, "2024")); err != nil {
-		t.Fatal(err)
-	}
-	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || listing.unread || len(listing.objects) != 0 {
-		t.Fatalf("a deleted folder = %+v, %q", listing, fault)
-	}
-	// Somebody emptied the chosen folder itself.
-	if listing, fault = readLocalFolder(roots, first, 1<<20); fault != "" || len(listing.objects) != 0 {
-		t.Fatalf("an emptied folder = %+v, %q", listing, fault)
-	}
-
-	// The drive is away. Its place is an empty folder, or not there at all.
-	if err := os.Rename(root, filepath.Join(parent, "drive")); err != nil {
-		t.Fatal(err)
-	}
-	if _, fault = readLocalFolder(roots, first, 1<<20); fault != "local_folder_unavailable" {
-		t.Fatalf("no folder: %q", fault)
-	}
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, fault = readLocalFolder(roots, first, 1<<20); fault != "local_folder_empty" {
-		t.Fatalf("the place of the drive: %q", fault)
-	}
-	if _, fault = readLocalFolder(roots, inside, 1<<20); fault != "local_folder_changed" {
-		t.Fatalf("the drive went away during a scan: %q", fault)
-	}
-	// Another folder with photos is believed.
-	writeLocalFile(t, "image", root, "other.jpg")
-	if listing, fault = readLocalFolder(roots, first, 1<<20); fault != "" || listing.folder == first.FolderIdentity {
-		t.Fatalf("another folder = %+v, %q", listing, fault)
 	}
 }
 

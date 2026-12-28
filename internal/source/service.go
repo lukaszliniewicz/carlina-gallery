@@ -25,17 +25,8 @@ import (
 )
 
 const (
-	maximumDirectoriesPerBatch = 8
-	defaultRemoteConcurrency   = 8
-	// batchTime is after how long a batch starts no other folder.
-	batchTime                         = 25 * time.Second
-	directoryBrowseRemoteBudget       = 25 * time.Second
-	ordinaryFailurePersistenceTimeout = 5 * time.Second
-	// Bulk invalidation atomically updates the complete grant/connector cohort.
-	// The 10k hosted diagnostic took 7.1s; a five-second cleanup context rolled
-	// back its authority changes. Keep finite headroom without extending remote
-	// requests, single-object invalidation, or the caller's work budget.
-	bulkFailurePersistenceTimeout   = 15 * time.Second
+	defaultRemoteConcurrency        = 8
+	directoryBrowseRemoteBudget     = 25 * time.Second
 	defaultOriginalTimeout          = 10 * time.Minute
 	browseDirectoryCapacityHint     = 1000
 	maximumBrowseDirectoryEntries   = 20000
@@ -109,6 +100,7 @@ type credentialLoader interface {
 
 type davLister interface {
 	ListDAVDirectory(context.Context, string, string, []byte, string) ([]nextcloud.DAVEntry, error)
+	StatDAVDirectory(context.Context, string, string, []byte, string) (nextcloud.DAVEntry, error)
 }
 
 type davStatter interface {
@@ -203,9 +195,8 @@ type CoordinatorOptions struct {
 	SourceInputAdmission SourceInputAdmission
 }
 
-// Coordinator combines authorization-pinned persistence with the pinned DAV
-// client. A scan batch is deliberately bounded; its durable worklist is safe
-// to resume after a timeout or process interruption.
+// Coordinator does everything with sources that needs both the database and the
+// folders themselves.
 type Coordinator struct {
 	repository                *Repository
 	credentials               credentialLoader
@@ -250,17 +241,17 @@ func newCoordinatorWithBinder(repository *Repository, credentials credentialLoad
 	}, nil
 }
 
-// largestFile is the size a file may have to be read from a source now.
-func (coordinator *Coordinator) largestFile(ctx context.Context) (int64, error) {
+func (coordinator *Coordinator) limits(ctx context.Context) (importsettings.Limits, error) {
 	if coordinator.importLimits == nil {
-		return importsettings.Default().LargestFileBytes, nil
+		return importsettings.Default(), nil
 	}
-	limits, err := coordinator.importLimits.Limits(ctx)
-	return limits.LargestFileBytes, err
+	return coordinator.importLimits.Limits(ctx)
 }
 
-func (coordinator *Coordinator) ListGrants(ctx context.Context, session identity.Session) ([]Grant, error) {
-	return coordinator.repository.listGrants(ctx, session)
+// largestFile is the size a file may have to be read from a source now.
+func (coordinator *Coordinator) largestFile(ctx context.Context) (int64, error) {
+	limits, err := coordinator.limits(ctx)
+	return limits.LargestFileBytes, err
 }
 
 // ListBindings presents every current provider binding. DAV fields remain for
@@ -795,14 +786,6 @@ func immediateDAVChild(parent, candidate string) bool {
 	return child != "" && !strings.Contains(child, "/")
 }
 
-// ScheduleReconciliations durably enqueues a bounded set of due grants. The
-// database fences multiple scheduler processes with row locks and per-grant
-// generations.
-func (coordinator *Coordinator) ScheduleReconciliations(ctx context.Context, interval time.Duration,
-	limit int) (ReconcileScheduleResult, error) {
-	return coordinator.repository.scheduleReconciliations(ctx, interval, limit)
-}
-
 func (coordinator *Coordinator) CreateGrant(ctx context.Context, session identity.Session, input CreateGrantInput,
 	requestID string) (CreateGrantResult, error) {
 	return coordinator.repository.createGrant(ctx, session, input, requestID)
@@ -854,7 +837,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if input.Method != http.MethodGet && input.Method != http.MethodHead {
 		return Original{}, ErrInvalidInput
 	}
-	kind, _, _, err := coordinator.repository.bindingProvider(ctx, grantID)
+	kind, err := coordinator.repository.sourceKind(ctx, grantID)
 	if err != nil {
 		return Original{}, err
 	}
@@ -900,7 +883,6 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if err != nil {
 		return Original{}, err
 	}
-	target.ConnectorUpdatedAt = credential.Account.UpdatedAt.UTC()
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)
 	if err := coordinator.acquireRemote(remoteContext); err != nil {
@@ -916,10 +898,8 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		cancelRemote()
 		switch {
 		case errors.Is(err, nextcloud.ErrUnauthorized):
-			if persistErr := coordinator.persistRejectedPassword(target, binding); persistErr != nil {
-				return Original{}, persistErr
-			}
-			return Original{}, ErrNotFound
+			return Original{}, coordinator.passwordRejected(ctx, sourceAccess{
+				ConnectorID: target.ConnectorID, ConnectorUpdated: credential.Account.UpdatedAt}, binding)
 		case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVNotFound):
 			return Original{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVPrecondition):
@@ -947,326 +927,6 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		TotalLength: response.TotalLength, ContentRange: response.ContentRange,
 		ETag: response.ETag, ModifiedAt: modifiedAt, Body: body,
 	}, nil
-}
-
-func (coordinator *Coordinator) ReconcileBatch(ctx context.Context, session identity.Session, grantID,
-	requestID string) (Scan, error) {
-	kind, _, _, err := coordinator.repository.bindingProvider(ctx, grantID)
-	if err != nil {
-		return Scan{}, err
-	}
-	if kind == "local_readonly" {
-		return coordinator.reconcileLocalBatch(ctx, session, grantID, requestID, jobs.Lease{}, ScheduledReconcile{})
-	}
-	if kind != "nextcloud_dav" {
-		return Scan{}, ErrNotFound
-	}
-	step, err := coordinator.repository.acquireStep(ctx, session, grantID, requestID)
-	if err != nil {
-		return Scan{}, err
-	}
-	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, step.ConnectorID)
-	if err != nil {
-		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_unavailable"}, nil); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return Scan{}, ErrForbidden
-		}
-		return Scan{}, fmt.Errorf("load source connector credential: %w", err)
-	}
-	defer clearBytes(credential.AppPassword)
-	if credential.Account.ID != step.ConnectorID || credential.Account.ExternalSubject != step.CanonicalUserID ||
-		credential.Account.State != "active" {
-		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_identity_mismatch", Terminal: true, InvalidateGrant: true}, nil); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		return Scan{}, ErrConflict
-	}
-	binding, err := coordinator.bindNextcloud(ctx, credential)
-	if err != nil {
-		return Scan{}, err
-	}
-	if !step.ConnectorUpdatedAt.Equal(credential.Account.UpdatedAt) {
-		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_changed", Terminal: true}, binding); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		return Scan{}, ErrConflict
-	}
-	return coordinator.reconcileBatch(ctx, step, credential, binding)
-}
-
-// ReconcileScheduledBatch resumes the scan owned by one fenced
-// source.reconcile job. It needs no browser session, but rechecks the source
-// owner's current user, connector, credential, grant, membership, job lease,
-// revision, and schedule generation before any DAV request.
-func (coordinator *Coordinator) ReconcileScheduledBatch(ctx context.Context, lease jobs.Lease,
-	target ScheduledReconcile) (Scan, error) {
-	if strings.TrimSpace(target.SourceBindingID) != "" {
-		kind, _, _, err := coordinator.repository.bindingProvider(ctx, target.SourceBindingID)
-		if err != nil {
-			return Scan{}, err
-		}
-		if kind == "local_readonly" {
-			return coordinator.reconcileLocalBatch(ctx, identity.Session{}, target.SourceBindingID,
-				"source-reconcile:"+lease.JobID, lease, target)
-		}
-		if kind != "nextcloud_dav" {
-			return Scan{}, ErrNotFound
-		}
-		target, err = coordinator.repository.resolveDAVScheduledTarget(ctx, target)
-		if err != nil {
-			return Scan{}, err
-		}
-	}
-	step, err := coordinator.repository.acquireScheduledStep(ctx, lease, target)
-	if err != nil {
-		return Scan{}, err
-	}
-	if step.CompletedScan != nil {
-		return *step.CompletedScan, nil
-	}
-	credential, err := coordinator.credentials.LoadNextcloudCredentialForWorker(ctx, step.ConnectorID)
-	if err != nil {
-		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_unavailable"}, nil); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return Scan{}, ErrNotFound
-		}
-		return Scan{}, fmt.Errorf("load scheduled source connector credential: %w", err)
-	}
-	defer clearBytes(credential.AppPassword)
-	if credential.Account.ID != step.ConnectorID || credential.Account.ExternalSubject != step.CanonicalUserID ||
-		credential.Account.State != "active" {
-		if persistErr := coordinator.persistFailure(step, stepFailure{
-			Code: "connector_identity_mismatch", Terminal: true, InvalidateGrant: true,
-		}, nil); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		return Scan{}, ErrConflict
-	}
-	binding, err := coordinator.bindNextcloud(ctx, credential)
-	if err != nil {
-		return Scan{}, err
-	}
-	if !step.ConnectorUpdatedAt.Equal(credential.Account.UpdatedAt) {
-		if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_changed", Terminal: true}, binding); persistErr != nil {
-			return Scan{}, persistErr
-		}
-		return Scan{}, ErrConflict
-	}
-	return coordinator.reconcileBatch(ctx, step, credential, binding)
-}
-
-func (coordinator *Coordinator) reconcileLocalBatch(ctx context.Context, session identity.Session, bindingID,
-	requestID string, lease jobs.Lease, target ScheduledReconcile,
-) (Scan, error) {
-	if coordinator.localRoots == nil {
-		return Scan{}, ErrNotFound
-	}
-	scheduled := strings.TrimSpace(target.SourceBindingID) != ""
-	largest, err := coordinator.largestFile(ctx)
-	if err != nil {
-		return Scan{}, err
-	}
-	var result Scan
-	for index := 0; index < maximumDirectoriesPerBatch; index++ {
-		if err := ctx.Err(); err != nil {
-			return Scan{}, err
-		}
-		var step localScanStep
-		var err error
-		if scheduled {
-			step, err = coordinator.repository.acquireScheduledLocalStep(ctx, lease, target)
-		} else {
-			step, err = coordinator.repository.acquireLocalStep(ctx, session, bindingID, requestID)
-		}
-		if err != nil {
-			return Scan{}, err
-		}
-		if step.CompletedScan != nil {
-			return *step.CompletedScan, nil
-		}
-		listing, fault := readLocalFolder(coordinator.localRoots, step, largest)
-		if fault != "" {
-			if err := coordinator.repository.failLocalScan(ctx, step, fault); err != nil {
-				return Scan{}, err
-			}
-			return Scan{}, ErrNotFound
-		}
-		result, err = coordinator.repository.applyLocalStep(ctx, step, listing)
-		if errors.Is(err, ErrTooLarge) {
-			err = errors.Join(err, coordinator.repository.failLocalScan(ctx, step, "too_many_folders"))
-		}
-		if err != nil {
-			return Scan{}, err
-		}
-		if result.State == "completed" {
-			return result, nil
-		}
-	}
-	return result, nil
-}
-
-// localListing is what one step of a scan found in a folder.
-type localListing struct {
-	objects []discoveredObject
-	ignored int
-	// unread: the folder is there but could not be read. What is known of it stays.
-	unread bool
-	// folder says which chosen folder it was.
-	folder string
-}
-
-// readLocalFolder reads one folder of a scan. The second result is a failure
-// code: something is wrong with the chosen folder as a whole, so that nothing can
-// be concluded from what is missing in it.
-func readLocalFolder(roots *LocalRoots, step localScanStep, largest int64) (localListing, string) {
-	folder, err := roots.openFolder(step.RootID, step.LocalRootPath)
-	if err != nil {
-		return localListing{}, "local_folder_unavailable"
-	}
-	defer folder.Close()
-	entries, skipped, err := folder.list(step.Directory, false)
-	listing := localListing{folder: folder.identity}
-	if step.Directory == step.LocalRootPath {
-		if err != nil {
-			return localListing{}, "local_folder_unavailable"
-		}
-		// The place of a drive that is not there is an empty folder too. It has
-		// another identity than the drive.
-		if len(entries)+skipped == 0 && (folder.identity == "" || folder.identity != step.FolderIdentity) {
-			return localListing{}, "local_folder_empty"
-		}
-	} else if folder.identity != step.FolderIdentity {
-		return localListing{}, "local_folder_changed"
-	}
-	if err != nil {
-		// A folder that was deleted since the scan came by is empty.
-		listing.unread = !errors.Is(err, ErrNotFound)
-	}
-	listing.objects, listing.ignored = localObjects(entries, largest)
-	listing.ignored += skipped
-	return listing, ""
-}
-
-func (coordinator *Coordinator) reconcileBatch(ctx context.Context, step scanStep,
-	credential identity.ConnectorCredential, binding nextcloudBinding) (Scan, error) {
-	started := time.Now()
-	var result Scan
-	var err error
-	for directoryIndex := 0; directoryIndex < maximumDirectoriesPerBatch; directoryIndex++ {
-		if err := coordinator.acquireRemote(ctx); err != nil {
-			if persistErr := coordinator.persistFailure(step, stepFailure{Code: "dav_request_interrupted"}, binding); persistErr != nil {
-				return Scan{}, persistErr
-			}
-			if result.ID != "" {
-				return result, nil
-			}
-			return Scan{}, err
-		}
-		reader := davBindingReader{client: binding.DAV(), user: step.CanonicalUserID,
-			login: credential.LoginName, password: credential.AppPassword}
-		discovered, ignored, listErr := reader.List(ctx, step.Directory)
-		coordinator.releaseRemote()
-		if listErr != nil {
-			failure := classifyDAVFailure(listErr)
-			if persistErr := coordinator.persistFailure(step, failure, binding); persistErr != nil {
-				return Scan{}, persistErr
-			}
-			if errors.Is(listErr, context.Canceled) || errors.Is(listErr, context.DeadlineExceeded) {
-				if result.ID != "" {
-					return result, nil
-				}
-				return Scan{}, listErr
-			}
-			return Scan{}, fmt.Errorf("%w: list Nextcloud directory: %w", ErrRemote, listErr)
-		}
-		result, err = coordinator.repository.applyStep(ctx, step, discovered, ignored, binding)
-		if err != nil {
-			return Scan{}, err
-		}
-		if result.State == "completed" {
-			return result, nil
-		}
-		if directoryIndex == maximumDirectoriesPerBatch-1 || time.Since(started) > batchTime {
-			break
-		}
-		step, err = coordinator.reacquireStep(ctx, step)
-		if err != nil {
-			return Scan{}, err
-		}
-		if step.CompletedScan != nil {
-			return *step.CompletedScan, nil
-		}
-		if !step.ConnectorUpdatedAt.Equal(credential.Account.UpdatedAt) {
-			if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_credential_changed", Terminal: true}, binding); persistErr != nil {
-				return Scan{}, persistErr
-			}
-			return Scan{}, ErrConflict
-		}
-		if step.ConnectorID != credential.Account.ID || step.CanonicalUserID != credential.Account.ExternalSubject {
-			if persistErr := coordinator.persistFailure(step, stepFailure{Code: "connector_identity_changed", Terminal: true, InvalidateGrant: true}, binding); persistErr != nil {
-				return Scan{}, persistErr
-			}
-			return Scan{}, ErrConflict
-		}
-	}
-	return result, nil
-}
-
-func (coordinator *Coordinator) reacquireStep(ctx context.Context, prior scanStep) (scanStep, error) {
-	if prior.Scheduled {
-		return coordinator.repository.acquireScheduledStep(ctx, jobs.Lease{
-			JobID: prior.ScheduledJobID, WorkerID: prior.ScheduledWorker, Token: prior.ScheduledLease,
-		}, ScheduledReconcile{
-			GrantID: prior.GrantID, GrantRevision: prior.GrantRevision, Generation: prior.Generation,
-			IntervalSeconds: int64(prior.Interval / time.Second),
-		})
-	}
-	return coordinator.repository.acquireStep(ctx, identity.Session{
-		ID: prior.ActorSessionID, User: identity.User{ID: prior.ActorUserID},
-	}, prior.GrantID, prior.RequestID)
-}
-
-func (coordinator *Coordinator) persistFailure(step scanStep, failure stepFailure, binding nextcloudBinding) error {
-	timeout := ordinaryFailurePersistenceTimeout
-	if failure.InvalidateGrant || failure.ReauthorizeConnector {
-		timeout = bulkFailurePersistenceTimeout
-	}
-	cleanupContext, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := coordinator.repository.recordStepFailure(cleanupContext, step, failure, binding); err != nil {
-		return fmt.Errorf("record source scan failure: %w", err)
-	}
-	return nil
-}
-
-func (coordinator *Coordinator) persistRejectedPassword(target originalTarget, binding nextcloudBinding) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), bulkFailurePersistenceTimeout)
-	defer cancel()
-	if err := coordinator.repository.rejectOriginalPassword(cleanupContext, target, binding); err != nil {
-		return fmt.Errorf("ask for a new Nextcloud password: %w", err)
-	}
-	return nil
-}
-
-func classifyDAVFailure(err error) stepFailure {
-	switch {
-	case errors.Is(err, nextcloud.ErrUnauthorized):
-		return stepFailure{Code: "connector_unauthorized", Terminal: true, InvalidateGrant: true, ReauthorizeConnector: true}
-	case errors.Is(err, nextcloud.ErrDAVForbidden):
-		return stepFailure{Code: "source_access_forbidden", Terminal: true, InvalidateGrant: true}
-	case errors.Is(err, nextcloud.ErrDAVNotFound):
-		return stepFailure{Code: "source_root_not_found", Terminal: true, InvalidateGrant: true}
-	case errors.Is(err, nextcloud.ErrInvalidResponse), errors.Is(err, nextcloud.ErrUnexpectedServer):
-		return stepFailure{Code: "dav_response_invalid", Terminal: true}
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return stepFailure{Code: "dav_request_interrupted"}
-	default:
-		return stepFailure{Code: "dav_remote_unavailable"}
-	}
 }
 
 func (coordinator *Coordinator) acquireRemote(ctx context.Context) error {
@@ -1361,43 +1021,6 @@ func (original *originalReadCloser) Close() error {
 	err := original.ReadCloser.Close()
 	original.release()
 	return err
-}
-
-// convertDAVEntries leaves out what is no photo, and counts it.
-func convertDAVEntries(entries []nextcloud.DAVEntry) ([]discoveredObject, int) {
-	discovered := make([]discoveredObject, 0, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	ignored := 0
-	for _, entry := range entries {
-		mediaType := ""
-		if !entry.IsCollection {
-			descriptor, err := imageformat.Resolve(entry.Name, entry.MediaType)
-			if err != nil {
-				ignored++
-				continue
-			}
-			mediaType = descriptor.MIME
-		}
-		externalID := strings.TrimSpace(entry.FileID)
-		identityKind := "fileid"
-		if externalID == "" {
-			externalID = entry.Path
-			identityKind = "path"
-		}
-		externalID = identityKind + ":" + externalID
-		if _, duplicate := seen[externalID]; duplicate || len(externalID) > 1024 {
-			ignored++
-			continue
-		}
-		seen[externalID] = struct{}{}
-		discovered = append(discovered, discoveredObject{
-			ExternalID: externalID, IdentityKind: identityKind, Path: entry.Path, Name: entry.Name,
-			IsCollection: entry.IsCollection, MediaType: mediaType, ETag: entry.ETag,
-			ContentLength: entry.ContentLength, ModifiedAt: entry.ModifiedAt, Permissions: entry.Permissions,
-			OwnerID: entry.OwnerID, MountType: entry.MountType, Encrypted: entry.Encrypted,
-		})
-	}
-	return discovered, ignored
 }
 
 func clearBytes(value []byte) {

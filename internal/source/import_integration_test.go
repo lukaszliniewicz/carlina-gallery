@@ -3,19 +3,24 @@
 package source_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -146,7 +151,7 @@ func TestTheSameContentMakesNoNewVersion(t *testing.T) {
 	if after := number(t, g, `SELECT count(*) FROM carlina.jobs WHERE queue = 'media'`); after != reads {
 		t.Fatalf("photos with the same content were read again: %d jobs instead of %d", after, reads)
 	}
-	if waiting := number(t, g, `SELECT count(*) FROM carlina.source_objects WHERE NOT is_collection AND handled_version IS DISTINCT FROM version`); waiting != 0 {
+	if waiting := number(t, g, `SELECT count(*) FROM carlina.source_objects WHERE handled_version IS DISTINCT FROM version`); waiting != 0 {
 		t.Fatalf("%d photos still wait", waiting)
 	}
 }
@@ -452,4 +457,37 @@ func TestNothingComesInWithoutPermission(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Scans hold a connection each, and imports need one now and then. None of them
+// may wait for a second one that only the others could give back.
+func TestAFewConnectionsAreEnough(t *testing.T) {
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 3, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newGalleryIn(t, pool)
+	want := make(map[string]string)
+	for age := range 10 {
+		for _, name := range []string{fmt.Sprintf("%d/photo.jpg", age), fmt.Sprintf("cloud:%d/photo.jpg", age)} {
+			g.save(t, name, name, age)
+			want[name] = name
+		}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- g.sources.RunScans(ctx, time.Millisecond, false, io.Discard) }()
+	for deadline := time.Now().Add(time.Minute); len(g.photos(t)) < len(want); {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d photos came in", len(g.photos(t)), len(want))
+		}
+		g.later(t)
+		g.fetch(t)
+		g.read(t)
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	g.wantPhotos(t, want)
 }

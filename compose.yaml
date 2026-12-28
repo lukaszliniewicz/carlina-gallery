@@ -24,6 +24,8 @@ services:
       - database-socket:/run/postgresql
       # Folders with photos that the gallery may read, each under its own name:
       # - /home/me/Pictures:/photos/Pictures:ro
+      # The folder in which drives appear needs another word, see the instructions:
+      # - /media/me:/photos/Drives:ro,rslave
     depends_on:
       database:
         condition: service_healthy

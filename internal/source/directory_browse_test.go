@@ -513,6 +513,7 @@ func (loader *browseCredentialLoader) LoadNextcloudCredentialForWorker(context.C
 }
 
 type browseDAV struct {
+	davClient
 	mu        sync.Mutex
 	entries   []nextcloud.DAVEntry
 	err       error

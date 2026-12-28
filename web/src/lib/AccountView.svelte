@@ -18,7 +18,8 @@
     sourcePermissions,
     type LocalSourceRoot,
     type SourceBinding,
-    type SourceObject
+    type SourceObject,
+    type SourceStatus
   } from './sources';
   import PhotoOptionsMenu from './PhotoOptionsMenu.svelte';
   import NextcloudFlowAction from './NextcloudFlowAction.svelte';
@@ -134,14 +135,23 @@
     return `${amount >= 10 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unit]}`;
   };
 
-  const automaticRefreshStatus = (source: SourceBinding) => {
-    if (source.reconcile_job_state === 'queued') return 'Automatic refresh queued';
-    if (source.reconcile_job_state === 'running') return 'Automatic refresh in progress';
-    if (source.reconcile_job_state === 'dead' || source.reconcile_job_state === 'cancelled') {
-      return `Automatic refresh retries after ${formatDate(source.next_reconcile_at)}`;
+  const unavailableReasons: Record<string, string> = {
+    not_reachable: 'it does not answer',
+    not_found: 'the folder does not exist',
+    not_permitted: 'the folder may not be read',
+    folder_empty: 'the folder is empty and may be another one',
+    other_folder: 'another folder is in its place',
+    password_refused: 'Nextcloud wants a new app password',
+    nextcloud_off: 'Nextcloud is switched off',
+    not_offered: 'the operator does not offer the folder any more'
+  };
+
+  const statusLine = ({ checking, checked_at: checkedAt, unavailable }: SourceStatus) => {
+    if (checking) return `Checking, ${checking.folders_left.toLocaleString()} folders to go`;
+    if (unavailable) {
+      return `Not reachable since ${formatDate(unavailable.since)}: ${unavailableReasons[unavailable.reason] ?? unavailable.reason}`;
     }
-    if (new Date(source.next_reconcile_at).getTime() <= Date.now()) return 'Automatic refresh due';
-    return `Next automatic refresh ${formatDate(source.next_reconcile_at)}`;
+    return checkedAt ? `Checked ${formatDate(checkedAt)}` : 'Not checked yet';
   };
 
   const canMaterialize = (object: SourceObject) =>
@@ -159,7 +169,6 @@
       kind: source.kind,
       membershipRole: role,
       systemRole: auth.user.system_role,
-      runtimeAvailable: source.runtime_available,
       state: source.state,
       connectorOwned:
         source.kind === 'local_readonly' ||
@@ -249,7 +258,7 @@
     if (sourceRefreshTimer) clearTimeout(sourceRefreshTimer);
     sourceRefreshTimer = undefined;
     if (disposed || sourceError || sourceRefreshAttempts >= 60 ||
-      !sources.some((source) => !source.latest_scan || source.latest_scan.state === 'running')) return;
+      !sources.some(({ status }) => status.checking || !(status.checked_at || status.unavailable))) return;
     sourceRefreshAttempts += 1;
     sourceRefreshTimer = setTimeout(() => void loadSources(), 2_000);
   }
@@ -395,25 +404,12 @@
     sourceMessage = '';
     sourceError = '';
     try {
-      const scan = await scanSource(source.id, auth.csrf_token);
-      sources = sources.map((item) => (item.id === source.id ? { ...item, latest_scan: scan } : item));
-      sourceMessage =
-        scan.state === 'completed'
-          ? `Discovery completed after ${scan.directories_processed} folders.`
-          : `Discovery checkpoint saved; ${scan.pending_directories} folders remain. Continue when ready.`;
+      await scanSource(source.id, auth.csrf_token);
+      sourceMessage = 'The source is looked through as soon as possible.';
       sourceRefreshAttempts = 0;
-      scheduleSourceRefresh();
-      if (scan.state === 'completed') await loadSources();
-      const currentSource = sources.find((item) => item.id === source.id);
-      if (expandedSourceID === source.id && currentSource) await refreshSourceObjects(currentSource);
-    } catch (error) {
-      sourceError =
-        error instanceof APIError && error.code === 'source_scan_busy'
-          ? 'Another discovery request is already working on this source.'
-          : error instanceof APIError && error.code === 'source_remote_failed'
-            ? 'The configured source could not be reached or is no longer accessible.'
-            : 'Source discovery could not continue.';
       await loadSources();
+    } catch {
+      sourceError = 'The source cannot be looked through at the moment.';
     } finally {
       scanningSourceID = '';
     }
@@ -693,28 +689,13 @@
                 <strong>{sourceRootLabel(source)}</strong>
                 <span>{sourceDescription(source)}</span>
                 <small>{sourceProviderLabel(source)}</small>
-                {#if source.kind === 'local_readonly' && !source.runtime_available}
-                  <small class="failed">Configured root unavailable · cached items are hidden</small>
-                {/if}
-                {#if source.state === 'inaccessible'}
-                  <small class="failed">Source access needs checking · photographs are hidden until discovery completes successfully</small>
-                {/if}
-                {#if source.latest_scan}
-                  <small class:failed={source.latest_scan.state === 'failed'}>
-                    {source.latest_scan.state === 'completed'
-                      ? `${source.latest_scan.objects_seen} records observed in ${source.latest_scan.directories_processed} folders`
-                      : source.latest_scan.state === 'running'
-                        ? `${source.latest_scan.pending_directories} folders waiting at the last checkpoint`
-                        : `Discovery stopped: ${source.latest_scan.failure_code || source.latest_scan.state}`}
-                  </small>
-                {:else}<small>Not discovered yet</small>{/if}
-                <small>{automaticRefreshStatus(source)}</small>
+                <small class:failed={source.status.unavailable !== undefined}>{statusLine(source.status)}</small>
               </div>
               <div class="source-actions">
                 <PhotoOptionsMenu id={`source-options-${source.id}`} label="Source options">
                 {#if permissionsFor(source).canScan}
                   <button class="secondary-action" type="button" onclick={() => discover(source)} disabled={scanningSourceID !== '' || removingSourceID !== ''}>
-                    {scanningSourceID === source.id ? 'Discovering…' : source.latest_scan?.state === 'running' ? 'Continue discovery' : source.state === 'inaccessible' ? 'Check access' : 'Discover now'}
+                    Look now
                   </button>
                 {/if}
                 {#if permissionsFor(source).canBrowse}

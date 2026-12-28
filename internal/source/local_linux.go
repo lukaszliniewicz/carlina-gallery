@@ -50,7 +50,7 @@ func openLocalFolder(root, chosen string) (*localFolder, error) {
 		return nil, err
 	}
 	folder := &localFolder{fd: fd, path: chosen, mount: stat.Mnt_id, inodesLast: inodesLast(fd)}
-	folder.identity = folder.inode(stat)
+	folder.identity = localIdentity(folder.inode(stat))
 	return folder, nil
 }
 
@@ -83,42 +83,48 @@ func (folder *localFolder) openInside(entryPath string, flags int) (int, error) 
 	return openLocalPath(folder.fd, relative, flags, unix.RESOLVE_NO_XDEV)
 }
 
-// list reads one folder without opening its files. It leaves out and counts what
-// cannot be a photo or a folder with photos: symbolic links, devices, other
-// drives, files that Carlina may not read, and names that are no valid text or
-// too long.
-func (folder *localFolder) list(directory string, otherDrives bool) (entries []LocalEntry, skipped int, err error) {
+// list reads one folder without opening its files. What cannot be a photo or a
+// folder with photos has a reason instead of its other properties.
+func (folder *localFolder) list(directory string, otherDrives bool) (entries []LocalEntry, err error) {
 	fd, err := folder.openInside(directory, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	opened := os.NewFile(uintptr(fd), "local-source-directory")
 	defer opened.Close()
 	names, err := opened.Readdirnames(-1)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read local source directory: %w", localUnixError(err))
+		return nil, fmt.Errorf("read local source directory: %w", localUnixError(err))
 	}
 	entries = make([]LocalEntry, 0, len(names))
 	for _, name := range names {
 		entryPath := joinLocalPath(directory, name)
 		if _, err := NormalizeLocalSourcePath(entryPath); err != nil {
-			skipped++
+			entries = append(entries, LocalEntry{Name: name, Skipped: skippedName})
 			continue
 		}
 		stat, err := statLocal(fd, name)
 		if errors.Is(err, ErrNotFound) {
 			continue // deleted a moment ago
 		}
-		collection := stat.Mode&unix.S_IFMT == unix.S_IFDIR
-		if err != nil || (!collection && stat.Mode&unix.S_IFMT != unix.S_IFREG) ||
-			(stat.Mnt_id != folder.mount && !otherDrives) ||
-			(!collection && unix.Faccessat(fd, name, unix.R_OK, unix.AT_EACCESS) != nil) {
-			skipped++
-			continue
+		entry := LocalEntry{Path: entryPath, Name: name}
+		switch kind := stat.Mode & unix.S_IFMT; {
+		case err != nil:
+			entry.Skipped = skippedUnreadable
+		case kind == unix.S_IFLNK:
+			entry.Skipped = skippedLink
+		case kind != unix.S_IFDIR && kind != unix.S_IFREG:
+			entry.Skipped = skippedSpecial
+		case stat.Mnt_id != folder.mount && !otherDrives:
+			entry.Skipped = skippedDrive
+		case kind == unix.S_IFREG && unix.Faccessat(fd, name, unix.R_OK, unix.AT_EACCESS) != nil:
+			entry.Skipped = skippedForbidden
+		default:
+			entry = folder.entry(entryPath, stat)
 		}
-		entries = append(entries, folder.entry(entryPath, stat))
+		entries = append(entries, entry)
 	}
-	return entries, skipped, nil
+	return entries, nil
 }
 
 func (folder *localFolder) open(filePath string) (*localFile, error) {
@@ -148,7 +154,7 @@ func (folder *localFolder) entry(entryPath string, stat unix.Statx_t) LocalEntry
 	inode := folder.inode(stat)
 	entry := LocalEntry{
 		Path: entryPath, Name: path.Base(entryPath), IsCollection: stat.Mode&unix.S_IFMT == unix.S_IFDIR,
-		ExternalID: "local-v2-" + localDigest("inode", inode),
+		ExternalID: localIdentity(inode),
 		Size:       int64(stat.Size),
 		// The database keeps microseconds.
 		ModifiedAt: time.Unix(stat.Mtime.Sec, int64(stat.Mtime.Nsec)).UTC().Truncate(time.Microsecond),
@@ -156,7 +162,7 @@ func (folder *localFolder) entry(entryPath string, stat unix.Statx_t) LocalEntry
 	// Without a number that lasts, a file is what is at its path. So is one with
 	// several names, because each of them can be a photo.
 	if inode == "" || (!entry.IsCollection && stat.Nlink > 1) {
-		entry.ExternalID = "local-v2-" + localDigest("path", entryPath)
+		entry.ExternalID = localPathIdentity(entryPath)
 	}
 	if folder.inodesLast {
 		inode = strconv.FormatUint(stat.Ino, 10) + inode
@@ -165,6 +171,16 @@ func (folder *localFolder) entry(entryPath string, stat unix.Statx_t) LocalEntry
 		strconv.FormatInt(stat.Mtime.Sec, 10), strconv.FormatUint(uint64(stat.Mtime.Nsec), 10)) + `"`
 	return entry
 }
+
+// localIdentity belongs to a file or folder for as long as it exists.
+func localIdentity(inode string) string {
+	if inode == "" {
+		return ""
+	}
+	return "local-v2-" + localDigest("inode", inode)
+}
+
+func localPathIdentity(path string) string { return "local-v2-" + localDigest("path", path) }
 
 // inode is a number that no other file on the disk has or had. The number of a
 // deleted file is given to a new one, so it takes the time of birth with it.

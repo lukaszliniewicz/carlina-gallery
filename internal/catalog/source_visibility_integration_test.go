@@ -499,26 +499,16 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 	`, fixture.ConnectorAccountID, libraryID).Scan(&fixture.SourceGrantID); err != nil {
 		t.Fatal(err)
 	}
-	var scanID string
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.source_scans (
-			source_grant_id, grant_revision, source_binding_id, authority_revision,
-			pending_paths, started_by, state, completed_at
-		) VALUES ($1::uuid, 1, $1::uuid, 1, ARRAY[]::text[], $2::uuid, 'completed', clock_timestamp())
-		RETURNING scan_id::text
-	`, fixture.SourceGrantID, fixture.UserID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.source_objects (
 			source_grant_id, source_binding_id, connector_account_id, library_id, external_id, identity_kind,
-			path, name, is_collection, media_type, etag, content_length, seen_scan_id
+			path, name, media_type, etag, content_length
 		) VALUES (
 			$1::uuid, $1::uuid, $2::uuid, $3::uuid, $4, 'fileid', $5, $6,
-			false, 'image/jpeg', '"catalog-v1"', 128, $7::uuid
+			'image/jpeg', '"catalog-v1"', 128
 		) RETURNING source_object_id::text
 	`, fixture.SourceGrantID, fixture.ConnectorAccountID, libraryID, "catalog-source-"+suffix,
-		"/Photos/"+sourceFilename, sourceFilename, scanID).Scan(&fixture.SourceObjectID); err != nil {
+		"/Photos/"+sourceFilename, sourceFilename).Scan(&fixture.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := transaction.Exec(ctx, `

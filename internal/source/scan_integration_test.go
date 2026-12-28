@@ -1,0 +1,574 @@
+//go:build integration
+
+package source_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+// move renames a file or folder in either source.
+func (g *gallery) move(t *testing.T, from, to string) {
+	t.Helper()
+	if remote, found := strings.CutPrefix(from, "cloud:"); found {
+		g.cloud.Move(cloudFolder+"/"+remote, cloudFolder+"/"+strings.TrimPrefix(to, "cloud:"))
+		return
+	}
+	target := filepath.Join(g.folder, filepath.FromSlash(to))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(target), 0o700), os.Rename(filepath.Join(g.folder, filepath.FromSlash(from)), target)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *gallery) remove(t *testing.T, name string) {
+	t.Helper()
+	if remote, found := strings.CutPrefix(name, "cloud:"); found {
+		g.cloud.Remove(cloudFolder + "/" + remote)
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(g.folder, filepath.FromSlash(name))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func inBothSources(t *testing.T, test func(t *testing.T, g *gallery, where string)) {
+	t.Helper()
+	for name, where := range map[string]string{"server": "", "Nextcloud": "cloud:"} {
+		t.Run(name, func(t *testing.T) { test(t, newGallery(t), where) })
+	}
+}
+
+func (g *gallery) wantIdentities(t *testing.T, when string, want map[string]string) {
+	t.Helper()
+	if got := g.identities(t); !maps.Equal(got, want) {
+		t.Fatalf("%s: the photos are %v, want %v", when, got, want)
+	}
+}
+
+func TestAPhotoStaysTheSameWhereverItGoes(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		for index, name := range []string{"a.jpg", "b.jpg", "trip/c.jpg", "trip/day/d.jpg", "e.jpg"} {
+			g.save(t, where+name, name, index)
+		}
+		g.work(t)
+		first := g.identities(t)
+		versions := number(t, g, `SELECT count(*) FROM carlina.asset_revisions`)
+
+		g.move(t, where+"a.jpg", where+"x")
+		g.move(t, where+"b.jpg", where+"a.jpg")
+		g.move(t, where+"x", where+"b.jpg")
+		g.move(t, where+"trip", where+"album/2024")
+		g.move(t, where+"e.jpg", where+"album/2024/day/f.jpg")
+		g.scan(t)
+		want := map[string]string{where + "a.jpg": first[where+"b.jpg"], where + "b.jpg": first[where+"a.jpg"],
+			where + "album/2024/c.jpg": first[where+"trip/c.jpg"], where + "album/2024/day/d.jpg": first[where+"trip/day/d.jpg"],
+			where + "album/2024/day/f.jpg": first[where+"e.jpg"]}
+		g.wantIdentities(t, "after moving everything", want)
+		g.wantPhotos(t, map[string]string{where + "a.jpg": "b.jpg", where + "b.jpg": "a.jpg", where + "album/2024/c.jpg": "trip/c.jpg",
+			where + "album/2024/day/d.jpg": "trip/day/d.jpg", where + "album/2024/day/f.jpg": "e.jpg"})
+		if after := number(t, g, `SELECT count(*) FROM carlina.asset_revisions`); after != versions {
+			t.Fatalf("moving made %d new versions", after-versions)
+		}
+		if left := number(t, g, `SELECT count(*) FROM carlina.source_folders WHERE path LIKE '%/trip%'`); left != 0 {
+			t.Fatalf("%d folders are still known at their old place", left)
+		}
+	})
+}
+
+// Many programs save by writing another file. That one is the same photo, but
+// only if the first one has not merely moved: a camera begins again with the
+// same names.
+func TestAnotherFileUnderTheSameName(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		for index, name := range []string{"m/edited.jpg", "m/before.jpg", "m/after.jpg", "m/copied.jpg", "m/deleted.jpg"} {
+			g.save(t, where+name, name, index)
+		}
+		g.work(t)
+		first := g.identities(t)
+
+		g.remove(t, where+"m/edited.jpg")
+		g.save(t, where+"m/edited.jpg", "edited", 10)
+		// These two go to folders that a scan looks at before and after.
+		g.move(t, where+"m/before.jpg", where+"a/before.jpg")
+		g.save(t, where+"m/before.jpg", "another photo", 11)
+		g.move(t, where+"m/after.jpg", where+"z/after.jpg")
+		g.save(t, where+"m/after.jpg", "yet another photo", 12)
+		g.remove(t, where+"m/copied.jpg")
+		g.save(t, where+"m/copied.jpg", "m/copied.jpg", 3)
+		g.remove(t, where+"m/deleted.jpg")
+		g.scan(t)
+		got := g.identities(t)
+		for name, photo := range map[string]string{"m/edited.jpg": "m/edited.jpg", "a/before.jpg": "m/before.jpg",
+			"z/after.jpg": "m/after.jpg", "m/copied.jpg": "m/copied.jpg"} {
+			if got[where+name] != first[where+photo] {
+				t.Errorf("%s is not the photo that was %s", name, photo)
+			}
+		}
+		for _, name := range []string{"m/before.jpg", "m/after.jpg"} {
+			if got[where+name] == "" || slices.Contains(slices.Collect(maps.Values(first)), got[where+name]) {
+				t.Errorf("%s is no photo of its own: %v", name, got)
+			}
+		}
+		if len(got) != 6 {
+			t.Errorf("the photos are %v", got)
+		}
+		g.work(t)
+		g.wantPhotos(t, map[string]string{where + "m/edited.jpg": "edited", where + "a/before.jpg": "m/before.jpg", where + "m/before.jpg": "another photo",
+			where + "z/after.jpg": "m/after.jpg", where + "m/after.jpg": "yet another photo", where + "m/copied.jpg": "m/copied.jpg"})
+
+		// A backup brings the deleted photo back, but not another one.
+		g.save(t, where+"m/deleted.jpg", "m/deleted.jpg", 4)
+		g.scan(t)
+		if got := g.identities(t); got[where+"m/deleted.jpg"] != first[where+"m/deleted.jpg"] {
+			t.Error("a photo from a backup is another one")
+		}
+		g.remove(t, where+"m/deleted.jpg")
+		g.scan(t)
+		g.save(t, where+"m/deleted.jpg", "something else", 20)
+		g.scan(t)
+		if got := g.identities(t); got[where+"m/deleted.jpg"] == first[where+"m/deleted.jpg"] || got[where+"m/deleted.jpg"] == "" {
+			t.Error("another photo took the place of a deleted one")
+		}
+	})
+}
+
+// A whole library is copied to another drive, which numbers its files anew.
+func TestALibraryOnAnotherDrive(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.save(t, "folder/b.jpg", "b", 1)
+	g.work(t)
+	first := g.identities(t)
+	fetched := number(t, g, `SELECT count(*) FROM carlina.jobs`)
+	if err := os.Rename(g.folder, g.folder+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	g.save(t, "folder/b.jpg", "b", 1)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	g.wantAvailable(t, g.server)
+	g.wantIdentities(t, "on another drive", first)
+	g.wantPhotos(t, map[string]string{"a.jpg": "a", "folder/b.jpg": "b"})
+	if after := number(t, g, `SELECT count(*) FROM carlina.jobs`); after != fetched {
+		t.Fatalf("the photos were fetched again: %d jobs instead of %d", after, fetched)
+	}
+}
+
+func TestAnUnchangedLibraryCostsNothing(t *testing.T) {
+	g := newGallery(t)
+	for index, name := range []string{"a.jpg", "folder/b.jpg", "folder/note.txt", "folder/inside/c.jpg"} {
+		g.save(t, name, name, index)
+		g.save(t, "cloud:"+name, name, index)
+	}
+	g.work(t)
+	before := g.rows(t)
+	g.cloud.Requests()
+	g.scan(t)
+	if after := g.rows(t); after != before {
+		t.Fatalf("a scan without changes wrote something:\n%s\ninstead of\n%s", after, before)
+	}
+	if requests := g.cloud.Requests(); !slices.Equal(requests, []string{"stat " + cloudFolder}) {
+		t.Fatalf("a scan without changes asked for %v", requests)
+	}
+	g.save(t, "cloud:folder/inside/d.jpg", "d", 5)
+	g.scan(t)
+	if requests := g.cloud.Requests(); !slices.Equal(requests, []string{"stat " + cloudFolder, "list " + cloudFolder,
+		"list " + cloudFolder + "/folder", "list " + cloudFolder + "/folder/inside"}) {
+		t.Fatalf("a scan for one new photo asked for %v", requests)
+	}
+}
+
+// The place of a drive that is not there is an empty folder, or one with
+// something else in it.
+func TestAnUnpluggedOrExchangedDrive(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		for index, name := range []string{"DCIM/IMG_1.jpg", "DCIM/IMG_2.jpg", "top.jpg"} {
+			g.save(t, where+name, name, index)
+		}
+		g.work(t)
+		before, first := g.rows(t), g.identities(t)
+		sourceID, away := g.server, g.folder+"-away"
+		unplug := func() error { return errors.Join(os.Rename(g.folder, away), os.Mkdir(g.folder, 0o700)) }
+		plug := func() error { return errors.Join(os.RemoveAll(g.folder), os.Rename(away, g.folder)) }
+		if where != "" {
+			sourceID = g.nextcloud
+			unplug = func() error { g.cloud.Move(cloudFolder, "/away"); g.cloud.Mkdir(cloudFolder); return nil }
+			plug = func() error { g.cloud.Remove(cloudFolder); g.cloud.Move("/away", cloudFolder); return nil }
+		}
+		wantNothingChanged := func(when string) {
+			t.Helper()
+			if after := g.rows(t); after != before {
+				t.Fatalf("%s, something was written:\n%s\ninstead of\n%s", when, after, before)
+			}
+		}
+
+		if err := unplug(); err != nil {
+			t.Fatal(err)
+		}
+		g.scan(t)
+		g.wantUnavailable(t, sourceID, "folder_empty")
+		wantNothingChanged("while the drive was away")
+		since := g.status(t, sourceID).Unavailable.Since
+
+		// Another card of the same camera has the same names.
+		g.save(t, where+"DCIM/IMG_1.jpg", "a photo of somebody else", 100)
+		g.save(t, where+"DCIM/IMG_3.jpg", "DCIM/IMG_3.jpg", 101)
+		g.scan(t)
+		g.wantUnavailable(t, sourceID, "other_folder")
+		wantNothingChanged("with another drive in its place")
+		if now := g.status(t, sourceID).Unavailable.Since; !now.Equal(since) {
+			t.Fatalf("the drive is away since %s, not %s", since, now)
+		}
+		g.wantPhotos(t, map[string]string{where + "DCIM/IMG_1.jpg": "DCIM/IMG_1.jpg", where + "DCIM/IMG_2.jpg": "DCIM/IMG_2.jpg", where + "top.jpg": "top.jpg"})
+
+		if err := plug(); err != nil {
+			t.Fatal(err)
+		}
+		g.scan(t)
+		g.wantAvailable(t, sourceID)
+		g.wantIdentities(t, "with the drive again", first)
+
+		// Somebody really deletes everything. It is provably the same folder.
+		g.remove(t, where+"DCIM")
+		g.remove(t, where+"top.jpg")
+		g.scan(t)
+		g.wantAvailable(t, sourceID)
+		g.wantIdentities(t, "after deleting everything", map[string]string{})
+	})
+}
+
+// A folder that cannot be read keeps its photos and does not hold up the others.
+func TestAFolderThatCannotBeRead(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		sourceID := g.server
+		lock := func(locked bool) {
+			mode := os.FileMode(0o700)
+			if locked {
+				mode = 0
+			}
+			if err := os.Chmod(filepath.Join(g.folder, "locked"), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if where != "" {
+			sourceID = g.nextcloud
+			lock = func(locked bool) {
+				g.cloud.Fault = nil
+				if locked {
+					g.cloud.Fault = func(_, path string) error {
+						if strings.HasPrefix(path, cloudFolder+"/locked") {
+							return nextcloud.ErrDAVForbidden
+						}
+						return nil
+					}
+				}
+			}
+		} else if os.Geteuid() == 0 {
+			t.Skip("root may read everything")
+		}
+		g.save(t, where+"locked/a.jpg", "a", 0)
+		g.save(t, where+"open/b.jpg", "b", 1)
+		g.work(t)
+		first := g.identities(t)
+		g.save(t, where+"locked/new.jpg", "new", 2)
+		g.save(t, where+"open/c.jpg", "c", 3)
+		lock(true)
+		t.Cleanup(func() { lock(false) })
+		g.work(t)
+		g.wantAvailable(t, sourceID)
+		g.wantPhotos(t, map[string]string{where + "locked/a.jpg": "a", where + "open/b.jpg": "b", where + "open/c.jpg": "c"})
+		if left := number(t, g, `SELECT count(*) FROM carlina.source_folders WHERE skipped @> '[{"reason": "not_permitted", "count": 1}]'`); left != 1 {
+			t.Fatalf("%d folders were left out, want 1", left)
+		}
+		lock(false)
+		g.scan(t)
+		got := g.identities(t)
+		if len(got) != 4 || got[where+"locked/a.jpg"] != first[where+"locked/a.jpg"] {
+			t.Fatalf("the photos are %v", got)
+		}
+		if left := number(t, g, `SELECT count(*) FROM carlina.source_folders WHERE skipped <> '[]'`); left != 0 {
+			t.Fatalf("%d folders still seem to be left out", left)
+		}
+	})
+}
+
+func TestNextcloudDoesNotAnswer(t *testing.T) {
+	for reason, fault := range map[string]error{
+		"not_reachable":    errors.New("502 Bad Gateway"),
+		"password_refused": nextcloud.ErrUnauthorized,
+		"not_found":        nextcloud.ErrDAVNotFound,
+		"not_permitted":    nextcloud.ErrDAVForbidden,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:folder/a.jpg", "a", 0)
+			g.save(t, "cloud:b.jpg", "b", 1)
+			g.work(t)
+			before := g.rows(t)
+			g.cloud.Fault = func(string, string) error { return fault }
+			g.scan(t)
+			g.wantUnavailable(t, g.nextcloud, reason)
+			g.wantAvailable(t, g.server)
+			if after := g.rows(t); after != before {
+				t.Fatal("something was written about photos that nobody has looked at")
+			}
+			g.wantPhotos(t, map[string]string{"cloud:folder/a.jpg": "a", "cloud:b.jpg": "b"})
+			var wait, longWait time.Duration
+			const untilNext = `SELECT next_scan_at - clock_timestamp() FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`
+			if err := g.pool.QueryRow(t.Context(), untilNext, g.nextcloud).Scan(&wait); err != nil {
+				t.Fatal(err)
+			}
+			g.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = unavailable_since - interval '1 day' WHERE source_binding_id = $1::uuid`, g.nextcloud)
+			g.scan(t)
+			if err := g.pool.QueryRow(t.Context(), untilNext, g.nextcloud).Scan(&longWait); err != nil {
+				t.Fatal(err)
+			}
+			if wait < 50*time.Second || wait > time.Minute || longWait < 14*time.Minute || longWait > 15*time.Minute {
+				t.Fatalf("the next scan comes after %s, and after a day in %s", wait, longWait)
+			}
+
+			g.cloud.Fault = nil
+			g.cloud.Requests()
+			if reason == "password_refused" {
+				// Nobody asks Nextcloud again with this password.
+				g.scan(t)
+				if requests := g.cloud.Requests(); len(requests) != 0 {
+					t.Fatalf("Nextcloud was asked again: %v", requests)
+				}
+				g.exec(t, `UPDATE carlina.connector_accounts SET state = 'active'`)
+			} else {
+				g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()`)
+			}
+			if err := g.sources.RunScans(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			g.wantAvailable(t, g.nextcloud)
+		})
+	}
+}
+
+// Somebody saves another password while Nextcloud refuses the old one.
+func TestARefusedPasswordThatWasReplaced(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.cloud.Fault = func(string, string) error {
+		g.exec(t, `UPDATE carlina.connector_accounts SET updated_at = clock_timestamp()`)
+		g.cloud.Fault = nil
+		return nextcloud.ErrUnauthorized
+	}
+	g.scan(t)
+	g.wantAvailable(t, g.nextcloud)
+	if len(g.identities(t)) != 1 {
+		t.Fatal("the photo was not found with the new password")
+	}
+}
+
+// Some storage behind Nextcloud does not report changes.
+func TestTheWeeklyCheckFindsWhatNextcloudDidNotNotice(t *testing.T) {
+	g := newGallery(t)
+	g.cloud.KeepETags = true
+	g.save(t, "cloud:folder/a.jpg", "a", 0)
+	g.scan(t)
+	count := func() int { return len(g.identities(t)) }
+	g.save(t, "cloud:folder/b.jpg", "b", 1)
+	g.scan(t)
+	if count() != 1 {
+		t.Fatal("this server reports changes after all")
+	}
+	g.exec(t, `UPDATE carlina.source_bindings SET full_check_at = full_check_at - interval '8 days'`)
+	g.scan(t)
+	if count() != 2 {
+		t.Fatal("the weekly check did not find the photo")
+	}
+	g.save(t, "cloud:folder/c.jpg", "c", 2)
+	if err := g.sources.LookNow(t.Context(), g.session, g.nextcloud); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.sources.RunScans(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 3 {
+		t.Fatal("asking for a scan did not find the photo")
+	}
+}
+
+// Nextcloud does not list external storage that is out of reach, or shows an
+// empty folder.
+func TestExternalStorageInsideAChosenFolder(t *testing.T) {
+	g := newGallery(t)
+	g.cloud.Mount(cloudFolder + "/disk")
+	g.save(t, "cloud:disk/a.jpg", "a", 0)
+	g.save(t, "cloud:disk/folder/b.jpg", "b", 1)
+	g.save(t, "cloud:c.jpg", "c", 2)
+	g.scan(t)
+	first := g.identities(t)
+	connect := g.cloud.Remove(cloudFolder + "/disk")
+	g.scan(t)
+	g.wantIdentities(t, "without the disk", first)
+	if left := number(t, g, `SELECT count(*) FROM carlina.source_folders WHERE skipped = '[{"reason": "storage_away", "count": 1, "examples": ["disk"]}]'`); left != 1 {
+		t.Fatalf("%d folders say that the disk is away, want 1", left)
+	}
+	connect()
+	fill := []func(){g.cloud.Remove(cloudFolder + "/disk/a.jpg"), g.cloud.Remove(cloudFolder + "/disk/folder")}
+	g.scan(t)
+	g.wantIdentities(t, "with an empty disk", first)
+	for _, restore := range fill {
+		restore()
+	}
+	g.scan(t)
+	g.wantIdentities(t, "with the disk again", first)
+	// A folder on the disk is a folder like any other.
+	g.remove(t, "cloud:disk/folder")
+	g.scan(t)
+	delete(first, "cloud:disk/folder/b.jpg")
+	g.wantIdentities(t, "after deleting a folder", first)
+}
+
+// One source does not wait for another, and fetching photos does not wait for a
+// scan.
+func TestASlowScanHoldsUpNothingElse(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.save(t, "cloud:folder/b.jpg", "b", 0)
+	g.save(t, "c.jpg", "c", 0)
+	arrived, goOn := make(chan struct{}), make(chan struct{})
+	g.cloud.Fault = func(request, path string) error {
+		if request == "list" && path == cloudFolder+"/folder" {
+			close(arrived)
+			<-goOn
+		}
+		return nil
+	}
+	done := make(chan error)
+	go func() { done <- g.sources.RunScans(t.Context(), time.Millisecond, true, io.Discard) }()
+	<-arrived
+	for g.status(t, g.server).CheckedAt == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if status := g.status(t, g.nextcloud); status.Checking == nil || status.CheckedAt != nil {
+		t.Fatalf("a scan that is under way looks like %+v", status)
+	}
+	g.fetch(t)
+	g.read(t)
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a", "c.jpg": "c"})
+	// A second worker leaves the source to the first one.
+	second, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	g.cloud.Requests()
+	if err := g.sources.RunScans(second, time.Millisecond, false, io.Discard); err != nil || len(g.cloud.Requests()) != 0 {
+		t.Fatalf("a second worker scanned the same source, %v", err)
+	}
+	close(goOn)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	g.wantAvailable(t, g.nextcloud)
+}
+
+func TestWhenSourcesAreScanned(t *testing.T) {
+	g := newGallery(t)
+	run := func() (scanned int) {
+		t.Helper()
+		g.exec(t, `UPDATE carlina.source_bindings SET scan_started_at = scan_started_at - interval '2 hours'`)
+		if err := g.sources.RunScans(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE scan_started_at > clock_timestamp() - interval '1 hour'`)
+	}
+	if scanned := run(); scanned != 2 {
+		t.Fatalf("%d new sources were scanned, want 2", scanned)
+	}
+	if scanned := run(); scanned != 0 {
+		t.Fatalf("%d sources were scanned again at once", scanned)
+	}
+	// The administrator chooses a shorter interval than the one that was planned.
+	g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '7 days', scan_finished_at = clock_timestamp() - interval '2 hours'`)
+	g.exec(t, `INSERT INTO carlina.settings (topic, value) VALUES ('importing', '{"rescan_minutes": 240}')
+		ON CONFLICT (topic) DO UPDATE SET value = EXCLUDED.value`)
+	if scanned := run(); scanned != 0 {
+		t.Fatalf("%d sources were scanned before their time", scanned)
+	}
+	g.exec(t, `UPDATE carlina.settings SET value = '{"rescan_minutes": 60}' WHERE topic = 'importing'`)
+	if scanned := run(); scanned != 2 {
+		t.Fatalf("%d sources were scanned after a shorter interval, want 2", scanned)
+	}
+	if err := g.sources.LookNow(t.Context(), g.session, g.server); err != nil {
+		t.Fatal(err)
+	}
+	if scanned := run(); scanned != 1 {
+		t.Fatalf("%d sources were scanned after somebody asked for one", scanned)
+	}
+	// Whoever may not add photos any more does not have their folders read.
+	g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()`)
+	g.exec(t, `UPDATE carlina.library_memberships SET role = 'viewer'`)
+	if scanned := run(); scanned != 0 {
+		t.Fatalf("%d sources of a viewer were scanned", scanned)
+	}
+}
+
+// What the gallery leaves out has a reason, so that people need not wonder.
+func TestWhatIsLeftOut(t *testing.T) {
+	g := newGallery(t)
+	for index, name := range []string{"photo.jpg", "a.txt", "b.txt", "c.txt", "d.txt", "folder/e.mp4"} {
+		g.save(t, name, name, index)
+	}
+	if err := os.Symlink("photo.jpg", filepath.Join(g.folder, "link.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	if folders := number(t, g, `SELECT count(*) FROM carlina.source_folders WHERE path = '/' AND skipped = '[
+		{"reason": "link", "count": 1, "examples": ["link.jpg"]},
+		{"reason": "unsupported", "count": 4, "examples": ["a.txt", "b.txt", "c.txt"]}]'`); folders != 1 {
+		t.Fatal("the chosen folder does not say what it leaves out")
+	}
+}
+
+// The size limit is for importing. The file is known in any case.
+func TestAPhotoOverTheSizeLimitIsKnown(t *testing.T) {
+	g := newGallery(t)
+	if err := testsupport.SaveImportLimits(t.Context(), g.pool, 20, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	g.save(t, "large.jpg", strings.Repeat("x", 100), 0)
+	g.work(t)
+	if len(g.identities(t)) != 1 || len(g.photos(t)) != 0 {
+		t.Fatalf("the photos are %v and %v", g.identities(t), g.photos(t))
+	}
+}
+
+// Somebody disconnects a source and connects it again. Its photos are the same.
+func TestASourceThatIsConnectedAgain(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:folder/a.jpg", "a", 0)
+	g.work(t)
+	first := g.identities(t)
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	g.wantPhotos(t, map[string]string{})
+	var accountID, libraryID string
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT connector_account_id::text, library_id::text FROM carlina.source_grants`).Scan(&accountID, &libraryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+		ConnectorAccountID: accountID, LibraryID: libraryID, RootPath: cloudFolder}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	g.wantIdentities(t, "connected again", first)
+	g.wantPhotos(t, map[string]string{"cloud:folder/a.jpg": "a"})
+}

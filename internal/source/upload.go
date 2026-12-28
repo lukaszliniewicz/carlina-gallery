@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 	"unicode"
@@ -198,22 +199,11 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	if found && !sameStoredNextcloudUploadObject(existing, verified) {
 		return NextcloudUploadReconcileResult{}, ErrConflict
 	}
-	if conflicting, err := repository.activeNextcloudUploadPathConflict(ctx, transaction,
-		authority.sourceBindingID, verified.path, verified.externalID); err != nil {
-		return NextcloudUploadReconcileResult{}, err
-	} else if conflicting {
-		return NextcloudUploadReconcileResult{}, ErrConflict
-	}
-
 	objectID := ""
 	if found && existing.state == "active" {
 		objectID = existing.id
 	} else {
-		scanID, scanErr := repository.recordTargetedNextcloudUploadObservation(ctx, transaction, authority, session)
-		if scanErr != nil {
-			return NextcloudUploadReconcileResult{}, scanErr
-		}
-		objectID, err = repository.upsertTargetedNextcloudUploadObject(ctx, transaction, authority, verified, scanID)
+		objectID, err = repository.upsertTargetedNextcloudUploadObject(ctx, transaction, authority, verified)
 		if err != nil {
 			return NextcloudUploadReconcileResult{}, err
 		}
@@ -348,7 +338,7 @@ func buildNextcloudUploadTarget(authority nextcloudUploadAuthority,
 	parent := joinNextcloudUploadPath(authority.rootPath, child)
 	finalPath := joinNextcloudUploadPath(parent, "/"+filename)
 	canonicalFinal, err := nextcloud.NormalizeDAVPath(finalPath)
-	if err != nil || canonicalFinal != finalPath || !pathWithin(authority.rootPath, canonicalFinal) {
+	if err != nil || canonicalFinal != finalPath {
 		return NextcloudUploadTarget{}, ErrInvalidInput
 	}
 	relativeFinal, err := RootRelativeSelectionPath(authority.rootPath, canonicalFinal)
@@ -555,71 +545,34 @@ func sameStoredNextcloudUploadObject(stored storedNextcloudUploadObject,
 ) bool {
 	return stored.externalID == verified.externalID && stored.identityKind == verified.identityKind &&
 		stored.path == verified.path && stored.name == verified.name && stored.mediaType == verified.mediaType &&
-		stored.etag == verified.etag && stored.bytes == verified.bytes && stored.permissions == verified.permissions &&
+		stored.etag == verified.etag && stored.bytes == verified.bytes &&
+		(verified.permissions == "" || stored.permissions == verified.permissions) && // an upload does not learn them
 		sameModified(stored.modifiedAt, verified.modifiedAt)
 }
 
-func (repository *Repository) activeNextcloudUploadPathConflict(ctx context.Context, transaction pgx.Tx,
-	bindingID, path, externalID string,
-) (bool, error) {
-	var conflict bool
-	err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM carlina.source_objects
-			WHERE source_binding_id = $1::uuid AND path = $2 AND state = 'active' AND mutation_state = 'active' AND external_id <> $3
-			FOR KEY SHARE
-		)
-	`, bindingID, path, externalID).Scan(&conflict)
-	if err != nil {
-		return false, fmt.Errorf("check Nextcloud upload path conflict: %w", err)
-	}
-	return conflict, nil
-}
-
-func (repository *Repository) recordTargetedNextcloudUploadObservation(ctx context.Context, transaction pgx.Tx,
-	authority nextcloudUploadAuthority, session identity.Session,
-) (string, error) {
-	var scanID string
-	err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.source_scans (
-			source_grant_id, grant_revision, source_binding_id, authority_revision,
-			selection_policy_id, selection_generation, selection_digest,
-			state, pending_paths, processed_paths, directories_processed, objects_seen, ignored_seen,
-			started_by, completed_at
-		)
-		VALUES ($1::uuid, $2, $3::uuid, $4, $5::uuid, $6, $7,
-			'completed', ARRAY[]::text[], ARRAY[]::text[], 0, 1, 0, $8::uuid, clock_timestamp())
-		RETURNING scan_id::text
-	`, authority.grantID, authority.authorityRevision, authority.sourceBindingID, authority.authorityRevision,
-		authority.selectionPolicyID, authority.selectionGeneration, authority.selectionDigest, session.User.ID).Scan(&scanID)
-	if err != nil {
-		return "", fmt.Errorf("record targeted Nextcloud upload observation: %w", err)
-	}
-	return scanID, nil
-}
-
 func (repository *Repository) upsertTargetedNextcloudUploadObject(ctx context.Context, transaction pgx.Tx,
-	authority nextcloudUploadAuthority, object normalizedVerifiedNextcloudUploadObject, scanID string,
+	authority nextcloudUploadAuthority, object normalizedVerifiedNextcloudUploadObject,
 ) (string, error) {
 	var objectID string
 	err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.source_objects (
 			source_binding_id, source_grant_id, connector_account_id, library_id,
-			external_id, identity_kind, path, name, is_collection, media_type, etag,
-			content_length, modified_at, permissions, state, seen_scan_id, missing_at
+			external_id, identity_kind, path, name, media_type, etag,
+			content_length, modified_at, permissions, folder_id
 		)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, FALSE,
-			$9, $10, $11, $12, NULLIF($13, ''), 'active', $14::uuid, NULL)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, NULLIF($13, ''),
+			(SELECT folder_id FROM carlina.source_folders
+			 WHERE source_binding_id = $1::uuid AND path = $14 AND absent_since IS NULL LIMIT 1))
 		ON CONFLICT (source_binding_id, external_id) DO UPDATE SET
 			identity_kind = EXCLUDED.identity_kind, path = EXCLUDED.path, name = EXCLUDED.name,
-			is_collection = FALSE, media_type = EXCLUDED.media_type, etag = EXCLUDED.etag,
+			media_type = EXCLUDED.media_type, etag = EXCLUDED.etag,
 			content_length = EXCLUDED.content_length, modified_at = EXCLUDED.modified_at,
-			permissions = EXCLUDED.permissions, state = 'active', seen_scan_id = EXCLUDED.seen_scan_id,
-			updated_at = clock_timestamp(), missing_at = NULL
+			permissions = EXCLUDED.permissions, folder_id = EXCLUDED.folder_id, state = 'active',
+			updated_at = clock_timestamp(), missing_at = NULL, absent_since = NULL
 		RETURNING source_object_id::text
 	`, authority.sourceBindingID, authority.grantID, authority.connectorID, authority.libraryID,
 		object.externalID, object.identityKind, object.path, object.name, object.mediaType, object.etag,
-		object.bytes, object.modifiedAt, object.permissions, scanID).Scan(&objectID)
+		object.bytes, object.modifiedAt, object.permissions, path.Dir(object.path)).Scan(&objectID)
 	if err != nil {
 		return "", fmt.Errorf("upsert targeted Nextcloud upload source object: %w", err)
 	}

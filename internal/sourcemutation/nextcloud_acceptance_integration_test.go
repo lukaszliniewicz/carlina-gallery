@@ -1156,12 +1156,8 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 	if err = tx.QueryRow(ctx, `SELECT source_binding_id::text,active_policy_id::text FROM carlina.source_bindings WHERE nextcloud_source_grant_id=$1::uuid`, grantID).Scan(&bindingID, &policyID); err != nil {
 		t.Fatal(err)
 	}
-	var scanID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,pending_paths,started_by,state,completed_at,source_binding_id,selection_policy_id,selection_generation,selection_digest,authority_revision) VALUES($1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp(),$3::uuid,$4::uuid,1,'e546332b72dbb9c048b90c8b99e22f228607fab3f96ac288c6925b69a80387ff',1) RETURNING scan_id::text`, grantID, base.UserID, bindingID, policyID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
 	fixture := nextcloudMutationFixture{mutationFixture: base, ConnectorID: connectorID, GrantID: grantID, BindingID: bindingID, CredentialID: credentialID, SelectionID: policyID}
-	fixture.ObjectID = attachNextcloudFile(t, ctx, tx, fixture, scanID, "remote-file-17", "a.jpg")
+	fixture.ObjectID = attachNextcloudFile(t, ctx, tx, fixture, "remote-file-17", "a.jpg")
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1183,9 +1179,9 @@ func insertNextcloudMutationFixture(t *testing.T, ctx context.Context, pool *pgx
 
 // attachNextcloudFile makes the photo of a fixture the imported copy of a file
 // in /Photos.
-func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nextcloudMutationFixture, scanID, fileID, name string) (objectID string) {
+func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nextcloudMutationFixture, fileID, name string) (objectID string) {
 	t.Helper()
-	if err := tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,permissions,seen_scan_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'fileid:'||$6,'fileid','/Photos/'||$7,$7,false,'image/jpeg','"etag"',11,'RDNVCKD',$5::uuid) RETURNING source_object_id::text`, photo.GrantID, photo.ConnectorID, photo.LibraryID, photo.BindingID, scanID, fileID, name).Scan(&objectID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,media_type,etag,content_length,permissions) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'fileid:'||$5,'fileid','/Photos/'||$6,$6,'image/jpeg','"etag"',11,'RDNVCKD') RETURNING source_object_id::text`, photo.GrantID, photo.ConnectorID, photo.LibraryID, photo.BindingID, fileID, name).Scan(&objectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,connector_account_id,source_binding_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid)`, objectID, photo.GrantID, photo.ConnectorID, photo.BindingID, photo.LibraryID, photo.AssetID); err != nil {

@@ -3,6 +3,8 @@
 package source
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,43 @@ func NewCoordinatorForTest(t *testing.T, pool *pgxpool.Pool, identities *identit
 		t.Fatal(err)
 	}
 	return coordinator
+}
+
+// ScanNow looks through all sources until there is nothing left to find out.
+func ScanNow(t *testing.T, coordinator *Coordinator) {
+	t.Helper()
+	if _, err := coordinator.repository.pool.Exec(t.Context(), `
+		UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() WHERE state = 'active'`); err != nil {
+		t.Fatal(err)
+	}
+	var complaints strings.Builder
+	if err := coordinator.RunScans(t.Context(), time.Millisecond, true, &complaints); err != nil || complaints.Len() > 0 {
+		t.Fatalf("scan the sources: %v %s", err, &complaints)
+	}
+}
+
+// WriteLessPerTransaction makes the transactions of scans small.
+func WriteLessPerTransaction(t *testing.T, writes int) {
+	before := scanWrites
+	scanWrites = writes
+	t.Cleanup(func() { scanWrites = before })
+}
+
+// anyPassword stands for the passwords of Nextcloud accounts, which a fake
+// Nextcloud does not look at.
+type anyPassword struct{ pool *pgxpool.Pool }
+
+func (passwords anyPassword) LoadNextcloudCredential(ctx context.Context, _ identity.Session, accountID string) (identity.ConnectorCredential, error) {
+	return passwords.LoadNextcloudCredentialForWorker(ctx, accountID)
+}
+
+func (passwords anyPassword) LoadNextcloudCredentialForWorker(ctx context.Context, accountID string) (identity.ConnectorCredential, error) {
+	credential := identity.ConnectorCredential{LoginName: "person", AppPassword: []byte("an-app-password-0123456789"),
+		Account: identity.ConnectorAccount{ID: accountID, Provider: "nextcloud"}}
+	err := passwords.pool.QueryRow(ctx, `
+		SELECT external_subject, state, updated_at FROM carlina.connector_accounts WHERE connector_account_id = $1::uuid`, accountID).
+		Scan(&credential.Account.ExternalSubject, &credential.Account.State, &credential.Account.UpdatedAt)
+	return credential, err
 }
 
 // ConnectAccountForTest saves the address of a Nextcloud server and connects an

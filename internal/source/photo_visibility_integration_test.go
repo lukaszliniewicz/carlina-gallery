@@ -27,7 +27,7 @@ type folderPhoto struct {
 	pool        *pgxpool.Pool
 	coordinator *Coordinator
 	browser     *catalog.BrowserCatalog
-	file        discoveredObject
+	cloud       *FakeNextcloud
 	assetID     string
 	viewerID    string
 }
@@ -40,13 +40,14 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	size, modifiedAt := int64(128), time.Date(2024, time.May, 6, 7, 8, 9, 0, time.UTC)
 	photo := &folderPhoto{
-		createGrantBindingLockFixture: newCreateGrantBindingLockFixture(t, ctx, pool), pool: pool,
-		file: discoveredObject{ExternalID: "fileid:7", IdentityKind: "fileid", Path: "/Existing/photo.jpg", Name: "photo.jpg",
-			MediaType: "image/jpeg", ETag: `"first"`, ContentLength: &size, ModifiedAt: &modifiedAt},
+		createGrantBindingLockFixture: newCreateGrantBindingLockFixture(t, ctx, pool), pool: pool, cloud: NewFakeNextcloud("/Existing"),
 	}
-	photo.coordinator = &Coordinator{repository: photo.sources}
+	photo.cloud.Put("/Existing/photo.jpg", []byte("a photo"), time.Date(2024, time.May, 6, 7, 8, 9, 0, time.UTC))
+	photo.coordinator, err = newCoordinatorWithBinder(photo.sources, anyPassword{pool}, testDAVBinder{client: photo.cloud}, CoordinatorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	store, err := storage.NewLocalStore("folder-photo", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +55,7 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 	if photo.browser, err = catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}); err != nil {
 		t.Fatal(err)
 	}
-	photo.scan(t, photo.file)
+	ScanNow(t, photo.coordinator)
 	if err := pool.QueryRow(ctx, `
 		WITH viewer AS (
 			INSERT INTO carlina.users (username, display_name) VALUES ('folder-photo-viewer', 'Viewer') RETURNING user_id
@@ -64,23 +65,8 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 		SELECT user_id::text FROM viewer`, photo.libraryID).Scan(&photo.viewerID); err != nil {
 		t.Fatal(err)
 	}
-	photo.assetID = importWithoutFile(t, pool, photo.storeID, photo.file.Path)
+	photo.assetID = importWithoutFile(t, pool, photo.storeID, "/Existing/photo.jpg")
 	return photo
-}
-
-// scan applies one listing of the folder.
-func (photo *folderPhoto) scan(t *testing.T, files ...discoveredObject) {
-	t.Helper()
-	step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, "folder-photo-scan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listing := append([]discoveredObject{{ExternalID: "fileid:1", IdentityKind: "fileid", Path: "/Existing", Name: "Existing",
-		ETag: `"folder"`, IsCollection: true}}, files...)
-	scan, err := photo.sources.applyStep(t.Context(), step, listing, 0, testDAVBinding{})
-	if err != nil || scan.State != "completed" {
-		t.Fatalf("scan the folder = %+v, %v", scan, err)
-	}
 }
 
 // importWithoutFile makes a photo from a scanned file as an import does, without
@@ -188,13 +174,8 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 			photo := openFolderPhoto(t)
 			photo.assertVisible(t, true, true)
 			// An outage before does not keep anything open.
-			step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := photo.coordinator.persistFailure(step, classifyDAVFailure(nextcloud.ErrDAVForbidden), testDAVBinding{}); err != nil {
-				t.Fatal(err)
-			}
+			photo.cloud.Fault = func(string, string) error { return nextcloud.ErrDAVForbidden }
+			ScanNow(t, photo.coordinator)
 			photo.assertVisible(t, true, true)
 			if err := test.lose(t.Context(), photo); err != nil {
 				t.Fatal(err)
@@ -206,10 +187,8 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 
 func TestAPhotoFollowsItsFile(t *testing.T) {
 	photo := openFolderPhoto(t)
-
-	renamed := photo.file
-	renamed.Path, renamed.Name, renamed.ETag = "/Existing/Holiday.jpg", "Holiday.jpg", `"renamed"`
-	photo.scan(t, renamed)
+	photo.cloud.Move("/Existing/photo.jpg", "/Existing/Holiday.jpg")
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
 	var name string
 	if err := photo.pool.QueryRow(t.Context(), `
@@ -219,28 +198,23 @@ func TestAPhotoFollowsItsFile(t *testing.T) {
 		t.Fatalf("the renamed photo is called %q, %v", name, err)
 	}
 
-	edited, later := renamed, photo.file.ModifiedAt.Add(time.Hour)
-	edited.ModifiedAt = &later
-	photo.scan(t, edited)
+	photo.cloud.Put("/Existing/Holiday.jpg", []byte("an edited photo"), time.Now())
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
-	photo.scan(t, renamed)
 
-	photo.scan(t)
+	restore := photo.cloud.Remove("/Existing/Holiday.jpg")
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, false, false)
-	photo.scan(t, photo.file)
+	restore()
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
 }
 
 // The scan needs a new password. The photos do not.
 func TestARefusedPasswordHidesNothing(t *testing.T) {
 	photo := openFolderPhoto(t)
-	step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, "folder-photo-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := photo.coordinator.persistFailure(step, classifyDAVFailure(nextcloud.ErrUnauthorized), testDAVBinding{}); err != nil {
-		t.Fatal(err)
-	}
+	photo.cloud.Fault = func(string, string) error { return nextcloud.ErrUnauthorized }
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
 	// Whoever is only a viewer now keeps showing the folder, as before.
 	if _, err := photo.identities.SetMembership(t.Context(), photo.adminID, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
@@ -254,32 +228,14 @@ func TestARefusedPasswordHidesNothing(t *testing.T) {
 // Every name that Nextcloud allows can be scanned, shown and opened as a folder.
 func TestPhotosAndFoldersWithOddNames(t *testing.T) {
 	photo := openFolderPhoto(t)
-	const folder, name = "/Existing/ Cafe\u0301\t\\ ", "line\nbreak .jpg "
-	lists := func(files ...discoveredObject) Scan {
-		t.Helper()
-		step, err := photo.sources.acquireStep(t.Context(), photo.session, photo.bindingID, "odd-names")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if step.Directory != files[0].Path {
-			t.Fatalf("the scan wants %q, not %q", step.Directory, files[0].Path)
-		}
-		scan, err := photo.sources.applyStep(t.Context(), step, files, 0, testDAVBinding{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return scan
-	}
-	inside := discoveredObject{ExternalID: "fileid:8", IdentityKind: "fileid", Path: folder, Name: strings.TrimPrefix(folder, "/Existing/"), IsCollection: true}
-	lists(discoveredObject{ExternalID: "fileid:1", IdentityKind: "fileid", Path: "/Existing", Name: "Existing", IsCollection: true}, inside)
-	moved := photo.file
-	moved.Path, moved.Name = folder+"/"+name, name
-	if scan := lists(inside, moved); scan.State != "completed" {
-		t.Fatalf("scan = %+v", scan)
-	}
+	const inside, name = " Cafe\u0301\t\\ ", "line\nbreak .jpg "
+	const folder = "/Existing/" + inside
+	photo.cloud.Mkdir(folder)
+	photo.cloud.Move("/Existing/photo.jpg", folder+"/"+name)
+	ScanNow(t, photo.coordinator)
 	photo.assertVisible(t, true, true)
 	place := strings.TrimPrefix(folder, "/Existing")
-	for path, want := range map[string]string{"/": inside.Name, place: name} {
+	for path, want := range map[string]string{"/": inside, place: name} {
 		page, err := photo.browser.Folders(t.Context(), photo.viewerID, catalog.FolderOptions{SourceID: photo.bindingID, Path: path})
 		if err != nil || len(page.Entries) != 1 || page.Entries[0].Name != want {
 			t.Errorf("folder %q = %+v, %v, want %q", path, page.Entries, err, want)

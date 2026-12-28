@@ -180,11 +180,11 @@ func TestTopUpWaitsForAFolderThatIsOutOfReach(t *testing.T) {
 		}
 		return status.Waiting
 	}
-	f.exec(t, `UPDATE carlina.source_bindings SET runtime_available = false WHERE kind = 'local_readonly'`)
+	f.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = now(), unavailable_reason = 'folder_empty' WHERE kind = 'local_readonly'`)
 	if _, queued := f.topUp(t); len(queued) != 0 || waiting() != 0 {
 		t.Fatalf("queued %v and %d waiting while the folder is out of reach", queued, waiting())
 	}
-	f.exec(t, `UPDATE carlina.source_bindings SET runtime_available = true WHERE kind = 'local_readonly'`)
+	f.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = NULL, unavailable_reason = NULL WHERE kind = 'local_readonly'`)
 	if _, queued := f.topUp(t); !slices.Equal(queued, []string{photo.AssetID}) || waiting() != 1 {
 		t.Fatalf("queued %v and %d waiting when it is back, want %s", queued, waiting(), photo.AssetID)
 	}

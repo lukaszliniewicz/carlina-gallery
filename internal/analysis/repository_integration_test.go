@@ -395,14 +395,9 @@ func (f *analysisFixture) localBinding(t *testing.T, attach bool) string {
 		t.Fatal(e)
 	}
 	if attach {
-		var scan string
-		e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_scans(source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES($1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, binding, f.fx.Actor.UserID).Scan(&scan)
-		if e != nil {
-			t.Fatal(e)
-		}
 		for index, asset := range f.assets {
 			var object, job string
-			e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,seen_scan_id) VALUES($1::uuid,$2::uuid,$3,'local_statx',$4,'private-test-name.jpg',FALSE,'image/jpeg','"analysis-v1"',128,$5::uuid) RETURNING source_object_id::text`, binding, f.fx.LibraryID, "path:"+asset, "/"+asset+"/private-test-name.jpg", scan).Scan(&object)
+			e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_objects(source_binding_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length) VALUES($1::uuid,$2::uuid,$3,'local_statx',$4,'private-test-name.jpg','image/jpeg','"analysis-v1"',128) RETURNING source_object_id::text`, binding, f.fx.LibraryID, "path:"+asset, "/"+asset+"/private-test-name.jpg").Scan(&object)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -991,13 +986,9 @@ func (f *analysisFixture) nextcloudBinding(t *testing.T) (binding, connector, cr
 	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_grants(connector_account_id,library_id,root_path) VALUES($1::uuid,$2::uuid,'/Synthetic') RETURNING source_grant_id::text`, connector, f.fx.LibraryID).Scan(&binding); e != nil {
 		t.Fatal(e)
 	}
-	var scan string
-	if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES($1::uuid,1,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, binding, f.fx.Actor.UserID).Scan(&scan); e != nil {
-		t.Fatal(e)
-	}
 	for index, asset := range f.assets {
 		var object, job string
-		if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,seen_scan_id) VALUES($1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid',$5,'private-test-name.jpg',FALSE,'image/jpeg','"analysis-v1"',128,$6::uuid) RETURNING source_object_id::text`, binding, connector, f.fx.LibraryID, "fileid:"+asset, "/Synthetic/"+asset+"/private-test-name.jpg", scan).Scan(&object); e != nil {
+		if e = tx.QueryRow(f.ctx, `INSERT INTO carlina.source_objects(source_grant_id,source_binding_id,connector_account_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length) VALUES($1::uuid,$1::uuid,$2::uuid,$3::uuid,$4,'fileid',$5,'private-test-name.jpg','image/jpeg','"analysis-v1"',128) RETURNING source_object_id::text`, binding, connector, f.fx.LibraryID, "fileid:"+asset, "/Synthetic/"+asset+"/private-test-name.jpg").Scan(&object); e != nil {
 			t.Fatal(e)
 		}
 		if _, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`, object, binding, connector, f.fx.LibraryID, asset); e != nil {

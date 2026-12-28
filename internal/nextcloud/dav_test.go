@@ -38,7 +38,7 @@ func TestListDAVDirectoryParsesBoundedNextcloudProperties(t *testing.T) {
   <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>10</oc:fileid><oc:permissions>RDNVCK</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
  </d:response>
  <d:response><d:href>/nextcloud/remote.php/dav/files/canonical.user/Photos/Carlina%20%C5%82%C4%85ka.jxl</d:href>
-  <d:propstat><d:prop><d:resourcetype/><d:getetag>&quot;abc&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getcontenttype>image/jxl; charset=binary</d:getcontenttype><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified><oc:fileid>11</oc:fileid><oc:owner-id>canonical.user</oc:owner-id><nc:mount-type>home</nc:mount-type><nc:is-encrypted>0</nc:is-encrypted></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><d:resourcetype/><d:getetag>&quot;abc&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getcontenttype>image/jxl; charset=binary</d:getcontenttype><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified><oc:fileid>11</oc:fileid><nc:mount-type>home</nc:mount-type></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
   <d:propstat><d:prop><nc:mount-type>ignored</nc:mount-type></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
  </d:response>
 </d:multistatus>`)
@@ -60,7 +60,7 @@ func TestListDAVDirectoryParsesBoundedNextcloudProperties(t *testing.T) {
 	if file.Path != "/Photos/Carlina łąka.jxl" || file.Name != "Carlina łąka.jxl" || file.FileID != "11" ||
 		file.MediaType != "image/jxl" || file.ContentLength == nil || *file.ContentLength != 1234 ||
 		file.ModifiedAt == nil || file.ModifiedAt.UTC().Format(time.RFC3339) != "2015-10-21T07:28:00Z" ||
-		file.Encrypted == nil || *file.Encrypted || file.MountType != "home" {
+		file.MountType != "home" {
 		t.Fatalf("file entry = %+v", file)
 	}
 }
@@ -151,13 +151,17 @@ func TestListDAVDirectoryLeavesOutWhatMakesNoSense(t *testing.T) {
 		`<d:sync-token>something new</d:sync-token>`,
 		davListed(folder+"odd.jpg", `<oc:fileid>4</oc:fileid><d:getlastmodified>yesterday</d:getlastmodified><d:getcontentlength>-1</d:getcontentlength><d:getcontenttype>;</d:getcontenttype>`),
 	))
-	if err != nil || len(entries) != 3 || entries[0].Path != "/Photos" || !entries[0].IsCollection {
+	if err != nil || len(entries) != 4 || entries[0].Path != "/Photos" || !entries[0].IsCollection {
 		t.Fatalf("entries = %+v, %v", entries, err)
 	}
-	if entries[1].Path != "/Photos/first.jpg" || entries[1].FileID != "2" {
+	if entries[1].Path != "/Photos/first.jpg" || entries[1].FileID != "2" || entries[1].Unreadable {
 		t.Errorf("the first file = %+v", entries[1])
 	}
-	if odd := entries[2]; odd.Path != "/Photos/odd.jpg" || odd.FileID != "4" || odd.ModifiedAt != nil || odd.ContentLength != nil || odd.MediaType != "" {
+	// It must not look as if it were deleted.
+	if entries[2].Path != "/Photos/unreadable.jpg" || !entries[2].Unreadable {
+		t.Errorf("the file that Nextcloud could not read = %+v", entries[2])
+	}
+	if odd := entries[3]; odd.Path != "/Photos/odd.jpg" || odd.FileID != "4" || odd.ModifiedAt != nil || odd.ContentLength != nil || odd.MediaType != "" {
 		t.Errorf("the file with odd properties = %+v", odd)
 	}
 }

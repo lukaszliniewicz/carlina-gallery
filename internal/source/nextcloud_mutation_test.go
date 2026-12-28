@@ -104,6 +104,7 @@ func (mutationCredentialLoader) LoadNextcloudCredentialForPinnedMutation(ctx con
 }
 
 type mutationDAV struct {
+	davClient
 	stat              nextcloud.DAVObjectStat
 	trash             []nextcloud.DAVTrashEntry
 	deleted, restored int

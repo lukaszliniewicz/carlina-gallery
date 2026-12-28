@@ -3,19 +3,11 @@ import { requestJSON, type Fetcher, type Membership, type SystemRole } from './a
 export type SourceKind = 'nextcloud_dav' | 'local_readonly';
 export type SourceMembershipRole = Membership['role'];
 
-export type SourceScan = {
-  id: string;
-  grant_id?: string;
-  source_binding_id: string;
-  state: 'running' | 'completed' | 'failed' | 'cancelled';
-  pending_directories: number;
-  directories_processed: number;
-  objects_seen: number;
-  ignored_seen: number;
-  created_at: string;
-  updated_at: string;
-  completed_at?: string;
-  failure_code?: string;
+/** What is going on with a source. The reasons are short codes. */
+export type SourceStatus = {
+  checking?: { folders_left: number };
+  checked_at?: string;
+  unavailable?: { since: string; reason: string };
 };
 
 type SourceBindingBase = {
@@ -24,16 +16,12 @@ type SourceBindingBase = {
   library_id: string;
   library_key: string;
   library_name: string;
-  state: 'active' | 'inaccessible' | 'revoked';
-  runtime_available: boolean;
+  state: 'active' | 'revoked';
+  status: SourceStatus;
   revision: number;
   authority_revision: number;
   created_at: string;
   updated_at: string;
-  next_reconcile_at: string;
-  reconcile_generation: number;
-  reconcile_job_state?: 'queued' | 'running' | 'succeeded' | 'cancelled' | 'dead';
-  latest_scan?: SourceScan;
 };
 
 export type NextcloudDAVSource = SourceBindingBase & {
@@ -120,7 +108,6 @@ type SourcePermissionInput = {
   membershipRole?: SourceMembershipRole;
   systemRole: SystemRole;
   connectorOwned?: boolean;
-  runtimeAvailable?: boolean;
   state?: SourceBinding['state'];
 };
 
@@ -132,7 +119,6 @@ export function sourcePermissions({
   membershipRole,
   systemRole,
   connectorOwned = false,
-  runtimeAvailable = true,
   state = 'active'
 }: SourcePermissionInput): SourcePermissions {
   const canContribute =
@@ -143,15 +129,14 @@ export function sourcePermissions({
     systemRole === 'admin' &&
     (membershipRole === 'owner' || membershipRole === 'manager');
   const providerOwner = kind === 'local_readonly' || connectorOwned;
-  const providerAvailable = kind === 'nextcloud_dav' || runtimeAvailable;
 
   return {
-    canBrowse: state === 'active' && membershipRole !== undefined && providerOwner && providerAvailable,
+    canBrowse: state === 'active' && membershipRole !== undefined && providerOwner,
     canCreate: kind === 'local_readonly' ? localAdministrator : canContribute,
-    canManageSelection: canManageSelection && providerOwner && providerAvailable,
-    canMaterialize: state === 'active' && canContribute && providerOwner && providerAvailable,
+    canManageSelection: canManageSelection && providerOwner,
+    canMaterialize: state === 'active' && canContribute && providerOwner,
     canRevoke: kind === 'local_readonly' ? localAdministrator : connectorOwned,
-    canScan: canContribute && providerOwner && providerAvailable
+    canScan: canContribute && providerOwner
   };
 }
 
@@ -469,7 +454,7 @@ export async function scanSource(
   sourceID: string,
   csrfToken: string,
   fetcher: Fetcher = fetch
-): Promise<SourceScan> {
+): Promise<void> {
   return requestJSON(
     fetcher,
     `/api/v1/sources/${encodeURIComponent(sourceID)}/scan`,

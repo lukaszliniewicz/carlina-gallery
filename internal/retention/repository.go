@@ -260,7 +260,7 @@ func readHold(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, owner
 				JOIN carlina.source_selection_decisions decision ON decision.source_object_id=so.source_object_id AND decision.policy_id=policy.policy_id AND decision.source_binding_id=sb.source_binding_id
 				JOIN carlina.source_mutation_intents intent ON intent.mutation_id=a.lifecycle_mutation_id AND intent.target_kind='nextcloud_dav'
 				WHERE sa.asset_id=a.asset_id AND sa.library_id=a.library_id
-				  AND so.mutation_id=intent.mutation_id AND so.mutation_generation=a.lifecycle_generation AND NOT so.is_collection
+				  AND so.mutation_id=intent.mutation_id AND so.mutation_generation=a.lifecycle_generation
 				  AND ((a.state='trash_pending' AND so.state='active' AND so.mutation_state='trash_pending' AND intent.execution_generation=a.lifecycle_generation)
 				    OR (a.state='restore_pending' AND so.state='active' AND so.mutation_state='restore_pending' AND intent.execution_generation=a.lifecycle_generation)
 				    OR (a.state='trashed' AND so.state='active' AND so.mutation_state='trashed' AND intent.execution_generation+1=a.lifecycle_generation))

@@ -265,9 +265,9 @@ func TestAPhotoDoesNotReturnToATakenPlace(t *testing.T) {
 			operations.run(mutation, nextcloud)
 			if _, err := operations.pool.Exec(operations.ctx, `
 				INSERT INTO carlina.source_objects (source_grant_id, connector_account_id, library_id, source_binding_id,
-					external_id, identity_kind, path, name, is_collection, media_type, etag, content_length, permissions, seen_scan_id)
+					external_id, identity_kind, path, name, media_type, etag, content_length, permissions)
 				SELECT source_grant_id, connector_account_id, library_id, source_binding_id,
-					'fileid:remote-file-18', identity_kind, path, name, is_collection, media_type, '"new"', content_length, permissions, seen_scan_id
+					'fileid:remote-file-18', identity_kind, path, name, media_type, '"new"', content_length, permissions
 				FROM carlina.source_objects WHERE source_object_id = $1::uuid`, operations.photo.ObjectID); err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +298,7 @@ func TestGivingUpDoesNotShowAPhotoWithoutItsFile(t *testing.T) {
 		lookErr: ErrNoRemoteTrace}
 	operations.run(mutation, nextcloud)
 	if _, err := operations.pool.Exec(operations.ctx, `
-		UPDATE carlina.source_bindings SET next_reconcile_at = clock_timestamp() + interval '1 day'`); err != nil {
+		UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 day'`); err != nil {
 		t.Fatal(err)
 	}
 	// The last statement of a complete scan.
@@ -312,10 +312,7 @@ func TestGivingUpDoesNotShowAPhotoWithoutItsFile(t *testing.T) {
 	operations.assertOutcome(mutation, outcome{state: Active, visible: false, reason: "source.outcome_unknown", remote: "given_up"})
 	var due bool
 	if err := operations.pool.QueryRow(operations.ctx, `
-		SELECT binding.next_reconcile_at <= clock_timestamp() AND source_grant.next_reconcile_at <= clock_timestamp()
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
-		WHERE binding.source_binding_id = $1::uuid`, operations.photo.BindingID).Scan(&due); err != nil || !due {
+		SELECT next_scan_at <= clock_timestamp() FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, operations.photo.BindingID).Scan(&due); err != nil || !due {
 		t.Fatalf("the folder is due for a scan: %v, %v", due, err)
 	}
 }

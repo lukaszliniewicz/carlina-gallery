@@ -24,7 +24,6 @@ type Gallery struct {
 
 	pool      *pgxpool.Pool
 	bindingID string // the server folder, once a photo needs it
-	scanID    string
 }
 
 // Original describes the file of a photo. It counts as a JPEG.
@@ -187,12 +186,10 @@ func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 		var objectID, jobID, materializationID string
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO carlina.source_objects (
-				source_binding_id, library_id, external_id, identity_kind, path, name, is_collection,
-				media_type, etag, content_length, seen_scan_id
-			) VALUES ($1::uuid, $2::uuid, $3, 'local_statx', '/' || $3 || '/photo.jpg', 'photo.jpg', false,
-				'image/jpeg', '"1"', $4, $5::uuid)
+				source_binding_id, library_id, external_id, identity_kind, path, name, media_type, etag, content_length
+			) VALUES ($1::uuid, $2::uuid, $3, 'local_statx', '/' || $3 || '/photo.jpg', 'photo.jpg', 'image/jpeg', '"1"', $4)
 			RETURNING source_object_id::text`,
-			gallery.bindingID, gallery.LibraryID, photo.AssetID, original.Bytes, gallery.scanID).Scan(&objectID); err != nil {
+			gallery.bindingID, gallery.LibraryID, photo.AssetID, original.Bytes).Scan(&objectID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -288,15 +285,10 @@ func (gallery *Gallery) insertFolder(ctx context.Context, tx pgx.Tx) error {
 		policyID, gallery.bindingID, gallery.UserID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 		INSERT INTO carlina.source_selection_activations (source_binding_id, new_policy_id, generation, activated_by, request_id)
-		VALUES ($1::uuid, $2::uuid, 1, $3::uuid, 'test')`, gallery.bindingID, policyID, gallery.UserID); err != nil {
-		return err
-	}
-	return tx.QueryRow(ctx, `
-		INSERT INTO carlina.source_scans (source_binding_id, authority_revision, pending_paths, started_by, state, completed_at)
-		VALUES ($1::uuid, 1, ARRAY[]::text[], $2::uuid, 'completed', clock_timestamp())
-		RETURNING scan_id::text`, gallery.bindingID, gallery.UserID).Scan(&gallery.scanID)
+		VALUES ($1::uuid, $2::uuid, 1, $3::uuid, 'test')`, gallery.bindingID, policyID, gallery.UserID)
+	return err
 }
 
 func (gallery *Gallery) in(t testing.TB, change func(context.Context, pgx.Tx) error) {

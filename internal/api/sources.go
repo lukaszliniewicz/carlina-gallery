@@ -7,10 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -271,7 +269,7 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, status, result)
 	})
 
-	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies, nextcloud.DAVListingTimeout+time.Minute))
+	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies))
 
 	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -399,18 +397,10 @@ func serveSourceOriginal(writer http.ResponseWriter, request *http.Request, depe
 	}
 }
 
-func sourceScanHandler(dependencies Dependencies, workDuration time.Duration) http.HandlerFunc {
+// sourceScanHandler asks for a scan. The list of the sources says how it goes on.
+func sourceScanHandler(dependencies Dependencies) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		ctx, cancel := context.WithTimeout(request.Context(), workDuration)
-		defer cancel()
-		request = request.WithContext(ctx)
 		noStore(writer)
-		// Keep the socket writable through bounded service cleanup and the final
-		// response. Socket deadlines use wall time, not the injectable fixture clock.
-		if err := http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(workDuration + 20*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeError(writer, request, http.StatusInternalServerError, "source_operation_failed", "the source operation could not be completed")
-			return
-		}
 		if !requireSourceService(writer, request, dependencies) {
 			return
 		}
@@ -418,13 +408,11 @@ func sourceScanHandler(dependencies Dependencies, workDuration time.Duration) ht
 		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
 			return
 		}
-		scan, err := dependencies.Sources.ReconcileBatch(request.Context(), session, request.PathValue("sourceID"),
-			requestID(request))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "reconcile source", err)
+		if err := dependencies.Sources.LookNow(request.Context(), session, request.PathValue("sourceID")); err != nil {
+			writeSourceError(writer, request, dependencies, "ask for a source scan", err)
 			return
 		}
-		writeJSON(writer, http.StatusOK, scan)
+		writer.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -490,9 +478,6 @@ func writeSourceError(writer http.ResponseWriter, request *http.Request, depende
 		writeError(writer, request, http.StatusGone, "source_directory_cursor_stale", "the folder page expired or is no longer available; refresh the folder")
 	case errors.Is(err, source.ErrDirectoryBrowseTooLarge):
 		writeError(writer, request, http.StatusRequestEntityTooLarge, "source_directory_page_too_large", "this folder has too many entries to page safely; type the folder path instead")
-	case errors.Is(err, source.ErrBusy):
-		writer.Header().Set("Retry-After", "2")
-		writeError(writer, request, http.StatusConflict, "source_scan_busy", "another request is processing this source scan")
 	case errors.Is(err, source.ErrConflict):
 		writeError(writer, request, http.StatusConflict, "source_conflict", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):

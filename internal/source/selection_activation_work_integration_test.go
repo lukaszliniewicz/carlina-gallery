@@ -48,8 +48,7 @@ func claimSelectionActivationJob(t *testing.T, ctx context.Context, pool *pgxpoo
 	return lease, payload
 }
 
-// driveSelectionActivationWork is shared by dense/source integration contracts.
-// Each iteration verifies a separately committed <=500-object page and releases
+// driveSelectionActivationWork finishes an activation. Each iteration verifies a separately committed <=500-object page and releases
 // the binding lock before a newly constructed repository continues the cursor.
 func driveSelectionActivationWork(t *testing.T, ctx context.Context, pool *pgxpool.Pool, coordinator *Coordinator,
 	session identity.Session, bindingID string, result SelectionActivationResult,
@@ -122,18 +121,16 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 	}
 	assertSelectionActivationAuthorityLocks(t, ctx, pool, fixture)
 	coordinator := &Coordinator{repository: fixture.sources}
-	step, err := fixture.sources.acquireStep(ctx, fixture.session, fixture.bindingID, "selection-activation-fixture")
+	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_objects(source_binding_id,source_grant_id,connector_account_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length)
+ SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,'activation-'||number,'fileid','/Existing/photo-'||number||'.jpg','photo-'||number||'.jpg','image/jpeg','v1',1
+ FROM generate_series(1,50001) number`, fixture.bindingID, fixture.connectorID, fixture.libraryID); err != nil {
+		t.Fatal(err)
+	}
+	faulty, err := coordinator.CreateSelectionPolicy(ctx, fixture.session, fixture.bindingID, CreateSelectionPolicyInput{Definition: SelectionDefinition{Name: "Fault", DefaultAction: SelectionExclude, CaseMode: SelectionCaseSensitive}}, "selection-activation-fault")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_objects(source_binding_id,source_grant_id,connector_account_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,state,seen_scan_id)
- SELECT $1::uuid,$1::uuid,$2::uuid,$3::uuid,'activation-'||number,'fileid','/Existing/photo-'||number||'.jpg','photo-'||number||'.jpg',false,'image/jpeg','v1',1,'active',$4::uuid
- FROM generate_series(1,50001) number`, fixture.bindingID, fixture.connectorID, fixture.libraryID, step.ScanID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_scans SET state='completed',completed_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL WHERE scan_id=$1::uuid`, step.ScanID); err != nil {
-		t.Fatal(err)
-	}
+	assertSelectionActivationLatePageRollback(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, faulty.Policy.ID)
 	policy, err := coordinator.CreateSelectionPolicy(ctx, fixture.session, fixture.bindingID, CreateSelectionPolicyInput{Definition: SelectionDefinition{Name: "Async exclude", DefaultAction: SelectionExclude, CaseMode: SelectionCaseSensitive, Rules: []SelectionRule{{Action: SelectionInclude, Matcher: SelectionMatchExact, Pattern: "/photo-50001.jpg"}}}}, "selection-activation-policy")
 	if err != nil {
 		t.Fatal(err)
@@ -205,8 +202,8 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 	if _, err := tx.Exec(ctx, `SELECT source_binding_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR UPDATE`, fixture.bindingID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_objects(source_object_id,source_binding_id,source_grant_id,connector_account_id,library_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,state,seen_scan_id)
- VALUES('00000000-0000-4000-8000-000000000001',$1::uuid,$1::uuid,$2::uuid,$3::uuid,'activation-lower','fileid','/Existing/lower.jpg','lower.jpg',false,'image/jpeg','v1',1,'active',$4::uuid)`, fixture.bindingID, fixture.connectorID, fixture.libraryID, step.ScanID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_objects(source_object_id,source_binding_id,source_grant_id,connector_account_id,library_id,external_id,identity_kind,path,name,media_type,etag,content_length)
+ VALUES('00000000-0000-4000-8000-000000000001',$1::uuid,$1::uuid,$2::uuid,$3::uuid,'activation-lower','fileid','/Existing/lower.jpg','lower.jpg','image/jpeg','v1',1)`, fixture.bindingID, fixture.connectorID, fixture.libraryID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET path='/Existing/renamed.jpg',name='renamed.jpg' WHERE source_object_id=(SELECT decision.source_object_id FROM carlina.source_selection_decisions decision JOIN carlina.source_objects object USING(source_object_id) WHERE policy_id=$1::uuid AND object.path<>'/Existing/photo-50001.jpg' ORDER BY decision.source_object_id LIMIT 1)`, policy.Policy.ID); err != nil {

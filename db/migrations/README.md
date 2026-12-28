@@ -23,12 +23,15 @@ Early milestone overview (1–28; migration files are the authoritative full set
 6. encrypted retry records for remotely issued Nextcloud app passwords that
    must be deleted after an interrupted or rejected local completion;
 7. revision-pinned, leased Nextcloud source scans and the reconciled DAV
-   object inventory used to resume bounded crawls and invalidate lost access;
+   object inventory used to resume bounded crawls and invalidate lost access
+   (scans replaced by `carlina.source_folders`, which knows every folder and
+   what is still to be looked at, in 128);
 8. stable source-to-asset identities and idempotent ETag/length/media-pinned
    source materializations that bind cache blobs, catalog revisions, and
    inspection jobs to fenced durable work;
 9. per-grant due times and generations that bind durable scheduled
-   reconciliation jobs to one resumable source scan across worker retries.
+   reconciliation jobs to one resumable source scan across worker retries
+   (removed in 128).
 10. immutable derivative policies and a revision/focal-pinned JPEG XL, AVIF,
     and JPEG artifact catalog with bounded backfill jobs (replaced by
     `carlina.previews` and removed in 120 to 122).

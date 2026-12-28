@@ -29,31 +29,17 @@ var (
 	selectionPayloadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
-type sourceMaterializer interface {
-	ReconcileScheduledBatch(context.Context, jobs.Lease, gallerysource.ScheduledReconcile) (gallerysource.Scan, error)
-}
-
-// Optional to preserve existing narrow sourceMaterializer implementations.
-type selectionActivationProcessor interface {
+type selectionActivator interface {
+	RecoverSelectionActivations(context.Context, int) (int, error)
 	ProcessSelectionActivationBatch(context.Context, jobs.Lease, gallerysource.SelectionActivationJob) (gallerysource.SelectionActivationBatch, error)
 	FailSelectionActivation(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 }
-type selectionActivationRecoverer interface {
-	RecoverSelectionActivations(context.Context, int) (int, error)
-}
-
-var _ selectionActivationProcessor = (*gallerysource.Coordinator)(nil)
 
 type sourceJobRepository interface {
 	ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error)
-	Heartbeat(context.Context, jobs.Lease, json.RawMessage) (jobs.Job, error)
-	Complete(context.Context, jobs.Lease, jobs.Completion) (jobs.Job, error)
+	DeferFor(context.Context, jobs.Lease, jobs.Failure, time.Duration) (jobs.Job, error)
 	Fail(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 	AcknowledgeCancellation(context.Context, jobs.Lease) (jobs.Job, error)
-}
-
-type sourceJobDeferrer interface {
-	DeferFor(context.Context, jobs.Lease, jobs.Failure, time.Duration) (jobs.Job, error)
 }
 
 // sourceMutationProcessor owns its complete durable transaction, including
@@ -93,11 +79,11 @@ type SourceSummary struct {
 // lanes of their own. It reports only aggregate outcomes and never logs source
 // paths, names, ETags, or credentials.
 type SourceWorker struct {
-	jobs         sourceJobRepository
-	materializer sourceMaterializer
-	mutations    sourceMutationProcessor
-	purges       managedPurgeProcessor
-	options      SourceOptions
+	jobs       sourceJobRepository
+	selections selectionActivator
+	mutations  sourceMutationProcessor
+	purges     managedPurgeProcessor
+	options    SourceOptions
 }
 
 // SetManagedPurgeProcessor adds the optional schema-51 irreversible worker
@@ -107,16 +93,16 @@ func (worker *SourceWorker) SetManagedPurgeProcessor(processor managedPurgeProce
 	worker.purges = processor
 }
 
-func NewSource(jobRepository *jobs.Repository, materializer sourceMaterializer,
+func NewSource(jobRepository *jobs.Repository, selections selectionActivator,
 	options SourceOptions, mutations sourceMutationProcessor) (*SourceWorker, error) {
-	if jobRepository == nil || materializer == nil || mutations == nil {
-		return nil, fmt.Errorf("source worker requires jobs, materializer, and source mutation dependencies")
+	if jobRepository == nil || selections == nil || mutations == nil {
+		return nil, fmt.Errorf("source worker requires jobs, selections, and source mutation dependencies")
 	}
 	options, err := options.normalized()
 	if err != nil {
 		return nil, err
 	}
-	return &SourceWorker{jobs: jobRepository, materializer: materializer, mutations: mutations, options: options}, nil
+	return &SourceWorker{jobs: jobRepository, selections: selections, mutations: mutations, options: options}, nil
 }
 
 func (options SourceOptions) normalized() (SourceOptions, error) {
@@ -138,10 +124,8 @@ func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (Sourc
 		return SourceSummary{}, fmt.Errorf("source maximum jobs must be between 1 and 10000")
 	}
 	summary := SourceSummary{}
-	if recoverer, ok := worker.materializer.(selectionActivationRecoverer); ok {
-		if _, err := recoverer.RecoverSelectionActivations(ctx, maximumJobs); err != nil {
-			return summary, fmt.Errorf("recover source selection activations: %w", err)
-		}
+	if _, err := worker.selections.RecoverSelectionActivations(ctx, maximumJobs); err != nil {
+		return summary, fmt.Errorf("recover source selection activations: %w", err)
 	}
 	// NewSource requires this dependency in production. Keeping the guard here
 	// lets narrowly constructed legacy workers continue processing non-mutation
@@ -216,8 +200,6 @@ func (worker *SourceWorker) process(ctx context.Context, job jobs.Job, summary *
 
 	lease := job.CurrentLease()
 	switch job.Kind {
-	case "source.reconcile":
-		return worker.processReconciliation(jobContext, job, summary)
 	case "source.selection_activate":
 		return worker.processSelectionActivation(jobContext, job, summary)
 	case "source.mutation":
@@ -304,137 +286,18 @@ var _ sourceMutationProcessor = (*sourcemutation.Repository)(nil)
 func (worker *SourceWorker) deferUntilNextcloudIsOn(ctx context.Context, lease jobs.Lease,
 	summary *SourceSummary,
 ) error {
-	_, err := worker.deferJob(ctx, lease, jobs.Failure{
+	job, err := worker.jobs.DeferFor(ctx, lease, jobs.Failure{
 		Code: "source.nextcloud_switched_off", Message: "Nextcloud is switched off", Retryable: true,
-	}, nextcloudRetryDelay, summary)
-	return err
-}
-
-func (worker *SourceWorker) deferJob(ctx context.Context, lease jobs.Lease, reason jobs.Failure,
-	delay time.Duration, summary *SourceSummary,
-) (jobs.Job, error) {
-	deferrer, ok := worker.jobs.(sourceJobDeferrer)
-	if !ok {
-		return jobs.Job{}, fmt.Errorf("source job repository cannot defer a job")
-	}
-	job, err := deferrer.DeferFor(ctx, lease, reason, delay)
+	}, nextcloudRetryDelay)
 	if errors.Is(err, jobs.ErrCancellationRequested) {
-		return jobs.Job{}, worker.acknowledgeJobCancellation(lease, summary)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		job, err = worker.jobs.AcknowledgeCancellation(cleanup, lease)
 	}
 	if err != nil {
-		return jobs.Job{}, fmt.Errorf("defer source job: %w", err)
+		return fmt.Errorf("defer source job: %w", err)
 	}
-	return job, recordSourceJobState(job, summary)
-}
-
-func (worker *SourceWorker) processReconciliation(ctx context.Context, job jobs.Job,
-	summary *SourceSummary) error {
-	lease := job.CurrentLease()
-	payload, err := decodeReconcilePayload(job.Payload)
-	if err != nil {
-		return worker.recordJobFailure(ctx, lease, jobs.Failure{
-			Code: "source.invalid_reconcile_payload", Message: "source reconciliation payload is invalid",
-			Retryable: false,
-		}, summary)
-	}
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	current, err := worker.jobs.Heartbeat(jobContext, lease, nil)
-	if err != nil {
-		if ctx.Err() != nil || jobContext.Err() != nil {
-			return worker.recordReconciliationInterruption(lease, ctx.Err(), jobContext.Err(), summary)
-		}
-		return fmt.Errorf("heartbeat source reconciliation: %w", err)
-	}
-	if current.CancelRequestedAt != nil {
-		return worker.acknowledgeJobCancellation(lease, summary)
-	}
-
-	lastScanID := ""
-	lastDirectories := -1
-	for {
-		scan, err := worker.materializer.ReconcileScheduledBatch(jobContext, lease, payload)
-		if err != nil {
-			if ctx.Err() != nil {
-				return worker.recordReconciliationInterruption(lease, ctx.Err(), jobContext.Err(), summary)
-			}
-			if jobContext.Err() != nil {
-				return worker.recordReconciliationInterruption(lease, nil, jobContext.Err(), summary)
-			}
-			if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-				return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
-			}
-			failure := classifyReconcileFailure(err)
-			return worker.recordJobFailure(ctx, lease, failure, summary)
-		}
-		if scan.State != "running" && scan.State != "completed" {
-			return worker.recordJobFailure(ctx, lease, jobs.Failure{
-				Code: "source.reconcile_invalid_state", Message: "source reconciliation returned an invalid state",
-				Retryable: false,
-			}, summary)
-		}
-		if scan.State == "completed" {
-			result, err := json.Marshal(map[string]any{
-				"scan_id": scan.ID, "directories_processed": scan.DirectoriesProcessed,
-				"objects_seen": scan.ObjectsSeen, "ignored_seen": scan.IgnoredSeen,
-			})
-			if err != nil {
-				return fmt.Errorf("encode source reconciliation result: %w", err)
-			}
-			if _, err := worker.jobs.Complete(jobContext, lease, jobs.Completion{Result: result}); err != nil {
-				if errors.Is(err, jobs.ErrCancellationRequested) {
-					return worker.acknowledgeJobCancellation(lease, summary)
-				}
-				if ctx.Err() != nil || jobContext.Err() != nil {
-					return worker.recordReconciliationInterruption(lease, ctx.Err(), jobContext.Err(), summary)
-				}
-				return fmt.Errorf("complete source reconciliation: %w", err)
-			}
-			summary.Succeeded++
-			return nil
-		}
-		if scan.ID == "" || scan.PendingDirectories < 1 || scan.DirectoriesProcessed < 1 ||
-			(scan.ID == lastScanID && scan.DirectoriesProcessed <= lastDirectories) {
-			return worker.recordJobFailure(ctx, lease, jobs.Failure{
-				Code: "source.reconcile_stalled", Message: "source reconciliation made no durable progress",
-				Retryable: true,
-			}, summary)
-		}
-		lastScanID, lastDirectories = scan.ID, scan.DirectoriesProcessed
-		progress, err := json.Marshal(map[string]any{
-			"scan_id": scan.ID, "pending_directories": scan.PendingDirectories,
-			"directories_processed": scan.DirectoriesProcessed,
-		})
-		if err != nil {
-			return fmt.Errorf("encode source reconciliation progress: %w", err)
-		}
-		current, err = worker.jobs.Heartbeat(jobContext, lease, progress)
-		if err != nil {
-			if ctx.Err() != nil || jobContext.Err() != nil {
-				return worker.recordReconciliationInterruption(lease, ctx.Err(), jobContext.Err(), summary)
-			}
-			return fmt.Errorf("heartbeat source reconciliation progress: %w", err)
-		}
-		if current.CancelRequestedAt != nil {
-			return worker.acknowledgeJobCancellation(lease, summary)
-		}
-	}
-}
-
-func (worker *SourceWorker) recordReconciliationInterruption(lease jobs.Lease, parentErr, jobErr error,
-	summary *SourceSummary) error {
-	failure := jobs.Failure{
-		Code: "source.worker_stopped", Message: "source worker stopped before completion", Retryable: true,
-	}
-	if parentErr == nil && errors.Is(jobErr, context.DeadlineExceeded) {
-		failure = jobs.Failure{
-			Code: "source.reconcile_timeout", Message: "source reconciliation exceeded its deadline",
-			Retryable: true,
-		}
-	}
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return worker.recordJobFailure(cleanupContext, lease, failure, summary)
+	return recordSourceJobState(job, summary)
 }
 
 func (worker *SourceWorker) recordJobFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure,
@@ -442,16 +305,6 @@ func (worker *SourceWorker) recordJobFailure(ctx context.Context, lease jobs.Lea
 	job, err := worker.jobs.Fail(ctx, lease, failure)
 	if err != nil {
 		return fmt.Errorf("record source job failure: %w", err)
-	}
-	return recordSourceJobState(job, summary)
-}
-
-func (worker *SourceWorker) acknowledgeJobCancellation(lease jobs.Lease, summary *SourceSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	job, err := worker.jobs.AcknowledgeCancellation(cleanupContext, lease)
-	if err != nil {
-		return fmt.Errorf("acknowledge source reconciliation cancellation: %w", err)
 	}
 	return recordSourceJobState(job, summary)
 }
@@ -470,53 +323,6 @@ func recordSourceJobState(job jobs.Job, summary *SourceSummary) error {
 	return nil
 }
 
-func classifyReconcileFailure(err error) jobs.Failure {
-	switch {
-	case errors.Is(err, gallerysource.ErrInvalidInput):
-		return jobs.Failure{Code: "source.reconcile_invalid", Message: "source reconciliation input is invalid", Retryable: false}
-	case errors.Is(err, gallerysource.ErrNotFound), errors.Is(err, gallerysource.ErrForbidden):
-		return jobs.Failure{Code: "source.reconcile_target_invalid", Message: "source reconciliation target is no longer authorized", Retryable: false}
-	case errors.Is(err, gallerysource.ErrConflict):
-		return jobs.Failure{Code: "source.reconcile_conflict", Message: "source reconciliation was superseded", Retryable: false}
-	case errors.Is(err, gallerysource.ErrBusy):
-		return jobs.Failure{Code: "source.reconcile_busy", Message: "another source scan currently holds the grant", Retryable: true}
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return jobs.Failure{Code: "source.reconcile_timeout", Message: "source reconciliation exceeded its deadline", Retryable: true}
-	case errors.Is(err, gallerysource.ErrRemote):
-		return jobs.Failure{Code: "source.reconcile_remote", Message: "source reconciliation is temporarily unavailable", Retryable: true}
-	default:
-		return jobs.Failure{Code: "source.reconcile_failed", Message: "source reconciliation could not be completed", Retryable: true}
-	}
-}
-
-func decodeReconcilePayload(document json.RawMessage) (gallerysource.ScheduledReconcile, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload gallerysource.ScheduledReconcile
-	if err := decoder.Decode(&payload); err != nil || payload.Generation < 1 || payload.IntervalSeconds < 1 {
-		return gallerysource.ScheduledReconcile{}, fmt.Errorf("invalid source reconciliation payload")
-	}
-	newPayload := strings.TrimSpace(payload.SourceBindingID) != "" || payload.AuthorityRevision != 0
-	legacyPayload := strings.TrimSpace(payload.GrantID) != "" || payload.GrantRevision != 0
-	if newPayload == legacyPayload {
-		return gallerysource.ScheduledReconcile{}, fmt.Errorf("invalid source reconciliation payload")
-	}
-	if newPayload {
-		if strings.TrimSpace(payload.SourceBindingID) == "" || payload.AuthorityRevision < 1 ||
-			strings.TrimSpace(payload.GrantID) != "" || payload.GrantRevision != 0 {
-			return gallerysource.ScheduledReconcile{}, fmt.Errorf("invalid source reconciliation payload")
-		}
-	} else if strings.TrimSpace(payload.GrantID) == "" || payload.GrantRevision < 1 ||
-		strings.TrimSpace(payload.SourceBindingID) != "" || payload.AuthorityRevision != 0 {
-		return gallerysource.ScheduledReconcile{}, fmt.Errorf("invalid source reconciliation payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return gallerysource.ScheduledReconcile{}, fmt.Errorf("invalid source reconciliation payload")
-	}
-	return payload, nil
-}
-
 func decodeSelectionActivationPayload(document json.RawMessage) (gallerysource.SelectionActivationJob, error) {
 	decoder := json.NewDecoder(bytes.NewReader(document))
 	decoder.DisallowUnknownFields()
@@ -532,16 +338,12 @@ func decodeSelectionActivationPayload(document json.RawMessage) (gallerysource.S
 }
 
 func (worker *SourceWorker) processSelectionActivation(ctx context.Context, job jobs.Job, summary *SourceSummary) error {
-	processor, ok := worker.materializer.(selectionActivationProcessor)
-	if !ok {
-		return worker.recordJobFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "source.selection_activation_unavailable", Message: "source selection activation is unavailable", Retryable: true}, summary)
-	}
 	payload, err := decodeSelectionActivationPayload(job.Payload)
 	failure := jobs.Failure{Code: "source.selection_activation_invalid", Message: "source selection activation payload is invalid", Retryable: false}
 	if err == nil {
 		jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
 		defer cancel()
-		batch, processErr := processor.ProcessSelectionActivationBatch(jobContext, job.CurrentLease(), payload)
+		batch, processErr := worker.selections.ProcessSelectionActivationBatch(jobContext, job.CurrentLease(), payload)
 		if processErr == nil {
 			switch batch.State {
 			case "running", "completed":
@@ -561,7 +363,7 @@ func (worker *SourceWorker) processSelectionActivation(ctx context.Context, job 
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	result, err := processor.FailSelectionActivation(cleanup, job.CurrentLease(), failure)
+	result, err := worker.selections.FailSelectionActivation(cleanup, job.CurrentLease(), failure)
 	if err != nil {
 		return fmt.Errorf("record source selection activation failure: %w", err)
 	}

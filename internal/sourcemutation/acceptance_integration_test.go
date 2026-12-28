@@ -911,7 +911,7 @@ func insertLocalSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	defer func() { _ = tx.Rollback(ctx) }()
 	var bindingID string
 	var policyID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_bindings(library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,authority_revision,next_reconcile_at,reconcile_generation,runtime_available) VALUES($1::uuid,'local_readonly','fixture-root','/','active',gen_random_uuid(),1,$2::uuid,'acceptance-fixture',1,clock_timestamp(),0,true) RETURNING source_binding_id::text,active_policy_id::text`, fixture.LibraryID, fixture.UserID).Scan(&bindingID, &policyID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_bindings(library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,authority_revision,runtime_available) VALUES($1::uuid,'local_readonly','fixture-root','/','active',gen_random_uuid(),1,$2::uuid,'acceptance-fixture',1,true) RETURNING source_binding_id::text,active_policy_id::text`, fixture.LibraryID, fixture.UserID).Scan(&bindingID, &policyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_selection_policies(policy_id,source_binding_id,version,name,default_action,case_mode,definition_digest,created_by) VALUES($1::uuid,$2::uuid,1,'Fixture all','include','sensitive',repeat('b',64),$3::uuid)`, policyID, bindingID, fixture.UserID); err != nil {
@@ -920,12 +920,8 @@ func insertLocalSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_selection_activations(source_binding_id,new_policy_id,generation,activated_by,request_id) VALUES($1::uuid,$2::uuid,1,$3::uuid,'acceptance-fixture')`, bindingID, policyID, fixture.UserID); err != nil {
 		t.Fatal(err)
 	}
-	var scanID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_scans(source_grant_id,grant_revision,source_binding_id,authority_revision,pending_paths,started_by,state,completed_at) VALUES(NULL,NULL,$1::uuid,1,ARRAY[]::text[],$2::uuid,'completed',clock_timestamp()) RETURNING scan_id::text`, bindingID, fixture.UserID).Scan(&scanID); err != nil {
-		t.Fatal(err)
-	}
 	var objectID string
-	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,is_collection,media_type,etag,content_length,seen_scan_id) SELECT NULL,NULL,$1::uuid,$2::uuid,$3,'local_statx','/fixture.jpg',source_filename,false,'image/jpeg','"fixture"',128,$4::uuid FROM carlina.asset_revisions WHERE revision_id=$5::uuid RETURNING source_object_id::text`, fixture.LibraryID, bindingID, "source-"+fixture.AssetID, scanID, fixture.RevisionID).Scan(&objectID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO carlina.source_objects(source_grant_id,connector_account_id,library_id,source_binding_id,external_id,identity_kind,path,name,media_type,etag,content_length) SELECT NULL,NULL,$1::uuid,$2::uuid,$3,'local_statx','/fixture.jpg',source_filename,'image/jpeg','"fixture"',128 FROM carlina.asset_revisions WHERE revision_id=$4::uuid RETURNING source_object_id::text`, fixture.LibraryID, bindingID, "source-"+fixture.AssetID, fixture.RevisionID).Scan(&objectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_grant_id,source_binding_id,connector_account_id,library_id,asset_id) VALUES($1::uuid,NULL,$2::uuid,NULL,$3::uuid,$4::uuid)`, objectID, bindingID, fixture.LibraryID, fixture.AssetID); err != nil {

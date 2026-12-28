@@ -85,7 +85,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 const originalWithinReach = `NOT EXISTS (
 	SELECT FROM carlina.source_assets AS attached
 	JOIN carlina.source_bindings AS source ON source.source_binding_id = attached.source_binding_id
-	WHERE attached.asset_id = asset.asset_id AND (source.state <> 'active' OR NOT source.runtime_available))`
+	WHERE attached.asset_id = asset.asset_id AND (source.state <> 'active' OR source.unavailable_since IS NOT NULL))`
 
 // The inner ORDER BY lets PostgreSQL go through the photos in their final order
 // and stop after enough of them, instead of checking the source of every one.

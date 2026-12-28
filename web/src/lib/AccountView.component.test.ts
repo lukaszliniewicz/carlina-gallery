@@ -14,13 +14,11 @@ const source = {
   library_key: library.library_key,
   library_name: library.library_name,
   state: 'active',
-  runtime_available: true,
+  status: { checked_at: now },
   revision: 1,
   authority_revision: 1,
   created_at: now,
   updated_at: now,
-  next_reconcile_at: now,
-  reconcile_generation: 1,
   root_reference: 'family',
   root_label: 'Family archive'
 };
@@ -52,5 +50,21 @@ describe('account sources', () => {
     expect(screen.queryByText('Loading sources…')).toBeNull();
     release();
     await waitFor(() => expect(refresh.disabled).toBe(false));
+  });
+
+  it('says what is going on with a source', async () => {
+    fakeServer({
+      [`GET /api/v1/sources/${source.id}/selection`]: status(503),
+      'GET /api/v1/sources': {
+        sources: [
+          { ...source, status: { checking: { folders_left: 1240 } } },
+          { ...source, id: uuid(402), status: { checked_at: now, unavailable: { since: now, reason: 'folder_empty' } } }
+        ]
+      },
+      [`GET /api/v1/sources/${uuid(402)}/selection`]: status(503)
+    });
+    render(AccountView, { auth: session({ user: { system_role: 'user' } }), nextcloudEnabled: false, sourceEnabled: true });
+    expect(await screen.findByText(/Checking, .*1.?240 folders to go/)).toBeTruthy();
+    expect(screen.getByText(/Not reachable since .*: the folder is empty/)).toBeTruthy();
   });
 });

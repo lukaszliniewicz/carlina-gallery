@@ -91,7 +91,7 @@ func ProcessingAssetEligibleTx(ctx context.Context, tx pgx.Tx, assetID, libraryI
 		AND decision.source_object_id=object.source_object_id AND decision.policy_id=binding.active_policy_id
 		WHERE binding.source_binding_id=$1::uuid AND binding.library_id=$2::uuid AND attached.asset_id=$3::uuid
 		AND binding.state='active' AND object.state='active' AND object.mutation_state='active'
-		AND NOT object.is_collection AND asset.state='active' AND decision.action='include'
+		AND asset.state='active' AND decision.action='include'
 		FOR SHARE OF attached, object, asset`, snapshot.SourceBindingID, libraryID, assetID).Scan(&authorization.Kind, &authorization.RootPath, &authorization.LocalRootPath, &absolute, &generalPath)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

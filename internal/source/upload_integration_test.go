@@ -180,13 +180,10 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	}, "source-upload-test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed verified facts error = %v", err)
 	}
-	var scans, objects int
+	var objects int
 	if err := pool.QueryRow(ctx, `
-		SELECT
-			(SELECT count(*) FROM carlina.source_scans WHERE source_binding_id = $1::uuid),
-			(SELECT count(*) FROM carlina.source_objects WHERE source_binding_id = $1::uuid)
-	`, target.SourceBindingID).Scan(&scans, &objects); err != nil || scans != 1 || objects != 1 {
-		t.Fatalf("targeted reconciliation scan/object counts = %d/%d, %v", scans, objects, err)
+		SELECT count(*) FROM carlina.source_objects WHERE source_binding_id = $1::uuid`, target.SourceBindingID).Scan(&objects); err != nil || objects != 1 {
+		t.Fatalf("one upload made %d files, %v", objects, err)
 	}
 	policy, err := coordinator.CreateSelectionPolicy(ctx, session, grant.Grant.ID, CreateSelectionPolicyInput{Definition: SelectionDefinition{
 		Name: "Exclude root upload", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
