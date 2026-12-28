@@ -39,6 +39,7 @@ export const en = {
     photos: 'Photos',
     favourites: 'Favourites',
     albums: 'Albums',
+    people: 'People',
     folders: 'Folders',
     places: 'Places',
     trash: 'Trash'
@@ -160,7 +161,7 @@ export const en = {
     createLibrary: 'Create library',
     creatingLibrary: 'Creating your library…',
     libraryProblem: 'The library could not be created. Try again.',
-    libraryTaken: 'There is a library already. Give yourself access to it in the settings under “People”.',
+    libraryTaken: 'There is a library already. Give yourself access to it in the settings under “Accounts”.',
     noLibrary: 'You have no library yet',
     noLibraryHelp: 'Ask the person who runs this gallery for access.'
   },
@@ -572,6 +573,62 @@ export const en = {
       signed_out: 'Sign in again to upload it.',
       unknown: 'Something went wrong on the way.'
     }
+  },
+
+  /** Who is in the photos */
+  people: {
+    none: 'Nobody has been found yet',
+    noneHelp: 'The gallery looks for faces when it takes in photos. People appear here once it has found a face several times.',
+    unnamed: 'Without a name',
+    who: 'Who is this?',
+    nameThem: 'Name them',
+    nameThis: (photos: string) => `Somebody without a name, ${photos}. Who is this?`,
+    name: 'Name',
+    face: (number: number) => `Face ${number}`,
+    takeOut: 'If one of them is somebody else, click it.',
+    skip: 'Skip',
+    hide: 'Hide',
+    hideLong: 'Do not show on the page with all people',
+    isHidden: 'Not on the page with all people',
+    hiddenOnes: 'Hidden',
+    showHidden: (people: number) => `Show hidden people (${people.toLocaleString('en-GB')})`,
+    small: (groups: number) => (groups === 1 ? 'Show one more, with only one or two faces' : `Show ${groups.toLocaleString('en-GB')} more, with only one or two faces`),
+    more: 'Show more',
+    same: 'Is this the same person?',
+    yes: 'Yes',
+    no: 'No',
+    later: 'Later',
+    edit: 'Change the name',
+    sameName: (name: string) => `There is already somebody called ${name}. If this is the same person, all photos come together.`,
+    join: 'Same person',
+    back: 'All people',
+    backTo: (name: string) => `Back to ${name}`,
+    gone: 'There is nobody here any more',
+    goneHelp: 'Somebody may have put these photos together with others, or you may not be allowed to see them.',
+    noPhotos: 'No photos',
+    noPhotosHelp: 'All of them are in the trash, or somebody has said that they show another person.',
+    check: (faces: number) => (faces === 1 ? 'Check one face' : `Check ${faces.toLocaleString('en-GB')} faces`),
+    isThis: (name: string) => `Is this ${name}?`,
+    clickWrong: 'Click those that are somebody else. The least certain ones come first.',
+    verdict: (right: number, wrong: number, name: string) =>
+      (!wrong ? (right === 1 ? `This is ${name}` : `All ${right} are ${name}`)
+        : !right ? `This is not ${name}`
+        : `${wrong} ${wrong === 1 ? 'is' : 'are'} not ${name}, ${right} ${right === 1 ? 'is' : 'are'}`),
+    left: (faces: number) => `${faces.toLocaleString('en-GB')} more after these`,
+    allChecked: 'All faces are checked',
+    toPhotos: (name: string) => `See the photos with ${name}`,
+    not: (name: string) => `This is not ${name}`,
+    useFace: 'Show this face for the person',
+
+    /** What came of it */
+    named: (name: string) => `${name} has a name now.`,
+    joined: (name: string) => `All photos are together now: ${name}`,
+    apart: 'They stay apart.',
+    hid: 'No longer shown here.',
+    notIn: (photos: string, name: string) => `${photos} no longer with ${name}`,
+    newCover: 'This face stands for the person now.',
+    checked: (faces: number, name: string) => `${faces === 1 ? 'One face' : `${faces} faces`} checked: ${name}`,
+    changedSince: 'Something else has changed since then, so this cannot be undone.'
   },
 
   search: {

@@ -6,6 +6,7 @@
   import AlbumForm from '../albums/AlbumForm.svelte';
   import { arrange, type Album } from '../albums/api';
   import Bar from '../frame/Bar.svelte';
+  import type { Person } from '../people/api';
   import { conditionsIn } from '../search/labels';
   import Labels from '../search/Labels.svelte';
   import { session } from '../session.svelte';
@@ -20,7 +21,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, album, collect, before, end }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, album, person, collect, before, end, onperson }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -36,6 +37,10 @@
     above?: Snippet;
     /** The album with these photos, which can be taken out and put in order. */
     album?: Album;
+    /** These are the photos with somebody, who can be taken out of some of them. */
+    person?: Person;
+    /** Something about this person has changed. */
+    onperson?: () => void;
     /** The album for which photos are being chosen here. Nothing else can be done with them then. */
     collect?: Album;
     /** In the bar, in front of the title and at its end. */
@@ -108,8 +113,9 @@
   });
 </script>
 
-<Bar title={heading} {search} {before} children={end} />
-<Picked {list} {chosen} title={heading} {album} {collect} bind:placing onend={() => place()} />
+<!-- On the page of a person, a search goes on with their photos. -->
+<Bar title={heading} search={search || !!person} {before} children={end} />
+<Picked {list} {chosen} title={heading} {album} {person} {onperson} {collect} bind:placing onend={() => place()} />
 <main>
   {#if conditions.length}
     <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />

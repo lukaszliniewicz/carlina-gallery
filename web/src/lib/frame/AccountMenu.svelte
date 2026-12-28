@@ -40,7 +40,8 @@
     <p><strong>{person.display_name}</strong>{#if person.username}<span>{person.username}</span>{/if}</p>
     <a href="/settings/account">{t.settings.account}</a>
     <a href="/settings">{t.account.settings}</a>
-    <a class="trash" href="/trash">{t.pages.trash}</a>
+    {#if session.config?.people}<a class="moved" href="/folders">{t.pages.folders}</a>{/if}
+    <a class="moved" href="/trash">{t.pages.trash}</a>
     <button class="keys" type="button" onclick={() => { menu?.hidePopover(); keys = true; }}>{t.keys.title}</button>
     <button type="button" onclick={leave}>{t.account.signOut}</button>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
@@ -110,9 +111,9 @@
     text-decoration: none;
   }
 
-  /* Where there is room, it is in the navigation. */
+  /* Where there is room, these are in the navigation. */
   @media (min-width: 701px) {
-    .trash {
+    .moved {
       display: none;
     }
   }

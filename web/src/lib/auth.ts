@@ -56,6 +56,8 @@ export type PublicConfig = {
   browser_upload_enabled: boolean;
   taxonomy_tags_enabled: boolean;
   search_results_enabled: boolean;
+  /** The gallery looks for faces. */
+  people?: boolean;
 };
 
 export type LibraryMember = {

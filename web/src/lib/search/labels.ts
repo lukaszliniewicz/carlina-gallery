@@ -33,6 +33,8 @@ const selections = {
   country: (value) => ({ country: value }),
   area: (value) => selectionIn(boxOf(value)!),
   tag: (value) => ({ tag: value }),
+  /** Somebody whose face is in the photo */
+  person: (value) => ({ person: value }),
   taken: (value) => ({ taken: value }),
   /** The day on which the gallery got it, in UTC */
   added: (value) => ({ added: value }),
@@ -53,7 +55,7 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', country: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 const valid = (kind: Kind, value: string) =>

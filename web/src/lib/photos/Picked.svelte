@@ -3,6 +3,8 @@
   import { goto } from '$app/navigation';
   import { changeAlbum, type Album } from '../albums/api';
   import Start from '../descriptions/Start.svelte';
+  import { change, sort, type Person } from '../people/api';
+  import { make } from '../people/doing';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
@@ -13,12 +15,14 @@
   import type { PhotoList } from './list.svelte';
   import { isTrash } from './question';
 
-  let { list, chosen, title, album, collect, placing = $bindable(), onend }: {
+  let { list, chosen, title, album, person, onperson, collect, placing = $bindable(), onend }: {
     list: PhotoList;
     chosen: Chosen;
     /** What the page is called */
     title: string;
     album?: Album;
+    person?: Person;
+    onperson?: () => void;
     collect?: Album;
     /** The photos are being moved within their album. */
     placing: boolean;
@@ -62,6 +66,12 @@
     message.say(done ? t.done.cover : t.done.problem);
     return done;
   });
+  const named = $derived(person?.name && session.mayChange(person.library) ? person : undefined);
+  const notIn = ({ id, name }: Person) => run(() => {
+    const which = chosen.which();
+    return make(() => sort(id, { not_in: 'photos' in which ? which.photos : [] }), t.people.notIn(t.photos.count(chosen.count), name), onperson);
+  }, true);
+  const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.known()[0].id }), t.people.newCover, onperson));
   const add = (to: Album) => run(async () => {
     if (!(await act(list, chosen, [{ add_to_album: to.id }], (photos) => t.done.album(photos, to.name)))) return false;
     await goto(`/albums/${to.id}`);
@@ -89,6 +99,10 @@
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
         { icon: 'move', name: t.actions.move, title: t.actions.move, run: () => (placing = true), when: mine.order === 'hand' && !chosen.everything, rare: true },
         { icon: 'photos', name: t.actions.cover, title: t.actions.cover, run: () => cover(mine), when: chosen.count === 1, rare: true }
+      ] satisfies Button[] : []),
+      ...(named ? [
+        { icon: 'remove', name: t.people.not(named.name), title: t.people.not(named.name), run: () => notIn(named), when: !chosen.everything, rare: true },
+        { icon: 'people', name: t.people.useFace, title: t.people.useFace, run: () => face(named), when: chosen.count === 1, rare: true }
       ] satisfies Button[] : []),
       { icon: 'trash', name: t.actions.trash, title: t.actions.trashLong, run: trash, when: mayChange, rare: Boolean(mine) }
     ] satisfies Button[])

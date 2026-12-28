@@ -153,7 +153,7 @@
 
   function keys(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (asking || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
+    if (dialog?.querySelector('dialog[open]') || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
     const way = 80;
     const actions: Record<string, (() => void) | undefined> = {
       ArrowLeft: enlarged ? () => stage?.move(way, 0) : previous && (() => step(previous)),

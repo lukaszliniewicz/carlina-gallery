@@ -1,22 +1,24 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import Thistle from '../ui/Thistle.svelte';
 
-  const places: { address: string; name: string; icon: IconName }[] = [
+  const places = $derived<{ address: string; name: string; icon: IconName }[]>([
     { address: '/', name: t.pages.photos, icon: 'photos' },
     { address: '/favourites', name: t.pages.favourites, icon: 'heart' },
     { address: '/albums', name: t.pages.albums, icon: 'album' },
+    ...(session.config?.people ? [{ address: '/people', name: t.pages.people, icon: 'people' as const }] : []),
     { address: '/folders', name: t.pages.folders, icon: 'folder' },
     { address: '/places', name: t.pages.places, icon: 'place' },
     { address: '/trash', name: t.pages.trash, icon: 'trash' }
-  ];
+  ]);
   /** An album is still among the albums. */
   const here = $derived(`/${page.url.pathname.split('/')[1]}`);
 </script>
 
-<nav aria-label={t.pages.main}>
+<nav class={{ many: places.length > 6 }} aria-label={t.pages.main}>
   <a class="home" href="/" aria-label={t.gallery}><Thistle /><b>Carlina</b></a>
   {#each places as { address, name, icon } (address)}
     <a
@@ -106,8 +108,10 @@
       border-top: 1px solid var(--line);
     }
 
+    /* These are in the person's own menu. A phone has room for five. */
     .home,
-    .trash {
+    .trash,
+    .many .folder {
       display: none;
     }
 
