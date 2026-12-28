@@ -157,7 +157,7 @@ func TestLoadMigrations(t *testing.T) {
 		{124, "photo_versions", "11119aa91a02696dd01ac3704715e6a6271ae615788e2789ced391946c10e4c0", "carlina.asset_source_permitted"},
 		{125, "names_as_they_are", "acf7d8faf6c8b426cfe077a986ec24b66a46c90becaf0d81a97058c0782d6b49", "source_objects_name_format"},
 		{126, "local_folders_by_path", "77af64a1b959afe7ac63ba7227291c8333122552ce765a8c14f6c8ed79b0fbdf", "local_folder_identity"},
-		{127, "work_stays_with_the_photo", "6766201046cecc1636c448a0d0ce98d15b448c1266ef107bd4203e0abc7e3658", "ALTER TABLE carlina.user_tag_states"},
+		{127, "work_stays_with_the_photo", "033bb61b4d4500b4db65e1282eceb5e3c0821272f494f5f2eff3dffd59f297b2", "ALTER TABLE carlina.user_tag_states"},
 		{128, "photo_details", "dbb080acd255f56877aebe55ff4b5d0d4c1f51281a1e3b7c2a73da58f3c20fbe", "camera_model"},
 		{129, "photo_tags", "ad22e2b55a2802403884053204012fb2c1e7ddad3008174bdf9b2ff4421dde65", "photo_tags_now"},
 		{130, "file_keywords", "f4d88052eeda30e87d5cabc92d1a2b4b71e3e9ad0590a81d30ed44764d5d432d", "revision_keywords"},

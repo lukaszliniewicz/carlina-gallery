@@ -29,8 +29,9 @@ FROM (
 ) AS ordered
 WHERE ordered.user_tag_revision_id = entry.user_tag_revision_id
   AND (ordered.generation, ordered.previous) IS DISTINCT FROM (entry.generation, entry.supersedes_revision_id);
--- A key that was used for two versions stays with the later one.
-UPDATE carlina.user_tag_revisions AS entry SET idempotency_key = 'merged:' || entry.user_tag_revision_id
+-- A key that was used for two versions stays with the later one. The other entry
+-- gets one that nobody can have chosen.
+UPDATE carlina.user_tag_revisions AS entry SET idempotency_key = 'merged:' || gen_random_uuid()
 WHERE EXISTS (
     SELECT FROM carlina.user_tag_revisions AS later
     WHERE later.asset_id = entry.asset_id AND later.created_by_user_id = entry.created_by_user_id
@@ -72,7 +73,7 @@ FROM (
     FROM carlina.analysis_review_revisions
 ) AS ordered
 WHERE ordered.review_revision_id = entry.review_revision_id AND ordered.generation <> entry.generation;
-UPDATE carlina.analysis_review_revisions AS entry SET request_key = 'merged:' || entry.review_revision_id
+UPDATE carlina.analysis_review_revisions AS entry SET request_key = 'merged:' || gen_random_uuid()
 WHERE EXISTS (
     SELECT FROM carlina.analysis_review_revisions AS later
     WHERE later.asset_id = entry.asset_id AND later.user_id = entry.user_id
@@ -85,9 +86,9 @@ ALTER TABLE carlina.analysis_review_states
     ADD COLUMN search_text text NOT NULL DEFAULT '' CHECK (octet_length(search_text) <= 65536);
 INSERT INTO carlina.analysis_review_states (asset_id, library_id, generation, head_id, search_text)
 SELECT DISTINCT ON (asset_id) asset_id, library_id, generation, review_revision_id,
-    normalize(concat_ws(E'\n', snapshot ->> 'caption_override', snapshot ->> 'text_override', (
-        SELECT string_agg(name, E'\n') FROM jsonb_array_elements_text(
-            COALESCE(NULLIF(snapshot -> 'landmark_override', 'null'::jsonb), '[]'::jsonb)) AS name)), NFC)
+    normalize(btrim(regexp_replace(concat_ws(' ', snapshot ->> 'caption_override', snapshot ->> 'text_override', (
+        SELECT string_agg(name, ' ') FROM jsonb_array_elements_text(
+            COALESCE(NULLIF(snapshot -> 'landmark_override', 'null'::jsonb), '[]'::jsonb)) AS name)), '\s+', ' ', 'g')), NFC)
 FROM carlina.analysis_review_revisions ORDER BY asset_id, generation DESC;
 UPDATE carlina.asset_analysis_projections AS projection SET review_generation = review.generation
 FROM carlina.analysis_review_states AS review
