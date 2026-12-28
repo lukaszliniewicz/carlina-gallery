@@ -20,8 +20,8 @@ import (
 
 // TestBrowserCatalogAlbumPredicateDynamicArguments exercises every dynamic
 // placeholder layout through the public read paths. In particular, an album
-// value must precede the exact/branch tag arrays in both Timeline query
-// families and the three Folders projections.
+// value must precede the exact/branch tag arrays in both timeline
+// queries.
 func TestBrowserCatalogAlbumPredicateDynamicArguments(t *testing.T) {
 	ctx, pool, browser, fixture, actor := openCatalogAlbumPredicateFixture(t)
 	tagRepository, err := tags.NewRepository(pool)
@@ -77,16 +77,6 @@ func TestBrowserCatalogAlbumPredicateDynamicArguments(t *testing.T) {
 			if err != nil || len(filename.Items) != 2 || filename.Items[0].Filename != "managed.jpg" || filename.Items[1].Filename != "source.jpg" {
 				t.Fatalf("filename Timeline = %+v, %v; want managed then source", filename, err)
 			}
-			roots, err := browser.Folders(ctx, fixture.UserID, FolderOptions{Filter: test.filter, Limit: 10})
-			if err != nil || len(roots.Sources) != 1 || roots.Sources[0].PhotoCount != 1 {
-				t.Fatalf("filtered Folders sources = %+v, %v; want one visible source photo", roots, err)
-			}
-			entries, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
-				SourceID: fixture.SourceGrantID, Path: "/", Filter: test.filter, Limit: 10,
-			})
-			if err != nil || len(entries.Entries) != 1 || entries.Entries[0].Item == nil || entries.Entries[0].Item.AssetID != fixture.SourceAssetID {
-				t.Fatalf("filtered Folders entries = %+v, %v; want source member", entries, err)
-			}
 		})
 	}
 }
@@ -125,10 +115,6 @@ func TestBrowserCatalogAlbumPredicateAuthorizationMatrix(t *testing.T) {
 			if err != nil || len(page.Items) != 0 {
 				t.Fatalf("Timeline = %+v, %v; want ordinary empty result", page, err)
 			}
-			folders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{LibraryIDs: test.libraries, Filter: CatalogFilter{AlbumID: test.albumID}, Limit: 10})
-			if err != nil || len(folders.Sources) != 0 {
-				t.Fatalf("Folders sources = %+v, %v; want ordinary empty result", folders, err)
-			}
 		})
 	}
 
@@ -143,19 +129,11 @@ func TestBrowserCatalogAlbumPredicateAuthorizationMatrix(t *testing.T) {
 	if err != nil || len(revokedPage.Items) != 1 || revokedPage.Items[0].AssetID != fixture.ManagedAssetID {
 		t.Fatalf("source-revoked album Timeline = %+v, %v; want managed member only", revokedPage, err)
 	}
-	revokedRoots, err := browser.Folders(ctx, fixture.UserID, FolderOptions{Filter: CatalogFilter{AlbumID: albumID}, Limit: 10})
-	if err != nil || len(revokedRoots.Sources) != 0 {
-		t.Fatalf("source-revoked album Folders = %+v, %v; want empty source projection", revokedRoots, err)
-	}
 
 	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.library_memberships SET state='revoked',revoked_at=clock_timestamp() WHERE library_id=$1::uuid AND user_id=$2::uuid`, fixture.LibraryID, fixture.UserID)
 	noMembership, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Filter: CatalogFilter{AlbumID: albumID}, Limit: 10})
 	if err != nil || len(noMembership.Items) != 0 {
 		t.Fatalf("revoked membership Timeline = %+v, %v; want ordinary empty result", noMembership, err)
-	}
-	noMembershipFolders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{Filter: CatalogFilter{AlbumID: albumID}, Limit: 10})
-	if err != nil || len(noMembershipFolders.Sources) != 0 {
-		t.Fatalf("revoked membership Folders = %+v, %v; want ordinary empty result", noMembershipFolders, err)
 	}
 	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.library_memberships SET state='active',revoked_at=NULL WHERE library_id=$1::uuid AND user_id=$2::uuid`, fixture.LibraryID, fixture.UserID)
 	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.users SET state='disabled',disabled_at=clock_timestamp(),auth_revision=auth_revision+1 WHERE user_id=$1::uuid`, fixture.UserID)
@@ -163,16 +141,11 @@ func TestBrowserCatalogAlbumPredicateAuthorizationMatrix(t *testing.T) {
 	if err != nil || len(disabled.Items) != 0 {
 		t.Fatalf("disabled-user Timeline = %+v, %v; want ordinary empty result", disabled, err)
 	}
-	disabledFolders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{Filter: CatalogFilter{AlbumID: albumID}, Limit: 10})
-	if err != nil || len(disabledFolders.Sources) != 0 {
-		t.Fatalf("disabled-user Folders = %+v, %v; want ordinary empty result", disabledFolders, err)
-	}
 }
 
 // TestBrowserCatalogAlbumPredicateScopeIsolation verifies that the requested
 // album generation, rather than the global album/tag/preference projections,
-// fences both catalog views. It also builds a real stale Folders cursor so the
-// two views exercise the same repeatable-read authority contract.
+// fences the timeline.
 func TestBrowserCatalogAlbumPredicateScopeIsolation(t *testing.T) {
 	ctx, pool, browser, fixture, actor := openCatalogAlbumPredicateFixture(t)
 	albumID, _ := insertCatalogAlbum(t, ctx, pool, fixture.LibraryID, actor.UserID, actor.SessionID,
@@ -183,12 +156,6 @@ func TestBrowserCatalogAlbumPredicateScopeIsolation(t *testing.T) {
 		t.Fatalf("initial Timeline = %+v, %v; want one item and cursor", initial, err)
 	}
 	initialScope := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, filter)
-	initialFolderScope := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, filter)
-	if initialScope != initialFolderScope {
-		t.Fatal("Timeline and Folders did not share album authority scope")
-	}
-	folderDigest := folderQueryDigestWithFilter([]string{fixture.LibraryID}, fixture.SourceGrantID, "/", "entries", filter, initialFolderScope)
-	staleFolderCursor := encodeFolderCursor(folderCursor{Digest: folderDigest, Mode: "entries", Rank: 1, Name: "source.jpg", AssetID: fixture.SourceAssetID})
 
 	// Tag and preference epochs are intentionally unrelated to an album-only
 	// predicate. Mutate both through their repositories, then prove the old
@@ -241,9 +208,6 @@ func TestBrowserCatalogAlbumPredicateScopeIsolation(t *testing.T) {
 	}
 	if _, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Filter: filter, Limit: 1, Cursor: initial.NextCursor}); !errors.Is(err, ErrInvalidTimelineQuery) {
 		t.Fatalf("stale Timeline after album reorder = %v, want ErrInvalidTimelineQuery", err)
-	}
-	if _, err := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Filter: filter, Limit: 10, Cursor: staleFolderCursor}); !errors.Is(err, ErrInvalidFolderQuery) {
-		t.Fatalf("stale Folders cursor after album reorder = %v, want ErrInvalidFolderQuery", err)
 	}
 
 	transaction, err := pool.Begin(ctx)

@@ -67,8 +67,8 @@ describe('Timeline query normalization', () => {
   });
 
   it('keeps the folder and its kind of source while other filters change', () => {
-    const context = { folderID, sourceKind: 'nextcloud_dav' as const, path: '/Photographs/2026', label: 'Nextcloud source 1' };
-    const folder = { sourceKind: 'nextcloud_dav', folderID };
+    const context = { folderID, sourceKind: 'nextcloud_dav' as const, path: 'Photographs/2026' };
+    const folder = { sourceKind: 'nextcloud_dav', folder: { id: folderID, subfolders: true } };
     expect(defaultTimelineQuery([libraryID], context)).toEqual({ libraryIDs: [libraryID], ...folder });
     const values = { ...defaultTimelineFilterValues(), sourceKind: 'local_readonly' as const, location: 'present' as const };
     expect(prepareTimelineQuery(values, [libraryID, libraryID], context)).toMatchObject({

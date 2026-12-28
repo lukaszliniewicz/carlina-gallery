@@ -81,10 +81,6 @@ func TestBrowserCatalogLibraryPreferencePredicatesUseCurrentStateAndFenceOnlyThe
 			assertTimelineAssetSet(t, page, test.want)
 		})
 	}
-	folders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Filter: CatalogFilter{LibraryFavorite: true}, Limit: 10})
-	if err != nil || len(folders.Entries) != 1 || folders.Entries[0].Item == nil || folders.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("library favorite Folders = %+v, %v; want source parity", folders, err)
-	}
 
 	libraryFilter := CatalogFilter{LibraryFavorite: true}
 	privateFilter := CatalogFilter{Favorite: true}

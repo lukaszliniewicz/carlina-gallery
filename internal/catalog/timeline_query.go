@@ -135,7 +135,7 @@ func (catalog *BrowserCatalog) TimelineInTransactionWithLocationResult(ctx conte
 	if err != nil {
 		return TimelinePage{}, err
 	}
-	if err := authorizeFolderLibraries(ctx, transaction, userID, normalized.LibraryIDs); err != nil {
+	if err := authorizeTimelineLibraries(ctx, transaction, userID, normalized.LibraryIDs); err != nil {
 		return TimelinePage{}, err
 	}
 	dateScope, err := catalogCursorAuthorityScopeDigestWithExpression(ctx, transaction, userID, normalized.LibraryIDs, normalized.Filter, normalized.Expression)
@@ -237,6 +237,27 @@ func (catalog *BrowserCatalog) TimelineInTransactionWithLocationResult(ctx conte
 		page.NextCursor = encodeTimelineCursor(cursor)
 	}
 	return page, nil
+}
+
+func authorizeTimelineLibraries(ctx context.Context, transaction pgx.Tx, userID string, libraryIDs []string) error {
+	if len(libraryIDs) == 0 {
+		return nil
+	}
+	var authorized int
+	if err := transaction.QueryRow(ctx, `
+		SELECT count(*)
+		FROM carlina.library_memberships AS membership
+		JOIN carlina.users AS gallery_user ON gallery_user.user_id = membership.user_id
+		WHERE membership.user_id = $1::uuid AND membership.state = 'active'
+		  AND gallery_user.state = 'active'
+		  AND membership.library_id::text = ANY($2::text[])
+	`, userID, libraryIDs).Scan(&authorized); err != nil {
+		return fmt.Errorf("authorize timeline libraries: %w", err)
+	}
+	if authorized != len(libraryIDs) {
+		return ErrAccessDenied
+	}
+	return nil
 }
 
 func normalizeTimelineUserID(userID string) (string, error) {
@@ -635,8 +656,8 @@ ORDER BY filename_sort_key ASC, asset_id::uuid ASC`
 	expressionFirst := 16 + len(catalogPredicateArguments(filter))
 	expressionCompiled := catalogExpressionCompiledSQL(expression, expressionFirst,
 		"revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
-	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 16, 17), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
-, timeline_items AS (
+	return timelineMatchCTEs(filter, expressionCompiled.CTEs, timelineLocationResultMatchCTE(locationResult, expressionFirst+len(expressionCompiled.Arguments))) + `
+timeline_items AS (
 	SELECT
 		asset.asset_id::text, revision.revision_id::text,
 		library.library_id::text, library.name, revision.source_filename,
@@ -687,16 +708,41 @@ FROM timeline_items
 LIMIT $15`
 }
 
+// timelineMatchCTEs begins a timeline query with the photos that match each part
+// of its filter, whose values begin at $16.
+func timelineMatchCTEs(filter CatalogFilter, expression, location string) string {
+	const first = 16
+	tag := first
+	if catalogFilterHasAlbumPredicate(filter) {
+		tag++
+	}
+	statement := "WITH RECURSIVE "
+	for _, matches := range []string{
+		expression,
+		catalogAnalysisTagMatchCTE(filter, 1, 2, catalogAnalysisTagArgument(filter, first)),
+		catalogTextMatchCTE(filter, 1, 2, catalogTextArgument(filter, first)),
+		catalogAlbumMatchCTE(filter, 1, 2, first),
+		catalogTagMatchCTE(filter, 1, 2, tag, tag+1),
+		catalogPreferenceMatchCTE(filter, 1, 2),
+		catalogLibraryPreferenceMatchCTE(filter, 1, 2),
+		location,
+	} {
+		if matches != "" {
+			statement += matches + ",\n"
+		}
+	}
+	return statement
+}
+
 // timelineLocationResultMatchCTE applies the private normalized viewport to
 // the same effective display point used by Places. In particular, a coarse
 // grant never tests the canonical point. The ordinary Timeline query retains
 // its own current revision, deliverable blob, source, and filter checks.
-func timelineLocationResultMatchCTEAt(filter CatalogFilter, scope TimelineLocationResultScope, argument int) string {
+func timelineLocationResultMatchCTE(scope TimelineLocationResultScope, argument int) string {
 	if scope.resultID == "" {
 		return ""
 	}
-	return fmt.Sprintf(`,
-places_result_matches AS MATERIALIZED (
+	return fmt.Sprintf(`places_result_matches AS MATERIALIZED (
 	SELECT location.asset_id, location.revision_id, location.library_id
 	FROM carlina.places_result_scopes AS result
 	JOIN carlina.places_result_scope_members AS selected
@@ -766,8 +812,8 @@ func timelineFilenameQuerySQLWithFilterAndExpressionAndLocationResult(filter Cat
 	expressionFirst := 16 + len(catalogPredicateArguments(filter))
 	expressionCompiled := catalogExpressionCompiledSQL(expression, expressionFirst,
 		"revision.source_filename", "capture_effective.captured_at", "asset.asset_id", "revision.revision_id", "asset.library_id")
-	return catalogExpressionInjectCTEs(folderVisibleSourceAssetsSQL(0, 0, 0, filter, 16, 17), expressionCompiled.CTEs) + timelineLocationResultMatchCTEAt(filter, locationResult, expressionFirst+len(expressionCompiled.Arguments)) + `
-, filename_candidates AS MATERIALIZED (
+	return timelineMatchCTEs(filter, expressionCompiled.CTEs, timelineLocationResultMatchCTE(locationResult, expressionFirst+len(expressionCompiled.Arguments))) + `
+filename_candidates AS MATERIALIZED (
 	SELECT asset.asset_id, asset.library_id, revision.revision_id,
 		lower(normalize(revision.source_filename, NFC)) AS filename_sort_key
 	FROM carlina.asset_revisions AS revision

@@ -9,14 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
@@ -45,272 +43,6 @@ func TestParseSingleByteRange(t *testing.T) {
 		if _, err := parseSingleByteRange(value); err == nil {
 			t.Errorf("parseSingleByteRange(%q) error = nil", value)
 		}
-	}
-}
-
-func TestGalleryExpressionQueryForwardsCanonicalASTAndRejectsScalarMixes(t *testing.T) {
-	t.Parallel()
-	expression := catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{
-		{FilenameTerms: []string{"family photos"}},
-		{TagIDs: []string{authTestUUID(71)}},
-	}}}
-	encoded, err := catalogpredicate.EncodeExpression(expression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Entries: []catalog.FolderEntry{}, Breadcrumbs: []catalog.FolderBreadcrumb{}}}
-	response := httptest.NewRecorder()
-	galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response,
-		authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders?expr="+url.QueryEscape(encoded), "", false))
-	if response.Code != http.StatusOK || gallery.folderOptions.Expression == nil || gallery.folderOptions.Expression.Digest() == "" {
-		t.Fatalf("folders status=%d options=%+v body=%s", response.Code, gallery.folderOptions, response.Body.String())
-	}
-	for _, scalar := range []string{"q=beach", "capture_after=2026-08-23T00%3A00%3A00Z", "tag=" + authTestUUID(72), "tag_branch=" + authTestUUID(73), "album=" + authTestUUID(74), "favorite=1", "rating_min=3", "library_favorite=1", "library_rating_min=4"} {
-		gallery := &stubGalleryService{}
-		response := httptest.NewRecorder()
-		galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response,
-			authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders?expr="+url.QueryEscape(encoded)+"&"+scalar, "", false))
-		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 {
-			t.Errorf("expression with %q status=%d calls=%d", scalar, response.Code, gallery.foldersCalls)
-		}
-	}
-}
-
-func TestGalleryPreferenceFilterQueryForwardsStrictPredicatesToFolders(t *testing.T) {
-	t.Parallel()
-	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
-	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
-	folderResponse := httptest.NewRecorder()
-	folderHandler.ServeHTTP(folderResponse, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/folders?favorite=1&rating_min=5&library_favorite=1&library_rating_min=2", "", false))
-	if folderResponse.Code != http.StatusOK || !folderGallery.folderOptions.Filter.Favorite || folderGallery.folderOptions.Filter.RatingMin != 5 ||
-		!folderGallery.folderOptions.Filter.LibraryFavorite || folderGallery.folderOptions.Filter.LibraryRatingMin != 2 {
-		t.Fatalf("folders status=%d filter=%+v body=%s", folderResponse.Code, folderGallery.folderOptions.Filter, folderResponse.Body.String())
-	}
-}
-
-func TestGalleryPreferenceFilterQueryRejectsRepeatsAndUnknownValues(t *testing.T) {
-	t.Parallel()
-	for _, query := range []string{
-		"favorite=0", "favorite=2", "favorite=%201", "favorite=1&favorite=1", "rating_min=0", "rating_min=6",
-		"rating_min=4&rating_min=5", "rating_min=%204", "rating_min=+4", "library_favorite=0", "library_favorite=2",
-		"library_favorite=1&library_favorite=1", "library_rating_min=0", "library_rating_min=6",
-		"library_rating_min=4&library_rating_min=5", "library_rating_min=%204", "library_rating_min=+4", "preference=1",
-	} {
-		path := "/api/v1/gallery/folders?" + query
-		gallery := &stubGalleryService{}
-		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 || !strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), query) {
-			t.Errorf("invalid preference query %q path=%q status=%d calls=%d body=%s", query, path, response.Code, gallery.foldersCalls, response.Body.String())
-		}
-	}
-}
-
-func TestGalleryTagFilterQueryForwardsCanonicalPredicatesToFolders(t *testing.T) {
-	t.Parallel()
-
-	exactFirst := authTestUUID(21)
-	exactSecond := authTestUUID(22)
-	branch := authTestUUID(23)
-	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{
-		Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{},
-	}}
-	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
-	folderRequest := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/folders?tag_branch="+strings.ToUpper(branch)+","+branch+"&tag="+exactSecond+","+exactFirst, "", false)
-	folderResponse := httptest.NewRecorder()
-	folderHandler.ServeHTTP(folderResponse, folderRequest)
-	if folderResponse.Code != http.StatusOK ||
-		!equalGalleryTagIDs(folderGallery.folderOptions.Filter.ExactTagNodeIDs, []string{exactFirst, exactSecond}) ||
-		!equalGalleryTagIDs(folderGallery.folderOptions.Filter.TagBranchNodeIDs, []string{branch}) {
-		t.Fatalf("folders status=%d options=%+v body=%s", folderResponse.Code, folderGallery.folderOptions, folderResponse.Body.String())
-	}
-}
-
-func TestGalleryAlbumFilterQueryCanonicalizesAndComposesForFolders(t *testing.T) {
-	t.Parallel()
-
-	albumID := authTestUUID(30)
-	tagID := authTestUUID(31)
-	query := "album=" + strings.ToUpper(albumID) + "&tag=" + tagID +
-		"&q=Carlin%C3%A1+%22family+photos%22&capture_after=2026-08-01T00%3A00%3A00Z&capture_before=2026-08-02T00%3A00%3A00Z"
-
-	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
-	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
-	folderResponse := httptest.NewRecorder()
-	folderHandler.ServeHTTP(folderResponse, authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders?"+query, "", false))
-	if folderResponse.Code != http.StatusOK || folderGallery.foldersCalls != 1 ||
-		folderGallery.folderOptions.Filter.AlbumID != albumID ||
-		!equalGalleryTagIDs(folderGallery.folderOptions.Filter.ExactTagNodeIDs, []string{tagID}) ||
-		strings.Join(folderGallery.folderOptions.Filter.FilenameTerms, ",") != "Carliná,family photos" ||
-		folderGallery.folderOptions.Filter.CaptureAfter == nil || folderGallery.folderOptions.Filter.CaptureBefore == nil {
-		t.Fatalf("folders status=%d calls=%d options=%+v body=%s", folderResponse.Code, folderGallery.foldersCalls, folderGallery.folderOptions, folderResponse.Body.String())
-	}
-}
-
-func TestGalleryUnknownAlbumFilterRemainsAnOrdinaryEmptyBackendPredicate(t *testing.T) {
-	t.Parallel()
-
-	unknownAlbumID := authTestUUID(32)
-	folderGallery := &stubGalleryService{foldersPage: catalog.FolderPage{Sources: []catalog.FolderSource{}, Path: "/", Breadcrumbs: []catalog.FolderBreadcrumb{}, Entries: []catalog.FolderEntry{}}}
-	folderHandler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), folderGallery)
-	folderResponse := httptest.NewRecorder()
-	folderHandler.ServeHTTP(folderResponse, authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/folders?album="+unknownAlbumID, "", false))
-	if folderResponse.Code != http.StatusOK || folderGallery.foldersCalls != 1 ||
-		folderGallery.folderOptions.Filter.AlbumID != unknownAlbumID ||
-		!strings.Contains(folderResponse.Body.String(), `"entries":[]`) {
-		t.Fatalf("unknown folder album status=%d calls=%d options=%+v body=%s", folderResponse.Code, folderGallery.foldersCalls, folderGallery.folderOptions, folderResponse.Body.String())
-	}
-}
-
-func TestGalleryAlbumFilterQueryRejectsMalformedRepeatedEmptyAndUnknownInputs(t *testing.T) {
-	t.Parallel()
-
-	validID := authTestUUID(33)
-	for _, query := range []string{
-		"album=", "album=%20", "album=%20" + validID, "album=" + validID + "%20", "album=not-a-uuid", "album=" + validID + "&album=" + authTestUUID(34),
-		"album=" + validID + "," + validID, "album_extra=" + validID,
-	} {
-		path := "/api/v1/gallery/folders?" + query
-		gallery := &stubGalleryService{}
-		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusBadRequest || gallery.foldersCalls != 0 ||
-			!strings.Contains(response.Body.String(), "invalid_gallery_query") || strings.Contains(response.Body.String(), validID) ||
-			strings.Contains(response.Body.String(), "not-a-uuid") {
-			t.Errorf("invalid album query %q path=%q status=%d calls=%d body=%s", query, path, response.Code, gallery.foldersCalls, response.Body.String())
-		}
-	}
-}
-
-func TestGalleryTagFilterQueryRejectsMalformedRepeatedAndOversizedInputs(t *testing.T) {
-	t.Parallel()
-
-	ids := make([]string, 9)
-	for index := range ids {
-		ids[index] = authTestUUID(100 + index)
-	}
-	overCap := strings.Join(ids, ",")
-	tests := []string{
-		"tag=",
-		"tag=" + ids[0] + ",," + ids[1],
-		"tag=not-a-uuid",
-		"tag=" + ids[0] + "&tag=" + ids[1],
-		"tag=" + overCap,
-		"tag_branch=" + ids[0] + "&tag_branch=" + ids[1],
-		"tag_branch=" + ids[0] + ",",
-		"tag_branch=" + strings.Repeat("f", 36),
-		"tag_extra=" + ids[0],
-	}
-	for _, query := range tests {
-		path := "/api/v1/gallery/folders?" + query
-		gallery := &stubGalleryService{}
-		handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_gallery_query") ||
-			strings.Contains(response.Body.String(), query) || strings.Contains(response.Body.String(), ids[0]) {
-			t.Errorf("invalid query %q path=%q status=%d body=%s", query, path, response.Code, response.Body.String())
-		}
-	}
-}
-
-func equalGalleryTagIDs(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func TestGalleryFoldersRequiresSessionForwardsScopeAndRejectsMalformedQueries(t *testing.T) {
-	t.Parallel()
-
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	gallery := &stubGalleryService{foldersPage: catalog.FolderPage{
-		Sources:     []catalog.FolderSource{},
-		Path:        "/",
-		Breadcrumbs: []catalog.FolderBreadcrumb{},
-		Entries:     []catalog.FolderEntry{},
-	}}
-	handler := galleryTestHandler(t, identityService, gallery)
-
-	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/v1/gallery/folders", nil))
-	if unauthorized.Code != http.StatusUnauthorized || gallery.foldersCalls != 0 {
-		t.Fatalf("unauthorized status=%d calls=%d", unauthorized.Code, gallery.foldersCalls)
-	}
-
-	request := authenticatedRequest(http.MethodGet,
-		"/api/v1/gallery/folders?library_id="+authTestUUID(10)+"&library_id="+authTestUUID(11)+
-			"&source_id="+authTestUUID(12)+"&path=%2FTrips%2F2026%2F&limit=25&cursor=cursor"+
-			"&q=Carlin%C3%A1%20100%25_done&capture_after=2026-08-01T00%3A00%3A00Z&capture_before=2026-08-02T00%3A00%3A00Z", "", false)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
-		gallery.foldersCalls != 1 || gallery.foldersUserID != identityService.session.User.ID ||
-		gallery.folderOptions.Limit != 25 || gallery.folderOptions.Cursor != "cursor" ||
-		gallery.folderOptions.SourceID != authTestUUID(12) || gallery.folderOptions.Path != "/Trips/2026/" ||
-		strings.Join(gallery.folderOptions.Filter.FilenameTerms, ",") != "Carliná,100%_done" ||
-		gallery.folderOptions.Filter.CaptureAfter == nil || gallery.folderOptions.Filter.CaptureBefore == nil ||
-		len(gallery.folderOptions.LibraryIDs) != 2 || !strings.Contains(response.Body.String(), `"sources":[]`) ||
-		!strings.Contains(response.Body.String(), `"entries":[]`) {
-		t.Fatalf("folders status=%d calls=%d user=%s options=%+v headers=%v body=%s",
-			response.Code, gallery.foldersCalls, gallery.foldersUserID, gallery.folderOptions, response.Header(), response.Body.String())
-	}
-
-	for _, path := range []string{
-		"/api/v1/gallery/folders?unknown=value",
-		"/api/v1/gallery/folders?source_id=not-a-uuid",
-		"/api/v1/gallery/folders?source_id=" + authTestUUID(12) + "&source_id=" + authTestUUID(13),
-		"/api/v1/gallery/folders?path=",
-		"/api/v1/gallery/folders?path=%2FTrips",
-		"/api/v1/gallery/folders?limit=201",
-		"/api/v1/gallery/folders?q=ab",
-		"/api/v1/gallery/folders?capture_after=2026-08-02T10%3A00%3A00Z&capture_before=2026-08-02T10%3A00%3A00Z",
-	} {
-		invalid := httptest.NewRecorder()
-		handler.ServeHTTP(invalid, authenticatedRequest(http.MethodGet, path, "", false))
-		if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "invalid_gallery_query") {
-			t.Errorf("invalid folder query %q status=%d body=%s", path, invalid.Code, invalid.Body.String())
-		}
-	}
-	if gallery.foldersCalls != 1 {
-		t.Fatalf("invalid queries called Folders %d times", gallery.foldersCalls)
-	}
-}
-
-func TestGalleryFoldersProjectsAccessAndQueryErrors(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name string
-		err  error
-		want int
-	}{
-		{name: "forbidden", err: catalog.ErrAccessDenied, want: http.StatusForbidden},
-		{name: "invalid cursor", err: catalog.ErrInvalidFolderQuery, want: http.StatusBadRequest},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			gallery := &stubGalleryService{foldersErr: test.err}
-			handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/gallery/folders", "", false))
-			if response.Code != test.want || strings.Contains(response.Body.String(), "cursor encoding") ||
-				strings.Contains(response.Body.String(), "access is not permitted") {
-				t.Fatalf("folder error response status=%d body=%s", response.Code, response.Body.String())
-			}
-		})
 	}
 }
 
@@ -764,14 +496,9 @@ type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
 
-	foldersPage            catalog.FolderPage
-	foldersErr             error
 	body                   []byte
 	filename               string
 	mediaType              string
-	foldersCalls           int
-	foldersUserID          string
-	folderOptions          catalog.FolderOptions
 	originalRevisionCalls  int
 	originalRevisionID     string
 	downloadOptions        catalog.DownloadOptions
@@ -791,13 +518,6 @@ type stubGalleryService struct {
 	deepZoomAssetID        string
 	deepZoomTileRequest    catalog.DeepZoomIIIFRequest
 	deepZoomTileErr        error
-}
-
-func (service *stubGalleryService) Folders(_ context.Context, userID string, options catalog.FolderOptions) (catalog.FolderPage, error) {
-	service.foldersCalls++
-	service.foldersUserID = userID
-	service.folderOptions = options
-	return service.foldersPage, service.foldersErr
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {
@@ -885,55 +605,4 @@ func galleryTestHandler(t *testing.T, identityService identity.Service, gallery 
 		Identity: identityService, Gallery: gallery,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return authTestNow },
 	})
-}
-
-func TestGalleryTextScalarQueryParsing(t *testing.T) {
-	t.Parallel()
-	query := url.Values{"text": {`"été   en ville" 100%_done 日本語`}, "q": {"filename"}}
-	request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
-	folder, err := parseFolderOptions(request)
-	if err != nil || strings.Join(folder.Filter.TextTerms, "|") != "été en ville|100%_done|日本語" || strings.Join(folder.Filter.FilenameTerms, "|") != "filename" {
-		t.Fatalf("folder text = %+v, %v", folder.Filter, err)
-	}
-	expression, err := catalogpredicate.EncodeExpression(catalog.CatalogExpression{Version: catalog.CatalogExpressionVersion, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, values := range []url.Values{
-		{"text": {"first", "second"}}, {"text": {""}}, {"text": {"ab"}}, {"text": {`"unfinished`}},
-		{"text": {"one two tre four five"}}, {"text": {"needle"}, "expr": {expression}},
-	} {
-		request := httptest.NewRequest(http.MethodGet, "/?"+values.Encode(), nil)
-		if _, err := parseFolderOptions(request); err == nil {
-			t.Errorf("folders accepted malformed text %v", values)
-		}
-	}
-}
-
-func TestGalleryAnalysisTagQueryParsing(t *testing.T) {
-	t.Parallel()
-	id := authTestUUID(20)
-	query := url.Values{"analysis_tag": {id + "," + strings.ToUpper(id)}, "analysis_tag_branch": {id}, "tag": {id}, "text": {"100%_done"}}
-	request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
-	folder, err := parseFolderOptions(request)
-	if err != nil || len(folder.Filter.AnalysisTagNodeIDs) != 1 || len(folder.Filter.ExactTagNodeIDs) != 1 {
-		t.Fatalf("folder AI=%+v %v", folder.Filter, err)
-	}
-	expr, err := catalogpredicate.EncodeExpression(catalog.CatalogExpression{Version: 1, Root: catalog.CatalogExpressionRoot{AnyOf: []catalog.CatalogExpressionClause{{FilenameTerms: []string{"first"}}, {FilenameTerms: []string{"second"}}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, values := range []url.Values{{"analysis_tag": {""}}, {"analysis_tag": {"invalid"}}, {"analysis_tag": {id, id}}, {"analysis_tag_branch": {id + ","}}, {"analysis_tag": {id}, "expr": {expr}}} {
-		r := httptest.NewRequest(http.MethodGet, "/?"+values.Encode(), nil)
-		if _, err := parseFolderOptions(r); err == nil {
-			t.Errorf("folder admitted %v", values)
-		}
-	}
-	ids := make([]string, 8)
-	for i := range ids {
-		ids[i] = authTestUUID(30 + i)
-	}
-	if _, err := parseFolderOptions(httptest.NewRequest(http.MethodGet, "/?"+(url.Values{"analysis_tag": {strings.Join(ids, ",")}, "tag": {id}}).Encode(), nil)); err == nil {
-		t.Fatal("combined cap not enforced")
-	}
 }

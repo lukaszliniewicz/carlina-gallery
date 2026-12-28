@@ -632,7 +632,7 @@
     folderContext = null;
     observedExternalContext = JSON.stringify(null);
     onclearcontext();
-    const { folderID: _folderID, ...withoutContext } = query;
+    const { folder: _folder, ...withoutContext } = query;
     query = { ...withoutContext, libraryIDs };
     resetTimelineForQuery();
   }

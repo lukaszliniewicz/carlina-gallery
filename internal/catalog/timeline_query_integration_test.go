@@ -102,9 +102,6 @@ func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testin
 	if expressionPage, queryErr := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Expression: &expression, Limit: 10}); queryErr != nil || len(expressionPage.Items) != 1 || expressionPage.Items[0].AssetID != fixture.SourceAssetID {
 		t.Fatalf("OR expression Timeline = %+v, %v; want exact source filename branch", expressionPage, queryErr)
 	}
-	if expressionFolders, queryErr := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Expression: &expression, Limit: 10}); queryErr != nil || len(expressionFolders.Entries) != 1 || expressionFolders.Entries[0].Item == nil || expressionFolders.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("OR expression Folders = %+v, %v; want exact source filename branch", expressionFolders, queryErr)
-	}
 	branchExpression := CatalogExpression{Version: CatalogExpressionVersion, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
 		{TagBranchIDs: []string{branchID}},
 		{FilenameTerms: []string{"catalog-expression-no-match-" + suffix}},
@@ -115,9 +112,6 @@ func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testin
 	}
 	if branchExpressionPage.Items[0].AssetID != fixture.SourceAssetID {
 		t.Fatalf("tag-branch OR expression Timeline item = %s, want source asset", branchExpressionPage.Items[0].AssetID)
-	}
-	if expressionFolders, queryErr := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Expression: &branchExpression, Limit: 10}); queryErr != nil || len(expressionFolders.Entries) != 1 || expressionFolders.Entries[0].Item == nil || expressionFolders.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("tag-branch OR expression Folders = %+v, %v; want source asset from branch clause", expressionFolders, queryErr)
 	}
 	dateExpression := CatalogExpression{Version: CatalogExpressionVersion, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
 		{CaptureBefore: timePointer(time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))},
@@ -130,16 +124,9 @@ func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testin
 	if dateExpressionPage.Items[0].AssetID != fixture.SourceAssetID {
 		t.Fatalf("date-only OR expression Timeline item = %s, want source asset", dateExpressionPage.Items[0].AssetID)
 	}
-	if expressionFolders, queryErr := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Expression: &dateExpression, Limit: 10}); queryErr != nil || len(expressionFolders.Entries) != 1 || expressionFolders.Entries[0].Item == nil || expressionFolders.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("date-only OR expression Folders = %+v, %v; want source asset from after clause", expressionFolders, queryErr)
-	}
 	assertCatalogExpressionSetBasedExplain(t, ctx, pool, fixture, leafID, branchID)
 	branchExpressionScopeBefore := catalogCursorScopeForExpressionTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, &branchExpression)
 	dateExpressionScopeBefore := catalogCursorScopeForExpressionTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, &dateExpression)
-	folders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Filter: branchFilter, Limit: 10})
-	if err != nil || len(folders.Entries) != 1 || folders.Entries[0].Item == nil || folders.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("branch Folders = %+v, %v; want source-tag parity", folders, err)
-	}
 
 	// Deprecating a leaf does not rewrite its valid historical/current tag
 	// member. The branch still includes it from the new complete taxonomy and
@@ -168,7 +155,7 @@ func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testin
 		t.Fatal("taxonomy mutation did not invalidate tag-branch expression cursor authority scope")
 	}
 	if tagScopeAfter := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, branchFilter); tagScopeAfter == tagScopeBefore {
-		t.Fatal("taxonomy mutation did not invalidate shared tag-active Timeline/Folders authority scope")
+		t.Fatal("taxonomy mutation did not invalidate tag-active timeline scope")
 	}
 	if noTagScopeAfter := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, CatalogFilter{}); noTagScopeAfter != noTagScopeBefore {
 		t.Fatal("taxonomy mutation changed no-tag date-only cursor authority scope")
@@ -189,18 +176,18 @@ func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testin
 		t.Fatal(err)
 	}
 	if tagScopeAfterTagHead := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, branchFilter); tagScopeAfterTagHead == tagScopeBeforeTagHead {
-		t.Fatal("current tag-head mutation did not invalidate shared Timeline/Folders authority scope")
+		t.Fatal("current tag-head mutation did not invalidate the timeline scope")
 	}
 	// Source authority remains outside tag membership: revocation removes the
 	// source item even though its current tag head is still present.
 	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.source_grants SET state='revoked',revoked_at=clock_timestamp() WHERE source_grant_id=$1::uuid`, fixture.SourceGrantID)
-	revoked, err := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Filter: branchFilter, Limit: 10})
-	if !errors.Is(err, ErrAccessDenied) || len(revoked.Entries) != 0 {
-		t.Fatalf("revoked tagged source = %+v, %v; want access denial", revoked, err)
+	revoked, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Filter: branchFilter, Limit: 10})
+	if err != nil || len(revoked.Items) != 0 {
+		t.Fatalf("revoked tagged source = %+v, %v; want nothing", revoked, err)
 	}
 }
 
-// assertCatalogExpressionSetBasedExplain executes both query families with
+// assertCatalogExpressionSetBasedExplain executes the timeline with
 // the largest first-slice OR shape (four mixed exact/branch clauses). The SQL
 // compiler assertions cover the no-correlated-recursion invariant; this live
 // PostgreSQL check catches placeholder/type/CTE integration regressions.
@@ -220,12 +207,6 @@ func assertCatalogExpressionSetBasedExplain(t *testing.T, ctx context.Context, p
 	arguments := []any{fixture.UserID, []string{fixture.LibraryID}, timelineDateBasisCapture, "%", "%", "%", "%", nil, nil, false, 0, nil, "", "", 2}
 	arguments = append(arguments, compiled.Arguments...)
 	assertCatalogExpressionExplainDocument(t, ctx, pool, timelineQuerySQLWithFilterAndExpressionAndLocationResult(timelineSortCaptureNewest, false, CatalogFilter{}, normalized.Expression, TimelineLocationResultScope{}), arguments...)
-
-	base := folderFoldersVisibleSourceAssetsSQL(3, 7, 8, CatalogFilter{}, 14, 15, false)
-	base = folderVisibleSourceAssetsSQLWithExpression(base, normalized.Expression, 9)
-	folderArguments := []any{fixture.UserID, []string{fixture.LibraryID}, "%", "%", "%", "%", nil, nil}
-	folderArguments = append(folderArguments, folderExpressionArguments(normalized.Expression)...)
-	assertCatalogExpressionExplainDocument(t, ctx, pool, base+`SELECT count(*) FROM visible_source_assets`, folderArguments...)
 }
 
 func assertCatalogExpressionExplainDocument(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, arguments ...any) {
@@ -441,7 +422,7 @@ func TestBrowserCatalogTimelineQueryFiltersOrderingAndPagination(t *testing.T) {
 	assertTimelinePagesNoGapsOrDuplicates(t, ctx, browser, fixture.UserID, 4)
 }
 
-func TestBrowserCatalogFilenamePhraseParsesAndFiltersTimelineAndFolders(t *testing.T) {
+func TestBrowserCatalogFilenamePhraseFiltersTheTimeline(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -464,23 +445,13 @@ func TestBrowserCatalogFilenamePhraseParsesAndFiltersTimelineAndFolders(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	terms, err := ParseCatalogFilenameQuery(`"family lake"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	filter := CatalogFilter{FilenameTerms: terms}
+	filter := CatalogFilter{FilenameTerms: []string{"family lake"}}
 
 	timeline, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Filter: filter, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertTimelineOrder(t, timeline, []string{fixture.SourceAssetID})
-	folders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
-		SourceID: fixture.SourceGrantID, Path: "/", Filter: filter, Limit: 10,
-	})
-	if err != nil || len(folders.Entries) != 1 || folders.Entries[0].Name != "Family Lake Source.jpg" {
-		t.Fatalf("Folders(filename phrase) = %+v, %v", folders, err)
-	}
 }
 
 func setTimelineFixtureDates(t *testing.T, ctx context.Context, pool *pgxpool.Pool, assetID string, createdAt time.Time, capturedAt *time.Time) {

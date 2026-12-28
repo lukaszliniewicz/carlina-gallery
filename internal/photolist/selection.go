@@ -216,14 +216,14 @@ func source(given fields) (condition, error) {
 	if err := given.take("source", &wanted); err != nil {
 		return nil, err
 	}
-	kind, isKind := map[string]string{"gallery": "gallery", "nextcloud": "nextcloud_dav", "server": "local_readonly"}[wanted]
+	isKind := slices.Contains([]string{"gallery", "nextcloud", "server"}, wanted)
 	var id pgtype.UUID
 	if !isKind && id.Scan(wanted) != nil {
 		return nil, wrongValue("source")
 	}
 	return func(_ context.Context, search *search) (string, error) {
 		if isKind {
-			return search.from(func(origin origin) bool { return origin.Kind == kind }), nil
+			return search.from(func(origin origin) bool { return origin.Kind == wanted }), nil
 		}
 		if !slices.ContainsFunc(search.origins, func(origin origin) bool { return origin.ID == id.String() }) {
 			return search.gone("source", id.String()), nil

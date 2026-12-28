@@ -1,7 +1,7 @@
 package catalog
 
 import (
-	"encoding/base64"
+	"bytes"
 	"errors"
 	"fmt"
 	"reflect"
@@ -134,18 +134,18 @@ func TestCatalogExpressionReorderedClausesHaveOneCanonicalEncodingAndDigest(t *t
 	}
 	right := left
 	right.Root.AnyOf = []CatalogExpressionClause{left.Root.AnyOf[1], left.Root.AnyOf[0]}
-	leftEncoded, err := catalogpredicate.EncodeExpression(left)
+	leftEncoded, err := catalogpredicate.CanonicalExpressionJSON(left)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightEncoded, err := catalogpredicate.EncodeExpression(right)
+	rightEncoded, err := catalogpredicate.CanonicalExpressionJSON(right)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if leftEncoded != rightEncoded || left.Digest() == "" || left.Digest() != right.Digest() {
+	if !bytes.Equal(leftEncoded, rightEncoded) || left.Digest() == "" || left.Digest() != right.Digest() {
 		t.Fatalf("reordered expressions differ: %q / %q, %q / %q", leftEncoded, rightEncoded, left.Digest(), right.Digest())
 	}
-	decoded, err := DecodeCatalogExpression(leftEncoded)
+	decoded, err := decodeCatalogExpression(string(leftEncoded))
 	if err != nil || decoded.Digest() != left.Digest() {
 		t.Fatalf("round trip = %+v, %v", decoded, err)
 	}
@@ -185,6 +185,15 @@ func TestNormalizeCatalogExpressionRejectsEmptyDuplicateAndOverCapShapes(t *test
 	}
 }
 
+// decodeCatalogExpression reads an expression the way a saved search is read.
+func decodeCatalogExpression(raw string) (CatalogExpression, error) {
+	selector, err := catalogpredicate.DecodeSelectorJSON([]byte(fmt.Sprintf(`{"version":%d,"expression":%s}`, catalogpredicate.SelectorVersion, raw)))
+	if err != nil {
+		return CatalogExpression{}, err
+	}
+	return *selector.Expression, nil
+}
+
 func expressionWithManyLeaves() CatalogExpression {
 	clauses := make([]CatalogExpressionClause, 4)
 	for index := range clauses {
@@ -213,17 +222,17 @@ func TestCatalogExpressionKeepsFilenameTermsLiteralWhenLowered(t *testing.T) {
 	}
 }
 
-func TestCatalogExpressionStrictCanonicalBase64JSONBoundary(t *testing.T) {
+func TestCatalogExpressionStrictCanonicalJSONBoundary(t *testing.T) {
 	t.Parallel()
 	expression := CatalogExpression{Version: 1, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
 		{FilenameTerms: []string{"zebra"}},
 		{FilenameTerms: []string{"alpha"}, CaptureAfter: expressionTimePointer(time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("east", 2*60*60)))},
 	}}}
-	encoded, err := catalogpredicate.EncodeExpression(expression)
+	encoded, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := DecodeCatalogExpression(encoded)
+	decoded, err := decodeCatalogExpression(string(encoded))
 	if err != nil || decoded.Digest() != expression.Digest() {
 		t.Fatalf("canonical round trip = %+v, %v", decoded, err)
 	}
@@ -231,8 +240,7 @@ func TestCatalogExpressionStrictCanonicalBase64JSONBoundary(t *testing.T) {
 	// Object member order and insignificant whitespace are accepted as input,
 	// but they normalize to the one deterministic encoded form.
 	reordered := ` { "root" : { "any_of" : [ { "capture_after" : "2026-01-02T01:04:05Z", "filename_terms" : ["alpha"] }, {"filename_terms":["zebra"]}]}, "version": 1 } `
-	reorderedEncoded := base64.RawURLEncoding.EncodeToString([]byte(reordered))
-	if got, err := DecodeCatalogExpression(reorderedEncoded); err != nil || got.Digest() != expression.Digest() {
+	if got, err := decodeCatalogExpression(reordered); err != nil || got.Digest() != expression.Digest() {
 		t.Fatalf("reordered JSON = %+v, %v", got, err)
 	}
 
@@ -251,17 +259,11 @@ func TestCatalogExpressionStrictCanonicalBase64JSONBoundary(t *testing.T) {
 		`{"version":1,"root":{"any_of":[{"filename_terms":["one"],"filename_terms":["two"]},{"filename_terms":["three"]}]}}`,
 	}
 	for _, raw := range invalidJSON {
-		value := base64.RawURLEncoding.EncodeToString([]byte(raw))
-		if _, err := DecodeCatalogExpression(value); err == nil {
+		if _, err := decodeCatalogExpression(raw); err == nil {
 			t.Errorf("invalid JSON succeeded: %s", raw)
 		}
 	}
-	for _, value := range []string{encoded + "=", encoded + "\n", "not base64!", "////", ""} {
-		if _, err := DecodeCatalogExpression(value); err == nil {
-			t.Errorf("invalid base64 succeeded: %q", value)
-		}
-	}
-	if _, err := DecodeCatalogExpression(base64.RawURLEncoding.EncodeToString([]byte(`{"version":1,"root":{"any_of":[]}}`))); err == nil {
+	if _, err := decodeCatalogExpression(`{"version":1,"root":{"any_of":[]}}`); err == nil {
 		t.Fatal("under-minimum clause JSON succeeded")
 	}
 }
@@ -282,7 +284,7 @@ func TestCatalogExpressionCanonicalJSONEscapesCrossLanguageSensitiveBytesAndReje
 	}
 	for _, separator := range []string{"\u2028", "\u2029"} {
 		raw := `{"version":1,"root":{"any_of":[{"filename_terms":["one` + separator + `"]},{"filename_terms":["two"]}]}}`
-		if _, err := DecodeCatalogExpression(base64.RawURLEncoding.EncodeToString([]byte(raw))); err == nil {
+		if _, err := decodeCatalogExpression(raw); err == nil {
 			t.Fatalf("control/whitespace separator %q unexpectedly reached a catalog term", separator)
 		}
 	}
@@ -327,7 +329,6 @@ func TestCatalogExpressionMatchesBrowserRFC3339NanoGolden(t *testing.T) {
 		{CaptureBefore: &before},
 	}}}
 	const wantJSON = `{"version":1,"root":{"any_of":[{"capture_after":"2026-08-23T12:00:05.123456789Z"},{"capture_before":"2026-08-23T12:00:06.12Z"}]}}`
-	const wantEncoded = "eyJ2ZXJzaW9uIjoxLCJyb290Ijp7ImFueV9vZiI6W3siY2FwdHVyZV9hZnRlciI6IjIwMjYtMDgtMjNUMTI6MDA6MDUuMTIzNDU2Nzg5WiJ9LHsiY2FwdHVyZV9iZWZvcmUiOiIyMDI2LTA4LTIzVDEyOjAwOjA2LjEyWiJ9XX19"
 
 	canonical, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
@@ -336,14 +337,7 @@ func TestCatalogExpressionMatchesBrowserRFC3339NanoGolden(t *testing.T) {
 	if string(canonical) != wantJSON {
 		t.Fatalf("canonical JSON = %s, want %s", canonical, wantJSON)
 	}
-	encoded, err := catalogpredicate.EncodeExpression(expression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if encoded != wantEncoded {
-		t.Fatalf("encoded expression = %q, want browser golden %q", encoded, wantEncoded)
-	}
-	decoded, err := DecodeCatalogExpression(wantEncoded)
+	decoded, err := decodeCatalogExpression(wantJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,11 +347,11 @@ func TestCatalogExpressionMatchesBrowserRFC3339NanoGolden(t *testing.T) {
 	}
 }
 
-func TestDecodeCatalogExpressionRequiresBrowserUTCInstantGrammar(t *testing.T) {
+func TestCatalogExpressionRequiresBrowserUTCInstantGrammar(t *testing.T) {
 	t.Parallel()
 	decode := func(instant string) error {
 		raw := `{"version":1,"root":{"any_of":[{"capture_after":"` + instant + `"},{"filename_terms":["two"]}]}}`
-		_, err := DecodeCatalogExpression(base64.RawURLEncoding.EncodeToString([]byte(raw)))
+		_, err := decodeCatalogExpression(raw)
 		return err
 	}
 	for _, instant := range []string{
@@ -380,11 +374,11 @@ func TestDecodeCatalogExpressionRequiresBrowserUTCInstantGrammar(t *testing.T) {
 	}
 }
 
-func TestDecodeCatalogExpressionRejectsUnpairedEscapedUTF16Surrogates(t *testing.T) {
+func TestCatalogExpressionRejectsUnpairedEscapedUTF16Surrogates(t *testing.T) {
 	t.Parallel()
 	decode := func(term string) (CatalogExpression, error) {
 		raw := `{"version":1,"root":{"any_of":[{"filename_terms":["` + term + `"]},{"filename_terms":["two"]}]}}`
-		return DecodeCatalogExpression(base64.RawURLEncoding.EncodeToString([]byte(raw)))
+		return decodeCatalogExpression(raw)
 	}
 	for _, term := range []string{`\uD800`, `\uDC00`, `\uD800x\uDC00`, `\uD800\uE000`, `\uDC00\uD800`} {
 		if _, err := decode(term); err == nil {
@@ -425,7 +419,6 @@ func TestCatalogExpressionMatchesBrowserUTF8ClauseOrderGolden(t *testing.T) {
 		{FilenameTerms: []string{"\uE000aa"}},
 	}}}
 	const wantJSON = `{"version":1,"root":{"any_of":[{"filename_terms":["aa"]},{"filename_terms":["😀aa"]}]}}`
-	const wantEncoded = "eyJ2ZXJzaW9uIjoxLCJyb290Ijp7ImFueV9vZiI6W3siZmlsZW5hbWVfdGVybXMiOlsi7oCAYWEiXX0seyJmaWxlbmFtZV90ZXJtcyI6WyLwn5iAYWEiXX1dfX0"
 
 	canonical, err := catalogpredicate.CanonicalExpressionJSON(expression)
 	if err != nil {
@@ -433,13 +426,6 @@ func TestCatalogExpressionMatchesBrowserUTF8ClauseOrderGolden(t *testing.T) {
 	}
 	if string(canonical) != wantJSON {
 		t.Fatalf("canonical JSON = %s, want UTF-8 byte order %s", canonical, wantJSON)
-	}
-	encoded, err := catalogpredicate.EncodeExpression(expression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if encoded != wantEncoded {
-		t.Fatalf("encoded expression = %q, want browser golden %q", encoded, wantEncoded)
 	}
 }
 
@@ -460,25 +446,10 @@ func TestCatalogExpressionRejectsInvalidDatesAndUUIDs(t *testing.T) {
 		`{"version":1,"root":{"any_of":[{"filename_terms":["one"],"capture_after":"not-a-date"},{"filename_terms":["two"]}]}}`,
 		`{"version":1,"root":{"any_of":[{"filename_terms":["one"],"tag_ids":["not-a-uuid"]},{"filename_terms":["two"]}]}}`,
 	} {
-		if _, err := DecodeCatalogExpression(base64.RawURLEncoding.EncodeToString([]byte(raw))); err == nil {
+		if _, err := decodeCatalogExpression(raw); err == nil {
 			t.Errorf("invalid JSON value succeeded: %s", raw)
 		}
 	}
-}
-
-func FuzzDecodeCatalogExpressionNeverPanics(f *testing.F) {
-	encoded, err := catalogpredicate.EncodeExpression(CatalogExpression{Version: 1, Root: CatalogExpressionRoot{AnyOf: []CatalogExpressionClause{
-		{FilenameTerms: []string{"one"}}, {FilenameTerms: []string{"two"}},
-	}}})
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Add(encoded)
-	f.Add("!")
-	f.Add(base64.RawURLEncoding.EncodeToString([]byte(`{"version":1,"root":null}`)))
-	f.Fuzz(func(t *testing.T, value string) {
-		_, _ = DecodeCatalogExpression(value)
-	})
 }
 
 func expressionTimePointer(value time.Time) *time.Time { return &value }

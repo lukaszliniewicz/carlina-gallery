@@ -18,7 +18,9 @@ const nameKey = "lower(normalize(photo.name, NFC))"
 // An origin is a source, or a library for the photos that the gallery keeps
 // itself.
 type origin struct {
-	ID, LibraryID, Kind string
+	ID, LibraryID string
+	// Kind is "gallery", "nextcloud" or "server".
+	Kind string
 	// OwnerID is the person whose source it is.
 	OwnerID string
 }
@@ -45,7 +47,8 @@ func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection
 		)
 		SELECT library_id::text, library_id::text, 'gallery', '' FROM mine
 		UNION ALL
-		SELECT source_binding.source_binding_id::text, source_binding.library_id::text, source_binding.kind, source_binding.created_by::text
+		SELECT source_binding.source_binding_id::text, source_binding.library_id::text,
+			CASE source_binding.kind WHEN 'nextcloud_dav' THEN 'nextcloud' ELSE 'server' END, source_binding.created_by::text
 		FROM mine JOIN carlina.source_bindings AS source_binding ON source_binding.library_id = mine.library_id
 		JOIN `+access.SourceOwnerSQL+`
 		WHERE `+access.PermittedSourceSQL, userID)
@@ -93,19 +96,21 @@ func (search *search) gone(kind, id string) string {
 
 // from matches the photos of some origins.
 func (search *search) from(wanted func(origin) bool) string {
-	ids := []string{}
-	for _, origin := range search.origins {
-		if wanted(origin) {
-			ids = append(ids, origin.ID)
-		}
-	}
-	return "photo.origin_id = ANY(" + search.argument(ids) + "::uuid[])"
+	return "photo.origin_id = ANY(" + search.argument(search.originIDs(wanted)) + "::uuid[])"
 }
 
 func (search *search) libraries() []string {
+	return search.originIDs(func(origin origin) bool { return origin.ID == origin.LibraryID })
+}
+
+func (search *search) sources() []string {
+	return search.originIDs(func(origin origin) bool { return origin.ID != origin.LibraryID })
+}
+
+func (search *search) originIDs(wanted func(origin) bool) []string {
 	ids := []string{}
 	for _, origin := range search.origins {
-		if origin.ID == origin.LibraryID {
+		if wanted(origin) {
 			ids = append(ids, origin.ID)
 		}
 	}
@@ -120,19 +125,18 @@ func (search *search) library(_ context.Context, id string) (string, error) {
 }
 
 func (search *search) folder(ctx context.Context, id string, subfolders bool) (string, error) {
-	sources := []string{}
-	for _, origin := range search.origins {
-		sources = append(sources, origin.ID)
-	}
 	folders, err := search.ids(ctx, `
 		WITH RECURSIVE below AS (
 			SELECT folder_id FROM carlina.source_folders WHERE folder_id = $1::uuid AND source_binding_id = ANY($2::uuid[])
 			UNION
 			SELECT folder.folder_id FROM below JOIN carlina.source_folders AS folder ON $3 AND folder.parent_id = below.folder_id
 		)
-		SELECT folder_id::text FROM below`, id, sources, subfolders)
+		SELECT folder_id::text FROM below`, id, search.sources(), subfolders)
 	if err != nil || len(folders) == 0 {
 		return search.gone("folder", id), err
+	}
+	if len(folders) == 1 { // so that the index gives them in the order of their names
+		return "photo.folder_id = " + search.argument(folders[0]) + "::uuid", nil
 	}
 	return "photo.folder_id = ANY(" + search.argument(folders) + "::uuid[])", nil
 }

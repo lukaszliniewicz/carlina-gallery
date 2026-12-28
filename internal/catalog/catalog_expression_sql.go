@@ -17,10 +17,6 @@ func catalogExpressionCompiledSQL(expression *CatalogExpression, firstArgument i
 	return compiled
 }
 
-func catalogExpressionInjectCTEs(base, ctes string) string {
-	return catalogpredicate.InjectCTEs(base, ctes)
-}
-
 func catalogExpressionHasTags(expression *CatalogExpression) bool {
 	return expression != nil && expression.FeatureMask()&CatalogExpressionHasTags != 0
 }
@@ -34,12 +30,4 @@ func catalogExpressionDigestPart(expression *CatalogExpression) (string, error) 
 		return "", err
 	}
 	return "catalog-filter-v7:" + digest, nil
-}
-
-func folderExpressionArguments(expression *CatalogExpression) []any {
-	arguments, err := catalogpredicate.ExpressionArguments(expression)
-	if err != nil {
-		return nil
-	}
-	return arguments
 }

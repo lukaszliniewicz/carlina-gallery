@@ -50,16 +50,6 @@ func TestBrowserCatalogAlbumPredicateAuthorizationParityAndCursorFence(t *testin
 	if err != nil || len(page.Items) != 1 || page.NextCursor == "" {
 		t.Fatalf("album Timeline first page = %+v, %v; want one item and cursor", page, err)
 	}
-	folderPage, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
-		LibraryIDs: []string{fixture.LibraryID}, SourceID: fixture.SourceGrantID, Path: "/", Filter: filter, Limit: 10,
-	})
-	if err != nil || len(folderPage.Entries) != 1 || folderPage.Entries[0].Item == nil || folderPage.Entries[0].Item.AssetID != fixture.SourceAssetID {
-		t.Fatalf("album Folders = %+v, %v; want the same visible source member", folderPage, err)
-	}
-	folderScope := catalogCursorScopeForTest(t, ctx, pool, fixture.UserID, []string{fixture.LibraryID}, filter)
-	if folderScope != scopeBefore {
-		t.Fatal("Timeline and Folders album authority scopes diverged")
-	}
 
 	// An unrelated album generation must not invalidate the requested album's
 	// cursor authority component.
@@ -90,10 +80,6 @@ func TestBrowserCatalogAlbumPredicateAuthorizationParityAndCursorFence(t *testin
 	if err != nil || len(unknownPage.Items) != 0 {
 		t.Fatalf("unknown album Timeline = %+v, %v; want safe empty result", unknownPage, err)
 	}
-	unknownFolder, err := browser.Folders(ctx, fixture.UserID, FolderOptions{LibraryIDs: []string{fixture.LibraryID}, SourceID: fixture.SourceGrantID, Path: "/", Filter: unknown, Limit: 10})
-	if err != nil || len(unknownFolder.Entries) != 0 {
-		t.Fatalf("unknown album Folders = %+v, %v; want safe empty entries", unknownFolder, err)
-	}
 
 	archiveCatalogAlbum(t, ctx, pool, albumID, fixture.LibraryID, baseActor.UserID, baseActor.SessionID)
 	archived, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{LibraryIDs: []string{fixture.LibraryID}, Filter: filter, Limit: 10})
@@ -107,7 +93,7 @@ func TestBrowserCatalogAlbumPredicateAuthorizationParityAndCursorFence(t *testin
 	}
 
 	// Source visibility remains a final frontier: membership alone cannot make
-	// a revoked source item appear in Timeline or Folders.
+	// a revoked source item appear in the timeline.
 	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.source_grants SET state='revoked',revoked_at=clock_timestamp() WHERE source_grant_id=$1::uuid`, fixture.SourceGrantID)
 	revoked, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{LibraryIDs: []string{fixture.LibraryID}, Filter: CatalogFilter{AlbumID: unrelatedID}, Limit: 10})
 	if err != nil || len(revoked.Items) != 1 || revoked.Items[0].AssetID != fixture.ManagedAssetID {

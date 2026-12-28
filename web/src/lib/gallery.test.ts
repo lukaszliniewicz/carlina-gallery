@@ -74,7 +74,7 @@ describe('gallery API client', () => {
   it('puts all filters into one selection', async () => {
     const [library, other, album, folder, tag] = [1, 2, 3, 4, 5].map(uuid);
     expect(await asked({
-      libraryIDs: [library!, other!], albumID: album, folderID: folder, sourceKind: 'nextcloud_dav', location: 'absent',
+      libraryIDs: [library!, other!], albumID: album, folder: { id: folder!, subfolders: true }, sourceKind: 'nextcloud_dav', location: 'absent',
       text: 'market square', q: 'lake "north shore"', captureAfter: '2026-01-02T03:04:05.000Z',
       tagIDs: [tag!], tagBranchIDs: [tag!.replace('5', '6')], analysisTagIDs: [tag!.replace('5', '7')], analysisTagBranchIDs: [tag!.replace('5', '8')],
       favorite: true, ratingMin: 5, libraryFavorite: true, libraryRatingMin: 2, sort: 'import_oldest'
@@ -124,6 +124,11 @@ describe('gallery API client', () => {
     const { capture_provenance: _from, library_name: _library, ...listed } = item;
     expect((await getTimeline({}, async () => json(answer(item)))).items).toEqual([listed]);
     expect((await getTimeline({ sort: 'import_newest' }, async () => json(answer(item)))).items[0]!.date_basis).toBe('import');
+  });
+
+  it('shows a photo whatever its name', async () => {
+    const odd = { ...item, filename: 'line\nbreak \\ .jpg ' };
+    expect((await getTimeline({}, async () => json(answer(odd)))).items[0]!.filename).toBe(odd.filename);
   });
 
   it('reports the status of an error answer without a JSON body', async () => {

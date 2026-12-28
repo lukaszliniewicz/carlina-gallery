@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -55,12 +54,6 @@ func TestCaptureDateCorrectionSelectorProjectionAndCursorFencesPostgreSQL(t *tes
 	if before.NextCursor == "" {
 		t.Fatalf("pre-correction timeline did not produce a page-two cursor: %+v", before)
 	}
-	oldFolderCursor := captureCorrectionFolderCursor(t, ctx, pool, fixture)
-	if _, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
-		SourceID: fixture.SourceGrantID, Path: "/", Limit: 10, Cursor: oldFolderCursor,
-	}); err != nil {
-		t.Fatalf("pre-correction folder cursor is invalid: %v", err)
-	}
 
 	correctedLocal := time.Date(2014, 7, 6, 5, 4, 3, 0, time.UTC)
 	correctedAt := time.Date(2014, 7, 6, 9, 4, 3, 0, time.UTC)
@@ -69,24 +62,15 @@ func TestCaptureDateCorrectionSelectorProjectionAndCursorFencesPostgreSQL(t *tes
 	if _, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 1, Cursor: before.NextCursor}); !errors.Is(err, ErrInvalidTimelineQuery) {
 		t.Fatalf("pre-correction timeline cursor error = %v, want ErrInvalidTimelineQuery", err)
 	}
-	if _, err := browser.Folders(ctx, fixture.UserID, FolderOptions{
-		SourceID: fixture.SourceGrantID, Path: "/", Limit: 10, Cursor: oldFolderCursor,
-	}); !errors.Is(err, ErrInvalidFolderQuery) {
-		t.Fatalf("pre-correction folder cursor error = %v, want ErrInvalidFolderQuery", err)
-	}
 
-	corrected := func(item *TimelineItem) bool {
-		return item != nil && item.CapturedLocal == "2014-07-06T05:04:03" && item.CaptureProvenance == "correction" &&
-			item.CaptureOffsetMinutes != nil && *item.CaptureOffsetMinutes == -240
-	}
 	after, before2014 := correctedLocal.Add(-time.Second), correctedLocal.Add(time.Second)
 	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 10, Filter: CatalogFilter{CaptureAfter: &after, CaptureBefore: &before2014}})
-	if err != nil || len(page.Items) != 1 || !corrected(timelineItem(page, fixture.SourceAssetID)) {
+	if err != nil || len(page.Items) != 1 {
 		t.Fatalf("timeline around the corrected clock = %+v, %v", page.Items, err)
 	}
-	folders, err := browser.Folders(ctx, fixture.UserID, FolderOptions{SourceID: fixture.SourceGrantID, Path: "/", Limit: 10})
-	if err != nil || len(folders.Entries) != 1 || !corrected(folders.Entries[0].Item) {
-		t.Fatalf("folder with the corrected photo = %+v, %v", folders, err)
+	if item := page.Items[0]; item.AssetID != fixture.SourceAssetID || item.CapturedLocal != "2014-07-06T05:04:03" ||
+		item.CaptureProvenance != "correction" || item.CaptureOffsetMinutes == nil || *item.CaptureOffsetMinutes != -240 {
+		t.Fatalf("corrected photo = %+v", item)
 	}
 
 	appendCatalogCorrection(t, ctx, pool, fixture, suffix, 2, "clear", time.Time{}, time.Time{}, 0, correctionID)
@@ -106,21 +90,6 @@ func timelineItem(page TimelinePage, assetID string) *TimelineItem {
 		}
 	}
 	return nil
-}
-
-func captureCorrectionFolderCursor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture catalogSourceVisibilityFixture) string {
-	t.Helper()
-	transaction, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = transaction.Rollback(ctx) }()
-	scope, err := captureDateScopeDigest(ctx, transaction, fixture.UserID, []string{fixture.LibraryID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := folderQueryDigest([]string{fixture.LibraryID}, fixture.SourceGrantID, "/", "entries", scope)
-	return encodeFolderCursor(folderCursor{Digest: digest, Mode: "entries", Rank: 1, Name: "source.jpg", AssetID: fixture.SourceAssetID})
 }
 
 func appendCatalogCorrection(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture catalogSourceVisibilityFixture,
