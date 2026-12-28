@@ -39,6 +39,17 @@ describe('what a model has seen', () => {
     expect(onchange).toHaveBeenLastCalledWith({ text: 'HEL 42' });
   });
 
+  it('can get a text again after somebody has emptied it', async () => {
+    const user = userEvent.setup();
+    const onchange = vi.fn(async () => true);
+    render(Seen, { details: { ...details, text: { text: '', corrected: true } }, may: true, onchange });
+    await user.click(screen.getByText('Description by AI'));
+    await user.click(screen.getByRole('button', { name: 'Change the text in the photo' }));
+    await user.type(screen.getByLabelText('Text in the photo'), 'HEL 42');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onchange).toHaveBeenLastCalledWith({ text: 'HEL 42' });
+  });
+
   it('only shows it to somebody who may not change it, also without a description', async () => {
     render(Seen, { details: { ...details, description: undefined, text: { text: 'HEL 24', corrected: true } }, may: false, onchange: async () => true });
     await userEvent.setup().click(screen.getByText('Description by AI'));

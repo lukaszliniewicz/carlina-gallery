@@ -27,8 +27,10 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    const written = draft?.trim() ?? '';
-    if (written === text || (await change({ text: written }))) draft = undefined;
+    const given = draft;
+    const written = given?.trim() ?? '';
+    if (written !== text && !(await change({ text: written }))) return;
+    if (draft === given) draft = undefined;
   }
 </script>
 
@@ -58,9 +60,9 @@
         <button class="quiet-action" type="button" onclick={() => (draft = undefined)}>{t.common.cancel}</button>
       </div>
     </form>
-  {:else if text}
+  {:else if text || (may && details.text?.corrected)}
     <h3>{t.seen.text} {#if may}<button type="button" aria-label={t.seen.changeText} onclick={() => (draft = text)}>{t.photo.change}</button>{/if}</h3>
-    <p class="text">{text}</p>
+    {#if text}<p class="text">{text}</p>{/if}
   {/if}
   {#if by}<p class="by">{t.seen.by(by.model, day.format(new Date(by.at)))}</p>{/if}
 </details>
