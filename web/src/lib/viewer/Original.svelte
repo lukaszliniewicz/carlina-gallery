@@ -10,15 +10,19 @@
 
   let { photo, box, room }: { photo: Photo; box: Box; room: Room } = $props();
 
-  type Answer = { state: string; tiles_total: number; tiles_ready: number };
+  type Answer = { state: string; tiles_total: number; tiles_ready: number; revision_id: string };
 
   let answer = $state.raw<Answer>();
   let failed = $state(false);
-  const ready = $derived(answer?.state === 'ready');
+  const { id, version } = $derived(photo);
+  // The file may have been replaced since the page has heard of the photo, or since the pieces were cut.
+  const ready = $derived(answer?.state === 'ready' && answer.revision_id === version);
   const pieces = $derived(ready ? tiles(photo, box, room, window.devicePixelRatio) : []);
 
   $effect(() => {
-    const path = `/api/v1/gallery/assets/${encodeURIComponent(photo.id)}/deep-zoom`;
+    const path = `/api/v1/gallery/assets/${encodeURIComponent(id)}/deep-zoom`;
+    const wanted = version;
+    failed = false;
     const under = new AbortController();
     const { signal } = under;
     let again: ReturnType<typeof setTimeout>;
@@ -28,7 +32,7 @@
           ? ask<Answer>(`${path}/prepare`, { method: 'POST', body: {}, signal })
           : ask<Answer>(`${path}/info.json`, { signal }));
         if (answer.state === 'queued' || answer.state === 'processing') again = setTimeout(() => void look(false), 700);
-        else failed = answer.state !== 'ready';
+        else failed = answer.state !== 'ready' || answer.revision_id !== wanted;
       } catch {
         failed = !signal.aborted;
       }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
 import type { Photo } from './api';
@@ -89,7 +89,35 @@ describe('list of photos', () => {
   });
 });
 
+describe('a month that has changed', () => {
+  it('is loaded again until that has worked', async () => {
+    const list = await opened(0);
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const photos = server.answer('GET /api/v1/photos');
+    server.on('GET /api/v1/photos', status(503));
+    library['2026-12'] = [{ ...library['2026-12'][0], id: 'new' }, ...library['2026-12']];
+    await list.refresh();
+    expect([list.photosOf(list.blocks[0])!.length, Boolean(list.problem)]).toEqual([98, true]);
+    server.on('GET /api/v1/photos', photos);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect([list.photosOf(list.blocks[0])!.length, Boolean(list.problem)]).toEqual([99, false]);
+  });
+});
+
 describe('places in the timeline', () => {
+  it('finds a photo in a row with days of two months, also after one of them has got a block of its own', async () => {
+    library = { '2026-12': monthOfPhotos('2026-12', 1), '2026-11': monthOfPhotos('2026-11', 1) };
+    const list = await opened(0);
+    const anchor = anchorAt(places(list), 44)!;
+    expect(anchor).toMatchObject({ month: '2026-12', photo: '2026-12/0' });
+    library['2026-11'] = monthOfPhotos('2026-11', 40);
+    await list.refresh();
+    list.want(list.blocks);
+    await vi.waitFor(() => expect(list.blocks.length === 2 && list.blocks.every((block) => list.photosOf(block))).toBe(true));
+    expect(find(places(list), anchor)).toBe(44);
+  });
+
   it('finds a photo again after the photos above it have been loaded', async () => {
     const list = await opened(1);
     const before = places(list);

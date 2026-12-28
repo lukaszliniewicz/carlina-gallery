@@ -119,12 +119,13 @@
     if (!fingers.delete(event.pointerId) || fingers.size || !from) return;
     const point = pointOf(event);
     const time = Math.max(1, event.timeStamp - from.time);
-    if (event.type !== 'pointercancel' && !from.several && !from.way && distance(point, from.point) < 8) tap(point, event.timeStamp);
-    if (from.way === 'y' && moved.y > Math.min(140, height / 5)) onclose();
+    const cancelled = event.type === 'pointercancel'; // The browser does something else with the finger.
+    if (!cancelled && !from.several && !from.way && distance(point, from.point) < 8) tap(point, event.timeStamp);
+    if (from.way === 'y' && !cancelled && moved.y > Math.min(140, height / 5)) onclose();
     else if (from.way) {
       const goal = moved.x < 0 ? next : previous;
       const far = Math.abs(moved.x) > width / 4 || Math.abs(moved.x) / time > 0.4;
-      finish(event.type !== 'pointercancel' && from.way === 'x' && far ? goal : undefined);
+      finish(!cancelled && from.way === 'x' && far ? goal : undefined);
     }
     from = undefined;
   }
@@ -145,9 +146,8 @@
     swipe = { id, x: goal ? Math.sign(moved.x) * (width + apart) : 0, y: 0, ends: true };
     clearTimeout(end);
     end = setTimeout(() => {
-      if (photo.id !== id) return;
-      if (goal) onstep(goal);
-      else swipe = undefined;
+      if (swipe?.id === id) swipe = undefined; // Somebody may come back to it.
+      if (goal && photo.id === id) onstep(goal);
     }, still ? 0 : pageTime);
   }
 </script>

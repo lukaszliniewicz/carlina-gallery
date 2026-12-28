@@ -39,6 +39,8 @@ export class PhotoList {
   // What is under way does not concern the page.
   /* eslint-disable svelte/prefer-svelte-reactivity */
   private loading = new Map<string, AbortController>();
+  /** Months whose photos have changed since they were loaded. */
+  private outdated = new Set<string>();
   private joined = new Map<string, { parts: Photo[][]; photos: Photo[] }>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
   /** The months that the timeline needs, and those that an opened photo needs. */
@@ -58,6 +60,7 @@ export class PhotoList {
       for (const month of [...this.loaded.keys()]) if (!now.some((other) => other.month === month)) this.loaded.delete(month);
       if (JSON.stringify(now) !== JSON.stringify(this.months)) this.months = now;
       this.problem = false;
+      for (const { month } of changed) this.outdated.add(month);
       await Promise.all(changed.map(({ month }) => this.load(month)));
     } catch {
       this.problem = true;
@@ -133,6 +136,7 @@ export class PhotoList {
     this.loading.set(month, under);
     try {
       this.loaded.set(month, await photosOfMonth(this.question, month, under.signal));
+      this.outdated.delete(month);
       this.problem = false;
     } catch {
       if (under.signal.aborted) return;
@@ -147,6 +151,6 @@ export class PhotoList {
   private loadWanted() {
     const wanted = [...this.wanted.photo, ...this.wanted.page];
     for (const [month, under] of this.loading) if (!wanted.includes(month)) under.abort();
-    for (const month of wanted) if (!this.loaded.has(month) && !this.loading.has(month)) void this.load(month);
+    for (const month of wanted) if ((!this.loaded.has(month) || this.outdated.has(month)) && !this.loading.has(month)) void this.load(month);
   }
 }

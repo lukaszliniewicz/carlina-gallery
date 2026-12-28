@@ -13,7 +13,12 @@
 
   onMount(() => {
     void list.refresh();
-    return () => list.close();
+    // The photo itself does not need the months, but its neighbours do.
+    const again = setInterval(() => { if (!list.months) void list.refresh(); }, 5000);
+    return () => {
+      clearInterval(again);
+      list.close();
+    };
   });
 
   function close(photo?: Photo) {

@@ -63,7 +63,7 @@
   const altOf = ({ taken, day_only, place, name }: Photo) => (taken ? t.photos.alt(moment(taken, day_only), place) : name);
 
   $effect(() => {
-    if (!list.months || photo) return;
+    if ((!list.months && !list.problem) || photo) return;
     const under = new AbortController();
     gone = false;
     detailsOf(open, under.signal).then(

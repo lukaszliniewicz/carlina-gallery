@@ -28,12 +28,16 @@ class Session {
   }
 
   private async find() {
+    const under = new AbortController();
+    const fetcher: typeof fetch = (input, init) => fetch(input, { ...init, signal: under.signal });
     try {
-      const [config, found] = await Promise.all([getPublicConfig(), getSession()]);
+      const [config, found] = await Promise.all([getPublicConfig(fetcher), getSession(fetcher)]);
       this.config = config;
       if (found.authenticated) this.signedIn(found);
       else this.phase = (await administratorNeeded()) ? 'setup' : 'signed out';
     } catch {
+      // An answer to this attempt that comes late would take away the cookies of somebody who has signed in since then.
+      under.abort();
       this.phase = 'unreachable';
     }
   }

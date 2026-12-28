@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../test/fake-server';
 import { session as signedIn } from '../test/fixtures';
 import { login, requestJSON } from './auth';
@@ -56,5 +56,16 @@ describe('the session', () => {
     await both;
     expect(server.calls('GET /api/v1/config/public')).toHaveLength(1);
     expect(session.phase).toBe('unreachable');
+  });
+
+  it('leaves nothing under way when it could not open, because the server ends a session that it does not know', async () => {
+    let left: AbortSignal | null | undefined;
+    vi.stubGlobal('fetch', (path: string, init: RequestInit) => {
+      if (path.endsWith('/config/public')) return Promise.resolve(status(503));
+      left = init.signal;
+      return new Promise(() => {});
+    });
+    await session.open();
+    expect([session.phase, left?.aborted]).toEqual(['unreachable', true]);
   });
 });
