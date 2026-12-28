@@ -174,8 +174,13 @@ type Given struct {
 	Photos int    `json:"photos"`
 }
 
-// Summary has the hundred most frequent tags and albums.
+// Summary has the hundred most frequent tags and albums. It changes nothing, so a
+// selection does not need the number of its photos.
 func (repository *Repository) Summary(ctx context.Context, userID string, which Which) (Summary, error) {
+	expected := which.Expected
+	if expected == nil {
+		which.Expected = new(int)
+	}
 	ids, err := which.ids()
 	if err != nil {
 		return Summary{}, err
@@ -231,7 +236,7 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 		}
 		return nil
 	})
-	if err == nil && which.Selection != nil && summary.Photos != *which.Expected {
+	if err == nil && which.Selection != nil && expected != nil && summary.Photos != *expected {
 		err = OtherNumber(summary.Photos)
 	}
 	return summary, err

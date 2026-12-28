@@ -74,6 +74,7 @@ func TestASummaryIsWhatThePhotosHaveInCommon(t *testing.T) {
 		{gallery.UserID, photolist.Which{Photos: many}, "1 photos, 300 bytes"},
 		{gallery.UserID, selected(`{"tag":"`+dog+`"}`, 1), "1 photos, 1000 bytes, Dog 1, Sea 1"},
 		{gallery.UserID, selected(`{"all":[]}`, 3), photolist.OtherNumber(4).Error()},
+		{gallery.UserID, photolist.Which{Selection: json.RawMessage(`{"all":[{"tag":"` + dog + `"},{"photos":["` + ids[0] + `","` + ids[1] + `"]}]}`)}, "1 photos, 1000 bytes, Dog 1, Sea 1"},
 	} {
 		if got := summary(test.userID, test.which); got != test.want {
 			t.Errorf("%+v: %s, want %s", test.which, got, test.want)

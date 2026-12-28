@@ -165,6 +165,9 @@ test('give photos a tag, find them by it, and keep the search as an album', asyn
   await page.getByRole('dialog').getByRole('button', { name: `Remove ${tag}`, exact: true }).click();
   await button(page, 'Save').click();
   await says(page, 'Tags of 2 photos changed');
+  // They do not belong to this page any more, so nothing else can be done with them here.
+  await expect(tiles(page)).toHaveCount(0);
+  await expect(page.getByRole('toolbar')).toHaveCount(0);
   await page.goto(album);
   await expect(page.getByText('No photo fits this album')).toBeVisible();
   await button(page, 'Edit the album').click();

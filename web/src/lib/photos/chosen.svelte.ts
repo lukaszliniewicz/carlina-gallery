@@ -61,9 +61,9 @@ export class Chosen {
     if (!selection || !this.count) return;
     const { turn } = this;
     const which = this.which();
-    const here = 'photos' in which ? { selection: { all: [selection, { photos: which.photos }] }, expected: which.photos.length } : which;
-    const photos = await summaryOf(here).then((found) => found.photos, () => here.expected);
-    if (turn !== this.turn || photos === here.expected) return;
+    const [here, before] = 'photos' in which ? [{ all: [selection, { photos: which.photos }] }, which.photos.length] : [which.selection, which.expected];
+    const photos = await summaryOf({ selection: here }).then((found) => found.photos, () => before);
+    if (turn !== this.turn || photos === before) return;
     if (this.everything) return this.clear();
     await this.list.refresh(this.list.monthsWith((id) => this.marked.has(id)));
     if (turn !== this.turn) return;
