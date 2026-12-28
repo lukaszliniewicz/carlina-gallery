@@ -568,11 +568,11 @@ func TestAuthorizePreview(t *testing.T) {
 	f.exec(t, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1`, viewer)
 	refused("former member", viewer, id)
 	f.SetTrashed(t, managed.AssetID, true)
-	refused("trash", f.UserID, id)
-	f.SetTrashed(t, managed.AssetID, false)
 	if _, err := f.previews.Authorize(t.Context(), f.UserID, id); err != nil {
-		t.Fatalf("restored photo: %v", err)
+		t.Fatalf("the trash shows its photos too: %v", err)
 	}
+	refused("former member, trash", viewer, id)
+	f.SetTrashed(t, managed.AssetID, false)
 	f.ReplaceOriginal(t, managed.AssetID, f.original())
 	refused("older revision", f.UserID, id)
 }

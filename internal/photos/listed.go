@@ -18,12 +18,16 @@ import (
 //
 // The date is what a clock showed where the photo was taken: as somebody has
 // corrected it, or by the camera, the name of the file or the file itself.
+//
+// A photo that somebody moves to the trash or back is at once where it is going.
+// One that is being deleted for good is listed until it is gone, because the
+// deletion can fail.
 const listed = `
 	SELECT asset.asset_id, revision.revision_id, COALESCE(source_asset.source_binding_id, asset.library_id) AS origin_id,
 		source_object.folder_id, revision.source_filename AS name, asset.created_at AS added_at,
 		COALESCE(correction.captured_local, revision.captured_local, revision.name_date, file.taken_at,
 			asset.created_at AT TIME ZONE 'UTC' - interval '2000 years') AS taken_at,
-		CASE WHEN correction.captured_local IS NOT NULL THEN 'correction'
+		CASE WHEN correction.captured_local IS NOT NULL THEN CASE WHEN correction.day_only THEN 'corrected day' ELSE 'correction' END
 			WHEN revision.captured_local IS NOT NULL THEN 'camera'
 			WHEN revision.name_date IS NOT NULL THEN CASE WHEN revision.name_date_is_day THEN 'day in name' ELSE 'name' END
 			WHEN file.taken_at IS NOT NULL THEN 'file'
@@ -33,11 +37,13 @@ const listed = `
 			WHEN revision.name_date IS NULL
 				THEN (EXTRACT(EPOCH FROM file.taken_at - revision.source_modified_at AT TIME ZONE 'UTC') / 60)::smallint
 			END AS taken_offset,
-		LEAST(2.5, GREATEST(0.5, revision.width::real / revision.height))::real AS proportion
+		LEAST(2.5, GREATEST(0.5, revision.width::real / revision.height))::real AS proportion,
+		CASE WHEN asset.state NOT IN ('active', 'restore_pending') THEN asset.trashed_at END AS trashed_at
 	FROM carlina.assets AS asset
 	JOIN carlina.libraries AS library ON library.library_id = asset.library_id
 	JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
-	JOIN carlina.blobs AS original ON original.blob_id = revision.blob_id AND original.state = 'available'
+	JOIN carlina.blobs AS original
+	  ON original.blob_id = revision.blob_id AND (original.state = 'available' OR asset.state = 'purge_pending')
 	CROSS JOIN LATERAL (SELECT revision.source_modified_at AT TIME ZONE library.time_zone AS taken_at) AS file
 	LEFT JOIN carlina.capture_date_correction_states AS correction_state ON correction_state.asset_id = asset.asset_id
 	LEFT JOIN carlina.capture_date_correction_revisions AS correction
@@ -48,10 +54,10 @@ const listed = `
 	LEFT JOIN carlina.source_selection_decisions AS source_selection_decision
 	  ON source_selection_decision.source_object_id = source_asset.source_object_id
 	 AND source_selection_decision.policy_id = source_binding.active_policy_id
-	WHERE asset.state = 'active'
-	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.PermittedFileSQL + ` END`
+	WHERE ` + access.ListedStateSQL + `
+	  AND CASE WHEN source_asset.asset_id IS NULL THEN original.purpose = 'original' ELSE ` + access.ListedFileSQL + ` END`
 
-const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset, proportion`
+const columns = `asset_id, revision_id, origin_id, folder_id, name, added_at, taken_at, taken_from, taken_offset, proportion, trashed_at`
 
 // refreshLimit is how many photos Repair puts right in one transaction.
 const refreshLimit = 1000
@@ -59,17 +65,17 @@ const refreshLimit = 1000
 // Refresh brings the list up to date with some photos. Whoever changes anything
 // that the list depends on calls it in the same transaction, after the change.
 func Refresh(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
-	return refresh(ctx, transaction, `SELECT unnest($1::uuid[]) AS asset_id`, assetIDs)
+	return refresh(ctx, transaction, `asset_id = ANY($1::uuid[])`, assetIDs)
 }
 
 // RefreshFiles is Refresh for the photos of some files.
 func RefreshFiles(ctx context.Context, transaction pgx.Tx, fileIDs []string) error {
-	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_object_id = ANY($1::uuid[])`, fileIDs)
+	return refresh(ctx, transaction, `asset_id IN (SELECT asset_id FROM carlina.source_assets WHERE source_object_id = ANY($1::uuid[]))`, fileIDs)
 }
 
 // RefreshSources is Refresh for all photos of some sources.
 func RefreshSources(ctx context.Context, transaction pgx.Tx, sourceIDs []string) error {
-	return refresh(ctx, transaction, `SELECT asset_id FROM carlina.source_assets WHERE source_binding_id = ANY($1::uuid[])`, sourceIDs)
+	return refresh(ctx, transaction, `asset_id IN (SELECT asset_id FROM carlina.source_assets WHERE source_binding_id = ANY($1::uuid[]))`, sourceIDs)
 }
 
 func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []string) error {
@@ -78,22 +84,26 @@ func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []strin
 	}
 	// Two transactions can change different things about one photo. With this lock
 	// the second one waits, and then sees what the first one has changed.
-	if _, err := transaction.Exec(ctx, `
-		SELECT FROM carlina.assets WHERE asset_id IN (`+chosen+`) ORDER BY asset_id FOR NO KEY UPDATE`, ids); err != nil {
+	rows, _ := transaction.Query(ctx, `
+		SELECT asset_id::text FROM carlina.assets WHERE `+chosen+` ORDER BY asset_id FOR NO KEY UPDATE`, ids)
+	assetIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return fmt.Errorf("lock photos for their list: %w", err)
 	}
+	// PostgreSQL keeps the order of this many joins. With the IDs themselves it
+	// begins with these photos, and with a subquery it would read all there are.
 	if _, err := transaction.Exec(ctx, `
-		WITH chosen AS MATERIALIZED (`+chosen+`), wanted AS MATERIALIZED (
-			`+listed+` AND asset.asset_id IN (SELECT asset_id FROM chosen)
+		WITH wanted AS MATERIALIZED (
+			`+listed+` AND asset.asset_id = ANY($1::uuid[])
 		), gone AS (
-			DELETE FROM carlina.listed_photos
-			WHERE asset_id IN (SELECT asset_id FROM chosen EXCEPT SELECT asset_id FROM wanted)
+			DELETE FROM carlina.listed_photos AS photo
+			WHERE asset_id = ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM wanted WHERE wanted.asset_id = photo.asset_id)
 		)
 		INSERT INTO carlina.listed_photos AS photo (`+columns+`)
 		SELECT * FROM wanted
 		ON CONFLICT (asset_id) DO UPDATE
 		SET (`+columns+`) = ROW (EXCLUDED.*)
-		WHERE photo IS DISTINCT FROM EXCLUDED`, ids); err != nil {
+		WHERE photo IS DISTINCT FROM EXCLUDED`, assetIDs); err != nil {
 		return fmt.Errorf("bring the list of photos up to date: %w", err)
 	}
 	return nil

@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 // Details are what the page of one photo shows. What is not known, or not for
@@ -29,6 +31,12 @@ type Details struct {
 	LibraryFavourite bool         `json:"library_favourite"`
 	AddedBy          string       `json:"added_by,omitempty"`
 	May              May          `json:"may"`
+	Trashed          *Trashed     `json:"trashed,omitempty"`
+}
+
+type Trashed struct {
+	At time.Time `json:"at"`
+	By string    `json:"by,omitempty"`
 }
 
 type Location struct {
@@ -38,6 +46,8 @@ type Location struct {
 	Exact bool `json:"exact"`
 	// From is "camera" or "person".
 	From string `json:"from"`
+	// Place is what the name in lists stands for.
+	Place *int `json:"place,omitempty"`
 }
 
 type Camera struct {
@@ -83,7 +93,8 @@ type Tag struct {
 type May struct {
 	Change bool `json:"change"`
 	// Correct is about the date and the place.
-	Correct  bool `json:"correct"`
+	Correct bool `json:"correct"`
+	// Trash is about moving it there, or out of it again.
 	Trash    bool `json:"trash"`
 	Download bool `json:"download"`
 }
@@ -123,9 +134,10 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 	var folder InPath
 	var source, description string
 	if err := transaction.QueryRow(ctx, `
-		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
+		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'corrected day' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
 			to_char(revision.captured_local, 'YYYY-MM-DD"T"HH24:MI:SS'),
 			ST_Y(shown.point), ST_X(shown.point), COALESCE(`+exactSQL+`, FALSE), CASE location.source WHEN 'manual' THEN 'person' ELSE 'camera' END,
+			(SELECT `+placenames.ShownPlaceSQL+` FROM carlina.places AS place WHERE place.place_id = location.place_id),
 			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
 			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
 			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, ''),
@@ -155,13 +167,25 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 		LEFT JOIN carlina.analysis_review_states AS review_state ON review_state.asset_id = photo.asset_id
 		LEFT JOIN carlina.analysis_review_revisions AS review ON review.review_revision_id = review_state.head_id
 		WHERE photo.asset_id = $1::uuid`, details.Photo.ID, userID).Scan(
-		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From,
+		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
 		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption, &description,
 		&details.LibraryFavourite, &details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash); err != nil {
 		return err
 	}
 	details.May.Download = true
+	if details.Photo.Trashed != nil {
+		details.May = May{Trash: details.May.Trash}
+		details.Trashed = &Trashed{At: *details.Photo.Trashed}
+		if err := transaction.QueryRow(ctx, `
+			SELECT COALESCE((
+				SELECT person.display_name FROM carlina.source_mutation_intents AS move
+				JOIN carlina.users AS person ON person.user_id = move.created_by_user_id
+				WHERE move.asset_id = $1::uuid AND move.operation = 'trash' ORDER BY move.created_at DESC LIMIT 1), '')`,
+			details.Photo.ID).Scan(&details.Trashed.By); err != nil {
+			return err
+		}
+	}
 	if latitude != nil && longitude != nil {
 		located.Latitude, located.Longitude = *latitude, *longitude
 		details.Location = &located

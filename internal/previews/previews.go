@@ -40,7 +40,9 @@ const (
 		JOIN carlina.blobs AS current_revision_blob
 		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id`
 	mayHavePreviews = `asset.state = 'active' AND revision.state = 'ready' AND ` + permitted
-	permitted       = `current_revision_blob.state = 'available' AND ` + access.CurrentAssetSourceVisibilitySQL
+	// mayBeSeen is about pictures that exist. The trash shows them too.
+	mayBeSeen = `revision.state = 'ready' AND current_revision_blob.state = 'available' AND ` + access.ListedAssetSourceVisibilitySQL
+	permitted = `current_revision_blob.state = 'available' AND ` + access.CurrentAssetSourceVisibilitySQL
 
 	// fileKey is storage.PreviewObjectKey for a row of carlina.previews.
 	fileKey = `'previews/' || left(preview_id::text, 2) || '/' || preview_id::text || '.jpg'`

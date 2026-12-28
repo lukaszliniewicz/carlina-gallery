@@ -152,7 +152,12 @@ func TestPagesShowRequestAndOpenPreviews(t *testing.T) {
 	if err != nil || string(content) != "medium" || delivery.Length != 6 || delivery.MediaType != "image/jpeg" {
 		t.Fatalf("preview = %q, %+v, %v", content, delivery, err)
 	}
-	for name, id := range map[string]string{"foreign": foreignPreview, "trashed": trashedPreview, "withdrawn": folderSmall, "unknown": finished.AssetID, "not an ID": "small"} {
+	if delivery, err := browser.OpenPreview(ctx, gallery.UserID, trashedPreview); err != nil {
+		t.Errorf("preview in the trash: %v", err)
+	} else {
+		delivery.Reader.Close() //nolint:errcheck
+	}
+	for name, id := range map[string]string{"foreign": foreignPreview, "withdrawn": folderSmall, "unknown": finished.AssetID, "not an ID": "small"} {
 		if _, err := browser.OpenPreview(ctx, gallery.UserID, id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s preview: %v", name, err)
 		}

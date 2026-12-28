@@ -202,15 +202,14 @@ func TestAnEditedPhotoKeepsItsPlace(t *testing.T) {
 
 func TestTheInventedLibraryIsListed(t *testing.T) {
 	library := testlibrary.New(t, 1000)
-	var all, folders, uploaded int
+	var all, folders, uploaded, trashed int
 	if err := library.Pool.QueryRow(t.Context(), `
-		SELECT count(*), count(folder_id), count(*) FILTER (WHERE origin_id IN (SELECT library_id FROM carlina.libraries))
-		FROM carlina.listed_photos`).Scan(&all, &folders, &uploaded); err != nil {
+		SELECT count(*), count(folder_id), count(*) FILTER (WHERE origin_id IN (SELECT library_id FROM carlina.libraries)), count(trashed_at)
+		FROM carlina.listed_photos`).Scan(&all, &folders, &uploaded, &trashed); err != nil {
 		t.Fatal(err)
 	}
-	// Of 40 uploaded photos, 4 are in the trash.
-	if all != 996 || folders != 960 || uploaded != 36 {
-		t.Fatalf("%d photos are listed, %d in folders, %d uploaded", all, folders, uploaded)
+	if all != 1000 || folders != 960 || uploaded != 40 || trashed != 4 {
+		t.Fatalf("%d photos are listed, %d in folders, %d uploaded, %d in the trash", all, folders, uploaded, trashed)
 	}
 }
 

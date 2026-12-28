@@ -115,7 +115,7 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id
 		JOIN carlina.blobs AS current_revision_blob
 		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id
-		WHERE preview.preview_id = $1::uuid AND `+mayHavePreviews, previewID, userID).Scan(
+		WHERE preview.preview_id = $1::uuid AND `+mayBeSeen, previewID, userID).Scan(
 		&file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return File{}, ErrNotFound

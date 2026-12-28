@@ -20,18 +20,23 @@ const (
 		 AND source_selection_decision.policy_id = source_binding.active_policy_id
 		JOIN ` + SourceOwnerSQL
 
-	permittedSourceWhere = `source_asset.asset_id = asset.asset_id
+	ofAsset = `source_asset.asset_id = asset.asset_id
 		AND source_asset.library_id = asset.library_id
-		AND ` + PermittedFileSQL + `
-		AND ` + PermittedSourceSQL
+		AND `
+	permittedSourceWhere = ofAsset + PermittedFileSQL + ` AND ` + PermittedSourceSQL
+	listedSourceWhere    = ofAsset + ListedFileSQL + ` AND ` + PermittedSourceSQL
 )
 
-// The rule has two halves. PermittedFileSQL is about one file and decides whether
-// its photo is in carlina.listed_photos. PermittedSourceSQL is about the whole
-// source, and is asked for every list.
+// The rule has two halves. PermittedFileSQL is about one file. PermittedSourceSQL
+// is about the whole source, and is asked for every list.
 const (
-	PermittedFileSQL = `source_object.state = 'active' AND source_object.mutation_state = 'active'
-		AND source_selection_decision.action = 'include'`
+	PermittedFileSQL = chosenFileSQL + ` AND source_object.mutation_state = 'active'`
+
+	// ListedFileSQL decides whether the photo of a file is in
+	// carlina.listed_photos, which also has the photos in the trash.
+	ListedFileSQL = chosenFileSQL + ` AND (source_object.mutation_state = 'active') = (asset.state = 'active')`
+
+	chosenFileSQL = `source_object.state = 'active' AND source_selection_decision.action = 'include'`
 
 	PermittedSourceSQL = `source_binding.state <> 'revoked'
 		AND source_owner.state = 'active'
@@ -58,7 +63,11 @@ const (
 const CurrentAssetSourceVisibilitySQL = `
 	(
 		EXISTS (SELECT 1 FROM ` + permittedSourceFrom + ` WHERE ` + permittedSourceWhere + `)
-		OR (
+		OR ` + keptByGallerySQL + `
+	)
+`
+
+const keptByGallerySQL = `(
 			NOT EXISTS (
 				SELECT 1
 				FROM carlina.source_assets AS managed_local_source_asset
@@ -66,6 +75,17 @@ const CurrentAssetSourceVisibilitySQL = `
 				  AND managed_local_source_asset.library_id = asset.library_id
 			)
 			AND current_revision_blob.purpose = 'original'
-		)
-	)
-`
+		)`
+
+const (
+	// ListedStateSQL is about the photos that lists have: also those in the trash,
+	// and on the way there and back.
+	ListedStateSQL = `asset.state IN ('active', 'trash_pending', 'trashed', 'restore_pending', 'purge_pending')`
+
+	// ListedAssetSourceVisibilitySQL is CurrentAssetSourceVisibilitySQL for lists.
+	// Who may see a photo also sees it in the trash.
+	ListedAssetSourceVisibilitySQL = `(` + ListedStateSQL + ` AND (
+		EXISTS (SELECT 1 FROM ` + permittedSourceFrom + ` WHERE ` + listedSourceWhere + `)
+		OR ` + keptByGallerySQL + `
+	))`
+)

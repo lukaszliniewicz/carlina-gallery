@@ -43,14 +43,16 @@ type Photo struct {
 	Favourite bool         `json:"favourite"`
 	Rating    int          `json:"rating,omitempty"`
 	Previews  previews.Set `json:"previews"`
+	// Trashed is when somebody moved the photo to the trash.
+	Trashed *time.Time `json:"trashed,omitempty"`
 }
 
 // Query is a part of a list.
 type Query struct {
 	Selection Selection
 	// Sort is "taken" or "added" with the newest first, "taken_oldest",
-	// "added_oldest", "name" or "album", which is the order by hand in the one album
-	// of the selection. Nothing means "taken".
+	// "added_oldest", "name", "album", which is the order by hand in the one album
+	// of the selection, or "trashed" for the trash. Nothing means "taken".
 	Sort string
 	// Month is a month such as "2024-07", or "none" for photos without a date.
 	Month string
@@ -106,7 +108,8 @@ var (
 		"photo.taken_at", "timestamp",
 		"CASE WHEN photo.taken_from <> 'import' THEN photo.taken_at::date END", " AND photo.taken_from <> 'import'",
 	}
-	added = date{"photo.added_at", "timestamptz", "(photo.added_at AT TIME ZONE 'UTC')::date", ""}
+	added   = date{"photo.added_at", "timestamptz", "(photo.added_at AT TIME ZONE 'UTC')::date", ""}
+	trashed = date{"photo.trashed_at", "timestamptz", "(photo.trashed_at AT TIME ZONE 'UTC')::date", " AND photo.trashed_at IS NOT NULL"}
 )
 
 var orders = map[string]order{
@@ -118,6 +121,7 @@ var orders = map[string]order{
 	"added_oldest": {added.column, added.kind, false, &added},
 	"name":         {nameKey, "text", false, nil},
 	"album":        {"member.position", "integer", false, nil},
+	"trashed":      {trashed.column, trashed.kind, true, &trashed},
 }
 
 // during matches photos from one moment until another. Either may be open.
@@ -144,13 +148,13 @@ func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 func (repository *Repository) Page(ctx context.Context, userID string, query Query) (Page, error) {
 	order, known := orders[query.Sort]
 	if !known {
-		return Page{}, InputError(`the order has to be "taken", "added", "name" or "album"`)
+		return Page{}, InputError(`the order has to be "taken", "added", "name", "album" or "trashed"`)
+	}
+	if err := query.Selection.fits(query.Sort); err != nil {
+		return Page{}, err
 	}
 	if query.Limit < 1 || query.Limit > maximumLimit {
 		return Page{}, InputError(fmt.Sprintf("the limit has to be from 1 to %d", maximumLimit))
-	}
-	if query.Sort == "album" && query.Selection.album == "" {
-		return Page{}, InputError(`only the photos of one album have the order "album"`)
 	}
 	if query.After != "" && query.Before != "" {
 		return Page{}, InputError(`a list goes on either "after" or "before" a place`)
@@ -259,7 +263,10 @@ func (search *search) month(order order, month string) error {
 func (repository *Repository) Months(ctx context.Context, userID string, selection Selection, sort string) (Months, error) {
 	order := orders[sort]
 	if order.date == nil {
-		return Months{}, InputError(`only the orders "taken" and "added" have months`)
+		return Months{}, InputError(`only the orders "taken", "added" and "trashed" have months`)
+	}
+	if err := selection.fits(sort); err != nil {
+		return Months{}, err
 	}
 	direction := "ASC"
 	if order.newestFirst {
@@ -295,14 +302,28 @@ func (repository *Repository) Months(ctx context.Context, userID string, selecti
 	return months, err
 }
 
+const (
+	// shownSQL joins what decides whether a person may see "photo" at this moment,
+	// whatever the list of photos says. $1 is the person.
+	shownSQL = `JOIN carlina.assets AS asset
+		  ON asset.asset_id = photo.asset_id AND (photo.trashed_at IS NULL) = (asset.state IN ('active', 'restore_pending'))
+		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
+		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.state = 'available'
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = asset.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
+		JOIN carlina.users AS person ON person.user_id = membership.user_id AND person.state = 'active'`
+
+	// Without a subquery of its own the planner tests this twice.
+	visibleSQL = `(SELECT ` + access.ListedAssetSourceVisibilitySQL + `)`
+)
+
 // Load returns what lists say about photos, in the same order. It leaves out
-// those that the person may not see at this moment, whatever the list of photos
-// says.
+// those that the person may not see. Photos in the trash are among them.
 func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []string) ([]Photo, error) {
 	rows, _ := transaction.Query(ctx, `
 		SELECT asset.asset_id::text, revision.revision_id::text, asset.library_id::text, revision.source_filename, 'photo', revision.width, revision.height,
 			CASE WHEN photo.taken_from <> 'import' THEN to_char(photo.taken_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
-			photo.taken_offset, photo.taken_from = 'day in name', asset.created_at,
+			photo.taken_offset, photo.taken_from IN ('day in name', 'corrected day'), asset.created_at,
 			COALESCE((
 				SELECT shown.name FROM carlina.asset_locations AS location
 				JOIN carlina.places AS place ON place.place_id = location.place_id
@@ -310,25 +331,23 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 				WHERE location.revision_id = revision.revision_id), ''),
 			COALESCE(mine.favorite, FALSE),
 			COALESCE(mine.rating, library.rating,
-				(SELECT rating FROM carlina.photo_file_ratings WHERE asset_id = asset.asset_id AND rating > 0), 0)
+				(SELECT rating FROM carlina.photo_file_ratings WHERE asset_id = asset.asset_id AND rating > 0), 0),
+			photo.trashed_at
 		FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (asset_id, position)
 		JOIN carlina.listed_photos AS photo ON photo.asset_id = wanted.asset_id
-		JOIN carlina.assets AS asset ON asset.asset_id = photo.asset_id AND asset.state = 'active'
-		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
-		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.state = 'available'
-		JOIN carlina.library_memberships AS membership
-		  ON membership.library_id = asset.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
-		JOIN carlina.users AS person ON person.user_id = membership.user_id AND person.state = 'active'
+		`+shownSQL+`
 		LEFT JOIN carlina.asset_preference_states AS mine
 		  ON mine.asset_id = asset.asset_id AND mine.scope_kind = 'user' AND mine.scope_user_id = $1::uuid
 		LEFT JOIN carlina.library_asset_preference_states AS library ON library.asset_id = asset.asset_id
-		-- Without a subquery of its own the planner tests this twice.
-		WHERE (SELECT `+access.CurrentAssetSourceVisibilitySQL+`)
+		WHERE `+visibleSQL+`
 		ORDER BY wanted.position`, userID, assetIDs)
 	photos, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (photo Photo, err error) {
 		err = row.Scan(&photo.ID, &photo.Version, &photo.Library, &photo.Name, &photo.Kind, &photo.Width, &photo.Height,
-			&photo.Taken, &photo.Offset, &photo.DayOnly, &photo.Added, &photo.Place, &photo.Favourite, &photo.Rating)
+			&photo.Taken, &photo.Offset, &photo.DayOnly, &photo.Added, &photo.Place, &photo.Favourite, &photo.Rating, &photo.Trashed)
 		photo.Added = photo.Added.UTC()
+		if photo.Trashed != nil {
+			*photo.Trashed = photo.Trashed.UTC()
+		}
 		return photo, err
 	})
 	if err != nil {

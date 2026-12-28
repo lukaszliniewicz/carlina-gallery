@@ -21,18 +21,32 @@ func TestNormalizeLabelAndSlug(t *testing.T) {
 	if err != nil || label != "Golden hour" {
 		t.Fatalf("normalizeLabel() = %q, %v", label, err)
 	}
-	if slug, err := slugForLabel(label); err != nil || slug != "golden-hour" {
-		t.Fatalf("slugForLabel() = %q, %v", slug, err)
-	}
 	for _, value := range []string{"", "   ", "bad\nlabel", "Cafe\u0301", strings.Repeat("x", 161)} {
 		if _, err := normalizeLabel(value); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("normalizeLabel(%q) error = %v, want ErrInvalidInput", value, err)
 		}
 	}
-	for _, value := range []string{"東京", "💥", strings.Repeat("word ", 30)} {
-		if _, err := slugForLabel(value); !errors.Is(err, ErrInvalidInput) {
-			t.Errorf("slugForLabel(%q) error = %v, want ErrInvalidInput", value, err)
+}
+
+func TestEveryLabelHasASlugOfItsOwn(t *testing.T) {
+	t.Parallel()
+	siblings := []TaxonomyNode{
+		{ID: "1", ParentID: "a", Label: "Mąka", Slug: "maka"}, {ID: "2", ParentID: "a", Label: "東京", Slug: "tag", Deprecated: true},
+		{ID: "3", ParentID: "b", Label: "Golden hour", Slug: "golden-hour"},
+	}
+	for label, want := range map[string]string{
+		"Golden hour": "golden-hour", "Łąka i Żółw": "laka-i-zolw", "Maka": "maka-2", "💥": "tag-2", "東京": "tag-2",
+		strings.Repeat("word ", 30): strings.TrimSuffix(strings.Repeat("word-", 14), "-"),
+	} {
+		if slug, err := slugFor(siblings, "a", "", label); err != nil || slug != want || !slugPattern.MatchString(slug) {
+			t.Errorf("%q: %q, %v, want %q", label, slug, err, want)
 		}
+	}
+	if slug, err := slugFor(siblings, "a", "1", "MĄKA"); err != nil || slug != "maka" {
+		t.Errorf("a tag keeps its slug: %q, %v", slug, err)
+	}
+	if _, err := slugFor(siblings, "a", "", "mąka"); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("the same label twice: %v", err)
 	}
 }
 

@@ -111,7 +111,7 @@ func TestDetailsSayWhatIsKnown(t *testing.T) {
 		`"camera":{"make":"Canon","model":"EOS R6","lens":"RF24-105mm","focal_length":24,"focal_length_35mm":36,"aperture":2.8,"exposure":0.004,"iso":200},` +
 		`"camera_taken":"2024-07-19T14:03:00","caption":"At the harbour",` +
 		`"file":{"type":"image/jpeg","size":2000,"source":"ada","folder":{"id":"` + folder + `","path":"2024/Hel"}},"library_favourite":false,` +
-		`"location":{"latitude":54.6001,"longitude":18.8001,"exact":true,"from":"camera"},` +
+		`"location":{"latitude":54.6001,"longitude":18.8001,"exact":true,"from":"camera","place":11},` +
 		`"may":{"change":true,"correct":true,"trash":false,"download":true},"tags":[{"id":"` + tag + `","name":"Sea","from":"file"}],"taken_from":"camera"}`
 	if got := rest(t, details); got != want || details.Photo.Place != "Hel" {
 		t.Errorf("a photo with everything, in %q:\n%s\nwant\n%s", details.Photo.Place, got, want)
@@ -163,6 +163,9 @@ func TestAPlaceHasTheNameThatAPersonMayKnow(t *testing.T) {
 		if exact := details.Location != nil && details.Location.Exact && details.Location.Latitude == 54.6001; details.Photo.Place != test.name ||
 			(details.Location == nil) != (test.name == "") || exact != (test.name == "Hel") {
 			t.Errorf("person %s, photo %s: in %q at %+v, want %q", test.person, test.photo, details.Photo.Place, details.Location, test.name)
+		}
+		if number := map[string]int{"Hel": 11, "Pomorskie": 1}[test.name]; number != 0 && (details.Location.Place == nil || *details.Location.Place != number) {
+			t.Errorf("person %s, photo %s: %s has the number %v", test.person, test.photo, test.name, details.Location.Place)
 		}
 		for wanted, texts := range map[int]string{1: test.finds, 0: test.hides} {
 			for _, text := range strings.Fields(texts) {

@@ -74,29 +74,39 @@ func normalizeLabel(value string) (string, error) {
 	return value, nil
 }
 
-// slugForLabel creates a deliberately narrow ASCII navigation key. Labels are
-// retained separately and never coerced into a surprising browser value.
-func slugForLabel(label string) (string, error) {
-	label, err := normalizeLabel(label)
-	if err != nil {
-		return "", err
-	}
-	var builder strings.Builder
-	lastDash := true
-	for _, r := range strings.ToLower(label) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			builder.WriteRune(r)
-			lastDash = false
-		} else if !lastDash {
-			builder.WriteByte('-')
-			lastDash = true
+// slugFor returns a short name in ASCII that no other tag below the same parent
+// has. Two active tags there cannot have the same label. id is empty for a new tag.
+func slugFor(nodes []TaxonomyNode, parentID, id, label string) (string, error) {
+	taken := map[string]bool{}
+	for _, node := range nodes {
+		if node.ParentID != parentID || node.ID == id {
+			continue
 		}
+		if !node.Deprecated && strings.EqualFold(node.Label, label) {
+			return "", ErrInvalidInput
+		}
+		taken[node.Slug] = true
 	}
-	result := strings.Trim(builder.String(), "-")
-	if !slugPattern.MatchString(result) || len(result) > 80 {
-		return "", ErrInvalidInput
+	plain := strings.ToLower(strings.Map(func(letter rune) rune {
+		switch {
+		case unicode.Is(unicode.Mn, letter):
+			return -1
+		case letter == 'ł' || letter == 'Ł':
+			return 'l'
+		}
+		return letter
+	}, norm.NFD.String(label)))
+	words := strings.FieldsFunc(plain, func(letter rune) bool { return !(letter >= 'a' && letter <= 'z' || letter >= '0' && letter <= '9') })
+	slug := strings.Join(words[:min(len(words), 15)], "-")
+	slug = strings.Trim(slug[:min(len(slug), 70)], "-")
+	if slug == "" {
+		slug = "tag"
 	}
-	return result, nil
+	free := slug
+	for number := 2; taken[free]; number++ {
+		free = fmt.Sprintf("%s-%d", slug, number)
+	}
+	return free, nil
 }
 
 func canonicalNodeIDs(values []string) ([]string, error) {

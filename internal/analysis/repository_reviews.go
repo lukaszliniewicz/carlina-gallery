@@ -147,26 +147,90 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 	if generation != input.ExpectedGeneration {
 		return Review{}, ErrConflict
 	}
-	id, e := uuid(ctx, tx)
-	if e != nil {
-		return Review{}, e
-	}
-	generation++
-	_, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_revisions(review_revision_id,asset_id,revision_id,library_id,generation,user_id,session_id,request_key,request_digest,snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,$7::uuid,$8,$9,$10::jsonb)`, id, input.AssetID, input.RevisionID, library, generation, actor.UserID, actor.SessionID, input.RequestKey, digest, jsonBytes(input))
-	if e != nil {
-		return Review{}, safeDB(e)
-	}
-	_, e = tx.Exec(ctx, `UPDATE carlina.analysis_review_states SET generation=$2,head_id=$3::uuid,search_text=$4 WHERE asset_id=$1::uuid`, input.AssetID, generation, id, reviewText(input))
-	if e != nil {
-		return Review{}, safeDB(e)
-	}
-	if e = refreshGalleryProjection(ctx, tx, library, target); e != nil {
+	if e = appendReview(ctx, tx, actor, library, input, digest); e != nil {
 		return Review{}, e
 	}
 	if e = commit(ctx, tx); e != nil {
 		return Review{}, e
 	}
-	return Review{Generation: generation, Input: input}, nil
+	return Review{Generation: generation + 1, Input: input}, nil
+}
+
+// appendReview makes this the present review. The state of the photo is locked and
+// has the expected generation.
+func appendReview(ctx context.Context, tx pgx.Tx, actor HumanActor, library string, input ReviewInput, digest string) error {
+	id, e := uuid(ctx, tx)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_revisions(review_revision_id,asset_id,revision_id,library_id,generation,user_id,session_id,request_key,request_digest,snapshot) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6::uuid,$7::uuid,$8,$9,$10::jsonb)`, id, input.AssetID, input.RevisionID, library, input.ExpectedGeneration+1, actor.UserID, actor.SessionID, input.RequestKey, digest, jsonBytes(input)); e != nil {
+		return safeDB(e)
+	}
+	if _, e = tx.Exec(ctx, `UPDATE carlina.analysis_review_states SET generation=generation+1,head_id=$2::uuid,search_text=$3 WHERE asset_id=$1::uuid`, input.AssetID, id, reviewText(input)); e != nil {
+		return safeDB(e)
+	}
+	return refreshGalleryProjection(ctx, tx, library, ReviewTarget{AssetID: input.AssetID, RevisionID: input.RevisionID})
+}
+
+// SetCaption changes what a person has written about a photo, or takes it away.
+// The caller has locked the photo, and knows that this person may change it.
+func SetCaption(ctx context.Context, tx pgx.Tx, actor HumanActor, requestKey, library string, target ReviewTarget, caption *string) error {
+	review, e := readReview(ctx, tx, target)
+	if e != nil {
+		return e
+	}
+	input := review.Input
+	input.ExpectedGeneration, input.RequestKey, input.CaptionOverride = review.Generation, requestKey, caption
+	if input, e = ValidateReview(input); e != nil {
+		return e
+	}
+	digest, e := CanonicalDigest(input)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_states(asset_id,library_id) VALUES($1::uuid,$2::uuid) ON CONFLICT(asset_id) DO NOTHING`, input.AssetID, library); e != nil {
+		return safeDB(e)
+	}
+	return appendReview(ctx, tx, actor, library, input, digest)
+}
+
+// HideTags sets which tags photos do not have, whatever an AI service or the file
+// says. hidden has all of them for each photo, and digest stands for the change.
+// The caller has locked the photos, knows that this person may change them, and
+// refreshes their tags.
+func HideTags(ctx context.Context, tx pgx.Tx, actor HumanActor, requestKey, digest string, hidden map[string][]string) error {
+	assetIDs, lists := make([]string, 0, len(hidden)), make([]string, 0, len(hidden))
+	for assetID, tags := range hidden {
+		assetIDs, lists = append(assetIDs, assetID), append(lists, string(jsonBytes(append([]string{}, tags...))))
+	}
+	if _, e := tx.Exec(ctx, `
+		INSERT INTO carlina.analysis_review_states (asset_id, library_id)
+		SELECT asset_id, library_id FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) ON CONFLICT (asset_id) DO NOTHING`, assetIDs); e != nil {
+		return safeDB(e)
+	}
+	if _, e := tx.Exec(ctx, `
+		INSERT INTO carlina.analysis_review_revisions (review_revision_id, asset_id, revision_id, library_id, generation, user_id, session_id, request_key, request_digest, snapshot)
+		SELECT gen_random_uuid(), asset.asset_id, asset.current_revision_id, asset.library_id, state.generation + 1, $3::uuid, $4::uuid, $5, $6,
+			COALESCE(last.snapshot, $7::jsonb) || jsonb_build_object('asset_id', asset.asset_id, 'revision_id', asset.current_revision_id,
+				'expected_generation', state.generation, 'request_key', $5::text, 'blocked_node_ids', wanted.hidden::jsonb)
+		FROM unnest($1::uuid[], $2::text[]) AS wanted (asset_id, hidden)
+		JOIN carlina.assets AS asset ON asset.asset_id = wanted.asset_id
+		JOIN carlina.analysis_review_states AS state ON state.asset_id = wanted.asset_id
+		LEFT JOIN carlina.analysis_review_revisions AS last ON last.review_revision_id = state.head_id`,
+		assetIDs, lists, actor.UserID, actor.SessionID, requestKey, digest, jsonBytes(ReviewInput{BlockedLandmarkNames: []string{}})); e != nil {
+		return safeDB(e)
+	}
+	if _, e := tx.Exec(ctx, `
+		UPDATE carlina.analysis_review_states AS state SET generation = entry.generation, head_id = entry.review_revision_id
+		FROM carlina.analysis_review_revisions AS entry
+		WHERE state.asset_id = ANY($1::uuid[]) AND entry.asset_id = state.asset_id AND entry.generation = state.generation + 1`, assetIDs); e != nil {
+		return safeDB(e)
+	}
+	_, e := tx.Exec(ctx, `
+		UPDATE carlina.asset_analysis_projections AS seen SET generation = seen.generation + 1, review_generation = state.generation
+		FROM carlina.assets AS asset JOIN carlina.analysis_review_states AS state ON state.asset_id = asset.asset_id
+		WHERE asset.asset_id = ANY($1::uuid[]) AND seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id`, assetIDs)
+	return safeDB(e)
 }
 
 // reviewText is what a person wrote, for the search. It is the same whether or

@@ -31,6 +31,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
@@ -120,6 +121,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var locationAuthorityService locationauthority.Service
 	var tagsService tags.Service
 	var albumChanges api.Albums
+	var photoChanges api.PhotoChanges
 	var preferencesService preferences.Service
 	var libraryPreferencesService librarypreferences.Service
 	var photoSurfacePreferencesService photosurfacepreferences.Service
@@ -293,7 +295,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultService = resultRepository
 		searchResultScopes = resultRepository
 		searchResultPool = pool
-		photoLists = photolist.New(pool)
+		lists := photolist.New(pool)
+		photoLists = lists
+		photoChanges = photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		searchResultCatalog = browserCatalog
 		librarySearch = searchRepository
@@ -457,6 +461,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 			Tags:               tagsService,
 			Albums:             albumChanges,
+			PhotoChanges:       photoChanges,
 			Preferences:        preferencesService,
 			LibraryPreferences: libraryPreferencesService,
 
