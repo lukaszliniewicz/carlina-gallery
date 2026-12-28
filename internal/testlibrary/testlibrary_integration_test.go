@@ -16,6 +16,7 @@ import (
 // foreign keys off, so they are checked here.
 func TestLibraryFitsTogether(t *testing.T) {
 	library := testlibrary.New(t, 2000)
+	library.AddFaces(t)
 	rows, err := library.Pool.Query(t.Context(), `
 		SELECT conrelid::regclass::text, confrelid::regclass::text, pg_get_constraintdef(oid),
 			(SELECT string_agg(format('child.%I = parent.%I', a.attname, b.attname), ' AND ')
@@ -46,7 +47,7 @@ func TestLibraryFitsTogether(t *testing.T) {
 	}
 	for table, least := range map[string]int{
 		"assets": 2000, "source_objects": 1900, "source_folders": 90, "asset_locations": 600, "previews": 4400, "user_tag_states": 700, "photo_tags": 700,
-		"album_photos": 100, "asset_preference_states": 200,
+		"album_photos": 100, "asset_preference_states": 200, "faces": 2500, "people": 500, "exemplars": 1000, "people_pairs": 10,
 	} {
 		var count int
 		if err := library.Pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.`+table).Scan(&count); err != nil {

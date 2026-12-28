@@ -30,6 +30,9 @@ var script string
 //go:embed vectors.sql
 var vectors string
 
+//go:embed faces.sql
+var faces string
+
 // CSRFHash belongs to the session of every person.
 const CSRFHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
@@ -89,6 +92,14 @@ func (library *Library) AddVectors(t testing.TB) {
 	t.Helper()
 	if err := run(t.Context(), library.url, vectors, 0); err != nil {
 		t.Fatalf("add vectors to the library: %v", err)
+	}
+}
+
+// AddFaces puts people into the photos.
+func (library *Library) AddFaces(t testing.TB) {
+	t.Helper()
+	if err := run(t.Context(), library.url, faces, 0); err != nil {
+		t.Fatalf("add faces to the library: %v", err)
 	}
 }
 
