@@ -65,6 +65,26 @@ export const en = {
     noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.'
   },
 
+  /** What makes a new gallery better, offered above the photos one after the other */
+  steps: {
+    notNow: 'Not now',
+    search: {
+      title: 'Find photos by what they show',
+      help: 'Write “boat in the evening”, and the gallery finds it without any tags. For that, a model looks at every photo once, on your own server or at a service that you choose.',
+      go: 'Set up this search'
+    },
+    faces: {
+      title: 'Find people',
+      help: 'The gallery can put the photos of one person together, and you say who it is. All of this happens on your own server.',
+      go: 'Look at this setting'
+    },
+    family: {
+      title: 'Let others in',
+      help: 'Give your family and friends accounts of their own. You decide which photos they see.',
+      go: 'Add an account'
+    }
+  },
+
   /** What is still on its way into the gallery */
   arrivals: {
     choose: 'Choose a folder on the server or in Nextcloud. The gallery shows the photos in it, and the files stay where they are.',

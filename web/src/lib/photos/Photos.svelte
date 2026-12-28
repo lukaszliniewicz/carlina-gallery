@@ -12,6 +12,7 @@
   import { conditionsIn } from '../search/labels';
   import Labels from '../search/Labels.svelte';
   import { session } from '../session.svelte';
+  import Next from '../steps/Next.svelte';
   import { t } from '../text';
   import Viewer from '../viewer/Viewer.svelte';
   import Toast from '../ui/Toast.svelte';
@@ -136,6 +137,7 @@
   {:else}
     {#if help}<p class="help">{help}</p>{/if}
     {#if arrivals?.many}<Arriving {arrivals} />{/if}
+    {#if arrivals && !arrivals.looking && list.total}<Next />{/if}
     <Timeline bind:this={timeline} {list} {chosen} choosing={!!collect} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
   {/if}
 </main>

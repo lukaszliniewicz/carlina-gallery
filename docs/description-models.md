@@ -33,7 +33,7 @@ A model that you run or rent yourself has some more settings:
 
 A program with a model of its own can do the work as well, for example opencode, Claude Code
 or Codex. The gallery needs no provider for that, and the photos go to the model of the
-program. An administrator allows it for an account under **People**. Its owner then connects
+program. An administrator allows it for an account under **Accounts**. Its owner then connects
 the program under **Connected programs** and chooses **Describe photos**. In the queue, choose
 **A connected program**, and tell the program:
 
