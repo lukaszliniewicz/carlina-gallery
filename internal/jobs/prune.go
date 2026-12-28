@@ -13,9 +13,6 @@ const keepFinished = 7 * 24 * time.Hour
 // references are the columns that point to a job or to one of its attempts. A
 // job stays while a row does. Uploads are left out: they only lose the pointer.
 var references = []string{
-	"analysis_batch_items.job_id",
-	"analysis_direct_observations.job_id",
-	"analysis_run_items.job_id",
 	"asset_revisions.inspection_job_id",
 	"deep_zoom_evictions.job_id",
 	"deep_zoom_pyramids.job_id",

@@ -39,10 +39,8 @@ type ActivateProcessingSelectionInput struct {
 }
 
 type ProcessingSelectionActivationResult struct {
-	State         ProcessingSelectionState `json:"state"`
-	Activated     bool                     `json:"activated"`
-	AffectedRuns  int64                    `json:"affected_runs"`
-	AffectedItems int64                    `json:"affected_items"`
+	State     ProcessingSelectionState `json:"state"`
+	Activated bool                     `json:"activated"`
 }
 
 // ProcessingSelectionDecision reports the effective intersection; WinningRule belongs to the purpose policy.
@@ -66,6 +64,4 @@ type ProcessingSelectionPreview struct {
 	InventorySamples []ProcessingSelectionPreviewPath `json:"inventory_samples"`
 	Evaluation       SelectionEvaluation              `json:"evaluation"`
 	InventoryTotal   int64                            `json:"inventory_total"`
-	AffectedRuns     int64                            `json:"affected_runs"`
-	AffectedItems    int64                            `json:"affected_items"`
 }

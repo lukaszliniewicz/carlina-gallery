@@ -227,8 +227,6 @@ export type SourceSelectionPreview = {
   inventory_samples: SourceSelectionInventorySample[];
   evaluation: SourceSelectionEvaluation;
   inventory_total?: number;
-  affected_runs?: number;
-  affected_items?: number;
 };
 
 export type SourceSelectionActivationResult = {
@@ -237,8 +235,6 @@ export type SourceSelectionActivationResult = {
   previous_policy_id?: string;
   evaluation?: SourceSelectionEvaluation;
   activation?: SourceSelectionActivationWork;
-  affected_runs?: number;
-  affected_items?: number;
 };
 
 export async function listSources(fetcher: Fetcher = fetch): Promise<{ sources: SourceBinding[] }> {
