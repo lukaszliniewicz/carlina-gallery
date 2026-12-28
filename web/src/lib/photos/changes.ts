@@ -90,10 +90,15 @@ export function applied(photo: Photo, change: Change, { selection }: Question): 
   return photo;
 }
 
+/** Why a file could not be moved. The second line is about folders on the server. */
+type MoveProblem =
+  | 'refused' | 'busy' | 'no_trash' | 'not_allowed' | 'unknown' | 'failed'
+  | 'changed' | 'away' | 'read_only' | 'not_permitted' | 'disk_full' | 'drive_unsuitable';
+
 /** What this person has moved to the trash or back, as far as it is not simply done. */
 export type Moves = {
   pending: number;
-  problems: { photo: Photo; tried: 'trash' | 'restore'; reason: 'refused' | 'busy' | 'no_trash' | 'not_allowed' | 'unknown' | 'failed'; at: string }[];
+  problems: { photo: Photo; tried: 'trash' | 'restore'; reason: MoveProblem; at: string }[];
 };
 
 export const moves = (signal?: AbortSignal) => ask<Moves>('/api/v1/photos/trash/problems', { signal });

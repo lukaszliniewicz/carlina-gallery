@@ -1,9 +1,10 @@
 import { APIError } from '../auth';
+import type { SourceFolder } from '../folders/api';
 import { ask } from '../request';
 import { session } from '../session.svelte';
 
 /** Where photos can be put. Without a folder, the gallery keeps them itself. */
-export type Destination = { library: string; folder?: string; name?: string };
+export type Destination = { library: string; folder?: string; name?: string; kind?: SourceFolder['kind'] };
 
 export type Destinations = { destinations: Destination[]; limits: { max_bytes: number; max_concurrency: number } };
 

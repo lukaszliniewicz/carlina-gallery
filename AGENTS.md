@@ -19,7 +19,10 @@ These rules are for whoever, or whatever, changes code or runs commands here.
   confirmation, and an uncertain answer from a server is checked again before
   anything is called deleted.
 - Talk to Nextcloud only through Login Flow v2, OCS and WebDAV, never through its
-  database or its data folder.
+  database or configuration.
+- Change files in a mounted folder only if an administrator has allowed it for that
+  folder, and only through the open folder. It can be one of Nextcloud's, and the
+  page says before what that means there.
 - Every request checks the person's current session, and every query their library
   membership and access to the source. A write checks all three in its own
   transaction. Results of old jobs must not overwrite newer ones, which is what the

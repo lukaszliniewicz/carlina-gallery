@@ -33,9 +33,9 @@
   const chosen = $derived(destination ?? choices.find((one) => keyOf(one) === to));
   const libraries = $derived(new Set(choices.map(({ library }) => library)).size);
 
-  function nameOf({ library, name }: Destination) {
+  function nameOf({ library, name, kind = 'nextcloud' }: Destination) {
     const its = libraries > 1 ? session.current?.memberships.find(({ library_id }) => library_id === library)?.library_name : undefined;
-    return t.uploads.destination(name, its);
+    return t.uploads.destination(name && `${name}, ${t.folders.kinds[kind]}`, its);
   }
 
   function start(given: File[]) {

@@ -674,7 +674,7 @@ export const en = {
     where: 'Where to',
     whereHelp: 'To put them into another folder, open it under Folders and upload them there.',
     destination: (folder: string | undefined, library: string | undefined) =>
-      `${folder ? `${folder}, in Nextcloud` : 'The gallery’s own storage'}${library ? ` (${library})` : ''}`,
+      `${folder ?? 'The gallery’s own storage'}${library ? ` (${library})` : ''}`,
     goesTo: (destination: string) => `They go to: ${destination}`,
     nowhere: 'There is no place yet to which you can upload photos.',
     choose: 'Choose photos',
@@ -858,7 +858,7 @@ export const en = {
       other_library: (photos: string) => `${photos} could not be added, because the album belongs to another library.`,
       new_tag: (photos: string) => `${photos} did not get the tag, because only managers of the library can make a new one.`,
       read_only: (photos: string) => `${photos} could not be moved, because the gallery may only read that folder.`,
-      not_in_trash: (photos: string) => `${photos} could not be restored, because Nextcloud does not have the files any more.`,
+      not_in_trash: (photos: string) => `${photos} could not be restored, because the files are not in the trash of their folder any more.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`,
       changed_since: (photos: string) => `Somebody has changed ${photos} again since then, and that stays.`
     }
@@ -876,6 +876,12 @@ export const en = {
       no_trash: 'Nextcloud keeps no deleted files at the moment, so the photo would have been lost.',
       not_allowed: 'The gallery can no longer reach its folder.',
       unknown: 'The gallery could not find out what became of its file. The photo appears again as soon as the gallery finds it.',
+      changed: 'Its file has just been changed or moved by somebody else.',
+      away: 'Its folder was not there. Perhaps a drive is not connected.',
+      read_only: 'The gallery can only read its folder.',
+      not_permitted: 'The gallery runs as a user who may not change this file.',
+      disk_full: 'The disk with its folder is full.',
+      drive_unsuitable: 'Its drive cannot move a file without the risk of replacing another one.',
       failed: 'Something went wrong on the way.'
     },
     all: (photos: number) => `Show all ${photos}`

@@ -1,5 +1,6 @@
 <script lang="ts">
   import FolderChoice from './FolderChoice.svelte';
+  import MayChange from './MayChange.svelte';
   import { describeSource, momentOf } from './source-status';
   import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
   import { t } from './text';
@@ -147,6 +148,12 @@
       {#if status.unavailable}<p>{t.sources.chooseLater}</p>
       {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
+    {#if source.kind === 'local_readonly'}
+      <details>
+        <summary><Icon name="right" />{t.mayChange.title}</summary>
+        <MayChange {source} name={folder.name} {csrfToken} {onchanged} />
+      </details>
+    {/if}
   {/if}
 </li>
 {#if removing}

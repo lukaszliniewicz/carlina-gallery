@@ -9,7 +9,7 @@
   import Icon from '../ui/Icon.svelte';
   import Toast from '../ui/Toast.svelte';
   import { session } from '../session.svelte';
-  import { destinations } from '../uploads/api';
+  import { destinations, type Destination } from '../uploads/api';
   import UploadButton from '../uploads/UploadButton.svelte';
   import { allIn, folderOf, sourceFolders, type Folder } from './api';
   import FolderList from './FolderList.svelte';
@@ -19,8 +19,8 @@
 
   let folder = $state.raw<Folder>();
   let failed = $state<'gone' | 'problem'>();
-  /** Somebody can upload to the folders of their own Nextcloud account. */
-  let own = $state(false);
+  /** The chosen folder that this one belongs to, if the person can upload into it. */
+  let destination = $state.raw<Destination>();
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
   let leaving = $state(false);
@@ -31,7 +31,7 @@
     const source = folder.path[0]?.id ?? folder.id;
     const under = new AbortController();
     if (session.config?.browser_upload_enabled) {
-      destinations(under.signal).then((found) => (own = found.destinations.some(({ folder }) => folder === source)), () => {});
+      destinations(under.signal).then((found) => (destination = found.destinations.find(({ folder }) => folder === source)), () => {});
     }
     if (!folder.path.length) sourceFolders(under.signal).then((found) => (several = found.length > 1), () => {});
     return () => under.abort();
@@ -50,7 +50,7 @@
   {#if folder?.source && folder.path.length && session.config?.source_management_enabled}
     <button class="quiet-action" type="button" aria-label={t.folders.leaveOut} title={t.folders.leaveOut} onclick={() => (leaving = true)}><Icon name="remove" /></button>
   {/if}
-  {#if folder && own}<UploadButton destination={{ library: folder.library, folder: folder.id, name: folder.name }} />{/if}
+  {#if folder && destination}<UploadButton destination={{ ...destination, folder: folder.id, name: folder.name }} />{/if}
 {/snippet}
 {#snippet inside()}
   {#if folder && (folder.path.length > 1 || folder.folders.length)}

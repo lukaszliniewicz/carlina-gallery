@@ -98,6 +98,38 @@ export const settingsTexts = {
     skippedOther: many('One other file', 'other files')
   },
 
+  /** What the gallery may do with the files in a folder on the server */
+  mayChange: {
+    title: 'What the gallery may do here',
+    look: 'Only look',
+    lookHelp: 'The gallery shows the photos and changes nothing in the folder.',
+    change: 'Change files too',
+    changeHelp: 'You can upload photos into this folder, move them to the trash and restore them.',
+    question: (folder: string) => `Let the gallery change files in “${folder}”?`,
+    means: (library: string, others: string) => [
+      `Everybody who may change photos in ${library} can upload some into this folder, also from a phone.`,
+      `Whoever manages ${library} can move every photo in the folder to the trash, also those that somebody else has put there.`,
+      'Photos in the trash go into a hidden folder in it, named “.carlina-trash”. They can be restored, and they need their space until the owner of the library deletes them for good.',
+      ...(others ? [`This folder is also shown in ${others}. What goes to the trash is gone there as well.`] : [])
+    ],
+    nextcloud: 'Does the folder belong to Nextcloud?',
+    nextcloudHelp:
+      'Then Nextcloud only sees changes after it has scanned the folder. A photo that was moved is a new file for it, without its shares and favourites, and what is deleted here is not in the trash of Nextcloud. If you connect your Nextcloud account instead and add the folder there, none of this happens.',
+    allow: 'Let it change files',
+    trying: 'The gallery is trying whether it can…',
+    on: 'The gallery may change files in this folder now.',
+    off: 'The gallery only looks now. What is in the trash of this folder stays there.',
+    problem: 'This could not be changed. Try again.',
+    problems: {
+      folder_away: 'The folder is not there at the moment. Perhaps its drive is not connected.',
+      folder_read_only: 'The gallery can only read this folder. Take away the “:ro” behind it in compose.override.yaml, run “docker compose up --detach” and try again.',
+      folder_not_permitted: 'The gallery runs as a user who may not change files in this folder. The instructions for installing it say how to give it another one.',
+      folder_disk_full: 'The disk with this folder is full.',
+      folder_drive_unsuitable: 'On this drive, the gallery cannot move a file without the risk of replacing another one. So it only looks.',
+      folder_changed: 'Something in the folder has just changed. Try again.'
+    } as Record<string, string>
+  },
+
   /** A walk through the folders of an account or of the server */
   picker: {
     folder: 'Folder',
