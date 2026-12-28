@@ -204,7 +204,8 @@ func probeAttestation(ctx context.Context, runtime providerRuntime, config Space
 		return &ProviderError{Code: "provider.attestation_mismatch", Retryable: false,
 			Err: ErrProviderUnavailable}
 	}
-	if runtime.config.Kind == search.ProviderOpenAIMultimodal {
+	// The vectors of a known model prove that it looks at the picture.
+	if _, known := Builtin(runtime.config.Kind); !known {
 		secondImage, err := contrastAttestationImagePNG()
 		if err != nil {
 			return &ProviderError{Code: "provider.capability_mismatch", Retryable: false,

@@ -60,6 +60,7 @@ func TestFingerprintsOfCopiesAreNearAndOfOtherPhotosAreNot(t *testing.T) {
 			"slightly stretched": scenery(int64(number), 531, 360),
 			"saved badly":        savedAgain(t, scenery(int64(number), 540, 360), 30),
 			"small and bad":      savedAgain(t, scenery(int64(number), 150, 100), 50),
+			"fewer than 32 rows": scenery(int64(number), 45, 30),
 		} {
 			if distance := bits.OnesCount64(original ^ Fingerprint(copied)); distance > near {
 				t.Errorf("photo %d, %s: %d bits differ", number, name, distance)
@@ -71,8 +72,13 @@ func TestFingerprintsOfCopiesAreNearAndOfOtherPhotosAreNot(t *testing.T) {
 			}
 		}
 	}
-	flat := image.NewNRGBA(image.Rect(0, 0, 3, 2))
-	if got := Fingerprint(flat); got != 0 {
-		t.Errorf("fingerprint of one colour = %x", got)
+	for _, size := range []image.Point{{X: 3, Y: 2}, {X: 30, Y: 20}, {X: 1, Y: 400}, {X: 48, Y: 32}} {
+		white := image.NewGray(image.Rectangle{Max: size})
+		for index := range white.Pix {
+			white.Pix[index] = 255
+		}
+		if got := Fingerprint(white); got != 0 {
+			t.Errorf("fingerprint of a white picture of %v = %x", size, got)
+		}
 	}
 }

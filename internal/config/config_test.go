@@ -176,7 +176,7 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "duration", values: map[string]string{"CARLINA_HTTP_READ_TIMEOUT": "soon"}, wantErr: "Go duration"},
 		{name: "log format", values: map[string]string{"CARLINA_LOG_FORMAT": "pretty"}, wantErr: "CARLINA_LOG_FORMAT"},
 		{name: "staging database", values: map[string]string{"CARLINA_ENVIRONMENT": "staging"}, wantErr: "CARLINA_DATABASE_URL"},
-		{name: "database max", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "0"}, wantErr: "MAX_CONNECTIONS"},
+		{name: "database max", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "2"}, wantErr: "MAX_CONNECTIONS"},
 		{name: "database minimum", values: map[string]string{"CARLINA_DATABASE_MIN_CONNECTIONS": "11"}, wantErr: "MIN_CONNECTIONS"},
 		{name: "database integer", values: map[string]string{"CARLINA_DATABASE_MAX_CONNECTIONS": "many"}, wantErr: "integer"},
 		{name: "original path", values: map[string]string{"CARLINA_MANAGED_ORIGINAL_DIRECTORY": "."}, wantErr: "ORIGINAL_DIRECTORY"},

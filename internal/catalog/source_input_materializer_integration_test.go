@@ -80,9 +80,19 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	if err := testsupport.SaveImportLimits(ctx, pool, size, size); err != nil {
 		t.Fatal(err)
 	}
+	// One that has begun is finished, also if the limit is lowered meanwhile.
+	if err := materializer.Admit(ctx, materializationJob.CurrentLease(), backendKey, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.SaveImportLimits(ctx, pool, size-1, size-1); err != nil {
+		t.Fatal(err)
+	}
 	result, err := materializer.Cache(ctx, materializationJob.CurrentLease(), request, io.NopCloser(bytes.NewReader(jpegBytes)))
 	if err != nil {
 		t.Fatalf("Cache(initial source materialization) = %+v, %v", result, err)
+	}
+	if err := testsupport.SaveImportLimits(ctx, pool, size, size); err != nil {
+		t.Fatal(err)
 	}
 	if publication.Calls() != 1 {
 		t.Fatalf("opaque source publication calls = %d, want 1", publication.Calls())

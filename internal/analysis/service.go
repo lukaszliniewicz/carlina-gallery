@@ -5,12 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 type imageAuthorizer interface {
@@ -50,7 +48,7 @@ func (s *service) Input(ctx context.Context, actor Actor, input InputRequest) (I
 
 // readImage returns the picture that a claim was given, if it is still the same
 // after it has been read. It returns ErrInputNotReady when the picture has to be
-// made again; the claim is then best released.
+// made again or cannot be read at the moment; the claim is then best released.
 func readImage(ctx context.Context, authority imageAuthorizer, pictures pictureStore, actor Actor, input InputRequest) (Image, error) {
 	ticket, err := authority.AuthorizeInput(ctx, actor, input)
 	if err != nil {
@@ -58,16 +56,13 @@ func readImage(ctx context.Context, authority imageAuthorizer, pictures pictureS
 	}
 	picture := ticket.Picture
 	delivery, err := pictures.OpenPreviewFile(ctx, picture)
-	if errors.Is(err, storage.ErrObjectNotFound) {
-		return Image{}, ErrInputNotReady
-	}
 	if err != nil {
-		return Image{}, fmt.Errorf("open the picture for an analysis: %w", err)
+		return Image{}, ErrInputNotReady
 	}
 	defer delivery.Reader.Close() //nolint:errcheck
 	body, err := io.ReadAll(io.LimitReader(delivery.Reader, picture.Bytes+1))
 	if err != nil {
-		return Image{}, fmt.Errorf("read the picture for an analysis: %w", err)
+		return Image{}, ErrInputNotReady
 	}
 	if digest := sha256.Sum256(body); hex.EncodeToString(digest[:]) != picture.SHA256 {
 		return Image{}, errors.New("the picture for an analysis is damaged")

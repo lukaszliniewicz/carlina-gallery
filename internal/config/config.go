@@ -300,8 +300,9 @@ func (cfg Config) Validate() error {
 	if cfg.AuthCookieSecure && cfg.PublicURL != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
 		return fmt.Errorf("CARLINA_AUTH_COOKIE_SECURE requires an https CARLINA_PUBLIC_URL")
 	}
-	if cfg.DatabaseMaxConns < 1 || cfg.DatabaseMaxConns > 100 {
-		return fmt.Errorf("CARLINA_DATABASE_MAX_CONNECTIONS must be between 1 and 100")
+	// A scan keeps one connection and asks for others now and then.
+	if cfg.DatabaseMaxConns < 3 || cfg.DatabaseMaxConns > 100 {
+		return fmt.Errorf("CARLINA_DATABASE_MAX_CONNECTIONS must be between 3 and 100")
 	}
 	if cfg.DatabaseMinConns < 0 || cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
 		return fmt.Errorf("CARLINA_DATABASE_MIN_CONNECTIONS must be between 0 and CARLINA_DATABASE_MAX_CONNECTIONS")

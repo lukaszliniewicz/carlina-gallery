@@ -139,13 +139,14 @@ func startGallery(t *testing.T, cfg config.Config) func() {
 		done <- app.Run(ctx, cfg, buildinfo.New("test", "none", "unknown"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 	t.Cleanup(cancel)
+	client := http.Client{Timeout: 5 * time.Second}
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(25 * time.Millisecond) {
 		select {
 		case err := <-done:
 			t.Fatalf("the server stopped: %v", err)
 		default:
 		}
-		response, err := http.Get("http://" + cfg.ListenAddress + "/api/v1/config/public")
+		response, err := client.Get("http://" + cfg.ListenAddress + "/api/v1/config/public")
 		if err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {

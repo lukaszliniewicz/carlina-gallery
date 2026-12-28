@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -270,7 +271,8 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		ID: remoteAuthority.target.DestinationID, Kind: DestinationKindNextcloudDAV,
 		LibraryID: libraryID, LibraryName: "Upload integration",
 	}}
-	spool, err := NewSpool(filepath.Join(t.TempDir(), "remote-spool"))
+	spoolDirectory := filepath.Join(t.TempDir(), "remote-spool")
+	spool, err := NewSpool(spoolDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +392,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	}
 
 	publicationState.stale = false
+	publication := remoteAuthority.publication
 	remoteAuthority.publication = source.NextcloudPublication{}
 	missingCarrierRequest := remoteRequest
 	missingCarrierRequest.IdempotencyKey = "remote-upload-missing-carrier"
@@ -410,6 +413,30 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	if missingCarrierState != StatePublishing || missingCarrierOutcome != "pending" || publicationState.calls != 4 {
 		t.Fatalf("missing conflict carrier wrote state=%q outcome=%q callbacks=%d; want publishing/pending/4",
 			missingCarrierState, missingCarrierOutcome, publicationState.calls)
+	}
+
+	// Nextcloud took the first upload, but the gallery could not record it. When
+	// the browser tries again, the file is gone, so nothing can finish it any more.
+	files := func() (number int) {
+		if err := filepath.WalkDir(spoolDirectory, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				number++
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return number
+	}
+	before := files()
+	remoteAuthority.publication, remoteAuthority.publishErr = publication, nil
+	remoteAuthority.reconcileErr = source.ErrChanged
+	gone, err := remoteService.Create(ctx, owner, remoteRequest, bytes.NewReader(firstBytes))
+	if !errors.Is(err, ErrConflict) || gone.UploadID != pending.UploadID || gone.State != StateConflict {
+		t.Fatalf("Create(remote gone) = %+v, %v", gone, err)
+	}
+	if after := files(); after != before-1 {
+		t.Fatalf("%d temporary files are left of %d", after, before)
 	}
 }
 
@@ -468,6 +495,9 @@ func (fake *nextcloudUploadAuthorityFake) ReconcileUploadedNextcloudObject(_ con
 	_ source.NextcloudUploadTarget, _ source.VerifiedNextcloudUploadObject, _ string,
 ) (source.NextcloudUploadReconcileResult, error) {
 	fake.reconcileCalls++
+	if errors.Is(fake.reconcileErr, source.ErrChanged) {
+		return source.NextcloudUploadReconcileResult{Publication: fake.publication}, fake.reconcileErr
+	}
 	return source.NextcloudUploadReconcileResult{}, fake.reconcileErr
 }
 

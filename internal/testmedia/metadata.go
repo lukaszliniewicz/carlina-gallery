@@ -17,8 +17,10 @@ type EXIFField struct {
 
 type (
 	Fractions [][2]uint32
-	Shorts    []uint16
-	Bytes     []uint8
+	// SignedFractions can be below zero.
+	SignedFractions [][2]int32
+	Shorts          []uint16
+	Bytes           []uint8
 	// UTF16 is how Windows writes text.
 	UTF16 string
 	// Undefined are bytes that mean something to one camera only.
@@ -57,6 +59,11 @@ func EXIF(signature string, photo, camera, place []EXIFField) []byte {
 				content = order.AppendUint32(order.AppendUint32(content, fraction[0]), fraction[1])
 			}
 			return 5, uint32(len(value)), content
+		case SignedFractions:
+			for _, fraction := range value {
+				content = order.AppendUint32(order.AppendUint32(content, uint32(fraction[0])), uint32(fraction[1]))
+			}
+			return 10, uint32(len(value)), content
 		case UTF16:
 			for _, unit := range utf16.Encode([]rune(value + "\x00")) {
 				content = binary.LittleEndian.AppendUint16(content, unit)

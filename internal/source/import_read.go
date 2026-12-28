@@ -166,25 +166,26 @@ func (coordinator *Coordinator) OpenSourceInput(ctx context.Context, lease jobs.
 }
 
 func (coordinator *Coordinator) openImportTarget(ctx context.Context, lease jobs.Lease, target importTarget) (MaterializationOriginal, error) {
-	largest, err := coordinator.largestFile(ctx)
-	if err != nil {
-		return MaterializationOriginal{}, err
-	}
-	if target.Bytes > largest {
-		return MaterializationOriginal{}, ErrTooLarge
-	}
-	if target.Bytes < 1 || !validMaterializationETag(target.ETag) || !materializableMediaType(target.MediaType) {
-		return MaterializationOriginal{}, &ImportFault{Code: FailedUnreadable, cause: ErrConflict}
-	}
-	if coordinator.sourceInputAdmission != nil {
-		if err := coordinator.sourceInputAdmission.Admit(ctx, lease, target.BackendKey, target.Bytes); err != nil {
-			return MaterializationOriginal{}, err
-		}
-	}
+	// A failure is recorded for the version of the file that comes with it.
 	original := MaterializationOriginal{
 		MaterializationID: target.MaterializationID, SourceObjectID: target.SourceObjectID,
 		AssetID: target.AssetID, LibraryID: target.LibraryID, BackendKey: target.BackendKey,
 		Name: target.Name, MediaType: target.MediaType, Version: target.Version, ETag: target.ETag, Bytes: target.Bytes,
+	}
+	largest, err := coordinator.largestFile(ctx)
+	if err != nil {
+		return original, err
+	}
+	if target.Bytes > largest {
+		return original, ErrTooLarge
+	}
+	if target.Bytes < 1 || !validMaterializationETag(target.ETag) || !materializableMediaType(target.MediaType) {
+		return original, &ImportFault{Code: FailedUnreadable, cause: ErrConflict}
+	}
+	if coordinator.sourceInputAdmission != nil {
+		if err := coordinator.sourceInputAdmission.Admit(ctx, lease, target.BackendKey, target.Bytes); err != nil {
+			return original, err
+		}
 	}
 	if target.Kind == "local_readonly" {
 		file, err := coordinator.localRoots.openFile(target.RootReference, target.FolderPath, target.Path, target.ETag)

@@ -32,14 +32,19 @@ func (worker *MediaWorker) reserveRenderMemory(ctx context.Context, bytes int64)
 	return worker.reserveDecode(ctx, bytes)
 }
 
+// inspectionMemory is what one inspection reserves.
+func (worker *MediaWorker) inspectionMemory() int64 {
+	if worker.options.MaximumConcurrentJobs >= 2 {
+		return inspectionDecodeReservationBytes
+	}
+	return worker.options.MaximumDecodeBytes
+}
+
 func (worker *MediaWorker) reserveInspectionDecode(ctx context.Context) (release func(), resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.MediaAdmission)
 	defer func() { finish(observability.OutcomeForError(resultErr)) }()
 
-	bytes := worker.options.MaximumDecodeBytes
-	if worker.options.MaximumConcurrentJobs >= 2 {
-		bytes = inspectionDecodeReservationBytes
-	}
+	bytes := worker.inspectionMemory()
 	if worker.inspectionBudget == nil {
 		return nil, fmt.Errorf("media inspection decode budget is not configured")
 	}

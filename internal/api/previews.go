@@ -26,7 +26,7 @@ type PreviewSettings interface {
 	Status(context.Context) (previews.Status, error)
 	SaveLargeInAdvance(context.Context, settings.Actor, bool) error
 	MakeAllAgain(context.Context, settings.Actor) error
-	RetryFailed(context.Context) error
+	RetryFailed(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
 }
 
@@ -130,8 +130,8 @@ func registerPreviewRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writePreviewChange(writer, request, dependencies, err)
 	})
 	mux.HandleFunc("POST "+settingsPath+"/retry", func(writer http.ResponseWriter, request *http.Request) {
-		if _, ok := previewAdministrator(writer, request, dependencies); ok {
-			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.RetryFailed(request.Context()))
+		if actor, ok := previewAdministrator(writer, request, dependencies); ok {
+			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.RetryFailed(request.Context(), actor))
 		}
 	})
 	mux.HandleFunc("POST "+settingsPath+"/remake", func(writer http.ResponseWriter, request *http.Request) {

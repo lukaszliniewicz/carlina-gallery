@@ -379,7 +379,11 @@ func findRestoredObject(ctx context.Context, client davMutationClient, credentia
 		}
 		for _, entry := range entries {
 			if entry.FileID == request.FileID && !entry.IsCollection {
-				return client.StatDAVObject(ctx, user, login, password, nextcloud.DAVObjectStatRequest{Path: entry.Path})
+				stat, err := client.StatDAVObject(ctx, user, login, password, nextcloud.DAVObjectStatRequest{Path: entry.Path})
+				if err == nil && stat.FileID != request.FileID {
+					err = errors.New("the restored file has moved on since it was listed")
+				}
+				return stat, err
 			}
 		}
 	}

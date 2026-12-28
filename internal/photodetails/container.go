@@ -116,7 +116,7 @@ func readCR3(file io.ReaderAt, size int64) (exif exifFields, xmp []byte) {
 // end. The name of a box with a longer one includes it.
 func eachBox(file io.ReaderAt, start, end int64, use func(name string, start, end int64)) {
 	for range maximumBoxes {
-		header := make([]byte, 24)
+		header := make([]byte, 16)
 		if read, _ := file.ReadAt(header, start); read < 8 {
 			return
 		}
@@ -126,8 +126,13 @@ func eachBox(file io.ReaderAt, start, end int64, use func(name string, start, en
 			length = end - start
 		case length == 1:
 			length, content = int64(binary.BigEndian.Uint64(header[8:])), start+16
-		case name == "uuid":
-			name, content = string(header[4:24]), start+24
+		}
+		if name == "uuid" {
+			kind := make([]byte, 16)
+			if _, err := file.ReadAt(kind, content); err != nil {
+				return
+			}
+			name, content = name+string(kind), content+16
 		}
 		if length < content-start || length > end-start {
 			return

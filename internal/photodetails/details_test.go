@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -63,6 +65,16 @@ func box(name string, contents ...[]byte) []byte {
 	return append(append(binary.BigEndian.AppendUint32(nil, uint32(8+len(content))), name...), content...)
 }
 
+// longBox has the size in the place for boxes above 4 GB.
+func longBox(name string, content []byte) []byte {
+	return append(binary.BigEndian.AppendUint64(append(binary.BigEndian.AppendUint32(nil, 1), name...), uint64(16+len(content))), content...)
+}
+
+// lastBox has no size, because it goes on until the end of the file.
+func lastBox(name string, content []byte) []byte {
+	return append(append(make([]byte, 4), name...), content...)
+}
+
 // Every camera writes the same fields into a file of its own kind.
 func TestReadFile(t *testing.T) {
 	const signatureJPEG = "\xff\xd8\xff\xda"
@@ -78,13 +90,12 @@ func TestReadFile(t *testing.T) {
 	binary.BigEndian.PutUint32(raf[84:], uint32(len(raf)))
 	panasonic := testmedia.EXIF("IIU\x00", []testmedia.EXIFField{{Tag: tagPanasonicJPEG, Value: testmedia.Undefined(jpeg)}}, nil, nil)
 	only := func(fields []testmedia.EXIFField) []byte { return testmedia.EXIF("II*\x00", fields, nil, nil) }
-	canon := bytes.Join([][]byte{
-		box("ftyp", []byte("crx "), make([]byte, 16)),
-		box("moov", box("free"), box("uuid", []byte("\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48"),
-			box("CNCV", make([]byte, 30)), box("CMT1", only(photo)), box("CMT2", only(camera)), box("CMT4", only(place)))),
-		box("uuid", []byte("\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac"), edited),
-		box("mdat", make([]byte, 100)),
-	}, nil)
+	fromCamera := bytes.Join([][]byte{[]byte("\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48"),
+		box("CNCV", make([]byte, 30)), box("CMT1", only(photo)), box("CMT2", only(camera)), box("CMT4", only(place))}, nil)
+	fromEditor := append([]byte("\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac"), edited...)
+	canon := func(boxes ...[]byte) []byte {
+		return append(box("ftyp", []byte("crx "), make([]byte, 16)), bytes.Join(boxes, nil)...)
+	}
 
 	for name, test := range map[string]struct {
 		file []byte
@@ -94,12 +105,13 @@ func TestReadFile(t *testing.T) {
 		"TIFF, big end first":    {testmedia.EXIF("MM\x00*", photo, camera, place), fromEXIF()},
 		"with XMP": {testmedia.EXIF("II*\x00", append(photo[:len(photo):len(photo)],
 			testmedia.EXIFField{Tag: tagXMP, Value: testmedia.Undefined(edited)}), camera, place), withEdit},
-		"Olympus":   {testmedia.EXIF("IIRO", photo, camera, place), fromEXIF()},
-		"Panasonic": {panasonic, withTitle},
-		"Fujifilm":  {append(raf, jpeg...), withTitle},
-		"Canon":     {canon, withEdit},
-		"unknown":   {bytes.Repeat([]byte("photo "), 30), Details{}},
-		"short":     {exif[:60], Details{}},
+		"Olympus":                      {testmedia.EXIF("IIRO", photo, camera, place), fromEXIF()},
+		"Panasonic":                    {panasonic, withTitle},
+		"Fujifilm":                     {append(raf, jpeg...), withTitle},
+		"Canon":                        {canon(box("moov", box("free"), box("uuid", fromCamera)), box("uuid", fromEditor), box("mdat", make([]byte, 100))), withEdit},
+		"Canon, sizes in other places": {canon(box("moov", longBox("uuid", fromCamera)), lastBox("uuid", fromEditor)), withEdit},
+		"unknown":                      {bytes.Repeat([]byte("photo "), 30), Details{}},
+		"short":                        {exif[:60], Details{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertDetails(t, ReadFile(bytes.NewReader(test.file), int64(len(test.file))), test.want)
@@ -149,6 +161,9 @@ boats &amp; a bridge</rdf:li></rdf:Alt></dc:description>
 		"no signal for the place": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, []testmedia.EXIFField{
 			{Tag: tagLatitudeRef, Value: "N"}, {Tag: tagLatitude, Value: testmedia.Fractions{{0, 1}, {0, 1}, {0, 1}}},
 			{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{0, 1}, {0, 1}, {0, 1}}}})}, Details{}},
+		"a place with a minus in it": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, []testmedia.EXIFField{
+			{Tag: tagLatitudeRef, Value: "N"}, {Tag: tagLatitude, Value: testmedia.SignedFractions{{48, 1}, {-1, 1}, {0, 1}}},
+			{Tag: tagLongitudeRef, Value: "E"}, {Tag: tagLongitude, Value: testmedia.Fractions{{9, 1}, {0, 1}, {0, 1}}}})}, Details{}},
 		"older fields for the exposure": {Blocks{EXIF: testmedia.EXIF("II*\x00", nil, []testmedia.EXIFField{
 			{Tag: tagShutterSpeed, Value: testmedia.Fractions{{3, 1}}}, {Tag: tagApertureAPEX, Value: testmedia.Fractions{{2, 1}}},
 			{Tag: tagISO, Value: uint16(65535)}, {Tag: tagHighISO, Value: uint32(102400)}}, nil)},
@@ -156,6 +171,31 @@ boats &amp; a bridge</rdf:li></rdf:Alt></dc:description>
 		"damaged XMP": {Blocks{XMP: packet(`<rdf:Description rdf:about="" xmp:Rating="3"><dc:title>Cut o`)}, Details{Rating: new(3)}},
 	} {
 		t.Run(name, func(t *testing.T) { assertDetails(t, Read(test.blocks), test.want) })
+	}
+}
+
+// EXIF 3 measures from the ellipsoid with 0 and 1, and from the sea with 2 and 3.
+func TestReadAltitude(t *testing.T) {
+	for reference, want := range []*float64{new(2.5), new(-2.5), new(2.5), new(-2.5), nil} {
+		fields := append(slices.Clone(place[:4]), testmedia.EXIFField{Tag: tagAltitudeRef, Value: uint8(reference)}, place[5])
+		details := Read(Blocks{EXIF: testmedia.EXIF("II*\x00", nil, nil, fields)})
+		assertDetails(t, details, Details{Location: &Location{Latitude: 48.5, Longitude: -9.25, AltitudeM: want}})
+	}
+}
+
+// Every property can have a name of its own with a long address in front of it.
+func TestReadManyNames(t *testing.T) {
+	var attributes strings.Builder
+	for number := range 20_000 {
+		fmt.Fprintf(&attributes, ` long:a%d="1"`, number)
+	}
+	block := packet(`<rdf:Description xmlns:long="` + strings.Repeat("x", 500_000) + `"` + attributes.String() + ` xmp:Rating="3"/>`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	assertDetails(t, Read(Blocks{XMP: block}), Details{Rating: new(3)})
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; used > 200<<20 {
+		t.Errorf("reading a block of %d bytes took %d MB", len(block), used>>20)
 	}
 }
 

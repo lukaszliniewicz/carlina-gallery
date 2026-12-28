@@ -196,8 +196,7 @@ func (catalog *BrowserCatalog) DownloadOptions(ctx context.Context, userID, asse
 
 // currentOriginalAuthorizationSQL contains the shared current-revision,
 // membership, and source-authority check for original metadata and byte
-// delivery. The locks prevent a concurrent row mutation from interleaving with
-// either authorization projection within this statement.
+// delivery. One statement sees one state of the database, so it needs no locks.
 func currentOriginalAuthorizationSQL(revisionBound bool) string {
 	revisionConstraint := ""
 	if revisionBound {
@@ -223,9 +222,7 @@ func currentOriginalAuthorizationSQL(revisionBound bool) string {
 		  AND revision.state = 'ready' AND current_revision_blob.state = 'available'
 		  AND current_revision_blob.purpose IN ('original', 'cache', 'source')
 		  AND store.state IN ('active', 'read_only')
-		  AND ` + access.CurrentAssetSourceVisibilitySQL + revisionConstraint + `
-		FOR SHARE OF asset, revision, current_revision_blob, library, store, membership, gallery_user
-`
+		  AND ` + access.CurrentAssetSourceVisibilitySQL + revisionConstraint
 }
 
 func (catalog *BrowserCatalog) openAuthorized(ctx context.Context, requested ByteRange, original bool,

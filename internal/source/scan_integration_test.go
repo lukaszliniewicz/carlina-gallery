@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -564,6 +566,102 @@ func TestAnUploadIntoAFolderThatCannotBeRead(t *testing.T) {
 	g.wantIdentities(t, "after deleting it", map[string]string{})
 }
 
+// An import finds out that a file is not as expected while a scan lists its folder. What
+// the scan reads can be from before that.
+func TestARequestForAnotherLookDuringAListing(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:folder/a.jpg", "a", 0)
+	g.scan(t)
+	g.save(t, "cloud:folder/b.jpg", "b", 1)
+	listed := 0
+	g.cloud.Fault = func(request, name string) error {
+		if request == "list" && name == cloudFolder+"/folder" {
+			if listed++; listed == 1 {
+				g.exec(t, `UPDATE carlina.source_folders SET listed_etag = `+sourcemutation.LookAgainSQL+` WHERE path = '`+name+`'`)
+				g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()`)
+			}
+		}
+		return nil
+	}
+	g.scan(t)
+	g.scan(t)
+	if listed != 2 {
+		t.Fatalf("the folder was listed %d times, want 2", listed)
+	}
+}
+
+// A file that is being copied is empty for a moment, for example.
+func TestAPhotoThatIsThereButCannotBeReadIsNotGone(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		g.save(t, where+"folder/a.jpg", "a", 0)
+		g.save(t, where+"folder/b.jpg", "b", 1)
+		g.scan(t)
+		first := g.identities(t)
+		// The scan before did not find it.
+		g.exec(t, `UPDATE carlina.source_objects SET absent_since = clock_timestamp() - interval '1 hour' WHERE name = 'a.jpg'`)
+		if where != "" {
+			g.cloud.Put(cloudFolder+"/folder/a.jpg", nil, photoTime)
+		} else if err := os.Truncate(filepath.Join(g.folder, "folder", "a.jpg"), 0); err != nil {
+			t.Fatal(err)
+		}
+		g.scan(t)
+		g.wantIdentities(t, "while it is empty", first)
+		g.save(t, where+"folder/a.jpg", "a", 0)
+		g.scan(t)
+		g.wantIdentities(t, "when it can be read again", first)
+		g.remove(t, where+"folder/a.jpg")
+		g.scan(t)
+		delete(first, where+"folder/a.jpg")
+		g.wantIdentities(t, "after deleting it", first)
+	})
+}
+
+func TestAnUploadThatNoScanCanRead(t *testing.T) {
+	for _, unread := range []string{"/folder/new.jpg", "/folder"} {
+		t.Run(unread, func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:folder/new.jpg", "new", 0)
+			g.recordUpload(t, "/folder", "new.jpg")
+			first := g.identities(t)
+			g.cloud.Unreadable = func(name string) bool { return name == cloudFolder+unread }
+			g.scan(t)
+			g.scan(t)
+			g.wantIdentities(t, "while it cannot be read", first)
+			g.cloud.Unreadable = nil
+			g.exec(t, `UPDATE carlina.source_bindings SET full_check_at = NULL`)
+			g.scan(t)
+			g.wantIdentities(t, "when it can be read again", first)
+			g.remove(t, "cloud:folder/new.jpg")
+			g.scan(t)
+			g.wantIdentities(t, "after deleting it", map[string]string{})
+		})
+	}
+}
+
+// All photos on a drive got another description, so none of them is as it was. The
+// gallery cannot tell that from another drive, but a person can.
+func TestADriveOnWhichEverythingWasEdited(t *testing.T) {
+	g := newGallery(t)
+	g.cloud.Mount(cloudFolder)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.work(t)
+	first := g.identities(t)
+	g.save(t, "cloud:a.jpg", "a with a description", 1)
+	g.scan(t)
+	g.wantUnavailable(t, g.nextcloud, "other_folder")
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+		ConnectorAccountID: g.account, LibraryID: g.library, RootPath: cloudFolder}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.wantAvailable(t, g.nextcloud)
+	g.wantIdentities(t, "connected again", first)
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a with a description"})
+}
+
 // Nobody has seen the photo in its folder, and nobody can look there any more.
 func TestAnUploadWhoseFolderIsDeleted(t *testing.T) {
 	g := newGallery(t)
@@ -657,6 +755,8 @@ func TestASlowScanHoldsUpNothingElse(t *testing.T) {
 	g.save(t, "cloud:folder/b.jpg", "b", 0)
 	g.save(t, "c.jpg", "c", 0)
 	arrived, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
 	g.cloud.Fault = func(request, path string) error {
 		if request == "list" && path == cloudFolder+"/folder" {
 			close(arrived)
@@ -664,7 +764,7 @@ func TestASlowScanHoldsUpNothingElse(t *testing.T) {
 		}
 		return nil
 	}
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() { done <- g.sources.RunScans(t.Context(), time.Millisecond, true, io.Discard) }()
 	<-arrived
 	for g.status(t, g.server).CheckedAt == nil {
@@ -676,14 +776,17 @@ func TestASlowScanHoldsUpNothingElse(t *testing.T) {
 	g.fetch(t)
 	g.read(t)
 	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a", "c.jpg": "c"})
-	// A second worker leaves the source to the first one.
-	second, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	// A second worker leaves the source to the first one, and does not ask for it all
+	// the time.
+	second, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	g.cloud.Requests()
-	if err := g.sources.RunScans(second, time.Millisecond, false, io.Discard); err != nil || len(g.cloud.Requests()) != 0 {
-		t.Fatalf("a second worker scanned the same source, %v", err)
+	var complaints strings.Builder
+	if err := g.sources.RunScans(second, time.Millisecond, true, &complaints); err != nil || second.Err() != nil ||
+		len(g.cloud.Requests()) != 0 || complaints.Len() > 0 {
+		t.Fatalf("a second worker scanned the same source: %v, %v %s", err, second.Err(), &complaints)
 	}
-	close(goOn)
+	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

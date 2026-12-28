@@ -25,13 +25,13 @@ Early milestone overview (1–28; migration files are the authoritative full set
 7. revision-pinned, leased Nextcloud source scans and the reconciled DAV
    object inventory used to resume bounded crawls and invalidate lost access
    (scans replaced by `carlina.source_folders`, which knows every folder and
-   what is still to be looked at, in 128);
+   what is still to be looked at, in 133);
 8. stable source-to-asset identities and idempotent ETag/length/media-pinned
    source materializations that bind cache blobs, catalog revisions, and
    inspection jobs to fenced durable work;
 9. per-grant due times and generations that bind durable scheduled
    reconciliation jobs to one resumable source scan across worker retries
-   (removed in 128).
+   (removed in 133).
 10. immutable derivative policies and a revision/focal-pinned JPEG XL, AVIF,
     and JPEG artifact catalog with bounded backfill jobs (replaced by
     `carlina.previews` and removed in 120 to 122).
@@ -40,12 +40,12 @@ Early milestone overview (1–28; migration files are the authoritative full set
     non-secret embedding provider profiles; immutable coordinate spaces;
     replaceable revision-pinned library runs; fenced work items; pgvector
     values; and one atomic active-run binding per library (the runs, their items
-    and bindings were replaced by `carlina.photo_vectors` in 127).
+    and bindings were replaced by `carlina.photo_vectors` in 136).
 12. immutable source-selection definitions, binding-scoped activation history,
     and DAV compatibility bindings whose IDs equal their source grants.
 13. generic source-binding authority, scheduling, immutable provenance, and
     root fingerprints; runtime availability fencing for local bindings
-    (replaced by `unavailable_since` in 128 and removed in 129);
+    (replaced by `unavailable_since` in 133 and removed in 134);
     nullable DAV provenance for local scan/object/asset rows; provider-shape
     and generic selection snapshot fences for `local_readonly`.
 14. database-authoritative immutable runtime-configuration revisions, bounded

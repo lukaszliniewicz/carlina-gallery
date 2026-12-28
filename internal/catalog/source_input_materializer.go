@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -43,13 +41,6 @@ func (materializer *SourceInputMaterializer) reserve(ctx context.Context, lease 
 	backendKey string, bytes int64) (SourceInputReservation, error) {
 	if backendKey != materializer.store.BackendKey() {
 		return SourceInputReservation{}, ErrStoreMismatch
-	}
-	limits, err := importsettings.New(settings.NewRecords(materializer.repository.pool)).Limits(ctx)
-	if err != nil {
-		return SourceInputReservation{}, err
-	}
-	if bytes < 1 || bytes > limits.LargestFileBytes {
-		return SourceInputReservation{}, storage.ErrObjectTooLarge
 	}
 	if err := materializer.repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		return SourceInputReservation{}, err

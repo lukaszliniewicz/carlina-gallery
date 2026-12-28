@@ -3,8 +3,11 @@ package previews
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 const (
@@ -18,7 +21,7 @@ const (
 	// library would take seconds, every time the page refreshes its number.
 	permissionCheckLimit = 5000
 	// cleanUpBatch is how many files or jobs one transaction removes.
-	cleanUpBatch = 500
+	cleanUpBatch = 100
 )
 
 // incomplete selects active photos that lack a picture they should have. $1 is
@@ -151,17 +154,23 @@ const waitingPhotos = `
 
 // RetryFailed gives every photo whose previews could not be made another chance.
 // A job whose photo is gone in the meantime ends when it runs.
-func (repository *Repository) RetryFailed(ctx context.Context) error {
-	_, err := repository.pool.Exec(ctx, `
-		UPDATE carlina.jobs
-		SET state = 'queued', priority = $1, available_at = now(), failure_count = 0, finished_at = NULL,
-			cancel_requested_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = now()
-		WHERE job_id IN (
-			SELECT job_id FROM carlina.jobs
-			WHERE state = 'dead' AND kind = '`+JobKind+`' AND idempotency_key IS NOT NULL
-			-- The same order as in a request, so that the two cannot block each other.
-			ORDER BY idempotency_key FOR UPDATE
-		)`, priorityRest)
+func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Actor) error {
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := settings.RequireAdministrator(ctx, transaction, actor); err != nil {
+			return err
+		}
+		_, err := transaction.Exec(ctx, `
+			UPDATE carlina.jobs
+			SET state = 'queued', priority = $1, available_at = now(), failure_count = 0, finished_at = NULL,
+				cancel_requested_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = now()
+			WHERE job_id IN (
+				SELECT job_id FROM carlina.jobs
+				WHERE state = 'dead' AND kind = '`+JobKind+`' AND idempotency_key IS NOT NULL
+				-- The same order as in a request, so that the two cannot block each other.
+				ORDER BY idempotency_key FOR UPDATE
+			)`, priorityRest)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("retry failed previews: %w", err)
 	}
@@ -171,35 +180,34 @@ func (repository *Repository) RetryFailed(ctx context.Context) error {
 // CleanUp removes files that nothing refers to any more once they are due, and
 // finished jobs after a day. deleteFile returns no error for a file that is
 // already gone. Files that cannot be deleted stay on the list for another hour.
-func (repository *Repository) CleanUp(ctx context.Context, deleteFile func(ctx context.Context, storeKey, objectKey string) error) error {
+//
+// It stops at the end of its time and reports whether it was done by then. After
+// all previews were made again, hundreds of thousands of files are due at once.
+func (repository *Repository) CleanUp(
+	ctx context.Context, end time.Time, deleteFile func(ctx context.Context, storeKey, objectKey string) error,
+) (complete bool, err error) {
 	var postponed int
-	for {
-		seen, failed, err := repository.deleteFiles(ctx, deleteFile)
-		if err != nil {
-			return fmt.Errorf("delete preview files: %w", err)
+	for deleted := cleanUpBatch; deleted == cleanUpBatch && time.Now().Before(end); {
+		var failed int
+		if deleted, failed, err = repository.deleteFiles(ctx, end, deleteFile); err != nil {
+			return false, fmt.Errorf("delete preview files: %w", err)
 		}
 		postponed += failed
-		if seen < cleanUpBatch {
-			break
+	}
+	for deleted := cleanUpBatch; deleted == cleanUpBatch && time.Now().Before(end); {
+		if deleted, err = repository.deleteJobs(ctx); err != nil {
+			return false, fmt.Errorf("delete finished preview jobs: %w", err)
 		}
 	}
-	for {
-		deleted, err := repository.deleteJobs(ctx)
-		if err != nil {
-			return fmt.Errorf("delete finished preview jobs: %w", err)
-		}
-		if deleted < cleanUpBatch {
-			break
-		}
-	}
+	complete = time.Now().Before(end)
 	if postponed > 0 {
-		return fmt.Errorf("%d preview files could not be deleted", postponed)
+		return complete, fmt.Errorf("%d preview files could not be deleted", postponed)
 	}
-	return nil
+	return complete, nil
 }
 
 func (repository *Repository) deleteFiles(
-	ctx context.Context, deleteFile func(ctx context.Context, storeKey, objectKey string) error,
+	ctx context.Context, end time.Time, deleteFile func(ctx context.Context, storeKey, objectKey string) error,
 ) (seen, failed int, err error) {
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		type file struct{ StoreID, StoreKey, ObjectKey string }
@@ -217,8 +225,11 @@ func (repository *Repository) deleteFiles(
 		if err != nil {
 			return err
 		}
-		seen = len(files)
 		for _, due := range files {
+			if seen > 0 && time.Now().After(end) {
+				break
+			}
+			seen++
 			statement := `DELETE FROM carlina.preview_files_to_delete WHERE store_id = $1::uuid AND object_key = $2`
 			if err := deleteFile(ctx, due.StoreKey, due.ObjectKey); err != nil {
 				failed++

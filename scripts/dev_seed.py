@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import struct
@@ -152,12 +153,13 @@ def seed(scope: Scope) -> None:
         client.logout()
 
 
-# Every invented photo gets the pictures of an uploaded pattern of the same shape.
+# Every invented photo gets the pictures of an uploaded pattern of the same shape. The
+# checksums make sure that these are the patterns, and not photos with such a name.
 BORROW_PICTURES = """
 WITH pattern AS (
     SELECT preview.*, row_number() OVER (alike ORDER BY preview_id) AS place, count(*) OVER alike AS total
     FROM carlina.previews AS preview JOIN carlina.asset_revisions AS revision USING (revision_id)
-    WHERE source_filename LIKE 'dev-pattern-%'
+    WHERE revision.sha256 IN (PATTERNS)
     WINDOW alike AS (PARTITION BY size, preview.height > preview.width)
 )
 UPDATE carlina.previews AS preview
@@ -169,6 +171,11 @@ WHERE revision.revision_id = preview.revision_id AND revision.inspection_version
     AND pattern.place = 1 + abs(hashtext(preview.asset_id::text)) % pattern.total
 RETURNING preview.preview_id, pattern.preview_id
 """
+
+
+def borrow_pictures() -> str:
+    checksums = (hashlib.sha256(fixture_png(index)).hexdigest() for index in range(FIXTURE_COUNT))
+    return BORROW_PICTURES.replace("PATTERNS", ", ".join(f"'{checksum}'" for checksum in checksums))
 
 
 def link_pictures(pairs: Iterable[bytes], archive: IO[bytes]) -> int:
@@ -211,7 +218,7 @@ def add_library(scope: Scope, photos: int) -> None:
         raise DevError(f"The library could not be written; it may be there already. See {log}.")
     with (
         subprocess.Popen(
-            scope.compose_command(*psql, "-c", BORROW_PICTURES),
+            scope.compose_command(*psql, "-c", borrow_pictures()),
             cwd=scope.root,
             env=scope.env,
             stdin=subprocess.DEVNULL,

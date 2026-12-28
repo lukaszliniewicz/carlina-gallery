@@ -716,7 +716,7 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 		var err error
 		publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
 		if err != nil {
-			return NextcloudUploadReconcileResult{}, err
+			return NextcloudUploadReconcileResult{Publication: publication}, err
 		}
 	}
 	return database.Retry(ctx, func() (NextcloudUploadReconcileResult, error) {
@@ -727,7 +727,8 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 // confirmEarlierNextcloudUpload supports only a retry hand-off whose
 // process-local publication has been lost. It reauthorizes the exact opaque
 // destination and asks the server of the account whether the file is still the
-// one that was uploaded. That can be long ago, and at another address.
+// one that was uploaded. That can be long ago, and at another address. With
+// ErrChanged it returns the publication as well, because the server has said so.
 func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Context, session identity.Session,
 	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject,
 ) (NextcloudPublication, error) {
@@ -761,14 +762,14 @@ func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Contex
 	stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword,
 		nextcloud.DAVObjectStatRequest{Path: target.FinalPath})
 	if errors.Is(err, nextcloud.ErrDAVNotFound) {
-		return NextcloudPublication{}, ErrChanged
+		return NextcloudPublication{binding: binding}, ErrChanged
 	}
 	if err != nil {
 		return NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
 	}
 	// Some uploads only learn the ETag.
 	if stat.ETag != object.ETag || stat.Bytes != object.Bytes || object.FileID != "" && stat.FileID != object.FileID {
-		return NextcloudPublication{}, ErrChanged
+		return NextcloudPublication{binding: binding}, ErrChanged
 	}
 	return NextcloudPublication{binding: binding}, nil
 }

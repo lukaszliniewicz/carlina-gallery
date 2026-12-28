@@ -170,8 +170,11 @@ func classifyRenderCommandFailure(ctx context.Context, err error, output []byte)
 	if errors.As(err, &executableError) {
 		return renderFailure("media.tool_unavailable", "preview tool is unavailable", true)
 	}
+	if diskFull.Match(output) {
+		return renderFailure("media.temporary_storage", "there is no disk space left for temporary files", true)
+	}
 	if outOfResources(err, output) {
-		return renderFailure(CodeToolResources, "an image tool ran out of memory or disk space", true)
+		return renderFailure(CodeToolResources, "an image tool ran out of memory", true)
 	}
 	return renderFailure("media.preview_encode", "preview could not be encoded", true)
 }

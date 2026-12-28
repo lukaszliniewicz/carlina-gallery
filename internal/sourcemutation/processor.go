@@ -130,7 +130,11 @@ func (p *Processor) ProcessSourceMutation(ctx context.Context, job jobs.Job) err
 		return err
 	}
 	if reconcile && req.Disconnected {
-		return p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
+		err = p.giveUpNextcloudMutation(ctx, job, id, NextcloudMutationExecution{})
+		if errors.Is(err, ErrRemoteTruthUncertain) {
+			return p.deferNextcloudReconciliation(ctx, job, id)
+		}
+		return err
 	}
 	var execution NextcloudMutationExecution
 	started := reconcile
@@ -535,11 +539,12 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	// Without the account there is no answer, and none to publish.
 	if execution.Publication != nil {
 		if err = execution.Publication.Publish(ctx, tx); err != nil {
 			return fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
 		}
+	} else if err = lockDisconnectedAccount(ctx, tx, id); err != nil {
+		return err
 	}
 	if err = lockNextcloudTerminalBinding(ctx, tx, id); err != nil {
 		return err
@@ -575,10 +580,15 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 	return tx.Commit(ctx)
 }
 
+// LookAgainSQL is what somebody writes as the listed_etag of a folder that has to be
+// listed again. No folder has such an ETag. A listing that began before that sees that
+// it is another value than at its beginning, so it does not count.
+const LookAgainSQL = `('again ' || gen_random_uuid())`
+
 func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID, assetID string) error {
 	for _, statement := range []string{
 		`UPDATE carlina.source_objects AS object SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND object.source_object_id=target.source_object_id`,
-		`UPDATE carlina.source_folders AS folder SET listed_etag=NULL FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
+		`UPDATE carlina.source_folders AS folder SET listed_etag=` + LookAgainSQL + ` FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
 		`UPDATE carlina.source_bindings AS binding SET next_scan_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND binding.source_binding_id=target.source_binding_id`,
 	} {
 		if _, err := tx.Exec(ctx, statement, mutationID); err != nil {
@@ -593,6 +603,23 @@ func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID, assetID strin
 // completion from deadlocking a binding-first source scan/revocation. Missing
 // private target facts are an ordinary stale mutation, not a query detail that
 // may escape the worker boundary.
+// lockDisconnectedAccount makes sure that there is still nobody who could ask
+// Nextcloud. If the account is connected again, a later look finds the answer.
+func lockDisconnectedAccount(ctx context.Context, tx pgx.Tx, mutationID string) error {
+	var disconnected bool
+	err := tx.QueryRow(ctx, `
+		SELECT account.state = 'revoked' FROM carlina.connector_accounts AS account
+		JOIN carlina.nextcloud_mutation_targets AS target USING (connector_account_id)
+		WHERE target.mutation_id = $1::uuid FOR SHARE OF account`, mutationID).Scan(&disconnected)
+	if err != nil {
+		return fmt.Errorf("read the account of a mutation: %w", err)
+	}
+	if !disconnected {
+		return ErrRemoteTruthUncertain
+	}
+	return nil
+}
+
 func lockNextcloudTerminalBinding(ctx context.Context, tx pgx.Tx, mutationID string) error {
 	var bindingID string
 	if err := tx.QueryRow(ctx, `SELECT source_binding_id::text FROM carlina.nextcloud_mutation_targets WHERE mutation_id=$1::uuid`, mutationID).Scan(&bindingID); err != nil {
@@ -988,6 +1015,11 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 	if i.operation == Restore {
 		objectState = "trashed"
 		assetState = Trashed
+		// Perhaps the file is back all the same. A scan that has found it since then has
+		// left its folder open for the next one.
+		if _, err := tx.Exec(ctx, `UPDATE carlina.source_bindings SET next_scan_at=clock_timestamp() WHERE source_binding_id=$1::uuid`, bindingID); err != nil {
+			return err
+		}
 	}
 	// A scan can have found another file in the place of a photo that was to be
 	// trashed. Then its own file is gone from there.

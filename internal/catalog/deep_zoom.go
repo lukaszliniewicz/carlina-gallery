@@ -526,7 +526,6 @@ func (catalog *BrowserCatalog) DeepZoomInfo(ctx context.Context, userID, assetID
 		  )
 		ORDER BY pyramid.generation DESC
 		LIMIT 1
-		FOR SHARE OF pyramid, job, revision, asset, current_revision_blob, membership, gallery_user
 	`, assetID, userID).Scan(
 		&state.PyramidID, &state.RevisionID, &state.AssetID, &state.LibraryID,
 		&state.SourceBlobID, &state.SourceSHA256, &state.Width, &state.Height,
@@ -617,7 +616,5 @@ func (catalog *BrowserCatalog) OpenDeepZoomTile(ctx context.Context, userID, ass
 			SELECT 1 FROM carlina.deep_zoom_evictions AS eviction
 			WHERE eviction.pyramid_id = pyramid.pyramid_id
 		  )
-		FOR SHARE OF tile, pyramid, job, revision, asset, current_revision_blob, tile_blob,
-			tile_store, membership, gallery_user
 	`, assetID, userID, request.Full, request.Max, request.RegionX, request.RegionY, request.RegionWidth, request.RegionHeight, request.OutputWidth, request.OutputHeight)
 }

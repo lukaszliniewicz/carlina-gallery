@@ -25,7 +25,10 @@
         if (document.visibilityState !== 'hidden') {
           const before = changes;
           const current = await settingsRequest<Status>('previews');
-          if (before === changes && !left) show(current);
+          if (before === changes && !left) {
+            if (!status) problem = '';
+            show(current);
+          }
         }
       } catch {
         if (!status) problem = 'The previews setting could not be loaded. Reload the page to try again.';

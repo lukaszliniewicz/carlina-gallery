@@ -121,9 +121,10 @@ func TestCoordinatorLooksAtTheSettingAgainBeforeItGivesUp(t *testing.T) {
 		name, savedMeanwhile string
 		answer               error
 		want                 string
+		attempted            int
 	}{
-		{"the old address is saved again", oldServer, errors.New("not reachable"), "retry"},
-		{"Nextcloud is switched off", "", nextcloudsettings.ErrSwitchedOff, ""},
+		{"the old address is saved again", oldServer, errors.New("not reachable"), "retry", 1},
+		{"Nextcloud is switched off", "", nextcloudsettings.ErrSwitchedOff, "", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -138,8 +139,8 @@ func TestCoordinatorLooksAtTheSettingAgainBeforeItGivesUp(t *testing.T) {
 				recordFail: func(context.Context, string, string) error { got += "retry"; return nil },
 				abandon:    func(context.Context, string) error { got += "give up"; return nil },
 			}
-			if _, _, err := newTestCoordinator(t, store, client).cleanupPending(t.Context(), 10); err != nil || got != test.want {
-				t.Fatalf("cleanupPending() = %v, then %q, want %q", err, got, test.want)
+			if attempted, _, err := newTestCoordinator(t, store, client).cleanupPending(t.Context(), 10); err != nil || got != test.want || attempted != test.attempted {
+				t.Fatalf("cleanupPending() = %d attempts, %v, then %q, want %d and %q", attempted, err, got, test.attempted, test.want)
 			}
 		})
 	}

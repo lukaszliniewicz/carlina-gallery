@@ -2,6 +2,7 @@ package source
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,13 +224,13 @@ func (roots *LocalRoots) openFile(rootID, folderPath, path, etag string) (*local
 
 // ListDirectories lists the folders directly in a folder, for somebody who
 // chooses one. Other drives count, because one of them can be chosen.
-func (roots *LocalRoots) ListDirectories(rootID, path string) ([]LocalDirectory, error) {
+func (roots *LocalRoots) ListDirectories(ctx context.Context, rootID, path string) ([]LocalDirectory, error) {
 	folder, err := roots.openFolder(rootID, path)
 	if err != nil {
 		return nil, err
 	}
 	defer folder.Close()
-	entries, err := folder.list(path, true)
+	entries, err := folder.list(ctx, path, true)
 	if err != nil {
 		return nil, err
 	}

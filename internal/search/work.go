@@ -60,11 +60,13 @@ const unknownPhoto = `vector.embedding IS NULL
 
 const notFailed = `(vector.failure IS NULL OR vector.attempts < 5)`
 
-// unknownPhotos is a sub-query for the photos that can be sent, called asset by
-// the query around it. That one adds visible.
+// unknownPhotos is a sub-query for unknown photos, called asset by the query around
+// it. That one adds visible.
 const unknownPhotos = `
 	SELECT asset.asset_id, asset.library_id, asset.current_revision_id, asset.source_attachment_generation, asset.created_at,
-		attached.source_binding_id, revision.blob_id` + photosOfModel + ` AND picture.preview_id IS NOT NULL AND ` + unknownPhoto
+		attached.source_binding_id, revision.blob_id` + photosOfModel + ` AND ` + unknownPhoto
+
+const hasPicture = `picture.preview_id IS NOT NULL`
 
 // visible is true for a photo whose source still lets people see it. The others
 // would only be refused later, and keep the rest from getting their turn. As a
@@ -111,7 +113,7 @@ func (repository *Repository) Missing(ctx context.Context, space Space, limit in
 	rows, err := repository.pool.Query(ctx, `
 		SELECT asset.asset_id::text, asset.current_revision_id::text, asset.source_attachment_generation,
 			asset.library_id::text, COALESCE(asset.source_binding_id::text, '')
-		FROM (`+unknownPhotos+` AND (vector.failure IS NULL OR vector.retry_at <= clock_timestamp())
+		FROM (`+unknownPhotos+` AND `+hasPicture+` AND (vector.failure IS NULL OR vector.retry_at <= clock_timestamp())
 			ORDER BY asset.created_at DESC, asset.asset_id DESC) AS asset
 		WHERE `+visible+` LIMIT $4`, space.ID, uploads, sources, limit)
 	if err != nil {
@@ -296,23 +298,32 @@ func (repository *Repository) Store(ctx context.Context, space Space, photo Phot
 }
 
 // Fail notes that the model could not make a vector of the photo. With again, it
-// will get more chances.
+// will get more chances. If the model may not have the photo any more, or its
+// provider has changed, the failure means nothing and is forgotten.
 func (repository *Repository) Fail(ctx context.Context, space Space, photo Photo, code string, again bool) error {
 	attempts := maximumAttempts
 	if again {
 		attempts = 1
 	}
-	if _, err := repository.pool.Exec(ctx, `
-		INSERT INTO carlina.photo_vectors AS vector (revision_id, space_id, failure, attempts, retry_at)
-		SELECT revision_id, $2::uuid, $3::text, $4::smallint, CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' END
-		FROM carlina.asset_revisions WHERE revision_id = $1::uuid
-		ON CONFLICT (revision_id, space_id) DO UPDATE
-		SET failure = excluded.failure, excluded_by = NULL, attempts = least(vector.attempts + $4::smallint, $5::smallint),
-			retry_at = CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' * power(6, least(vector.attempts, 3)) END
-		WHERE vector.embedding IS NULL`, photo.RevisionID, space.ID, code, attempts, maximumAttempts, again); err != nil {
-		return fmt.Errorf("note that a search model failed: %w", err)
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := requirePhotoTx(ctx, transaction, space, photo); err != nil {
+			return err
+		}
+		if _, err := transaction.Exec(ctx, `
+			INSERT INTO carlina.photo_vectors AS vector (revision_id, space_id, failure, attempts, retry_at)
+			VALUES ($1::uuid, $2::uuid, $3::text, $4::smallint, CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' END)
+			ON CONFLICT (revision_id, space_id) DO UPDATE
+			SET failure = excluded.failure, excluded_by = NULL, attempts = least(vector.attempts + $4::smallint, $5::smallint),
+				retry_at = CASE WHEN $6::boolean THEN clock_timestamp() + interval '1 minute' * power(6, least(vector.attempts, 3)) END
+			WHERE vector.embedding IS NULL`, photo.RevisionID, space.ID, code, attempts, maximumAttempts, again); err != nil {
+			return fmt.Errorf("note that a search model failed: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, ErrNotPermitted) || errors.Is(err, ErrProviderConfigChanged) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // PictureLost replaces a preview whose file is not in its store.

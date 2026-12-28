@@ -365,8 +365,11 @@ func classifyCommandFailure(ctx context.Context, err error, output []byte, code,
 	if errors.As(err, &executableError) {
 		return inspectFailure("media.tool_unavailable", "media inspection tool is unavailable", true)
 	}
+	if diskFull.Match(output) {
+		return inspectFailure("media.temporary_storage", "there is no disk space left for temporary files", true)
+	}
 	if outOfResources(err, output) {
-		return inspectFailure(CodeToolResources, "an image tool ran out of memory or disk space", true)
+		return inspectFailure(CodeToolResources, "an image tool ran out of memory", true)
 	}
 	return inspectFailure(code, message, retryable)
 }

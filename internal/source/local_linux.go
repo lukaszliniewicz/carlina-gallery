@@ -3,6 +3,7 @@
 package source
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -85,7 +86,7 @@ func (folder *localFolder) openInside(entryPath string, flags int) (int, error) 
 
 // list reads one folder without opening its files. What cannot be a photo or a
 // folder with photos has a reason instead of its other properties.
-func (folder *localFolder) list(directory string, otherDrives bool) (entries []LocalEntry, err error) {
+func (folder *localFolder) list(ctx context.Context, directory string, otherDrives bool) (entries []LocalEntry, err error) {
 	fd, err := folder.openInside(directory, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
 		return nil, err
@@ -98,6 +99,10 @@ func (folder *localFolder) list(directory string, otherDrives bool) (entries []L
 	}
 	entries = make([]LocalEntry, 0, len(names))
 	for _, name := range names {
+		// On a network drive, a large folder takes minutes.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entryPath := joinLocalPath(directory, name)
 		if _, err := NormalizeLocalSourcePath(entryPath); err != nil {
 			entries = append(entries, LocalEntry{Name: name, Skipped: skippedName})

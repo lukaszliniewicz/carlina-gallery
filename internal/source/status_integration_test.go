@@ -130,6 +130,116 @@ func TestTheNumbersFollowWhatHappens(t *testing.T) {
 	}
 }
 
+// Somebody tries the failed photos again while a worker counts them.
+func TestACountDoesNotUndoARetry(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "broken.jpg", "x", 0)
+	g.inspect = func(string) error { return &media.InspectionError{Code: "media.decode_failed"} }
+	g.work(t)
+	if status := g.status(t, g.server); status.Failed != 1 || status.Waiting != 0 {
+		t.Fatalf("before the retry: %+v", status)
+	}
+	g.exec(t, `UPDATE carlina.source_bindings SET photos = 5`) // so there is something to write
+	retry, err := g.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Rollback(context.WithoutCancel(t.Context())) //nolint:errcheck
+	var process int
+	if err := retry.QueryRow(t.Context(), `
+		SELECT pg_backend_pid() FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE`, g.server).Scan(&process); err != nil {
+		t.Fatal(err)
+	}
+	counted := make(chan error, 1)
+	go func() { counted <- g.sources.CountPhotos(t.Context()) }()
+	for waits, deadline := false, time.Now().Add(20*time.Second); !waits; time.Sleep(5 * time.Millisecond) {
+		if err := g.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, process).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the count does not wait for the retry")
+		}
+	}
+	for _, statement := range []string{
+		`UPDATE carlina.source_objects SET failed_etag = NULL, failure = NULL, failed_at = NULL WHERE name = 'broken.jpg'`,
+		`UPDATE carlina.source_bindings SET waiting = 1, failed = 0 WHERE kind = 'local_readonly'`,
+	} {
+		if _, err := retry.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(retry.Commit(t.Context()), <-counted); err != nil {
+		t.Fatal(err)
+	}
+	var waiting, failed int
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT waiting, failed FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, g.server).Scan(&waiting, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if waiting != 1 || failed != 0 {
+		t.Fatalf("after the retry, %d photos are waiting and %d have failed", waiting, failed)
+	}
+}
+
+// Whoever chooses the folder again still finds out why its photo could not come in.
+func TestARetryLeavesOutWhatIsNotChosen(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.save(t, "trip/b.jpg", "b", 1)
+	g.inspect = func(string) error { return &media.InspectionError{Code: "media.decode_failed"} }
+	g.work(t)
+	policy, err := g.sources.CreateSelectionPolicy(t.Context(), g.session, g.server, source.CreateSelectionPolicyInput{
+		Definition: source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive,
+			Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: source.SelectionMatchPrefix, Pattern: "/trip"}}}}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.sources.RetryFailed(t.Context(), g.session, g.server); err != nil {
+		t.Fatal(err)
+	}
+	var failed string
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT string_agg(name, ' ') FROM carlina.source_objects WHERE failure IS NOT NULL`).Scan(&failed); err != nil || failed != "b.jpg" {
+		t.Fatalf("the photos with a reason are %q, %v", failed, err)
+	}
+}
+
+func TestASourceThatCannotBeCounted(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.save(t, "cloud:b.jpg", "b", 0)
+	g.scan(t)
+	g.exec(t, `UPDATE carlina.source_folders SET skipped = '["unreadable"]' WHERE source_binding_id = '`+g.nextcloud+`'`)
+	g.exec(t, `UPDATE carlina.source_bindings SET waiting = 0`)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var complaints strings.Builder
+	done := make(chan error, 1)
+	go func() { done <- g.sources.RunScans(ctx, time.Millisecond, false, &complaints) }()
+	for waiting, deadline := 0, time.Now().Add(20*time.Second); waiting != 1; time.Sleep(10 * time.Millisecond) {
+		if err := g.pool.QueryRow(t.Context(), `
+			SELECT waiting FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, g.server).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the other source is not counted")
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the scans ended: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	stop()
+	if err := <-done; err != nil || strings.Count(complaints.String(), "counting photos failed") != 1 {
+		t.Fatalf("the scans ended with %v and said %q", err, &complaints)
+	}
+}
+
 // Names of files say something about people. Others see the numbers only.
 func TestOnlyTheOwnerSeesNames(t *testing.T) {
 	g := newGallery(t)
@@ -150,6 +260,14 @@ func TestOnlyTheOwnerSeesNames(t *testing.T) {
 	sources, err := g.sources.ListBindings(t.Context(), other)
 	if err != nil || len(sources) != 1 || sources[0].Yours || sources[0].RootPath != "/" || sources[0].Status.Skipped != nil || sources[0].Status.Waiting != 1 {
 		t.Fatalf("somebody else sees %+v, %v", sources, err)
+	}
+	// Adding the same folder once more leaves everything as it is.
+	again := source.CreateLocalBindingInput{LibraryID: g.library, RootID: "photos", RootPath: "/"}
+	if added, err := g.sources.CreateLocalBinding(t.Context(), other, again, "test"); err != nil || added.Created || added.Binding.Yours || added.Binding.Status.Skipped != nil {
+		t.Fatalf("somebody else adds the folder and sees %+v, %v", added, err)
+	}
+	if added, err := g.sources.CreateLocalBinding(t.Context(), g.session, again, "test"); err != nil || added.Created || !added.Binding.Yours || len(added.Binding.Status.Skipped) != 1 {
+		t.Fatalf("the owner adds the folder again and sees %+v, %v", added, err)
 	}
 	if sources, err := g.sources.ListBindings(t.Context(), g.session); err != nil || len(sources) != 2 || !sources[0].Yours || !sources[1].Yours {
 		t.Fatalf("the owner sees %+v, %v", sources, err)

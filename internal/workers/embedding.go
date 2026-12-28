@@ -179,26 +179,10 @@ func (failure *embeddingFailure) Error() string { return failure.code }
 func (worker *EmbeddingWorker) embed(ctx context.Context, model search.Space, photo search.Photo) error {
 	limited, cancel := context.WithTimeout(ctx, worker.options.Timeout)
 	defer cancel()
-	data, err := worker.loadPicture(limited, model, photo)
+	vector, err := worker.send(limited, model, photo)
 	if err != nil {
-		return err
-	}
-	defer clear(data)
-	authorize := func(ctx context.Context) error { return worker.repository.Authorize(ctx, model, photo) }
-	if err := authorize(limited); err != nil {
-		return err
-	}
-	vector, err := worker.provider.EmbedImage(providers.WithEmbeddingEgressAuthorization(limited, authorize), model, "image/jpeg", data)
-	if err != nil {
-		var refused *providers.ProviderError
-		switch {
-		case errors.As(err, &refused):
-			if errors.Is(err, providers.ErrProviderConfigMismatch) || errors.Is(err, providers.ErrProviderNotConfigured) ||
-				errors.Is(err, providers.ErrSpaceMismatch) {
-				return err
-			}
-			return providerFailure(refused)
-		case limited.Err() != nil:
+		if limited.Err() != nil {
+			// The error only says what was cut off.
 			return &embeddingFailure{code: "embedding.timeout", again: true}
 		}
 		return err
@@ -207,6 +191,26 @@ func (worker *EmbeddingWorker) embed(ctx context.Context, model search.Space, ph
 	// The provider has done its work, so its result is kept even if the time for
 	// the photo is over by now.
 	return worker.repository.Store(ctx, model, photo, vector)
+}
+
+// send returns what the provider makes of the picture of a photo.
+func (worker *EmbeddingWorker) send(ctx context.Context, model search.Space, photo search.Photo) ([]float32, error) {
+	data, err := worker.loadPicture(ctx, model, photo)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
+	authorize := func(ctx context.Context) error { return worker.repository.Authorize(ctx, model, photo) }
+	if err := authorize(ctx); err != nil {
+		return nil, err
+	}
+	vector, err := worker.provider.EmbedImage(providers.WithEmbeddingEgressAuthorization(ctx, authorize), model, "image/jpeg", data)
+	var refused *providers.ProviderError
+	if errors.As(err, &refused) && !errors.Is(err, providers.ErrProviderConfigMismatch) &&
+		!errors.Is(err, providers.ErrProviderNotConfigured) && !errors.Is(err, providers.ErrSpaceMismatch) {
+		return nil, providerFailure(refused)
+	}
+	return vector, err
 }
 
 func providerFailure(refused *providers.ProviderError) *embeddingFailure {

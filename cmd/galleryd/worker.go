@@ -285,7 +285,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("galleryd worker source", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
+	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume, besides scans and imports")
 	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
 	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one source materialization")
 	watch := flags.Bool("watch", false, "continue polling for newly queued work")
@@ -431,18 +431,27 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	worker.SetManagedPurgeProcessor(purgeProcessor)
 	finishStartup(observability.OK)
-	// Looking for photos, fetching them and everything else that is done with
-	// sources do not wait for each other.
+	// Each step can find something to do for the next one.
+	steps := []func(context.Context) error{
+		func(ctx context.Context) error {
+			return runSourceWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+		},
+		func(ctx context.Context) error { return materializer.RunScans(ctx, *pollInterval, !*watch, stderr) },
+		func(ctx context.Context) error { return imports.Run(ctx, *pollInterval, !*watch, stderr) },
+	}
+	if !*watch {
+		for _, step := range steps {
+			if err := step(ctx); err != nil {
+				return err
+			}
+		}
+		return materializer.CountPhotos(ctx)
+	}
+	// Here they do not wait for each other.
 	group, groupContext := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		return imports.Run(groupContext, *pollInterval, !*watch, stderr)
-	})
-	group.Go(func() error {
-		return runSourceWorkerBatches(groupContext, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
-	})
-	group.Go(func() error {
-		return materializer.RunScans(groupContext, *pollInterval, !*watch, stderr)
-	})
+	for _, step := range steps {
+		group.Go(func() error { return step(groupContext) })
+	}
 	return group.Wait()
 }
 

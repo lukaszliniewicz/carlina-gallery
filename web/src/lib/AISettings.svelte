@@ -45,7 +45,7 @@
     provider_rejected_key: 'The provider does not accept this key.',
     provider_model_not_found: 'The provider has no model with this name.',
     provider_no_images: 'This model answers, but it cannot see pictures.',
-    provider_model_changed: 'A different model answers under this name now. Save the provider again to use it.',
+    provider_model_changed: 'A different model answers under this name now. If you entered the model yourself, save the provider again to use it. Otherwise put the former model back.',
     provider_changed: 'Somebody else has just changed this provider. Reload the page to see how it is now.',
     provider_failed: 'The provider answered with an error. Try again later.',
     credential_required: 'Enter the key again. It is only ever sent to the address it was saved for.'

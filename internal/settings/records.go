@@ -98,7 +98,7 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 ) error {
 	_, err := database.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, pgx.BeginFunc(ctx, records.pool, func(transaction pgx.Tx) error {
-			if err := requireAdministrator(ctx, transaction, actor); err != nil {
+			if err := RequireAdministrator(ctx, transaction, actor); err != nil {
 				return err
 			}
 			if _, err := transaction.Exec(ctx, `
@@ -138,11 +138,11 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 	return err
 }
 
-// requireAdministrator holds the account and the session until the end of the
+// RequireAdministrator holds the account and the session until the end of the
 // transaction, so that nobody loses the role or signs out in the middle of it.
 // These locks come before the one on the record. Whoever locks a record and then
 // a user must therefore use FOR SHARE as well.
-func requireAdministrator(ctx context.Context, transaction pgx.Tx, actor Actor) error {
+func RequireAdministrator(ctx context.Context, transaction pgx.Tx, actor Actor) error {
 	if !uuidPattern.MatchString(actor.UserID) || !uuidPattern.MatchString(actor.SessionID) {
 		return ErrForbidden
 	}

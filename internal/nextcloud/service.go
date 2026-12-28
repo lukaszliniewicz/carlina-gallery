@@ -364,13 +364,13 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 		return 0, 0, err
 	}
 	defer clearPending(cleanups)
-	failures := 0
+	attempted, failures := 0, 0
 	for _, cleanup := range cleanups {
 		if ctx.Err() != nil {
 			break
 		}
 		if err := coordinator.acquire(ctx); err != nil {
-			return len(cleanups), failures + 1, err
+			return attempted, failures + 1, err
 		}
 		deleteErr := coordinator.servers.DeletePassword(ctx, nextcloudsettings.Server{
 			URL: cleanup.ServerURL, OwnNetwork: cleanup.OwnNetwork,
@@ -379,11 +379,12 @@ func (coordinator *Coordinator) cleanupPending(ctx context.Context, limit int) (
 		if deleteErr != nil && (errors.Is(ctx.Err(), context.Canceled) || errors.Is(deleteErr, nextcloudsettings.ErrSwitchedOff)) {
 			break // The process stops or Nextcloud is off, which says nothing about the server.
 		}
+		attempted++
 		if !coordinator.recordCleanup(ctx, cleanup, deleteErr == nil) {
 			failures++
 		}
 	}
-	return len(cleanups), failures, nil
+	return attempted, failures, nil
 }
 
 // recordCleanup stores how an attempt ended, also when it has used up the time

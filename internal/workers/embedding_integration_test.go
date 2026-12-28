@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -215,7 +216,11 @@ func TestAPhotoWhosePreviewFailedIsFoundOnceItHasOne(t *testing.T) {
 	// Nobody waits for it for ever.
 	f.expectProgress(t, search.Progress{Ready: 1})
 	f.before = func(context.Context) error { return nil }
-	if err := f.previews.RetryFailed(t.Context()); err != nil {
+	if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1`, f.UserID); err != nil {
+		t.Fatal(err)
+	}
+	session := f.SignIn(t, f.UserID)
+	if err := f.previews.RetryFailed(t.Context(), settings.Actor{UserID: session.UserID, SessionID: session.SessionID}); err != nil {
 		t.Fatal(err)
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})

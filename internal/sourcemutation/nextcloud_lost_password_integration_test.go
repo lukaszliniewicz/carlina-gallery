@@ -332,3 +332,42 @@ func TestAnOperationEndsWithItsAccount(t *testing.T) {
 		})
 	}
 }
+
+// The account can be connected again between the look at it and the end of the
+// operation. Nextcloud then still says what happened.
+func TestAnOperationOutlivesAnAccountThatComesBack(t *testing.T) {
+	operations, accounts, mutation := lookedUp(t, "comes-back")
+	ctx, photo := operations.ctx, operations.photo
+	session := identity.Session{ID: photo.Actor.SessionID, User: identity.User{ID: photo.UserID}}
+	if _, err := operations.pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state = 'reauthorization_required'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.RevokeNextcloudConnector(ctx, session, photo.ConnectorID, "comes-back"); err != nil {
+		t.Fatal(err)
+	}
+	nextcloud := accountAdapter{accounts: accounts, trace: true}
+	processor, err := NewProcessor(operations.repository, nextcloud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := claimNextcloudMutationJob(t, ctx, operations.pool, operations.jobs, mutation, "comes-back")
+	payload, err := decodePayload(job.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _, err := processor.beginNextcloudRequest(ctx, job, mutation, payload.ExecutionGeneration)
+	if err != nil || !request.Disconnected {
+		t.Fatalf("the account is disconnected: %v, %v", request.Disconnected, err)
+	}
+	reconnect(t, ctx, operations.pool, accounts, session, photo, "https://nextcloud.example.test")
+	if err := accounts.ForgetRejectedNextcloudPassword(ctx, testNextcloudMutationPublication{}, photo.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.giveUpNextcloudMutation(ctx, job, mutation, NextcloudMutationExecution{}); !errors.Is(err, ErrRemoteTruthUncertain) {
+		t.Fatalf("giving up = %v, want %v", err, ErrRemoteTruthUncertain)
+	}
+	if err := processor.ProcessSourceMutation(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
+}

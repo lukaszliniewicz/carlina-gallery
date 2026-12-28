@@ -118,6 +118,17 @@ func (result *listing) leaveOut(reason, name, path string) {
 	result.unread[path] = true
 }
 
+// hides is true for what is there but cannot be used, and for what is in such a folder.
+func (result *listing) hides(path string) bool {
+	for path != "" {
+		if result.unread[path] {
+			return true
+		}
+		path = path[:max(0, strings.LastIndex(path, "/"))]
+	}
+	return false
+}
+
 func (result *listing) addFile(file found, mediaType string) {
 	descriptor, err := imageformat.Resolve(file.Name, mediaType)
 	switch {
@@ -167,6 +178,9 @@ func (tree *nextcloudTree) List(ctx context.Context, path string) (listing, erro
 	for _, entry := range entries[1:] {
 		item := nextcloudEntry(entry)
 		switch {
+		case entry.BadName:
+			result.skipped.add(skippedName, entry.Name)
+			continue
 		case entry.Unreadable || len(item.ExternalID) > maximumExternalIDBytes || seen[item.ExternalID]:
 			result.leaveOut(skippedUnreadable, entry.Name, entry.Path)
 		case entry.IsCollection:
@@ -220,8 +234,8 @@ func (tree *localTree) Root(context.Context) (found, string, error) {
 	return found{ExternalID: cmp.Or(folder.identity, localPathIdentity(tree.chosen)), Path: tree.chosen}, folder.identity, nil
 }
 
-func (tree *localTree) List(_ context.Context, path string) (listing, error) {
-	entries, err := tree.folder.list(path, false)
+func (tree *localTree) List(ctx context.Context, path string) (listing, error) {
+	entries, err := tree.folder.list(ctx, path, false)
 	if err != nil {
 		return listing{}, err
 	}

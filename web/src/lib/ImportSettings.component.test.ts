@@ -43,4 +43,15 @@ describe('import settings', () => {
     expect(field('Space for files on their way').selectedOptions[0].text).toBe('7 GB');
     expect(field('Look for new photos').selectedOptions[0].text).toBe('every 45 minutes');
   });
+
+  it('leads back to such a value until another one is saved', async () => {
+    const { field, user } = await show({ largest_file_bytes: 3 * GB, temporary_space_bytes: 7 * GB, rescan_minutes: 45 });
+    await user.selectOptions(field('Largest file'), '2 GB');
+    await user.selectOptions(field('Look for new photos'), 'every hour');
+    await user.selectOptions(field('Largest file'), '3 GB');
+    expect(options(field('Look for new photos'))).toContain('every 45 minutes');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('status');
+    expect(options(field('Look for new photos'))).not.toContain('every 45 minutes');
+  });
 });

@@ -79,7 +79,11 @@ func TestOpenCLIPRegistryProbeAndEmbeddings(t *testing.T) {
 
 func TestLlamaCPPRegistryUsesDynamicMediaMarkerAndLastPooling(t *testing.T) {
 	t.Parallel()
-	vector := testVector(128, 5, 12)
+	vector, otherPicture := testVector(128, 5, 12), testVector(128, 8, 15)
+	contrast, err := contrastAttestationImagePNG()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mutex sync.Mutex
 	seenPrompts := make([]string, 0, 2)
 	propsCalls := 0
@@ -104,8 +108,12 @@ func TestLlamaCPPRegistryUsesDynamicMediaMarkerAndLastPooling(t *testing.T) {
 			mutex.Lock()
 			seenPrompts = append(seenPrompts, payload.Content[0].PromptString)
 			mutex.Unlock()
+			answer := vector
+			if data := payload.Content[0].MultimodalData; len(data) == 1 && data[0] == base64.StdEncoding.EncodeToString(contrast) {
+				answer = otherPicture
+			}
 			_ = json.NewEncoder(writer).Encode([]any{map[string]any{
-				"index": 0, "embedding": [][]float32{vector},
+				"index": 0, "embedding": [][]float32{answer},
 			}})
 		default:
 			http.NotFound(writer, request)
@@ -133,15 +141,36 @@ func TestLlamaCPPRegistryUsesDynamicMediaMarkerAndLastPooling(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if propsCalls != 2 || len(seenPrompts) != 6 || !strings.Contains(seenPrompts[0], "carlina test attestation") ||
+	if propsCalls != 2 || len(seenPrompts) != 8 || !strings.Contains(seenPrompts[0], "carlina test attestation") ||
 		!strings.Contains(seenPrompts[1], "<__media__>") ||
 		!strings.Contains(seenPrompts[1], "Represent this photo.") ||
 		!strings.Contains(seenPrompts[2], "<__media__>") ||
-		!strings.Contains(seenPrompts[3], "Retrieve matching photos.") ||
-		!strings.Contains(seenPrompts[3], "yellow flower") ||
-		!strings.Contains(seenPrompts[4], "carlina test attestation") ||
-		!strings.Contains(seenPrompts[5], "<__media__>") {
+		!strings.Contains(seenPrompts[3], "<__media__>") ||
+		!strings.Contains(seenPrompts[4], "Retrieve matching photos.") ||
+		!strings.Contains(seenPrompts[4], "yellow flower") ||
+		!strings.Contains(seenPrompts[5], "carlina test attestation") ||
+		!strings.Contains(seenPrompts[6], "<__media__>") ||
+		!strings.Contains(seenPrompts[7], "<__media__>") {
 		t.Fatalf("llama prompts = %#v", seenPrompts)
+	}
+}
+
+// Some servers accept pictures and answer as if there were none.
+func TestALlamaServerThatIgnoresPicturesIsRefused(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(writer, map[string]string{
+			"/models":     `{"models":[{"name":"test-model","model":"test-model","capabilities":["multimodal"]}]}`,
+			"/v1/models":  `{"data":[{"id":"test-model","meta":{"n_embd":128}}]}`,
+			"/props":      `{"media_marker":"<__media__>","modalities":{"vision":true}}`,
+			"/embeddings": `[{"index":0,"embedding":[[1` + strings.Repeat(",0", 127) + `]]}]`,
+		}[request.URL.Path])
+	}))
+	defer server.Close()
+	config := testProvider(server.URL, search.ProviderLlamaCPP)
+	if _, err := Measure(context.Background(), config, nil); ErrorCode(err) != "provider.capability_mismatch" {
+		t.Fatalf("Measure() = %v", err)
 	}
 }
 

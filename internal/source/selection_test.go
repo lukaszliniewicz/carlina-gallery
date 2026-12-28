@@ -289,6 +289,28 @@ func TestCompileSelectionRejectsInvalidDefinitions(t *testing.T) {
 	}
 }
 
+func TestRulesTakeOddNames(t *testing.T) {
+	t.Parallel()
+	compiled := mustCompileSelection(t, SelectionDefinition{
+		Name: "odd names", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
+		Rules: []SelectionRule{
+			{Action: SelectionExclude, Matcher: SelectionMatchPrefix, Pattern: "/with\ttab"},
+			{Action: SelectionExclude, Matcher: SelectionMatchGlob, Pattern: "/two\nlines/*.jpg"},
+		},
+	})
+	for path, included := range map[string]bool{"/with\ttab/a.jpg": false, "/two\nlines/a.jpg": false, "/two lines/a.jpg": true} {
+		if decision, err := compiled.Decide(path); err != nil || decision.Included != included {
+			t.Errorf("%q comes in: %t, %v", path, decision.Included, err)
+		}
+	}
+	for _, matcher := range []SelectionMatcher{SelectionMatchPrefix, SelectionMatchExact, SelectionMatchGlob} {
+		if _, err := CompileSelection(SelectionDefinition{Name: "NUL", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
+			Rules: []SelectionRule{{Action: SelectionExclude, Matcher: matcher, Pattern: "/x\x00"}}}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s with NUL: %v", matcher, err)
+		}
+	}
+}
+
 func TestCompiledSelectionIsConcurrencySafe(t *testing.T) {
 	compiled := mustCompileSelection(t, SelectionDefinition{
 		Name: "concurrent", DefaultAction: SelectionExclude, CaseMode: SelectionCaseFolded,

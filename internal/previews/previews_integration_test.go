@@ -67,6 +67,14 @@ func (f *fixture) request(t *testing.T, photo testsupport.Photo, large bool, pri
 	})[photo.AssetID]
 }
 
+// administrator makes the owner of the gallery an administrator who is signed in.
+func (f *fixture) administrator(t *testing.T) settings.Actor {
+	t.Helper()
+	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1`, f.UserID)
+	session := f.SignIn(t, f.UserID)
+	return settings.Actor{UserID: session.UserID, SessionID: session.SessionID, RequestID: session.RequestID}
+}
+
 func (f *fixture) makeAgain(t *testing.T, photo testsupport.Photo) State {
 	t.Helper()
 	return f.ask(t, func(tx pgx.Tx) (map[string]State, error) {
@@ -588,15 +596,7 @@ func TestSettingsHideNothing(t *testing.T) {
 
 func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 	f := newFixture(t)
-	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1`, f.UserID)
-	actor := settings.Actor{UserID: f.UserID, RequestID: "test"}
-	if err := f.pool.QueryRow(t.Context(), `
-		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, client_label, idle_expires_at, absolute_expires_at)
-		SELECT user_id, repeat('a', 64), repeat('b', 64), auth_revision, 'test', now() + interval '1 hour', now() + interval '1 hour'
-		FROM carlina.users WHERE user_id = $1
-		RETURNING session_id::text`, f.UserID).Scan(&actor.SessionID); err != nil {
-		t.Fatal(err)
-	}
+	actor := f.administrator(t)
 	for _, step := range []struct {
 		change func() error
 		want   Settings

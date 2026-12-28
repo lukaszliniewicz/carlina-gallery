@@ -458,10 +458,12 @@ type VerifiedNextcloudUploadObject struct {
 // NextcloudUploadReconcileResult reports the single source object and normal
 // materialization requested by a targeted remote upload observation.
 type NextcloudUploadReconcileResult struct {
-	SourceObjectID  string          `json:"-"`
-	Materialization Materialization `json:"-"`
-	Created         bool            `json:"-"`
-	Requeued        bool            `json:"-"`
+	// Publication is only there with ErrChanged, to write down that the file is gone.
+	Publication     NextcloudPublication `json:"-"`
+	SourceObjectID  string               `json:"-"`
+	Materialization Materialization      `json:"-"`
+	Created         bool                 `json:"-"`
+	Requeued        bool                 `json:"-"`
 }
 
 // NextcloudUploadAuthority is deliberately separate from Service so existing

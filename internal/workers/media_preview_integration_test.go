@@ -294,6 +294,24 @@ func TestNewPhotoGetsItsPreviewsWhileItIsRead(t *testing.T) {
 	}
 }
 
+// Reading a photo reserves 1.5 GB. Previews of 200 megapixels can take more, so they
+// wait for a job with a reservation of its own.
+func TestPreviewsOfAHugePhotoWaitForMemory(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.worker.options.MaximumConcurrentJobs = 2
+	f.worker.inspector = fixedInspector{result: media.Inspection{Version: media.InspectionVersion,
+		SourceWidth: 20_000, SourceHeight: 10_000, Width: 20_000, Height: 10_000, Orientation: 1}}
+	photo := f.upload(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if set := f.set(t, photo); set != (previews.Set{}) {
+		t.Fatalf("previews = %+v", set)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	if set := f.set(t, photo); set.Small == nil || set.Medium == nil {
+		t.Fatalf("previews = %+v", set)
+	}
+}
+
 func TestNewVersionOfAPhotoReplacesEveryPreview(t *testing.T) {
 	f := newPreviewFixture(t)
 	photo := f.upload(t)
@@ -306,8 +324,12 @@ func TestNewVersionOfAPhotoReplacesEveryPreview(t *testing.T) {
 
 func TestPhotoIsShownWhenItsPreviewsFail(t *testing.T) {
 	f := newPreviewFixture(t)
+	f.worker.options.JobTimeout = time.Minute
 	photo := f.upload(t)
-	f.before = func(context.Context) error {
+	f.before = func(ctx context.Context) error {
+		if end, limited := ctx.Deadline(); !limited || time.Until(end) > 50*time.Second {
+			t.Errorf("previews may take until %v, which leaves no time to save what was read", end)
+		}
 		return &media.RenderError{Code: "media.preview_encode", Message: "preview could not be encoded", Retryable: true}
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})

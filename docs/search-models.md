@@ -47,8 +47,9 @@ accepts text only cannot index photos. A picture is sent like this:
 
 One model answers the searches of all libraries. The first one that is connected does so
 until an administrator chooses another under **AI providers**. The new model then gets all
-photos, while search goes on with the old one, and takes over when it knows them all. If the
-new model needs an approval, every library with search has to give it first.
+photos, while search goes on with the old one, and takes over when it knows them all. Photos
+that it cannot process do not hold it up, unless they are most of them. If the new model
+needs an approval, every library with search has to give it first.
 
 The numbers of the old model are kept for a week. Until then, going back takes a moment.
 
@@ -56,7 +57,8 @@ The numbers of the old model are kept for a week. Until then, going back takes a
 
 - **Another name, time limit, key or address** keeps everything that was computed, as
   long as the same model answers. Work in progress for other providers is not affected.
-- **Another key or address** ends the approvals for this provider. The gallery's own search
+- **Another key or address** ends the approvals for this provider. They count again if it
+  gets back the key and the address that they were given for. The gallery's own search
   service needs none and goes on by itself, as long as it stays in your network.
 - **A key** is stored encrypted and only ever sent to the address it was entered for.
   With another address you have to enter it again.

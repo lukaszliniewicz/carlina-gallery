@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -110,7 +112,14 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 		}
 	}
 	status(Status{Failed: 2})
-	if err := f.previews.RetryFailed(t.Context()); err != nil {
+	actor := f.administrator(t)
+	signedOut := actor
+	signedOut.SessionID = "00000000-0000-4000-8000-000000000000"
+	if err := f.previews.RetryFailed(t.Context(), signedOut); !errors.Is(err, settings.ErrForbidden) {
+		t.Fatalf("RetryFailed without a session = %v", err)
+	}
+	status(Status{Failed: 2})
+	if err := f.previews.RetryFailed(t.Context(), actor); err != nil {
 		t.Fatal(err)
 	}
 	status(Status{Waiting: 2})
@@ -209,8 +218,8 @@ func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	}
 	left := func() int {
 		t.Helper()
-		if err := f.previews.CleanUp(t.Context(), nil); err != nil {
-			t.Fatal(err)
+		if complete, err := f.previews.CleanUp(t.Context(), time.Now().Add(time.Minute), nil); err != nil || !complete {
+			t.Fatal(complete, err)
 		}
 		return f.count(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.preview'`)
 	}
@@ -230,7 +239,7 @@ func TestFilesThatCannotBeDeletedStayOnTheList(t *testing.T) {
 	}
 	f.exec(t, `UPDATE carlina.preview_files_to_delete SET delete_after = now()`)
 	calls := 0
-	err := f.previews.CleanUp(t.Context(), func(_ context.Context, storeKey, _ string) error {
+	_, err := f.previews.CleanUp(t.Context(), time.Now().Add(time.Minute), func(_ context.Context, storeKey, _ string) error {
 		if calls++; storeKey != "photos" || calls == 2 {
 			return errors.New("no access to /srv/private")
 		}
@@ -241,5 +250,31 @@ func TestFilesThatCannotBeDeletedStayOnTheList(t *testing.T) {
 	}
 	if got, all := f.listed(t, "1 hour"), f.count(t, `SELECT count(*) FROM carlina.preview_files_to_delete`); got != 1 || all != 1 {
 		t.Fatalf("%d of %d files wait for an hour, want 1", got, all)
+	}
+}
+
+func TestDeletingManyFilesTakesABreak(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.previews.Reserve(t.Context(), f.StoreID, 6); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE carlina.preview_files_to_delete SET delete_after = now()`)
+	cleanUp := func(limit time.Duration) (complete bool, left int) {
+		t.Helper()
+		complete, err := f.previews.CleanUp(t.Context(), time.Now().Add(limit), func(context.Context, string, string) error {
+			time.Sleep(limit / 2)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return complete, f.count(t, `SELECT count(*) FROM carlina.preview_files_to_delete`)
+	}
+	if complete, left := cleanUp(200 * time.Millisecond); complete || left == 0 || left == 6 {
+		t.Fatalf("complete = %t with %d files left", complete, left)
+	}
+	f.exec(t, `DELETE FROM carlina.preview_files_to_delete WHERE object_key <> (SELECT min(object_key) FROM carlina.preview_files_to_delete)`)
+	if complete, left := cleanUp(2 * time.Second); !complete || left != 0 {
+		t.Fatalf("complete = %t with %d files left", complete, left)
 	}
 }

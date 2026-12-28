@@ -269,9 +269,12 @@ func TestAnEarlierUploadIsLookedUpBeforeItIsRecorded(t *testing.T) {
 		{"still there", uploaded, nil, nil},
 	} {
 		dav.stat, dav.err = test.stat, test.err
-		_, err := coordinator.ReconcileUploadedNextcloudObject(t.Context(), person.session, target, upload, "earlier-upload")
+		result, err := coordinator.ReconcileUploadedNextcloudObject(t.Context(), person.session, target, upload, "earlier-upload")
 		if !errors.Is(err, test.want) {
 			t.Fatalf("%s: ReconcileUploadedNextcloudObject() = %v, want %v", test.name, err, test.want)
+		}
+		if result.Publication.Valid() != errors.Is(err, ErrChanged) {
+			t.Fatalf("%s: what Nextcloud said can be written down: %t", test.name, result.Publication.Valid())
 		}
 		var photos int
 		if err := person.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.source_objects`).Scan(&photos); err != nil {

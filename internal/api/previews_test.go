@@ -66,8 +66,8 @@ func (stub *stubPreviews) MakeAllAgain(_ context.Context, actor settings.Actor) 
 	return stub.err
 }
 
-func (stub *stubPreviews) RetryFailed(context.Context) error {
-	stub.calls = append(stub.calls, "retry")
+func (stub *stubPreviews) RetryFailed(_ context.Context, actor settings.Actor) error {
+	stub.calls, stub.actor = append(stub.calls, "retry"), actor
 	return stub.err
 }
 

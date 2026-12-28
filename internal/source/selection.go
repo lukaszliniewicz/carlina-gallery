@@ -292,9 +292,6 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 	if !utf8.ValidString(input.Pattern) || input.Pattern == "" || len(input.Pattern) > maximumSelectionPattern {
 		return SelectionRule{}, compiledSelectionRule{}, fmt.Errorf("%w: selection rule pattern must contain 1 to %d valid UTF-8 bytes", ErrInvalidInput, maximumSelectionPattern)
 	}
-	if containsSelectionControl(input.Pattern) {
-		return SelectionRule{}, compiledSelectionRule{}, fmt.Errorf("%w: selection rule pattern contains a control character", ErrInvalidInput)
-	}
 	pattern := input.Pattern
 	switch matcher {
 	case SelectionMatchExact, SelectionMatchPrefix:
@@ -302,9 +299,12 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 	case SelectionMatchGlob:
 		pattern, err = normalizeSelectionGlob(pattern)
 	case SelectionMatchRegex:
-		// Regex is not a path grammar: preserve its RE2 operators. UTF-8,
-		// length, and control-character checks above still apply; full-path
-		// behavior is enforced at match time.
+		// Regex is not a path grammar: preserve its RE2 operators. Full-path
+		// behavior is enforced at match time. It can name a control character with
+		// a backslash, so one that is in it has got there by mistake.
+		if containsSelectionControl(pattern) {
+			err = fmt.Errorf("%w: selection regex contains a control character", ErrInvalidInput)
+		}
 	}
 	if err != nil {
 		return SelectionRule{}, compiledSelectionRule{}, err
@@ -378,7 +378,7 @@ func normalizeSelectionGlob(value string) (string, error) {
 	}
 	segments := strings.Split(strings.TrimPrefix(value, "/"), "/")
 	for index, segment := range segments {
-		if segment == "" || segment == "." || segment == ".." || containsSelectionControl(segment) {
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsRune(segment, 0) {
 			return "", fmt.Errorf("%w: glob pattern contains an invalid segment", ErrInvalidInput)
 		}
 		if strings.Contains(segment, "**") && segment != "**" {

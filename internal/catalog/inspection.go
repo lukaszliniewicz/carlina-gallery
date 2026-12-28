@@ -200,6 +200,11 @@ func (repository *Repository) CompleteInspection(
 	} else if err != nil {
 		return jobs.Job{}, fmt.Errorf("lock current inspection source authority: %w", err)
 	}
+	if bindingKind != "" {
+		if err := requireUnshownVersion(ctx, transaction, target.RevisionID); err != nil {
+			return jobs.Job{}, err
+		}
+	}
 
 	command, err := transaction.Exec(ctx, `
 		UPDATE carlina.asset_revisions
@@ -343,6 +348,8 @@ func markInspectionFailedTx(ctx context.Context, transaction pgx.Tx, jobID, insp
 		reason = "too_many_pixels"
 	case "media.multiframe_unsupported":
 		reason = "unsupported"
+	case codeLeaseExpired:
+		reason = "interrupted"
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects AS file
