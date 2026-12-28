@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -196,7 +197,11 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "say which folder on this server holds the same files")
 			return
 		}
-		look, binding, err := dependencies.Sources.ChangeOver(request.Context(), session,
+		// Many files take a minute, and this goes on if nobody waits for the answer any more.
+		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(maximumChangeTime + time.Minute))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
+		defer cancel()
+		look, binding, err := dependencies.Sources.ChangeOver(ctx, session,
 			request.PathValue("sourceID"), source.ChangeOverInput{RootID: body.RootID, Path: body.Path, OnlyLook: body.OnlyLook},
 			requestID(request))
 		if err != nil {

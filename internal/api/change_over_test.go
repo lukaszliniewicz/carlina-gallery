@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -56,6 +59,48 @@ func TestChangingASourceOverFromNextcloud(t *testing.T) {
 	handler.ServeHTTP(invalid, authenticatedRequest(http.MethodPost, endpoint, `{"root_id":"photos"}`, true))
 	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "invalid_source_input") {
 		t.Fatalf("invalid body status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+}
+
+// A folder with very many files takes longer than other answers may.
+func TestChangingASourceOverTakesItsTime(t *testing.T) {
+	t.Parallel()
+	service := &stubSourceService{changeOverBinding: source.Binding{ID: authTestUUID(9), Kind: "local_readonly"}}
+	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
+	ask := func() *http.Request {
+		return authenticatedRequest(http.MethodPost, "/api/v1/sources/"+authTestUUID(9)+"/change-over", `{"root_id":"photos","path":"/"}`, true)
+	}
+
+	service.changeOverRuns = func(context.Context) { time.Sleep(300 * time.Millisecond) }
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Start()
+	defer server.Close()
+	request := ask()
+	address, err := request.URL.Parse(server.URL + request.URL.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.URL, request.RequestURI = address, ""
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	defer response.Body.Close() //nolint:errcheck
+	if text, err := io.ReadAll(response.Body); err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(text), "local_readonly") {
+		t.Errorf("%d %s, %v", response.StatusCode, text, err)
+	}
+
+	service.changeOverRuns = func(ctx context.Context) {
+		if ctx.Err() != nil {
+			t.Error("the change ends with the page")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), ask().WithContext(ctx))
+	if service.changeOverCalls != 2 {
+		t.Errorf("%d calls, want 2", service.changeOverCalls)
 	}
 }
 
