@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 // SearchModels is how far the choice of the model for search has got.
@@ -185,8 +187,14 @@ func (repository *Repository) FinishChange(ctx context.Context) (finished bool, 
 			return err
 		}
 		uploads, sources := permissions.lists()
+		// A photo without a preview cannot be sent. If the present model finds it,
+		// the change waits until it has one again.
+		const comes = `(` + hasPicture + ` OR NOT ` + previews.FailedSQL + ` AND EXISTS (
+			SELECT FROM carlina.photo_vectors AS known
+			JOIN carlina.installation AS installation ON installation.search_space_id = known.space_id
+			WHERE known.revision_id = asset.current_revision_id AND known.embedding IS NOT NULL))`
 		var unknown bool
-		if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM (`+unknownPhotos+` AND `+notFailed+`) AS asset WHERE `+visible+`)`,
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM (`+unknownPhotos+` AND `+notFailed+` AND `+comes+`) AS asset WHERE `+visible+`)`,
 			next, uploads, sources).Scan(&unknown); err != nil {
 			return fmt.Errorf("look for photos that the next search model does not know: %w", err)
 		}
@@ -204,21 +212,29 @@ func (repository *Repository) FinishChange(ctx context.Context) (finished bool, 
 
 // DeleteUnusedVectors removes vectors of models that nobody has used for a week.
 // Until then, going back to such a model costs nothing.
-func (repository *Repository) DeleteUnusedVectors(ctx context.Context, limit int) (int64, error) {
-	command, err := repository.pool.Exec(ctx, `
-		DELETE FROM carlina.photo_vectors AS vector
-		USING (
-			SELECT unused.revision_id, unused.space_id
-			FROM carlina.photo_vectors AS unused
-			JOIN carlina.embedding_spaces AS space ON space.space_id = unused.space_id
-			WHERE space.unused_since < clock_timestamp() - interval '7 days'
-			LIMIT $1
-		) AS unused
-		WHERE vector.revision_id = unused.revision_id AND vector.space_id = unused.space_id`, limit)
-	if err != nil {
-		return 0, fmt.Errorf("delete vectors of unused search models: %w", err)
-	}
-	return command.RowsAffected(), nil
+func (repository *Repository) DeleteUnusedVectors(ctx context.Context, limit int) (deleted int64, err error) {
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		// Nobody can choose such a model again in the meantime.
+		if err := lockModelsTx(ctx, transaction); err != nil {
+			return err
+		}
+		command, err := transaction.Exec(ctx, `
+			DELETE FROM carlina.photo_vectors AS vector
+			USING (
+				SELECT unused.revision_id, unused.space_id
+				FROM carlina.photo_vectors AS unused
+				JOIN carlina.embedding_spaces AS space ON space.space_id = unused.space_id
+				WHERE space.unused_since < clock_timestamp() - interval '7 days'
+				LIMIT $1
+			) AS unused
+			WHERE vector.revision_id = unused.revision_id AND vector.space_id = unused.space_id`, limit)
+		if err != nil {
+			return fmt.Errorf("delete vectors of unused search models: %w", err)
+		}
+		deleted = command.RowsAffected()
+		return nil
+	})
+	return deleted, err
 }
 
 // searchSpace returns the model that answers searches.

@@ -147,6 +147,24 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 
 // A result that arrives in the middle of a change waits for the change, and is
 // then refused.
+// somebodyWaits returns as soon as somebody waits for the end of the transaction.
+func (f *searchFixture) somebodyWaits(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	var changing uint32
+	if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&changing); err != nil {
+		t.Fatal(err)
+	}
+	for waiting, deadline := false, time.Now().Add(5*time.Second); !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := f.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid)))`, changing).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nobody waits for the change")
+		}
+	}
+}
+
 func TestAResultWaitsForAChange(t *testing.T) {
 	for name, change := range map[string]struct {
 		apply func(t *testing.T, f *searchFixture, tx pgx.Tx) error
@@ -177,19 +195,7 @@ func TestAResultWaitsForAChange(t *testing.T) {
 			}
 			stored := make(chan error, 1)
 			go func() { stored <- f.repository.Store(t.Context(), f.space, photo, testVector(f.space)) }()
-			var changing uint32
-			if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&changing); err != nil {
-				t.Fatal(err)
-			}
-			for waiting, deadline := false, time.Now().Add(5*time.Second); !waiting; time.Sleep(10 * time.Millisecond) {
-				if err := f.pool.QueryRow(t.Context(), `
-					SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid)))`, changing).Scan(&waiting); err != nil {
-					t.Fatal(err)
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the result does not wait for the change")
-				}
-			}
+			f.somebodyWaits(t, tx)
 			if err := tx.Commit(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -391,6 +397,29 @@ func TestAFailedPhotoGetsAFewMoreChances(t *testing.T) {
 	fail(false)
 	if stored := f.vectors(t, f.space); stored != 1 {
 		t.Fatal("a failure removed a vector")
+	}
+}
+
+// What a model says after a change of its provider or of the photo is about something
+// that no longer exists. It must not keep the photo from the model as it is now.
+func TestALateFailureCountsForNothing(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *searchFixture){
+		"of the provider": func(t *testing.T, f *searchFixture) {
+			provider, definition := testProvider("first", false)
+			provider.ConfigDigest = hexDigest("other")
+			f.save(t, provider, definition)
+		},
+		"of the source": func(t *testing.T, f *searchFixture) { f.changeSource(t, "source") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSearchFixture(t, false)
+			photo := f.missing(t, f.space, 0, 1)[1]
+			change(t, f)
+			if err := f.repository.Fail(t.Context(), f.space, photo, "embedding.provider_request_rejected", false); err != nil {
+				t.Fatal(err)
+			}
+			f.missing(t, f.space, 0, 1)
+		})
 	}
 }
 

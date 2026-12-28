@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
@@ -28,6 +29,8 @@ type embeddingStub struct {
 	stored  int
 
 	open, authorize, store, provide error
+	// late says what takes until the time for the photo is over.
+	late string
 	// provided answers one photo after the other, if it is there.
 	provided []error
 }
@@ -48,19 +51,35 @@ func (stub *embeddingStub) Missing(context.Context, search.Space, int) ([]search
 	return stub.photos, nil
 }
 
-func (stub *embeddingStub) Open(_ context.Context, _ search.Space, photo search.Photo) (previews.File, error) {
+// wait takes too long if this is what is late.
+func (stub *embeddingStub) wait(ctx context.Context, what string) error {
+	if stub.late != what {
+		return nil
+	}
+	<-ctx.Done()
+	return fmt.Errorf("%s: %w", what, ctx.Err())
+}
+
+func (stub *embeddingStub) Open(ctx context.Context, _ search.Space, photo search.Photo) (previews.File, error) {
 	stub.note("open %s", photo.AssetID)
+	if err := stub.wait(ctx, "open"); err != nil {
+		return previews.File{}, err
+	}
 	return stub.picture, stub.open
 }
 
-func (stub *embeddingStub) Authorize(context.Context, search.Space, search.Photo) error {
+func (stub *embeddingStub) Authorize(ctx context.Context, _ search.Space, _ search.Photo) error {
 	stub.note("authorize")
-	return stub.authorize
+	return errors.Join(stub.wait(ctx, "authorize"), stub.authorize)
 }
 
-func (stub *embeddingStub) EmbedImage(_ context.Context, _ search.Space, _ string, data []byte) ([]float32, error) {
+func (stub *embeddingStub) EmbedImage(ctx context.Context, _ search.Space, _ string, data []byte) ([]float32, error) {
 	stub.note("send")
 	stub.sent = append(stub.sent, data)
+	if err := stub.wait(ctx, "answer"); err != nil {
+		// That is what the adapters make of an answer that is cut off.
+		return nil, &providers.ProviderError{Code: "provider.response_invalid", Err: providers.ErrProviderResponse}
+	}
 	err := stub.provide
 	if len(stub.provided) != 0 {
 		err, stub.provided = stub.provided[0], stub.provided[1:]
@@ -229,6 +248,21 @@ func TestOnlyFailuresOfThePhotoCountAgainstIt(t *testing.T) {
 			if !slices.Equal(fails, test.fails) {
 				t.Errorf("failures = %q, want %q", fails, test.fails)
 			}
+		})
+	}
+}
+
+// Whatever has taken too long, the photo gets another chance, and the worker goes on.
+func TestAPhotoWhoseTimeIsOverGetsAnotherChance(t *testing.T) {
+	for late, steps := range map[string][]string{
+		"open": {"open 1"}, "authorize": {"open 1", "authorize"}, "answer": {"open 1", "authorize", "send"},
+	} {
+		t.Run(late, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				worker, stub := newEmbeddingStub(t)
+				stub.late = late
+				stub.run(t, worker, EmbeddingSummary{Failed: 1}, append(steps, "fail 1 embedding.timeout true")...)
+			})
 		})
 	}
 }

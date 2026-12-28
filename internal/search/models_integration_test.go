@@ -71,6 +71,58 @@ func TestTheOldModelAnswersUntilTheNewOneKnowsAllPhotos(t *testing.T) {
 	}
 }
 
+// The old model finds a photo whose preview has to be made again. So the new one does
+// not take over before it knows this photo, too, unless there will never be a preview.
+func TestAChangeWaitsForLostPreviews(t *testing.T) {
+	f := newSearchFixture(t, false)
+	f.fill(t, f.space)
+	second := f.connect(t, "second", false)
+	f.choose(t, second)
+	f.exec(t, `DELETE FROM carlina.previews WHERE revision_id = $1::uuid`, f.RevisionIDs[0])
+	f.fill(t, second)
+	f.finish(t, false)
+	// A photo that the old model has never known does not hold the change up.
+	f.exec(t, `DELETE FROM carlina.photo_vectors WHERE revision_id = $1::uuid`, f.RevisionIDs[0])
+	f.finish(t, true)
+
+	f.choose(t, f.space)
+	f.exec(t, `INSERT INTO carlina.photo_vectors (revision_id, space_id, embedding)
+		SELECT $1::uuid, space_id, embedding FROM carlina.photo_vectors WHERE space_id = $2::uuid`, f.RevisionIDs[0], second.ID)
+	f.finish(t, false)
+	f.exec(t, `INSERT INTO carlina.jobs (queue, kind, idempotency_key, state, finished_at)
+		VALUES ('media', 'preview', 'preview:' || $1, 'dead', clock_timestamp())`, f.AssetIDs[0])
+	f.finish(t, true)
+}
+
+// Somebody can go back to a model while its vectors are about to be deleted.
+func TestAModelChosenAgainKeepsItsVectors(t *testing.T) {
+	f := newSearchFixture(t, false)
+	f.fill(t, f.space)
+	second := f.connect(t, "second", false)
+	f.choose(t, second)
+	f.fill(t, second)
+	f.finish(t, true)
+	f.exec(t, `UPDATE carlina.embedding_spaces SET unused_since = now() - interval '8 days' WHERE unused_since IS NOT NULL`)
+
+	var deleted int64
+	ended := make(chan error, 1)
+	f.in(t, func(tx pgx.Tx) error {
+		if err := lockModelsTx(t.Context(), tx); err != nil {
+			return err
+		}
+		go func() {
+			var err error
+			deleted, err = f.repository.DeleteUnusedVectors(t.Context(), 10)
+			ended <- err
+		}()
+		f.somebodyWaits(t, tx)
+		return saveModelsTx(t.Context(), tx, second.ID, f.space.ID)
+	})
+	if err := <-ended; err != nil || deleted != 0 || f.vectors(t, f.space) != 2 {
+		t.Fatalf("%d vectors were deleted, %v", deleted, err)
+	}
+}
+
 func TestAModelThatFailsDoesNotTakeOver(t *testing.T) {
 	f := newSearchFixture(t, false)
 	f.fill(t, f.space)
