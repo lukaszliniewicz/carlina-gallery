@@ -101,8 +101,6 @@ func (f *fixture) everything(ids ...string) map[string]string {
 			asset.state,
 			'marks ' || COALESCE((SELECT string_agg(concat_ws(' ', scope_user_id, favorite, rating), ',' ORDER BY scope_user_id)
 				FROM carlina.asset_preference_states WHERE asset_id = asset.asset_id AND (favorite OR rating IS NOT NULL)), ''),
-			'library ' || COALESCE((SELECT concat_ws(' ', favorite, rating) FROM carlina.library_asset_preference_states
-				WHERE asset_id = asset.asset_id AND (favorite OR rating IS NOT NULL)), ''),
 			'tags ' || COALESCE((SELECT string_agg(COALESCE(tag.label, keyword.path[1]) || ' of ' || given.origin, ', ' ORDER BY tag.label, keyword.path)
 				FROM carlina.photo_tags AS given LEFT JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
 				LEFT JOIN carlina.file_keywords AS keyword ON keyword.keyword_id = given.tag_id WHERE given.asset_id = asset.asset_id), ''),
@@ -202,7 +200,6 @@ func (f *fixture) differentPhotos() (ids []string, tag map[string]string) {
 	f.apply(f.owner, `{"remove_tags":["Dog"]}`, ids[3])
 	f.apply(f.owner, `{"favourite":true}`, ids[2])
 	f.apply(f.owner, `{"rating":4}`, ids[2], ids[3])
-	f.apply(f.owner, `{"library_favourite":true}`, ids[3])
 	f.apply(f.owner, `{"caption":"Before the storm"}`, ids[2])
 	f.apply(f.owner, `{"taken":{"at":"1999-12-31T23:59:30","offset":-300}}`, ids[2])
 	f.apply(f.owner, `{"location":{"latitude":54.123456789,"longitude":-18.5}}`, ids[2])
@@ -230,7 +227,6 @@ func TestEveryChangeLeadsBack(t *testing.T) {
 	}{
 		{`{"favourite":true}`, 3, 1, "marks " + f.UserID + " t 4"},
 		{`{"favourite":false}`, 1, 3, ""},
-		{`{"library_favourite":true}`, 3, 1, "library t"},
 		{`{"rating":5}`, 4, 0, " 5"},
 		{`{"rating":4}`, 2, 2, " 4"},
 		{`{"rating":null}`, 2, 2, ""},
@@ -379,7 +375,6 @@ func TestWhoMayChangeWhat(t *testing.T) {
 	for change, may := range map[string][]string{
 		`{"favourite":true}`:                          all,
 		`{"rating":3}`:                                all,
-		`{"library_favourite":true}`:                  all[:3],
 		`{"add_tags":["Known"]}`:                      all[:3],
 		`{"add_tags":["New of the ROLE"]}`:            all[:2],
 		`{"caption":"Text"}`:                          all[:3],
@@ -460,7 +455,7 @@ func TestNobodyChangesWhatTheyDoNotSee(t *testing.T) {
 			}
 			before := f.everything()
 			for _, change := range []string{
-				`{"favourite":true}`, `{"library_favourite":true}`, `{"rating":3}`, `{"add_tags":["New"]}`, `{"remove_tags":["Secret"]}`, `{"caption":"Text"}`,
+				`{"favourite":true}`, `{"rating":3}`, `{"add_tags":["New"]}`, `{"remove_tags":["Secret"]}`, `{"caption":"Text"}`,
 				`{"taken":{"at":"2001-02-03T04:05"}}`, `{"location":{"none":true}}`, `{"trash":true}`, `{"restore":true}`,
 			} {
 				if result := f.apply(manager, change, asked); result.RefusedTotal != 1 || result.Refused[0] != (photochanges.Refusal{ID: asked, Reason: photochanges.Gone}) {
@@ -517,7 +512,7 @@ func TestRightsThatEndMeanwhile(t *testing.T) {
 			if _, err := ending.Exec(t.Context(), end, manager.UserID); err != nil {
 				t.Fatal(err)
 			}
-			changes := []string{`{"library_favourite":true}`, `{"remove_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"none":true}}`, `{"trash":true}`}
+			changes := []string{`{"remove_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"none":true}}`, `{"trash":true}`}
 			var group sync.WaitGroup
 			for _, change := range changes {
 				group.Go(func() {
@@ -548,7 +543,7 @@ func TestTheHistoryOfAPhotoStays(t *testing.T) {
 	f := open(t)
 	photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"}).AssetID
 	for _, change := range []string{
-		`{"favourite":true}`, `{"library_favourite":true}`, `{"add_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"latitude":50,"longitude":20}}`,
+		`{"favourite":true}`, `{"add_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"latitude":50,"longitude":20}}`,
 	} {
 		f.apply(f.owner, change, photo)
 	}
@@ -559,11 +554,6 @@ func TestTheHistoryOfAPhotoStays(t *testing.T) {
 		`UPDATE carlina.asset_preference_states SET favorite = FALSE`,
 		`UPDATE carlina.asset_preference_states SET generation = 2`,
 		`DELETE FROM carlina.asset_preference_states`,
-		`UPDATE carlina.library_asset_preference_revisions SET favorite = FALSE`,
-		`DELETE FROM carlina.library_asset_preference_revisions`,
-		`UPDATE carlina.library_asset_preference_states SET favorite = FALSE`,
-		`UPDATE carlina.library_asset_preference_states SET generation = 2`,
-		`DELETE FROM carlina.library_asset_preference_states`,
 		`UPDATE carlina.capture_date_correction_revisions SET captured_local = '2002-02-03'`,
 		`DELETE FROM carlina.capture_date_correction_revisions`,
 		`UPDATE carlina.capture_date_correction_states SET generation = 2`,
@@ -585,8 +575,8 @@ func TestTheHistoryOfAPhotoStays(t *testing.T) {
 	f.sameAs("the history", before)
 }
 
-// Stars in the file count until somebody gives the photo others. The heart of the
-// library has nothing to do with them.
+// Stars in the file count until somebody gives the photo others. A heart has nothing
+// to do with them.
 func TestTheStarsOfAFile(t *testing.T) {
 	f := open(t)
 	photo := f.AddPhoto(t, testsupport.Original{Name: "photo.jpg"})
@@ -599,7 +589,7 @@ func TestTheStarsOfAFile(t *testing.T) {
 		}
 	}
 	stars("nothing", 4)
-	f.takeBack(f.owner, f.apply(f.owner, `{"library_favourite":true}`, photo.AssetID).Undo)
+	f.takeBack(f.owner, f.apply(f.owner, `{"favourite":true}`, photo.AssetID).Undo)
 	stars("a heart that was taken back", 4)
 	f.apply(f.owner, `{"rating":2}`, photo.AssetID)
 	stars("two stars", 2)

@@ -39,7 +39,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, change := range []string{
-		`{"add_tags":["travel"]}`, `{"favourite":true}`, `{"rating":4}`, `{"library_favourite":true}`, `{"add_to_album":"` + holiday + `"}`,
+		`{"add_tags":["travel"]}`, `{"favourite":true}`, `{"rating":4}`, `{"add_to_album":"` + holiday + `"}`,
 		`{"taken":{"at":"1999-08-11T12:35:00","offset":120}}`, `{"location":{"latitude":48.5,"longitude":9.25}}`, `{"caption":"Boats on the lakeshore"}`,
 	} {
 		f.apply(f.owner, change, photo.AssetID)
@@ -51,7 +51,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		t.Helper()
 		for _, text := range []string{
 			`{"tag":"` + travel + `"}`, `{"words":"travel"}`, `{"words":"lakeshore"}`, `{"words":"lighthouse"}`,
-			`{"favourite":"mine"}`, `{"favourite":"library"}`, `{"rating":{"min":4}}`, `{"taken":"1999-08-11"}`, `{"album":"` + holiday + `"}`,
+			`{"favourite":"mine"}`, `{"rating":{"min":4}}`, `{"taken":"1999-08-11"}`, `{"album":"` + holiday + `"}`,
 		} {
 			selection, err := photolist.ParseSelection(text)
 			if err != nil {
@@ -75,7 +75,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	testsupport.CheckPhotoTags(t, f.pool)
 
 	// The next change continues the same history.
-	for _, change := range []string{`{"add_tags":["Sea"]}`, `{"favourite":false}`, `{"library_favourite":false}`, `{"taken":null}`, `{"location":null}`, `{"caption":null}`} {
+	for _, change := range []string{`{"add_tags":["Sea"]}`, `{"favourite":false}`, `{"taken":null}`, `{"location":null}`, `{"caption":null}`} {
 		if result := f.apply(f.owner, change, photo.AssetID); result.Changed != 1 {
 			t.Errorf("%s: %+v", change, result)
 		}

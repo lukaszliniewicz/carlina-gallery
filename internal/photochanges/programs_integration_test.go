@@ -51,7 +51,7 @@ func TestAPersonTakesBackWhatAProgramHasChanged(t *testing.T) {
 	}
 	f.apply(f.owner, `{"add_to_album":"`+album+`"}`, ids[3], ids[1], ids[2])
 	for _, change := range []string{
-		`{"favourite":true}`, `{"library_favourite":true}`, `{"rating":5}`, `{"rating":null}`,
+		`{"favourite":true}`, `{"rating":5}`, `{"rating":null}`,
 		`{"add_tags":["Dog"]}`, `{"add_tags":["` + tag["Sea"] + `","Wind","Boat"]}`, `{"remove_tags":["sea"]}`, `{"remove_tags":["` + tag["Dog"] + `","Boat"]}`,
 		`{"add_to_album":"` + album + `"}`, `{"remove_from_album":"` + album + `"}`,
 		`{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"at":"2001-02-03","offset":60}}`, `{"taken":{"shift_minutes":-90}}`, `{"taken":{"shift_minutes":2880}}`, `{"taken":null}`,

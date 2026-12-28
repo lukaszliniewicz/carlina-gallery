@@ -202,12 +202,10 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 	const (
 		shown = `(SELECT taken_at FROM carlina.listed_photos WHERE asset_id = asset.asset_id AND taken_from <> 'import')`
 		mine  = `(SELECT %s FROM carlina.asset_preference_states WHERE asset_id = asset.asset_id AND scope_user_id = $1::uuid)`
-		all   = `(SELECT %s FROM carlina.library_asset_preference_states WHERE asset_id = asset.asset_id)`
 		point = `(SELECT %s(point) FROM carlina.asset_locations WHERE revision_id = revision.revision_id)`
 		tags  = `asset.asset_id IN (SELECT asset_id FROM carlina.photo_tags JOIN carlina.active_tags AS tag ON tag.node_id = tag_id WHERE %s)`
 	)
 	name := `lower(revision.source_filename)`
-	myStars, theirStars := fmt.Sprintf(mine, "rating"), "COALESCE("+fmt.Sprintf(all, "rating")+", details.rating)"
 	for _, test := range []struct{ selection, condition string }{
 		{``, "TRUE"},
 		{`{"all":[]}`, "TRUE"},
@@ -247,10 +245,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"type":"jpeg"}`, "revision.source_filename LIKE '%.jpg'"},
 		{`{"uploader":"` + userID + `"}`, "file.source_grant_id IS NOT NULL"},
 		{`{"favourite":"mine"}`, fmt.Sprintf(mine, "favorite")},
-		{`{"favourite":"library"}`, fmt.Sprintf(all, "favorite")},
-		{`{"rating":{"min":2,"of":"mine"}}`, myStars + " >= 2"},
-		{`{"rating":{"min":2,"of":"library"}}`, theirStars + " >= 2"},
-		{`{"rating":{"min":2}}`, "COALESCE(" + myStars + ", " + theirStars + ") >= 2"},
+		{`{"rating":{"min":2}}`, "COALESCE(" + fmt.Sprintf(mine, "rating") + ", details.rating) >= 2"},
 		{`{"name":"IMG_2019"}`, name + ` LIKE 'img\_2019%'`},
 		{`{"name":"cr2 dsc"}`, name + " LIKE 'dsc%cr2'"},
 		{`{"words":"garden red"}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions
@@ -262,7 +257,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"words":"\"tag 7\""}`, fmt.Sprintf(tags, "label LIKE 'Tag 7%'")},
 		{`{"photos":["` + testlibrary.ID("photo", 1) + `","` + testlibrary.ID("photo", 2999) + `"]}`, `asset.asset_id = '` + testlibrary.ID("photo", 1) + `'`},
 		{`{"any":[{"rating":{"min":5}},{"all":[{"album":"` + album + `"},{"not":{"type":"jpg"}}]}]}`,
-			"COALESCE(" + myStars + ", " + theirStars + `) = 5 OR revision.source_filename NOT LIKE '%.jpg' AND asset.asset_id IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
+			"COALESCE(" + fmt.Sprintf(mine, "rating") + `, details.rating) = 5 OR revision.source_filename NOT LIKE '%.jpg' AND asset.asset_id IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
 	} {
 		want := visible(t, library.Pool, userID, test.condition)
 		if len(want) == 0 && test.condition != "FALSE" {
