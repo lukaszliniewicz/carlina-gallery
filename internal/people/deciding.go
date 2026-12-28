@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
@@ -50,13 +51,13 @@ type Change struct {
 
 // Change names or hides somebody, or chooses another face for them. Like all others
 // that change something, it returns the ID of the step for Undo.
-func (repository *Repository) Change(ctx context.Context, userID, id string, change Change) (undo string, err error) {
+func (repository *Repository) Change(ctx context.Context, actor changelog.Actor, id string, change Change) (undo string, err error) {
 	if change.Name != nil {
 		if *change.Name, err = tidy(*change.Name); err != nil {
 			return "", err
 		}
 	}
-	return repository.step(ctx, userID, ofPerson, id, func(ctx context.Context, step *step) error {
+	return repository.step(ctx, actor, ofPerson, id, func(ctx context.Context, step *step) error {
 		if _, err := step.person(ctx, id); err != nil {
 			return err
 		}
@@ -89,8 +90,8 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 
 // Check says about faces of a person whether it is them. notIn are photos in which the
 // person is not.
-func (repository *Repository) Check(ctx context.Context, userID, id string, faces Faces, notIn []string) (undo string, err error) {
-	return repository.step(ctx, userID, ofPerson, id, func(ctx context.Context, step *step) error {
+func (repository *Repository) Check(ctx context.Context, actor changelog.Actor, id string, faces Faces, notIn []string) (undo string, err error) {
+	return repository.step(ctx, actor, ofPerson, id, func(ctx context.Context, step *step) error {
 		if _, err := step.person(ctx, id); err != nil {
 			return err
 		}
@@ -110,14 +111,14 @@ func (repository *Repository) Check(ctx context.Context, userID, id string, face
 
 // Join gives the faces of somebody to another person, who stays. Those that somebody
 // has taken from the other one before are left where they are, unless they are in Are.
-func (repository *Repository) Join(ctx context.Context, userID, id, other string, faces Faces) (undo string, err error) {
+func (repository *Repository) Join(ctx context.Context, actor changelog.Actor, id, other string, faces Faces) (undo string, err error) {
 	if !isID(other) {
 		return "", photolist.ErrNotFound
 	}
 	if id == other {
 		return "", photolist.InputError("this is the same person already")
 	}
-	return repository.step(ctx, userID, ofPerson, id, func(ctx context.Context, step *step) error {
+	return repository.step(ctx, actor, ofPerson, id, func(ctx context.Context, step *step) error {
 		for _, person := range []string{id, other} {
 			if _, err := step.person(ctx, person); err != nil {
 				return err
@@ -129,8 +130,8 @@ func (repository *Repository) Join(ctx context.Context, userID, id, other string
 
 // Answer answers the question whether two people are the same one. If they are,
 // whoever has a name stays, or else the larger one.
-func (repository *Repository) Answer(ctx context.Context, userID, question string, same bool) (undo string, err error) {
-	return repository.step(ctx, userID, `
+func (repository *Repository) Answer(ctx context.Context, actor changelog.Actor, question string, same bool) (undo string, err error) {
+	return repository.step(ctx, actor, `
 		SELECT person.library_id::text FROM carlina.people_pairs AS pair JOIN carlina.people AS person ON person.person_id = pair.one
 		WHERE pair.pair_id = $1::uuid AND NOT pair.different`, question, func(ctx context.Context, step *step) error {
 		var pair [2]string
@@ -143,6 +144,9 @@ func (repository *Repository) Answer(ctx context.Context, userID, question strin
 			var err error
 			if people[index], err = step.person(ctx, id); err != nil {
 				return err
+			}
+			if step.about == "" || people[index].Name != "" {
+				step.about = id
 			}
 		}
 		if !same {
@@ -163,6 +167,7 @@ func (repository *Repository) Answer(ctx context.Context, userID, question strin
 
 // check is all that a step does with faces of a person whom it leaves in place.
 func (step *step) check(ctx context.Context, id string, faces Faces) error {
+	step.about = id
 	faces, err := step.seen(ctx, faces)
 	if err != nil {
 		return err
@@ -211,6 +216,7 @@ func (step *step) leave(ctx context.Context, id string, faces []string) error {
 // join puts two people together. What somebody has said about either of them holds
 // for the one who stays.
 func (step *step) join(ctx context.Context, goes, stays string, faces Faces) error {
+	step.about = stays
 	faces, err := step.seen(ctx, faces)
 	if err != nil {
 		return err

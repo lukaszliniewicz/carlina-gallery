@@ -2,12 +2,15 @@ package people
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
@@ -24,6 +27,8 @@ const (
 type step struct {
 	pgx.Tx
 	id, library string
+	// about is the person whose name the log has if a program does it.
+	about string
 	// origins are those whose photos the person who does it may see.
 	origins   []string
 	mayChange bool
@@ -81,28 +86,32 @@ type pair struct {
 	Different bool    `json:"different"`
 }
 
-// step runs a change and returns the ID under which it can be taken back. find is the
-// query for the library of what the ID stands for.
+// step runs a change and returns the ID under which it can be taken back. That of a
+// program is in the log under the same ID. find is the query for the library of what
+// the ID stands for.
 func (repository *Repository) step(
-	ctx context.Context, userID, find, id string, change func(context.Context, *step) error,
+	ctx context.Context, actor changelog.Actor, find, id string, change func(context.Context, *step) error,
 ) (undo string, err error) {
 	undo, err = database.Retry(ctx, func() (undo string, err error) {
 		err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-			step, err := begin(ctx, transaction, userID, find, id)
+			step, err := begin(ctx, transaction, actor, find, id)
 			if err != nil {
 				return err
 			}
 			if err := step.QueryRow(ctx, `
 				WITH old AS (DELETE FROM carlina.people_steps WHERE at < now() - $3::interval)
 				INSERT INTO carlina.people_steps (user_id, library_id) VALUES ($1::uuid, $2::uuid) RETURNING step_id::text`,
-				userID, step.library, keepSteps).Scan(&step.id); err != nil {
+				actor.UserID, step.library, keepSteps).Scan(&step.id); err != nil {
 				return err
 			}
 			if err := change(ctx, step); err != nil {
 				return err
 			}
 			undo = step.id
-			return step.finish(ctx)
+			if err := step.finish(ctx); err != nil || actor.ProgramID == "" {
+				return err
+			}
+			return step.log(ctx, actor)
 		})
 		return undo, err
 	})
@@ -113,9 +122,14 @@ func (repository *Repository) step(
 }
 
 // begin locks the people of a library for somebody who belongs to it.
-func begin(ctx context.Context, transaction pgx.Tx, userID, find, id string) (*step, error) {
+func begin(ctx context.Context, transaction pgx.Tx, actor changelog.Actor, find, id string) (*step, error) {
 	if !isID(id) {
 		return nil, photolist.ErrNotFound
+	}
+	if actor.ProgramID != "" {
+		if err := changelog.Hold(ctx, transaction, actor); err != nil {
+			return nil, err
+		}
 	}
 	step := &step{Tx: transaction}
 	if err := step.QueryRow(ctx, find, id).Scan(&step.library); err != nil {
@@ -127,11 +141,11 @@ func begin(ctx context.Context, transaction pgx.Tx, userID, find, id string) (*s
 	if err := step.QueryRow(ctx, `
 		SELECT membership.role <> 'viewer' FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
 		WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
-		FOR SHARE`, step.library, userID).Scan(&step.mayChange); err != nil {
+		FOR SHARE`, step.library, actor.UserID).Scan(&step.mayChange); err != nil {
 		return nil, missing(err)
 	}
 	var err error
-	step.origins, err = photolist.Origins(ctx, step, userID)
+	step.origins, err = photolist.Origins(ctx, step, actor.UserID)
 	return step, err
 }
 
@@ -258,6 +272,19 @@ func (step *step) finish(ctx context.Context) error {
 	return nil
 }
 
+// log writes down what a program has done.
+func (step *step) log(ctx context.Context, actor changelog.Actor) error {
+	var name string
+	if err := step.QueryRow(ctx, `SELECT COALESCE((SELECT name FROM carlina.people WHERE person_id = $1::uuid), '')`, step.about).Scan(&name); err != nil {
+		return err
+	}
+	return changelog.Write(ctx, step, actor, changelog.Entry{
+		ID: step.id, About: changelog.Person, Change: map[string]string{"what": "changed", "name": name},
+		// What is needed for that is in the step.
+		Undo: []changelog.Step{{Photos: []string{}, Change: json.RawMessage("{}")}},
+	})
+}
+
 // settle puts right what follows from the people of faces that the step has touched,
 // and calls the job. people are those who may have lost all of theirs.
 func (step *step) settle(ctx context.Context, people []string) error {
@@ -294,22 +321,25 @@ func (step *step) settle(ctx context.Context, people []string) error {
 // Undo takes back what somebody has done. It is refused if somebody has decided
 // something else since about one of the faces or people. What the gallery has done by
 // itself since does not matter.
-func (repository *Repository) Undo(ctx context.Context, userID, id string) error {
+func (repository *Repository) Undo(ctx context.Context, actor changelog.Actor, id string) error {
 	_, err := database.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-			step, err := begin(ctx, transaction, userID, ofStep, id)
+			step, err := begin(ctx, transaction, actor, ofStep, id)
 			if err != nil {
 				return err
 			}
 			if err := step.QueryRow(ctx, `
-				DELETE FROM carlina.people_steps WHERE step_id = $1::uuid AND user_id = $2::uuid RETURNING before`, id, userID).Scan(&step.before); err != nil {
+				DELETE FROM carlina.people_steps WHERE step_id = $1::uuid AND user_id = $2::uuid RETURNING before`, id, actor.UserID).Scan(&step.before); err != nil {
 				return missing(err)
 			}
 			if !step.mayChange {
 				return ErrNotAllowed
 			}
 			step.id = id
-			return step.undo(ctx)
+			if err := step.undo(ctx); err != nil {
+				return err
+			}
+			return changelog.Done(ctx, step, changelog.Entry{ID: id, LastStep: math.MaxInt64})
 		})
 	})
 	return failed("take back a change of people", err)
@@ -422,7 +452,7 @@ func without[T comparable](list, other []T) []T {
 // failed adds what was going on to an error, but not to one that is an answer.
 func failed(what string, err error) error {
 	var wrong photolist.InputError
-	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince} {
+	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, changelog.ErrEnded} {
 		if errors.Is(err, answer) {
 			return err
 		}

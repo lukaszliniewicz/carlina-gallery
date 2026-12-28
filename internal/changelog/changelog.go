@@ -40,6 +40,7 @@ type Actor struct {
 const (
 	Photos      = "photos"
 	Album       = "album"
+	Person      = "person"
 	Tag         = "tag"
 	Description = "description"
 	Setting     = "setting"

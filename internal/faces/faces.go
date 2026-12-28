@@ -29,7 +29,7 @@ import (
 const JobKind = "media.faces"
 
 var (
-	files = previews.Files{Table: "carlina.faces", ID: "face_id", Folder: "faces", Ending: `'.jpg'`}
+	files = previews.Faces
 
 	// backlog has the photos that the detector $1 has not seen in their current
 	// version, and those with a face that one of the models $2 does not know.
