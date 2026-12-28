@@ -60,7 +60,7 @@ describe('page with photos', () => {
     fakeServer({ 'GET /api/v1/photos/months': nothing });
     render(Photos);
     expect(await screen.findByRole('heading', { name: 'There are no photos yet' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Add a folder with photos' }).getAttribute('href')).toBe('/settings/folders');
+    expect(screen.getByRole('link', { name: 'Add a folder with photos' }).getAttribute('href')).toBe('/settings/folders?first');
   });
 
   it('explains an empty page of favourites, and a server that does not answer', async () => {
