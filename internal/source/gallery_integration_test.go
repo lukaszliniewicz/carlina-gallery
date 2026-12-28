@@ -198,6 +198,7 @@ func (g *gallery) scan(t *testing.T) {
 // status is what the owner of a source sees.
 func (g *gallery) status(t *testing.T, sourceID string) source.Status {
 	t.Helper()
+	source.CountNow(t, g.sources)
 	bindings, err := g.sources.ListBindings(t.Context(), g.session)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func (g *gallery) rows(t *testing.T) string {
 func (g *gallery) later(t *testing.T) {
 	t.Helper()
 	g.exec(t, `UPDATE carlina.jobs SET available_at = clock_timestamp() - interval '1 second' WHERE state = 'queued' AND available_at > clock_timestamp()`)
-	g.exec(t, `UPDATE carlina.source_materializations SET completed_at = completed_at - interval '1 hour' WHERE state = 'failed'`)
+	g.exec(t, `UPDATE carlina.source_materializations SET completed_at = completed_at - interval '1 hour' WHERE completed_at IS NOT NULL`)
 }
 
 // fetch starts a worker for the imports that can run now, and read one for what

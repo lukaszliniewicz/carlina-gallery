@@ -43,7 +43,8 @@ Early milestone overview (1–28; migration files are the authoritative full set
 12. immutable source-selection definitions, binding-scoped activation history,
     and DAV compatibility bindings whose IDs equal their source grants.
 13. generic source-binding authority, scheduling, immutable provenance, and
-    root fingerprints; runtime availability fencing for local bindings;
+    root fingerprints; runtime availability fencing for local bindings
+    (replaced by `unavailable_since` in 128 and removed in 129);
     nullable DAV provenance for local scan/object/asset rows; provider-shape
     and generic selection snapshot fences for `local_readonly`.
 14. database-authoritative immutable runtime-configuration revisions, bounded

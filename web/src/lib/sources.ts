@@ -8,6 +8,11 @@ export type SourceStatus = {
   checking?: { folders_left: number };
   checked_at?: string;
   unavailable?: { since: string; reason: string };
+  photos: number;
+  waiting: number;
+  failed: number;
+  /** Only for the owner of the source. */
+  skipped?: { reason: string; count: number; examples: string[] }[];
 };
 
 type SourceBindingBase = {

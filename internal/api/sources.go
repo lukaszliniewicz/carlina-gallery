@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
@@ -269,7 +270,30 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, status, result)
 	})
 
-	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceScanHandler(dependencies))
+	mux.HandleFunc("POST /api/v1/sources/{sourceID}/scan", sourceRequestHandler(dependencies, "ask for a source scan",
+		func(ctx context.Context, session identity.Session, sourceID string) error {
+			return dependencies.Sources.LookNow(ctx, session, sourceID)
+		}))
+	mux.HandleFunc("POST /api/v1/sources/{sourceID}/retry", sourceRequestHandler(dependencies, "retry failed photos",
+		func(ctx context.Context, session identity.Session, sourceID string) error {
+			return dependencies.Sources.RetryFailed(ctx, session, sourceID)
+		}))
+	mux.HandleFunc("GET /api/v1/sources/{sourceID}/failed", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if !requireSourceService(writer, request, dependencies) {
+			return
+		}
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok {
+			return
+		}
+		failed, err := dependencies.Sources.ListFailed(request.Context(), session, request.PathValue("sourceID"))
+		if err != nil {
+			writeSourceError(writer, request, dependencies, "list failed photos", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"failed": failed})
+	})
 
 	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -397,8 +421,10 @@ func serveSourceOriginal(writer http.ResponseWriter, request *http.Request, depe
 	}
 }
 
-// sourceScanHandler asks for a scan. The list of the sources says how it goes on.
-func sourceScanHandler(dependencies Dependencies) http.HandlerFunc {
+// sourceRequestHandler asks for something that a worker does. The list of the
+// sources says how it goes on.
+func sourceRequestHandler(dependencies Dependencies, what string,
+	ask func(context.Context, identity.Session, string) error) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireSourceService(writer, request, dependencies) {
@@ -408,8 +434,8 @@ func sourceScanHandler(dependencies Dependencies) http.HandlerFunc {
 		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
 			return
 		}
-		if err := dependencies.Sources.LookNow(request.Context(), session, request.PathValue("sourceID")); err != nil {
-			writeSourceError(writer, request, dependencies, "ask for a source scan", err)
+		if err := ask(request.Context(), session, request.PathValue("sourceID")); err != nil {
+			writeSourceError(writer, request, dependencies, what, err)
 			return
 		}
 		writer.WriteHeader(http.StatusNoContent)

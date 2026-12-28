@@ -22,10 +22,9 @@ There is no release, and an update can require a new, empty database.
 ## What I am working on
 
 1. Simpler settings pages.
-2. Imports that skip a broken file and carry on, and quick rescans.
-3. Speed with libraries of well over 100,000 photos.
-4. An easier interface for everyday use, on a phone too.
-5. An MCP server through which an assistant can do whatever the web interface
+2. Speed with libraries of well over 100,000 photos.
+3. An easier interface for everyday use, on a phone too.
+4. An MCP server through which an assistant can do whatever the web interface
    can, including tagging a whole library.
 
 ## Try it

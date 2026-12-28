@@ -83,7 +83,7 @@ const skippedExamples = 3
 type skippedList []skippedEntry
 
 func (list *skippedList) add(reason, name string) {
-	index, exists := slices.BinarySearchFunc(*list, reason, func(entry skippedEntry, reason string) int { return strings.Compare(entry.Reason, reason) })
+	index, exists := list.find(reason)
 	if !exists {
 		*list = slices.Insert(*list, index, skippedEntry{Reason: reason, Examples: []string{}})
 	}
@@ -92,6 +92,10 @@ func (list *skippedList) add(reason, name string) {
 	if len(entry.Examples) < skippedExamples {
 		entry.Examples = append(entry.Examples, strings.ToValidUTF8(name, "\uFFFD"))
 	}
+}
+
+func (list skippedList) find(reason string) (int, bool) {
+	return slices.BinarySearchFunc(list, reason, func(entry skippedEntry, reason string) int { return strings.Compare(entry.Reason, reason) })
 }
 
 // tree is a chosen folder with everything below it. Paths are those of the

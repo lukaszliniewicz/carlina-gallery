@@ -21,7 +21,6 @@ func ReadProcessingSelectionTx(ctx context.Context, tx pgx.Tx, bindingID string,
 		WHERE binding.source_binding_id=$1::uuid AND binding.state='active'
 		AND binding.selection_generation>0 AND binding.authority_revision>0
 		AND binding.kind IN ('nextcloud_dav','local_readonly')
-		AND (binding.kind<>'local_readonly' OR binding.runtime_available)
 		FOR SHARE OF binding`, bindingID).Scan(&authorization.Kind, &authorization.RootPath, &authorization.LocalRootPath)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProcessingSelectionSnapshot{}, ErrConflict

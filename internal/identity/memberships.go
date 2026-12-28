@@ -248,7 +248,7 @@ func revokeMemberSources(ctx context.Context, transaction pgx.Tx, libraryID, use
 			updated_at = $3, revoked_at = $3
 		FROM carlina.connector_accounts AS c
 		WHERE g.connector_account_id = c.connector_account_id
-		  AND g.library_id = $1::uuid AND c.user_id = $2::uuid AND g.state IN ('active', 'inaccessible')`,
+		  AND g.library_id = $1::uuid AND c.user_id = $2::uuid AND g.state = 'active'`,
 		libraryID, userID, now); err != nil {
 		return fmt.Errorf("revoke member source grants: %w", err)
 	}

@@ -23,6 +23,8 @@ type FakeNextcloud struct {
 	// Fault, if set, is asked before every request: "stat", "list" or "open", and
 	// the path. It may change the files.
 	Fault func(request, path string) error
+	// LeaveOut, if set, says what is missing in a listing, although it is there.
+	LeaveOut func(path string) bool
 	// KeepETags is a server that does not notice changes.
 	KeepETags bool
 
@@ -221,12 +223,11 @@ func (cloud *FakeNextcloud) ListDAVDirectory(_ context.Context, _, _ string, _ [
 		return nil, err
 	}
 	entries := []nextcloud.DAVEntry{cloud.entry(directory, folder)}
-	for name, file := range cloud.files {
-		if name != "/" && path.Dir(name) == directory {
-			entries = append(entries, cloud.entry(name, file))
+	for _, name := range slices.Sorted(maps.Keys(cloud.files)) {
+		if name != "/" && path.Dir(name) == directory && (cloud.LeaveOut == nil || !cloud.LeaveOut(name)) {
+			entries = append(entries, cloud.entry(name, cloud.files[name]))
 		}
 	}
-	slices.SortFunc(entries[1:], func(a, b nextcloud.DAVEntry) int { return strings.Compare(a.Path, b.Path) })
 	return entries, nil
 }
 

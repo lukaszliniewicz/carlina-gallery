@@ -214,7 +214,8 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		},
 		"folder out of reach": func() {
 			mustCatalogVisibilityExec(t, ctx, pool, `
-				UPDATE carlina.source_grants SET state = 'inaccessible' WHERE source_grant_id = $1::uuid`, fixture.SourceGrantID)
+				UPDATE carlina.source_bindings SET unavailable_since = clock_timestamp(), unavailable_reason = 'not_reachable'
+				WHERE source_binding_id = $1::uuid`, fixture.SourceGrantID)
 		},
 		"refused password": func() {
 			mustCatalogVisibilityExec(t, ctx, pool, `

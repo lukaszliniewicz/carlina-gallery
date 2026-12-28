@@ -61,25 +61,8 @@ type Binding struct {
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
 	Status               Status    `json:"status"`
-}
 
-// Status says what is going on with a source.
-type Status struct {
-	// Checking is there while a scan runs.
-	Checking *Checking `json:"checking,omitempty"`
-	// CheckedAt is when the last scan ended that went through the whole source.
-	CheckedAt   *time.Time   `json:"checked_at,omitempty"`
-	Unavailable *Unavailable `json:"unavailable,omitempty"`
-}
-
-type Checking struct {
-	FoldersLeft int `json:"folders_left"`
-}
-
-// Unavailable says since when a source cannot be read, and why.
-type Unavailable struct {
-	Since  time.Time `json:"since"`
-	Reason string    `json:"reason"`
+	createdBy string
 }
 
 // Grant is kept as an alias for existing DAV callers. Its ID is also the
@@ -503,6 +486,8 @@ type Service interface {
 	PreviewSelection(context.Context, identity.Session, string, PreviewSelectionInput) (PreviewSelectionResult, error)
 	ActivateSelectionPolicy(context.Context, identity.Session, string, string, string) (SelectionActivationResult, error)
 	LookNow(context.Context, identity.Session, string) error
+	RetryFailed(context.Context, identity.Session, string) error
+	ListFailed(context.Context, identity.Session, string) ([]FailedPhoto, error)
 	ListObjects(context.Context, identity.Session, string, int) ([]Object, error)
 	OpenOriginal(context.Context, identity.Session, string, string, OriginalRequest) (Original, error)
 	RequestMaterialization(context.Context, identity.Session, string, string) (MaterializationResult, error)

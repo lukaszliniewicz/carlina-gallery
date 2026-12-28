@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 )
 
@@ -24,6 +23,12 @@ const (
 	progressEvery = 2 * time.Second
 	// scanRetry is how long a source waits after an error of the gallery itself.
 	scanRetry = time.Minute
+	// While something happens, the photos are counted every two seconds, or less
+	// often if that would take more than a twentieth of the time. Otherwise once a
+	// minute is enough.
+	countOften  = 2 * time.Second
+	countShare  = 20
+	countAtRest = time.Minute
 
 	scanLockSeed int64 = 0x4361726c5363616e
 )
@@ -50,8 +55,11 @@ type scan struct {
 	libraryID string
 	source    sourceAccess
 	startedAt time.Time
-	tree      tree
-	binding   nextcloudBinding
+	// lastEnd is when the last scan ended that went through the whole source. Only
+	// what was missing by then can be gone.
+	lastEnd time.Time
+	tree    tree
+	binding nextcloudBinding
 
 	policyID  string
 	selection *CompiledSelection
@@ -60,11 +68,15 @@ type scan struct {
 	// Nextcloud the database knows them.
 	waiting      []scanFolder
 	lastProgress time.Time
+	// again: another scan is wanted at once, because something was missing for the
+	// first time, or a file may have replaced another one.
+	again bool
 }
 
 // RunScans looks through all sources, each of them at the interval that the
-// administrator chose or when something asks for it. It goes on until the
-// context ends, or until no source is due if once is set.
+// administrator chose or when something asks for it, and keeps the numbers of
+// their photos up to date. It goes on until the context ends, or until no source
+// is due if once is set.
 func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration, once bool, errorOutput io.Writer) error {
 	type result struct {
 		sourceID string
@@ -74,6 +86,9 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 	running := make(map[string]bool)
 	retry := make(map[string]time.Time)
 	limit := min(maximumScans, max(1, int(coordinator.repository.pool.Config().MaxConns)/2))
+	var counted time.Time
+	var pause time.Duration
+	var changing bool
 	defer func() {
 		for range running {
 			<-results
@@ -100,8 +115,17 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		if once && len(running) == 0 {
 			return nil
 		}
+		if since := time.Since(counted); since > countAtRest || (since > pause && (changing || len(running) > 0)) {
+			started := time.Now()
+			if changing, err = coordinator.countPhotos(ctx); err != nil && ctx.Err() == nil {
+				return err
+			}
+			counted = time.Now()
+			pause = max(countOften, countShare*counted.Sub(started))
+		}
 		select {
 		case finished := <-results:
+			changing = true
 			delete(running, finished.sourceID)
 			delete(retry, finished.sourceID)
 			if finished.err != nil {
@@ -228,7 +252,8 @@ func (scan *scan) begin(ctx context.Context) error {
 			UPDATE carlina.source_bindings
 			SET scan_started_at = clock_timestamp(), folders_left = COALESCE(folders_left, 0),
 				full_check_at = CASE WHEN $2 OR full_check_at IS NULL THEN clock_timestamp() ELSE full_check_at END
-			WHERE source_binding_id = $1::uuid RETURNING scan_started_at`, scan.sourceID, fullCheck).Scan(&scan.startedAt); err != nil {
+			WHERE source_binding_id = $1::uuid RETURNING scan_started_at, COALESCE(scan_finished_at, 'epoch')`,
+			scan.sourceID, fullCheck).Scan(&scan.startedAt, &scan.lastEnd); err != nil {
 			return fmt.Errorf("begin a scan: %w", err)
 		}
 		return nil
@@ -334,10 +359,10 @@ func (scan *scan) next(ctx context.Context) (folder scanFolder, exists bool, err
 		return folder, true, nil
 	}
 	err = scan.connection.QueryRow(ctx, `
-		SELECT folder.folder_id::text, folder.path, folder.external_storage,
+		SELECT folder.folder_id::text, folder.path, folder.external_id, folder.external_storage,
 			folder.external_storage AND NOT COALESCE(parent.external_storage, FALSE)
 		`+foldersToList+` ORDER BY folder.path LIMIT 1`, scan.sourceID, scan.startedAt).Scan(
-		&folder.ID, &folder.Path, &folder.External, &folder.Mount)
+		&folder.ID, &folder.Path, &folder.ExternalID, &folder.External, &folder.Mount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return scanFolder{}, false, nil
 	}
@@ -403,13 +428,14 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 }
 
 // finish draws the conclusions. What was not found where it was, and nowhere
-// else since then, is gone only if that was so before this scan began: it can
-// have moved to a folder that had been looked at before. So a scan that misses
-// something is followed by another one at once. Nothing is concluded about a
-// folder that could not be compared this time.
+// else since then, is gone only if a complete scan has missed it before: it can
+// have moved to a folder that had been looked at already. So a scan that misses
+// something is followed by another one at once, which lists the same folders
+// again. Nothing is concluded about a folder that could not be compared this time.
 func (scan *scan) finish(ctx context.Context) error {
 	const (
-		compared    = `folder.listed_etag IS NOT DISTINCT FROM folder.etag`
+		compared    = `(folder.listed_etag IS NOT DISTINCT FROM folder.etag)`
+		aboveFile   = `starts_with(file.path, rtrim(folder.path, '/') || '/')`
 		goneFolders = `
 			SELECT gone.folder_id FROM carlina.source_folders AS gone
 			JOIN carlina.source_folders AS folder ON folder.folder_id = gone.parent_id AND ` + compared + `
@@ -425,7 +451,11 @@ func (scan *scan) finish(ctx context.Context) error {
 					SELECT file.source_object_id FROM carlina.source_objects AS file
 					LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = file.folder_id
 					WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active'
-					  AND file.absent_since < $2 AND (folder.folder_id IS NULL OR `+compared+`)
+					  AND file.absent_since < $2
+					  AND CASE WHEN folder.folder_id IS NOT NULL THEN `+compared+` ELSE NOT EXISTS (
+						SELECT FROM carlina.source_folders AS folder
+						WHERE folder.source_binding_id = $1::uuid AND `+aboveFile+`
+						  AND folder.absent_since IS NULL AND NOT `+compared+`) END
 					UNION ALL
 					SELECT file.source_object_id FROM gone JOIN carlina.source_objects AS file ON file.folder_id = gone.folder_id
 					WHERE file.state = 'active' AND file.mutation_state = 'active'
@@ -433,7 +463,7 @@ func (scan *scan) finish(ctx context.Context) error {
 				)
 				UPDATE carlina.source_objects AS file
 				SET state = 'missing', missing_at = clock_timestamp(), absent_since = NULL, folder_id = NULL, updated_at = clock_timestamp()
-				WHERE source_object_id IN (SELECT source_object_id FROM lost)`, scan.sourceID, scan.startedAt, scanWrites)
+				WHERE source_object_id IN (SELECT source_object_id FROM lost)`, scan.sourceID, scan.lastEnd, scanWrites)
 			more = command.RowsAffected() > 0
 			return err
 		}); err != nil {
@@ -442,26 +472,34 @@ func (scan *scan) finish(ctx context.Context) error {
 	}
 	err := scan.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM carlina.source_folders WHERE folder_id IN (`+goneFolders+`)`, scan.sourceID, scan.startedAt); err != nil {
+			DELETE FROM carlina.source_folders WHERE folder_id IN (`+goneFolders+`)`, scan.sourceID, scan.lastEnd); err != nil {
 			return err
 		}
-		// No folder can tell whether these files still exist.
+		// These files were uploaded to a folder that was not known yet, or theirs is
+		// gone. The next scan lists all folders above them again.
 		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.source_objects SET absent_since = clock_timestamp()
-			WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active'
-			  AND folder_id IS NULL AND absent_since IS NULL`, scan.sourceID); err != nil {
+			WITH file AS (
+				UPDATE carlina.source_objects SET absent_since = clock_timestamp()
+				WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active'
+				  AND folder_id IS NULL AND absent_since IS NULL
+				RETURNING path
+			)
+			UPDATE carlina.source_folders AS folder SET listed_etag = NULL
+			WHERE folder.source_binding_id = $1::uuid AND EXISTS (
+				SELECT FROM file WHERE `+aboveFile+`)`, scan.sourceID); err != nil {
 			return err
 		}
-		// Whoever wants another scan has set its time since this one began.
+		// Whoever wants another scan has set its time since this one began. An
+		// interrupted scan may also have left something that is not decided yet.
 		_, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings AS source
 			SET scan_finished_at = clock_timestamp(), folders_left = NULL,
-				next_scan_at = CASE WHEN source.next_scan_at > source.scan_started_at
+				next_scan_at = CASE WHEN $4 OR source.next_scan_at > source.scan_started_at
 					OR EXISTS (SELECT FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND absent_since >= $2)
 					OR EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid
 						AND state = 'active' AND mutation_state = 'active' AND absent_since >= $2)
 					THEN clock_timestamp() ELSE clock_timestamp() + $3::interval END
-			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.startedAt, scan.interval)
+			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.lastEnd, scan.interval, scan.again)
 		return err
 	})
 	if err != nil {
@@ -509,26 +547,4 @@ func refusePassword(ctx context.Context, tx pgx.Tx, source sourceAccess) (bool, 
 		return false, fmt.Errorf("ask for another Nextcloud password: %w", err)
 	}
 	return command.RowsAffected() == 1, nil
-}
-
-// LookNow scans a source as soon as possible, and lists every folder.
-func (coordinator *Coordinator) LookNow(ctx context.Context, session identity.Session, sourceID string) error {
-	repository := coordinator.repository
-	if !uuidPattern.MatchString(sourceID) {
-		return ErrInvalidInput
-	}
-	return pgx.BeginFunc(ctx, repository.pool, func(tx pgx.Tx) error {
-		if err := repository.validateSession(ctx, tx, session); err != nil {
-			return err
-		}
-		if err := authorizeSource(ctx, tx, sourceID, session.User.ID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp(), full_check_at = NULL
-			WHERE source_binding_id = $1::uuid`, sourceID); err != nil {
-			return fmt.Errorf("ask for a scan: %w", err)
-		}
-		return nil
-	})
 }

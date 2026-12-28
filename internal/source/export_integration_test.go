@@ -48,6 +48,14 @@ func ScanNow(t *testing.T, coordinator *Coordinator) {
 	}
 }
 
+// CountNow brings the numbers of photos up to date.
+func CountNow(t *testing.T, coordinator *Coordinator) {
+	t.Helper()
+	if _, err := coordinator.countPhotos(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // WriteLessPerTransaction makes the transactions of scans small.
 func WriteLessPerTransaction(t *testing.T, writes int) {
 	before := scanWrites

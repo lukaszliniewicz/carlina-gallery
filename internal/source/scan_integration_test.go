@@ -5,6 +5,7 @@ package source_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -401,6 +402,218 @@ func TestTheWeeklyCheckFindsWhatNextcloudDidNotNotice(t *testing.T) {
 	}
 	if count() != 3 {
 		t.Fatal("asking for a scan did not find the photo")
+	}
+}
+
+// An answer can be well formed, with the right ETag, and yet leave something out:
+// a proxy or Nextcloud has a fault, or storage behind it is just coming up. So a
+// photo is gone only if two answers agree.
+func TestAnAnswerThatLeavesSomethingOut(t *testing.T) {
+	const folder = cloudFolder + "/folder"
+	for what, hidden := range map[string]string{"half of the photos": folder + "/a", "a folder": folder + "/inside", "an upload": folder + "/new"} {
+		t.Run(what, func(t *testing.T) {
+			g := newGallery(t)
+			for index, name := range []string{"a1.jpg", "a2.jpg", "b1.jpg", "b2.jpg", "inside/c.jpg", "inside/deep/d.jpg"} {
+				g.save(t, "cloud:folder/"+name, name, index)
+			}
+			if what != "an upload" { // into a folder that no scan has seen
+				g.scan(t)
+			}
+			g.save(t, "cloud:folder/new.jpg", "new", 9)
+			g.recordUpload(t, "/folder", "new.jpg")
+			first := g.identities(t)
+			g.cloud.Requests()
+
+			answers := 0
+			g.cloud.Fault = func(request, name string) error {
+				if request == "list" && name == folder {
+					answers++
+				}
+				return nil
+			}
+			g.cloud.LeaveOut = func(name string) bool { return answers == 1 && strings.HasPrefix(name, hidden) }
+			g.scan(t)
+			after := g.identities(t)
+			if len(after) != 7 {
+				t.Fatalf("the photos are %v, want all seven", after)
+			}
+			for name, photo := range first {
+				if after[name] != photo {
+					t.Fatalf("%s is not the photo that it was", name)
+				}
+			}
+			if answers != 2 {
+				t.Fatalf("Nextcloud was asked %d times for the folder, want twice", answers)
+			}
+			g.cloud.Requests()
+			g.scan(t)
+			if requests := g.cloud.Requests(); !slices.Equal(requests, []string{"stat " + cloudFolder}) {
+				t.Fatalf("the next scan asked for %v", requests)
+			}
+		})
+	}
+}
+
+// An interrupted scan had noticed that a photo is not where it was, but had not
+// looked for it everywhere. The next scan is overtaken by it.
+func TestAnInterruptedScanConfirmsNothing(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.save(t, "cloud:folder/b.jpg", "b", 1)
+	g.scan(t)
+	first := g.identities(t)
+	g.move(t, "cloud:a.jpg", "cloud:folder/a.jpg")
+	g.exec(t, `UPDATE carlina.source_objects SET absent_since = clock_timestamp() WHERE name = 'a.jpg'`)
+	g.cloud.Fault = func(request, name string) error {
+		if count := len(g.identities(t)); count != 2 {
+			t.Errorf("there are %d photos before %s %s, want 2", count, request, name)
+		}
+		if request == "list" && name == cloudFolder+"/folder" {
+			g.move(t, "cloud:folder", "cloud:elsewhere")
+		}
+		return nil
+	}
+	g.scan(t)
+	g.wantIdentities(t, "after the scans", map[string]string{
+		"cloud:elsewhere/a.jpg": first["cloud:a.jpg"], "cloud:elsewhere/b.jpg": first["cloud:folder/b.jpg"]})
+}
+
+// An interrupted scan has left a folder that is still to be listed. Meanwhile the
+// one above it has moved, and perhaps others are at their old places.
+func TestAFolderThatMovesBeforeItsTurn(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:trip/day/a.jpg", "a", 0)
+			g.scan(t)
+			photo := g.identities(t)["cloud:trip/day/a.jpg"]
+			g.exec(t, `UPDATE carlina.source_folders SET listed_etag = NULL WHERE path LIKE '%/trip/day'`)
+			g.move(t, "cloud:trip", "cloud:voyage")
+			want := []string{"cloud:voyage/day/a.jpg"}
+			if replaced {
+				g.save(t, "cloud:trip/day/b.jpg", "b", 1)
+				want = []string{"cloud:trip/day/b.jpg", "cloud:voyage/day/a.jpg"}
+			}
+			g.scan(t)
+			photos := g.identities(t)
+			if got := slices.Sorted(maps.Keys(photos)); !slices.Equal(got, want) {
+				t.Fatalf("the photos are %v, want %v", got, want)
+			}
+			if photos["cloud:voyage/day/a.jpg"] != photo {
+				t.Fatal("the photo that has moved is another one now")
+			}
+		})
+	}
+}
+
+// A new file waits until it is clear whether it replaces the photo that was at
+// its place. That one is gone in the same scan, together with its folder.
+func TestAFileInTheNewFolderOfAGonePhoto(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		g.save(t, where+"trip/a.jpg", "a", 0)
+		g.save(t, where+"b.jpg", "b", 1)
+		g.scan(t)
+		g.remove(t, where+"trip")
+		g.exec(t, `UPDATE carlina.source_folders SET absent_since = '2026-01-01' WHERE path LIKE '%/trip'`)
+		g.save(t, where+"trip/a.jpg", "another one", 2)
+		g.scan(t)
+		if got, want := slices.Sorted(maps.Keys(g.identities(t))), []string{where + "b.jpg", where + "trip/a.jpg"}; !slices.Equal(got, want) {
+			t.Fatalf("the photos are %v, want %v", got, want)
+		}
+	})
+}
+
+// The second look at a folder misses another photo, which is found elsewhere. So
+// it takes a third look until the first one is gone, but that is taken at once.
+func TestOnePhotoIsGoneAndAnotherOneHasMoved(t *testing.T) {
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		for index, name := range []string{"deleted.jpg", "moved.jpg", "folder/other.jpg"} {
+			g.save(t, where+name, name, index)
+		}
+		g.scan(t)
+		first := g.identities(t)
+		g.remove(t, where+"deleted.jpg")
+		g.exec(t, `UPDATE carlina.source_objects SET absent_since = '2026-01-01' WHERE name = 'deleted.jpg'`)
+		g.move(t, where+"moved.jpg", where+"folder/moved.jpg")
+		g.scan(t)
+		g.wantIdentities(t, "after the scans", map[string]string{
+			where + "folder/moved.jpg": first[where+"moved.jpg"], where + "folder/other.jpg": first[where+"folder/other.jpg"]})
+	})
+}
+
+// The gallery knows an upload at once, also in a folder that no scan has seen.
+func TestAnUploadIntoAFolderThatCannotBeRead(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:folder/new.jpg", "new", 0)
+	g.recordUpload(t, "/folder", "new.jpg")
+	first := g.identities(t)
+	g.cloud.Fault = func(request, name string) error {
+		if request == "list" && name == cloudFolder+"/folder" {
+			return nextcloud.ErrDAVForbidden
+		}
+		return nil
+	}
+	g.scan(t)
+	g.scan(t)
+	g.wantIdentities(t, "while the folder cannot be read", first)
+	g.cloud.Fault = nil
+	g.scan(t)
+	g.wantIdentities(t, "when it can be read again", first)
+	g.remove(t, "cloud:folder/new.jpg")
+	g.scan(t)
+	g.wantIdentities(t, "after deleting it", map[string]string{})
+}
+
+// Nobody has seen the photo in its folder, and nobody can look there any more.
+func TestAnUploadWhoseFolderIsDeleted(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:trip/a.jpg", "a", 0)
+	g.save(t, "cloud:day/b.jpg", "b", 1)
+	g.scan(t)
+	g.move(t, "cloud:day", "cloud:trip/day")
+	g.save(t, "cloud:trip/day/new.jpg", "new", 2)
+	g.recordUpload(t, "/trip/day", "new.jpg")
+	g.remove(t, "cloud:trip")
+	g.scan(t)
+	g.wantIdentities(t, "after the scans", map[string]string{})
+}
+
+func TestWhatIsDeletedInNextcloudGoesAfterTwoAnswers(t *testing.T) {
+	const folder = cloudFolder + "/folder"
+	for _, deleted := range []string{"a.jpg", "inside"} {
+		t.Run(deleted, func(t *testing.T) {
+			g := newGallery(t)
+			for index, name := range []string{"a.jpg", "b.jpg", "inside/c.jpg", "inside/deep/d.jpg"} {
+				g.save(t, "cloud:folder/"+name, name, index)
+			}
+			g.scan(t)
+			g.remove(t, "cloud:folder/"+deleted)
+			var active []int // whenever Nextcloud is asked for the folder
+			g.cloud.Fault = func(request, name string) error {
+				if request == "list" && name == folder {
+					active = append(active, len(g.identities(t)))
+				}
+				return nil
+			}
+			g.cloud.Requests()
+			g.scan(t)
+			if !slices.Equal(active, []int{4, 4}) {
+				t.Fatalf("there were %v photos when Nextcloud was asked for the folder, want 4 both times", active)
+			}
+			if requests, want := g.cloud.Requests(), []string{"stat " + cloudFolder, "list " + cloudFolder, "list " + folder,
+				"stat " + cloudFolder, "list " + folder}; !slices.Equal(requests, want) {
+				t.Fatalf("the scans asked for %v, want %v", requests, want)
+			}
+			for name := range g.identities(t) {
+				if strings.HasPrefix(name, "cloud:folder/"+deleted) {
+					t.Fatalf("%s is still there", name)
+				}
+			}
+			g.scan(t)
+			if requests := g.cloud.Requests(); !slices.Equal(requests, []string{"stat " + cloudFolder}) {
+				t.Fatalf("the next scan asked for %v", requests)
+			}
+		})
 	}
 }
 

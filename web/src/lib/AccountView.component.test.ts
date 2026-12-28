@@ -14,7 +14,7 @@ const source = {
   library_key: library.library_key,
   library_name: library.library_name,
   state: 'active',
-  status: { checked_at: now },
+  status: { checked_at: now, photos: 0, waiting: 0, failed: 0 },
   revision: 1,
   authority_revision: 1,
   created_at: now,

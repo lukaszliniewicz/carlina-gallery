@@ -61,6 +61,18 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 	if scanned.Code != http.StatusNoContent || service.scanCalls != 1 {
 		t.Fatalf("scan status=%d calls=%d body=%s", scanned.Code, service.scanCalls, scanned.Body.String())
 	}
+	retry := "/api/v1/sources/" + authTestUUID(9) + "/retry"
+	refused, retried := httptest.NewRecorder(), httptest.NewRecorder()
+	handler.ServeHTTP(refused, authenticatedRequest(http.MethodPost, retry, "", false))
+	handler.ServeHTTP(retried, authenticatedRequest(http.MethodPost, retry, "", true))
+	if refused.Code != http.StatusForbidden || retried.Code != http.StatusNoContent || service.retryCalls != 1 {
+		t.Fatalf("retry status=%d and %d, calls=%d", refused.Code, retried.Code, service.retryCalls)
+	}
+	failed := httptest.NewRecorder()
+	handler.ServeHTTP(failed, authenticatedRequest(http.MethodGet, "/api/v1/sources/"+authTestUUID(9)+"/failed", "", false))
+	if failed.Code != http.StatusOK || !strings.Contains(failed.Body.String(), `"path":"trip/a.jpg","reason":"broken"`) {
+		t.Fatalf("failed photos status=%d body=%s", failed.Code, failed.Body.String())
+	}
 
 	objects := httptest.NewRecorder()
 	handler.ServeHTTP(objects, authenticatedRequest(http.MethodGet,
@@ -591,6 +603,7 @@ type stubSourceService struct {
 	createCalls                int
 	revokeCalls                int
 	scanCalls                  int
+	retryCalls                 int
 	objectLimit                int
 	scanErr                    error
 	originalBody               []byte
@@ -719,6 +732,15 @@ func (service *stubSourceService) ActivateSelectionPolicy(_ context.Context, _ i
 	service.activateSelectionPolicyID = policyID
 	service.activateSelectionRequestID = requestID
 	return service.activationResult, nil
+}
+
+func (service *stubSourceService) RetryFailed(context.Context, identity.Session, string) error {
+	service.retryCalls++
+	return nil
+}
+
+func (service *stubSourceService) ListFailed(context.Context, identity.Session, string) ([]source.FailedPhoto, error) {
+	return []source.FailedPhoto{{Name: "a.jpg", Path: "trip/a.jpg", Reason: "broken", FailedAt: authTestNow}}, nil
 }
 
 func (service *stubSourceService) LookNow(context.Context, identity.Session, string) error {

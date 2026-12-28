@@ -84,7 +84,7 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = binding.library_id AND membership.user_id = $1::uuid
 		JOIN carlina.libraries AS library ON library.library_id = binding.library_id
-		WHERE binding.kind = 'nextcloud_dav' AND binding.state = 'active' AND binding.runtime_available
+		WHERE binding.kind = 'nextcloud_dav' AND binding.state = 'active'
 		  AND source_grant.state = 'active' AND source_grant.grant_revision = binding.authority_revision
 		  AND connector.provider = 'nextcloud' AND connector.state = 'active'
 		  AND connector.server_url = `+nextcloudsettings.SavedAddressSQL+`
@@ -274,7 +274,7 @@ func (repository *Repository) lockNextcloudUploadAuthority(ctx context.Context, 
 		JOIN carlina.libraries AS library ON library.library_id = binding.library_id
 		JOIN carlina.users AS user_record ON user_record.user_id = connector.user_id
 		WHERE binding.source_binding_id = $1::uuid AND binding.kind = 'nextcloud_dav'
-		  AND binding.state = 'active' AND binding.runtime_available
+		  AND binding.state = 'active'
 		  AND source_grant.state = 'active' AND source_grant.grant_revision = binding.authority_revision
 		  AND connector.provider = 'nextcloud' AND connector.user_id = $2::uuid
 		  AND connector.state = 'active' AND user_record.state = 'active'

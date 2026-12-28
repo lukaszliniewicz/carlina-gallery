@@ -54,7 +54,7 @@ func (repository *Repository) resolveLocalOriginal(ctx context.Context, session 
 		JOIN carlina.library_memberships AS creator_membership
 		  ON creator_membership.library_id = binding.library_id AND creator_membership.user_id = binding.created_by
 		WHERE binding.source_binding_id = $1::uuid AND o.source_object_id = $2::uuid
-		  AND binding.state = 'active' AND binding.runtime_available AND membership.state = 'active'
+		  AND binding.state = 'active' AND membership.state = 'active'
 		  AND creator.state = 'active' AND creator_membership.state = 'active'
 		  AND creator_membership.role IN ('owner', 'manager', 'contributor')
 		  AND o.state = 'active' AND o.mutation_state = 'active' AND decision.action = 'include'`,

@@ -175,10 +175,7 @@ func TestTrashAcceptanceAuthorityMatrixPostgreSQL(t *testing.T) {
 			_, err := pool.Exec(ctx, `UPDATE carlina.source_bindings SET state='revoked' WHERE source_binding_id=$1::uuid`, f.BindingID)
 			return err
 		}},
-		{name: "connector runtime unavailable", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) error {
-			// Schema 13 deliberately constrains DAV bindings to runtime_available
-			// = TRUE; runtime loss is represented by the connector becoming
-			// unavailable, while local bindings use the boolean directly.
+		{name: "connector revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) error {
 			_, err := pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='revoked',revoked_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, f.ConnectorID)
 			return err
 		}},

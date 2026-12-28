@@ -18,6 +18,9 @@ import (
 type scanFolder struct {
 	ID   string
 	Path string
+	// ExternalID is set in Nextcloud, where a folder can have moved since it was
+	// put on the list.
+	ExternalID string
 	// External is true in external storage of Nextcloud, and Mount where such
 	// storage begins.
 	External, Mount bool
@@ -120,12 +123,19 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 //
 // It reports true if it left out a file that may have replaced another one. This
 // can be decided when the rest of the source has been looked at, with last set.
+//
+// An answer of Nextcloud can leave out something that is there. So a folder in
+// which something is missing for the first time does not count as compared, and
+// the next scan lists it again.
 func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (held bool, err error) {
 	known, err := scan.known(ctx, folder)
 	if err != nil {
 		return false, err
 	}
 	listing, err := scan.tree.List(ctx, folder.Path)
+	if err == nil && folder.ExternalID != "" && folder.ExternalID != listing.folder.ExternalID {
+		err = ErrNotFound // another folder is in its place
+	}
 	if err != nil {
 		return false, scan.skip(ctx, folder, err)
 	}
@@ -169,11 +179,16 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	}
 
 	var gone, goneFolders []string
+	missed := false // for the first time
 	for _, id := range slices.Sorted(maps.Keys(known.files)) {
 		file := known.files[id]
-		if file.Active && file.Ours && file.AbsentSince == nil && !listed[id] && !listing.unread[file.Path] {
+		if !file.Active || !file.Ours || listed[id] || listing.unread[file.Path] {
+			continue
+		}
+		if file.AbsentSince == nil {
 			gone = append(gone, file.ID)
 		}
+		missed = missed || scan.newlyAbsent(file.AbsentSince)
 	}
 	for _, id := range slices.Sorted(maps.Keys(known.folders)) {
 		inside := known.folders[id]
@@ -183,9 +198,12 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		if inside.External && !folder.External && !places[inside.Path] {
 			// Nextcloud does not list external storage that is out of reach.
 			listing.skipped.add(skippedAway, inside.Path[strings.LastIndex(inside.Path, "/")+1:])
-		} else if inside.AbsentSince == nil {
+			continue
+		}
+		if inside.AbsentSince == nil {
 			goneFolders = append(goneFolders, inside.ID)
 		}
+		missed = missed || scan.newlyAbsent(inside.AbsentSince)
 	}
 	for files := range slices.Chunk(gone, scanWrites) {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
@@ -199,7 +217,10 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 
-	if !known.listed || held || len(goneFolders) > 0 || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
+	again := held || missed
+	// At the end, a file that is still held back waits for the next scan too.
+	scan.again = scan.again || missed || (held && last)
+	if !known.listed || again || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
 		scan.source.Kind != "local_readonly" {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
@@ -213,7 +234,7 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 				UPDATE carlina.source_folders
 				SET etag = $2, listed_etag = CASE WHEN $3 THEN NULL ELSE $2 END,
 					tried_at = CASE WHEN $3 THEN clock_timestamp() ELSE tried_at END, skipped = $4
-				WHERE folder_id = $1::uuid`, folder.ID, listing.folder.ETag, held, listing.skipped)
+				WHERE folder_id = $1::uuid`, folder.ID, listing.folder.ETag, again, listing.skipped)
 			return err
 		}); err != nil {
 			return false, fmt.Errorf("record that a folder was compared: %w", err)
@@ -225,6 +246,11 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 	return held, nil
+}
+
+// newlyAbsent is true for what no complete scan has missed before.
+func (scan *scan) newlyAbsent(since *time.Time) bool {
+	return since == nil || !since.Before(scan.lastEnd)
 }
 
 func sameSkipped(first, second skippedEntry) bool {
@@ -273,14 +299,16 @@ func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder
 		etags, external = append(etags, folder.ETag), append(external, folder.External)
 	}
 	// Nextcloud changes the ETag of what a folder was moved out of and into, but
-	// not its own. Everything below it has another path now.
+	// not its own. Everything below it has another path now. If this scan has
+	// already asked for it at the old one, that does not count.
 	rows, err := tx.Query(ctx, `
 		INSERT INTO carlina.source_folders AS folder (source_binding_id, parent_id, external_id, path, etag, external_storage)
 		SELECT $1::uuid, $2::uuid, found.* FROM unnest($3::text[], $4::text[], $5::text[], $6::boolean[]) AS found
 		ON CONFLICT (source_binding_id, external_id) DO UPDATE
 		SET parent_id = EXCLUDED.parent_id, path = EXCLUDED.path, etag = EXCLUDED.etag,
 			external_storage = EXCLUDED.external_storage, absent_since = NULL,
-			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END
+			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END,
+			tried_at = CASE WHEN folder.path = EXCLUDED.path THEN folder.tried_at END
 		RETURNING folder.external_id, folder.folder_id::text`, scan.sourceID, parent.ID, identities, paths, etags, external)
 	if err != nil {
 		return err
@@ -360,7 +388,7 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 				}
 			case len(others) > 0 && others[0].Active:
 				photo, exists = others[0], true
-				if !last || photo.AbsentSince == nil || !photo.AbsentSince.Before(scan.startedAt) {
+				if !last || scan.newlyAbsent(photo.AbsentSince) {
 					held, displaced = true, append(displaced, photo.ID)
 					continue
 				}

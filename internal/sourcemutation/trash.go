@@ -81,7 +81,7 @@ const trashItemsQuery = `
 			  AND ((a.state='trash_pending' AND so.state='active' AND so.mutation_state='trash_pending' AND intent.execution_generation=a.lifecycle_generation)
 			    OR (a.state='restore_pending' AND so.state='active' AND so.mutation_state='restore_pending' AND intent.execution_generation=a.lifecycle_generation)
 			    OR (a.state='trashed' AND so.state='active' AND so.mutation_state='trashed' AND intent.execution_generation+1=a.lifecycle_generation))
-			  AND sb.state='active' AND sb.runtime_available
+			  AND sb.state='active'
 			  AND sg.state='active' AND sg.grant_revision=sb.authority_revision
 			  AND ca.state='active' AND owner_user.state='active'
 			  AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor')
