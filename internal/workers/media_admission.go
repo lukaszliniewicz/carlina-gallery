@@ -2,87 +2,50 @@ package workers
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
-// inspectionDecodeReservationBytes is the memory that a worker with two or more
-// parallel jobs keeps free for reading new photos.
-const inspectionDecodeReservationBytes int64 = 1536 << 20
+// somebodyWaits says whether a job is for somebody in front of a screen. New photos
+// come first in the queue as well, but there can be thousands of them.
+func somebodyWaits(job jobs.Job) bool {
+	return job.Priority >= previews.PriorityNext && job.Kind != mediaInspectionJobKind
+}
 
-func (worker *MediaWorker) reserveDecode(ctx context.Context, bytes int64) (release func(), resultErr error) {
+// reserveMemory waits until there is memory for a photo. A photo that needs more than
+// there is, or nobody knows how much, is read while no other is, apart from those
+// that somebody waits for. So is one for which the memory was not enough before:
+// its estimate was wrong, and it would take others down with it again.
+func (worker *MediaWorker) reserveMemory(ctx context.Context, job jobs.Job, bytes int64) (release func(), resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.MediaAdmission)
 	defer func() { finish(observability.OutcomeForError(resultErr)) }()
 
-	if bytes < 1 || bytes > worker.options.MaximumDecodeBytes {
-		return nil, fmt.Errorf("media decode reservation is outside the configured budget")
+	memory := worker.options.Memory
+	alone := bytes < 1 || bytes > memory.Shared
+	if !alone && job.AttemptCount > 1 {
+		failed, err := worker.jobs.HasFailedWith(ctx, job, media.CodeToolResources)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		alone = failed || err != nil
 	}
-	if err := worker.decodeBudget.Acquire(ctx, bytes); err != nil {
+	if alone {
+		bytes = memory.Shared
+	}
+	budget := worker.sharedMemory
+	if somebodyWaits(job) && bytes <= memory.Waited {
+		if budget.TryAcquire(bytes) {
+			return func() { budget.Release(bytes) }, nil
+		}
+		budget = worker.waitedMemory
+	}
+	if err := budget.Acquire(ctx, bytes); err != nil {
 		return nil, err
 	}
-	return func() { worker.decodeBudget.Release(bytes) }, nil
-}
-
-func (worker *MediaWorker) reserveRenderMemory(ctx context.Context, bytes int64) (func(), error) {
-	if bytes > worker.renderMemoryLimit() {
-		return nil, fmt.Errorf("preview decode reservation would consume inspection headroom")
-	}
-	return worker.reserveDecode(ctx, bytes)
-}
-
-// inspectionMemory is what one inspection reserves.
-func (worker *MediaWorker) inspectionMemory() int64 {
-	if worker.options.MaximumConcurrentJobs >= 2 {
-		return inspectionDecodeReservationBytes
-	}
-	return worker.options.MaximumDecodeBytes
-}
-
-func (worker *MediaWorker) reserveInspectionDecode(ctx context.Context) (release func(), resultErr error) {
-	ctx, finish := observability.Start(ctx, observability.MediaAdmission)
-	defer func() { finish(observability.OutcomeForError(resultErr)) }()
-
-	bytes := worker.inspectionMemory()
-	if worker.inspectionBudget == nil {
-		return nil, fmt.Errorf("media inspection decode budget is not configured")
-	}
-	if worker.options.MaximumConcurrentJobs >= 2 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if worker.inspectionBudget.TryAcquire(bytes) {
-			if err := ctx.Err(); err != nil {
-				worker.inspectionBudget.Release(bytes)
-				return nil, err
-			}
-			return func() { worker.inspectionBudget.Release(bytes) }, nil
-		}
-		if worker.decodeBudget != nil {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if worker.decodeBudget.TryAcquire(bytes) {
-				if err := ctx.Err(); err != nil {
-					worker.decodeBudget.Release(bytes)
-					return nil, err
-				}
-				return func() { worker.decodeBudget.Release(bytes) }, nil
-			}
-		}
-	}
-	if err := worker.inspectionBudget.Acquire(ctx, bytes); err != nil {
-		return nil, err
-	}
-	return func() { worker.inspectionBudget.Release(bytes) }, nil
-}
-
-func (worker *MediaWorker) renderMemoryLimit() int64 {
-	if worker.options.MaximumConcurrentJobs < 2 {
-		return worker.options.MaximumDecodeBytes
-	}
-	return worker.options.MaximumDecodeBytes - inspectionDecodeReservationBytes
+	return func() { budget.Release(bytes) }, nil
 }
 
 // sourceWithinActiveRuntimeLimits stops photos that were read under other limits

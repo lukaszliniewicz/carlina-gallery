@@ -86,7 +86,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 func workerProcesses(metrics string) ([]workerProcess, error) {
 	workers := []workerProcess{
 		{name: "source", args: []string{"worker", "source", "--watch", "--max-jobs", "4"}},
-		{name: "media", args: []string{"worker", "media", "--watch", "--max-jobs", "2"}},
+		{name: "media", args: []string{"worker", "media", "--watch", "--max-jobs", "1000"}},
 		{name: "embedding", args: []string{"worker", "embedding", "--watch"}},
 	}
 	if metrics == "" {

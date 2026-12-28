@@ -3,327 +3,97 @@ package workers
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sync/semaphore"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
-func newMediaAdmissionTestWorker(maximumDecodeBytes int64, maximumConcurrentJobs int) *MediaWorker {
-	var decodeBudget, inspectionBudget *semaphore.Weighted
-	if maximumConcurrentJobs >= 2 {
-		decodeBudgetBytes := maximumDecodeBytes - inspectionDecodeReservationBytes
-		decodeBudget = semaphore.NewWeighted(decodeBudgetBytes)
-		inspectionBudget = semaphore.NewWeighted(inspectionDecodeReservationBytes)
-	} else {
-		decodeBudget = semaphore.NewWeighted(maximumDecodeBytes)
-		inspectionBudget = decodeBudget
-	}
+func newMemoryTestWorker(shared, waited int64) *MediaWorker {
 	return &MediaWorker{
-		decodeBudget:     decodeBudget,
-		inspectionBudget: inspectionBudget,
-		options: MediaOptions{
-			MaximumConcurrentJobs: maximumConcurrentJobs,
-			MaximumDecodeBytes:    maximumDecodeBytes,
-		},
+		sharedMemory: semaphore.NewWeighted(shared), waitedMemory: semaphore.NewWeighted(waited),
+		options: MediaOptions{Memory: importsettings.Memory{Shared: shared, Waited: waited}},
 	}
 }
 
-func releaseOnCleanup(t *testing.T, release func()) func() {
+var (
+	newPhoto    = jobs.Job{Kind: mediaInspectionJobKind, Priority: 1000}
+	openedPhoto = jobs.Job{Kind: previews.JobKind, Priority: previews.PriorityOpen}
+)
+
+func (worker *MediaWorker) mustReserve(t *testing.T, job jobs.Job, bytes int64) (release func()) {
 	t.Helper()
-	var once sync.Once
-	releaseOnce := func() { once.Do(release) }
-	t.Cleanup(releaseOnce)
-	return releaseOnce
-}
-
-func assertAdmissionBudgetAvailable(t *testing.T, budget *semaphore.Weighted, bytes int64) {
-	t.Helper()
-	if !budget.TryAcquire(bytes) {
-		t.Fatalf("decode budget could not reacquire its full %d-byte capacity", bytes)
-	}
-	budget.Release(bytes)
-}
-
-type inspectionAdmissionWaitContext struct {
-	context.Context
-	waitEntered chan struct{}
-	once        sync.Once
-}
-
-func (ctx *inspectionAdmissionWaitContext) Done() <-chan struct{} {
-	ctx.once.Do(func() { close(ctx.waitEntered) })
-	return ctx.Context.Done()
-}
-
-func TestDecodeAdmissionPreservesInspectionHeadroom(t *testing.T) {
-	worker := &MediaWorker{
-		decodeBudget:     semaphore.NewWeighted(2560 << 20),
-		inspectionBudget: semaphore.NewWeighted(inspectionDecodeReservationBytes),
-		options: MediaOptions{
-			MaximumConcurrentJobs: 2,
-			MaximumDecodeBytes:    4 << 30,
-		},
-	}
-	backgroundRelease, err := worker.reserveRenderMemory(context.Background(), 2560<<20)
-	if err != nil {
-		t.Fatalf("reserve maximum background decode = %v", err)
-	}
-	defer backgroundRelease()
-
-	inspectionContext, cancelInspection := context.WithTimeout(context.Background(), time.Second)
-	defer cancelInspection()
-	inspectionRelease, err := worker.reserveInspectionDecode(inspectionContext)
-	if err != nil {
-		t.Fatalf("reserve inspection beside maximum background decode = %v", err)
-	}
-	inspectionRelease()
-
-	if _, err := worker.reserveRenderMemory(context.Background(), (2560<<20)+1); err == nil {
-		t.Fatal("background decode consumed reserved inspection headroom")
-	}
-}
-
-func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing.T) {
-	worker := &MediaWorker{
-		decodeBudget:     semaphore.NewWeighted(2560 << 20),
-		inspectionBudget: semaphore.NewWeighted(inspectionDecodeReservationBytes),
-		options: MediaOptions{
-			MaximumConcurrentJobs: 3,
-			MaximumDecodeBytes:    4 << 30,
-		},
-	}
-	firstRelease, err := worker.reserveRenderMemory(context.Background(), 2560<<20)
-	if err != nil {
-		t.Fatalf("reserve first background decode = %v", err)
-	}
-	defer firstRelease()
-
-	blockedContext, cancelBlocked := context.WithCancel(context.Background())
-	blockedResult := make(chan error, 1)
-	blockedAttempted := make(chan struct{})
-	go func() {
-		close(blockedAttempted)
-		release, err := worker.reserveRenderMemory(blockedContext, 2560<<20)
-		if err == nil {
-			release()
-		}
-		blockedResult <- err
-	}()
-	<-blockedAttempted
-	select {
-	case err := <-blockedResult:
-		t.Fatalf("second background reservation did not block: %v", err)
-	case <-time.After(25 * time.Millisecond):
-	}
-
-	inspectionContext, cancelInspection := context.WithTimeout(context.Background(), time.Second)
-	defer cancelInspection()
-	inspectionRelease, err := worker.reserveInspectionDecode(inspectionContext)
-	if err != nil {
-		cancelBlocked()
-		t.Fatalf("reserve inspection while another background waits = %v", err)
-	}
-	inspectionRelease()
-	cancelBlocked()
-	if err := <-blockedResult; err == nil {
-		t.Fatal("second background unexpectedly acquired the full preview partition")
-	}
-}
-
-func TestInspectionDecodeAdmissionBorrowsOneReservationAndCapsAtFourGiB(t *testing.T) {
-	worker := newMediaAdmissionTestWorker(4<<30, 4)
-	inspectionBytes := inspectionDecodeReservationBytes
-	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
-
-	dedicatedRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("reserve dedicated inspection lane = %v", err)
-	}
-	dedicatedRelease = releaseOnCleanup(t, dedicatedRelease)
-
-	borrowedRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("borrow free general decode capacity = %v", err)
-	}
-	borrowedRelease = releaseOnCleanup(t, borrowedRelease)
-
-	blockedContext, cancelBlocked := context.WithTimeout(context.Background(), time.Second)
-	defer cancelBlocked()
-	if release, err := worker.reserveInspectionDecode(blockedContext); !errors.Is(err, context.DeadlineExceeded) {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("third inspection reservation = (%v, %v), want deadline while both lanes are occupied", release != nil, err)
-	}
-
-	borrowedRelease()
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, inspectionBytes)
-	nextBorrowedRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("reacquire released general inspection reservation = %v", err)
-	}
-	nextBorrowedRelease = releaseOnCleanup(t, nextBorrowedRelease)
-	nextBorrowedRelease()
-	dedicatedRelease()
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionBytes)
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, decodeBytes)
-}
-
-func TestInspectionDecodeAdmissionFiveGiBCapsAtThreeReservations(t *testing.T) {
-	worker := newMediaAdmissionTestWorker(5<<30, 4)
-	inspectionBytes := inspectionDecodeReservationBytes
-	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
-	releases := make([]func(), 0, 3)
-	for i := 0; i < 3; i++ {
-		release, err := worker.reserveInspectionDecode(context.Background())
-		if err != nil {
-			t.Fatalf("inspection reservation %d = %v", i+1, err)
-		}
-		releases = append(releases, releaseOnCleanup(t, release))
-	}
-
-	blockedContext, cancelBlocked := context.WithTimeout(context.Background(), time.Second)
-	defer cancelBlocked()
-	if release, err := worker.reserveInspectionDecode(blockedContext); !errors.Is(err, context.DeadlineExceeded) {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("fourth inspection reservation = (%v, %v), want deadline at the aggregate budget", release != nil, err)
-	}
-	for _, release := range releases {
-		release()
-	}
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionBytes)
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, decodeBytes)
-}
-
-func TestInspectionDecodeAdmissionSmallGeneralPartitionWaitsCancellably(t *testing.T) {
-	worker := newMediaAdmissionTestWorker((5<<30)/2, 2)
-	inspectionBytes := inspectionDecodeReservationBytes
-	decodeBytes := worker.options.MaximumDecodeBytes - inspectionBytes
-	dedicatedRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("reserve dedicated inspection lane = %v", err)
-	}
-	dedicatedRelease = releaseOnCleanup(t, dedicatedRelease)
-
-	blockedContext, cancelBlocked := context.WithTimeout(context.Background(), time.Second)
-	defer cancelBlocked()
-	if release, err := worker.reserveInspectionDecode(blockedContext); !errors.Is(err, context.DeadlineExceeded) {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("inspection with a 1 GiB general partition = (%v, %v), want cancellable wait", release != nil, err)
-	}
-	dedicatedRelease()
-	reacquiredRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("reacquire dedicated inspection lane after cancellation = %v", err)
-	}
-	reacquiredRelease = releaseOnCleanup(t, reacquiredRelease)
-	reacquiredRelease()
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionBytes)
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, decodeBytes)
-}
-
-func TestInspectionDecodeAdmissionWakesOnDedicatedReleaseWithGeneralHeld(t *testing.T) {
-	worker := newMediaAdmissionTestWorker(4<<30, 3)
-	decodeBytes := worker.options.MaximumDecodeBytes - inspectionDecodeReservationBytes
-	if err := worker.decodeBudget.Acquire(context.Background(), decodeBytes); err != nil {
-		t.Fatalf("occupy general decode partition = %v", err)
-	}
-	generalRelease := func() { worker.decodeBudget.Release(decodeBytes) }
-	generalRelease = releaseOnCleanup(t, generalRelease)
-
-	dedicatedRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("reserve dedicated inspection lane = %v", err)
-	}
-	dedicatedRelease = releaseOnCleanup(t, dedicatedRelease)
-
-	baseContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	ctx := &inspectionAdmissionWaitContext{Context: baseContext, waitEntered: make(chan struct{})}
-	type result struct {
-		release func()
-		err     error
+	release, err := worker.reserveMemory(ctx, job, bytes)
+	if err != nil {
+		t.Fatalf("%d bytes for %s: %v", bytes, job.Kind, err)
 	}
-	resultCh := make(chan result, 1)
-	go func() {
-		release, err := worker.reserveInspectionDecode(ctx)
-		resultCh <- result{release: release, err: err}
-	}()
-	select {
-	case <-ctx.waitEntered:
-	case got := <-resultCh:
-		if got.release != nil {
-			got.release()
-		}
-		t.Fatalf("inspection did not enter admission wait with both partitions occupied: %v", got.err)
-	case <-baseContext.Done():
-		t.Fatalf("inspection never reached its cancellable admission wait: %v", baseContext.Err())
-	}
-	dedicatedRelease()
-
-	select {
-	case got := <-resultCh:
-		if got.err != nil {
-			t.Fatalf("waiting inspection did not reacquire the dedicated lane: %v", got.err)
-		}
-		got.release = releaseOnCleanup(t, got.release)
-		got.release()
-	case <-baseContext.Done():
-		t.Fatalf("inspection did not wake from the dedicated lane while general capacity remained occupied: %v", ctx.Err())
-	}
-	if worker.decodeBudget.TryAcquire(1) {
-		worker.decodeBudget.Release(1)
-		t.Fatal("waiting inspection consumed general capacity while the general partition was occupied")
-	}
-	generalRelease()
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, decodeBytes)
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionDecodeReservationBytes)
+	return release
 }
 
-func TestInspectionDecodeAdmissionCancelledContextTakesNoCapacity(t *testing.T) {
-	worker := newMediaAdmissionTestWorker(4<<30, 2)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if release, err := worker.reserveInspectionDecode(ctx); !errors.Is(err, context.Canceled) {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("cancelled inspection reservation = (%v, %v), want context cancellation", release != nil, err)
+func (worker *MediaWorker) mustWait(t *testing.T, job jobs.Job, bytes int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := worker.reserveMemory(ctx, job, bytes); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%d bytes for %s did not have to wait: %v", bytes, job.Kind, err)
 	}
-	assertAdmissionBudgetAvailable(t, worker.inspectionBudget, inspectionDecodeReservationBytes)
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, worker.options.MaximumDecodeBytes-inspectionDecodeReservationBytes)
 }
 
-func TestInspectionDecodeAdmissionSerializesConcurrencyOne(t *testing.T) {
-	worker := newMediaAdmissionTestWorker(4<<30, 1)
-	backgroundRelease, err := worker.reserveRenderMemory(context.Background(), 1<<30)
-	if err != nil {
-		t.Fatalf("reserve background decode on the shared concurrency-one budget = %v", err)
-	}
-	backgroundRelease = releaseOnCleanup(t, backgroundRelease)
+func TestPhotosShareTheMemoryByTheirSize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := newMemoryTestWorker(100, 30)
+		first, second := worker.mustReserve(t, newPhoto, 60), worker.mustReserve(t, newPhoto, 40)
+		worker.mustWait(t, newPhoto, 1)
+		second()
+		worker.mustReserve(t, newPhoto, 30)()
+		worker.mustWait(t, newPhoto, 41)
+		first()
+		worker.mustReserve(t, newPhoto, 100)()
+	})
+}
 
-	blockedContext, cancelBlocked := context.WithTimeout(context.Background(), time.Second)
-	defer cancelBlocked()
-	if release, err := worker.reserveInspectionDecode(blockedContext); !errors.Is(err, context.DeadlineExceeded) {
-		if release != nil {
-			release()
+func TestAPhotoThatNeedsTooMuchIsReadAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, bytes := range map[string]int64{"more than there is": 101, "nobody knows how much": 0} {
+			worker := newMemoryTestWorker(100, 30)
+			small := worker.mustReserve(t, newPhoto, 1)
+			worker.mustWait(t, newPhoto, bytes)
+			small()
+			large := worker.mustReserve(t, newPhoto, bytes)
+			worker.mustWait(t, newPhoto, 1)
+			large()
+			t.Log(name)
 		}
-		t.Fatalf("concurrency-one inspection = (%v, %v), want serialization behind the full shared budget", release != nil, err)
-	}
-	backgroundRelease()
-	inspectionRelease, err := worker.reserveInspectionDecode(context.Background())
-	if err != nil {
-		t.Fatalf("inspection after shared budget release = %v", err)
-	}
-	inspectionRelease = releaseOnCleanup(t, inspectionRelease)
-	inspectionRelease()
-	assertAdmissionBudgetAvailable(t, worker.decodeBudget, worker.options.MaximumDecodeBytes)
+	})
+}
+
+func TestWhatSomebodyWaitsForHasMemoryOfItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := newMemoryTestWorker(100, 30)
+		// As long as there is enough, its own part stays free for the next one.
+		first := worker.mustReserve(t, openedPhoto, 30)
+		others := worker.mustReserve(t, newPhoto, 70)
+		second := worker.mustReserve(t, openedPhoto, 30)
+		worker.mustWait(t, openedPhoto, 1)
+		first()
+		second()
+		// It also passes a large photo that waits until all others are done.
+		go func() {
+			if release, err := worker.reserveMemory(t.Context(), newPhoto, 100); err == nil {
+				release()
+			}
+		}()
+		synctest.Wait()
+		worker.mustReserve(t, openedPhoto, 30)()
+		others()
+	})
 }
 
 func TestActiveRuntimeSourceLimitsRejectOldOversizedInspectionFacts(t *testing.T) {

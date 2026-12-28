@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
@@ -141,10 +142,8 @@ const (
 	maximumImageSide          = 65_535
 	maximumPreviewBytes int64 = 512 << 20
 
-	parallelImageJobs       = 2
-	imageToolThreads        = 1
-	imageMemoryBytes  int64 = 4 << 30
-
+	// Every program for images has one thread, because there are several at a time.
+	imageToolThreads      = 1
 	imageToolCheckTimeout = 30 * time.Second
 )
 
@@ -266,6 +265,12 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	previewRepository := previews.New(pool, jobRepository)
+	logger := newLogger(cfg.LogFormat, stderr)
+	here, err := computer.Look(cfg.PreviewDirectory)
+	if err != nil {
+		logger.Warn("photos are read as on a small computer, because the memory is not known", "error", observability.Cause(err))
+	}
+	importSettings := importsettings.New(settings.NewRecords(pool))
 	worker, err := workers.NewMedia(
 		catalogRepository,
 		jobRepository,
@@ -273,12 +278,15 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		inspector,
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
-			Logger:                newLogger(cfg.LogFormat, stderr),
-			MaximumConcurrentJobs: parallelImageJobs,
-			Previews:              previewRepository, PreviewRenderer: renderer,
+			Logger: logger,
+			AtOnce: func(ctx context.Context) (int, error) {
+				limits, err := importSettings.Limits(ctx)
+				return limits.Pace.AtOnce(here), err
+			},
+			Memory:   importsettings.MemoryOn(here),
+			Previews: previewRepository, PreviewRenderer: renderer,
 			Faces: faces.New(pool, jobRepository, previewRepository), FaceFinder: renderer,
 			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,
-			MaximumDecodeBytes:     imageMemoryBytes,
 			MaximumSourcePixels:    maximumImagePixels,
 			MaximumSourceDimension: maximumImageSide,
 		},
@@ -287,7 +295,15 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	finishStartup(observability.OK)
-	return runMediaWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout, stderr)
+	// The upkeep does not wait for a moment without photos, and no photo waits for it.
+	group, groupContext := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		return runMediaWorkerBatches(groupContext, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+	})
+	if *watch {
+		group.Go(func() error { return keepPreviewsUp(groupContext, worker, *pollInterval, stderr) })
+	}
+	return group.Wait()
 }
 
 func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
@@ -467,11 +483,10 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 
 type mediaWorkerBatchRunner interface {
 	RunOnce(context.Context, int) (workers.MediaSummary, error)
-	MaintainPreviews(context.Context) error
 }
 
 func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, maximumJobs int, watch bool,
-	pollInterval time.Duration, jsonOutput bool, stdout, stderr io.Writer) error {
+	pollInterval time.Duration, jsonOutput bool, stdout io.Writer) error {
 	for {
 		summary, err := worker.RunOnce(ctx, maximumJobs)
 		if err != nil {
@@ -498,9 +513,18 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 		if !watch {
 			return nil
 		}
-		if summary.Claimed >= maximumJobs {
-			continue
+		if summary.Claimed < maximumJobs && !waitForWorkerPoll(ctx, pollInterval) {
+			return nil
 		}
+	}
+}
+
+type previewKeeper interface {
+	MaintainPreviews(context.Context) error
+}
+
+func keepPreviewsUp(ctx context.Context, worker previewKeeper, pollInterval time.Duration, stderr io.Writer) error {
+	for {
 		if err := worker.MaintainPreviews(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "the upkeep of previews failed: %v\n", err) //nolint:errcheck
 		}

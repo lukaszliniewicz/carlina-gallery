@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -101,6 +103,53 @@ func TestVIPSInspectorVerifiesSourceAndNormalizesAllowlistedFields(t *testing.T)
 		runner.commands[0].args[1] != "raster" || runner.commands[0].args[2] != "1048576" ||
 		!filepath.IsAbs(runner.commands[0].args[3]) || len(runner.commands[1].args) == 0 || runner.commands[1].args[0] != "avg" {
 		t.Fatalf("header command = %+v", runner.commands)
+	}
+}
+
+// The size is known after the header, and what comes then needs the memory: the check of
+// every pixel, and the previews.
+func TestInspectionReservesTheMemoryForThisPhoto(t *testing.T) {
+	t.Parallel()
+	const content = "a photo"
+	digest := sha256.Sum256([]byte(content))
+	for name, test := range map[string]struct {
+		interpretation, bands string
+		plain                 bool
+		refused               error
+	}{
+		"8 bits":              {"srgb", "3", true, nil},
+		"grey":                {"b-w", "1", true, nil},
+		"16 bits":             {"rgb16", "3", false, nil},
+		"transparent":         {"srgb", "4", false, nil},
+		"stopped in the wait": {"srgb", "3", true, context.Canceled},
+	} {
+		fields := inspectionFieldFixture()
+		fields["width"], fields["height"], fields["bands"], fields["interpretation"] = "6000", "4000", test.bands, test.interpretation
+		runner := &fakeInspectionRunner{fields: fields}
+		inspector, err := newVIPSInspector(InspectionOptions{TemporaryRoot: t.TempDir()}, runner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var steps []string
+		step := func(what string) { steps = append(steps, fmt.Sprintf("%s after %d programs", what, runner.calls)) }
+		_, err = inspector.Inspect(t.Context(), InspectionSource{
+			Reader: strings.NewReader(content), Bytes: int64(len(content)), SHA256: hex.EncodeToString(digest[:]), Format: imageformat.FormatHEIC,
+			Reserve: func(bytes int64) (func(), error) {
+				if want := PhotoMemory(imageformat.FormatHEIC, 6000, 4000, test.plain); bytes != want {
+					t.Errorf("%s: reserved %d bytes, want %d", name, bytes, want)
+				}
+				step("reserved")
+				return func() { step("released") }, test.refused
+			},
+			Then: func(Original) { step("used") },
+		})
+		want := []string{"reserved after 1 programs", "used after 2 programs", "released after 2 programs"}
+		if test.refused != nil {
+			want = want[:1]
+		}
+		if !errors.Is(err, test.refused) || !slices.Equal(steps, want) {
+			t.Errorf("%s: Inspect() = %v with the steps %q, want %v with %q", name, err, steps, test.refused, want)
+		}
 	}
 }
 

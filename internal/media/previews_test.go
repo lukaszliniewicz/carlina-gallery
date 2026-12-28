@@ -46,31 +46,40 @@ func TestPreviewEdge(t *testing.T) {
 	}
 }
 
-func TestPreviewMemoryLeavesRoomForDecoders(t *testing.T) {
+// The numbers in MiB are what the programs of the gallery needed at most for such a file.
+func TestPhotoMemoryIsEnoughForTheHardestFiles(t *testing.T) {
 	t.Parallel()
-	const mebibyte = 1 << 20
 	for _, test := range []struct {
 		name          string
 		format        imageformat.Format
 		width, height int
+		plain         bool
 		measured      int64
 	}{
-		{"progressive JPEG", imageformat.FormatJPEG, 8192, 5464, 330 * mebibyte},
-		{"JPEG XL", imageformat.FormatJXL, 8192, 5464, 301 * mebibyte},
-		{"AVIF", imageformat.FormatAVIF, 8192, 5464, 680 * mebibyte},
-		{"RAW", imageformat.FormatDNG, 8192, 5464, 756 * mebibyte},
-		{"RAW with 24 megapixels", imageformat.FormatDNG, 6000, 4000, 417 * mebibyte},
+		{"progressive JPEG in CMYK", imageformat.FormatJPEG, 6000, 4000, false, 301},
+		{"large progressive JPEG in CMYK", imageformat.FormatJPEG, 12000, 8000, false, 782},
+		{"interlaced PNG with 16 bits", imageformat.FormatPNG, 12000, 8000, false, 818},
+		{"TIFF with floating point", imageformat.FormatTIFF, 12000, 8000, false, 207},
+		{"WebP", imageformat.FormatWebP, 12000, 8000, false, 747},
+		{"RAW", imageformat.FormatNEF, 12000, 8000, false, 1502},
+		{"RAW with X-Trans", imageformat.FormatRAF, 6000, 4000, false, 566},
+		{"large RAW with X-Trans", imageformat.FormatRAF, 12000, 8000, false, 1809},
+		{"progressive JPEG XL", imageformat.FormatJXL, 6000, 4000, true, 505},
+		{"large progressive JPEG XL", imageformat.FormatJXL, 8192, 5464, true, 800},
+		{"progressive JPEG XL with 16 bits and transparency", imageformat.FormatJXL, 6000, 4000, false, 1071},
+		{"HEIC", imageformat.FormatHEIC, 6000, 4000, true, 217},
+		{"HEIC with 10 bits", imageformat.FormatHEIC, 6000, 4000, false, 467},
+		{"AVIF", imageformat.FormatAVIF, 8192, 5464, true, 305},
+		{"AVIF with all colours", imageformat.FormatAVIF, 6000, 4000, true, 317},
+		{"AVIF with 12 bits and transparency", imageformat.FormatAVIF, 6000, 4000, false, 629},
+		{"small photo with previews in JPEG XL", imageformat.FormatJPEG, 1000, 1000, true, 183},
 	} {
-		if got := PreviewMemory(test.format, test.width, test.height, balancedJPEG); got < test.measured || got > 2*test.measured {
-			t.Errorf("%s: %d MiB, measured %d MiB", test.name, got/mebibyte, test.measured/mebibyte)
+		if got := PhotoMemory(test.format, test.width, test.height, test.plain) >> 20; got < test.measured {
+			t.Errorf("%s: %d MiB, measured %d MiB", test.name, got, test.measured)
 		}
 	}
-	jxl := PreviewEncoding{Format: PreviewJXL, Quality: QualityBalanced}
-	if got := PreviewMemory(imageformat.FormatJPEG, 2560, 1706, jxl); got < 183*mebibyte || got > 200*mebibyte {
-		t.Errorf("writing JPEG XL: %d MiB, measured 183 MiB", got/mebibyte)
-	}
-	if got := PreviewMemory(imageformat.FormatDNG, 60000, 60000, jxl); got != 64*mebibyte+2<<30 {
-		t.Errorf("largest need = %d", got)
+	if got := PhotoMemory(imageformat.FormatJPEG, 0, 4000, true); got != 0 {
+		t.Errorf("a photo of unknown size: %d", got)
 	}
 }
 

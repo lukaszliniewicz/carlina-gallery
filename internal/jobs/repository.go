@@ -187,6 +187,8 @@ type Choice struct {
 	// NotSources leaves out the jobs of these sources. The payload of a job names
 	// its source as source_id.
 	NotSources []string
+	// LeastPriority leaves out jobs that are less urgent, unless it is 0.
+	LeastPriority int16
 }
 
 // ClaimChoice is Claim for a part of a queue.
@@ -233,6 +235,7 @@ func (repository *Repository) claimNextTx(ctx context.Context, transaction pgx.T
 			  AND (cardinality($2::text[]) IS NULL OR kind = ANY($2))
 			  AND (cardinality($3::text[]) IS NULL OR kind <> ALL($3))
 			  AND (cardinality($6::text[]) IS NULL OR COALESCE(payload ->> 'source_id', '') <> ALL($6))
+			  AND ($7::smallint = 0 OR priority >= $7)
 			  AND state = 'queued'
 			  AND available_at <= clock_timestamp()
 			  AND failure_count < max_attempts
@@ -257,6 +260,7 @@ func (repository *Repository) claimNextTx(ctx context.Context, transaction pgx.T
 		workerID,
 		repository.options.LeaseDuration.Milliseconds(),
 		choice.NotSources,
+		choice.LeastPriority,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, false, nil
@@ -559,6 +563,14 @@ func (repository *Repository) deferStandalone(ctx context.Context, lease Lease, 
 		return Job{}, fmt.Errorf("commit deferral transaction: %w", err)
 	}
 	return job, nil
+}
+
+// HasFailedWith says whether an earlier attempt ended with a code. The job itself
+// keeps only the last one.
+func (repository *Repository) HasFailedWith(ctx context.Context, job Job, code string) (failed bool, err error) {
+	err = repository.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM carlina.job_attempts WHERE job_id = $1::uuid AND error_code = $2)`, job.ID, code).Scan(&failed)
+	return failed, err
 }
 
 // DeferTx closes a retryable attempt and returns the job to the timed queue

@@ -25,8 +25,8 @@ const (
 	codeWorkerStopped = "media.worker_stopped"
 	// maximumPreviewBytes is far above the largest picture of 2,560 pixels.
 	maximumPreviewBytes = 64 << 20
-	// cleanUpTime is how long the deletion of old files may keep the worker from
-	// looking for new jobs.
+	// cleanUpTime is how long the deletion of old files may keep the queue from getting
+	// more photos.
 	cleanUpTime = 2 * time.Second
 )
 
@@ -37,8 +37,7 @@ type previewUpkeep struct {
 }
 
 // MaintainPreviews gives a nearly empty queue more photos and deletes files that
-// are due. The loop of the worker calls it whenever it has nothing else to do;
-// most calls return at once.
+// are due. It is called every few seconds, and most calls return at once.
 func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
 	now := time.Now()
 	var topUpErr, cleanUpErr error
@@ -144,7 +143,7 @@ func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (work
 		if err != nil {
 			return work, ended, err
 		}
-		waiting, err := worker.withOriginal(ctx, job.CurrentLease(), work, func(original media.Original) error {
+		waiting, err := worker.withOriginal(ctx, job, work, func(original media.Original) error {
 			pictures, err = worker.makePictures(ctx, destination, work, original)
 			return err
 		})
@@ -173,13 +172,13 @@ func (worker *MediaWorker) pictureStore(work previews.Work) (storage.ObjectStore
 // are free again when it returns. If the original has to be fetched first, the job
 // is already back in the queue and comes as the result.
 func (worker *MediaWorker) withOriginal(
-	ctx context.Context, lease jobs.Lease, work previews.Work, use func(media.Original) error,
+	ctx context.Context, job jobs.Job, work previews.Work, use func(media.Original) error,
 ) (waiting *jobs.Job, err error) {
 	if !worker.sourceWithinActiveRuntimeLimits(work.Source.Width, work.Source.Height) {
 		return nil, &previewFailure{Failure: activeRuntimeSourceLimitFailure()}
 	}
 	holdContext, finishHold := observability.Start(ctx, observability.InputHold)
-	input, err := worker.catalog.AcquireRevisionSourceInput(holdContext, lease, work.RevisionID)
+	input, err := worker.catalog.AcquireRevisionSourceInput(holdContext, job.CurrentLease(), work.RevisionID)
 	finishHold(observability.OutcomeForError(err))
 	if err != nil || input.DeferredJob != nil {
 		return input.DeferredJob, err
@@ -189,25 +188,20 @@ func (worker *MediaWorker) withOriginal(
 	if !exists {
 		return nil, previewOutage("media.store_unavailable", "the store of the original is not available on this worker")
 	}
-	err = worker.withPicture(ctx, store, input.ObjectKey, work.Source, work.Encoding, use)
+	err = worker.withPicture(ctx, job, store, input.ObjectKey, work.Source, use)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		return nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the original is missing in its store"}}
 	}
 	return nil, err
 }
 
-// withPicture opens a file and hands it to use as soon as there is memory for it, and
-// for previews if they are made of it.
+// withPicture opens a file and hands it to use as soon as there is memory for it.
 func (worker *MediaWorker) withPicture(
-	ctx context.Context, store storage.ObjectStore, key string, picture media.Original, encoding media.PreviewEncoding,
-	use func(media.Original) error,
+	ctx context.Context, job jobs.Job, store storage.ObjectStore, key string, picture media.Original, use func(media.Original) error,
 ) error {
-	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(picture.Format, picture.Width, picture.Height, encoding))
+	releaseMemory, err := worker.reserveMemory(ctx, job, media.PhotoMemory(picture.Format, picture.Width, picture.Height, false))
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return &previewFailure{Failure: jobs.Failure{Code: "media.memory_budget", Message: "the photo needs more memory than this worker may use"}}
+		return err
 	}
 	defer releaseMemory()
 	opened, err := store.Open(ctx, key, 0, -1)
@@ -224,9 +218,7 @@ func (worker *MediaWorker) withPicture(
 
 // useNewPhoto makes the previews of a photo while it is read, and searches it for
 // faces. If one of that does not work, the photo is shown all the same, and a job
-// tries again. That is also for photos so large that this needs more memory than
-// reading reserves. The search comes first and leaves a smaller picture for the
-// previews.
+// tries again. The search comes first and leaves a smaller picture for the previews.
 func (worker *MediaWorker) useNewPhoto(
 	ctx context.Context, target catalog.InspectionTarget, original media.Original, searchFaces bool,
 ) (made previews.Finished, found faces.Finished) {
@@ -241,7 +233,7 @@ func (worker *MediaWorker) useNewPhoto(
 	}
 	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
 	destination, exists := worker.stores[work.BackendKey]
-	if err != nil || !exists || media.PreviewMemory(original.Format, original.Width, original.Height, work.Encoding) > worker.inspectionMemory() {
+	if err != nil || !exists {
 		return made, found
 	}
 	if searchFaces {

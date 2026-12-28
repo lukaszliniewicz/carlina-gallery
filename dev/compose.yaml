@@ -139,7 +139,7 @@ services:
       - media
       - --watch
       - --max-jobs
-      - "64"
+      - "1000"
     environment:
       CARLINA_ENVIRONMENT: development
       CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
