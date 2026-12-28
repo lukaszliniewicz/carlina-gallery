@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -271,10 +272,12 @@ func (tags *tiff) location(place map[uint16]tiffField) *Location {
 	}
 	location := &Location{Latitude: latitude, Longitude: longitude}
 	if altitude := tags.number(place[tagAltitude]); altitude >= 0 && altitude <= 100_000 {
-		if tags.number(place[tagAltitudeRef]) == 1 {
-			altitude = -altitude
+		switch reference := tags.number(place[tagAltitudeRef]); {
+		case reference == 1 || reference == 3: // below the ellipsoid, or below the sea
+			location.AltitudeM = new(-altitude)
+		case math.IsNaN(reference) || reference == 0 || reference == 2:
+			location.AltitudeM = &altitude
 		}
-		location.AltitudeM = &altitude
 	}
 	if direction := tags.number(place[tagDirection]); direction >= 0 && direction <= 360 {
 		direction = math.Mod(direction, 360)
@@ -294,7 +297,7 @@ func (tags *tiff) coordinate(field, reference tiffField, positive, negative stri
 		parts[2] = 0
 	}
 	degrees := parts[0] + parts[1]/60 + parts[2]/3600
-	if parts[1] >= 60 || parts[2] >= 60 || !(degrees >= 0 && degrees <= maximum) {
+	if slices.Min(parts) < 0 || parts[1] >= 60 || parts[2] >= 60 || !(degrees >= 0 && degrees <= maximum) {
 		return 0, false
 	}
 	switch strings.ToUpper(strings.TrimSpace(tags.text(reference))) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -27,6 +28,15 @@ const (
 	maximumXMPDepth = 32
 )
 
+// namespaces are those of the properties that usefulXMP reads.
+var namespaces = []string{nameDublin, nameXMP, nameAux, nameEXIF, nameLightroom, nameDigikam, nameMicrosoft}
+
+// isKnown compares without putting the names together: a file can have a namespace of
+// half a megabyte in front of thousands of properties.
+func isKnown(namespace string) bool {
+	return slices.ContainsFunc(namespaces, func(name string) bool { return name[:len(name)-1] == namespace })
+}
+
 // readXMP reads the properties of a photo. XMP writes a property as an attribute,
 // as an element with text, or as an element with a list.
 func readXMP(block []byte) (result xmpFields) {
@@ -36,6 +46,9 @@ func readXMP(block []byte) (result xmpFields) {
 	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimRight(block, "\x00")))
 	properties := make(map[string][]string)
 	add := func(name xml.Name, value string) {
+		if !isKnown(name.Space) {
+			return
+		}
 		key := name.Space + " " + name.Local
 		if value = strings.TrimSpace(value); value != "" && len(properties[key]) < maximumKeywords {
 			properties[key] = append(properties[key], value)
