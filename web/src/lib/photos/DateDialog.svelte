@@ -19,6 +19,9 @@
 
   const minutes = $derived((earlier ? -1 : 1) * (((by.days || 0) * 24 + (by.hours || 0)) * 60 + (by.minutes || 0)));
 
+  /** A day has no minutes, so it only moves by whole days. */
+  const after = $derived(first?.taken && (first.day_only && minutes % 1440 ? first.taken : moved(first.taken, minutes)));
+
   async function change(taken: Extract<Change, { taken: unknown }>['taken']) {
     busy = true;
     if (await act(list, target, [{ taken }], t.done.date)) onclose(true);
@@ -41,7 +44,7 @@
         <label class="choice"><input type="radio" value={false} bind:group={shifts} /><span><strong>{t.dateDialog.same}</strong><small>{t.dateDialog.sameHelp}</small></span></label>
       </fieldset>
     {/if}
-    {#if shifts && first?.taken}
+    {#if shifts && first?.taken && after}
       <div class="fields">
         <div class="field way">
           <label for="way">{t.dateDialog.direction}</label>
@@ -54,7 +57,7 @@
           </div>
         {/each}
       </div>
-      <p>{t.dateDialog.example(moment(first.taken, first.day_only), moment(moved(first.taken, minutes), first.day_only))}</p>
+      <p>{t.dateDialog.example(moment(first.taken, first.day_only), moment(after, first.day_only))}</p>
     {:else}
       <div class="fields">
         <div class="field"><label for="day">{t.dateDialog.day}</label><input id="day" type="date" min="1800-01-01" max="2100-12-31" required bind:value={day} /></div>

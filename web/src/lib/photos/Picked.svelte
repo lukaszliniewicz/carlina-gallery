@@ -44,8 +44,11 @@
   async function run(action: () => Promise<boolean>, gone = false) {
     if (busy) return;
     busy = true;
-    if ((await action()) && gone) chosen.clear();
-    busy = false;
+    try {
+      if ((await action()) && gone) chosen.clear();
+    } finally {
+      busy = false;
+    }
   }
 
   const onlyFavourites = $derived(JSON.stringify(list.question.selection ?? {}).includes('"favourite":"mine"'));
@@ -62,7 +65,7 @@
   });
   const takeOut = (from: Album) => run(() => act(list, chosen, [{ remove_from_album: from.id }], t.done.outOfAlbum), true);
   const cover = (of: Album) => run(async () => {
-    const done = await changeAlbum(of.id, { cover: chosen.known()[0].id }).then(() => true, () => false);
+    const done = await changeAlbum(of.id, { cover: chosen.one() }).then(() => true, () => false);
     message.say(done ? t.done.cover : t.done.problem);
     return done;
   });
@@ -71,7 +74,7 @@
     const which = chosen.which();
     return make(() => sort(id, { not_in: 'photos' in which ? which.photos : [] }), t.people.notIn(t.photos.count(chosen.count), name), onperson);
   }, true);
-  const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.known()[0].id }), t.people.newCover, onperson));
+  const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.one() }), t.people.newCover, onperson));
   const add = (to: Album) => run(async () => {
     if (!(await act(list, chosen, [{ add_to_album: to.id }], (photos) => t.done.album(photos, to.name)))) return false;
     await goto(`/albums/${to.id}`);
@@ -99,11 +102,11 @@
       ...(mine ? [
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
         { icon: 'move', name: t.actions.move, title: t.actions.move, run: () => (placing = true), when: mine.order === 'hand' && !chosen.everything, rare: true },
-        { icon: 'photos', name: t.actions.cover, title: t.actions.cover, run: () => cover(mine), when: chosen.count === 1, rare: true }
+        { icon: 'photos', name: t.actions.cover, title: t.actions.cover, run: () => cover(mine), when: chosen.count === 1 && Boolean(chosen.one()), rare: true }
       ] satisfies Button[] : []),
       ...(named ? [
         { icon: 'remove', name: t.people.not(named.name), title: t.people.not(named.name), run: () => notIn(named), when: !chosen.everything, rare: true },
-        { icon: 'people', name: t.people.useFace, title: t.people.useFace, run: () => face(named), when: chosen.count === 1, rare: true }
+        { icon: 'people', name: t.people.useFace, title: t.people.useFace, run: () => face(named), when: chosen.count === 1 && Boolean(chosen.one()), rare: true }
       ] satisfies Button[] : []),
       { icon: 'trash', name: t.actions.trash, title: t.actions.trashLong, run: trash, when: mayChange, rare: Boolean(mine) }
     ] satisfies Button[])

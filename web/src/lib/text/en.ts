@@ -906,6 +906,7 @@ export const en = {
     album: (photos: string, album: string) => `${photos} added to ${album}`,
     outOfAlbum: (photos: string) => `${photos} removed from the album`,
     tags: (photos: string) => `Tags of ${photos} changed`,
+    severalTags: 'Tags changed',
     stars: (photos: string) => `Stars of ${photos} changed`,
     caption: (photos: string) => `Caption of ${photos} changed`,
     text: (photos: string) => `Text in ${photos} changed`,

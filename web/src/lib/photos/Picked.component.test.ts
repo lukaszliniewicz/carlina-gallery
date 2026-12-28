@@ -89,6 +89,35 @@ describe('chosen photos', () => {
     expect(server.calls('POST /api/v1/albums')).toHaveLength(1);
   });
 
+  it('get a tag whose name differs from another one only by an accent', async () => {
+    const { chosen, user } = await show();
+    server.on('POST /api/v1/photos/summary', { photos: 1, bytes: 1, tags: [], albums: [] });
+    server.on('GET /api/v1/photos/suggestions', { suggestions: [{ kind: 'tag', label: 'Café', condition: { tag: 'c' } }] });
+    chosen.mark([photos[0]], true);
+    await user.click(await screen.findByRole('button', { name: 'Add or remove tags' }));
+    await user.type(await screen.findByRole('textbox'), 'cafe');
+    expect(await screen.findByRole('button', { name: 'Café', hidden: true })).toBeTruthy();
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.calls('POST /api/v1/photos/changes').map(({ body }) => body)).toEqual([{ photos: [photos[0].id], change: { add_tags: ['cafe'] } }]);
+  });
+
+  it('do not close the next dialog when a change ends whose dialog is closed already', async () => {
+    const { chosen, user } = await show();
+    let answer = (_: object) => {};
+    server.on('POST /api/v1/photos/changes', () => new Promise((resolve) => (answer = resolve)));
+    server.on('GET /api/v1/albums', { albums: [] });
+    chosen.mark(photos.slice(0, 2), true);
+    await user.click(await screen.findByRole('button', { name: 'Change the date' }));
+    await user.click(await screen.findByRole('button', { name: 'Save', hidden: true }));
+    await user.click(screen.getByRole('button', { name: 'Cancel', hidden: true }));
+    await user.click(await screen.findByRole('button', { name: 'Add to an album' }));
+    answer({ changed: 2, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole('dialog', { hidden: true })).toBeTruthy();
+  });
+
   it('lose their hearts also when all are chosen', async () => {
     const { chosen, user } = await show({ selection: { favourite: 'mine' } });
     chosen.all();

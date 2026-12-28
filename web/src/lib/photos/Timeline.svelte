@@ -88,7 +88,7 @@
       const anchor = wished ?? (at > 0 ? anchorAt(before, at) : undefined);
       before = now;
       look();
-      const place = anchor ? find(now, anchor) : at;
+      const place = anchor ? find(now, anchor, list.question.oldestFirst) : at;
       if (Math.abs(place - at) > 0.5) goTo(place);
       // A wish for a photo holds until its month is there, and ends when somebody scrolls away.
       if (!wished?.photo || isLoaded(now, wished.month)) wished = undefined;
@@ -176,7 +176,7 @@
       // Other months that are laid out together with its own are still on their way.
       awaited = photo;
       wished = { month: monthOf(known, list.question), share: 0, photo, below: -screen / 3 };
-      goTo(find(places, wished));
+      goTo(find(places, wished, list.question.oldestFirst));
       return;
     }
     if (found.top < at || found.top + found.height > at + screen) goTo(found.top + found.height / 2 - screen / 2);
@@ -214,7 +214,7 @@
   </div>
 </div>
 {#if marks.length > 1 && height > screen}
-  <Rail {marks} at={Math.min(1, Math.max(0, at / range))} pixel={1 / range} onmove={(place) => goTo(place * range)} onmonth={(name) => goTo(find(places, { month: name, share: 0 }))} />
+  <Rail {marks} at={Math.min(1, Math.max(0, at / range))} pixel={1 / range} onmove={(place) => goTo(place * range)} onmonth={(name) => goTo(find(places, { month: name, share: 0 }, list.question.oldestFirst))} />
 {/if}
 
 <style>

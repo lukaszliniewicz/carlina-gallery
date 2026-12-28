@@ -162,6 +162,23 @@ describe('doing something with photos', () => {
     expect(message.text).toBe(t.done.otherNumber);
   });
 
+  it('is about the photos that were chosen then, not about those that somebody chooses in the meantime', async () => {
+    const chosen = new Set([photos[0].id]);
+    server.on('GET /api/v1/photos/months', () => new Promise(() => {}));
+    server.on(changes, () => {
+      chosen.add(photos[1].id);
+      return outcome({});
+    });
+    await act(list, { which: () => ({ photos: [...chosen] }), has: (id) => chosen.has(id) }, [{ favourite: true }]);
+    expect(photos.map(({ id }) => list.known(id)?.favourite)).toEqual([true, false, false, false]);
+  });
+
+  it('has not worked if the server refuses all of it', async () => {
+    server.on(changes, outcome({ changed: 0, refused_total: 1, refused: [{ id: photos[0].id, reason: 'read_only' }] }));
+    expect(await act(list, only(photos[0]), [{ trash: true }], t.done.trash)).toBe(false);
+    expect(list.present).toHaveLength(4);
+  });
+
   it('leads back from what has worked before something failed', async () => {
     const step = { photos: ['a'], change: { remove_tags: ['new'] } };
     let sent = 0;

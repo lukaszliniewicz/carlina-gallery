@@ -42,13 +42,16 @@ const working = (done: number, all: number) => message.work(t.done.working(done,
 
 /**
  * Changes photos, shows it in their list and says what came of it, with the way back.
- * Without words for it, only problems are said.
+ * Without words for it, only problems are said. Returns false if nothing has come of it.
  */
 export async function act(
   list: PhotoList, target: Target, changes: Change[], said?: (photos: string, along: number) => string, ...more: Action[]
 ): Promise<boolean> {
   const which = target.which();
   if (tooMany(which)) return false;
+  // While the server works, somebody can choose other photos. These are not meant.
+  const named = 'photos' in which && new Set(which.photos);
+  const meant = (id: string) => (named ? named.has(id) : target.has(id));
   const months = new Set<string>();
   const undo: Back[] = [];
   let changed = 0;
@@ -66,7 +69,7 @@ export async function act(
       undo.unshift(...(outcome.undo ?? []));
       if (outcome.id && outcome.changed) undo.unshift({ entry: outcome.id, photos: outcome.changed });
       if (outcome.changed && leaves(change, list.question)) target.leave?.();
-      for (const month of list.show(change, (id) => target.has(id) && !refused.has(id))) months.add(month);
+      for (const month of list.show(change, (id) => meant(id) && !refused.has(id))) months.add(month);
     }
   } catch (error) {
     // The changes before this one stay, so there has to be a way back from them.
@@ -82,7 +85,7 @@ export async function act(
   if (refusals) words.push(refusalWords([...refused.values()], refusals));
   if (!changed && !refusals && said) words.push(t.done.nothing);
   if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back()] : []));
-  return true;
+  return changed > 0 || !refusals;
 }
 
 /** One thing that leads back. An entry of the log is undone as a whole. */

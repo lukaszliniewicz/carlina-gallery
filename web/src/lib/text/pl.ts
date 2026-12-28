@@ -880,6 +880,7 @@ export const pl: Text = {
     album: (photos, album) => `Dodano do albumu ${album}: ${photos}`,
     outOfAlbum: (photos) => `Usunięto z albumu: ${photos}`,
     tags: (photos) => `Zmieniono tagi: ${photos}`,
+    severalTags: 'Zmieniono tagi',
     stars: (photos) => `Zmieniono ocenę: ${photos}`,
     caption: (photos) => `Zmieniono podpis: ${photos}`,
     text: (photos) => `Zmieniono tekst na zdjęciu: ${photos}`,

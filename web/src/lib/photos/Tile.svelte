@@ -40,7 +40,8 @@
 
   function click(event: MouseEvent) {
     clearTimeout(press);
-    if (held) event.preventDefault();
+    // The click after a long touch. Enter on the keyboard has no number of clicks.
+    if (held && event.detail) event.preventDefault();
     else if (choosing) {
       event.preventDefault();
       onpick(photo, event.shiftKey);

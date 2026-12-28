@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fakeServer, type RecordedRequest } from '../../test/fake-server';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { Chosen } from './chosen.svelte';
 import { PhotoList } from './list.svelte';
@@ -10,9 +10,10 @@ const ids = (month: string) => photos[month].map(({ id }) => id);
 
 let list: PhotoList;
 let chosen: Chosen;
+let server: ReturnType<typeof fakeServer>;
 
 beforeEach(async () => {
-  fakeServer({
+  server = fakeServer({
     'GET /api/v1/photos/months': { months: months.map((month) => summary(month, photos[month])), undated: { photos: 0, width: 0 } },
     'GET /api/v1/photos': ({ query }: RecordedRequest) => ({ photos: photos[query.get('month')!], next: null })
   });
@@ -28,6 +29,39 @@ describe('chosen photos', () => {
     await chosen.pick(first, true);
     expect(chosen.which()).toEqual({ photos: expect.arrayContaining([...ids('2024-09').slice(1), ...ids('2024-08'), last.id]) });
     expect(chosen.count).toBe(6);
+  });
+
+  it('do not come back when a stretch of them is loaded too late', async () => {
+    await chosen.pick(photos['2024-07'][0]);
+    const late = chosen.pick(photos['2024-09'][0], true);
+    chosen.clear();
+    await late;
+    expect(chosen.count).toBe(0);
+  });
+
+  it('are asked for once when the page loads them already, and only the last one is chosen if that fails', async () => {
+    list.want(list.blocks.filter(({ months }) => months.some(({ month }) => month === '2024-08')));
+    await chosen.pick(photos['2024-07'][0]);
+    await chosen.pick(photos['2024-09'][0], true);
+    expect(server.calls('GET /api/v1/photos')).toHaveLength(3);
+
+    server.on('GET /api/v1/photos', status(500));
+    const other = new PhotoList({});
+    await other.refresh();
+    expect(await other.stretch(photos['2024-09'][0], photos['2024-07'][0])).toEqual([]);
+    other.close();
+  });
+
+  it('are named one by one among the best ones for a search, so that no others take the place of the exceptions', async () => {
+    const best = photos['2024-08'];
+    server.on('GET /api/v1/photos', { photos: best, next: null });
+    list = new PhotoList({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning' });
+    await list.refresh();
+    chosen = new Chosen(list);
+    chosen.all();
+    await chosen.pick(best[0]);
+    expect(chosen.which()).toEqual({ photos: ids('2024-08').slice(1) });
+    expect(chosen.one()).toBe(best[1].id);
   });
 
   it('can be all photos but some, without naming the others', async () => {
