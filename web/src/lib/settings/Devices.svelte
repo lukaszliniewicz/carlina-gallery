@@ -11,11 +11,16 @@
 
   onMount(load);
 
+  // Only the answer to the newest question counts.
+  let latest = 0;
+
   export async function load() {
+    const turn = ++latest;
     try {
-      known = await devices();
+      const found = await devices();
+      if (turn === latest) known = found;
     } catch {
-      problem = t.common.loadProblem;
+      if (turn === latest) problem = t.common.loadProblem;
     }
   }
 

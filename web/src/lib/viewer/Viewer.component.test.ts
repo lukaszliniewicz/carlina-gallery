@@ -126,8 +126,12 @@ describe('viewer', () => {
 
   it('shows a photo by its address, also if the months could not be loaded', async () => {
     server.on('GET /api/v1/photos/months', status(503));
-    await open(july[0]);
+    const { list } = await open(july[0]);
     expect(document.title).toBe('28 July 2024 at 12:00, Carlina Gallery');
+    // The other photos appear as soon as the months are there.
+    server.on('GET /api/v1/photos/months', { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } });
+    await list.refresh();
+    expect(await screen.findByRole('button', { name: 'Next photo' })).toBeTruthy();
   });
 
   it('shows a photo that is not in the list without neighbours, and says when there is none', async () => {

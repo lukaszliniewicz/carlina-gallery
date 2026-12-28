@@ -1,5 +1,6 @@
 <!-- The years at the edge of the timeline. Dragging along them, or the arrow keys, lead to any month. -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { t } from '../text';
   import { undated } from './api';
   import { monthName } from './dates';
@@ -24,11 +25,20 @@
   const monthAt = (place: number) => Math.max(0, marks.findLastIndex((mark) => mark.at <= place + pixel));
   /** The month to which the keys have led last. At the end of the page, several months have the same place. */
   let reached = $state<string>();
-  const present = $derived.by(() => {
+  const led = $derived.by(() => {
     const index = marks.findIndex(({ month }) => month === reached);
-    return index >= 0 && Math.abs(marks[index].at - at) <= pixel ? index : monthAt(at);
+    return index >= 0 && Math.abs(marks[index].at - at) <= pixel ? index : undefined;
   });
+  const present = $derived(led ?? monthAt(at));
   const named = $derived(pointed ?? (focused ? at : undefined));
+
+  // Whoever scrolls away and comes back begins with the month that is on the screen.
+  $effect(() => {
+    void at;
+    untrack(() => {
+      if (led === undefined) reached = undefined;
+    });
+  });
 
   /** Years where there is room for them, and a dot for months in between. */
   const labels = $derived.by(() => {
@@ -87,7 +97,7 @@
   {/each}
   <span class="here" style:top="{(held && pointed !== undefined ? pointed : at) * 100}%"></span>
   {#if named !== undefined}
-    <span class="name" style:top="{named * 100}%">{monthName(marks[monthAt(named)].month)}</span>
+    <span class="name" style:top="{named * 100}%">{monthName(marks[pointed === undefined ? present : monthAt(pointed)].month)}</span>
   {/if}
 </div>
 

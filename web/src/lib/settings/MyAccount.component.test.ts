@@ -46,6 +46,23 @@ describe('my account', () => {
     expect(server.calls('GET /api/v1/account/devices')).toHaveLength(3);
   });
 
+  it('keeps the newest list of devices, whichever answer comes last', async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const answers = [() => promise, () => ({ devices: [device('here', firefox, true)] })];
+    const server = fakeServer({ 'GET /api/v1/account/devices': () => answers.shift()!(), 'POST /api/v1/account/password': status(204) });
+    render(MyAccount, { auth: signedIn(), config: {} as PublicConfig });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Change password' }));
+    await user.type(screen.getByLabelText('Present password'), 'the present password');
+    for (const field of ['New password', 'Repeat the new password']) await user.type(screen.getByLabelText(field), 'a new long password');
+    await user.click(screen.getByRole('button', { name: 'Change password' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+    resolve(Response.json({ devices: [device('here', firefox, true), device('phone', safari)] }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(server.calls('GET /api/v1/account/devices')).toHaveLength(2);
+  });
+
   it('changes the password', async () => {
     const { server, user } = show();
     await user.click(screen.getByRole('button', { name: 'Change password' }));
