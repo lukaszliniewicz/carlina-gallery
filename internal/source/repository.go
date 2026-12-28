@@ -457,6 +457,7 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 		SELECT source_grant_id::text, root_path, state
 		FROM carlina.source_grants
 		WHERE connector_account_id = $1::uuid AND library_id = $2::uuid
+		  AND changed_over_at IS NULL
 		FOR UPDATE`, input.ConnectorAccountID, input.LibraryID)
 	if err != nil {
 		return CreateGrantResult{}, fmt.Errorf("inspect source grant roots: %w", err)

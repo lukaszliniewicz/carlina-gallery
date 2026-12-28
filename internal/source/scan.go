@@ -68,9 +68,10 @@ type scan struct {
 	writing time.Duration
 	copying bool // somebody else, at the moment
 
-	libraryID string
-	source    sourceAccess
-	startedAt time.Time
+	libraryID           string
+	source              sourceAccess
+	startedAt           time.Time
+	compareWholeSeconds bool
 	// lastEnd is when the last scan ended that went through the whole source. Only
 	// what was missing by then can be gone.
 	lastEnd time.Time
@@ -317,10 +318,10 @@ func (scan *scan) begin(ctx context.Context) error {
 				source.kind = 'nextcloud_dav' AND COALESCE(source.full_check_at < clock_timestamp() - $2::interval, TRUE),
 				CASE WHEN `+nextcloudsettings.ConnectedSourceSQL+` THEN '' WHEN COALESCE(`+nextcloudsettings.SavedAddressSQL+`, '') = '' THEN '`+unavailableOff+`'
 					ELSE '`+unavailablePassword+`' END,
-				`+sourceAccessColumns+`
+				`+sourceAccessColumns+`, source.compare_in_whole_seconds
 			FROM carlina.source_bindings AS source`+sourceAccessJoins+`
 			WHERE source.source_binding_id = $1::uuid AND `+ownedSource, scan.sourceID, fullCheckEvery).Scan(
-			append([]any{&scan.libraryID, &fullCheck, &problem}, scan.source.columns()...)...)
+			append([]any{&scan.libraryID, &fullCheck, &problem}, append(scan.source.columns(), &scan.compareWholeSeconds)...)...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errScanOver
 		}
@@ -359,7 +360,7 @@ func (scan *scan) walk(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := scan.coordinator.settleMoves(ctx, scan.sourceID, scan.source.Kind); err != nil {
+	if err := scan.coordinator.settleMoves(ctx, scan.sourceID, scan.source.Kind, scan.source.AuthorityRevision); err != nil {
 		return err
 	}
 	if err := scan.enter(ctx, root); err != nil {
@@ -479,8 +480,9 @@ func (scan *scan) progress(ctx context.Context) error {
 		}
 	}
 	if _, err := scan.connection.Exec(ctx, `
-		UPDATE carlina.source_bindings SET folders_left = $2 WHERE source_binding_id = $1::uuid AND folders_left <> $2`,
-		scan.sourceID, left); err != nil {
+		UPDATE carlina.source_bindings SET folders_left = $2
+		WHERE source_binding_id = $1::uuid AND authority_revision = $3 AND folders_left <> $2`,
+		scan.sourceID, left, scan.source.AuthorityRevision); err != nil {
 		return fmt.Errorf("record the folders that are left: %w", err)
 	}
 	scan.lastProgress = time.Now()
@@ -501,14 +503,18 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 			return err
 		}
 		var policyID string
+		var authority int64
 		err := tx.QueryRow(ctx, `
-			SELECT source.active_policy_id::text FROM carlina.source_bindings AS source
-			WHERE source.source_binding_id = $1::uuid AND `+readableSource, scan.sourceID).Scan(&policyID)
+			SELECT source.active_policy_id::text, source.authority_revision FROM carlina.source_bindings AS source
+			WHERE source.source_binding_id = $1::uuid AND `+readableSource, scan.sourceID).Scan(&policyID, &authority)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errScanOver
 		}
 		if err != nil {
 			return fmt.Errorf("check a source: %w", err)
+		}
+		if authority != scan.source.AuthorityRevision {
+			return errScanOver
 		}
 		if policyID != scan.policyID {
 			policy, err := loadSelectionPolicy(ctx, tx, scan.sourceID, policyID)
@@ -531,9 +537,10 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 	var askedAt time.Time
 	err := scan.connection.QueryRow(ctx, `
 		UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
-		WHERE source_binding_id = $1::uuid AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
+		WHERE source_binding_id = $1::uuid AND authority_revision = $3
+		  AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
 		  AND EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
-		RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery).Scan(&askedAt)
+		RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery, scan.source.AuthorityRevision).Scan(&askedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -657,6 +664,7 @@ func (scan *scan) finish(ctx context.Context) error {
 		_, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings AS source
 			SET scan_finished_at = clock_timestamp(), folders_left = NULL, changes_after_seconds = $5,
+				compare_in_whole_seconds = FALSE,
 				next_scan_at = CASE WHEN $4 OR source.next_scan_at > source.scan_started_at
 					OR EXISTS (SELECT FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND absent_since >= $2)
 					OR EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid
@@ -680,6 +688,21 @@ func (scan *scan) giveUp(ctx context.Context, problem *unavailable) error {
 			if err := publish(ctx, tx, scan.binding); err != nil {
 				return err
 			}
+		}
+		if err := lockSource(ctx, tx, scan.sourceID); err != nil {
+			return err
+		}
+		var authority int64
+		if err := tx.QueryRow(ctx, `
+			SELECT authority_revision FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`,
+			scan.sourceID).Scan(&authority); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errScanOver
+			}
+			return fmt.Errorf("check a source: %w", err)
+		}
+		if authority != scan.source.AuthorityRevision {
+			return errScanOver
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings

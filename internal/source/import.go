@@ -365,7 +365,8 @@ func (repository *Repository) endImport(ctx context.Context, lease jobs.Lease, e
 				FROM file WHERE folder.folder_id = file.folder_id AND $5
 			)
 			UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()
-			WHERE source_binding_id = $6::uuid AND $5`, objectID, reason, version, etag,
+			WHERE source_binding_id = $6::uuid AND $5
+			  AND EXISTS (SELECT 1 FROM carlina.source_objects WHERE source_object_id = $1::uuid AND version = $3)`, objectID, reason, version, etag,
 			reason == failedMissing || reason == failedForbidden || reason == FailedChanged, sourceID, lease.JobID)
 		return err
 	})

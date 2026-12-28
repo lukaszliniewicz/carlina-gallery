@@ -51,13 +51,20 @@ const knownFileColumns = `file.source_object_id::text, file.external_id, file.pa
 	file.state = 'active', file.mutation_state = 'active',
 	CASE WHEN file.mutation_state = 'trashed' THEN file.updated_at END, file.absent_since, file.handled_version IS NOT DISTINCT FROM file.version`
 
-func (known knownFile) is(file found) bool {
-	return known.Active && known.Ours && known.AbsentSince == nil && known.Path == file.Path && known.ETag == file.ETag &&
-		known.MediaType == file.MediaType && known.Permissions == file.Permissions && known.sameContent(file)
+func (scan *scan) sameModified(left, right *time.Time) bool {
+	if scan.compareWholeSeconds && left != nil && right != nil {
+		return left.UTC().Truncate(time.Second).Equal(right.UTC().Truncate(time.Second))
+	}
+	return sameModified(left, right)
 }
 
-func (known knownFile) sameContent(file found) bool {
-	return known.Bytes == file.Bytes && sameModified(known.ModifiedAt, file.ModifiedAt)
+func (scan *scan) isKnown(known knownFile, file found) bool {
+	return known.Active && known.Ours && known.AbsentSince == nil && known.Path == file.Path && known.ETag == file.ETag &&
+		known.MediaType == file.MediaType && known.Permissions == file.Permissions && scan.sameContent(known, file)
+}
+
+func (scan *scan) sameContent(known knownFile, file found) bool {
+	return known.Bytes == file.Bytes && scan.sameModified(known.ModifiedAt, file.ModifiedAt)
 }
 
 type knownFolder struct {
@@ -166,7 +173,7 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	listed := make(map[string]bool, len(listing.files))
 	for _, file := range listing.files {
 		listed[file.ExternalID] = true
-		if known, exists := known.files[file.ExternalID]; exists && known.is(file) {
+		if known, exists := known.files[file.ExternalID]; exists && scan.isKnown(known, file) {
 			continue
 		}
 		if scan.unfinished(file) {
@@ -368,8 +375,11 @@ func (scan *scan) skip(ctx context.Context, folder scanFolder, problem error) er
 // passOver leaves a folder that the gallery is moving, or has moved, to another scan.
 func (scan *scan) passOver(ctx context.Context, folder scanFolder) error {
 	scan.again = true
-	if _, err := scan.connection.Exec(ctx, `
-		UPDATE carlina.source_folders SET tried_at = clock_timestamp() WHERE folder_id = $1::uuid`, folder.ID); err != nil {
+	if err := scan.write(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.source_folders SET tried_at = clock_timestamp() WHERE folder_id = $1::uuid`, folder.ID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("pass over a folder that has moved: %w", err)
 	}
 	return nil
@@ -524,16 +534,19 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 	}
 
 	var created, updated []found
-	var updatedIDs, unchangedIDs, displaced []string
+	var updatedIDs, renewedIDs, displaced []string
 	for _, file := range files {
 		photo, exists := byIdentity[file.ExternalID]
 		if !exists {
 			others := byPath[file.Path]
-			index := slices.IndexFunc(others, func(other knownFile) bool { return other.sameContent(file) })
+			index := slices.IndexFunc(others, func(other knownFile) bool { return scan.sameContent(other, file) })
 			switch {
 			case index >= 0:
-				if photo, exists = others[index], true; photo.Handled {
-					unchangedIDs = append(unchangedIDs, photo.ID)
+				photo, exists = others[index], true
+				if photo.Handled {
+					// The content is the same, but the file has a new identity or store
+					// metadata. Keep what the photo shows and record the new observation.
+					renewedIDs = append(renewedIDs, photo.ID)
 				}
 			case len(others) > 0 && others[0].Active:
 				photo, exists = others[0], true
@@ -577,9 +590,11 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		WHERE file.source_object_id = found.id`, append([]any{folder.ID, updatedIDs}, values...)...); err != nil {
 		return false, false, err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = ANY($1::uuid[])`, unchangedIDs); err != nil {
-		return false, false, err
+	if len(renewedIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = ANY($1::uuid[])`, renewedIDs); err != nil {
+			return false, false, err
+		}
 	}
 	if err := followRenames(ctx, tx, updatedIDs); err != nil {
 		return false, false, err

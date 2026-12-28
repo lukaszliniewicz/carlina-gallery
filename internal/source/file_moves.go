@@ -756,32 +756,56 @@ const leftIdentity = "trashed:"
 
 // settleMoves ends what somebody has begun and not brought to an end, also through
 // another source about the same files, which can be gone by now.
-func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID, kind string) error {
+func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID, kind string, authority int64) error {
 	begun := time.Now()
 	work, late := timeToMove(kind)
-	rows, _ := coordinator.repository.pool.Query(ctx, `
-		UPDATE carlina.file_moves AS move SET until = clock_timestamp() + $2::interval
-		WHERE move.source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND move.done_at IS NULL AND move.until < clock_timestamp()
-		RETURNING move.move_id::text, move.source_binding_id::text, move.kind, move.from_paths, move.to_paths, move.via_paths, move.marks,
-			move.user_id::text, move.session_id::text, move.request_id, move.entry, move.until`, sourceID, work+late)
-	moves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*fileMove, error) {
-		move := &fileMove{deadline: begun.Add(work)}
-		var from, to, via, marks []string
-		var entry []byte
-		if err := row.Scan(&move.ID, &move.SourceID, &move.Kind, &from, &to, &via, &marks, &move.Actor.UserID, &move.Actor.SessionID, &move.Actor.RequestID,
-			&entry, &move.until); err != nil {
-			return nil, err
+	var moves []*fileMove
+	err := pgx.BeginFunc(ctx, coordinator.repository.pool, func(tx pgx.Tx) error {
+		if err := lockSource(ctx, tx, sourceID); err != nil {
+			return err
 		}
-		for index := range from {
-			move.Parts = append(move.Parts, movedPart{From: from[index], To: to[index], Via: via[index], Mark: marks[index]})
+		var current int64
+		if err := tx.QueryRow(ctx, `
+			SELECT authority_revision FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, sourceID).Scan(&current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errScanOver
+			}
+			return fmt.Errorf("check the source of moves: %w", err)
 		}
-		if entry == nil {
-			return move, nil
+		if current != authority {
+			return errScanOver
 		}
-		return move, json.Unmarshal(entry, &move.Entry)
+		rows, err := tx.Query(ctx, `
+			UPDATE carlina.file_moves AS move SET until = clock_timestamp() + $2::interval
+			WHERE move.source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND move.done_at IS NULL AND move.until < clock_timestamp()
+			RETURNING move.move_id::text, move.source_binding_id::text, move.kind, move.from_paths, move.to_paths, move.via_paths, move.marks,
+				move.user_id::text, move.session_id::text, move.request_id, move.entry, move.until`, sourceID, work+late)
+		if err != nil {
+			return fmt.Errorf("find moves that have not come to an end: %w", err)
+		}
+		moves, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*fileMove, error) {
+			move := &fileMove{deadline: begun.Add(work)}
+			var from, to, via, marks []string
+			var entry []byte
+			if err := row.Scan(&move.ID, &move.SourceID, &move.Kind, &from, &to, &via, &marks, &move.Actor.UserID, &move.Actor.SessionID, &move.Actor.RequestID,
+				&entry, &move.until); err != nil {
+				return nil, err
+			}
+			for index := range from {
+				move.Parts = append(move.Parts, movedPart{From: from[index], To: to[index], Via: via[index], Mark: marks[index]})
+			}
+			if entry == nil {
+				return move, nil
+			}
+			return move, json.Unmarshal(entry, &move.Entry)
+		})
+		if err != nil {
+			return fmt.Errorf("find moves that have not come to an end: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("find moves that have not come to an end: %w", err)
+		return err
 	}
 	if len(moves) == 0 {
 		return nil
