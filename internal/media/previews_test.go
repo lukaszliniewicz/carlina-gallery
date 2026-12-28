@@ -70,28 +70,41 @@ func TestPreviewMemoryLeavesRoomForDecoders(t *testing.T) {
 	}
 }
 
-// previewRunner takes the place of vips: it writes a JPEG of the asked size.
+// previewRunner takes the place of vips and of the program that makes several
+// pictures: it writes JPEGs of the asked sizes.
 type previewRunner struct {
 	calls [][]string
 	fail  error
 }
 
-func (runner *previewRunner) Run(_ context.Context, _ string, arguments ...string) ([]byte, error) {
-	arguments = arguments[slices.Index(arguments, "thumbnail"):]
+func (runner *previewRunner) Run(_ context.Context, command string, arguments ...string) ([]byte, error) {
+	if command != "test-pictures" {
+		arguments = arguments[slices.Index(arguments, "thumbnail"):]
+	}
 	runner.calls = append(runner.calls, arguments)
 	if runner.fail != nil {
 		return []byte("secret detail of the decoder"), runner.fail
 	}
-	edge, err := strconv.Atoi(arguments[3])
-	if err != nil {
-		return nil, err
+	wanted := arguments[1:]
+	if command != "test-pictures" {
+		wanted = wanted[:3]
 	}
-	var picture bytes.Buffer
-	if err := jpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, edge, max(1, edge*2/3))), nil); err != nil {
-		return nil, err
+	for picture := range slices.Chunk(wanted, 3) {
+		longest, _, _ := strings.Cut(picture[2], ",")
+		edge, err := strconv.Atoi(longest)
+		if err != nil {
+			return nil, err
+		}
+		var contents bytes.Buffer
+		if err := jpeg.Encode(&contents, image.NewGray(image.Rect(0, 0, edge, max(1, edge*2/3))), nil); err != nil {
+			return nil, err
+		}
+		path, _, _ := strings.Cut(picture[1], "[")
+		if err := os.WriteFile(path, contents.Bytes(), 0o600); err != nil {
+			return nil, err
+		}
 	}
-	path, _, _ := strings.Cut(arguments[2], "[")
-	return nil, os.WriteFile(path, picture.Bytes(), 0o600)
+	return nil, nil
 }
 
 func previewRenderer(t *testing.T, runner commandRunner) (*Renderer, string) {
@@ -102,7 +115,7 @@ func previewRenderer(t *testing.T, runner commandRunner) (*Renderer, string) {
 	}
 	root := t.TempDir()
 	renderer, err := newRenderer(RendererOptions{
-		VIPSCommand: "test-vips", ICCProfile: profile, TemporaryRoot: root, MaximumSourceBytes: 1024,
+		VIPSCommand: "test-vips", PicturesCommand: "test-pictures", ICCProfile: profile, TemporaryRoot: root, MaximumSourceBytes: 1024,
 	}, runner)
 	if err != nil {
 		t.Fatal(err)
@@ -139,16 +152,14 @@ func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("previews = %+v, want %+v", got, want)
 	}
-	if len(runner.calls) != 4 {
-		t.Fatalf("vips ran %d times, want 4", len(runner.calls))
+	if len(runner.calls) != 2 {
+		t.Fatalf("%d programs ran, want 2", len(runner.calls))
 	}
 	if input := runner.calls[0][1]; !strings.Contains(input, "source.nef[") || !strings.Contains(input, "bitdepth=16") {
 		t.Errorf("the original was read as %q", input)
 	}
-	for _, call := range runner.calls[1:] {
-		if strings.Contains(call[1], "source") {
-			t.Errorf("the original was read again: %v", call)
-		}
+	if strings.Contains(runner.calls[1][1], "source") {
+		t.Errorf("the original was read again: %v", runner.calls[1])
 	}
 	assertEmptyDirectory(t, root)
 }

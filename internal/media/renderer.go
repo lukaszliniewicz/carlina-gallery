@@ -21,6 +21,8 @@ type RendererOptions struct {
 	MaximumSourceBytes int64
 	MaximumOutputBytes int64
 	TemporaryRoot      string
+	// PicturesCommand is scripts/pictures.c.
+	PicturesCommand string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are

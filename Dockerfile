@@ -61,9 +61,11 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
     && ninja -C build \
     && meson install -C build --no-rebuild \
     && ldconfig
-COPY scripts/vipsheader-fields.c scripts/libraw-capabilities.cpp ./helpers/
+COPY scripts/vipsheader-fields.c scripts/pictures.c scripts/libraw-capabilities.cpp ./helpers/
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
       -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
+    && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/pictures.c \
+      -o /usr/local/bin/carlina-pictures $(pkg-config --cflags --libs vips) \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
       -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
     && mkdir -p /out/lib /out/bin /out/share \

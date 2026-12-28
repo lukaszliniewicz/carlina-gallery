@@ -11,17 +11,18 @@ import (
 
 func TestFindToolsLooksOnThePath(t *testing.T) {
 	directory := t.TempDir()
-	for _, name := range []string{"vips", "header", "libraw"} {
+	for _, name := range []string{"vips", "header", "libraw", "pictures"} {
 		writeTool(t, filepath.Join(directory, name), "exit 0")
 	}
 	t.Setenv("PATH", directory)
 
-	tools, err := FindTools(Tools{VIPS: "vips", VIPSHeader: "header", LibRaw: filepath.Join(directory, "libraw"), ICCProfile: "/srgb.icc"})
+	tools, err := FindTools(Tools{VIPS: "vips", VIPSHeader: "header", LibRaw: filepath.Join(directory, "libraw"),
+		Pictures: "pictures", ICCProfile: "/srgb.icc"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Tools{VIPS: filepath.Join(directory, "vips"), VIPSHeader: filepath.Join(directory, "header"),
-		LibRaw: filepath.Join(directory, "libraw"), ICCProfile: "/srgb.icc"}
+		LibRaw: filepath.Join(directory, "libraw"), Pictures: filepath.Join(directory, "pictures"), ICCProfile: "/srgb.icc"}
 	if tools != want {
 		t.Fatalf("FindTools() = %+v, want %+v", tools, want)
 	}
