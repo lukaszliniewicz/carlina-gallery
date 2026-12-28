@@ -213,3 +213,48 @@ func TestTheInventedLibraryIsListed(t *testing.T) {
 		t.Fatalf("%d photos are listed, %d in folders, %d uploaded", all, folders, uploaded)
 	}
 }
+
+func TestANewTimeZoneMovesTheDatesOfItsLibrary(t *testing.T) {
+	library := testlibrary.New(t, 3000)
+	// Without other dates, the first library has more photos than fit on two pages.
+	for _, statement := range []string{
+		`UPDATE carlina.asset_revisions SET captured_local = NULL, captured_offset_minutes = NULL, name_date = NULL`,
+		`UPDATE carlina.libraries SET time_zone = 'Pacific/Auckland'`,
+	} {
+		if _, err := library.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(statement, "NULL") {
+			if _, err := photos.Repair(t.Context(), library.Pool); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	first := testlibrary.ID("library", 1)
+	wrong := func() (here, elsewhere int) {
+		t.Helper()
+		ids, err := photos.Differences(t.Context(), library.Pool)
+		if err == nil {
+			err = library.Pool.QueryRow(t.Context(), `
+				SELECT count(*) FILTER (WHERE library_id = $2::uuid), count(*) FILTER (WHERE library_id <> $2::uuid)
+				FROM carlina.assets WHERE asset_id = ANY($1::uuid[])`, ids, first).Scan(&here, &elsewhere)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return here, elsewhere
+	}
+	before, others := wrong()
+	if before <= 2000 || others == 0 {
+		t.Fatalf("%d photos of the library are to move, and %d others", before, others)
+	}
+	if err := photos.RefreshFileDates(t.Context(), library.Pool, first); err != nil {
+		t.Fatal(err)
+	}
+	if here, elsewhere := wrong(); here != 0 || elsewhere != others {
+		t.Errorf("%d photos of the library are wrong, and %d others, want 0 and %d", here, elsewhere, others)
+	}
+	if _, err := photos.Repair(t.Context(), library.Pool); err != nil {
+		t.Fatal(err)
+	}
+}

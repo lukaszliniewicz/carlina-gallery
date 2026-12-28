@@ -3,6 +3,7 @@
 package identity_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -85,5 +87,54 @@ func TestTheTimeZoneOfALibrary(t *testing.T) {
 	}
 	if file, camera := date(fromFile), date(fromCamera); file != "2024-02-01 00:30:00 60" || camera != "2024-01-31 23:30:00" {
 		t.Errorf("the file is from %q, the camera says %q", file, camera)
+	}
+
+	// Somebody changes the role of the owner, who changes the time zone meanwhile.
+	member, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer member.Rollback(t.Context()) //nolint:errcheck
+	if _, err := member.Exec(t.Context(), `SELECT FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE`, gallery.LibraryID); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() {
+		changed <- repository.SetTimeZone(t.Context(), owner, gallery.LibraryID, "Europe/London", "test")
+	}()
+	waiting, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for waits := false; !waits; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(waiting, `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil {
+			t.Fatalf("the time zone does not wait for the library: %v", err)
+		}
+	}
+	if _, err := member.Exec(t.Context(), `
+		SELECT FROM carlina.library_memberships WHERE library_id = $1::uuid AND user_id = $2::uuid FOR UPDATE`, gallery.LibraryID, owner.User.ID); err != nil {
+		t.Errorf("the role cannot be changed: %v", err)
+	}
+	if err := member.Rollback(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := <-changed; err != nil {
+		t.Errorf("the time zone cannot be changed: %v", err)
+	}
+
+	// The zone is saved before the dates follow, so a failure there is another one.
+	if _, err := pool.Exec(t.Context(), `ALTER TABLE carlina.listed_photos ADD CONSTRAINT broken CHECK (taken_offset <> 540) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.SetTimeZone(t.Context(), owner, gallery.LibraryID, "Asia/Tokyo", "test"); !errors.Is(err, identity.ErrDatesLater) {
+		t.Errorf("a failure after the change: %v", err)
+	}
+	if zone, err := repository.TimeZone(t.Context(), owner, gallery.LibraryID); err != nil || zone.Name != "Asia/Tokyo" {
+		t.Errorf("after the failure: %q, %v", zone.Name, err)
+	}
+	if _, err := pool.Exec(t.Context(), `ALTER TABLE carlina.listed_photos DROP CONSTRAINT broken`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := photos.Repair(t.Context(), pool); err != nil {
+		t.Fatal(err)
 	}
 }

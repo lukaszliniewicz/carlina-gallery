@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -33,7 +34,7 @@ func registerTimeZoneRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		if !decodeIdentityJSON(writer, request, &body) {
 			return
 		}
-		err := dependencies.TimeZones.SetTimeZone(request.Context(), session, request.PathValue("libraryID"), body.Name, requestID(request))
+		err := saveTimeZone(request.Context(), dependencies, session, request.PathValue("libraryID"), body.Name, requestID(request))
 		if errors.Is(err, identity.ErrInvalidInput) {
 			writeError(writer, request, http.StatusBadRequest, "unknown_time_zone", "there is no such time zone")
 			return
@@ -44,4 +45,15 @@ func registerTimeZoneRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// saveTimeZone only fails if the time zone is not saved. Nobody has to try again because
+// some dates follow later.
+func saveTimeZone(ctx context.Context, dependencies Dependencies, session identity.Session, libraryID, name, requestID string) error {
+	err := dependencies.TimeZones.SetTimeZone(ctx, session, libraryID, name, requestID)
+	if errors.Is(err, identity.ErrDatesLater) {
+		dependencies.Logger.Error("change the dates of photos after their time zone", "request_id", requestID, "error", err)
+		return nil
+	}
+	return err
 }

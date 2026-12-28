@@ -118,6 +118,30 @@ func Differences(ctx context.Context, database interface {
 	return differences, nil
 }
 
+// RefreshFileDates is Refresh for the photos of a library whose date comes from the file.
+// The time zone of the library decides which one that is. They can be many, so each page
+// of them has a transaction of its own.
+func RefreshFileDates(ctx context.Context, pool *pgxpool.Pool, libraryID string) error {
+	last := "00000000-0000-0000-0000-000000000000"
+	for {
+		rows, _ := pool.Query(ctx, `
+			SELECT asset_id::text FROM carlina.listed_photos JOIN carlina.assets USING (asset_id)
+			WHERE library_id = $1::uuid AND taken_from = 'file' AND asset_id > $2::uuid
+			ORDER BY asset_id LIMIT $3`, libraryID, last, refreshLimit)
+		assetIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("list the photos with the date of their file: %w", err)
+		}
+		if len(assetIDs) == 0 {
+			return nil
+		}
+		if err := refreshInTurn(ctx, pool, assetIDs); err != nil {
+			return err
+		}
+		last = assetIDs[len(assetIDs)-1]
+	}
+}
+
 // Repair corrects the list and returns how many photos were wrong.
 func Repair(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 	differences, err := Differences(ctx, pool)
@@ -125,32 +149,39 @@ func Repair(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 		return 0, err
 	}
 	for assetIDs := range slices.Chunk(differences, refreshLimit) {
-		var free []string
-		if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-			rows, err := transaction.Query(ctx, `
-				SELECT asset_id::text FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) FOR NO KEY UPDATE SKIP LOCKED`, assetIDs)
-			if err != nil {
-				return fmt.Errorf("lock photos for their list: %w", err)
-			}
-			if free, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-				return fmt.Errorf("lock photos for their list: %w", err)
-			}
-			return Refresh(ctx, transaction, free)
-		}); err != nil {
+		if err := refreshInTurn(ctx, pool, assetIDs); err != nil {
 			return 0, err
-		}
-		// Somebody is changing the others, and may want one of the free ones next. So
-		// this holds nothing while it waits.
-		for _, assetID := range assetIDs {
-			if slices.Contains(free, assetID) {
-				continue
-			}
-			if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-				return Refresh(ctx, transaction, []string{assetID})
-			}); err != nil {
-				return 0, err
-			}
 		}
 	}
 	return len(differences), nil
+}
+
+// refreshInTurn is Refresh in transactions of its own. They hold nothing while they wait
+// for somebody who is changing one of the photos and may want another one next.
+func refreshInTurn(ctx context.Context, pool *pgxpool.Pool, assetIDs []string) error {
+	var free []string
+	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+		rows, err := transaction.Query(ctx, `
+			SELECT asset_id::text FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) FOR NO KEY UPDATE SKIP LOCKED`, assetIDs)
+		if err != nil {
+			return fmt.Errorf("lock photos for their list: %w", err)
+		}
+		if free, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return fmt.Errorf("lock photos for their list: %w", err)
+		}
+		return Refresh(ctx, transaction, free)
+	}); err != nil {
+		return err
+	}
+	for _, assetID := range assetIDs {
+		if slices.Contains(free, assetID) {
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+			return Refresh(ctx, transaction, []string{assetID})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
