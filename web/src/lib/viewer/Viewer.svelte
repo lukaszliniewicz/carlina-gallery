@@ -8,6 +8,8 @@
   import { untrack } from 'svelte';
   import { innerWidth } from 'svelte/reactivity/window';
   import { keepTrying } from '../keep-trying';
+  import type { Area } from '../people/api';
+  import NameMark from '../people/NameMark.svelte';
   import { act, download, only, originalOf } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
   import Asking, { type Question } from '../photos/Asking.svelte';
@@ -108,6 +110,10 @@
   /** Counts what was changed here, so that the details are read again. */
   let changes = $state(0);
 
+  /** The photo in which somebody marks a face, and what they have put into the frame */
+  let marked = $state.raw<{ id: string; area?: Area }>();
+  const marking = $derived(Boolean(photo) && marked?.id === photo?.id);
+
   function leave() {
     if (next) step(next);
     else if (previous) step(previous);
@@ -154,17 +160,21 @@
   function keys(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (dialog?.querySelector('dialog[open]') || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
-    const way = 80;
-    const actions: Record<string, (() => void) | undefined> = {
-      ArrowLeft: enlarged ? () => stage?.move(way, 0) : previous && (() => step(previous)),
-      ArrowRight: enlarged ? () => stage?.move(-way, 0) : next && (() => step(next)),
-      ArrowUp: enlarged ? () => stage?.move(0, way) : undefined,
-      ArrowDown: enlarged ? () => stage?.move(0, -way) : undefined,
-      PageUp: previous && (() => step(previous)),
-      PageDown: next && (() => step(next)),
+    const way = marking ? 20 : 80;
+    const moves = enlarged || marking;
+    const inFrame: Record<string, (() => void) | undefined> = {
+      ArrowLeft: moves ? () => stage?.move(way, 0) : previous && (() => step(previous)),
+      ArrowRight: moves ? () => stage?.move(-way, 0) : next && (() => step(next)),
+      ArrowUp: moves ? () => stage?.move(0, way) : undefined,
+      ArrowDown: moves ? () => stage?.move(0, -way) : undefined,
       '+': () => stage?.enlarge(1.5),
       '=': () => stage?.enlarge(1.5),
-      '-': () => stage?.enlarge(1 / 1.5),
+      '-': () => stage?.enlarge(1 / 1.5)
+    };
+    const actions: typeof inFrame = marking ? inFrame : {
+      ...inFrame,
+      PageUp: previous && (() => step(previous)),
+      PageDown: next && (() => step(next)),
       '0': () => enlarged && stage?.toggle(),
       i: () => (withDetails = !withDetails),
       f: event.repeat || trashed ? undefined : () => void favourite(),
@@ -180,23 +190,24 @@
     // Browsers let a page stop this only once, until somebody clicks again. Then the window closes in any case.
     if (!event.cancelable) return;
     event.preventDefault();
-    if (enlarged) stage?.toggle();
+    if (marking) marked = undefined;
+    else if (enlarged) stage?.toggle();
     else close();
   }
 </script>
 
 <svelte:window onkeydown={keys} />
 
-<dialog bind:this={dialog} class={{ details: withDetails && photo }} aria-label={t.photo.title} oncancel={escape} onclose={close}>
+<dialog bind:this={dialog} class={{ details: withDetails && photo && !marking }} aria-label={t.photo.title} oncancel={escape} onclose={close}>
   <header>
-    <button type="button" aria-label={t.photo.close} title={t.photo.close} onclick={close}><Icon name="back" /></button>
+    <button type="button" aria-label={t.photo.close} title={t.photo.close} onclick={() => { if (marking) marked = undefined; else close(); }}><Icon name="back" /></button>
     <div class="about" aria-live="polite">
       {#if photo?.taken}
         <h2>{dayTitle(photo.taken, short)}</h2>
         <span>{[photo.day_only ? '' : clock(photo.taken), photo.place].filter(Boolean).join(', ')}</span>
       {:else if photo}<h2>{t.photo.noDate}</h2>{#if photo.place}<span>{photo.place}</span>{/if}{/if}
     </div>
-    {#if photo}
+    {#if photo && !marking}
       <button
         class="enlarge" type="button" aria-label={enlarged ? t.photo.fit : t.photo.enlarge} title={enlarged ? t.photo.fit : t.photo.enlarge}
         onclick={() => stage?.toggle()}
@@ -221,17 +232,28 @@
     {/if}
   </header>
   {#if photo}
-    <Stage bind:this={stage} bind:enlarged {photo} {previous} {next} {altOf} onstep={step} onclose={close} />
-    <!-- For the mouse and the finger. The arrows do the same for everybody else. -->
-    <div class="strip" bind:this={strip} aria-hidden="true">
-      {#each [...(around?.before ?? []), photo, ...(around?.after ?? [])] as other (other.id)}
-        <button
-          type="button" tabindex="-1" aria-current={other.id === open || undefined} style:width="{56 * proportion(other)}px"
-          onclick={() => { if (other.id !== open) step(other); }}
-        ><Picture photo={other} width={56 * proportion(other)} alt="" /></button>
-      {/each}
-    </div>
-    {#if withDetails}<Facts {photo} {changes} readonly={trashed} onask={(question) => (asking = question)} onchange={run} />{/if}
+    <Stage bind:this={stage} bind:enlarged {photo} {previous} {next} {altOf} {marking} onstep={step} onclose={close} />
+    {#if marking}
+      <div class="mark">
+        <p>{t.people.markHelp}</p>
+        <!-- svelte-ignore a11y_autofocus (so that the arrows and Enter do it all) -->
+        <button class="primary-action" type="button" autofocus onclick={() => (marked = { id: photo.id, area: stage?.framed() })}>{t.people.who}</button>
+        <button class="secondary-action" type="button" onclick={() => (marked = undefined)}>{t.common.cancel}</button>
+      </div>
+    {:else}
+      <!-- For the mouse and the finger. The arrows do the same for everybody else. -->
+      <div class="strip" bind:this={strip} aria-hidden="true">
+        {#each [...(around?.before ?? []), photo, ...(around?.after ?? [])] as other (other.id)}
+          <button
+            type="button" tabindex="-1" aria-current={other.id === open || undefined} style:width="{56 * proportion(other)}px"
+            onclick={() => { if (other.id !== open) step(other); }}
+          ><Picture photo={other} width={56 * proportion(other)} alt="" /></button>
+        {/each}
+      </div>
+      {#if withDetails}
+        <Facts {photo} {changes} readonly={trashed} onask={(question) => (asking = question)} onmark={() => (marked = { id: photo.id })} onchange={run} />
+      {/if}
+    {/if}
   {:else if failed}
     <div class="gone">
       {#if failed === 'gone'}<h2>{t.photo.gone}</h2><p>{t.photo.goneHelp}</p>{:else}<p role="alert">{t.common.tryingAgain}</p>{/if}
@@ -240,6 +262,9 @@
   {/if}
   {#if asking && photo && target}
     <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={(done) => { asking = undefined; if (done) void changed(); }} />
+  {/if}
+  {#if marking && marked?.area && photo}
+    <NameMark {photo} area={marked.area} onclose={(done) => (marked = done ? undefined : { id: photo.id })} />
   {/if}
   <Toast />
 </dialog>
@@ -359,6 +384,21 @@
     margin: 0 6px;
     outline: 3px solid var(--thistle);
     opacity: 1;
+  }
+
+  .mark {
+    display: flex;
+    grid-row: 3;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    min-height: 76px;
+    padding: 12px 16px;
+    gap: 12px 16px;
+  }
+
+  .mark p {
+    flex: 0 1 auto;
   }
 
   dialog > :global(aside) {

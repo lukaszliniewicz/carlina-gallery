@@ -809,6 +809,9 @@ export const en = {
     toPhotos: (name: string) => `See the photos with ${name}`,
     not: (name: string) => `This is not ${name}`,
     useFace: 'Show this face for the person',
+    mark: 'Mark somebody',
+    markHelp: 'Tap or click the face. Then move and enlarge the photo until it fills the frame.',
+    unmark: (name: string) => `Remove the mark for ${name}`,
 
     /** What came of it */
     named: (name: string) => `${name} has a name now.`,
@@ -817,6 +820,9 @@ export const en = {
     hid: 'No longer shown here.',
     notIn: (photos: string, name: string) => `${photos} no longer with ${name}`,
     newCover: 'This face stands for the person now.',
+    marked: (name: string) => `${name} is marked in this photo.`,
+    unmarked: (name: string) => `The mark for ${name} is gone.`,
+    somebodyThere: 'The gallery has already found somebody with a name here. You can change that in the details.',
     checked: (faces: number, name: string) => `${faces === 1 ? 'One face' : `${faces} faces`} checked: ${name}`,
     changedSince: 'Something else has changed since then, so this cannot be undone.'
   },

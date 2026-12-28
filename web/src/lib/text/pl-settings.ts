@@ -357,6 +357,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     remove: 'Usuń wszystko, co dotyczy twarzy',
     removeQuestion: 'Usunąć wszystko, co dotyczy twarzy?',
     removeHelp: 'Znikną twarze, imiona osób i wszystko, co o nich podano, a galeria przestanie szukać twarzy. Zdjęcia pozostaną bez zmian. Tego nie da się cofnąć.',
+    removeMarked: (count) => `W tym zaznaczone ręcznie: ${faces(count)}. Galeria sama tego nie odtworzy.`,
     removeAnswer: 'Usuń',
     removeProblem: 'Nie udało się usunąć twarzy. Spróbuj ponownie.',
     loadProblem: 'Nie udało się wczytać ustawienia twarzy. Załaduj stronę ponownie.',

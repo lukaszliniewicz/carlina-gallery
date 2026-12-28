@@ -1,3 +1,4 @@
+import type { Area } from '../people/api';
 import type { Photo } from './api';
 
 /** Where a photo lies in the room it is shown in, in pixels of the page. */
@@ -6,6 +7,12 @@ export type Room = { width: number; height: number };
 export type Point = { x: number; y: number };
 
 const middle = (room: number, size: number) => (room - size) / 2;
+const between = (least: number, value: number, most: number) => Math.min(most, Math.max(least, value));
+
+/** Another size around a point, which stays where it is. */
+function resize(box: Box, factor: number, at: Point): Box {
+  return { left: at.x - (at.x - box.left) * factor, top: at.y - (at.y - box.top) * factor, width: box.width * factor, height: box.height * factor };
+}
 
 /** The whole photo, as large as possible, but a small one not larger than it is. */
 export function fit({ width, height }: Photo, room: Room): Box {
@@ -25,12 +32,37 @@ export function keepInside(box: Box, room: Room): Box {
 /** Enlarges or reduces around a point, which stays where it is. From the whole photo up to twice its real size. */
 export function zoom(box: Box, factor: number, at: Point, photo: Photo, room: Room): Box {
   const whole = fit(photo, room);
-  const width = Math.max(whole.width, Math.min(box.width * factor, Math.max(whole.width, photo.width * 2)));
-  const change = width / box.width;
-  return keepInside(
-    { left: at.x - (at.x - box.left) * change, top: at.y - (at.y - box.top) * change, width, height: box.height * change },
-    room
-  );
+  const width = between(whole.width, box.width * factor, Math.max(whole.width, photo.width * 2));
+  return keepInside(resize(box, width / box.width, at), room);
+}
+
+/** The square in the middle into which somebody puts a face. The photo moves under it. */
+export function frameOf({ width, height }: Room): Box {
+  const size = Math.min(width, height) / 2;
+  return { left: middle(width, size), top: middle(height, size), width: size, height: size };
+}
+
+/** Moves a box so that the middle of the room is on the photo. Then a face at its edge gets into the frame too. */
+export function keepUnder(box: Box, { width, height }: Room): Box {
+  return { ...box, left: between(width / 2 - box.width, box.left, width / 2), top: between(height / 2 - box.height, box.top, height / 2) };
+}
+
+/** Enlarges or reduces a photo under the frame. A face can fill the photo, or be a sixtieth of it. */
+export function zoomUnder(box: Box, factor: number, at: Point, room: Room): Box {
+  const [frame, short] = [frameOf(room).width, Math.min(box.width, box.height)];
+  return keepUnder(resize(box, between(frame, short * factor, frame * 60) / short, at), room);
+}
+
+/** The part of the photo that is in the frame. */
+export function areaUnder(box: Box, room: Room): Area {
+  const frame = frameOf(room);
+  const part = (start: number, size: number, from: number, all: number) => {
+    const first = between(0, (start - from) / all, 1);
+    return [first, between(0, (start + size - from) / all, 1) - first];
+  };
+  const [x, width] = part(frame.left, frame.width, box.left, box.width);
+  const [y, height] = part(frame.top, frame.height, box.top, box.height);
+  return { x, y, width, height };
 }
 
 export type Tile = Box & { address: string };

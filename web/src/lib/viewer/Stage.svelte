@@ -1,17 +1,19 @@
 <!-- The photo and its neighbours beside it. Wheel, two fingers or two taps enlarge, one finger moves or goes on. -->
 <script lang="ts">
   import type { Photo } from '../photos/api';
-  import { fit, keepInside, zoom, type Box, type Point } from '../photos/zoom';
+  import { areaUnder, fit, frameOf, keepInside, keepUnder, zoom, zoomUnder, type Box, type Point } from '../photos/zoom';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import Slide from './Slide.svelte';
 
-  let { photo, previous, next, altOf, enlarged = $bindable(false), onstep, onclose }: {
+  let { photo, previous, next, altOf, enlarged = $bindable(false), marking = false, onstep, onclose }: {
     photo: Photo;
     previous?: Photo;
     next?: Photo;
     altOf: (photo: Photo) => string;
     enlarged?: boolean;
+    /** Somebody moves the photo under a frame in the middle, to mark a face. */
+    marking?: boolean;
     onstep: (photo: Photo) => void;
     onclose: () => void;
   } = $props();
@@ -27,12 +29,15 @@
   // Both belong to one photo, so another one starts without them.
   let magnified = $state.raw<{ id: string; box: Box }>();
   let swipe = $state.raw<{ id: string; x: number; y: number; ends?: boolean }>();
-  const box = $derived(magnified?.id === photo.id ? keepInside(magnified.box, room) : undefined);
+  const own = $derived(magnified?.id === photo.id ? magnified.box : undefined);
+  const box = $derived(marking ? keepUnder(own ?? fit(photo, room), room) : own && keepInside(own, room));
   const moved = $derived(swipe?.id === photo.id ? swipe : { x: 0, y: 0, ends: false });
 
   $effect(() => {
-    enlarged = Boolean(box);
+    enlarged = Boolean(own) && !marking;
   });
+  // What was reduced for the frame may be smaller than the whole photo.
+  $effect(() => (marking ? () => (magnified = undefined) : undefined));
 
   const slides = $derived([
     ...(previous && !box ? [{ photo: previous, side: -1 }] : []),
@@ -41,14 +46,14 @@
   ]);
 
   function enlargeTo(now: Box) {
-    magnified = now.width > fit(photo, room).width * 1.01 ? { id: photo.id, box: now } : undefined;
+    magnified = marking || now.width > fit(photo, room).width * 1.01 ? { id: photo.id, box: now } : undefined;
   }
 
   const present = () => box ?? fit(photo, room);
 
   /** Enlarges or reduces, around the middle if there is no other point. */
   export function enlarge(factor: number, at: Point = { x: width / 2, y: height / 2 }) {
-    enlargeTo(zoom(present(), factor, at, photo, room));
+    enlargeTo(marking ? zoomUnder(present(), factor, at, room) : zoom(present(), factor, at, photo, room));
   }
 
   /** Between the whole photo and its real pixels. */
@@ -60,7 +65,16 @@
 
   export function move(x: number, y: number) {
     const now = present();
-    enlargeTo(keepInside({ ...now, left: now.left + x, top: now.top + y }, room));
+    enlargeTo((marking ? keepUnder : keepInside)({ ...now, left: now.left + x, top: now.top + y }, room));
+  }
+
+  /** What is in the frame. */
+  export const framed = () => areaUnder(present(), room);
+
+  /** Brings a face into the frame. In the whole photo, most of them are small. */
+  function bring(point: Point) {
+    if (!own) enlarge(2, point);
+    move(width / 2 - point.x, height / 2 - point.y);
   }
 
   function pointOf(event: MouseEvent): Point {
@@ -131,6 +145,7 @@
   }
 
   function tap(point: Point, time: number) {
+    if (marking) return bring(point);
     const twice = lastTap && time - lastTap.time < 350 && distance(point, lastTap.point) < 30;
     lastTap = twice ? undefined : { point, time };
     if (twice) toggle(point);
@@ -154,7 +169,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions (The keys and the buttons of the viewer do the same.) -->
 <div
-  class={['stage', { enlarged }]} bind:this={stage} bind:clientWidth={width} bind:clientHeight={height}
+  class={['stage', { enlarged, marking }]} bind:this={stage} bind:clientWidth={width} bind:clientHeight={height}
   onwheel={wheel} onpointerdown={down} onpointermove={drag} onpointerup={up} onpointercancel={up}
 >
   <div class={['row', { ends: moved.ends }]} style:translate="{moved.x}px {moved.y}px" style:--time="{pageTime}ms">
@@ -164,8 +179,12 @@
       </div>
     {/each}
   </div>
-  {#if previous}<button class="previous" type="button" aria-label={t.photo.previous} onclick={() => onstep(previous)}><Icon name="left" /></button>{/if}
-  {#if next}<button class="next" type="button" aria-label={t.photo.next} onclick={() => onstep(next)}><Icon name="right" /></button>{/if}
+  {#if marking}
+    {@const frame = frameOf(room)}
+    <div class="frame" style:left="{frame.left}px" style:top="{frame.top}px" style:width="{frame.width}px" style:height="{frame.height}px"></div>
+  {/if}
+  {#if previous && !marking}<button class="previous" type="button" aria-label={t.photo.previous} onclick={() => onstep(previous)}><Icon name="left" /></button>{/if}
+  {#if next && !marking}<button class="next" type="button" aria-label={t.photo.next} onclick={() => onstep(next)}><Icon name="right" /></button>{/if}
 </div>
 
 <style>
@@ -182,6 +201,18 @@
 
   .enlarged:active {
     cursor: grabbing;
+  }
+
+  .marking {
+    cursor: pointer;
+  }
+
+  .frame {
+    position: absolute;
+    border: 2px solid #fff;
+    border-radius: 8px;
+    box-shadow: 0 0 0 200vmax #0009;
+    pointer-events: none;
   }
 
   .row,

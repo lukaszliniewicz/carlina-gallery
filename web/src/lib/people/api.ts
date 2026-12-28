@@ -1,7 +1,10 @@
 import { ask } from '../request';
 
-/** One face in one photo, with a cut-out of it. */
-export type Face = { id: string; photo: string; picture: string };
+/** One face in one photo, with a cut-out of it. That of a face that somebody has marked takes a moment. */
+export type Face = { id: string; photo: string; picture?: string };
+
+/** A part of a photo, in shares of its width and height */
+export type Area = { x: number; y: number; width: number; height: number };
 
 /** Somebody with faces. Without a name, it is a group of faces that the gallery takes for the same person. */
 export type Person = {
@@ -65,6 +68,12 @@ export const join = (id: string, person: string, seen: Seen = {}) =>
 /** `not_in` are photos. */
 export const sort = (id: string, what: Seen & { not_in?: string[] }) =>
   ask<Done>(`${address(id)}/faces`, { method: 'POST', body: what });
+
+/** Somebody whom the gallery has not found in a photo. A name that is there already means the same person. */
+export const mark = (photo: string, area: Area, who: { name: string } | { person: string }) =>
+  ask<Done>(`/api/v1/photos/${encodeURIComponent(photo)}/faces`, { method: 'POST', body: { area, ...who } });
+
+export const unmark = (face: string) => ask<Done>(`/api/v1/faces/${encodeURIComponent(face)}`, { method: 'DELETE' });
 
 export const decide = (doubt: string, same: boolean) =>
   ask<Done>(`/api/v1/people/doubts/${encodeURIComponent(doubt)}`, { method: 'POST', body: { same } });

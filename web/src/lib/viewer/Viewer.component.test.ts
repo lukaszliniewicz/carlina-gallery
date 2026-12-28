@@ -119,6 +119,77 @@ describe('viewer', () => {
     expect(screen.getByRole('button', { name: 'Change the date', hidden: true })).toBeTruthy();
   });
 
+  describe('with a face that the gallery has not found', () => {
+    const [photo] = july;
+    const address = `POST /api/v1/photos/${encodeURIComponent(photo.id)}/faces`;
+    const named = (name: string) => screen.findByRole('button', { name, hidden: true });
+    const stage = () => document.querySelector('.stage')!;
+    /** They may be there already, because the viewer remembers them. */
+    const showDetails = async (user: ReturnType<typeof userEvent.setup>) => document.querySelector('aside') ?? user.keyboard('i');
+
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+      session.config = { ...session.config!, people: true };
+      session.signedIn(signedIn({ memberships: [{ ...library, library_id: photo.library }] }));
+      server.on('GET /api/v1/people', { people: [{ id: 'anna', library: photo.library, name: 'Anna', photos: 4, unsure: 0, hidden: false }], groups: [], small: 0, hidden: 0, doubts: [] });
+      server.on(address, { undo: 'u' });
+      server.on(`POST /api/v1/gallery/assets/${encodeURIComponent(photo.id)}/deep-zoom/prepare`, status(202));
+    });
+
+    it('lets somebody put it into the frame and say who it is', async () => {
+      const { user, onclose } = await open(photo);
+      await showDetails(user);
+      await user.click(await named('Mark somebody'));
+      expect(screen.queryByRole('complementary', { hidden: true })).toBeNull();
+      const finger = { pointerId: 1, pointerType: 'touch', button: 0, clientX: 300, clientY: 200 };
+      await fireEvent.pointerDown(stage(), finger);
+      await fireEvent.pointerUp(stage(), finger);
+      await user.keyboard('{ArrowRight}');
+      await user.click(await named('Who is this?'));
+      await user.type(await screen.findByLabelText('Name'), 'anna');
+      await user.click(await named('Save'));
+      await waitFor(() => expect(server.calls(address)).toHaveLength(1));
+      const { area, person } = server.calls(address)[0].body as { area: { x: number; width: number; height: number }; person: string };
+      expect(person).toBe('anna');
+      // The frame is half as high as the stage, and the photo twice as large as before.
+      const whole = Math.min(1000, (600 * photo.width) / photo.height);
+      expect(area.width).toBeCloseTo(300 / (2 * whole));
+      expect(area.x + area.width / 2).toBeCloseTo((300 - (1000 - whole) / 2) / whole + 20 / (2 * whole));
+      await screen.findByRole('complementary', { hidden: true });
+      expect(document.querySelector('[role=status]')!.textContent).toContain('Anna is marked in this photo.');
+      expect(onclose).not.toHaveBeenCalled();
+    });
+
+    it('goes back with Escape and with an arrow only once, and says when somebody is there already', async () => {
+      server.on(address, status(409, { error: { code: 'somebody_there', message: '' } }));
+      const { user, onclose } = await open(photo);
+      await showDetails(user);
+      await user.click(await named('Mark somebody'));
+      expect(stage().querySelector('.next')).toBeNull();
+      await user.click(await named('Who is this?'));
+      await user.type(await screen.findByLabelText('Name'), 'Ola{Enter}');
+      await waitFor(() => expect(document.body.textContent).toContain('already found somebody with a name here'));
+      expect(server.calls(address)[0].body).toMatchObject({ name: 'Ola' });
+      await fireEvent(document.querySelectorAll('dialog')[1], new Event('close'));
+      document.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+      await named('Mark somebody');
+      expect(onclose).not.toHaveBeenCalled();
+      expect(document.querySelector('.frame')).toBeNull();
+    });
+
+    it('is only for those who may change people, and only while the gallery looks for faces', async () => {
+      session.signedIn(signedIn({ memberships: [{ ...library, library_id: photo.library, role: 'viewer' }] }));
+      const { user } = await open(photo);
+      await showDetails(user);
+      await waitFor(() => expect(document.querySelector('aside')!.textContent).toContain('FUJIFILM X-T5'));
+      expect(screen.queryByRole('button', { name: 'Mark somebody', hidden: true })).toBeNull();
+      session.signedIn(signedIn({ memberships: [{ ...library, library_id: photo.library }] }));
+      await named('Mark somebody');
+      session.config = { ...session.config!, people: false };
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Mark somebody', hidden: true })).toBeNull());
+    });
+  });
+
   it('closes with Escape and says which photo was shown last', async () => {
     const { user, onclose, onstay } = await open(july[0]);
     await user.keyboard('{ArrowRight}');

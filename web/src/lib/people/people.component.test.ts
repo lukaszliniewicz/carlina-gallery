@@ -190,7 +190,7 @@ describe('the details of a photo', () => {
       { face: face('f3'), area, person: { id: 'stranger', name: '', hidden: true } }
     ]
   };
-  const props = { photo, changes: 0, readonly: false, onask: () => {}, onchange: async () => {} };
+  const props = { photo, changes: 0, readonly: false, onask: () => {}, onmark: () => {}, onchange: async () => {} };
 
   it('name the people in it but no hidden strangers, and let somebody correct them', async () => {
     server.on('GET /api/v1/photos/p', details);
@@ -203,5 +203,13 @@ describe('the details of a photo', () => {
     await waitFor(() => expect(server.calls('GET /api/v1/photos/p')).toHaveLength(2));
     await user.click(await button('Who is this?'));
     expect(await screen.findByRole('heading', { name: 'Who is this?' })).toBeTruthy();
+  });
+
+  it('take away what somebody has marked, and do not make a stranger of it', async () => {
+    server.on('GET /api/v1/photos/p', { ...details, faces: [{ face: { id: 'f9', photo: 'p' }, area, by_hand: true, person: { id: 'anna', name: 'Anna' } }] });
+    server.on('DELETE /api/v1/faces/f9', { undo: 'u' });
+    render(Facts, props);
+    await user.click(await button('Remove the mark for Anna'));
+    await waitFor(() => expect(server.calls('DELETE /api/v1/faces/f9')).toHaveLength(1));
   });
 });

@@ -357,6 +357,7 @@ export const settingsTexts = {
     remove: 'Delete everything about faces',
     removeQuestion: 'Delete everything about faces?',
     removeHelp: 'This deletes the faces, the names of the people and what you have said about them, and the gallery stops looking for faces. Your photos stay as they are. Nobody can undo this.',
+    removeMarked: (count: number) => `${count === 1 ? 'One of the faces was' : `${number(count)} of the faces were`} marked by hand. The gallery will not find ${count === 1 ? 'it' : 'them'} again by itself.`,
     removeAnswer: 'Delete',
     removeProblem: 'The faces could not be deleted. Try again.',
     loadProblem: 'The setting for faces could not be loaded. Reload the page to try again.',
