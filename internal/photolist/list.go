@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
@@ -33,6 +34,9 @@ type Photo struct {
 	Offset  *int      `json:"offset"`
 	DayOnly bool      `json:"day_only"`
 	Added   time.Time `json:"added"`
+	// Place is the name of the town, or of the region for a person who may not know
+	// more.
+	Place string `json:"place,omitempty"`
 	// Favourite and the stars are those of the person who asks. Without stars of
 	// their own the photo has those of the library.
 	Favourite bool         `json:"favourite"`
@@ -289,6 +293,11 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 		SELECT asset.asset_id::text, revision.revision_id::text, asset.library_id::text, revision.source_filename, 'photo', revision.width, revision.height,
 			CASE WHEN photo.taken_from <> 'import' THEN to_char(photo.taken_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
 			photo.taken_offset, photo.taken_from = 'day in name', asset.created_at,
+			COALESCE((
+				SELECT shown.name FROM carlina.asset_locations AS location
+				JOIN carlina.places AS place ON place.place_id = location.place_id
+				JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
+				WHERE location.revision_id = revision.revision_id), ''),
 			COALESCE(mine.favorite, FALSE),
 			COALESCE(mine.rating, library.rating,
 				(SELECT rating FROM carlina.photo_file_ratings WHERE asset_id = asset.asset_id AND rating > 0), 0)
@@ -297,8 +306,9 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 		JOIN carlina.assets AS asset ON asset.asset_id = photo.asset_id AND asset.state = 'active'
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
 		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.state = 'available'
-		JOIN carlina.library_memberships AS viewer ON viewer.library_id = asset.library_id AND viewer.user_id = $1::uuid AND viewer.state = 'active'
-		JOIN carlina.users AS person ON person.user_id = viewer.user_id AND person.state = 'active'
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = asset.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
+		JOIN carlina.users AS person ON person.user_id = membership.user_id AND person.state = 'active'
 		LEFT JOIN carlina.asset_preference_states AS mine
 		  ON mine.asset_id = asset.asset_id AND mine.scope_kind = 'user' AND mine.scope_user_id = $1::uuid
 		LEFT JOIN carlina.library_asset_preference_states AS library ON library.asset_id = asset.asset_id
@@ -307,7 +317,7 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 		ORDER BY wanted.position`, userID, assetIDs)
 	photos, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (photo Photo, err error) {
 		err = row.Scan(&photo.ID, &photo.Version, &photo.Library, &photo.Name, &photo.Kind, &photo.Width, &photo.Height,
-			&photo.Taken, &photo.Offset, &photo.DayOnly, &photo.Added, &photo.Favourite, &photo.Rating)
+			&photo.Taken, &photo.Offset, &photo.DayOnly, &photo.Added, &photo.Place, &photo.Favourite, &photo.Rating)
 		photo.Added = photo.Added.UTC()
 		return photo, err
 	})
@@ -323,6 +333,12 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 		photos[index].Previews = pictures[photos[index].Version]
 	}
 	return photos, err
+}
+
+// Places returns towns whose names begin with a text, for choosing where a photo
+// was taken. They come from a public list and say nothing about photos.
+func (repository *Repository) Places(ctx context.Context, text string) ([]placenames.Place, error) {
+	return placenames.Find(ctx, repository.pool, text)
 }
 
 // read lets a list and what it looks up see the same moment.

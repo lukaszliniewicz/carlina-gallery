@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 // PhotoLists says which photos and folders a person may see.
@@ -17,6 +18,8 @@ type PhotoLists interface {
 	Months(ctx context.Context, userID string, selection photolist.Selection, sort string) (photolist.Months, error)
 	Folders(ctx context.Context, userID string) ([]photolist.SourceFolder, error)
 	Folder(ctx context.Context, userID, id string) (photolist.Folder, error)
+	Details(ctx context.Context, userID, id string) (photolist.Details, error)
+	Places(ctx context.Context, text string) ([]placenames.Place, error)
 }
 
 func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
@@ -44,6 +47,15 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			}
 			return lists.Months(request.Context(), userID, selection, values.Get("sort"))
 		}))
+	mux.HandleFunc("GET /api/v1/photos/{photoID}", showList(dependencies, nil,
+		func(request *http.Request, userID string, _ url.Values) (any, error) {
+			return lists.Details(request.Context(), userID, request.PathValue("photoID"))
+		}))
+	mux.HandleFunc("GET /api/v1/places", showList(dependencies, []string{"text"},
+		func(request *http.Request, _ string, values url.Values) (any, error) {
+			places, err := lists.Places(request.Context(), values.Get("text"))
+			return map[string]any{"places": places}, err
+		}))
 	mux.HandleFunc("GET /api/v1/folders", showList(dependencies, nil,
 		func(request *http.Request, userID string, _ url.Values) (any, error) {
 			folders, err := lists.Folders(request.Context(), userID)
@@ -55,8 +67,8 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		}))
 }
 
-// showList answers with a list, for an address that has only the known
-// parameters.
+// showList answers with what somebody may see, for an address that has only the
+// known parameters.
 func showList(dependencies Dependencies, known []string, read func(request *http.Request, userID string, values url.Values) (any, error)) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -66,12 +78,12 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 		}
 		values, err := url.ParseQuery(request.URL.RawQuery)
 		if err != nil {
-			writeError(writer, request, http.StatusBadRequest, "invalid_query", "the address of the list is not valid")
+			writeError(writer, request, http.StatusBadRequest, "invalid_query", "the address is not valid")
 			return
 		}
 		for name, given := range values {
 			if !slices.Contains(known, name) || len(given) != 1 {
-				writeError(writer, request, http.StatusBadRequest, "invalid_query", "unknown or repeated "+strconv.Quote(name[:min(len(name), 100)])+" in the address of the list")
+				writeError(writer, request, http.StatusBadRequest, "invalid_query", "unknown or repeated "+strconv.Quote(name[:min(len(name), 100)])+" in the address")
 				return
 			}
 		}
@@ -81,7 +93,7 @@ func showList(dependencies Dependencies, known []string, read func(request *http
 			return
 		}
 		if errors.Is(err, photolist.ErrNotFound) {
-			writeError(writer, request, http.StatusNotFound, "not_found", "this folder is gone, or you may not see it")
+			writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 			return
 		}
 		if err != nil {

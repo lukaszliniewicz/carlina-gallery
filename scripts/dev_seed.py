@@ -238,6 +238,8 @@ def add_library(scope: Scope, photos: int) -> None:
         store.stdin.close()
     if pairs.returncode or store.returncode:
         raise DevError("The pictures of the library could not be linked.")
+    # This finds the places of the photos.
+    scope.cli("migrate", timeout=900)
     # The gallery notices at its start that these photos are missing in its list.
     scope.compose("restart", "api", label="restart")
     elapsed = round(time.monotonic() - started)
