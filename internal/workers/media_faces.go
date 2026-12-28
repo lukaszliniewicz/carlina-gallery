@@ -57,6 +57,15 @@ func (worker *MediaWorker) useFaces(ctx context.Context, job jobs.Job) (previews
 	return work.Work, ended, err
 }
 
+// sortPeople gives new faces to people. It needs the database only.
+func (worker *MediaWorker) sortPeople(ctx context.Context, job jobs.Job) (previews.Work, jobs.Job, error) {
+	if worker.options.Faces == nil {
+		return previews.Work{}, jobs.Job{}, previewOutage("media.renderer_unavailable", "the search for faces is not available on this worker")
+	}
+	ended, err := worker.options.Faces.SortPeople(ctx, job)
+	return previews.Work{}, ended, err
+}
+
 // searchPhoto finds the faces in a photo that was read before, in the large preview
 // if there is one. If the original has to be fetched first, the job is already back
 // in the queue and comes as the result.

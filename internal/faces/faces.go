@@ -1,6 +1,6 @@
 // Package faces keeps where the faces in photos are, a cut-out of each, and the
-// vectors by which a model tells them apart. It does not know who somebody is. An
-// administrator has to switch it on.
+// vectors by which a model tells them apart. Package people says whose they are. An
+// administrator has to switch the search on.
 //
 // The faces are found while a photo is read for the first time. A job in the media
 // queue makes their vectors, after everything else, and also searches the photos
@@ -19,6 +19,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
@@ -149,10 +150,7 @@ func (repository *Repository) step(
 // Publish keeps what was found, see step.
 func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, work previews.Work, found []Face) error {
 	err := repository.step(ctx, lease, work, func(transaction pgx.Tx, _ record) error {
-		if err := remove(ctx, transaction, []string{work.AssetID}); err != nil {
-			return err
-		}
-		return save(ctx, transaction, work, found)
+		return replace(ctx, transaction, work, found)
 	})
 	if err != nil {
 		return fmt.Errorf("publish faces: %w", err)
@@ -181,19 +179,21 @@ type Finished struct {
 }
 
 // PublishNew keeps the faces of a new version of a photo in the transaction that
-// shows it, and removes those of the version before. A job makes the vectors.
+// shows it, and removes those of the version before. A job makes the vectors. If the
+// photo was not searched, the faces from before stay until it is, because somebody
+// may have said whose they are.
 func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, found Finished) error {
 	chosen, err := lockSettings(ctx, transaction)
 	if err != nil {
 		return err
 	}
-	if err := forget(ctx, transaction, []string{assetID}); err != nil {
-		return err
+	if err := backlog.Forget(ctx, transaction, []string{assetID}); err != nil {
+		return fmt.Errorf("forget a failed search for faces: %w", err)
 	}
 	if !found.Searched || !chosen.Enabled {
 		return nil
 	}
-	if err := save(ctx, transaction, found.Work, found.Faces); err != nil || len(found.Faces) == 0 {
+	if err := replace(ctx, transaction, found.Work, found.Faces); err != nil || len(found.Faces) == 0 {
 		return err
 	}
 	return request(ctx, transaction, []string{assetID})
@@ -219,26 +219,43 @@ func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 	if _, err := lockSettings(ctx, transaction); err != nil {
 		return err
 	}
-	return forget(ctx, transaction, assetIDs)
-}
-
-func forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 	if err := backlog.Forget(ctx, transaction, assetIDs); err != nil {
 		return fmt.Errorf("forget failed searches for faces: %w", err)
 	}
-	return remove(ctx, transaction, assetIDs)
+	memory, err := remove(ctx, transaction, assetIDs)
+	if err != nil {
+		return err
+	}
+	return memory.GiveBack(ctx, transaction, "")
 }
 
-func remove(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
-	err := files.Remove(ctx, transaction, `revision_id IN (
+// replace keeps what was found in a photo instead of the faces that it had. A face
+// in the same place belongs to the same person.
+func replace(ctx context.Context, transaction pgx.Tx, work previews.Work, found []Face) error {
+	memory, err := remove(ctx, transaction, []string{work.AssetID})
+	if err != nil {
+		return err
+	}
+	if err := save(ctx, transaction, work, found); err != nil {
+		return err
+	}
+	return memory.GiveBack(ctx, transaction, work.RevisionID)
+}
+
+func remove(ctx context.Context, transaction pgx.Tx, assetIDs []string) (people.Memory, error) {
+	memory, err := people.Remember(ctx, transaction, assetIDs)
+	if err != nil {
+		return memory, err
+	}
+	err = files.Remove(ctx, transaction, `revision_id IN (
 		SELECT revision_id FROM carlina.face_searches WHERE asset_id = ANY($1::uuid[]))`, assetIDs)
 	if err == nil {
 		_, err = transaction.Exec(ctx, `DELETE FROM carlina.face_searches WHERE asset_id = ANY($1::uuid[])`, assetIDs)
 	}
 	if err != nil {
-		return fmt.Errorf("remove faces: %w", err)
+		return memory, fmt.Errorf("remove faces: %w", err)
 	}
-	return nil
+	return memory, nil
 }
 
 // save records that a photo was searched, and its faces if it has any.

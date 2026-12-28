@@ -58,7 +58,8 @@ const (
 	errManySmart = InputError("the albums in this selection are made of too many others")
 )
 
-func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID string, selection Selection) (*search, error) {
+// originsOf returns the origins whose photos a person may see.
+func originsOf(ctx context.Context, transaction pgx.Tx, userID string) ([]origin, error) {
 	rows, _ := transaction.Query(ctx, `
 		WITH mine AS (
 			SELECT membership.library_id FROM carlina.users AS person
@@ -75,6 +76,25 @@ func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID stri
 	origins, err := pgx.CollectRows(rows, pgx.RowToStructByPos[origin])
 	if err != nil {
 		return nil, fmt.Errorf("read what a person may see: %w", err)
+	}
+	return origins, nil
+}
+
+// Origins returns the values of origin_id in carlina.listed_photos that a person may
+// see, for lists of other things than photos.
+func Origins(ctx context.Context, transaction pgx.Tx, userID string) ([]string, error) {
+	origins, err := originsOf(ctx, transaction, userID)
+	ids := make([]string, len(origins))
+	for index, origin := range origins {
+		ids[index] = origin.ID
+	}
+	return ids, err
+}
+
+func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID string, selection Selection) (*search, error) {
+	origins, err := originsOf(ctx, transaction, userID)
+	if err != nil {
+		return nil, err
 	}
 	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
 	search.where = search.of(func(origin) bool { return true })

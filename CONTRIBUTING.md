@@ -25,6 +25,7 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `internal/changelog` | What programs have changed in somebody's name, and how to take it back |
 | `internal/workers`, `internal/media` | Background jobs, reading metadata, making previews, finding faces and telling them apart, sending photos to AI services |
 | `internal/previews`, `internal/faces` | Which photos have their previews, which were searched for faces, the vectors of these faces, and which files can go |
+| `internal/people` | Whose these faces are: the job that sorts them, what somebody says about them, and the way back |
 | `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
 | `internal/consents` | Which photos an AI service outside the house may have |
 | `internal/queue`, `internal/descriptions` | The queue of photos that AI models describe, and what they have seen |

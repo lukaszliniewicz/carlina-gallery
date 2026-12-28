@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
@@ -64,9 +65,14 @@ func (repository *Repository) PublishVectors(
 				return err
 			}
 		}
-		_, err := transaction.Exec(ctx, `
-			DELETE FROM carlina.face_vectors WHERE face_id = ANY($1::uuid[]) AND model <> ALL($2::text[])`, ids, chosen.models())
-		return err
+		if _, err := transaction.Exec(ctx, `
+			DELETE FROM carlina.face_vectors WHERE face_id = ANY($1::uuid[]) AND model <> ALL($2::text[])`, ids, chosen.models()); err != nil {
+			return err
+		}
+		if model != chosen.models()[0] {
+			return nil
+		}
+		return people.Arrived(ctx, transaction, model, work.LibraryID, ids)
 	})
 	if err != nil {
 		return fmt.Errorf("publish the vectors of faces: %w", err)
