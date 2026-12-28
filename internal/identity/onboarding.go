@@ -224,7 +224,7 @@ func (repository *Repository) requireCurrentAdminSessionLocked(ctx context.Conte
 		WHERE s.session_id = $1::uuid AND s.user_id = $2::uuid
 		  AND s.revoked_at IS NULL
 		  AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
-		FOR SHARE OF s, u`, session.ID, session.User.ID, now).Scan(&sessionRevision, &userRevision, &state, &role)
+		FOR SHARE OF u, s`, session.ID, session.User.ID, now).Scan(&sessionRevision, &userRevision, &state, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUnauthenticated
 	}

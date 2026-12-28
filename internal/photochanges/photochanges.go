@@ -550,7 +550,7 @@ func SignedIn(ctx context.Context, transaction pgx.Tx, actor Actor) error {
 		WHERE session.session_id = $1::uuid AND session.user_id = $2::uuid AND session.csrf_hash = $3 AND session.revoked_at IS NULL
 		  AND session.auth_revision = person.auth_revision AND person.state = 'active'
 		  AND session.idle_expires_at > clock_timestamp() AND session.absolute_expires_at > clock_timestamp()
-		FOR SHARE`, actor.SessionID, actor.UserID, actor.CSRFHash).Scan(&live)
+		FOR SHARE OF person, session`, actor.SessionID, actor.UserID, actor.CSRFHash).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSignedOut
 	}

@@ -530,7 +530,7 @@ func (repository *Repository) requireCurrentSession(ctx context.Context, transac
 		  AND gallery_user.state = 'active'`
 	if lock {
 		// Signing out or disabling the user waits until this transaction ends.
-		query += ` FOR SHARE OF session, gallery_user`
+		query += ` FOR SHARE OF gallery_user, session`
 	}
 	var found string
 	if err := transaction.QueryRow(ctx, query, sessionID, userID, repository.now().UTC()).Scan(&found); err != nil {

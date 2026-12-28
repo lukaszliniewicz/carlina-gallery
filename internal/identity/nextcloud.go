@@ -379,7 +379,7 @@ func (repository *Repository) AcquireNextcloudFlow(ctx context.Context, current 
 			WHERE s.session_id = $1::uuid AND s.user_id = $2::uuid
 			  AND s.revoked_at IS NULL AND s.auth_revision = u.auth_revision
 			  AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3 AND u.state = 'active'
-			FOR SHARE OF s, u`,
+			FOR SHARE OF u, s`,
 			poll.InitiatorSessionID, current.User.ID, now).Scan(&poll.InitiatorUserID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return NextcloudPoll{}, ErrUnauthenticated

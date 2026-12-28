@@ -85,7 +85,7 @@ const ownerMayPurgeSQL = `
 	  AND session.idle_expires_at > clock_timestamp() AND session.absolute_expires_at > clock_timestamp()
 	  AND person.state = 'active' AND member.state = 'active' AND member.role = 'owner'`
 
-const ownerMayPurgeLocks = ` FOR UPDATE OF photo FOR SHARE OF revision, rule, hold, session, person, member`
+const ownerMayPurgeLocks = ` FOR UPDATE OF photo FOR SHARE OF revision, rule, hold, person, session, member`
 
 // lockEligibleFile is lockEligible for a photo whose file is locked.
 func lockEligibleFile(ctx context.Context, tx pgx.Tx, actor Actor, photo assetRow) (assetRow, error) {

@@ -82,7 +82,7 @@ func Hold(ctx context.Context, transaction pgx.Tx, actor Actor) error {
 		SELECT TRUE FROM carlina.sessions AS session JOIN carlina.users AS person ON person.user_id = session.user_id
 		WHERE session.session_id = $1::uuid AND session.user_id = $2::uuid AND session.kind = 'program' AND session.revoked_at IS NULL
 		  AND session.auth_revision = person.auth_revision AND person.state = 'active' AND session.absolute_expires_at > clock_timestamp()
-		FOR SHARE`, actor.ProgramID, actor.UserID).Scan(&live)
+		FOR SHARE OF person, session`, actor.ProgramID, actor.UserID).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrEnded
 	}
