@@ -7,8 +7,12 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -22,6 +26,9 @@ type AISettings interface {
 	Describers(context.Context) ([]providers.VisionProvider, error)
 	SearchModels(context.Context) (search.SearchModels, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
+	OwnModel(ctx context.Context, threads int, searchFaces bool) (aisettings.OwnModel, error)
+	StartOwnModel(ctx context.Context, actor settings.Actor, libraries []string) error
+	RemoveOwnModel(ctx context.Context, actor settings.Actor) error
 }
 
 // Large enough for the key file of a Google service account.
@@ -66,6 +73,46 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 			return dependencies.AISettings.ChooseSearchModel(request.Context(), actor, input.SpaceID)
 		})
 	})
+	const ownModel = "/api/v1/admin/settings/ai/search/own"
+	mux.HandleFunc("GET "+ownModel, func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
+			return
+		}
+		found, err := readOwnModel(request, dependencies)
+		if err != nil {
+			writeAISettingsError(writer, request, dependencies, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, found)
+	})
+	mux.HandleFunc("POST "+ownModel, func(writer http.ResponseWriter, request *http.Request) {
+		var input struct {
+			LibraryIDs []string `json:"library_ids"`
+		}
+		changeAISettings(writer, request, dependencies, &input, http.StatusOK, func(actor settings.Actor) (any, error) {
+			err := dependencies.AISettings.StartOwnModel(request.Context(), actor, input.LibraryIDs)
+			impossible := errors.Is(err, searchmodel.NotPossible)
+			if err != nil && !impossible {
+				return nil, err
+			}
+			found, readErr := readOwnModel(request, dependencies)
+			if impossible && readErr == nil {
+				dependencies.Logger.Warn("the program for the search model does not work here", "request_id", requestID(request),
+					"error", observability.Cause(err), "cause", media.Cause(err))
+				found.Problem = searchmodel.NotPossible
+			}
+			return found, readErr
+		})
+	})
+	mux.HandleFunc("DELETE "+ownModel, func(writer http.ResponseWriter, request *http.Request) {
+		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(actor settings.Actor) (any, error) {
+			if err := dependencies.AISettings.RemoveOwnModel(request.Context(), actor); err != nil {
+				return nil, err
+			}
+			return readOwnModel(request, dependencies)
+		})
+	})
 	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers", func(writer http.ResponseWriter, request *http.Request) {
 		var input aisettings.NewProvider
 		changeAISettings(writer, request, dependencies, &input, http.StatusCreated, func(actor settings.Actor) (any, error) {
@@ -91,6 +138,24 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 			return tested(request, provider, err)
 		})
 	})
+}
+
+func readOwnModel(request *http.Request, dependencies Dependencies) (aisettings.OwnModel, error) {
+	here, err := computer.Look(dependencies.Config.ModelDirectory)
+	if err != nil {
+		dependencies.Logger.Warn("look at the computer", "request_id", requestID(request), "error", observability.Cause(err))
+	}
+	limits, err := dependencies.ImportSettings.Limits(request.Context())
+	if err != nil {
+		return aisettings.OwnModel{}, err
+	}
+	searchFaces, err := dependencies.FaceSettings.Enabled(request.Context())
+	if err != nil {
+		return aisettings.OwnModel{}, err
+	}
+	found, err := dependencies.AISettings.OwnModel(request.Context(), limits.Pace.ModelThreads(here), searchFaces)
+	found.FreeBytes = here.FreeDiskBytes
+	return found, err
 }
 
 func changeAISettings(writer http.ResponseWriter, request *http.Request, dependencies Dependencies,
@@ -131,6 +196,8 @@ func writeAISettingsError(writer http.ResponseWriter, request *http.Request, dep
 		writeJSON(writer, http.StatusUnprocessableEntity, map[string]any{"error": answer})
 	case errors.Is(err, aisettings.ErrInvalid):
 		writeError(writer, request, http.StatusBadRequest, "invalid_provider", "the provider settings are not valid")
+	case errors.Is(err, aisettings.ErrInvalidLibrary):
+		writeError(writer, request, http.StatusBadRequest, "invalid_library", "search cannot be switched on for one of the libraries")
 	case errors.Is(err, aisettings.ErrCredentialRequired):
 		writeError(writer, request, http.StatusUnprocessableEntity, string(aisettings.ProblemCredentialRequired), "the key of the provider has to be entered")
 	case errors.Is(err, aisettings.ErrNotFound):

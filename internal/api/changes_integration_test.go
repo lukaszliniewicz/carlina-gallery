@@ -86,7 +86,9 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		// See TestAProgramSetsUpTheGalleryWithTools, which does the same.
 		"PUT /api/v1/admin/settings/importing": {}, "PUT /api/v1/admin/settings/nextcloud": {}, "PUT /api/v1/admin/settings/previews": {},
 		"POST /api/v1/admin/settings/previews/remake": {}, "PUT /api/v1/admin/settings/faces": {}, "PUT /api/v1/admin/settings/map": {}, "PUT /api/v1/admin/settings/ai/search": {},
-		"POST /api/v1/admin/libraries": {}, "PUT /api/v1/libraries/{libraryID}/name": {}, "PUT /api/v1/libraries/{libraryID}/time-zone": {}, "PUT /api/v1/libraries/{libraryID}/search": {},
+		// Package aisettings notes this one itself.
+		"POST /api/v1/admin/settings/ai/search/own": {},
+		"POST /api/v1/admin/libraries":              {}, "PUT /api/v1/libraries/{libraryID}/name": {}, "PUT /api/v1/libraries/{libraryID}/time-zone": {}, "PUT /api/v1/libraries/{libraryID}/search": {},
 		"PUT /api/v1/admin/libraries/{libraryID}/members/{userID}": {}, "DELETE /api/v1/admin/libraries/{libraryID}/members/{userID}": {},
 	}
 	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests", "POST /api/v1/uploads/known",

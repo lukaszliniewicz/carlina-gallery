@@ -123,9 +123,10 @@ var rights = map[string]right{
 	// Some of these answer only somebody who manages the library.
 	"GET /api/v1/admin/computer":                  by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/users":                     by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
-	"GET /api/v1/admin/libraries":                 by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_library"),
+	"GET /api/v1/admin/libraries":                 by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_library", "change_settings"),
 	"GET /api/v1/admin/settings/ai":               by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/ai/search":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
+	"GET /api/v1/admin/settings/ai/search/own":    by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/importing":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/nextcloud":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/previews":         by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
@@ -148,6 +149,8 @@ var rights = map[string]right{
 	"POST /api/v1/admin/settings/faces/retry":              by("change_settings", identity.ScopeAdmin),
 	"PUT /api/v1/admin/settings/map":                       by("change_settings", identity.ScopeAdmin),
 	"PUT /api/v1/admin/settings/ai/search":                 by("change_settings", identity.ScopeAdmin),
+	"POST /api/v1/admin/settings/ai/search/own":            by("change_settings", identity.ScopeAdmin),
+	"DELETE /api/v1/admin/settings/ai/search/own":          {closed: forPeople},
 	"POST /api/v1/admin/settings/ai/providers/{key}/check": by("change_settings", identity.ScopeAdmin),
 
 	"POST /api/v1/admin/libraries":                                by("change_library", identity.ScopeAdmin),

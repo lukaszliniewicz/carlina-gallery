@@ -374,6 +374,7 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			},
 			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{Again: "all_previews"}) },
 			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{Again: "failed_faces"}) },
+			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{OwnSearchModel: true}) },
 		},
 		"change_library": {
 			func() ([]mcp.Content, error) { return changeLibrary(visit, libraryInput{New: "Holidays"}) },

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,13 +17,16 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 type stubAISettings struct {
 	provider  aisettings.Provider
 	models    search.SearchModels
+	own       aisettings.OwnModel
 	err       error
+	startErr  error
 	calls     []string
 	actor     settings.Actor
 	connected aisettings.NewProvider
@@ -62,6 +66,51 @@ func (stub *stubAISettings) SearchModels(context.Context) (search.SearchModels, 
 func (stub *stubAISettings) ChooseSearchModel(_ context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error) {
 	stub.calls, stub.actor = append(stub.calls, "choose "+spaceID), actor
 	return stub.models, stub.err
+}
+
+func (stub *stubAISettings) OwnModel(_ context.Context, _ int, _ bool) (aisettings.OwnModel, error) {
+	stub.calls = append(stub.calls, "own")
+	return stub.own, stub.err
+}
+
+func (stub *stubAISettings) StartOwnModel(_ context.Context, actor settings.Actor, libraries []string) error {
+	stub.calls, stub.actor = append(stub.calls, "start "+strings.Join(libraries, " ")), actor
+	return stub.startErr
+}
+
+func (stub *stubAISettings) RemoveOwnModel(_ context.Context, actor settings.Actor) error {
+	stub.calls, stub.actor = append(stub.calls, "stop"), actor
+	return stub.err
+}
+
+func TestAnAdministratorFetchesTheModelOfTheGallery(t *testing.T) {
+	t.Parallel()
+	const path = aiSettingsPath + "/search/own"
+	service := stubAISettings{own: aisettings.OwnModel{State: "fetching", Bytes: 200, FetchedBytes: 50, Photos: 10, Seconds: 3}}
+	dependencies := mcpDependencies(identity.ScopeAdmin)
+	dependencies.Identity, dependencies.AISettings = authenticatedStub(identity.SystemRoleAdmin), &service
+	handler := New(dependencies)
+	for _, step := range []struct {
+		method, body string
+		err          error
+		status       int
+		answer       string
+		calls        string
+	}{
+		{http.MethodGet, "", nil, http.StatusOK, `{"state":"fetching","bytes":200,"fetched_bytes":50,"free_bytes":0,"problem":"","photos":10,"seconds":3}`, "own"},
+		{http.MethodPost, `{"library_ids":["a","b"]}`, nil, http.StatusOK, `"state":"fetching"`, "start a b, own"},
+		{http.MethodPost, `{"library_ids":[]}`, nil, http.StatusOK, `"problem":""`, "start , own"},
+		{http.MethodPost, `{"library_ids":["a"]}`, aisettings.ErrInvalidLibrary, http.StatusBadRequest, `"code":"invalid_library"`, "start a"},
+		{http.MethodPost, `{"library_ids":["a"]}`, fmt.Errorf("%w: no such program", searchmodel.NotPossible), http.StatusOK, `"problem":"not_possible"`, "start a, own"},
+		{http.MethodDelete, "", nil, http.StatusOK, `"state":"fetching"`, "stop, own"},
+	} {
+		service.calls, service.startErr = nil, step.err
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(step.method, path, step.body, true))
+		if response.Code != step.status || !strings.Contains(response.Body.String(), step.answer) || strings.Join(service.calls, ", ") != step.calls {
+			t.Errorf("%s %s: %d %q %s", step.method, step.body, response.Code, service.calls, response.Body)
+		}
+	}
 }
 
 const (
