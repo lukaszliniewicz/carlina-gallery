@@ -44,11 +44,11 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	}
 	f.lists = photolist.New(f.pool)
 	f.lists.Model = search.NewTexts(f.pool, f, 100, 1, slog.New(slog.DiscardHandler))
-	f.embedder, err = NewEmbedding(f.search, f, []storage.ObjectStore{f.store}, nil, EmbeddingOptions{})
+	f.embedder, err = NewEmbedding(search.OwnModel{Repository: f.search}, f, []storage.ObjectStore{f.store}, nil, EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, _ := providers.Builtin(search.ProviderOpenCLIP)
+	service := providers.Own()
 	model := service.Spaces[0]
 	f.in(t, func(tx pgx.Tx) error {
 		return f.search.SaveProviderTx(t.Context(), tx, search.ProviderDefinition{
@@ -57,7 +57,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 			ProviderKey: service.Key, Key: model.Key, Version: model.Version, DisplayName: model.DisplayName,
 			ModelID: model.ModelID, ModelRevision: model.ModelRevision, Dimension: model.Dimension, NativeDimension: model.NativeDimension,
 			AdapterContract: model.AdapterContract, PreprocessingDigest: digestOf("preprocessing"),
-			InputRecipeKey: model.InputRecipeKey, InputFormatKey: model.InputFormatKey, DefinitionDigest: digestOf("definition"),
+			InputRecipeKey: "catalogue", InputFormatKey: "jpeg", DefinitionDigest: digestOf("definition"),
 		}})
 	})
 	f.session = f.SignIn(t, f.UserID)

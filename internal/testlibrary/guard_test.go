@@ -224,7 +224,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			if err != nil {
 				return 0, err
 			}
-			models, err := repository.WorkingModels(ctx)
+			models, err := search.OwnModel{Repository: repository}.WorkingModels(ctx)
 			if err != nil || len(models) != 1 {
 				return -1, err
 			}

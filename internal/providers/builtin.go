@@ -12,23 +12,6 @@ import (
 // have to be processed again.
 func Builtin(kind search.ProviderKind) (ProviderConfig, bool) {
 	switch kind {
-	case search.ProviderOpenCLIP:
-		return ProviderConfig{
-			Key: "openclip-siglip2-local", Kind: search.ProviderOpenCLIP,
-			DisplayName:    "Local search service",
-			RequestTimeout: "60s", MaxImageBytes: 16 << 20,
-			Spaces: []SpaceConfig{{
-				Key: "siglip2-b-webli", Version: 1, DisplayName: "SigLIP2 ViT-B/16 WebLI (local CPU)",
-				ModelID:       "timm/ViT-B-16-SigLIP2",
-				ModelRevision: "sha256:3e9eb87df51fda673f6c59a3f9df4283dc208aba10eb0de1c05168eaeb9c7ba6",
-				Dimension:     768, NativeDimension: 768, AdapterContract: "carlina-openclip-v1",
-				Preprocessing:  json.RawMessage(`{"architecture":"ViT-B-16-SigLIP2","artifact_revision":"eee10eff6dd8cabae2d7f379d4e8cfcd352030aa","image_size":224,"interpolation":"bicubic","library":"open_clip_torch","library_version":"3.3.0","mean":[0.5,0.5,0.5],"output":"l2","preprocess_tag":"webli","resize_mode":"squash","std":[0.5,0.5,0.5],"tokenizer":"timm/ViT-B-16-SigLIP2"}`),
-				InputRecipeKey: "catalogue", InputFormatKey: "jpeg",
-				AttestationText:        attestationText,
-				AttestationSHA256:      "41c20ee47ee7ff322e4b652c9c3eea5ad37052fb8c9db1b5f894af5372dc27cf",
-				AttestationImageSHA256: "2f749ed5c955376a4e87c883da023673572d0725fe3336eb720f62bead878f07",
-			}},
-		}, true
 	case search.ProviderVertex:
 		return ProviderConfig{
 			Key: "vertex-gemini-embedding-2-global", Kind: search.ProviderVertex,

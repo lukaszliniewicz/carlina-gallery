@@ -114,8 +114,6 @@ func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) 
 	var identity string
 	var err error
 	switch config.Kind {
-	case search.ProviderOpenCLIP:
-		implementation, identity, err = newOpenCLIPAdapter(config, credential)
 	case search.ProviderOwn:
 		implementation = ownAdapter{own}
 	case search.ProviderVertex:

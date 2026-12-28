@@ -85,7 +85,7 @@ func TestPlainHTTPStaysOnTheOwnNetworks(t *testing.T) {
 		"http://169.254.169.254":    "provider.insecure_address",
 		"http://127.0.0.1:1":        "provider.unavailable",
 	} {
-		config, err := testProvider(endpoint, search.ProviderOpenCLIP).Normalize()
+		config, err := testProvider(endpoint, search.ProviderOpenAIMultimodal).Normalize()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +104,7 @@ func TestACertificateThatDoesNotFitIsNamed(t *testing.T) {
 	}))
 	defer server.Close()
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	config, err := testProvider(server.URL, search.ProviderOpenCLIP).Normalize()
+	config, err := testProvider(server.URL, search.ProviderOpenAIMultimodal).Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}

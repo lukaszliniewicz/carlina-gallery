@@ -50,7 +50,7 @@ func TestNormalizeVectorRejectsUnsafeValues(t *testing.T) {
 func TestDefinitionNormalization(t *testing.T) {
 	t.Parallel()
 	provider, err := normalizeProviderDefinition(ProviderDefinition{
-		Key: " local-clip ", Kind: ProviderOpenCLIP, DisplayName: " Local CLIP ",
+		Key: " local-clip ", Kind: ProviderLlamaCPP, DisplayName: " Local CLIP ",
 		ConfigDigest: strings.Repeat("a", 64), Capabilities: json.RawMessage(`{"vision":true}`),
 	})
 	if err != nil || provider.Key != "local-clip" || provider.DisplayName != "Local CLIP" ||
@@ -60,7 +60,7 @@ func TestDefinitionNormalization(t *testing.T) {
 	space, err := normalizeSpaceDefinition(SpaceDefinition{
 		ProviderKey: "local-clip", Key: "vit-b-32", Version: 1,
 		DisplayName: "ViT B/32", ModelID: "ViT-B-32", ModelRevision: "weights-sha256",
-		Dimension: 512, NativeDimension: 512, AdapterContract: "openclip-http-v1",
+		Dimension: 512, NativeDimension: 512, AdapterContract: "clip-http-v1",
 		PreprocessingDigest: strings.Repeat("b", 64), InputRecipeKey: "catalogue",
 		InputFormatKey: "jpeg", DefinitionDigest: strings.Repeat("c", 64),
 	})
@@ -69,7 +69,7 @@ func TestDefinitionNormalization(t *testing.T) {
 	}
 }
 
-// A model that is not the search service of the gallery counts as external, also
+// A model that is not that of the gallery itself counts as external, also
 // when somebody forgets to say so.
 func TestOtherProvidersAreExternal(t *testing.T) {
 	for _, kind := range []ProviderKind{ProviderVertex, ProviderLlamaCPP, ProviderOpenAIMultimodal} {

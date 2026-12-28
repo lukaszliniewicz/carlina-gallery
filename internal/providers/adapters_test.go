@@ -25,58 +25,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
-func TestOpenCLIPRegistryProbeAndEmbeddings(t *testing.T) {
-	t.Parallel()
-	vector := testVector(128, 3, 4)
-	var mutex sync.Mutex
-	seenTypes := make([]string, 0, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.Header().Set("Content-Type", "application/json")
-		switch request.URL.Path {
-		case "/v1/models":
-			_, _ = fmt.Fprint(writer, `{"models":[{"id":"test-model","revision":"sha256:test-revision","dimension":128}]}`)
-		case "/v1/embeddings":
-			var payload openCLIPEmbeddingRequest
-			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil || len(payload.Input) != 1 {
-				http.Error(writer, "bad request", http.StatusBadRequest)
-				return
-			}
-			mutex.Lock()
-			seenTypes = append(seenTypes, payload.Input[0].Type)
-			mutex.Unlock()
-			_ = json.NewEncoder(writer).Encode(map[string]any{
-				"model": "test-model", "revision": "sha256:test-revision", "dimension": 128,
-				"data": []any{map[string]any{"index": 0, "embedding": vector}},
-			})
-		default:
-			http.NotFound(writer, request)
-		}
-	}))
-	defer server.Close()
-
-	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
-	probe := registry.Probe(context.Background(), space)
-	if !probe.Healthy || probe.Dimension != 128 || probe.Code != "ok" {
-		t.Fatalf("Probe() = %+v", probe)
-	}
-	image, err := registry.EmbedImage(context.Background(), space, "image/jpeg", []byte("jpeg"))
-	if err != nil {
-		t.Fatalf("EmbedImage() error = %v", err)
-	}
-	textVector, err := registry.EmbedText(context.Background(), space, "a yellow flower")
-	if err != nil {
-		t.Fatalf("EmbedText() error = %v", err)
-	}
-	if !unitVector(image) || !unitVector(textVector) || math.Abs(float64(image[0])-0.6) > 0.0001 {
-		t.Fatalf("vectors were not normalized: image[0]=%f", image[0])
-	}
-	mutex.Lock()
-	defer mutex.Unlock()
-	if strings.Join(seenTypes, ",") != "image,text" {
-		t.Fatalf("input types = %v", seenTypes)
-	}
-}
-
 func TestLlamaCPPRegistryUsesDynamicMediaMarkerAndLastPooling(t *testing.T) {
 	t.Parallel()
 	vector, otherPicture := testVector(128, 5, 12), testVector(128, 8, 15)
@@ -335,7 +283,7 @@ func TestRegistryClassifiesRemoteRateLimit(t *testing.T) {
 		http.Error(writer, "slow down", http.StatusTooManyRequests)
 	}))
 	defer server.Close()
-	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenAIMultimodal), "")
 	_, err := registry.EmbedText(context.Background(), space, "flower")
 	providerError, ok := err.(*ProviderError)
 	if !ok || providerError.Code != "provider.rate_limited" || !providerError.Retryable {
@@ -363,7 +311,7 @@ func TestRegistryFencesProviderConfigurationBeforeAdapterCalls(t *testing.T) {
 	}))
 	defer server.Close()
 
-	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenCLIP), "")
+	registry, space := testRegistryAndSpace(t, testProvider(server.URL, search.ProviderOpenAIMultimodal), "")
 	matchingDigest := space.ProviderConfigDigest
 	for _, invalid := range []string{"", strings.Repeat("0", 64)} {
 		space.ProviderConfigDigest = invalid
@@ -424,9 +372,8 @@ func TestAnotherKeyFencesTheProvider(t *testing.T) {
 		kind                search.ProviderKind
 		first, same, second string
 	}{
-		{search.ProviderOpenCLIP, "first-secret", "first-secret\n", "second-secret"},
 		{search.ProviderLlamaCPP, "first-secret", " first-secret", "second-secret"},
-		{search.ProviderOpenAIMultimodal, "first-secret", "first-secret", ""},
+		{search.ProviderOpenAIMultimodal, "first-secret", "first-secret\n", ""},
 		{search.ProviderVertex, keys[0], spread.String(), keys[1]},
 	} {
 		t.Run(string(test.kind), func(t *testing.T) {
@@ -466,7 +413,7 @@ func TestKeysThatCannotBeUsedAreRefusedWithoutRepeatingThem(t *testing.T) {
 		kind search.ProviderKind
 		key  string
 	}{
-		"two lines":           {search.ProviderOpenCLIP, "do-not-repeat\nsecond"},
+		"two lines":           {search.ProviderOpenAIMultimodal, "do-not-repeat\nsecond"},
 		"too long":            {search.ProviderLlamaCPP, strings.Repeat("do-not-repeat", 400)},
 		"no Google key":       {search.ProviderVertex, ""},
 		"no JSON":             {search.ProviderVertex, "do-not-repeat"},

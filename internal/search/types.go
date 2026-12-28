@@ -33,7 +33,6 @@ var (
 type ProviderKind string
 
 const (
-	ProviderOpenCLIP         ProviderKind = "openclip"
 	ProviderVertex           ProviderKind = "vertex"
 	ProviderLlamaCPP         ProviderKind = "llama_cpp"
 	ProviderOpenAIMultimodal ProviderKind = "openai_multimodal"
@@ -44,7 +43,7 @@ const (
 )
 
 func (kind ProviderKind) valid() bool {
-	return kind == ProviderOpenCLIP || kind == ProviderVertex || kind == ProviderLlamaCPP ||
+	return kind == ProviderVertex || kind == ProviderLlamaCPP ||
 		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible || kind == ProviderOwn
 }
 
@@ -136,7 +135,7 @@ type TextEmbedder interface {
 }
 
 func normalizeProviderDefinition(value ProviderDefinition) (ProviderDefinition, error) {
-	if value.Kind != ProviderOpenCLIP && value.Kind != ProviderOwn {
+	if value.Kind != ProviderOwn {
 		value.RequiresDisclosure = true
 	}
 	value.Key = strings.TrimSpace(value.Key)

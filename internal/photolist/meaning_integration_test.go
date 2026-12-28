@@ -55,7 +55,7 @@ func addModel(t *testing.T, pool *pgxpool.Pool, outside bool) {
 	testsupport.Exec(t, pool, `
 		WITH provider AS (
 			INSERT INTO carlina.embedding_provider_profiles (provider_key, kind, display_name, config_digest, capabilities, requires_disclosure, state)
-			VALUES ('test', 'openclip', 'Test', repeat('a', 64), '{}', $1, 'active') RETURNING provider_id
+			VALUES ('test', CASE WHEN $1 THEN 'llama_cpp' ELSE 'own' END, 'Test', repeat('a', 64), '{}', $1, 'active') RETURNING provider_id
 		), space AS (
 			INSERT INTO carlina.embedding_spaces (provider_id, space_key, version, display_name, model_id, model_revision, dimension, native_dimension,
 				adapter_contract, preprocessing_digest, input_recipe_key, input_format_key, definition_digest, state)

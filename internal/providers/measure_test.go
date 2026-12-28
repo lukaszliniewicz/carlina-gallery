@@ -98,7 +98,7 @@ func TestMeasureListsTheModelsThatAServerHas(t *testing.T) {
 func TestMeasureRefusesProvidersWithAKnownModel(t *testing.T) {
 	t.Parallel()
 	var failed *ProviderError
-	if _, err := Measure(context.Background(), testProvider("http://127.0.0.1:1", search.ProviderOpenCLIP), nil); err == nil || errors.As(err, &failed) {
+	if _, err := Measure(context.Background(), testProvider("", search.ProviderVertex), nil); err == nil || errors.As(err, &failed) {
 		t.Fatalf("a known model: %v", err)
 	}
 	config := testProvider("http://127.0.0.1:1", search.ProviderOpenAIMultimodal)

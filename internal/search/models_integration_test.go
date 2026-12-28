@@ -30,7 +30,7 @@ func TestTheOldModelAnswersUntilTheNewOneKnowsAllPhotos(t *testing.T) {
 	f.expectModels(t, f.space, Space{})
 	f.choose(t, second)
 	f.expectModels(t, f.space, second)
-	if models, err := f.repository.WorkingModels(t.Context()); err != nil || len(models) != 2 || models[0].ID != f.space.ID {
+	if models, err := (OwnModel{f.repository}).WorkingModels(t.Context()); err != nil || len(models) != 2 || models[0].ID != f.space.ID {
 		t.Fatalf("working models = %+v, %v", models, err)
 	}
 	f.finish(t, false)
@@ -211,7 +211,7 @@ func TestTheChoiceFollowsTheProviders(t *testing.T) {
 	// The only model stays chosen while its provider is removed.
 	f.retire(t, "second")
 	f.expectModels(t, replaced, Space{})
-	if working, err := f.repository.WorkingModels(t.Context()); err != nil || len(working) != 0 {
+	if working, err := (OwnModel{f.repository}).WorkingModels(t.Context()); err != nil || len(working) != 0 {
 		t.Fatalf("working models = %+v, %v", working, err)
 	}
 	f.save(t, provider, definition)

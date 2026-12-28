@@ -96,8 +96,12 @@ func (f *searchFixture) member(t *testing.T, name, role string) string {
 }
 
 func testProvider(key string, external bool) (ProviderDefinition, SpaceDefinition) {
+	kind := ProviderOwn
+	if external {
+		kind = ProviderLlamaCPP
+	}
 	return ProviderDefinition{
-			Key: key, Kind: ProviderOpenCLIP, DisplayName: "The " + key, ConfigDigest: hexDigest(key + " address"),
+			Key: key, Kind: kind, DisplayName: "The " + key, ConfigDigest: hexDigest(key + " address"),
 			RequiresDisclosure: external, Capabilities: json.RawMessage(`{"image":true,"text":true}`),
 		}, SpaceDefinition{
 			ProviderKey: key, Key: "space", Version: 1, DisplayName: "Model of " + key, ModelID: "model", ModelRevision: "1",

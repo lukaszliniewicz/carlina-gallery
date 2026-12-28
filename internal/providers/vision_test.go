@@ -85,9 +85,9 @@ func TestProviderJSONRequestRetainsFourMiBCapWithBoundedOverride(t *testing.T) {
 
 func TestVisionProvidersReturnsVertexProvidersInStableOrder(t *testing.T) {
 	registry := &Registry{providers: map[string]providerRuntime{
-		"zeta":     {config: ProviderConfig{Key: "zeta", Kind: search.ProviderVertex, DisplayName: "Zeta", configDigest: "z"}},
-		"openclip": {config: ProviderConfig{Key: "openclip", Kind: search.ProviderOpenCLIP, DisplayName: "Local"}},
-		"alpha":    {config: ProviderConfig{Key: "alpha", Kind: search.ProviderVertex, DisplayName: "Alpha", configDigest: "a"}},
+		"zeta":  {config: ProviderConfig{Key: "zeta", Kind: search.ProviderVertex, DisplayName: "Zeta", configDigest: "z"}},
+		"llama": {config: ProviderConfig{Key: "llama", Kind: search.ProviderLlamaCPP, DisplayName: "Local"}},
+		"alpha": {config: ProviderConfig{Key: "alpha", Kind: search.ProviderVertex, DisplayName: "Alpha", configDigest: "a"}},
 	}}
 	providers := registry.VisionProviders()
 	if len(providers) != 2 || providers[0].Key != "alpha" || providers[1].Key != "zeta" ||
@@ -108,7 +108,7 @@ func TestGenerateVisionRejectsProviderKindAndDigestBeforeNetwork(t *testing.T) {
 		t.Fatalf("digest mismatches made %d HTTP requests", len(transport.requests))
 	}
 
-	wrongKindRegistry, _ := newVisionTestRegistry(search.ProviderOpenCLIP, transport)
+	wrongKindRegistry, _ := newVisionTestRegistry(search.ProviderLlamaCPP, transport)
 	_, err = wrongKindRegistry.GenerateVision(context.Background(), "vertex-test", visionTestDigest, validVisionTestRequest(t))
 	assertVisionProviderErrorCode(t, err, "provider.not_configured")
 

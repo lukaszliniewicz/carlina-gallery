@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -126,7 +125,7 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 		return ProviderConfig{}, fmt.Errorf("embedding provider %q max_image_bytes must be between 64 KiB and 64 MiB", provider.Key)
 	}
 	switch provider.Kind {
-	case search.ProviderOpenCLIP, search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal, search.ProviderOpenAICompatible:
+	case search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal, search.ProviderOpenAICompatible:
 		if provider.Location != "" {
 			return ProviderConfig{}, fmt.Errorf("embedding provider %q must not have a location", provider.Key)
 		}
@@ -324,7 +323,7 @@ func (provider ProviderConfig) definitions() (search.ProviderDefinition, []searc
 	return search.ProviderDefinition{
 		Key: provider.Key, Kind: provider.Kind, DisplayName: provider.DisplayName,
 		ConfigDigest: provider.configDigest, Capabilities: capabilities,
-		RequiresDisclosure: provider.requiresDisclosure(),
+		RequiresDisclosure: provider.Kind != search.ProviderOwn,
 	}, spaces
 }
 
@@ -362,21 +361,4 @@ func privateCredentialIdentity(domain string, components ...[]byte) string {
 		_, _ = hasher.Write(part)
 	}
 	return hex.EncodeToString(hasher.Sum(nil))
-}
-
-// The search service of the gallery computes everything itself, so photos stay at
-// home if it runs there. That is certain for a plain HTTP address, because
-// newProviderHTTPClient connects only to the own network for it, whatever the name
-// resolves to. Other model servers may pass on what they get, so their address says
-// nothing.
-func (provider ProviderConfig) requiresDisclosure() bool {
-	if provider.Kind != search.ProviderOpenCLIP {
-		return provider.Kind != search.ProviderOwn
-	}
-	endpoint, err := url.Parse(provider.Endpoint)
-	if err != nil {
-		return true
-	}
-	address := net.ParseIP(endpoint.Hostname())
-	return endpoint.Scheme != "http" && (address == nil || !address.IsLoopback())
 }
