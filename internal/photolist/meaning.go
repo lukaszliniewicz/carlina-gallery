@@ -24,8 +24,12 @@ type Model interface {
 	// model has to be asked first. The error can be Unavailable.
 	Vector(userID, space, text string) (string, error)
 	// Ask lets Vector know the vectors of texts. It can take seconds.
-	Ask(ctx context.Context, userID, space string, texts []string) error
+	Ask(ctx context.Context, userID, space string, texts []Text) error
 }
+
+// Text is one that a model has to be asked for. That of a smart album belongs to a
+// library, and only this library can let a model outside the house have it.
+type Text struct{ Text, Library string }
 
 // Unavailable says in a sentence for people why photos cannot be found by meaning
 // now. An empty list would say that there are none.
@@ -72,7 +76,7 @@ const startOfMark = "<ranking "
 // transaction, which would have to wait all the time.
 type unaskedTexts struct {
 	userID, space string
-	texts         []string
+	texts         []Text
 }
 
 func (unaskedTexts) Error() string { return "the model does not know these texts yet" }
@@ -122,17 +126,33 @@ func (search *search) ranked(ranking ranking) (string, error) {
 	return ranking.mark, nil
 }
 
-// all joins conditions of which each has to be met. The plain ones decide among
-// which photos the rankings in the others look for the best.
+// all joins conditions of which each has to be met. The plain ones, also those in an
+// "all" within this one, decide among which photos the rankings look for the best.
 func (search *search) all(parts ...string) string {
-	plain := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return strings.Contains(part, startOfMark) })
-	for index := range search.rankings {
-		ranking := &search.rankings[index]
-		if ranking.album == "" && slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, ranking.mark) }) {
-			ranking.around = append(ranking.around, plain...)
+	var plain []string
+	for _, part := range parts {
+		if strings.Contains(part, startOfMark) {
+			plain = append(plain, search.plain[part]...)
+		} else {
+			plain = append(plain, part)
 		}
 	}
-	return "(" + strings.Join(parts, ") AND (") + ")"
+	for index := range search.rankings {
+		ranking := &search.rankings[index]
+		if ranking.album != "" || !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, ranking.mark) }) {
+			continue
+		}
+		for _, condition := range plain {
+			if !slices.Contains(ranking.around, condition) {
+				ranking.around = append(ranking.around, condition)
+			}
+		}
+	}
+	joined := "(" + strings.Join(parts, ") AND (") + ")"
+	if strings.Contains(joined, startOfMark) {
+		search.plain[joined] = plain
+	}
+	return joined
 }
 
 // byMeaning returns which vectors to compare, and the libraries in which this
@@ -163,7 +183,7 @@ func (search *search) rank(ctx context.Context, sql string) (string, error) {
 		if ranking.like != "" {
 			vectors[index], err = search.vectorOf(ctx, ranking.like, space, libraries)
 		} else if vectors[index], err = search.model.Vector(search.userID, space, ranking.text); err == nil && vectors[index] == "" {
-			unasked.texts = append(unasked.texts, ranking.text)
+			unasked.texts = append(unasked.texts, Text{ranking.text, ranking.album})
 		}
 		if err != nil {
 			return "", err

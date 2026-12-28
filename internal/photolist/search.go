@@ -50,6 +50,8 @@ type search struct {
 	private bool
 	// rankings are the conditions by meaning in the last condition.
 	rankings []ranking
+	// plain are the conditions without a ranking in each "all" that also has one.
+	plain map[string][]string
 }
 
 // maximumSmart keeps albums of albums of albums from becoming endless.
@@ -96,7 +98,7 @@ func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID stri
 	if err != nil {
 		return nil, err
 	}
-	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
+	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo", plain: map[string][]string{}}
 	search.where = search.of(anyOrigin)
 	if !selection.trash {
 		search.where += " AND photo.trashed_at IS NULL"
@@ -110,7 +112,7 @@ func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID stri
 
 // and returns a search for those of the photos that also meet a condition.
 func (search search) and(ctx context.Context, matches condition) (*search, error) {
-	search.arguments, search.rankings = slices.Clone(search.arguments), nil
+	search.arguments, search.rankings, search.plain = slices.Clone(search.arguments), nil, map[string][]string{}
 	sql, err := matches(ctx, &search)
 	if err == nil {
 		sql, err = search.rank(ctx, sql)
@@ -236,7 +238,10 @@ func smartAlbum(id, library, text string) condition {
 		}
 		matches = search.all(search.of(func(origin origin) bool { return origin.LibraryID == library }), matches)
 		for index := before; index < len(search.rankings); index++ {
-			search.rankings[index].album = cmp.Or(search.rankings[index].album, library)
+			ranking := &search.rankings[index]
+			ranking.album = cmp.Or(ranking.album, library)
+			// The best ones are not in the trash, also when the search around the album looks there.
+			ranking.around = append(ranking.around, "photo.trashed_at IS NULL")
 		}
 		return matches, nil
 	}

@@ -28,10 +28,15 @@ type embedder struct {
 	vectors map[string][]float32
 	err     error
 	asked   []string
+	// during happens while the model works.
+	during func()
 }
 
 func (embedder *embedder) EmbedText(_ context.Context, _ search.Space, text string) ([]float32, error) {
 	embedder.asked = append(embedder.asked, text)
+	if embedder.during != nil {
+		embedder.during()
+	}
 	return embedder.vectors[text], embedder.err
 }
 
@@ -233,13 +238,17 @@ func TestASmartAlbumByMeaningIsTheSameEverywhere(t *testing.T) {
 		name := []string{"a", "b"}[degrees%2] + fmt.Sprint(degrees)
 		addVector(t, pool, gallery.AddPhoto(t, testsupport.Original{Name: name + ".jpg"}), float64(10*degrees))
 	}
-	repository := withModel(pool, &embedder{vectors: map[string][]float32{"boats": direction(1)}})
+	model := &embedder{vectors: map[string][]float32{"boats": direction(1), "cats": direction(41), "ships": direction(1)}}
+	repository := withModel(pool, model)
 	album := addSmartAlbum(t, pool, gallery, "Boats", `{"meaning":"boats","best":3}`)
 	for text, want := range map[string][]string{
 		`{"album":"` + album + `"}`:                                {"a0", "a2", "b1"},
 		`{"all":[{"album":"` + album + `"},{"name":"b"}]}`:         {"b1"},
 		`{"all":[{"meaning":"boats","best":3},{"name":"b"}]}`:      {"b1", "b3", "b5"},
 		`{"all":[{"not":{"album":"` + album + `"}},{"name":"b"}]}`: {"b3", "b5"},
+		// The best ones for another text are also looked for among those with a "b".
+		`{"all":[{"all":[{"meaning":"boats","best":3},{"name":"b"}]},{"meaning":"cats","best":1}]}`: {"b5"},
+		`{"all":[{"all":[{"meaning":"boats","best":3}]},{"all":[{"name":"b"}]}]}`:                   {"b1", "b3", "b5"},
 	} {
 		page, err := repository.Page(t.Context(), gallery.UserID, photolist.Query{Selection: selection(t, text), Sort: "name", Limit: 10})
 		got := []string{}
@@ -264,6 +273,23 @@ func TestASmartAlbumByMeaningIsTheSameEverywhere(t *testing.T) {
 		t.Errorf("suggestions: %+v, %v", suggestions, err)
 	}
 	photo := walk(t, pool, gallery.UserID, photolist.Query{Sort: "name", Limit: 10})[0]
+
+	// The best photos are never in the trash, also when somebody asks for that.
+	gallery.SetTrashed(t, photo.ID, true)
+	page, err := repository.Page(t.Context(), gallery.UserID, photolist.Query{Selection: selection(t, `{"all":[{"album":"`+album+`"},{"trashed":false}]}`), Limit: 10})
+	if err != nil || len(page.Photos) != 3 {
+		t.Errorf("without the trash: %d photos, %v", len(page.Photos), err)
+	}
+	gallery.SetTrashed(t, photo.ID, false)
+
+	// Somebody switches the search off while the model is asked for the text of an album.
+	addSmartAlbum(t, pool, gallery, "Ships", `{"meaning":"ships"}`)
+	model.during = func() { testsupport.Exec(t, pool, `UPDATE carlina.library_search SET enabled = FALSE`) }
+	if suggestions, err := repository.Suggestions(t.Context(), gallery.UserID, "ships", "", photolist.Selection{}); err != nil || len(suggestions) != 0 {
+		t.Errorf("suggestions without search: %+v, %v", suggestions, err)
+	}
+	model.during = nil
+	testsupport.Exec(t, pool, `UPDATE carlina.library_search SET enabled = TRUE`)
 	labels, err := repository.Labels(t.Context(), gallery.UserID, `{"all":[{"meaning":"boats","best":5},{"best":5,"like":"`+photo.ID+`"}]}`)
 	if err != nil || len(labels) != 2 || labels[0].Kind != "meaning" || labels[0].Label != "boats" || labels[1].Kind != "like" || labels[1].Label != photo.Name {
 		t.Errorf("labels: %+v, %v", labels, err)
