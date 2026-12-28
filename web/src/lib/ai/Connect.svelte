@@ -4,14 +4,14 @@
   import { addressOf, connect, extraOf, otherModels, problemOf, type Kind, type Provider } from './api';
   import Options from './Options.svelte';
 
-  let { onconnected, oncancel }: { onconnected: (provider: Provider) => void; oncancel?: () => void } = $props();
+  let { onconnected, oncancel }: { onconnected: (provider: Provider) => void; oncancel: () => void } = $props();
 
-  const choices = ['local', 'describing', 'google', 'search'] as const;
-  const examples = { local: 'http://192.168.1.20:8096', describing: 'http://192.168.1.20:11434/v1', search: 'https://models.example.com' };
+  const choices = ['describing', 'google', 'search'] as const;
+  const examples = { describing: 'http://192.168.1.20:11434/v1', search: 'https://models.example.com' };
   const list = new Intl.ListFormat(locale, { type: 'conjunction' });
   const usualWait = 600;
 
-  let choice = $state<(typeof choices)[number]>('local');
+  let choice = $state<(typeof choices)[number]>('describing');
   let searchKind = $state<Kind>('openai_multimodal');
   let endpoint = $state('');
   let model = $state('');
@@ -23,8 +23,7 @@
   let busy = $state(false);
   let problem = $state('');
 
-  const kind = $derived<Kind>(({ local: 'openclip', describing: 'openai_compatible', google: 'vertex', search: searchKind } as const)[choice]);
-  const named = $derived(choice === 'describing' || choice === 'search');
+  const kind = $derived<Kind>(({ describing: 'openai_compatible', google: 'vertex', search: searchKind } as const)[choice]);
 
   function another() {
     endpoint = model = credential = problem = '';
@@ -49,7 +48,7 @@
         kind,
         ...(choice !== 'google' && { endpoint: addressOf(endpoint) }),
         ...(credential && { credential }),
-        ...(named && { model: { id: model.trim() } }),
+        ...(choice !== 'google' && { model: { id: model.trim() } }),
         ...(choice === 'describing' && { at_once: atOnce, timeout_seconds: wait, extra: fields })
       }));
     } catch (error) {
@@ -86,13 +85,11 @@
         />
         {#if choice === 'describing'}<small id="new-address-help">{t.ai.addressHelp}</small>{/if}
       </div>
-      {#if named}
-        <div class="field">
-          <label for="new-model">{t.ai.model}</label>
-          <input id="new-model" type="text" bind:value={model} required maxlength="200" spellcheck="false" autocomplete="off" list="new-models" />
-          <datalist id="new-models">{#each others as other (other)}<option value={other}></option>{/each}</datalist>
-        </div>
-      {/if}
+      <div class="field">
+        <label for="new-model">{t.ai.model}</label>
+        <input id="new-model" type="text" bind:value={model} required maxlength="200" spellcheck="false" autocomplete="off" list="new-models" />
+        <datalist id="new-models">{#each others as other (other)}<option value={other}></option>{/each}</datalist>
+      </div>
       {#if choice === 'search'}
         <div class="field">
           <label for="new-kind">{t.ai.interface}</label>
@@ -112,7 +109,7 @@
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
       <button class="primary-action" type="submit">{busy ? t.ai.testing : t.ai.connect}</button>
-      {#if oncancel}<button class="secondary-action" type="button" onclick={oncancel}>{t.common.cancel}</button>{/if}
+      <button class="secondary-action" type="button" onclick={oncancel}>{t.common.cancel}</button>
     </div>
   </fieldset>
 </form>

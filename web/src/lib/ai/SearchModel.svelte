@@ -9,7 +9,8 @@
   let busy = $state(false);
   let problem = $state('');
 
-  const models = $derived(providers.flatMap(({ name, models }) => models.map((model) => ({ id: model.space_id, name, model: model.name }))));
+  const models = $derived(providers.flatMap(({ kind, name, models }) =>
+    models.map((model) => ({ id: model.space_id, name, model: kind === 'own' ? t.ai.own.here : model.name }))));
   const wanted = $derived(search.next_space_id || search.space_id);
   // Also when the only one left has never been chosen, because the former model was removed.
   const choice = $derived(!!search.next_space_id || models.some(({ id }) => id !== search.space_id));

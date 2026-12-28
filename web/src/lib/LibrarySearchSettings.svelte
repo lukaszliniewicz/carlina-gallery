@@ -13,6 +13,8 @@
     name: string;
     external: boolean;
     works: boolean;
+    /** The files of the gallery's own model are still on their way. */
+    fetching: boolean;
     ready: number;
     waiting: number;
     failed: number;
@@ -83,7 +85,11 @@
           </div>
         {:else}
           <div class="progress" role="status">
-            {#if !model.works}<p>{t.searchSettings.noAnswer(model.name)}</p>{/if}
+            {#if model.fetching}
+              <p>{t.searchSettings.fetching(model.name)}</p>
+            {:else if !model.works}
+              <p>{t.searchSettings.noAnswer(model.name)}</p>
+            {/if}
             <p>{t.searchSettings.ready(model.ready)}</p>
             {#if model.waiting}<p>{t.searchSettings.waiting(model.waiting)}</p>{/if}
             {#if model.failed}

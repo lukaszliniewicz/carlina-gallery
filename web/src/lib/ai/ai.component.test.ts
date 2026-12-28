@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
-import { config, session as signedIn, uuid } from '../../test/fixtures';
+import { config, library, session as signedIn, uuid } from '../../test/fixtures';
 import { session } from '../session.svelte';
 import AISettings from './AISettings.svelte';
 import { extraOf } from './api';
@@ -20,10 +20,15 @@ const cellar = {
   key: 'cellar', kind: 'openai_compatible', name: 'qwen', endpoint: 'http://ollama.home:11434/v1', has_credential: false, timeout_seconds: 600, can_describe: true,
   models: [], describes: { model: 'qwen', at_once: 1, extra: { seed: 1 }, problem: '' }
 };
+const siglip = {
+  key: 'own-siglip2', kind: 'own', name: 'SigLIP 2', endpoint: '', has_credential: false, timeout_seconds: 60, can_describe: false,
+  models: [{ space_id: uuid(1), name: 'SigLIP2 ViT-B/16', state: 'ready', problem: '' }]
+};
+const own = { state: 'absent', bytes: 384_116_210, fetched_bytes: 0, free_bytes: 8e11, problem: '', photos: 142_000, seconds: 32_400 };
 const search = { space_id: uuid(1), next_space_id: '', ready: 0, waiting: 0, failed: 0, libraries_to_allow: 0 };
 
 function show(providers: unknown[], routes: Record<string, unknown> = {}) {
-  const server = fakeServer({ [`GET ${path}`]: { providers }, [`GET ${path}/search`]: search, ...routes });
+  const server = fakeServer({ [`GET ${path}`]: { providers }, [`GET ${path}/search`]: search, [`GET ${path}/search/own`]: own, ...routes });
   render(AISettings);
   return { server, user: userEvent.setup() };
 }
@@ -36,24 +41,73 @@ describe('AI providers', () => {
     session.config = config;
   });
 
-  it('connects the search service from an empty page', async () => {
-    const { server, user } = show([], { [`POST ${path}/providers`]: local });
-    await user.type(await screen.findByRole('textbox', { name: 'Address' }), 'http://search.home:8096/');
-    await user.click(screen.getByRole('button', { name: 'Connect' }));
+  it('sets up the search on this computer with one button', async () => {
+    const { server, user } = show([], { [`POST ${path}/search/own`]: { ...own, state: 'fetching' } });
+    expect(await screen.findByText(/from GitHub once, 384 MB\..*142,000 photos takes about 9 hours/s)).toBeTruthy();
+    // With one library there is nothing to choose, and nobody has to fill in a form first.
+    expect([screen.queryByRole('checkbox'), screen.queryByRole('textbox')]).toEqual([null, null]);
 
-    expect(await screen.findByRole('heading', { name: 'Search service' })).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('only seen test pictures');
-    expect(server.calls(`POST ${path}/providers`)[0].body).toEqual({ kind: 'openclip', endpoint: 'http://search.home:8096' });
-    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Switch search on for a library' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Have photos described' })).toBeNull();
+    server.on(`GET ${path}`, { providers: [siglip] });
+    server.on(`GET ${path}/search/own`, { ...own, state: 'fetching', fetched_bytes: 96e6 });
+    await user.click(screen.getByRole('button', { name: 'Set up this search' }));
+    expect(server.calls(`POST ${path}/search/own`)[0].body).toEqual({ library_ids: [library.library_id] });
+    expect((await screen.findByRole('status')).textContent).toContain('You can close this page');
+    // It has a card of its own, and does not appear among the providers as well.
+    expect(await screen.findByRole('link', { name: 'Search settings of the libraries' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'SigLIP 2' })).toBeNull();
+  });
+
+  it('switches search on only where somebody wants it', async () => {
+    session.current = signedIn({ memberships: [library, { ...library, library_id: uuid(101), library_name: 'Archive' }, { ...library, library_id: uuid(102), role: 'viewer' }] });
+    const { server, user } = show([google], { [`GET ${path}/search`]: { ...search, space_id: uuid(2) }, [`POST ${path}/search/own`]: { ...own, problem: 'not_possible' } });
+    expect(await screen.findByText(/Searches go on with Google Cloud until/)).toBeTruthy();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    await user.click(screen.getByRole('checkbox', { name: 'Archive' }));
+    await user.click(screen.getByRole('button', { name: 'Set up this search' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('does not run on this computer');
+    expect(server.calls(`POST ${path}/search/own`)[0].body).toEqual({ library_ids: [library.library_id] });
+  });
+
+  it('says why the model does not come, and goes on or gives up', async () => {
+    const { server, user } = show([siglip], {
+      [`GET ${path}/search/own`]: { ...own, state: 'fetching', fetched_bytes: 96e6, problem: 'no_room' },
+      [`POST ${path}/search/own`]: { ...own, state: 'fetching', fetched_bytes: 96e6 },
+      [`DELETE ${path}/search/own`]: own
+    });
+    expect(await screen.findByText(/not enough space/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('The model is on its way: 96 of 384 MB are here.')).toBeTruthy();
+    expect(screen.getByRole<HTMLProgressElement>('progressbar').position).toBeCloseTo(0.25, 1);
+
+    server.on(`GET ${path}`, { providers: [] });
+    server.on(`GET ${path}/search/own`, own);
+    await user.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(await screen.findByRole('button', { name: 'Set up this search' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Search settings of the libraries' })).toBeNull());
+  });
+
+  it('does not blame the computer when the files cannot be saved', async () => {
+    show([siglip], { [`GET ${path}/search/own`]: { ...own, state: 'fetching', problem: 'not_possible' } });
+    expect(await screen.findByText(/Its folder for models has to be writable/)).toBeTruthy();
+    expect(screen.queryByText(/does not run on this computer/)).toBeNull();
+  });
+
+  it('asks before it removes the model of the gallery', async () => {
+    const { server, user } = show([siglip], { [`GET ${path}/search/own`]: { ...own, state: 'ready' }, [`DELETE ${path}/search/own`]: own });
+    await user.click(await screen.findByRole('button', { name: 'Remove' }));
+    const question = within(screen.getByRole('group', { name: 'Remove SigLIP 2?' }));
+    expect(question.getByText(/Nobody can search by meaning/)).toBeTruthy();
+    server.on(`GET ${path}`, { providers: [] });
+    await user.click(question.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByRole('button', { name: 'Set up this search' })).toBeTruthy();
+    expect(server.calls(`DELETE ${path}/search/own`)).toHaveLength(1);
   });
 
   it('connects a model that describes photos, and names the models that there are', async () => {
     const { server, user } = show([], {
       [`POST ${path}/providers`]: status(422, { error: { code: 'provider_model_not_found', message: 'no', models: ['qwen', 'gemma'] } })
     });
-    await user.click(await screen.findByRole('radio', { name: /A model that describes photos/ }));
+    await user.click(await screen.findByRole('button', { name: 'Connect a provider' }));
     await user.type(field('Address'), 'http://ollama.home:11434/v1/');
     await user.type(screen.getByRole('combobox', { name: 'Name of the model' }), 'quen');
     await user.click(screen.getByText('More settings'));
@@ -84,7 +138,8 @@ describe('AI providers', () => {
   it('says why a model could not be connected and keeps what was typed', async () => {
     const refused = status(422, { error: { code: 'provider_no_images', message: 'text only' } });
     const { user } = show([], { [`POST ${path}/providers`]: refused });
-    await user.click(await screen.findByRole('radio', { name: /Another model/ }));
+    await user.click(await screen.findByRole('button', { name: 'Connect a provider' }));
+    await user.click(screen.getByRole('radio', { name: /Another model/ }));
     await user.type(field('Address'), 'https://models.example.com');
     await user.type(screen.getByRole('combobox', { name: 'Name of the model' }), 'text-only');
     await user.click(screen.getByRole('button', { name: 'Connect' }));
@@ -140,7 +195,7 @@ describe('AI providers', () => {
     await user.click(screen.getByRole('button', { name: 'Remove' }));
     await user.click(within(screen.getByRole('group', { name: 'Remove Search service?' })).getByRole('button', { name: 'Remove' }));
     expect((await screen.findByRole('status')).textContent).toBe('Search service has been removed.');
-    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect a provider' })).toBeTruthy();
   });
 
   it('changes the model for search and shows how far it is', async () => {
