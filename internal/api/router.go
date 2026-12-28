@@ -61,6 +61,7 @@ type Dependencies struct {
 	FirstAdministrator      FirstAdministratorService
 	Admin                   identity.AdministrationService
 	TimeZones               identity.TimeZoneService
+	Photos                  PhotoLists
 	Onboarding              identity.OnboardingService
 	Nextcloud               nextcloud.Service
 	NextcloudSettings       NextcloudSettings
@@ -214,6 +215,7 @@ func New(dependencies Dependencies) http.Handler {
 	registerAISettingsRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
 	registerTimeZoneRoutes(mux, dependencies)
+	registerPhotoRoutes(mux, dependencies)
 	registerCaptureDateCorrectionRoutes(mux, dependencies)
 	registerLocationAuthorityRoutes(mux, dependencies)
 	registerTaxonomyTagRoutes(mux, dependencies)

@@ -133,6 +133,17 @@ func Describe(format Format) (Descriptor, bool) {
 	return descriptor, descriptor.Format != FormatUnknown
 }
 
+// RawMediaTypes returns the canonical MIME values of all RAW formats.
+func RawMediaTypes() []string {
+	var types []string
+	for _, descriptor := range descriptors {
+		if descriptor.Raw {
+			types = append(types, descriptor.MIME)
+		}
+	}
+	return types
+}
+
 // FromFilename returns the descriptor matched by a case-insensitive filename
 // suffix. It never invents a MIME type for an unrecognized suffix.
 func FromFilename(filename string) (Descriptor, bool) {

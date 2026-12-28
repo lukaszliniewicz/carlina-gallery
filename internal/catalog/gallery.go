@@ -27,25 +27,11 @@ type TimelineOptions struct {
 	LibraryIDs []string
 	Limit      int
 	Cursor     string
-	DateBasis  string
-	Direction  string
-	// Sort is the closed successor ordering vocabulary. An absent value derives
-	// from the legacy DateBasis/Direction pair.
-	Sort   string
-	After  *time.Time
-	Before *time.Time
-	Filter CatalogFilter
+	Sort       string
+	Filter     CatalogFilter
 	// Expression is the bounded v1 OR-of-AND catalog successor. It is kept
 	// separate from Filter so the older scalar contract remains stable.
 	Expression *CatalogExpression
-	SourceKind string
-	SourceID   string
-	Folder     string
-	Location   string
-	// folderDefaulted distinguishes the canonical root produced from an absent
-	// browser folder from an explicitly supplied root. The API normalizes once
-	// before BrowserCatalog normalizes defensively a second time.
-	folderDefaulted bool
 }
 
 type TimelinePage struct {
@@ -112,7 +98,6 @@ type DownloadOptions struct {
 }
 
 type GalleryService interface {
-	Timeline(context.Context, string, TimelineOptions) (TimelinePage, error)
 	Folders(context.Context, string, FolderOptions) (FolderPage, error)
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)

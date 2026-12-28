@@ -103,8 +103,8 @@ describe('looking at photos', () => {
 });
 
 describe('moving between sections', () => {
-  const lastTimeline = (server: ReturnType<typeof fakeServer>) =>
-    Object.fromEntries(server.calls('GET /api/v1/gallery/timeline').at(-1)!.query);
+  const lastSelection = (server: ReturnType<typeof fakeServer>) =>
+    server.calls('GET /api/v1/photos').at(-1)!.query.get('selection');
 
   it('shows the whole timeline again after Favourites', async () => {
     const { server, user } = open({ config: { preferences_enabled: true } });
@@ -112,12 +112,12 @@ describe('moving between sections', () => {
 
     await user.click(nav().getByRole('button', { name: 'Favourites' }));
     expect(await screen.findByRole('heading', { name: 'Favourites' })).toBeTruthy();
-    await waitFor(() => expect(lastTimeline(server).favorite).toBe('1'));
+    await waitFor(() => expect(lastSelection(server)).toContain('{"favourite":"mine"}'));
     expect(window.location.search).toContain('favorite');
 
     await user.click(nav().getByRole('button', { name: 'Timeline' }));
     expect(await screen.findByRole('heading', { name: 'Timeline' })).toBeTruthy();
-    await waitFor(() => expect(lastTimeline(server).favorite).toBeUndefined());
+    await waitFor(() => expect(lastSelection(server)).not.toContain('favourite'));
     expect(window.location.search).toBe('');
   });
 
@@ -125,11 +125,11 @@ describe('moving between sections', () => {
     window.history.replaceState({}, '', '/?q=meadow');
     const { server, user } = open();
     await card('meadow.jpg');
-    expect(lastTimeline(server).q).toBe('meadow');
+    expect(lastSelection(server)).toContain('{"name":"meadow"}');
 
     await user.click(nav().getByRole('button', { name: 'Timeline' }));
 
-    await waitFor(() => expect(lastTimeline(server).q).toBeUndefined());
+    await waitFor(() => expect(lastSelection(server)).not.toContain('meadow'));
     expect(window.location.search).toBe('');
   });
 
@@ -139,8 +139,8 @@ describe('moving between sections', () => {
     const { server, user } = open(
       { config: { preferences_enabled: true } },
       {
-        'GET /api/v1/gallery/timeline': async ({ query }: { query: URLSearchParams }) => {
-          if (!query.has('favorite')) return timeline(first);
+        'GET /api/v1/photos': async ({ query }: { query: URLSearchParams }) => {
+          if (!query.get('selection')?.includes('favourite')) return timeline(first);
           await slow;
           return timeline(second);
         }
@@ -154,7 +154,7 @@ describe('moving between sections', () => {
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(server.calls('GET /api/v1/gallery/timeline').length).toBeGreaterThan(1);
+    expect(server.calls('GET /api/v1/photos').length).toBeGreaterThan(1);
     expect(screen.queryByRole('button', { name: 'Open harbour.jpg' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Open meadow.jpg' })).toBeTruthy();
   });

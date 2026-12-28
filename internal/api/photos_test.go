@@ -1,0 +1,108 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+)
+
+type stubPhotoLists struct {
+	err    error
+	calls  int
+	userID string
+	query  photolist.Query
+}
+
+func (lists *stubPhotoLists) Page(_ context.Context, userID string, query photolist.Query) (photolist.Page, error) {
+	lists.calls++
+	lists.userID, lists.query = userID, query
+	return photolist.Page{Photos: []photolist.Photo{}}, lists.err
+}
+
+func (lists *stubPhotoLists) Months(_ context.Context, userID string, _ photolist.Selection, sort string) (photolist.Months, error) {
+	lists.calls++
+	lists.userID, lists.query = userID, photolist.Query{Sort: sort}
+	return photolist.Months{Months: []photolist.Month{}}, lists.err
+}
+
+func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn bool) *httptest.ResponseRecorder {
+	t.Helper()
+	handler := New(Dependencies{
+		Config:   config.Config{Environment: "test", WebDirectory: t.TempDir()},
+		Identity: authenticatedStub(identity.SystemRoleUser), Photos: lists,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return authTestNow },
+	})
+	request := httptest.NewRequest(http.MethodGet, address, nil)
+	if signedIn {
+		request = authenticatedRequest(http.MethodGet, address, "", false)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func TestListsOfPhotosAreForThePersonWhoIsSignedIn(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"/api/v1/photos", "/api/v1/photos/months"} {
+		lists := &stubPhotoLists{}
+		if response := photoRequest(t, lists, address, false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
+			t.Errorf("%s without a session: %d, %d calls", address, response.Code, lists.calls)
+		}
+		response := photoRequest(t, lists, address+"?sort=added", true)
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
+			lists.userID != authenticatedStub(identity.SystemRoleUser).session.User.ID || lists.query.Sort != "added" {
+			t.Errorf("%s: %d %s, asked for %+v", address, response.Code, response.Body, lists)
+		}
+	}
+}
+
+func TestTheAddressOfAListSaysWhichPhotos(t *testing.T) {
+	t.Parallel()
+	lists := &stubPhotoLists{}
+	response := photoRequest(t, lists, "/api/v1/photos", true)
+	if response.Body.String() != `{"photos":[],"next":null,"previous":null}`+"\n" || lists.query.Limit != 200 {
+		t.Errorf("answer = %s, limit %d", response.Body, lists.query.Limit)
+	}
+	photoRequest(t, lists, "/api/v1/photos?month=2024-07&after=a&before=b&limit=60&selection="+url.QueryEscape(`{"favourite":"mine"}`), true)
+	lists.query.Selection = photolist.Selection{}
+	if want := (photolist.Query{Month: "2024-07", After: "a", Before: "b", Limit: 60}); lists.query.Month != want.Month ||
+		lists.query.After != want.After || lists.query.Before != want.Before || lists.query.Limit != want.Limit {
+		t.Errorf("query = %+v, want %+v", lists.query, want)
+	}
+}
+
+func TestAListSaysWhatIsWrongWithItsAddress(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[string]string{
+		"colour=red":           `unknown or repeated \"colour\"`,
+		"sort=name&sort=added": `unknown or repeated \"sort\"`,
+		"sort=%zz":             "not valid",
+		"selection=" + url.QueryEscape(`{"colour":"red"}`): "colour",
+	} {
+		lists := &stubPhotoLists{}
+		response := photoRequest(t, lists, "/api/v1/photos?"+query, true)
+		if response.Code != http.StatusBadRequest || lists.calls != 0 || !strings.Contains(response.Body.String(), want) ||
+			!strings.Contains(response.Body.String(), `"invalid_query"`) {
+			t.Errorf("%s: %d %s", query, response.Code, response.Body)
+		}
+	}
+	if response := photoRequest(t, &stubPhotoLists{err: photolist.InputError("no such order")}, "/api/v1/photos", true); response.Code != http.StatusBadRequest ||
+		!strings.Contains(response.Body.String(), "no such order") {
+		t.Errorf("%d %s", response.Code, response.Body)
+	}
+	if response := photoRequest(t, &stubPhotoLists{err: errors.New("secret")}, "/api/v1/photos/months", true); response.Code != http.StatusInternalServerError ||
+		strings.Contains(response.Body.String(), "secret") {
+		t.Errorf("%d %s", response.Code, response.Body)
+	}
+}

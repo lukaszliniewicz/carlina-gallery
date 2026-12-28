@@ -5,12 +5,18 @@ const passwordFile = new URL('../../var/dev/secrets/admin.password', import.meta
 const fixtureFile = new URL('../../var/dev/fixtures/dev-pattern-01.png', import.meta.url);
 const fixture = 'dev-pattern-01.png';
 
+/** Lets a request for photos find only those with this text in their names. */
+function onlyNamed(url, name) {
+  const selection = url.searchParams.get('selection');
+  url.searchParams.set('selection', JSON.stringify({ all: [{ name }, ...(selection ? [JSON.parse(selection)] : [])] }));
+}
+
 async function signIn(page) {
   // Keep repeatable smoke journeys on generated photos even when an authorized
   // private source shares this development library. More specific routes can override.
-  await page.route('**/api/v1/gallery/timeline?*', async route => {
+  await page.route('**/api/v1/photos?*', async route => {
     const url = new URL(route.request().url());
-    if (!url.searchParams.has('q')) url.searchParams.set('q', 'dev-');
+    onlyNamed(url, 'dev-');
     await route.fallback({ url: url.href });
   });
   const response = await page.goto('/');
@@ -228,10 +234,13 @@ test('Folders fixture controls and live album menus stay out of the photo area',
   // Managed uploads have no Folders source. Only this folder listing is a UI
   // fixture; photo delivery and the Albums workflow continue using the real API.
   await expect(page.locator('.timeline-virtual-card').first()).toBeVisible();
-  const galleryResponse = await page.request.get('/api/v1/gallery/timeline?limit=25&q=dev-pattern');
+  const galleryResponse = await page.request.get('/api/v1/photos?limit=1&selection={"name":"dev-pattern"}');
   expect(galleryResponse.ok()).toBe(true);
-  const gallery = await galleryResponse.json();
-  const photo = gallery.items[0];
+  const listed = (await galleryResponse.json()).photos[0];
+  const photo = {
+    asset_id: listed.id, revision_id: listed.version, library_id: listed.library, library_name: 'My photos', filename: listed.name,
+    width: listed.width, height: listed.height, created_at: listed.added, date_basis: 'import', previews: listed.previews,
+  };
   const fixtureSource = { source_id: '00000000-0000-4000-8000-000000000001', kind: 'local_readonly', label: 'Local source 1', library_id: photo.library_id, library_name: photo.library_name, photo_count: 1 };
   await page.route('**/api/v1/gallery/folders?*', async route => {
     const selectedSource = new URL(route.request().url()).searchParams.has('source_id');
@@ -312,13 +321,13 @@ test('visible pending previews arrive without replacing loaded pages', async ({ 
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   // The photos and their pictures are real. Only the page says that there are none yet.
-  await page.route('**/api/v1/gallery/timeline?*', async route => {
+  await page.route('**/api/v1/photos?*', async route => {
     const url = new URL(route.request().url());
-    url.searchParams.set('q', 'dev-pattern');
+    onlyNamed(url, 'dev-pattern');
     url.searchParams.set('limit', '2');
     const response = await route.fetch({ url: url.href });
     const body = await response.json();
-    await route.fulfill({ response, json: { ...body, items: body.items.map(item => ({ ...item, previews: {} })) } });
+    await route.fulfill({ response, json: { ...body, photos: body.photos.map(photo => ({ ...photo, previews: {} })) } });
   });
   let requests = 0;
   page.on('request', request => { if (new URL(request.url()).pathname === '/api/v1/previews/requests') requests += 1; });
@@ -336,15 +345,15 @@ test('visible pending previews arrive without replacing loaded pages', async ({ 
 });
 
 test('a card loads the picture that fits its size', async ({ page }, testInfo) => {
-  await page.route('**/api/v1/gallery/timeline?*', async route => {
+  await page.route('**/api/v1/photos?*', async route => {
     const url = new URL(route.request().url());
-    url.searchParams.set('q', 'dev-pattern');
+    onlyNamed(url, 'dev-pattern');
     await route.continue({ url: url.href });
   });
-  const timeline = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/gallery/timeline');
+  const timeline = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/photos');
   await signIn(page);
-  const { items } = await (await timeline).json();
-  const { previews } = items.find(item => item.filename === fixture);
+  const { photos } = await (await timeline).json();
+  const { previews } = photos.find(photo => photo.name === fixture);
   expect(previews.small.id).not.toBe(previews.medium.id);
   const image = (await revealPhoto(page, fixture)).locator('img');
   await expect.poll(() => image.evaluate(element => element.complete && element.naturalWidth > 0)).toBe(true);
@@ -359,9 +368,9 @@ test('a card loads the picture that fits its size', async ({ page }, testInfo) =
 
 test('Review locks page scrolling, supports filmstrip drag, and zooms into original pixels', async ({ page }, testInfo) => {
   if (testInfo.project.name === 'desktop') await page.setViewportSize({ width: 760, height: 800 });
-  await page.route('**/api/v1/gallery/timeline?*', async route => {
+  await page.route('**/api/v1/photos?*', async route => {
     const url = new URL(route.request().url());
-    url.searchParams.set('q', 'dev-pattern');
+    onlyNamed(url, 'dev-pattern');
     await route.continue({ url: url.href });
   });
   const errors = [];

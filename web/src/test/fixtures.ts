@@ -1,5 +1,5 @@
 import type { AuthenticatedSession, Membership, PublicConfig, User } from '../lib/auth';
-import type { TimelineItem, TimelinePage } from '../lib/gallery';
+import type { TimelineItem } from '../lib/gallery';
 import { status } from './fake-server';
 
 export const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -63,8 +63,27 @@ export function photo(n: number, filename = `photo-${n}.jpg`): TimelineItem {
   };
 }
 
-export function timeline(...items: TimelineItem[]): TimelinePage {
-  return { items };
+/** The answer of the server with these photos and no more. */
+export function timeline(...items: TimelineItem[]) {
+  return {
+    photos: items.map((item) => ({
+      id: item.asset_id,
+      version: item.revision_id,
+      library: item.library_id,
+      name: item.filename,
+      kind: 'photo',
+      width: item.width,
+      height: item.height,
+      taken: item.captured_local ?? null,
+      offset: item.capture_offset_minutes ?? null,
+      day_only: item.capture_precision === 'day',
+      added: item.created_at,
+      favourite: false,
+      previews: item.previews
+    })),
+    next: null,
+    previous: null
+  };
 }
 
 const config: PublicConfig = {
@@ -94,7 +113,7 @@ export function appRoutes(
       thumbnail_size: 'comfortable',
       show_details: true
     },
-    'GET /api/v1/gallery/timeline': timeline(...(options.photos ?? [photo(1), photo(2)]))
+    'GET /api/v1/photos': timeline(...(options.photos ?? [photo(1), photo(2)]))
   };
 }
 

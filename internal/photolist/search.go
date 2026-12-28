@@ -1,0 +1,227 @@
+package photolist
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+)
+
+// nameKey is what lists sort by and search in. Two indexes contain it.
+const nameKey = "lower(normalize(photo.name, NFC))"
+
+// An origin is a source, or a library for the photos that the gallery keeps
+// itself.
+type origin struct {
+	ID, LibraryID, Kind string
+	// OwnerID is the person whose source it is.
+	OwnerID string
+}
+
+// A search is the SQL that finds the photos of a selection which one person may
+// see, with its arguments.
+type search struct {
+	transaction pgx.Tx
+	userID      string
+	origins     []origin
+	where       string
+	arguments   []any
+	// missing are the conditions about something that is gone, or that this person
+	// may not see. They match nothing.
+	missing []map[string]string
+}
+
+func newSearch(ctx context.Context, transaction pgx.Tx, userID string, selection Selection) (*search, error) {
+	rows, _ := transaction.Query(ctx, `
+		WITH mine AS (
+			SELECT membership.library_id FROM carlina.users AS person
+			JOIN carlina.library_memberships AS membership ON membership.user_id = person.user_id AND membership.state = 'active'
+			WHERE person.user_id = $1::uuid AND person.state = 'active'
+		)
+		SELECT library_id::text, library_id::text, 'gallery', '' FROM mine
+		UNION ALL
+		SELECT source_binding.source_binding_id::text, source_binding.library_id::text, source_binding.kind, source_binding.created_by::text
+		FROM mine JOIN carlina.source_bindings AS source_binding ON source_binding.library_id = mine.library_id
+		JOIN `+access.SourceOwnerSQL+`
+		WHERE `+access.PermittedSourceSQL, userID)
+	origins, err := pgx.CollectRows(rows, pgx.RowToStructByPos[origin])
+	if err != nil {
+		return nil, fmt.Errorf("read what a person may see: %w", err)
+	}
+	search := &search{transaction: transaction, userID: userID, origins: origins}
+	search.where = search.from(func(origin) bool { return true })
+	if selection.matches != nil {
+		matches, err := selection.matches(ctx, search)
+		if err != nil {
+			return nil, err
+		}
+		search.where += " AND (" + matches + ")"
+	}
+	return search, nil
+}
+
+// query always plans anew, because the best plan depends on the arguments.
+func (search *search) query(ctx context.Context, sql string, more ...any) (pgx.Rows, error) {
+	arguments := slices.Concat([]any{pgx.QueryExecModeCacheDescribe}, search.arguments, more)
+	return search.transaction.Query(ctx, sql, arguments...)
+}
+
+func (search *search) argument(value any) string {
+	search.arguments = append(search.arguments, value)
+	return "$" + strconv.Itoa(len(search.arguments))
+}
+
+// pattern looks for a word anywhere in a text.
+func (search *search) pattern(word string) string {
+	word = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(word)
+	return "lower(normalize(" + search.argument("%"+word+"%") + "::text, NFC))"
+}
+
+func exists(table, condition string) string {
+	return "EXISTS (SELECT FROM carlina." + table + " WHERE " + condition + ")"
+}
+
+func (search *search) gone(kind, id string) string {
+	search.missing = append(search.missing, map[string]string{kind: id})
+	return "FALSE"
+}
+
+// from matches the photos of some origins.
+func (search *search) from(wanted func(origin) bool) string {
+	ids := []string{}
+	for _, origin := range search.origins {
+		if wanted(origin) {
+			ids = append(ids, origin.ID)
+		}
+	}
+	return "photo.origin_id = ANY(" + search.argument(ids) + "::uuid[])"
+}
+
+func (search *search) libraries() []string {
+	ids := []string{}
+	for _, origin := range search.origins {
+		if origin.ID == origin.LibraryID {
+			ids = append(ids, origin.ID)
+		}
+	}
+	return ids
+}
+
+func (search *search) library(_ context.Context, id string) (string, error) {
+	if !slices.Contains(search.libraries(), id) {
+		return search.gone("library", id), nil
+	}
+	return search.from(func(origin origin) bool { return origin.LibraryID == id }), nil
+}
+
+func (search *search) folder(ctx context.Context, id string, subfolders bool) (string, error) {
+	sources := []string{}
+	for _, origin := range search.origins {
+		sources = append(sources, origin.ID)
+	}
+	folders, err := search.ids(ctx, `
+		WITH RECURSIVE below AS (
+			SELECT folder_id FROM carlina.source_folders WHERE folder_id = $1::uuid AND source_binding_id = ANY($2::uuid[])
+			UNION
+			SELECT folder.folder_id FROM below JOIN carlina.source_folders AS folder ON $3 AND folder.parent_id = below.folder_id
+		)
+		SELECT folder_id::text FROM below`, id, sources, subfolders)
+	if err != nil || len(folders) == 0 {
+		return search.gone("folder", id), err
+	}
+	return "photo.folder_id = ANY(" + search.argument(folders) + "::uuid[])", nil
+}
+
+func (search *search) album(ctx context.Context, id string) (string, error) {
+	albums, err := search.ids(ctx, `
+		SELECT album_id::text FROM carlina.album_states WHERE album_id = $1::uuid AND library_id = ANY($2::uuid[])`, id, search.libraries())
+	if err != nil || len(albums) == 0 {
+		return search.gone("album", id), err
+	}
+	return exists("album_member_states AS member", "member.asset_id = photo.asset_id AND member.included AND member.album_id = "+search.argument(id)+"::uuid"), nil
+}
+
+func (search *search) tag(ctx context.Context, id string, below bool, origin string) (string, error) {
+	tags, err := search.ids(ctx, `
+		SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE node_id = $1::uuid AND library_id = ANY($2::uuid[])
+		UNION
+		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND $1::uuid = ANY(ancestors) AND library_id = ANY($2::uuid[])
+		UNION
+		SELECT keyword_id::text FROM carlina.file_keywords
+		WHERE library_id = ANY($2::uuid[]) AND (keyword_id = $1::uuid OR $3 AND ancestors @> ARRAY[$1::uuid])`, id, search.libraries(), below)
+	if err != nil || len(tags) == 0 {
+		return search.gone("tag", id), err
+	}
+	return search.tagged(tags, origin), nil
+}
+
+func (search *search) tagged(tags []string, origin string) string {
+	return exists("photo_tags AS given", "given.asset_id = photo.asset_id AND given.tag_id = ANY("+search.argument(tags)+"::uuid[])"+origin)
+}
+
+func (search *search) uploader(_ context.Context, id string) (string, error) {
+	uploads := "upload_intents AS upload"
+	return exists(uploads, "upload.asset_id = photo.asset_id AND upload.actor_user_id = "+search.argument(id)+"::uuid") +
+		" OR " + search.from(func(origin origin) bool { return origin.OwnerID == id }) +
+		" AND NOT " + exists(uploads, "upload.asset_id = photo.asset_id"), nil
+}
+
+// mine asks for something that this person has said about a photo.
+func (search *search) mine(condition string) string {
+	return exists("asset_preference_states AS mine", "mine.asset_id = photo.asset_id AND mine.scope_kind = 'user' AND mine.scope_user_id = "+
+		search.argument(search.userID)+"::uuid AND "+condition)
+}
+
+// located asks for a photo with a place that this person may see. A condition
+// about it looks at shown.point. Who may only know the area gets the middle of
+// it, as on the map, so that trying out small boxes does not find the house.
+func (search *search) located(condition string) string {
+	return `EXISTS (
+		SELECT FROM carlina.asset_locations AS location
+		JOIN carlina.library_memberships AS viewer ON viewer.library_id = location.library_id AND viewer.user_id = ` + search.argument(search.userID) + `::uuid
+		CROSS JOIN LATERAL (SELECT CASE
+			WHEN viewer.location_precision = 'exact' AND location.release_policy = 'exact' THEN location.point
+			ELSE ST_SetSRID(ST_Centroid(ST_GeomFromGeoHash(ST_GeoHash(location.point, 5))), 4326) END AS point) AS shown
+		WHERE location.revision_id = photo.revision_id
+		  AND viewer.location_precision <> 'hidden' AND location.release_policy <> 'hidden' AND ` + condition + `)`
+}
+
+// words looks into the name of the file, into descriptions and tags.
+func (search *search) words(ctx context.Context, text string) (string, error) {
+	parts := words(text)
+	for index, word := range parts {
+		pattern := search.pattern(word)
+		libraries := search.libraries()
+		tags, err := search.ids(ctx, `
+			SELECT node_id::text FROM carlina.active_tags
+			WHERE library_id = ANY($1::uuid[]) AND strpos(lower(label), lower(normalize($2, NFC))) > 0
+			UNION
+			SELECT keyword_id::text FROM carlina.file_keywords
+			WHERE library_id = ANY($1::uuid[]) AND strpos(lower(array_to_string(path, ' ')), lower(normalize($2, NFC))) > 0`, libraries, word)
+		if err != nil {
+			return "", err
+		}
+		parts[index] = "(" + strings.Join([]string{
+			nameKey + " LIKE " + pattern,
+			exists("asset_analysis_projections AS seen", "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND lower(seen.search_text) LIKE "+pattern+
+				" AND carlina.analysis_projection_current(seen)"),
+			exists("analysis_review_states AS review", "review.asset_id = photo.asset_id AND lower(review.search_text) LIKE "+pattern),
+			search.tagged(tags, ""),
+		}, " OR ") + ")"
+	}
+	return strings.Join(parts, " AND "), nil
+}
+
+func (search *search) ids(ctx context.Context, sql string, arguments ...any) ([]string, error) {
+	rows, _ := search.transaction.Query(ctx, sql, arguments...)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read what a selection names: %w", err)
+	}
+	return ids, nil
+}

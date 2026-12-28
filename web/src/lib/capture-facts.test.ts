@@ -25,7 +25,9 @@ describe('caption with the date of a photo', () => {
     ['correction', 'second', 'Captured 2026-08-04 11:07:09 · corrected date'],
     ['name', 'second', 'Date from filename 11:07'],
     ['name', 'day', 'Date from filename 2026-08-04'],
-    ['file', 'second', 'Source modified 11:07']
+    ['file', 'second', 'Source modified 11:07'],
+    [undefined, 'second', 'Captured 11:07'],
+    [undefined, 'day', 'Captured 2026-08-04']
   ] as const)('says where it comes from: %s, %s', (capture_provenance, capture_precision, caption) => {
     expect(formatCaptureMetadata({ ...item, capture_provenance, capture_precision })).toBe(caption);
   });

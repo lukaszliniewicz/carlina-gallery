@@ -12,55 +12,18 @@ const timelineTestAsset = "00000000-0000-4000-8000-000000000301"
 
 func TestNormalizeTimelineOptionsCanonicalizesTypedScope(t *testing.T) {
 	t.Parallel()
-
-	after := time.Date(2026, 8, 2, 9, 0, 0, 0, time.FixedZone("east", 2*60*60))
-	before := time.Date(2026, 8, 3, 9, 0, 0, 0, time.UTC)
 	options, err := NormalizeTimelineOptions(TimelineOptions{
-		LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA, folderTestLibraryA}, Limit: 20,
-		DateBasis: " IMPORT ", Direction: " OLDEST ", After: &after, Before: &before,
-		SourceKind: " NEXTCLOUD_DAV ", SourceID: folderTestSourceA, Folder: "/Trips/2026/", Location: " PRESENT ",
+		LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA, folderTestLibraryA}, Limit: 20, Sort: " IMPORT_OLDEST ",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := strings.Join(options.LibraryIDs, ","), folderTestLibraryA+","+folderTestLibraryB; got != want ||
-		options.DateBasis != timelineDateBasisImport || options.Direction != timelineDirectionOldest ||
-		options.SourceKind != timelineSourceNextcloudDAV || options.Folder != "/Trips/2026" ||
-		options.Location != timelineLocationPresent || options.After == nil || options.Before == nil ||
-		options.After.Location() != time.UTC || options.Before.Location() != time.UTC {
-		t.Fatalf("NormalizeTimelineOptions() = %+v", options)
-	}
-	if got, want := options.After.Format(time.RFC3339), "2026-08-02T07:00:00Z"; got != want {
-		t.Fatalf("normalized after = %s, want %s", got, want)
+	if err != nil || strings.Join(options.LibraryIDs, ",") != folderTestLibraryA+","+folderTestLibraryB || options.Sort != timelineSortImportOldest {
+		t.Fatalf("NormalizeTimelineOptions() = %+v, %v", options, err)
 	}
 	defaults, err := NormalizeTimelineOptions(TimelineOptions{})
-	if err != nil || defaults.DateBasis != timelineDateBasisCapture || defaults.Direction != timelineDirectionNewest || defaults.Folder != "/" || defaults.Limit != 60 {
+	if err != nil || defaults.Sort != timelineSortCaptureNewest || defaults.Limit != 60 {
 		t.Fatalf("default timeline options = %+v, %v", defaults, err)
 	}
-	canonicalDefaults, err := NormalizeTimelineOptions(defaults)
-	if err != nil || canonicalDefaults.Folder != "/" || canonicalDefaults.SourceID != "" {
-		t.Fatalf("renormalized default timeline options = %+v, %v", canonicalDefaults, err)
-	}
-}
-
-func TestNormalizeTimelineOptionsRejectsInvalidCombinations(t *testing.T) {
-	t.Parallel()
-
-	start := time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)
-	end := start
-	for _, test := range []TimelineOptions{
-		{DateBasis: "metadata"},
-		{Direction: "sideways"},
-		{After: &end, Before: &start},
-		{SourceKind: timelineSourceManaged, SourceID: folderTestSourceA},
-		{Folder: "/Trips"},
-		{SourceKind: timelineSourceManaged, Folder: "/"},
-		{SourceID: "not-a-uuid"},
-		{Location: "hidden"},
-	} {
-		if _, err := NormalizeTimelineOptions(test); !errors.Is(err, ErrInvalidTimelineQuery) {
-			t.Errorf("NormalizeTimelineOptions(%+v) error = %v, want ErrInvalidTimelineQuery", test, err)
-		}
+	if _, err := NormalizeTimelineOptions(TimelineOptions{Sort: "sideways"}); !errors.Is(err, ErrInvalidTimelineQuery) {
+		t.Fatalf("unknown sort error = %v", err)
 	}
 }
 
@@ -81,12 +44,7 @@ func TestNormalizeTimelineOptionsRejectsExpressionWithAnyScalarFilter(t *testing
 func TestTimelineDigestBindsEveryNormalizedFilter(t *testing.T) {
 	t.Parallel()
 
-	after := time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)
-	base, err := NormalizeTimelineOptions(TimelineOptions{
-		LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA}, DateBasis: timelineDateBasisCapture,
-		Direction: timelineDirectionNewest, After: &after, SourceKind: timelineSourceNextcloudDAV,
-		SourceID: folderTestSourceA, Folder: "/Trips", Location: timelineLocationPresent,
-	})
+	base, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryB, folderTestLibraryA}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,19 +53,11 @@ func TestTimelineDigestBindsEveryNormalizedFilter(t *testing.T) {
 		timelineQueryDigest(base, "policy-scope-a") == digest {
 		t.Fatal("timeline digest did not bind the capture-date authority scope")
 	}
-	canonical, err := NormalizeTimelineOptions(TimelineOptions{
-		LibraryIDs: []string{folderTestLibraryA, folderTestLibraryB}, DateBasis: timelineDateBasisCapture,
-		Direction: timelineDirectionNewest, After: &after, SourceKind: timelineSourceNextcloudDAV,
-		SourceID: folderTestSourceA, Folder: "/Trips/", Location: timelineLocationPresent,
-	})
+	canonical, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryA, folderTestLibraryB}})
 	if err != nil || timelineQueryDigest(canonical) != digest {
 		t.Fatalf("canonical digest = %q, err=%v; want %q", timelineQueryDigest(canonical), err, digest)
 	}
 	for _, mutate := range []func(*TimelineOptions){
-		func(options *TimelineOptions) { options.DateBasis = timelineDateBasisImport },
-		func(options *TimelineOptions) { options.Direction = timelineDirectionOldest },
-		func(options *TimelineOptions) { options.Folder = "/Trips/2027" },
-		func(options *TimelineOptions) { options.Location = timelineLocationAbsent },
 		func(options *TimelineOptions) { options.LibraryIDs = []string{folderTestLibraryA} },
 		func(options *TimelineOptions) { options.Sort = timelineSortFilenameAscending },
 		func(options *TimelineOptions) { options.Filter.FilenameTerms = []string{"carlina"} },
@@ -194,10 +144,10 @@ func TestTimelineInternalScopeBindsOpaqueCursorDomain(t *testing.T) {
 		Digest: smart, Sort: options.Sort, CaptureRank: 0,
 		Timestamp: "2026-08-02T10:00:00Z", AssetID: timelineTestAsset,
 	})
-	if decoded, decodeErr := decodeTimelineCursor(cursor, smart, options.DateBasis, options.Direction, options.Sort); decodeErr != nil || decoded == nil {
+	if decoded, decodeErr := decodeTimelineCursor(cursor, smart, options.Sort); decodeErr != nil || decoded == nil {
 		t.Fatalf("smart cursor decode = %+v, %v", decoded, decodeErr)
 	}
-	if _, decodeErr := decodeTimelineCursor(cursor, ordinary, options.DateBasis, options.Direction, options.Sort); !errors.Is(decodeErr, ErrInvalidTimelineQuery) {
+	if _, decodeErr := decodeTimelineCursor(cursor, ordinary, options.Sort); !errors.Is(decodeErr, ErrInvalidTimelineQuery) {
 		t.Fatalf("ordinary cursor decode error = %v, want ErrInvalidTimelineQuery", decodeErr)
 	}
 	unrelatedScope, err := NewTimelineInternalScope(
@@ -207,7 +157,7 @@ func TestTimelineInternalScopeBindsOpaqueCursorDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	unrelated := timelineQueryDigestWithInternalScope(options, dateScope, unrelatedScope)
-	if _, decodeErr := decodeTimelineCursor(cursor, unrelated, options.DateBasis, options.Direction, options.Sort); !errors.Is(decodeErr, ErrInvalidTimelineQuery) {
+	if _, decodeErr := decodeTimelineCursor(cursor, unrelated, options.Sort); !errors.Is(decodeErr, ErrInvalidTimelineQuery) {
 		t.Fatalf("unrelated scope cursor decode error = %v, want ErrInvalidTimelineQuery", decodeErr)
 	}
 	encoded, err := base64.RawURLEncoding.DecodeString(cursor)
@@ -233,7 +183,7 @@ func TestTimelineLocationResultScopeIsTrustedAndUsesReleasedDisplayPoint(t *test
 	}
 	filter := CatalogFilter{AlbumID: "1dff8b99-590b-420d-97e1-17b44721567f"}
 	sql := timelineQuerySQLWithFilterAndLocationResult(timelineSortCaptureNewest, false, filter, scope)
-	for _, want := range []string{"places_result_matches", "places_result_scopes", "places_result_scope_members", "membership.location_precision IN ('exact', 'coarse')", "ST_GeoHash(location.point, result.coarse_geohash_length)", "location.point && ST_MakeEnvelope", "result.result_id = $23::uuid", "result.user_id = $1::uuid", "JOIN places_result_matches AS place_match"} {
+	for _, want := range []string{"places_result_matches", "places_result_scopes", "places_result_scope_members", "membership.location_precision IN ('exact', 'coarse')", "ST_GeoHash(location.point, result.coarse_geohash_length)", "location.point && ST_MakeEnvelope", "result.result_id = $17::uuid", "result.user_id = $1::uuid", "JOIN places_result_matches AS place_match"} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("result Timeline SQL does not contain %q", want)
 		}
@@ -369,31 +319,19 @@ func TestTimelineLibraryPreferenceFilterUsesSeparateCurrentStateAndSuccessorCurs
 	}
 }
 
-func TestTimelineSortV1MapsLegacyAndUsesStrictCursorUnion(t *testing.T) {
+func TestTheCursorOfNamesHasNoTime(t *testing.T) {
 	t.Parallel()
-	legacy, err := NormalizeTimelineOptions(TimelineOptions{DateBasis: "import", Direction: "oldest"})
-	if err != nil || legacy.Sort != timelineSortImportOldest {
-		t.Fatalf("legacy sort = %+v, %v", legacy, err)
-	}
 	filename, err := NormalizeTimelineOptions(TimelineOptions{Sort: timelineSortFilenameAscending})
-	if err != nil || filename.DateBasis != timelineDateBasisCapture || filename.Direction != timelineDirectionNewest {
-		t.Fatalf("filename sort = %+v, %v", filename, err)
-	}
-	renormalizedFilename, err := NormalizeTimelineOptions(filename)
-	if err != nil || renormalizedFilename.Sort != timelineSortFilenameAscending ||
-		renormalizedFilename.DateBasis != timelineDateBasisCapture || renormalizedFilename.Direction != timelineDirectionNewest {
-		t.Fatalf("renormalized filename sort = %+v, %v", renormalizedFilename, err)
-	}
-	if _, err := NormalizeTimelineOptions(TimelineOptions{Sort: timelineSortFilenameAscending, Direction: timelineDirectionOldest}); !errors.Is(err, ErrInvalidTimelineQuery) {
-		t.Fatal("filename sort accepted incompatible legacy ordering")
+	if err != nil {
+		t.Fatal(err)
 	}
 	digest := timelineQueryDigest(filename)
 	encoded := encodeTimelineCursor(timelineCursor{Digest: digest, Sort: filename.Sort, FilenameKey: "carlina.jpg", AssetID: timelineTestAsset})
-	if decoded, err := decodeTimelineCursor(encoded, digest, filename.DateBasis, filename.Direction, filename.Sort); err != nil || decoded == nil || decoded.FilenameKey != "carlina.jpg" {
+	if decoded, err := decodeTimelineCursor(encoded, digest, filename.Sort); err != nil || decoded == nil || decoded.FilenameKey != "carlina.jpg" {
 		t.Fatalf("filename cursor = %+v, %v", decoded, err)
 	}
 	bad := encodeTimelineCursor(timelineCursor{Digest: digest, Sort: filename.Sort, CaptureRank: 1, Timestamp: "2026-08-02T10:00:00Z", AssetID: timelineTestAsset})
-	if _, err := decodeTimelineCursor(bad, digest, filename.DateBasis, filename.Direction, filename.Sort); !errors.Is(err, ErrInvalidTimelineQuery) {
+	if _, err := decodeTimelineCursor(bad, digest, filename.Sort); !errors.Is(err, ErrInvalidTimelineQuery) {
 		t.Fatal("filename cursor accepted timestamp union member")
 	}
 }
@@ -401,65 +339,53 @@ func TestTimelineSortV1MapsLegacyAndUsesStrictCursorUnion(t *testing.T) {
 func TestTimelineCursorIsVersionedStrictAndScopeBound(t *testing.T) {
 	t.Parallel()
 
-	options, err := NormalizeTimelineOptions(TimelineOptions{SourceID: folderTestSourceA, Folder: "/Trips"})
+	options, err := NormalizeTimelineOptions(TimelineOptions{LibraryIDs: []string{folderTestLibraryA}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	digest := timelineQueryDigest(options)
 	cursor := encodeTimelineCursor(timelineCursor{
-		Digest: digest, DateBasis: options.DateBasis, Direction: options.Direction,
+		Digest: digest, Sort: options.Sort,
 		CaptureRank: 1, Timestamp: "2026-08-02T10:00:00.123456Z", AssetID: timelineTestAsset,
 	})
-	decoded, err := decodeTimelineCursor(cursor, digest, options.DateBasis, options.Direction)
+	decoded, err := decodeTimelineCursor(cursor, digest, options.Sort)
 	if err != nil || decoded == nil || decoded.AssetID != timelineTestAsset || decoded.CaptureRank != 1 {
 		t.Fatalf("decodeTimelineCursor() = %+v, %v", decoded, err)
 	}
 	for _, test := range []struct {
-		name, value, wantedDigest, wantedBasis, wantedDirection string
+		name, value, wantedDigest, wantedSort string
 	}{
-		{name: "wrong digest", value: cursor, wantedDigest: timelineQueryDigest(TimelineOptions{DateBasis: timelineDateBasisCapture, Direction: timelineDirectionNewest, Folder: "/"}), wantedBasis: options.DateBasis, wantedDirection: options.Direction},
-		{name: "wrong date basis", value: cursor, wantedDigest: digest, wantedBasis: timelineDateBasisImport, wantedDirection: options.Direction},
-		{name: "wrong direction", value: cursor, wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: timelineDirectionOldest},
-		{name: "bad base64", value: "%%%", wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: options.Direction},
-		{name: "old version", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":11,"d":"` + digest + `","b":"capture","o":"newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `"}`)), wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: options.Direction},
-		{name: "unknown field", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":3,"d":"` + digest + `","b":"capture","o":"newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `","x":true}`)), wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: options.Direction},
-		{name: "trailing json", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":3,"d":"` + digest + `","b":"capture","o":"newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `"}{}`)), wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: options.Direction},
-		{name: "noncanonical timestamp", value: encodeTimelineCursor(timelineCursor{Digest: digest, DateBasis: options.DateBasis, Direction: options.Direction, CaptureRank: 1, Timestamp: "2026-08-02T12:00:00+02:00", AssetID: timelineTestAsset}), wantedDigest: digest, wantedBasis: options.DateBasis, wantedDirection: options.Direction},
+		{name: "wrong digest", value: cursor, wantedDigest: timelineQueryDigest(TimelineOptions{Sort: options.Sort}), wantedSort: options.Sort},
+		{name: "wrong sort", value: cursor, wantedDigest: digest, wantedSort: timelineSortCaptureOldest},
+		{name: "bad base64", value: "%%%", wantedDigest: digest, wantedSort: options.Sort},
+		{name: "old version", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":11,"d":"` + digest + `","s":"capture_newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `"}`)), wantedDigest: digest, wantedSort: options.Sort},
+		{name: "unknown field", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":3,"d":"` + digest + `","s":"capture_newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `","x":true}`)), wantedDigest: digest, wantedSort: options.Sort},
+		{name: "trailing json", value: base64.RawURLEncoding.EncodeToString([]byte(`{"v":3,"d":"` + digest + `","s":"capture_newest","k":1,"t":"2026-08-02T10:00:00Z","a":"` + timelineTestAsset + `"}{}`)), wantedDigest: digest, wantedSort: options.Sort},
+		{name: "noncanonical timestamp", value: encodeTimelineCursor(timelineCursor{Digest: digest, Sort: options.Sort, CaptureRank: 1, Timestamp: "2026-08-02T12:00:00+02:00", AssetID: timelineTestAsset}), wantedDigest: digest, wantedSort: options.Sort},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := decodeTimelineCursor(test.value, test.wantedDigest, test.wantedBasis, test.wantedDirection); !errors.Is(err, ErrInvalidTimelineQuery) {
+			if _, err := decodeTimelineCursor(test.value, test.wantedDigest, test.wantedSort); !errors.Is(err, ErrInvalidTimelineQuery) {
 				t.Fatalf("decodeTimelineCursor() error = %v, want ErrInvalidTimelineQuery", err)
 			}
 		})
 	}
 	oversized := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("x", maximumTimelineCursorPayloadLen+1)))
-	if _, err := decodeTimelineCursor(oversized, digest, options.DateBasis, options.Direction); !errors.Is(err, ErrInvalidTimelineQuery) {
+	if _, err := decodeTimelineCursor(oversized, digest, options.Sort); !errors.Is(err, ErrInvalidTimelineQuery) {
 		t.Fatalf("oversized cursor error = %v, want ErrInvalidTimelineQuery", err)
 	}
 }
 
-func TestTimelineSQLKeepsDateSourceAndLocationPoliciesInTheQuery(t *testing.T) {
+func TestTimelineSQLOrdersByDateThenPhoto(t *testing.T) {
 	t.Parallel()
 
-	newest := timelineQuerySQL(timelineDirectionNewest)
-	oldest := timelineQuerySQL(timelineDirectionOldest)
-	for _, fragment := range []string{
-		"capture_effective.captured_at >= $4::timestamptz", "asset.created_at >= $4::timestamptz",
-		"capture_effective.captured_at < $5::timestamptz", "asset.created_at < $5::timestamptz",
-		"left(visible_source_asset.normalized_path, length($8::text) + 1) = $8::text || '/'",
-		"membership.location_precision IN ('exact', 'coarse')", "releasable_location.release_policy IN ('exact', 'coarse')",
-		"NOT EXISTS (\n\t\t\t\tSELECT 1 FROM carlina.source_assets AS managed_source_asset",
-	} {
-		if !strings.Contains(newest, fragment) {
-			t.Errorf("timeline SQL is missing %q", fragment)
-		}
-	}
-	if strings.Contains(newest, "normalized_path LIKE $8") || !strings.Contains(newest, "ORDER BY capture_rank ASC, sort_at DESC, asset_id::uuid DESC") ||
+	newest := timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, CatalogFilter{})
+	oldest := timelineQuerySQLWithFilter(timelineSortCaptureOldest, false, CatalogFilter{})
+	if !strings.Contains(newest, "ORDER BY capture_rank ASC, sort_at DESC, asset_id::uuid DESC") ||
 		!strings.Contains(oldest, "ORDER BY capture_rank ASC, sort_at ASC, asset_id::uuid ASC") ||
 		!strings.Contains(newest, "asset_id::uuid < NULLIF") || !strings.Contains(oldest, "asset_id::uuid > NULLIF") {
-		t.Fatalf("timeline ordering or literal source filtering is unsafe")
+		t.Fatal("the timeline is not in the order of its cursor")
 	}
 }
 
@@ -477,10 +403,6 @@ func timelineQueryDigestWithInternalScope(options TimelineOptions, dateScope str
 		return ""
 	}
 	return digest
-}
-
-func timelineQuerySQL(sort string, forceFullScans ...bool) string {
-	return timelineQuerySQLWithFilter(sort, len(forceFullScans) > 0 && forceFullScans[0], CatalogFilter{})
 }
 
 func timelineQuerySQLWithFilter(sort string, forceFullScan bool, filter CatalogFilter) string {

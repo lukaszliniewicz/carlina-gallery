@@ -24,6 +24,8 @@ export type FolderPage = {
   sources: FolderSource[];
   source?: FolderSource;
   path: string;
+  /** Left out for the list of sources, and for a folder which the last scan has not found. */
+  folder_id?: string;
   breadcrumbs: FolderBreadcrumb[];
   entries: FolderEntry[];
   next_cursor?: string;
@@ -126,7 +128,7 @@ export async function getFolders(
 }
 
 function isFolderPage(value: unknown): value is FolderPage {
-  if (!hasExactKeys(value, ['sources', 'path', 'breadcrumbs', 'entries'], ['source', 'next_cursor'])) {
+  if (!hasExactKeys(value, ['sources', 'path', 'breadcrumbs', 'entries'], ['source', 'folder_id', 'next_cursor'])) {
     return false;
   }
   const sources = value.sources;
@@ -139,6 +141,7 @@ function isFolderPage(value: unknown): value is FolderPage {
     !Array.isArray(breadcrumbs) ||
     !Array.isArray(entries) ||
     (value.source !== undefined && !isFolderSource(value.source)) ||
+    (value.folder_id !== undefined && !isUUID(value.folder_id)) ||
     (value.next_cursor !== undefined && !isOpaqueString(value.next_cursor))
   ) {
     return false;

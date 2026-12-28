@@ -1,6 +1,6 @@
 import { APIError } from './auth';
 import type { Previews } from './previews.svelte';
-import { encodeCatalogExpression, isCatalogSort, normalizeAlbumID, normalizeCatalogFilter, type CatalogExpression, type CatalogSort } from './catalog-query';
+import { isCatalogSort, normalizeAlbumID, normalizeCatalogFilter, type CatalogExpression, type CatalogFilter, type CatalogSort } from './catalog-query';
 
 export type CaptureProvenance = 'correction' | 'camera' | 'name' | 'file';
 
@@ -8,12 +8,14 @@ export type TimelineItem = {
   asset_id: string;
   revision_id: string;
   library_id: string;
-  library_name: string;
+  /** The timeline leaves it out. */
+  library_name?: string;
   filename: string;
   width: number;
   height: number;
   /** What a clock showed where the photo was taken, without a time zone. */
   captured_local?: string;
+  /** The timeline leaves it out. */
   capture_provenance?: CaptureProvenance;
   capture_precision?: 'day' | 'second';
   capture_offset_minutes?: number;
@@ -31,22 +33,16 @@ export type TimelinePage = {
 
 export type TimelineQuery = {
   libraryIDs?: string[];
-  /** Opaque authorization-scoped album predicate; never a response field. */
   albumID?: string;
-  /** Bounded typed Boolean catalog predicate; serialized as opaque `expr`. */
+  /** This folder and everything below it. */
+  folderID?: string;
   expression?: CatalogExpression;
   text?: string;
   q?: string;
   captureAfter?: string;
   captureBefore?: string;
   sort?: CatalogSort;
-  dateBasis?: 'capture' | 'import';
-  direction?: 'newest' | 'oldest';
-  after?: string;
-  before?: string;
   sourceKind?: 'managed' | 'nextcloud_dav' | 'local_readonly';
-  sourceID?: string;
-  folder?: string;
   location?: 'present' | 'absent';
   tagIDs?: string[];
   tagBranchIDs?: string[];
@@ -108,6 +104,82 @@ export type DeepZoomCacheReclaimResult = {
 
 export type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+const listSorts: Record<CatalogSort, string> = {
+  capture_newest: 'taken',
+  capture_oldest: 'taken_oldest',
+  import_newest: 'added',
+  import_oldest: 'added_oldest',
+  filename_ascending: 'name'
+};
+
+const listSources = { managed: 'gallery', nextcloud_dav: 'nextcloud', local_readonly: 'server' };
+
+/** A condition of a selection, as internal/photolist describes it. */
+type Condition = Record<string, unknown>;
+
+const allOf = (conditions: Condition[]): Condition => conditions.length === 1 ? conditions[0]! : { all: conditions };
+
+function timelineConditions(query: TimelineQuery, filter: CatalogFilter): Condition[] {
+  return [
+    ...(query.libraryIDs?.length ? [{ any: query.libraryIDs.map((library) => ({ library })) }] : []),
+    ...(query.albumID ? [{ album: query.albumID }] : []),
+    ...(query.folderID ? [{ folder: query.folderID, subfolders: true }] : []),
+    ...(query.sourceKind ? [{ source: listSources[query.sourceKind] }] : []),
+    ...(query.location ? [{ located: query.location === 'present' }] : []),
+    ...(filter.text ? [{ words: filter.text }] : []),
+    ...(filter.q ? [{ name: filter.q }] : []),
+    ...sharedConditions(filter),
+    ...(filter.analysisTagIDs ?? []).map((tag) => ({ tag, from: 'ai' })),
+    ...(filter.analysisTagBranchIDs ?? []).map((tag) => ({ tag, below: true, from: 'ai' })),
+    ...(filter.favorite ? [{ favourite: 'mine' }] : []),
+    ...(filter.ratingMin ? [{ rating: { min: filter.ratingMin, of: 'mine' } }] : []),
+    ...(filter.libraryFavorite ? [{ favourite: 'library' }] : []),
+    ...(filter.libraryRatingMin ? [{ rating: { min: filter.libraryRatingMin, of: 'library' } }] : []),
+    ...(filter.expression ? [{
+      any: filter.expression.root.anyOf.map((clause) => allOf([
+        ...(clause.filenameTerms ? [{ name: clause.filenameTerms.map((term) => `"${term}"`).join(' ') }] : []),
+        ...sharedConditions(clause)
+      ]))
+    }] : [])
+  ];
+}
+
+function sharedConditions(filter: Pick<CatalogFilter, 'captureAfter' | 'captureBefore' | 'tagIDs' | 'tagBranchIDs'>): Condition[] {
+  // The dates are what a clock showed. Their Z is only how the filter writes them.
+  const from = filter.captureAfter?.replace('Z', '');
+  const before = filter.captureBefore?.replace('Z', '');
+  return [
+    ...(from || before ? [{ taken: { from, before } }] : []),
+    ...(filter.tagIDs ?? []).map((tag) => ({ tag, from: 'people' })),
+    ...(filter.tagBranchIDs ?? []).map((tag) => ({ tag, below: true, from: 'people' }))
+  ];
+}
+
+type ListedPhoto = {
+  id: string;
+  version: string;
+  library: string;
+  name: string;
+  width: number;
+  height: number;
+  taken: string | null;
+  offset: number | null;
+  day_only: boolean;
+  added: string;
+  previews: Previews;
+};
+
+function isPhotoList(value: unknown): value is { photos: ListedPhoto[]; next: string | null } {
+  return isRecord(value) && (value.next === null || typeof value.next === 'string') &&
+    Array.isArray(value.photos) && value.photos.every((photo) =>
+      isRecord(photo) && isUUID(photo.id) && isUUID(photo.version) && isUUID(photo.library) && isSafeFilename(photo.name) &&
+      positiveNumberField(photo, 'width') && positiveNumberField(photo, 'height') &&
+      (photo.taken === null || isCanonicalLocalCameraTimestamp(photo.taken)) &&
+      (photo.offset === null || isCaptureOffsetMinutes(photo.offset)) &&
+      isRFC3339Instant(photo.added) && isRecord(photo.previews)
+    );
+}
+
 export async function getTimeline(
   query: TimelineQuery = {},
   fetcher: Fetcher = fetch,
@@ -135,35 +207,12 @@ export async function getTimeline(
   if (albumID && normalizedFilter.filter.expression) {
     throw new Error('Boolean expression cannot be combined with this catalog context.');
   }
+  const conditions = timelineConditions({ ...query, albumID }, normalizedFilter.filter);
   const parameters = new URLSearchParams();
-  for (const libraryID of query.libraryIDs ?? []) parameters.append('library_id', libraryID);
-  if (albumID) parameters.set('album', albumID);
-  if (normalizedFilter.filter.expression) parameters.set('expr', encodeCatalogExpression(normalizedFilter.filter.expression));
-  if (normalizedFilter.filter.text) parameters.set('text', normalizedFilter.filter.text);
-  if (normalizedFilter.filter.q) parameters.set('q', normalizedFilter.filter.q);
-  if (normalizedFilter.filter.captureAfter) parameters.set('capture_after', normalizedFilter.filter.captureAfter);
-  if (normalizedFilter.filter.captureBefore) parameters.set('capture_before', normalizedFilter.filter.captureBefore);
-  if (normalizedFilter.filter.sort) parameters.set('sort', normalizedFilter.filter.sort);
-  if (normalizedFilter.filter.tagIDs?.length) parameters.set('tag', normalizedFilter.filter.tagIDs.join(','));
-  if (normalizedFilter.filter.tagBranchIDs?.length) parameters.set('tag_branch', normalizedFilter.filter.tagBranchIDs.join(','));
-  if (normalizedFilter.filter.analysisTagIDs?.length) parameters.set('analysis_tag', normalizedFilter.filter.analysisTagIDs.join(','));
-  if (normalizedFilter.filter.analysisTagBranchIDs?.length) parameters.set('analysis_tag_branch', normalizedFilter.filter.analysisTagBranchIDs.join(','));
-  if (normalizedFilter.filter.favorite) parameters.set('favorite', '1');
-  if (normalizedFilter.filter.ratingMin) parameters.set('rating_min', String(normalizedFilter.filter.ratingMin));
-  if (normalizedFilter.filter.libraryFavorite) parameters.set('library_favorite', '1');
-  if (normalizedFilter.filter.libraryRatingMin) parameters.set('library_rating_min', String(normalizedFilter.filter.libraryRatingMin));
-  if (query.dateBasis && query.dateBasis !== 'capture') parameters.set('date_basis', query.dateBasis);
-  if (query.direction && query.direction !== 'newest') parameters.set('direction', query.direction);
-  if (query.after) parameters.set('after', query.after);
-  if (query.before) parameters.set('before', query.before);
-  if (query.sourceKind) parameters.set('source_kind', query.sourceKind);
-  if (query.sourceID) {
-    parameters.set('source_id', query.sourceID);
-    if (query.folder) parameters.set('folder', query.folder);
-  }
-  if (query.location) parameters.set('location', query.location);
+  if (conditions.length) parameters.set('selection', JSON.stringify(allOf(conditions)));
+  if (query.sort) parameters.set('sort', listSorts[query.sort]);
   if (query.limit) parameters.set('limit', String(query.limit));
-  if (query.cursor) parameters.set('cursor', query.cursor);
+  if (query.cursor) parameters.set('after', query.cursor);
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort();
   signal?.addEventListener('abort', abortFromCaller, { once: true });
@@ -171,7 +220,7 @@ export async function getTimeline(
   const timeout = globalThis.setTimeout(() => controller.abort(), 15_000);
   try {
     const suffix = parameters.size ? `?${parameters}` : '';
-    const response = await fetcher(`/api/v1/gallery/timeline${suffix}`, {
+    const response = await fetcher(`/api/v1/photos${suffix}`, {
       headers: {
         Accept: 'application/json'
       },
@@ -180,8 +229,24 @@ export async function getTimeline(
     });
     if (!response.ok) throw apiError(response.status, await response.json().catch(() => undefined));
     const payload: unknown = await response.json();
-    if (!isTimelinePage(payload)) throw new Error('The gallery returned an invalid timeline.');
-    return payload;
+    if (!isPhotoList(payload)) throw new Error('The gallery returned an invalid list of photos.');
+    const byImport = query.sort?.startsWith('import_');
+    return {
+      items: payload.photos.map((photo) => ({
+        asset_id: photo.id,
+        revision_id: photo.version,
+        library_id: photo.library,
+        filename: photo.name,
+        width: photo.width,
+        height: photo.height,
+        ...(photo.taken ? { captured_local: photo.taken, capture_precision: photo.day_only ? 'day' : 'second' } : {}),
+        ...(photo.offset === null ? {} : { capture_offset_minutes: photo.offset }),
+        created_at: photo.added,
+        date_basis: byImport ? 'import' : photo.taken ? 'capture' : 'import_fallback',
+        previews: photo.previews
+      })),
+      ...(payload.next ? { next_cursor: payload.next } : {})
+    };
   } finally {
     globalThis.clearTimeout(timeout);
     signal?.removeEventListener('abort', abortFromCaller);

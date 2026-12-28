@@ -133,9 +133,9 @@ def seed(scope: Scope) -> None:
                 if time.monotonic() >= deadline:
                     raise DevError("The previews of the fixtures were not ready in time.")
                 time.sleep(1)
-        timeline = client.request("/api/v1/gallery/timeline?limit=25")
+        timeline = client.request("/api/v1/photos?sort=added&limit=25")
         fixture_ids = {a["asset_id"] for a in assets}
-        if not fixture_ids.issubset({a["asset_id"] for a in timeline["items"]}):
+        if not fixture_ids.issubset({photo["id"] for photo in timeline["photos"]}):
             raise DevError("Ready fixtures are missing from the authorized Timeline.")
         elapsed = round(time.monotonic() - started, 3)
         summary = {

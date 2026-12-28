@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -287,13 +288,9 @@ func TestNewPhotoGetsItsPreviewsWhileItIsRead(t *testing.T) {
 	if files := f.files(t); len(files) != 2 {
 		t.Fatalf("files of the new photo: %v", files)
 	}
-	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := browser.Timeline(t.Context(), f.UserID, catalog.TimelineOptions{Limit: 10})
-	if err != nil || len(page.Items) != 1 || page.Items[0].Previews.Small == nil || page.Items[0].Previews.Medium == nil {
-		t.Fatalf("timeline = %+v, %v", page, err)
+	page, err := photolist.New(f.pool).Page(t.Context(), f.UserID, photolist.Query{Limit: 10})
+	if err != nil || len(page.Photos) != 1 || page.Photos[0].Previews.Small == nil || page.Photos[0].Previews.Medium == nil {
+		t.Fatalf("list = %+v, %v", page, err)
 	}
 }
 

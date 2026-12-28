@@ -392,9 +392,9 @@ func TestCatalogTextPredicateSurvivesEveryScalarQueryLayout(t *testing.T) {
 			sql   string
 			first int
 		}{
-			{"timeline date", timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 22},
-			{"timeline filename", timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 22},
-			{"timeline filename full", timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 22},
+			{"timeline date", timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 16},
+			{"timeline filename", timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 16},
+			{"timeline filename full", timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 16},
 			{"folder roots", folderFoldersVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15, true), 14},
 			{"folder source", folderFoldersVisibleSourceAssetsSQL(4, 8, 9, filter, 10, 11, false), 10},
 			{"folder entries", folderFoldersVisibleSourceAssetsSQL(9, 13, 14, filter, 15, 16, false), 15},
@@ -447,9 +447,9 @@ func TestAnalysisTagFiltersBindEveryCatalogScalarLayout(t *testing.T) {
 			sql   string
 			first int
 		}{
-			{timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 22},
-			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 22},
-			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 22},
+			{timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter), 16},
+			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, false, filter), 16},
+			{timelineQuerySQLWithFilter(timelineSortFilenameAscending, true, filter), 16},
 			{folderFoldersVisibleSourceAssetsSQL(3, 7, 8, filter, 14, 15, true), 14},
 			{folderFoldersVisibleSourceAssetsSQL(4, 8, 9, filter, 10, 11, false), 10},
 			{folderFoldersVisibleSourceAssetsSQL(9, 13, 14, filter, 15, 16, false), 15},

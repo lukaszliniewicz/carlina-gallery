@@ -4,6 +4,7 @@ package testlibrary_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -26,7 +28,7 @@ import (
 func TestPagesThatRequestsRead(t *testing.T) {
 	library := testlibrary.New(t, 142_000)
 	library.AddVectors(t)
-	// Ben sees the first two libraries, with 129,500 photos.
+	// Ben sees the first two libraries, with 130,000 photos.
 	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
 	page := make([]string, 60)
 	for index := range page {
@@ -43,6 +45,20 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		call func(ctx context.Context, pool *pgxpool.Pool) (int, error)
 		want int
 	}{
+		{"photos, first page", 15000, list(photolist.Query{Limit: 200}), 200},
+		{"photos, a page in the middle", 15000, list(photolist.Query{Limit: 200, Month: "2014-05"}), 200},
+		{"photos without a date", 15000, list(photolist.Query{Limit: 200, Month: "none"}), 200},
+		{"photos, oldest first", 18000, list(photolist.Query{Limit: 200, Sort: "taken_oldest"}), 200},
+		{"photos by name", 18000, list(photolist.Query{Limit: 200, Sort: "name"}), 200},
+		{"photos of an album", 45000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
+		{"photos with a tag or one below it", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
+		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
+		{"photos of a rare camera and four stars", 75000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"camera":"X-T4"},{"rating":{"min":4}}]}`)}), 200},
+		{"photos with a word", 20000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"garden"}`)}), 200},
+		{"photos with a rare name", 600, list(photolist.Query{Limit: 200, Selection: choose(t, `{"name":"dsc01234"}`)}), 5},
+		{"photos of an area", 21000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":{"west":15,"south":50,"east":16,"north":51}}`)}), 200},
+		{"months", 3500, months(photolist.Selection{}), 130_072},
+		{"months with a tag", 4000, months(choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))), 17_762},
 		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			repository, err := sourcemutation.NewRepository(pool, queue(t, pool))
 			if err != nil {
@@ -138,6 +154,35 @@ func TestPagesThatRequestsRead(t *testing.T) {
 				t.Errorf("read %d pages, at most %d are allowed\n%s", pages, request.limit, plans)
 			}
 		})
+	}
+}
+
+type call = func(context.Context, *pgxpool.Pool) (int, error)
+
+func choose(t *testing.T, text string, ids ...any) photolist.Selection {
+	t.Helper()
+	selection, err := photolist.ParseSelection(fmt.Sprintf(text, ids...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selection
+}
+
+func list(query photolist.Query) call {
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		page, err := photolist.New(pool).Page(ctx, testlibrary.ID("person", 2), query)
+		return len(page.Photos), err
+	}
+}
+
+func months(selection photolist.Selection) call {
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		months, err := photolist.New(pool).Months(ctx, testlibrary.ID("person", 2), selection, "")
+		total := months.Undated.Photos
+		for _, month := range months.Months {
+			total += month.Photos
+		}
+		return total, err
 	}
 }
 

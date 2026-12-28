@@ -51,7 +51,7 @@ func TestPlacesResultCreateAndTimelineAreActorBoundAndSafe(t *testing.T) {
 		t.Fatalf("timeline status=%d cache=%q calls=%d body=%s", response.Code, response.Header().Get("Cache-Control"), service.timelineCalls, response.Body.String())
 	}
 	if service.timelineActor.UserID != identityService.session.User.ID || service.timelineActor.SessionID != identityService.session.ID ||
-		service.timelineResultID != authTestUUID(90) || service.timelineOptions.Limit != 7 || service.timelineOptions.Sort != "capture_newest" || service.timelineOptions.Location != "" {
+		service.timelineResultID != authTestUUID(90) || service.timelineOptions.Limit != 7 || service.timelineOptions.Sort != "capture_newest" {
 		t.Fatalf("timeline actor=%+v result=%q options=%+v", service.timelineActor, service.timelineResultID, service.timelineOptions)
 	}
 	if !strings.Contains(response.Body.String(), `"sort":"filename_ascending"`) {

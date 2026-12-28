@@ -38,6 +38,7 @@ type FolderPage struct {
 	Sources     []FolderSource     `json:"sources"`
 	Source      *FolderSource      `json:"source,omitempty"`
 	Path        string             `json:"path"`
+	FolderID    string             `json:"folder_id,omitempty"`
 	Breadcrumbs []FolderBreadcrumb `json:"breadcrumbs"`
 	Entries     []FolderEntry      `json:"entries"`
 	NextCursor  string             `json:"next_cursor,omitempty"`
@@ -145,6 +146,16 @@ func (catalog *BrowserCatalog) Folders(ctx context.Context, userID string, optio
 		return FolderPage{}, err
 	}
 	page.Source = &source
+	// The path begins in the chosen folder.
+	err = transaction.QueryRow(ctx, `
+		SELECT folder.folder_id::text FROM carlina.source_folders AS chosen
+		JOIN carlina.source_folders AS folder ON folder.source_binding_id = chosen.source_binding_id
+		 AND folder.path = CASE WHEN $2 = '/' THEN chosen.path ELSE rtrim(chosen.path, '/') || $2 END
+		WHERE chosen.source_binding_id = $1::uuid AND chosen.parent_id IS NULL`,
+		normalized.SourceID, normalized.Path).Scan(&page.FolderID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return FolderPage{}, fmt.Errorf("find a folder: %w", err)
+	}
 	page.Breadcrumbs = folderBreadcrumbs(normalized.Path)
 	dateScope, err := catalogCursorAuthorityScopeDigestWithExpression(ctx, transaction, userID, []string{source.LibraryID}, normalized.Filter, normalized.Expression)
 	if err != nil {

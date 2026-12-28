@@ -349,13 +349,13 @@ func TestPlacesResultTimelineExplainContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			statement := timelineQuerySQLWithFilterAndLocationResult(options.Sort, false, CatalogFilter{}, locationScope)
-			args := []any{fixture.UserID, options.LibraryIDs, options.DateBasis, nil, nil, "", "", "", "",
+			args := []any{fixture.UserID, options.LibraryIDs, timelineDateBasis(options.Sort),
 				"%", "%", "%", "%", nil, nil, false, 0, nil, "", "", options.Limit + 1, result.ID}
 			plan := explainPlacesResultTimeline(t, ctx, p, statement, args...)
 			if strings.Contains(strings.ToUpper(plan), " OFFSET ") || strings.Contains(plan, "places_result_scope_members_history") || strings.Contains(plan, "cluster") {
 				t.Fatalf("Places %s plan contains an unbounded pagination/history/cluster expansion:\n%s", test.name, plan)
 			}
-			if !strings.Contains(strings.ToUpper(statement), "LIMIT $21") {
+			if !strings.Contains(strings.ToUpper(statement), "LIMIT $15") {
 				t.Fatalf("Places %s SQL lost bounded keyset LIMIT: %s", test.name, statement)
 			}
 		})

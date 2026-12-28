@@ -77,7 +77,7 @@ func TestOldDatesKeepTheClockThatPeopleSaw(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyMigrationsThrough(t.Context(), pool, 138); err != nil {
+	if err := applyMigrationsThrough(t.Context(), pool, 139); err != nil {
 		t.Fatal(err)
 	}
 	if listed, err := photos.Repair(t.Context(), pool); err != nil || listed != 6 {
