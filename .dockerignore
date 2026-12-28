@@ -27,6 +27,7 @@ web/node_modules
 !scripts/
 !scripts/confine.c
 !scripts/faces.c
+!scripts/onnx.h
 !scripts/libraw-capabilities.cpp
 !scripts/pictures.c
 !scripts/jpegli.cpp

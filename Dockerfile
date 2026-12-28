@@ -119,7 +119,7 @@ ADD --checksum=sha256:0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087
   https://media.githubusercontent.com/media/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/face_recognition_sface_2021dec.onnx sface.onnx
 ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 \
   https://raw.githubusercontent.com/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/LICENSE sface-licence
-COPY scripts/faces.c ./
+COPY scripts/onnx.h scripts/faces.c ./
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic faces.c -o carlina-faces \
       -I/usr/include/onnxruntime -lonnxruntime -lm \
     && install -D --strip --target-directory=/out/bin carlina-faces \
