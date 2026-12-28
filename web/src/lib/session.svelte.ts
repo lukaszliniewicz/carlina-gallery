@@ -19,8 +19,15 @@ class Session {
   current = $state.raw<AuthenticatedSession>();
   /** The gallery has signed the person out, so they should learn why they see the sign-in page. */
   expired = $state(false);
+  private opening?: Promise<void>;
+  private leaving?: Promise<void>;
 
-  async open() {
+  /** The page tries again by itself, and somebody can ask for that as well. */
+  open() {
+    return (this.opening ??= this.find().finally(() => (this.opening = undefined)));
+  }
+
+  private async find() {
     try {
       const [config, found] = await Promise.all([getPublicConfig(), getSession()]);
       this.config = config;
@@ -45,7 +52,11 @@ class Session {
     this.expired = true;
   }
 
-  async signOut() {
+  signOut() {
+    return (this.leaving ??= this.end().finally(() => (this.leaving = undefined)));
+  }
+
+  private async end() {
     if (!this.current) return;
     try {
       await logout(this.current.csrf_token);
@@ -64,4 +75,10 @@ class Session {
 }
 
 export const session = new Session();
-whenRefused(() => session.expire());
+whenRefused(() => {
+  const token = session.current?.csrf_token;
+  // Somebody can have signed in again before the answer came.
+  return () => {
+    if (token && session.current?.csrf_token === token) session.expire();
+  };
+});

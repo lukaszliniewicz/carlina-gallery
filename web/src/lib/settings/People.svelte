@@ -12,18 +12,21 @@
   let adding = $state(false);
   let message = $state('');
   let problem = $state('');
+  let latest = 0;
 
   onMount(load);
 
   async function load() {
+    const turn = ++latest;
     try {
       const [{ users }, directory] = await Promise.all([listUsers(), listLibraryDirectory()]);
+      if (turn !== latest) return;
       libraries = directory.libraries;
       // Accounts that are switched off come last.
       people = users.toSorted((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || a.display_name.localeCompare(b.display_name));
       problem = '';
     } catch {
-      problem = t.common.loadProblem;
+      if (turn === latest) problem = t.common.loadProblem;
     }
   }
 
@@ -39,7 +42,7 @@
     <AddPerson {auth} {libraries} onadded={added} oncancel={() => (adding = false)} />
   {:else}
     <div class="actions">
-      <button class="primary-action" type="button" onclick={() => { adding = true; message = ''; }}>{t.people.add}</button>
+      <button class="primary-action" type="button" disabled={!people} onclick={() => { adding = true; message = ''; }}>{t.people.add}</button>
     </div>
   {/if}
   {#if message}<p class="form-message success" role="status">{message}</p>{/if}

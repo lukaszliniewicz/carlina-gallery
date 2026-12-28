@@ -418,11 +418,14 @@ function mutation(method: string, csrfToken: string): RequestInit {
   };
 }
 
-let refused = () => {};
+let sending = () => () => {};
 
-/** Says what happens when the server does not know the session of a request any more. */
-export function whenRefused(action: () => void) {
-  refused = action;
+/**
+ * Says what happens when the server does not know the session of a request any more. `action` is called with every request,
+ * and what it returns when the server refuses that one.
+ */
+export function whenRefused(action: () => () => void) {
+  sending = action;
 }
 
 export async function requestJSON<T = unknown>(
@@ -430,6 +433,7 @@ export async function requestJSON<T = unknown>(
   input: RequestInfo | URL,
   init: RequestInit = {}
 ): Promise<T> {
+  const refused = sending();
   const response = await fetcher(input, {
     credentials: 'same-origin',
     ...init,

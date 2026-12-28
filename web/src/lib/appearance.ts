@@ -11,6 +11,11 @@ export function getAppearance(): Appearance {
 export function setAppearance(appearance: Appearance) {
   if (appearance === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = appearance;
+  // The browser has a colour for its bar as well, one for each appearance.
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((bar, index) => {
+    const own = index ? 'dark' : 'light';
+    bar.media = appearance === 'system' ? `(prefers-color-scheme: ${own})` : appearance === own ? 'all' : 'not all';
+  });
   try {
     if (appearance === 'system') localStorage.removeItem(key);
     else localStorage.setItem(key, appearance);

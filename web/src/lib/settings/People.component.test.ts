@@ -71,6 +71,34 @@ describe('people', () => {
     expect((await access()).value).toBe('viewer');
   });
 
+  it('shows the newest answer after two changes, whatever comes last', async () => {
+    const { server, user } = show();
+    const directory = (precision: string) => ({ libraries: [{
+      library_id: library.library_id, library_key: library.library_key, name: library.library_name,
+      members: [bea, cyril].map(({ id, username, display_name }) => ({ user_id: id, username, display_name, user_state: 'active', role: 'viewer', location_precision: precision, revision: 1 }))
+    }] });
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    server.on('GET /api/v1/admin/libraries', () => promise);
+    await user.selectOptions((await entry('Cyril')).getByLabelText('Access to My photos'), 'May look');
+    await waitFor(() => expect(server.calls('GET /api/v1/admin/libraries')).toHaveLength(2));
+    server.on('GET /api/v1/admin/libraries', directory('hidden'));
+    await user.selectOptions((await entry('Bea')).getByLabelText('Places in My photos'), 'No places');
+    const places = async () => (await entry('Bea')).getByLabelText<HTMLSelectElement>('Places in My photos').value;
+    await waitFor(async () => expect(await places()).toBe('hidden'));
+    resolve(directory('exact'));
+    await new Promise((done) => setTimeout(done));
+    expect(await places()).toBe('hidden');
+  });
+
+  it('adds nobody before it knows the libraries', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    show({ 'GET /api/v1/admin/libraries': () => promise });
+    const add = screen.getByRole<HTMLButtonElement>('button', { name: 'Add a person' });
+    expect(add.disabled).toBe(true);
+    resolve({ libraries: [] });
+    await waitFor(() => expect(add.disabled).toBe(false));
+  });
+
   it('adds a person who can use the library at once', async () => {
     const eve = person(14, 'Eve');
     const { server, user } = show({ 'POST /api/v1/admin/users': status(201, eve), [`PUT ${members}/${eve.id}`]: library });
