@@ -36,6 +36,7 @@ type PhotoLists interface {
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
 	Map(ctx context.Context, userID string, selection photolist.Selection, box photolist.Box, zoom int) (photolist.Map, error)
 	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
+	Files(ctx context.Context, userID, libraryID string, hashes []string) (map[string]string, error)
 }
 
 func registerPhotoRoutes(mux *routes, dependencies Dependencies) {

@@ -68,13 +68,14 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		"POST /api/v1/albums/{albumID}/order":  {`{"photos":["` + photo + `"]}`, `{"photos":["` + gallery.inFolder.AssetID + `"]}`},
 		"DELETE /api/v1/albums/{albumID}":      {},
 		"POST /api/v1/changes/{changeID}/undo": {}, // it is noted beside the change
+		"POST /api/v1/uploads":                 {}, // see TestWhatAProgramUploadsIsInTheLog
 		"POST /api/v1/queue":                   {orderOf("Mine", nil, 2), orderOf("Its", nil, 2)},
 		"PATCH /api/v1/queue/{entryID}":        {`{"state":"paused"}`, `{"state":"running"}`},
 		"POST /api/v1/queue/{entryID}/retry":   {`{}`, `{}`},
 		"DELETE /api/v1/queue/{entryID}":       {},
 		"POST /api/v1/queue/tags":              {`{"name":"kite","as":"ignore"}`, `{"name":"ship","as":"new"}`},
 	}
-	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests",
+	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests", "POST /api/v1/uploads/known",
 		// What a model has seen says itself where it comes from, and the queue counts it.
 		"POST /api/v1/queue/claims", "PATCH /api/v1/queue/claims/{claimID}", "POST /api/v1/queue/claims/{claimID}/results"}
 	for pattern, right := range rights {

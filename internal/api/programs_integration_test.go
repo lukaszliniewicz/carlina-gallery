@@ -25,6 +25,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -34,6 +35,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
 // realGallery is a gallery with a database, in which a manager is signed in and has
@@ -103,6 +105,12 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	check(err)
 	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	check(err)
+	files, err := catalog.New(pool)
+	check(err)
+	ingestor, err := catalog.NewIngestor(files, store)
+	check(err)
+	uploads, err := upload.NewWithOptions(pool, ingestor, upload.Options{})
+	check(err)
 	_, err = pool.Exec(t.Context(), `UPDATE carlina.users SET programs = TRUE WHERE user_id = $1::uuid`, userID)
 	check(err)
 	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: identity.User{ID: userID}}, "Claude", scopes, 90, "test")
@@ -110,7 +118,8 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
 	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
 	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelog.New(pool),
-		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool)}), key
+		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
+		Uploads: uploads, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1 << 20}}}), key
 }
 
 // connect connects another program of the person, and returns its key.

@@ -25,9 +25,11 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
 // injected is the name of a photo that wants to speak to the model itself.
@@ -90,7 +92,8 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
 	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
 		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
-		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com"}}
+		Uploads: &stubUploadService{destinations: []upload.Destination{{Library: "l"}}}, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1024}},
+		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com", BrowserUploadConcurrency: 3}}
 }
 
 // withKey sends a key with every request, as clients do that have it in a header.
@@ -157,7 +160,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdmin}, []string{"download_photos"}},
 		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
-		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "undo_change"}},
+		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "prepare_upload", "undo_change"}},
 		{identity.Scopes, slices.Sorted(maps.Keys(tools))},
 	} {
 		session := connect(t, New(mcpDependencies(test.scopes...)), authTestKey)
@@ -171,7 +174,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			kind := changes
 			switch tool.Name {
 			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list":
-			case "next_photos": // who calls it twice gets twice as many
+			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
 				kind = worksAgain
@@ -250,6 +253,16 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return changeTagList(visit, tagListInput{Library: "l"}) },
 			func() ([]mcp.Content, error) {
 				return changeTagList(visit, tagListInput{Library: "l", Changes: []tagChange{{Tag: "Żaba", Hidden: new(false)}}})
+			},
+		},
+		"prepare_upload": {
+			func() ([]mcp.Content, error) {
+				return prepareUpload(visit, uploadInput{Files: []uploadFile{{Name: "a.jpg", SHA256: strings.Repeat("a", 64)}}})
+			},
+			// The program sends the files itself.
+			func() ([]mcp.Content, error) {
+				asked["POST /api/v1/uploads"], asked["GET /api/v1/uploads/{uploadID}"] = true, true
+				return nil, nil
 			},
 		},
 		"next_photos":    {func() ([]mcp.Content, error) { return nextPhotos(visit, nextInput{Model: "m"}) }},

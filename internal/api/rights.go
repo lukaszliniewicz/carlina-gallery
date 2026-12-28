@@ -67,6 +67,12 @@ var rights = map[string]right{
 	"GET /api/v1/libraries/{libraryID}/taxonomy":           by("change_tag_list", identity.ScopeTagList),
 	"POST /api/v1/libraries/{libraryID}/taxonomy/commands": by("change_tag_list", identity.ScopeTagList),
 
+	// The program sends the files itself.
+	"GET /api/v1/uploads/destinations": by("prepare_upload", identity.ScopeFiles),
+	"POST /api/v1/uploads/known":       by("prepare_upload", identity.ScopeFiles),
+	"POST /api/v1/uploads":             by("prepare_upload", identity.ScopeFiles),
+	"GET /api/v1/uploads/{uploadID}":   by("prepare_upload", identity.ScopeFiles),
+
 	// Describing photos needs nothing else. A program that is only for that sees the
 	// photos of its claims, and how far the entries are for which it works.
 	"POST /api/v1/queue/claims":                   by("next_photos", identity.ScopeDescribe),
@@ -90,9 +96,6 @@ var rights = map[string]right{
 	"GET /api/v1/gallery/assets/{assetID}/deep-zoom/{region}/{size}/0/default.jpg": {closed: notYet},
 	"GET /api/v1/photos/trash/problems":                                            {closed: notYet},
 	"DELETE /api/v1/gallery/assets/{assetID}/deep-zoom/cache":                      {closed: notYet},
-	"GET /api/v1/uploads/destinations":                                             {closed: notYet},
-	"POST /api/v1/uploads":                                                         {closed: notYet},
-	"GET /api/v1/uploads/{uploadID}":                                               {closed: notYet},
 	"POST /api/v1/uploads/{uploadID}/cancel":                                       {closed: notYet},
 	"GET /api/v1/connectors":                                                       {closed: notYet},
 	"POST /api/v1/connectors/nextcloud/{connectorID}/directories":                  {closed: notYet},

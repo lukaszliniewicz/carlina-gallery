@@ -53,6 +53,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		SELECT place_id::text FROM carlina.asset_locations GROUP BY place_id ORDER BY count(*) DESC, place_id LIMIT 1`).Scan(&town); err != nil {
 		t.Fatal(err)
 	}
+	var files []string
+	if err := library.Pool.QueryRow(t.Context(), `SELECT array_agg(sha256::text) FROM carlina.asset_revisions WHERE asset_id = ANY($1::uuid[])`, page).Scan(&files); err != nil {
+		t.Fatal(err)
+	}
 	claim := fillQueue(t, library.Pool, user)
 	fillLog(t, library.Pool, user)
 	library.Tidy(t)
@@ -207,6 +211,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			page, err := changelog.New(pool).Page(ctx, changelog.Actor{UserID: user}, "")
 			return len(page.Changes) + len(page.Changes[0].Names), err
 		}, 51},
+		{"photos of 60 files", 4000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			found, err := photolist.New(pool).Files(ctx, user, testlibrary.ID("library", 1), files)
+			return len(found), err
+		}, 56},
 		{"a tag that becomes a part of another", 40000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			repository, err := tags.NewRepository(pool)
 			if err != nil {
