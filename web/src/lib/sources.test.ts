@@ -11,10 +11,10 @@ import {
   createSourceSelectionPolicy,
   getSourceSelectionState,
   listConfiguredLocalRoots,
-  listSourceObjects,
+  listFailedPhotos,
   previewSourceSelection,
   removeSource,
-  requestSourceMaterialization,
+  retryFailedPhotos,
   scanSource,
   sourcePermissions,
   type SourceSelectionDefinition
@@ -250,10 +250,7 @@ describe('source API client', () => {
       membershipRole: 'owner'
     });
     expect(localOwnerAdmin).toMatchObject({
-      canBrowse: true,
-      canCreate: true,
       canManageSelection: true,
-      canMaterialize: true,
       canRevoke: true,
       canScan: true
     });
@@ -263,7 +260,6 @@ describe('source API client', () => {
       systemRole: 'admin',
       membershipRole: 'manager'
     });
-    expect(localManagerAdmin.canCreate).toBe(true);
     expect(localManagerAdmin.canRevoke).toBe(true);
 
     const localManagerUser = sourcePermissions({
@@ -272,9 +268,7 @@ describe('source API client', () => {
       membershipRole: 'manager'
     });
     expect(localManagerUser).toMatchObject({
-      canCreate: false,
       canManageSelection: true,
-      canMaterialize: true,
       canRevoke: false,
       canScan: true
     });
@@ -285,10 +279,7 @@ describe('source API client', () => {
       membershipRole: 'contributor'
     });
     expect(localContributorAdmin).toMatchObject({
-      canBrowse: true,
-      canCreate: false,
       canManageSelection: false,
-      canMaterialize: true,
       canRevoke: false,
       canScan: true
     });
@@ -299,10 +290,7 @@ describe('source API client', () => {
       membershipRole: 'viewer'
     });
     expect(localViewerAdmin).toMatchObject({
-      canBrowse: true,
-      canCreate: false,
       canManageSelection: false,
-      canMaterialize: false,
       canRevoke: false,
       canScan: false
     });
@@ -313,11 +301,9 @@ describe('source API client', () => {
       membershipRole: 'owner'
     });
     expect(localOwnerUser).toMatchObject({
-      canCreate: false,
       canManageSelection: true,
       canRevoke: false,
       canScan: true,
-      canMaterialize: true
     });
 
     const davContributor = sourcePermissions({
@@ -327,10 +313,7 @@ describe('source API client', () => {
       connectorOwned: true
     });
     expect(davContributor).toMatchObject({
-      canBrowse: true,
-      canCreate: true,
       canManageSelection: false,
-      canMaterialize: true,
       canRevoke: true,
       canScan: true
     });
@@ -342,42 +325,25 @@ describe('source API client', () => {
       connectorOwned: false
     });
     expect(davOwnerWithoutConnector).toMatchObject({
-      canBrowse: false,
-      canCreate: true,
       canManageSelection: false,
-      canMaterialize: false,
       canRevoke: false,
       canScan: false
     });
   });
 
-  it('bounds object listing through an encoded query', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify({ objects: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
+  it('asks for failed photos and for another try', async () => {
+    const fetcher: Fetcher = vi.fn(async (input) =>
+      String(input).endsWith('/failed')
+        ? new Response(JSON.stringify({ failed: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        : new Response(null, { status: 204 })
     );
-    await listSourceObjects('source/id', 25, fetcher);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toBe(
-      '/api/v1/sources/source%2Fid/objects?limit=25'
-    );
-  });
-
-  it('encodes materialization identities and protects the request with CSRF', async () => {
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify({ materialization: {}, created: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    await requestSourceMaterialization('source/id', 'object/id', 'csrf-cache', fetcher);
-    const [requestURL, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(requestURL)).toBe(
-      '/api/v1/sources/source%2Fid/objects/object%2Fid/materializations'
-    );
-    expect(init?.method).toBe('POST');
-    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-cache');
+    await expect(listFailedPhotos('source/id', fetcher)).resolves.toEqual({ failed: [] });
+    await retryFailedPhotos('source/id', 'csrf', fetcher);
+    const [failed, retry] = vi.mocked(fetcher).mock.calls;
+    expect(String(failed[0])).toBe('/api/v1/sources/source%2Fid/failed');
+    expect(String(retry[0])).toBe('/api/v1/sources/source%2Fid/retry');
+    expect(retry[1]?.method).toBe('POST');
+    expect((retry[1]?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf');
   });
 
   it('uses encoded source and policy identifiers for selection state and mutations', async () => {
@@ -396,7 +362,6 @@ describe('source API client', () => {
     const state = {
       grant_id: 'source/id',
       source_binding_id: 'source/id',
-      state: 'active',
       selection_generation: 2,
       active_policy: policy,
       policies: [policy],

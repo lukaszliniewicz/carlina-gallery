@@ -79,7 +79,7 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan source binding: %w", scanErr)
 		}
-		if binding.createdBy != session.User.ID {
+		if binding.Yours = binding.createdBy == session.User.ID; !binding.Yours {
 			binding.Status.Skipped = nil
 		}
 		bindings = append(bindings, binding)
@@ -1547,7 +1547,7 @@ const bindingSelect = `
 		COALESCE(source_grant.connector_account_id::text, ''),
 		COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
 		binding.library_id::text, library.library_key, library.name,
-		binding.root_reference, binding.state, binding.authority_revision,
+		COALESCE(binding.local_root_path, binding.root_reference), binding.root_reference, binding.state, binding.authority_revision,
 		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
 		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
 		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text
@@ -1579,7 +1579,7 @@ func scanBinding(row rowScanner) (Binding, error) {
 	if err := row.Scan(&binding.ID, &binding.Kind, &binding.ConnectorAccountID,
 		&binding.ConnectorDisplayName, &binding.ConnectorLoginName,
 		&binding.LibraryID, &binding.LibraryKey, &binding.LibraryName,
-		&binding.RootReference, &binding.State, &binding.AuthorityRevision,
+		&binding.RootPath, &binding.RootReference, &binding.State, &binding.AuthorityRevision,
 		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
 		&unavailableSince, &unavailableReason,
 		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy); err != nil {
@@ -1587,9 +1587,6 @@ func scanBinding(row rowScanner) (Binding, error) {
 	}
 	binding.SourceBindingID = binding.ID
 	binding.Revision = binding.AuthorityRevision
-	if binding.Kind == "nextcloud_dav" {
-		binding.RootPath = binding.RootReference
-	}
 	if foldersLeft != nil {
 		binding.Status.Checking = &Checking{FoldersLeft: *foldersLeft}
 	}
