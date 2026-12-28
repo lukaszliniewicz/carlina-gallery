@@ -62,7 +62,11 @@ export const en = {
     trashHelp: 'You can restore these photos. The latest deletion comes first.',
     trashNextcloud: 'Nextcloud empties its own trash after a while, usually after 30 days. The gallery cannot bring back what is gone there.',
     problem: 'The photos could not be loaded. The gallery tries again by itself.',
-    noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.'
+    noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.',
+    unprepared: (photos: number) =>
+      photos === 1
+        ? 'One photo is not ready for this kind of search yet, so it may be missing here.'
+        : `${count(photos)} are not ready for this kind of search yet, so some may be missing here.`
   },
 
   /** What makes a new gallery better, offered above the photos one after the other */

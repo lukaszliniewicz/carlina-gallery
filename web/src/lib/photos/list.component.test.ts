@@ -89,9 +89,10 @@ describe('list of photos', () => {
 
   it('has no months when the best ones come first, and asks only once', async () => {
     const list = new PhotoList({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning' });
-    server.on('GET /api/v1/photos', { photos: library['2026-08'].toReversed(), next: null });
+    server.on('GET /api/v1/photos', { photos: library['2026-08'].toReversed(), next: null, unprepared: 12 });
     await list.refresh();
     expect(list.total).toBe(5);
+    expect(list.unprepared).toBe(12);
     expect(list.photosOf(list.blocks[0])!.map(({ id }) => id)).toEqual(library['2026-08'].toReversed().map(({ id }) => id));
     expect(list.around(library['2026-08'][4].id, 2)!.after).toHaveLength(2);
     list.want(list.blocks);

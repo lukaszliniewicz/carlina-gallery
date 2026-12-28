@@ -1,6 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { APIError } from '../auth';
-import { monthOf, months, photosOfMonth, undated, whole, type Month, type Photo, type Question } from './api';
+import { bestPhotos, monthOf, months, photosOfMonth, undated, whole, type Month, type Photo, type Question } from './api';
 import { applied, type Change } from './changes';
 import { proportion } from './wall';
 
@@ -46,6 +46,8 @@ export class PhotoList {
   months = $state.raw<Month[]>();
   /** The last question got no answer. */
   problem = $state<'' | 'load' | 'meaning'>('');
+  /** Photos that search by meaning does not know yet. */
+  unprepared = $state(0);
   readonly blocks = $derived.by(() => blocksOf(this.months ?? [], this.question.oldestFirst));
   readonly total = $derived((this.months ?? []).reduce((total, { photos }) => total + photos, 0));
 
@@ -97,7 +99,8 @@ export class PhotoList {
 
   /** The photos that fit best come in one answer, which also says how many there are. */
   private async best() {
-    const photos = await photosOfMonth(this.question, whole);
+    const { photos, unprepared } = await bestPhotos(this.question);
+    this.unprepared = unprepared;
     this.loaded.set(whole, photos);
     const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
     this.months = photos.length ? [{ month: whole, photos: photos.length, days: 1, width }] : [];

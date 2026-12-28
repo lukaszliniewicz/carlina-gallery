@@ -60,7 +60,8 @@ export const pl: Text = {
     trashHelp: 'Te zdjęcia można przywrócić. Ostatnio usunięte są na początku.',
     trashNextcloud: 'Nextcloud po pewnym czasie sam opróżnia swój kosz, zwykle po 30 dniach. Tego, co stamtąd zniknie, galeria nie może przywrócić.',
     problem: 'Nie udało się wczytać zdjęć. Galeria sama próbuje ponownie.',
-    noMeaning: 'Galeria nie może teraz szukać zdjęć po tym, co przedstawiają. Sama próbuje ponownie.'
+    noMeaning: 'Galeria nie może teraz szukać zdjęć po tym, co przedstawiają. Sama próbuje ponownie.',
+    unprepared: (photos) => `Zdjęcia, które nie są jeszcze gotowe do takiego szukania: ${number(photos)}. Czegoś może tu więc brakować.`
   },
 
   steps: {

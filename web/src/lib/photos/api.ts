@@ -79,16 +79,25 @@ export async function months(question: Question, signal?: AbortSignal): Promise<
 }
 
 export async function photosOfMonth(question: Question, month: string, signal?: AbortSignal): Promise<Photo[]> {
+  return (await allPages(question, month, signal)).photos;
+}
+
+/** Also says how many more photos the model for search by meaning does not know yet. */
+export const bestPhotos = (question: Question) => allPages(question, whole);
+
+async function allPages(question: Question, month: string, signal?: AbortSignal) {
   const photos: Photo[] = [];
+  let unprepared = 0;
   let after = '';
   do {
-    const page = await ask<{ photos: Photo[]; next: string | null }>(
+    const page = await ask<{ photos: Photo[]; next: string | null; unprepared?: number }>(
       address('/api/v1/photos', question, { ...(month === whole ? {} : { month }), limit: '500', ...(after ? { after } : {}) }), { signal }
     );
     photos.push(...page.photos);
+    unprepared += page.unprepared ?? 0;
     after = page.next ?? '';
   } while (after);
-  return question.oldestFirst ? photos.reverse() : photos;
+  return { photos: question.oldestFirst ? photos.reverse() : photos, unprepared };
 }
 
 /** The model that has looked at a photo, and when. `corrected` means that a person has said what is shown. */

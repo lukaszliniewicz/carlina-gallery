@@ -339,6 +339,29 @@ func TestSearchByMeaningSaysWhyItCannotAnswer(t *testing.T) {
 		t.Errorf("all but none: %+v, %v", everything, err)
 	}
 
+	best := func(selected string) photolist.Page {
+		t.Helper()
+		page, err := repository.Page(t.Context(), viewer, photolist.Query{Selection: selection(t, selected), Sort: "meaning", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	if page := best(`{"meaning":"boats"}`); len(page.Photos) != 1 || page.Unprepared != 0 {
+		t.Errorf("all photos are prepared: %+v", page)
+	}
+	gallery.AddPhoto(t, testsupport.Original{Name: "new.jpg"})
+	unreadable := gallery.AddPhoto(t, testsupport.Original{Name: "unreadable.jpg"})
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.photo_vectors (revision_id, space_id, failure, attempts, retry_at)
+		SELECT $1::uuid, search_space_id, 'unreadable', 1, clock_timestamp() FROM carlina.installation`, unreadable.RevisionID)
+	if page := best(`{"meaning":"boats"}`); len(page.Photos) != 1 || page.Unprepared != 1 {
+		t.Errorf("one photo is new, and one cannot be read: %+v", page)
+	}
+	if page := best(`{"all":[{"meaning":"boats"},{"name":"boat"}]}`); len(page.Photos) != 1 || page.Unprepared != 0 {
+		t.Errorf("the new photo has another name: %+v", page)
+	}
+
 	testsupport.Exec(t, pool, `UPDATE carlina.library_search SET enabled = FALSE`)
 	unavailable("search is off", repository, "switched off", text)
 	unavailable("search is off, like a photo", repository, "switched off", `{"like":"`+photo.AssetID+`"}`)
