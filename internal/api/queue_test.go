@@ -22,6 +22,11 @@ import (
 type stubQueue struct {
 	err  error
 	last string
+	// batches are for programs, one after the other, and outcomes for what they hand in.
+	batches  []queue.Batch
+	outcomes []queue.Outcome
+	// model is that of every claim. Without one, nobody knows the claim any more.
+	model string
 }
 
 func (stub *stubQueue) did(format string, arguments ...any) error {
@@ -75,6 +80,37 @@ func (stub *stubQueue) TryAgain(_ context.Context, provider string) error {
 
 func (stub *stubQueue) Decide(_ context.Context, _ queue.Actor, decision queue.Decision) error {
 	return stub.did("decide %+v", decision)
+}
+
+func (stub *stubQueue) Next(_ context.Context, worker queue.Worker, wanted queue.Wanted) (queue.Batch, error) {
+	batch := queue.Batch{Photos: []queue.Task{}}
+	if len(stub.batches) > 0 {
+		batch, stub.batches = stub.batches[0], stub.batches[1:]
+	}
+	return batch, stub.did("next %q for %s, %d for %d minutes", wanted.Entry, worker.Model, wanted.Photos, wanted.Minutes)
+}
+
+func (stub *stubQueue) Claimed(context.Context, queue.Worker, string) (entry, model string, err error) {
+	if stub.model == "" {
+		return "", "", stub.err
+	}
+	return "1", stub.model, stub.err
+}
+
+func (stub *stubQueue) HandIn(_ context.Context, _ queue.Worker, claim string, answers []queue.Answer) ([]queue.Outcome, error) {
+	text, err := json.Marshal(answers)
+	if err != nil {
+		return nil, err
+	}
+	return stub.outcomes, stub.did("hand in %s %s", claim, text)
+}
+
+func (stub *stubQueue) Keep(_ context.Context, _ queue.Worker, claim string, minutes int) (int, error) {
+	return 8, stub.did("keep %s %d", claim, minutes)
+}
+
+func (stub *stubQueue) GiveBack(_ context.Context, _ queue.Worker, claim string, minutes int, numbers ...int) error {
+	return stub.did("give back %s %v for %d", claim, numbers, minutes)
 }
 
 func askQueue(t *testing.T, stub *stubQueue, person *stubIdentityService, method, address, body string, csrf bool) *httptest.ResponseRecorder {

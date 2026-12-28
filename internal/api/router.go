@@ -141,6 +141,7 @@ func register(dependencies Dependencies) *routes {
 	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
 	registerQueueRoutes(mux, dependencies)
+	registerQueueWorkRoutes(mux, dependencies)
 	registerChangeRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)

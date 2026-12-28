@@ -86,8 +86,10 @@ func (*wholeGallery) OpenPreview(_ context.Context, _, id string) (catalog.Deliv
 }
 
 func mcpDependencies(scopes ...identity.Scope) Dependencies {
-	return Dependencies{Identity: programStub(identity.SystemRoleUser, scopes...), Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
-		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{},
+	person := programStub(identity.SystemRoleUser, scopes...)
+	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
+	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
+		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com"}}
 }
 
@@ -146,7 +148,9 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		scopes []identity.Scope
 		tools  []string
 	}{
-		{[]identity.Scope{identity.ScopeDescribe}, nil},
+		{[]identity.Scope{identity.ScopeTagList}, nil},
+		{[]identity.Scope{identity.ScopeDescribe}, []string{"keep_photos", "next_photos", "queue_status", "submit_results"}},
+		{[]identity.Scope{identity.ScopeQueue}, []string{"change_queue", "queue_photos", "queue_status"}},
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
 		{[]identity.Scope{identity.ScopePictures}, []string{"view_photos"}},
 		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdmin}, []string{"download_photos"}},
@@ -163,8 +167,18 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		var names []string
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
-			if tool.Annotations.ReadOnlyHint == slices.Contains([]string{"change_album", "change_photos", "undo_change"}, tool.Name) {
-				t.Errorf("%s does not say whether it changes something", tool.Name)
+			kind := changes
+			switch tool.Name {
+			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue":
+			case "next_photos": // who calls it twice gets twice as many
+				kind = works
+			case "submit_results", "keep_photos":
+				kind = worksAgain
+			default:
+				kind = looks
+			}
+			if !reflect.DeepEqual(*tool.Annotations, kind) {
+				t.Errorf("%s says %+v about what it does", tool.Name, tool.Annotations)
 			}
 			if schema, _ := json.Marshal(tool.InputSchema); bytes.Contains(schema, []byte(`"null"`)) {
 				t.Errorf("%s has a schema that not every client understands: %s", tool.Name, schema)
@@ -230,6 +244,22 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Name: new("Sea")}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Photos: photo}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Delete: true}) },
+		},
+		"next_photos":    {func() ([]mcp.Content, error) { return nextPhotos(visit, nextInput{Model: "m"}) }},
+		"submit_results": {func() ([]mcp.Content, error) { return submitResults(visit, submitInput{Claim: "c"}) }},
+		"keep_photos":    {func() ([]mcp.Content, error) { return keepPhotos(visit, keepInput{Claim: "c"}) }},
+		"queue_status":   {func() ([]mcp.Content, error) { return queueStatus(visit, struct{}{}) }},
+		"queue_photos": {func() ([]mcp.Content, error) {
+			return queuePhotos(visit, queueInput{Name: "Sea", Selection: selection{}, Language: "en"})
+		}},
+		"change_queue": {
+			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{}) },
+			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Tag: "kite", As: "ignore"}) },
+			func() ([]mcp.Content, error) {
+				return changeEntry(visit, queueChangeInput{Entry: "1", GoOn: true, Retry: true})
+			},
+			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Show: "done"}) },
+			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Remove: true}) },
 		},
 	} {
 		clear(asked)

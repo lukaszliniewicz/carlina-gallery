@@ -57,13 +57,24 @@ func gate(dependencies Dependencies, pattern string, next http.HandlerFunc) http
 // requireScope is always content with a browser. For a program, one of the scopes
 // is enough.
 func requireScope(writer http.ResponseWriter, request *http.Request, session identity.Session, scopes ...identity.Scope) bool {
-	if session.Program == nil || slices.ContainsFunc(scopes, func(scope identity.Scope) bool {
-		return slices.Contains(session.Program.Scopes, scope)
-	}) {
+	if isFor(session, scopes...) {
 		return true
 	}
-	writeError(writer, request, http.StatusForbidden, "scope_missing", fmt.Sprintf("the key of this program is not for this, it would need %q", scopes))
+	writeError(writer, request, http.StatusForbidden, "scope_missing", missingScopes(scopes).Error())
 	return false
+}
+
+func isFor(session identity.Session, scopes ...identity.Scope) bool {
+	return session.Program == nil || slices.ContainsFunc(scopes, func(scope identity.Scope) bool {
+		return slices.Contains(session.Program.Scopes, scope)
+	})
+}
+
+// missingScopes is the answer to a program with a key that is for something else.
+type missingScopes []identity.Scope
+
+func (scopes missingScopes) Error() string {
+	return fmt.Sprintf("the key of this program is not for this, it would need %q", []identity.Scope(scopes))
 }
 
 // programKey returns the key that a program sends. A request with one never uses

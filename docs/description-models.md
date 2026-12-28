@@ -29,6 +29,20 @@ A model that you run or rent yourself has some more settings:
   `{"chat_template_kwargs": {"enable_thinking": false}}` switches that off. An answer has up
   to 4096 tokens, unless you set `max_tokens` or `max_completion_tokens` here.
 
+## With a program that you have already
+
+A program with a model of its own can do the work as well, for example opencode, Claude Code
+or Codex. The gallery needs no provider for that, and the photos go to the model of the
+program. An administrator allows it for an account under **People**. Its owner then connects
+the program under **Connected programs** and chooses **Describe photos**. In the queue, choose
+**A connected program**, and tell the program:
+
+> Describe photos from the queue of the gallery until it is empty.
+
+Several programs can work at the same time, and none gets the photos of another. If one
+stops, its photos are free for others after half an hour. A program with this choice sees
+only the photos that it is given. It cannot search, look at others or change anything else.
+
 ## What the model gets
 
 For each photo, the model gets a smaller copy, what the entry in the queue asks for, and the

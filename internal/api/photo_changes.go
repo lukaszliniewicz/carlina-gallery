@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,7 +106,7 @@ func programMayChange(writer http.ResponseWriter, request *http.Request, session
 			fmt.Sprintf("a program changes at most %d photos at a time, so that it can be taken back. Divide the selection, for example by year, and change one part after the other", photochanges.MaximumUndo))
 		return false
 	}
-	if !slices.Contains(session.Program.Scopes, identity.ScopeTagList) {
+	if !isFor(session, identity.ScopeTagList) {
 		change.KnownTagsOnly()
 	}
 	return true

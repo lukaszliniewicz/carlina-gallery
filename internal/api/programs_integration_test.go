@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,11 +22,13 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -43,6 +46,8 @@ type realGallery struct {
 	key           string
 	own, inFolder testsupport.Photo
 	previews      []string
+	// folder has the files of the gallery.
+	folder string
 }
 
 func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
@@ -53,7 +58,7 @@ func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
 	}
 	t.Cleanup(pool.Close)
 	folder := t.TempDir()
-	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool}
+	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, folder: folder}
 	gallery.own = gallery.AddPhoto(t, testsupport.Original{Name: "own.jpg", ObjectKey: "originals/own.jpg", Bytes: 8, Width: 60, Height: 40})
 	if err := errors.Join(os.MkdirAll(filepath.Join(folder, "originals"), 0o750),
 		os.WriteFile(filepath.Join(folder, "originals", "own.jpg"), []byte("original"), 0o600)); err != nil {
@@ -103,8 +108,24 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: identity.User{ID: userID}}, "Claude", scopes, 90, "test")
 	check(err)
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
+	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
 	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelog.New(pool),
-		PhotoChanges: photochanges.New(pool, lists, moves, tagRepository, logger)}), key
+		PhotoChanges: changes, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool)}), key
+}
+
+// connect connects another program of the person, and returns its key.
+func (gallery *realGallery) connect(t testing.TB, name string, scopes ...identity.Scope) (id, key string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes, "days": 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connected struct{ ID, Key string }
+	response := gallery.send("", http.MethodPost, "/api/v1/account/programs", string(body))
+	if err := json.Unmarshal(response.Body.Bytes(), &connected); err != nil || connected.Key == "" {
+		t.Fatalf("connect: %d %s", response.Code, response.Body)
+	}
+	return connected.ID, connected.Key
 }
 
 // answers asks the same as a browser and as a program.
