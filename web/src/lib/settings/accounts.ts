@@ -1,5 +1,5 @@
 import { ask } from '../request';
-import { t } from '../text';
+import { language, t } from '../text';
 
 /** A browser in which this person is signed in. */
 export type Device = {
@@ -21,9 +21,9 @@ export const switchOn = (person: string) =>
 export const allowPrograms = (person: string, allowed: boolean) =>
   ask(`/api/v1/admin/users/${encodeURIComponent(person)}/programs`, { method: 'PUT', body: { allowed } });
 
-/** Only this person sees what is in it, until others get access. */
+/** Only this person sees what is in it, until others get access. Its first tags are in the language of the page. */
 export const createLibrary = (name: string, owner: string) =>
-  ask('/api/v1/admin/libraries', { method: 'POST', body: { name, owner_id: owner } });
+  ask('/api/v1/admin/libraries', { method: 'POST', body: { name, owner_id: owner, language } });
 export const renameLibrary = (library: string, name: string) =>
   ask(`/api/v1/libraries/${encodeURIComponent(library)}/name`, { method: 'PUT', body: { name } });
 

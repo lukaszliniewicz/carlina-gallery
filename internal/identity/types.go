@@ -101,14 +101,17 @@ type AdministrationService interface {
 	ListLibraryDirectory(context.Context, string) ([]LibraryDirectory, error)
 	SetMembership(ctx context.Context, session Session, libraryID, userID string, input SetMembershipInput, requestID string) (Membership, error)
 	RevokeMembership(ctx context.Context, session Session, libraryID, userID, requestID string) error
-	CreateLibrary(ctx context.Context, session Session, name, ownerID, requestID string) (id string, err error)
+	CreateLibrary(ctx context.Context, session Session, library NewLibrary, ownerID, requestID string) (id string, err error)
 	RenameLibrary(ctx context.Context, session Session, libraryID, name, requestID string) error
 }
 
-// CreateInitialLibraryInput holds what the browser may choose. The key and the
-// stores come from the configuration.
-type CreateInitialLibraryInput struct {
-	Name string
+// NewLibrary holds what somebody may choose. The key and the stores come from the
+// configuration.
+type NewLibrary struct {
+	Name string `json:"name"`
+	// Language is that of the tags with which the library begins, such as "pl". Without
+	// one, they are in English.
+	Language string `json:"language"`
 }
 
 // OnboardingLibraryResult returns the member-visible result of creating the
@@ -120,7 +123,7 @@ type OnboardingLibraryResult struct {
 
 // OnboardingService creates the first library.
 type OnboardingService interface {
-	CreateInitialLibrary(context.Context, Session, CreateInitialLibraryInput, string) (OnboardingLibraryResult, error)
+	CreateInitialLibrary(context.Context, Session, NewLibrary, string) (OnboardingLibraryResult, error)
 }
 
 // Session is a validated session of a browser or of a program. CSRFHash is kept

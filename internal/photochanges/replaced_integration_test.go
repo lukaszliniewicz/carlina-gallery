@@ -23,13 +23,13 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		return testsupport.Original{Name: "photo.jpg", ObjectKey: "originals/" + letter, SHA256: strings.Repeat(letter, 64)}
 	}
 	photo := f.AddPhoto(t, original("a"))
-	travel := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'travel'`)
+	travel := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Travel'`)
 	holiday, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []string{
-		`{"add_tags":["travel"]}`, `{"favourite":true}`, `{"rating":4}`, `{"add_to_album":"` + holiday + `"}`,
+		`{"add_tags":["Travel"]}`, `{"favourite":true}`, `{"rating":4}`, `{"add_to_album":"` + holiday + `"}`,
 		`{"taken":{"at":"1999-08-11T12:35:00","offset":120}}`, `{"location":{"latitude":48.5,"longitude":9.25}}`, `{"caption":"Boats on the lakeshore"}`,
 		`{"text":"Fish market"}`, `{"landmarks":["Lighthouse"]}`,
 	} {

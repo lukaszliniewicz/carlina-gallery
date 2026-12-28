@@ -508,6 +508,7 @@ func megabytes(number int64) int64 {
 type libraryInput struct {
 	Library   string `json:"library,omitempty" jsonschema:"ID, if there are several"`
 	New       string `json:"new,omitempty" jsonschema:"name of a new library"`
+	Language  string `json:"language,omitempty" jsonschema:"of the tags with which the new library begins: en or pl"`
 	Owner     string `json:"owner,omitempty" jsonschema:"ID of the person who gets the new library. Without it, this person"`
 	Name      string `json:"name,omitempty" jsonschema:"another name for the library"`
 	TimeZone  string `json:"time_zone,omitempty" jsonschema:"such as Europe/Warsaw, for photos that do not say it"`
@@ -566,7 +567,9 @@ func (visit *visit) addLibrary(input libraryInput) ([]mcp.Content, error) {
 	var made struct {
 		ID string `json:"library_id"`
 	}
-	if err := visit.ask(http.MethodPost, "/api/v1/admin/libraries", map[string]string{"name": input.New, "owner_id": cmp.Or(input.Owner, visit.session().User.ID)}, &made); err != nil {
+	if err := visit.ask(http.MethodPost, "/api/v1/admin/libraries", map[string]string{
+		"name": input.New, "language": input.Language, "owner_id": cmp.Or(input.Owner, visit.session().User.ID),
+	}, &made); err != nil {
 		return nil, err
 	}
 	return saying("The library has the ID %s. Libraries cannot be deleted.", made.ID), nil

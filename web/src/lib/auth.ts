@@ -1,3 +1,5 @@
+import { language } from './text';
+
 export type SystemRole = 'user' | 'admin';
 export type UserState = 'active' | 'disabled';
 
@@ -162,7 +164,7 @@ export async function createInitialLibrary(
 ): Promise<CreateInitialLibraryResult> {
   return requestJSON<CreateInitialLibraryResult>(fetcher, '/api/v1/onboarding/library', {
     ...mutation('POST', csrfToken),
-    body: JSON.stringify({ name })
+    body: JSON.stringify({ name, language })
   });
 }
 

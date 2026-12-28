@@ -19,9 +19,9 @@ const (
 // its active owner membership. Only an exact replay by the same current admin
 // is accepted after creation; another library or a changed topology conflicts.
 func (repository *Repository) CreateInitialLibrary(ctx context.Context, session Session,
-	input CreateInitialLibraryInput, requestID string,
+	library NewLibrary, requestID string,
 ) (OnboardingLibraryResult, error) {
-	name, err := normalizeInitialLibraryName(input.Name)
+	library, err := library.checked()
 	if err != nil {
 		return OnboardingLibraryResult{}, err
 	}
@@ -30,7 +30,7 @@ func (repository *Repository) CreateInitialLibrary(ctx context.Context, session 
 	}
 
 	result, err := database.Retry(ctx, func() (OnboardingLibraryResult, error) {
-		return repository.createInitialLibraryOnce(ctx, session, name, requestID)
+		return repository.createInitialLibraryOnce(ctx, session, library, requestID)
 	})
 	if database.IsTransactionConflict(err) {
 		return OnboardingLibraryResult{}, ErrOnboardingUnavailable
@@ -39,7 +39,7 @@ func (repository *Repository) CreateInitialLibrary(ctx context.Context, session 
 }
 
 func (repository *Repository) createInitialLibraryOnce(ctx context.Context, session Session,
-	name, requestID string,
+	library NewLibrary, requestID string,
 ) (OnboardingLibraryResult, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
@@ -61,7 +61,7 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 		return OnboardingLibraryResult{}, err
 	}
 	if len(libraries) == 1 {
-		membership, replayErr := repository.exactInitialLibraryReplay(ctx, transaction, session.User.ID, name, libraries[0])
+		membership, replayErr := repository.exactInitialLibraryReplay(ctx, transaction, session.User.ID, library.Name, libraries[0])
 		if replayErr != nil {
 			return OnboardingLibraryResult{}, replayErr
 		}
@@ -85,10 +85,10 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 	var libraryID string
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.libraries (
-			library_key, name, original_store_id, preview_store_id
+			library_key, name, original_store_id, preview_store_id, language
 		)
-		VALUES ($1, $2, $3::uuid, $4::uuid)
-		RETURNING library_id::text`, initialLibraryKey, name, originalStoreID, previewStoreID).Scan(&libraryID); err != nil {
+		VALUES ($1, $2, $3::uuid, $4::uuid, $5)
+		RETURNING library_id::text`, initialLibraryKey, library.Name, originalStoreID, previewStoreID, library.Language).Scan(&libraryID); err != nil {
 		return OnboardingLibraryResult{}, fmt.Errorf("create initial library: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
@@ -108,7 +108,7 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 		return OnboardingLibraryResult{}, fmt.Errorf("commit initial-library creation: %w", err)
 	}
 	return OnboardingLibraryResult{Membership: Membership{
-		LibraryID: libraryID, LibraryKey: initialLibraryKey, LibraryName: name,
+		LibraryID: libraryID, LibraryKey: initialLibraryKey, LibraryName: library.Name,
 		Role: MembershipRoleOwner, LocationPrecision: LocationExact, Revision: 1,
 	}, Created: true}, nil
 }
@@ -257,6 +257,23 @@ func onboardingStoreKeyValid(key string) bool {
 		return false
 	}
 	return true
+}
+
+// checked returns the library as it is stored. The database knows the languages, too.
+func (library NewLibrary) checked() (NewLibrary, error) {
+	name, err := normalizeInitialLibraryName(library.Name)
+	if err != nil {
+		return NewLibrary{}, err
+	}
+	switch library.Language {
+	case "":
+		library.Language = "en"
+	case "en", "pl":
+	default:
+		return NewLibrary{}, fmt.Errorf(`%w: the tags of a new library can be in "en" or "pl"`, ErrInvalidInput)
+	}
+	library.Name = name
+	return library, nil
 }
 
 func normalizeInitialLibraryName(name string) (string, error) {

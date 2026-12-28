@@ -84,7 +84,7 @@ describe('identity API client', () => {
     const [url, init] = vi.mocked(fetcher).mock.calls[0];
     expect(url).toBe('/api/v1/onboarding/library');
     expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(JSON.stringify({ name: 'My photos' }));
+    expect(init?.body).toBe(JSON.stringify({ name: 'My photos', language: 'en' }));
     expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-library');
     expect(String(url)).not.toContain('csrf-library');
   });
