@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func pretendToFindFaces() {
 		switch size[0] {
 		case crashingWidth:
 			fmt.Fprintln(os.Stderr, strings.Repeat("noise\n", 1000)+"no face in /models/yunet.onnx")
-			os.Exit(3)
+			syscall.Exit(3) // Unlike os.Exit, this adds no words about coverage.
 		case endlessWidth:
 			time.Sleep(time.Hour)
 		}
