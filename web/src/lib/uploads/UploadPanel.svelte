@@ -13,7 +13,8 @@
   const share = $derived(all.length ? all.reduce((sum, { state, share }) => sum + (state === 'waiting' ? 0 : state === 'sending' ? share : 1), 0) / all.length : 0);
   let over = $state(false);
 
-  $effect(() => {
+  // Before the window is drawn, because it may still be open with what somebody else has chosen.
+  $effect.pre(() => {
     const person = session.current?.user.id;
     if (person) untrack(() => uploads.belongTo(person));
   });

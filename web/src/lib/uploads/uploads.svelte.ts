@@ -1,4 +1,5 @@
 import { APIError } from '../auth';
+import { folders } from '../folders/doing.svelte';
 import { refreshLists } from '../photos/list.svelte';
 import { send, statusOf, type Destination, type Destinations } from './api';
 
@@ -27,8 +28,9 @@ const problems: Record<number, Problem> = { 401: 'signed_out', 403: 'not_allowed
 const passes = (error: unknown) => error instanceof APIError && (error.status === 0 || error.code === 'upload_interrupted' || error.status === 408 || error.status === 429 || error.status >= 500);
 
 const pause = (milliseconds: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-  const ends = setTimeout(resolve, milliseconds);
-  signal.addEventListener('abort', () => { clearTimeout(ends); reject(signal.reason); }, { once: true });
+  const stop = () => { clearTimeout(ends); reject(signal.reason); };
+  const ends = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, milliseconds);
+  signal.addEventListener('abort', stop, { once: true });
 });
 
 /** All files that are being uploaded. They go on while somebody moves from page to page. */
@@ -143,7 +145,11 @@ class Uploads {
           if (error instanceof APIError && [403, 404].includes(error.status)) this.fail(upload, 'unknown');
         }
       }));
-      if (this.done > before) void refreshLists();
+      if (this.done > before) {
+        void refreshLists();
+        // The page of a folder has no list as long as there are no photos in it.
+        folders.changes++;
+      }
       // While nothing happens, the server is busy or away.
       wait = asked.some(({ state }) => state !== 'reading') ? 1500 : Math.min(wait * 1.5, 10_000);
     }

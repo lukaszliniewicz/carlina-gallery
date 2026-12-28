@@ -28,14 +28,16 @@
     void folders.changes;
     return keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why));
   });
+  // They stay the same when the folder is loaded again.
+  const source = $derived(folder && (folder.path[0]?.id ?? folder.id));
+  const isSource = $derived(folder?.path.length === 0);
   $effect(() => {
-    if (!folder) return;
-    const source = folder.path[0]?.id ?? folder.id;
+    if (!source) return;
     const under = new AbortController();
     if (session.config?.browser_upload_enabled) {
       destinations(under.signal).then((found) => (destination = found.destinations.find(({ folder }) => folder === source)), () => {});
     }
-    if (!folder.path.length) sourceFolders(under.signal).then((found) => (several = found.length > 1), () => {});
+    if (isSource) sourceFolders(under.signal).then((found) => (several = found.length > 1), () => {});
     return () => under.abort();
   });
 

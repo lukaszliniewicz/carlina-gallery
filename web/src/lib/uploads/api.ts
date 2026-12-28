@@ -45,7 +45,10 @@ export function send(
       else reject(new APIError(`HTTP ${status}`, status, answer()?.error?.code ?? 'request_failed'));
     };
     request.onerror = () => reject(new APIError('no connection', 0, 'no_connection'));
-    signal.addEventListener('abort', () => request.abort(), { once: true });
+    const stop = () => request.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    // The signal lives on, and would keep the file in memory.
+    request.onloadend = () => signal.removeEventListener('abort', stop);
     request.onabort = () => reject(signal.reason);
     request.send(file);
   });
