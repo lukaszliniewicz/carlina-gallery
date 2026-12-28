@@ -79,7 +79,7 @@ func TestNormalizeCatalogExpressionCanonicalizesClausesAndLowersV6Leaves(t *test
 		t.Fatalf("lowered filters = %+v, %v", filters, err)
 	}
 	for _, filter := range filters {
-		if filter.AlbumID != "" || filter.Favorite || filter.LibraryFavorite || filter.RatingMin != 0 || filter.LibraryRatingMin != 0 {
+		if filter.Favorite || filter.LibraryFavorite || filter.RatingMin != 0 || filter.LibraryRatingMin != 0 {
 			t.Fatalf("expression lowered unsafe v6 fields: %+v", filter)
 		}
 	}

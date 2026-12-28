@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
@@ -33,7 +32,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/smartalbums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -79,8 +77,7 @@ type Dependencies struct {
 	CaptureDate             capturedate.Service
 	LocationAuthority       locationauthority.Service
 	Tags                    tags.Service
-	Albums                  albums.Service
-	SmartAlbums             smartalbums.Service
+	Albums                  Albums
 	Preferences             preferences.Service
 	LibraryPreferences      librarypreferences.Service
 	PhotoSurfacePreferences photosurfacepreferences.Service
@@ -182,11 +179,6 @@ func New(dependencies Dependencies) http.Handler {
 			"capture_date_correction_enabled": dependencies.Identity != nil && dependencies.CaptureDate != nil,
 			"location_authority_enabled":      dependencies.Identity != nil && dependencies.LocationAuthority != nil,
 			"taxonomy_tags_enabled":           dependencies.Identity != nil && dependencies.Tags != nil,
-			"albums_enabled":                  dependencies.Identity != nil && dependencies.Albums != nil,
-			"smart_albums_enabled":            dependencies.Identity != nil && smartAlbumItemsAvailable(dependencies.SmartAlbums),
-			"album_covers_enabled":            dependencies.Identity != nil && albumCoverProjectionAvailable(dependencies.Albums),
-			"album_captions_enabled":          dependencies.Identity != nil && albumCaptionAndCoverProjectionAvailable(dependencies.Albums),
-			"album_reorder_enabled":           dependencies.Identity != nil && dependencies.Albums != nil,
 			"preferences_enabled":             dependencies.Identity != nil && dependencies.Preferences != nil,
 			"library_preferences_enabled":     dependencies.Identity != nil && dependencies.LibraryPreferences != nil,
 			"retention_policy_enabled":        dependencies.Identity != nil && dependencies.Retention != nil,
@@ -224,7 +216,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerGalleryAnalysisRoute(mux, dependencies)
 	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
-	registerSmartAlbumRoutes(mux, dependencies)
 	registerPreferenceRoutes(mux, dependencies)
 	registerLibraryPreferenceRoutes(mux, dependencies)
 	registerPhotoSurfacePreferenceRoutes(mux, dependencies)

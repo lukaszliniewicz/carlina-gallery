@@ -1,4 +1,4 @@
-import { normalizeAlbumID, normalizeCatalogFilter, normalizeCatalogSelector, type CatalogFilter } from './catalog-query';
+import { normalizeCatalogFilter, type CatalogFilter } from './catalog-query';
 import { MAX_MERCATOR_LATITUDE } from './maps';
 
 const PHOTO_FEATURE_ID = /^photo:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[1-9][0-9]*$/;
@@ -13,13 +13,12 @@ export type PlacesWorkspaceCamera = {
 /** The in-memory workspace to restore after an explicitly opened Places result. */
 export type PlacesWorkspaceSnapshot = {
   filter: CatalogFilter;
-  albumID: string | null;
   camera: PlacesWorkspaceCamera;
 };
 
 export type PlacesWorkspaceController = {
   /** Capture one normalized pre-result workspace; invalid state is discarded. */
-  capture(filter: CatalogFilter, albumID: string | null, camera: PlacesWorkspaceCamera): boolean;
+  capture(filter: CatalogFilter, camera: PlacesWorkspaceCamera): boolean;
   /** Consume the snapshot exactly once, if one exists. */
   consume(): PlacesWorkspaceSnapshot | null;
   /** Drop a snapshot on sign-out, unrelated navigation, or URL adoption. */
@@ -34,14 +33,11 @@ export function createPlacesWorkspaceController(): PlacesWorkspaceController {
   let snapshot: PlacesWorkspaceSnapshot | null = null;
 
   return {
-    capture(filter, albumID, camera) {
+    capture(filter, camera) {
       const normalized = normalizeCatalogFilter(filter);
-      const normalizedAlbumID = albumID === null ? undefined : normalizeAlbumID(albumID);
       const normalizedCamera = normalizePlacesWorkspaceCamera(camera);
       if (
         'error' in normalized ||
-        (albumID !== null && !normalizedAlbumID) ||
-        'error' in normalizeCatalogSelector('error' in normalized ? {} : normalized.filter, normalizedAlbumID) ||
         !normalizedCamera
       ) {
         snapshot = null;
@@ -49,7 +45,6 @@ export function createPlacesWorkspaceController(): PlacesWorkspaceController {
       }
       snapshot = {
         filter: cloneCatalogFilter(normalized.filter),
-        albumID: normalizedAlbumID ?? null,
         camera: clonePlacesWorkspaceCamera(normalizedCamera)
       };
       return true;
@@ -60,7 +55,6 @@ export function createPlacesWorkspaceController(): PlacesWorkspaceController {
       return current
         ? {
           filter: cloneCatalogFilter(current.filter),
-          albumID: current.albumID,
           camera: clonePlacesWorkspaceCamera(current.camera)
         }
         : null;

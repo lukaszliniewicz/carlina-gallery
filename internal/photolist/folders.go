@@ -14,6 +14,8 @@ import (
 // see. Nobody learns which of the two it is.
 var ErrNotFound = errors.New("not found")
 
+func isID(text string) bool { return new(pgtype.UUID).Scan(text) == nil }
+
 type FolderName struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -70,7 +72,7 @@ func (repository *Repository) Folders(ctx context.Context, userID string) ([]Sou
 // Folder returns what is in a folder. Folders without a photo for this person
 // are left out, because their names say something about what is hidden.
 func (repository *Repository) Folder(ctx context.Context, userID, id string) (Folder, error) {
-	if new(pgtype.UUID).Scan(id) != nil {
+	if !isID(id) {
 		return Folder{}, ErrNotFound
 	}
 	folder := Folder{Path: []FolderName{}, Folders: []Subfolder{}}

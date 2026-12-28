@@ -81,7 +81,7 @@ func (catalog *BrowserCatalog) SearchResultPageInTransaction(ctx context.Context
 	defer rows.Close()
 	type orderedSource struct {
 		ordinal int
-		source  AlbumItemSource
+		source  TimelineItemSource
 	}
 	// A scope contains at most 200 immutable candidates. Read the complete
 	// remaining ordinal frontier so authorization loss at an early rank cannot
@@ -98,7 +98,7 @@ func (catalog *BrowserCatalog) SearchResultPageInTransaction(ctx context.Context
 	if err := rows.Err(); err != nil {
 		return TimelinePage{}, fmt.Errorf("iterate search result page frontier: %w", err)
 	}
-	sources := make([]AlbumItemSource, 0, len(frontier))
+	sources := make([]TimelineItemSource, 0, len(frontier))
 	for _, item := range frontier {
 		sources = append(sources, item.source)
 	}

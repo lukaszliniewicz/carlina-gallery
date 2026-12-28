@@ -69,16 +69,11 @@
     locationAuthorityEnabled = false,
     taxonomyTagsEnabled = false,
     tagEditableLibraryIDs = [],
-    albumsEnabled = false,
-    albumCoversEnabled = false,
-    albumCaptionsEnabled = false,
-    albumWriteLibraryIDs = [],
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
     sourceMutationBatchesEnabled = false,
     taxonomyLibraries = [],
-    albumID = '',
     enabled = true,
     csrfToken,
     initialContext = null,
@@ -94,7 +89,6 @@
     onthumbnailsizechange = () => {},
     onclearcontext = () => {},
     onfilterchange = () => {},
-    onclearalbum = () => {},
     placeResultID = '',
     searchResultID = '',
     onclearplacereresult = () => {},
@@ -112,16 +106,11 @@
     locationAuthorityEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     tagEditableLibraryIDs?: string[];
-    albumsEnabled?: boolean;
-    albumCoversEnabled?: boolean;
-    albumCaptionsEnabled?: boolean;
-    albumWriteLibraryIDs?: string[];
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
     sourceMutationBatchesEnabled?: boolean;
     taxonomyLibraries?: CatalogFilterLibrary[];
-    albumID?: string;
     enabled?: boolean;
     csrfToken: string;
     initialContext?: TimelineFolderContext | null;
@@ -137,7 +126,6 @@
     onthumbnailsizechange?: (thumbnailSize: ThumbnailSize) => void;
     onclearcontext?: () => void;
     onfilterchange?: (filter: CatalogFilter) => void;
-    onclearalbum?: () => void;
     placeResultID?: string;
     searchResultID?: string;
     onclearplacereresult?: () => void;
@@ -173,7 +161,6 @@
   let mounted = false;
   let observedExternalFilter = '';
   let observedExternalContext = '';
-  let observedExternalAlbum = '';
   let observedExternalPlaceResult = '';
   let observedExternalSearchResult = $state('');
   let timelineRefineOpen = $state(false);
@@ -259,7 +246,7 @@
   const filterActive = $derived(isCatalogFilterActive(activeFilter));
   const batchSelectionVisible = $derived(timelineSelectionControlVisible);
   const batchSelectionScope = $derived(
-    albumID ? ' in this album' : placeResultID ? ' in this map area' : searchResultID ? ' in these search results' : ''
+    placeResultID ? ' in this map area' : searchResultID ? ' in these search results' : ''
   );
   const selectedBatchCount = $derived(selectedBatchItems.length);
   const batchItemsRemaining = $derived(Math.max(0, MAX_SOURCE_MUTATION_BATCH_ITEMS - selectedBatchCount));
@@ -268,10 +255,9 @@
     mounted = true;
     shownUploadCount = uploadedPhotoCount;
     folderContext = initialContext;
-    query = defaultTimelineQuery(libraryIDs, initialContext, initialFilter, albumID || undefined);
+    query = defaultTimelineQuery(libraryIDs, initialContext, initialFilter);
     observedExternalFilter = JSON.stringify(initialFilter);
     observedExternalContext = JSON.stringify(initialContext);
-    observedExternalAlbum = albumID;
     observedExternalPlaceResult = placeResultID;
     observedExternalSearchResult = searchResultID;
     if (enabled) void loadTimeline(true);
@@ -281,24 +267,22 @@
     if (!mounted) return;
     const nextFilter = JSON.stringify(initialFilter);
     const nextContext = JSON.stringify(initialContext);
-    const nextAlbum = albumID;
     const nextPlaceResult = placeResultID;
     const nextSearchResult = searchResultID;
-    if (nextFilter === observedExternalFilter && nextContext === observedExternalContext && nextAlbum === observedExternalAlbum && nextPlaceResult === observedExternalPlaceResult && nextSearchResult === observedExternalSearchResult) return;
+    if (nextFilter === observedExternalFilter && nextContext === observedExternalContext && nextPlaceResult === observedExternalPlaceResult && nextSearchResult === observedExternalSearchResult) return;
     const searchResultChanged = nextSearchResult !== observedExternalSearchResult;
     observedExternalFilter = nextFilter;
     observedExternalContext = nextContext;
-    observedExternalAlbum = nextAlbum;
     observedExternalPlaceResult = nextPlaceResult;
     observedExternalSearchResult = nextSearchResult;
     folderContext = initialContext;
-    query = defaultTimelineQuery(libraryIDs, initialContext, initialFilter, albumID || undefined);
+    query = defaultTimelineQuery(libraryIDs, initialContext, initialFilter);
     resetTimelineForQuery(searchResultChanged, searchResultChanged);
   });
 
   // The first photos of a new gallery appear without a click.
   $effect(() => {
-    if (loadState !== 'ready' || items.length > 0 || filterActive || albumID || placeResultID || searchResultID) return;
+    if (loadState !== 'ready' || items.length > 0 || filterActive || placeResultID || searchResultID) return;
     const timer = setTimeout(() => void loadTimeline(true), 10_000);
     return () => clearTimeout(timer);
   });
@@ -594,8 +578,7 @@
     const prepared = prepareTimelineQuery(
       { ...timelineFilterValuesFromQuery(query), sort },
       libraryIDs,
-      folderContext,
-      albumID || undefined
+      folderContext
     );
     if ('error' in prepared) return;
     applyQuery(prepared.query);
@@ -622,7 +605,7 @@
 
   function resetQuery() {
     if (placeResultID) return;
-    query = defaultTimelineQuery(libraryIDs, folderContext, undefined, albumID || undefined);
+    query = defaultTimelineQuery(libraryIDs, folderContext);
     observedExternalFilter = JSON.stringify({});
     onfilterchange({});
     resetTimelineForQuery();
@@ -1079,7 +1062,6 @@
   <TimelineQueryBar
   {query}
   context={folderContext}
-  {albumID}
   refineOpen={timelineRefineOpen}
   {taxonomyTagsEnabled}
   {preferencesEnabled}
@@ -1089,7 +1071,6 @@
   onapply={applyQuery}
   onreset={resetQuery}
   onremovecontext={removeFolderContext}
-  onremovealbum={onclearalbum}
   onrefinechange={(open) => (timelineRefineOpen = open)}
   onrefineclose={closeTimelineRefine}
 />
@@ -1203,11 +1184,11 @@
   </section>
   {:else if loadState === 'ready' && items.length === 0}
   <section class="gallery-state" aria-live="polite">
-    <span>✣</span><strong>{searchResultID || albumID || filterActive ? 'No photographs match this search' : 'No ready photographs yet'}</strong>
+    <span>✣</span><strong>{searchResultID || filterActive ? 'No photographs match this search' : 'No ready photographs yet'}</strong>
     <p>
       {searchResultID
         ? 'This search result contains no currently authorized photographs.'
-        : albumID || filterActive
+        : filterActive
         ? 'Try changing the filename terms, capture range, or sort selection.'
         : 'Add a folder or upload photographs. They appear here as soon as they are ready.'}
     </p>
@@ -1304,10 +1285,6 @@
     {locationAuthorityEnabled}
     {taxonomyTagsEnabled}
     {tagEditableLibraryIDs}
-    {albumsEnabled}
-    {albumCoversEnabled}
-    {albumCaptionsEnabled}
-    {albumWriteLibraryIDs}
     {preferencesEnabled}
     {libraryPreferencesEnabled}
     {sourceMutationEnabled}

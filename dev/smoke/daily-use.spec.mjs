@@ -172,7 +172,7 @@ test('Review loads details on demand and completes an edit after hiding them', a
   const metadataReads = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (request.method() === 'GET' && /^\/api\/v1\/gallery\/assets\/[^/]+\/(preferences|library-preferences|source-mutation|albums|user-tags|capture-date-correction|location)$/.test(path)) metadataReads.push(path);
+    if (request.method() === 'GET' && /^\/api\/v1\/gallery\/assets\/[^/]+\/(preferences|library-preferences|source-mutation|user-tags|capture-date-correction|location)$/.test(path)) metadataReads.push(path);
   });
   await (await revealPhoto(page, fixture)).click();
   const review = page.getByRole('dialog', { name: fixture, exact: true });
@@ -225,14 +225,14 @@ test('Review loads details on demand and completes an edit after hiding them', a
   expect(errors).toEqual([]);
 });
 
-test('Folders fixture controls and live album menus stay out of the photo area', async ({ page }, testInfo) => {
+test('The controls of folders stay out of the photo area', async ({ page }, testInfo) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push({ message: message.text(), path: message.location().url ? new URL(message.location().url).pathname : '' }); });
   await signIn(page);
   const nav = page.getByRole('navigation');
   // Uploaded photos are in no folder. Only the folder is made up here; its
-  // photos and the albums come from the real API.
+  // photos come from the real API.
   await expect(page.locator('.timeline-virtual-card').first()).toBeVisible();
   const galleryResponse = await page.request.get('/api/v1/photos?limit=1&selection={"name":"dev-pattern"}');
   expect(galleryResponse.ok()).toBe(true);
@@ -258,54 +258,6 @@ test('Folders fixture controls and live album menus stay out of the photo area',
   await expect(page.getByRole('button', { name: 'Folder options', exact: true })).toBeFocused();
   await expect.poll(() => page.locator('.folder-photo-section img').evaluateAll(images => images.some(image => image.complete && image.naturalWidth > 0))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('folders.png') });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-  await nav.getByRole('button', { name: 'Albums', exact: true }).click();
-  await expect(page.locator('.smart-albums-section')).toHaveCount(0);
-  const kinds = page.getByRole('group', { name: 'Album type' });
-  await kinds.getByRole('button', { name: 'Smart albums', exact: true }).click();
-  await expect(page.locator('.smart-albums-section')).toBeVisible();
-  await expect(page.locator('.albums-layout')).toHaveCount(0);
-  await kinds.getByRole('button', { name: 'Albums', exact: true }).click();
-  const albumName = `Browser album ${testInfo.project.name} ${Date.now()}`;
-  await page.getByRole('button', { name: 'New album', exact: true }).click();
-  await page.getByLabel('New album name', { exact: true }).fill(albumName);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(page.getByRole('heading', { name: albumName, exact: true })).toBeVisible();
-  await expect(page.getByLabel('Rename album', { exact: true })).toBeHidden();
-  await page.getByRole('button', { name: 'Album actions', exact: true }).click();
-  await page.getByLabel('Rename album', { exact: true }).fill(`${albumName} renamed`);
-  await page.getByRole('button', { name: 'Rename', exact: true }).click();
-  await expect(page.getByRole('heading', { name: `${albumName} renamed`, exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Album display options', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Album display options', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await nav.getByRole('button', { name: 'Timeline', exact: true }).click();
-  for (const filename of [fixture, 'dev-pattern-02.png']) {
-    await (await revealPhoto(page, filename)).click();
-    const review = page.getByRole('dialog', { name: filename, exact: true });
-    await review.getByRole('button', { name: 'Photo details', exact: true }).click();
-    const membership = review.locator('.review-album-row').filter({ hasText: `${albumName} renamed` });
-    await membership.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(membership.getByRole('button', { name: 'Remove', exact: true })).toBeEnabled();
-    await review.getByRole('button', { name: 'Close photo details', exact: true }).click();
-    await review.getByRole('button', { name: 'Close review workspace', exact: true }).click();
-  }
-  await nav.getByRole('button', { name: 'Albums', exact: true }).click();
-  await page.locator('.album-list-items').getByRole('button', { name: `${albumName} renamed`, exact: true }).click();
-  const albumCards = page.locator('.album-photo-grid .photo-card');
-  await expect(albumCards).toHaveCount(2);
-  await expect(page.locator('.album-reorder-controls')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Reorder', exact: true }).click();
-  await expect(page.locator('.album-reorder-controls')).toHaveCount(2);
-  const firstName = await albumCards.first().getByRole('button', { name: /^Open / }).getAttribute('aria-label');
-  await albumCards.first().getByRole('button', { name: 'Move to end', exact: true }).click();
-  await expect(albumCards.first().getByRole('button', { name: /^Open / })).not.toHaveAttribute('aria-label', firstName);
-  await page.getByRole('button', { name: 'Done reordering', exact: true }).click();
-  await expect(page.locator('.album-reorder-controls')).toHaveCount(0);
-  await albumCards.first().scrollIntoViewIfNeeded();
-  await expect.poll(() => albumCards.locator('img').evaluateAll(images => images.length > 0 && images.every(image => image.complete && image.naturalWidth > 0))).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath('albums.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   expect(errors).toEqual([]);
 });

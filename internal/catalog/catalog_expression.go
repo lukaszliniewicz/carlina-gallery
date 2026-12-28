@@ -3,8 +3,7 @@ package catalog
 import "github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 
 // CatalogExpression remains a compatibility alias for the neutral v7
-// predicate contract. The timeline and smart albums therefore retain
-// their established public type and exact canonical encoding.
+// predicate contract.
 type CatalogExpression = catalogpredicate.Expression
 type CatalogExpressionRoot = catalogpredicate.ExpressionRoot
 type CatalogExpressionClause = catalogpredicate.ExpressionClause

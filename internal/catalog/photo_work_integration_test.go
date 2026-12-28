@@ -48,7 +48,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	tagged := must(tags.NewRepository(pool))
 	own := must(preferences.NewRepository(pool))
 	shared := must(librarypreferences.NewRepository(pool))
-	album := must(albums.NewRepository(pool))
+	album := albums.NewRepository(pool)
 	dates := must(capturedate.NewRepository(pool))
 	locations := must(locationauthority.NewRepository(pool))
 	descriptions := must(analysis.NewRepository(pool))
@@ -70,17 +70,11 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		AssetID: photo.AssetID, ExpectedRevisionID: photo.RevisionID, Operation: preferences.Set, Favorite: true, Rating: &four, IdempotencyKey: "own"}))
 	must(shared.ApplyPreference(ctx, librarypreferences.Actor(person), librarypreferences.PreferenceInput{
 		AssetID: photo.AssetID, ExpectedRevisionID: photo.RevisionID, Operation: librarypreferences.Set, Rating: &five, IdempotencyKey: "shared"}))
-	created := must(album.Apply(ctx, albums.Actor(person), albums.Input{
-		LibraryID: gallery.LibraryID, Operation: albums.Create, Name: "Holiday", IdempotencyKey: "create"}))
-	inAlbum := func(input albums.Input) {
-		t.Helper()
-		input.AlbumID, input.AssetID, input.RevisionID = created.Album.ID, photo.AssetID, photo.RevisionID
-		input.ExpectedGeneration, input.IdempotencyKey = created.Album.Generation, string(input.Operation)
-		created = must(album.Apply(ctx, albums.Actor(person), input))
+	holiday := must(album.Create(ctx, person.UserID, albums.New{Name: "Holiday", Library: gallery.LibraryID}))
+	testsupport.Exec(t, pool, `INSERT INTO carlina.album_photos (album_id, asset_id, position) VALUES ($1::uuid, $2::uuid, 1)`, holiday, photo.AssetID)
+	if err := album.Change(ctx, person.UserID, holiday, albums.Change{Cover: &photo.AssetID}); err != nil {
+		t.Fatal(err)
 	}
-	inAlbum(albums.Input{Operation: albums.Add})
-	inAlbum(albums.Input{Operation: albums.SetCaption, Caption: "The lake"})
-	inAlbum(albums.Input{Operation: albums.SetCover})
 	must(dates.Apply(ctx, capturedate.Actor(person), capturedate.Input{
 		AssetID: photo.AssetID, RevisionID: photo.RevisionID, Operation: capturedate.OperationSet,
 		CapturedLocal: "1999-08-11T12:35:00", OffsetMinutes: 120, IdempotencyKey: "date"}))
@@ -98,7 +92,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		TagHistory         int
 		Own, Shared        int
 		Favourite          bool
-		Caption, Cover     string
+		Cover              string
 		Date               string
 		Latitude           float64
 		Description        string
@@ -118,12 +112,11 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 		if mine.Rating != nil && ours.Rating != nil {
 			found.Own, found.Shared, found.Favourite = *mine.Rating, *ours.Rating, mine.Favorite
 		}
-		written := must(album.CaptionStatus(ctx, albums.Actor(person), created.Album.ID, photo.AssetID))
-		if written.Caption != nil {
-			found.Caption = *written.Caption
-		}
-		if cover := must(album.StatusWithCover(ctx, albums.Actor(person), created.Album.ID)).Album.CoverAssetID; cover == photo.AssetID {
-			found.Cover = "this photo"
+		if err := pool.QueryRow(ctx, `
+			SELECT CASE album.cover_id WHEN member.asset_id THEN 'this photo' ELSE '' END
+			FROM carlina.albums AS album JOIN carlina.album_photos AS member USING (album_id) WHERE member.asset_id = $1::uuid`, photo.AssetID).Scan(
+			&found.Cover); err != nil {
+			t.Fatal(err)
 		}
 		if date := must(dates.Status(ctx, capturedate.Actor(person), photo.AssetID)).Active; date != nil && date.CapturedLocal != nil {
 			found.Date = *date.CapturedLocal

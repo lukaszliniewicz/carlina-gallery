@@ -2,7 +2,6 @@ import {
   DEFAULT_CATALOG_SORT,
   catalogFilterFromInput,
   catalogFilterInputFromFilter,
-  normalizeAlbumID,
   normalizeCatalogFilter,
   type CatalogFilter,
   type CatalogFilterInput
@@ -90,11 +89,8 @@ export function timelineFilterValuesFromQuery(query: TimelineQuery): TimelineFil
 export function prepareTimelineQuery(
   values: TimelineFilterValues,
   libraryIDs: string[],
-  context?: TimelineFolderContext | null,
-  albumID?: string
+  context?: TimelineFolderContext | null
 ): PreparedTimelineQuery | { error: string } {
-  const normalizedAlbumID = albumID === undefined ? undefined : normalizeAlbumID(albumID);
-  if (albumID !== undefined && !normalizedAlbumID) return { error: 'Album identity must be a valid UUID.' };
   if (values.sourceKind && !['managed', 'nextcloud_dav', 'local_readonly'].includes(values.sourceKind)) {
     return { error: 'Choose a valid source.' };
   }
@@ -121,7 +117,6 @@ export function prepareTimelineQuery(
   const filter = effective.filter;
   const query: TimelineQuery = {
     libraryIDs: uniqueLibraryIDs(libraryIDs),
-    ...(normalizedAlbumID ? { albumID: normalizedAlbumID } : {}),
     ...(filter.text ? { text: filter.text } : {}),
     ...(filter.q ? { q: filter.q } : {}),
     ...(filter.captureAfter ? { captureAfter: filter.captureAfter } : {}),
@@ -145,13 +140,11 @@ export function prepareTimelineQuery(
 export function defaultTimelineQuery(
   libraryIDs: string[],
   context?: TimelineFolderContext | null,
-  filter?: CatalogFilter | null,
-  albumID?: string
+  filter?: CatalogFilter | null
 ): TimelineQuery {
   return {
     libraryIDs: uniqueLibraryIDs(libraryIDs),
     ...(filter?.sort && filter.sort !== DEFAULT_CATALOG_SORT ? { sort: filter.sort } : {}),
-    ...(albumID ? { albumID } : {}),
     ...(filter?.text ? { text: filter.text } : {}),
     ...(filter?.q ? { q: filter.q } : {}),
     ...(filter?.captureAfter ? { captureAfter: filter.captureAfter } : {}),

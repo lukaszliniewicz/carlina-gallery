@@ -38,7 +38,7 @@ func TestNormalizeTimelineOptionsRejectsExpressionWithAnyScalarFilter(t *testing
 	after := time.Date(2026, 8, 23, 0, 0, 0, 0, time.UTC)
 	for _, filter := range []CatalogFilter{
 		{FilenameTerms: []string{"scalar"}}, {CaptureAfter: &after}, {ExactTagNodeIDs: []string{expressionTagA}}, {TagBranchNodeIDs: []string{expressionTagB}},
-		{AlbumID: "00000000-0000-4000-8000-000000000401"}, {Favorite: true}, {RatingMin: 3}, {LibraryFavorite: true}, {LibraryRatingMin: 4},
+		{Favorite: true}, {RatingMin: 3}, {LibraryFavorite: true}, {LibraryRatingMin: 4},
 	} {
 		if _, err := NormalizeTimelineOptions(TimelineOptions{Expression: &expression, Filter: filter}); !errors.Is(err, ErrInvalidTimelineQuery) {
 			t.Errorf("expression/filter=%+v error=%v, want invalid", filter, err)
@@ -76,9 +76,6 @@ func TestTimelineDigestBindsEveryNormalizedFilter(t *testing.T) {
 		func(options *TimelineOptions) { options.Filter.RatingMin = 4 },
 		func(options *TimelineOptions) { options.Filter.LibraryFavorite = true },
 		func(options *TimelineOptions) { options.Filter.LibraryRatingMin = 4 },
-		func(options *TimelineOptions) {
-			options.Filter.AlbumID = "00000000-0000-4000-8000-000000000401"
-		},
 	} {
 		changed := base
 		mutate(&changed)
@@ -136,7 +133,7 @@ func TestTimelineInternalScopeBindsOpaqueCursorDomain(t *testing.T) {
 		t.Fatal("zero internal scope changed the ordinary Timeline digest")
 	}
 	smartScope, err := NewTimelineInternalScope(
-		"smart-album", timelineTestAsset, "7", "expression-v1", "canonical-expression-digest",
+		"places", timelineTestAsset, "7", "expression-v1", "canonical-expression-digest",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +153,7 @@ func TestTimelineInternalScopeBindsOpaqueCursorDomain(t *testing.T) {
 		t.Fatalf("ordinary cursor decode error = %v, want ErrInvalidTimelineQuery", decodeErr)
 	}
 	unrelatedScope, err := NewTimelineInternalScope(
-		"smart-album", timelineTestAsset, "8", "expression-v1", "canonical-expression-digest",
+		"places", timelineTestAsset, "8", "expression-v1", "canonical-expression-digest",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +166,7 @@ func TestTimelineInternalScopeBindsOpaqueCursorDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, privateValue := range []string{"smart-album", "expression-v1", "canonical-expression-digest"} {
+	for _, privateValue := range []string{"places", "expression-v1", "canonical-expression-digest"} {
 		if strings.Contains(string(encoded), privateValue) {
 			t.Fatalf("cursor exposed internal scope value %q: %s", privateValue, encoded)
 		}
@@ -186,7 +183,7 @@ func TestTimelineLocationResultScopeIsTrustedAndUsesReleasedDisplayPoint(t *test
 	if _, err := NewTimelineLocationResultScope("not-a-uuid"); !errors.Is(err, ErrInvalidTimelineQuery) {
 		t.Fatalf("malformed location scope = %v", err)
 	}
-	filter := CatalogFilter{AlbumID: "1dff8b99-590b-420d-97e1-17b44721567f"}
+	filter := CatalogFilter{TextTerms: []string{"sea"}}
 	sql := timelineQuerySQLWithFilterAndLocationResult(timelineSortCaptureNewest, false, filter, scope)
 	for _, want := range []string{"places_result_matches", "places_result_scopes", "places_result_scope_members", "membership.location_precision IN ('exact', 'coarse')", "ST_GeoHash(location.point, result.coarse_geohash_length)", "location.point && ST_MakeEnvelope", "result.result_id = $17::uuid", "result.user_id = $1::uuid", "JOIN places_result_matches AS place_match"} {
 		if !strings.Contains(sql, want) {
@@ -207,14 +204,14 @@ func TestNewTimelineInternalScopeRejectsMalformedOrOversizedValues(t *testing.T)
 		parts  []string
 	}{
 		{name: "empty domain"},
-		{name: "space domain", domain: " smart-album", parts: []string{"id"}},
-		{name: "uppercase domain", domain: "Smart-album", parts: []string{"id"}},
-		{name: "invalid domain punctuation", domain: "smart/album", parts: []string{"id"}},
-		{name: "no parts", domain: "smart-album"},
-		{name: "empty part", domain: "smart-album", parts: []string{""}},
-		{name: "trimmed part", domain: "smart-album", parts: []string{"id "}},
-		{name: "control part", domain: "smart-album", parts: []string{"id\x00generation"}},
-		{name: "invalid utf8", domain: "smart-album", parts: []string{string([]byte{0xff})}},
+		{name: "space domain", domain: " places", parts: []string{"id"}},
+		{name: "uppercase domain", domain: "Places", parts: []string{"id"}},
+		{name: "invalid domain punctuation", domain: "places/result", parts: []string{"id"}},
+		{name: "no parts", domain: "places"},
+		{name: "empty part", domain: "places", parts: []string{""}},
+		{name: "trimmed part", domain: "places", parts: []string{"id "}},
+		{name: "control part", domain: "places", parts: []string{"id\x00generation"}},
+		{name: "invalid utf8", domain: "places", parts: []string{string([]byte{0xff})}},
 	}
 	for _, test := range malformed {
 		t.Run(test.name, func(t *testing.T) {
@@ -225,7 +222,7 @@ func TestNewTimelineInternalScopeRejectsMalformedOrOversizedValues(t *testing.T)
 		})
 	}
 	t.Run("oversized part", func(t *testing.T) {
-		if _, err := NewTimelineInternalScope("smart-album", strings.Repeat("x", maximumTimelineInternalScopePartLen+1)); !errors.Is(err, ErrInvalidTimelineQuery) {
+		if _, err := NewTimelineInternalScope("places", strings.Repeat("x", maximumTimelineInternalScopePartLen+1)); !errors.Is(err, ErrInvalidTimelineQuery) {
 			t.Fatalf("oversized part error = %v, want ErrInvalidTimelineQuery", err)
 		}
 	})
@@ -234,12 +231,12 @@ func TestNewTimelineInternalScopeRejectsMalformedOrOversizedValues(t *testing.T)
 		for index := range parts {
 			parts[index] = "part"
 		}
-		if _, err := NewTimelineInternalScope("smart-album", parts...); !errors.Is(err, ErrInvalidTimelineQuery) {
+		if _, err := NewTimelineInternalScope("places", parts...); !errors.Is(err, ErrInvalidTimelineQuery) {
 			t.Fatalf("too many parts error = %v, want ErrInvalidTimelineQuery", err)
 		}
 	})
 	t.Run("oversized total", func(t *testing.T) {
-		if _, err := NewTimelineInternalScope("smart-album", strings.Repeat("x", maximumTimelineInternalScopePartLen), strings.Repeat("y", maximumTimelineInternalScopePartLen), strings.Repeat("z", maximumTimelineInternalScopePartLen), strings.Repeat("w", maximumTimelineInternalScopePartLen)); !errors.Is(err, ErrInvalidTimelineQuery) {
+		if _, err := NewTimelineInternalScope("places", strings.Repeat("x", maximumTimelineInternalScopePartLen), strings.Repeat("y", maximumTimelineInternalScopePartLen), strings.Repeat("z", maximumTimelineInternalScopePartLen), strings.Repeat("w", maximumTimelineInternalScopePartLen)); !errors.Is(err, ErrInvalidTimelineQuery) {
 			t.Fatalf("oversized total error = %v, want ErrInvalidTimelineQuery", err)
 		}
 	})
@@ -276,31 +273,6 @@ func TestTimelineTagFilterUsesCurrentProjectionAndCursorSuccessor(t *testing.T) 
 	}
 	if timelineCursorVersion != 13 {
 		t.Fatal("timeline tag cursor successor was not installed")
-	}
-}
-
-func TestTimelineAlbumFilterComposesCurrentMembershipAndCursorSuccessor(t *testing.T) {
-	t.Parallel()
-	filter := CatalogFilter{AlbumID: "00000000-0000-4000-8000-000000000401", ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000201"}}
-	sql := timelineQuerySQLWithFilter(timelineSortCaptureNewest, false, filter)
-	for _, fragment := range []string{
-		"current_album_matches AS",
-		"carlina.album_states AS album",
-		"carlina.album_member_states AS member",
-		"album_match.asset_id = asset.asset_id",
-		"current_tag_matches AS MATERIALIZED",
-	} {
-		if !strings.Contains(sql, fragment) {
-			t.Errorf("timeline album composition missing %q", fragment)
-		}
-	}
-	for _, forbidden := range []string{"album_revisions", "album_member_order_states", "album_member_order_revisions"} {
-		if strings.Contains(sql, forbidden) {
-			t.Errorf("timeline album query reads forbidden projection %q", forbidden)
-		}
-	}
-	if timelineCursorVersion != 13 || timelineQueryDigest(TimelineOptions{Filter: filter}) == timelineQueryDigest(TimelineOptions{}) {
-		t.Fatal("album predicate did not install the v13 cursor scope")
 	}
 }
 

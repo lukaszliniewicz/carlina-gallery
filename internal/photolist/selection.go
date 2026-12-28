@@ -2,6 +2,7 @@ package photolist
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -47,7 +48,11 @@ func (err InputError) Error() string { return string(err) }
 //	{"rating": {"min": 4, "of": "mine" or "library"}}, without "of" as the lists show it
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
 //	{"photos": [IDs]}
-type Selection struct{ matches condition }
+type Selection struct {
+	matches condition
+	// album is the one album whose photos these are, or some of them.
+	album string
+}
 
 // A condition writes itself as SQL about the row photo of carlina.listed_photos.
 type condition func(ctx context.Context, search *search) (string, error)
@@ -62,7 +67,23 @@ func ParseSelection(text string) (Selection, error) {
 	}
 	parser := parser{}
 	matches, err := parser.selection(json.RawMessage(text), 1)
-	return Selection{matches}, err
+	if err != nil {
+		return Selection{}, err
+	}
+	type part struct{ Album string }
+	var parts struct {
+		part
+		All []part
+	}
+	_ = json.Unmarshal([]byte(text), &parts) // it was valid just now
+	selection := Selection{matches: matches}
+	for _, part := range append(parts.All, parts.part) {
+		if part.Album != "" && selection.album != "" {
+			return Selection{matches: matches}, nil
+		}
+		selection.album = cmp.Or(selection.album, part.Album)
+	}
+	return selection, nil
 }
 
 type parser struct{ conditions int }
@@ -223,12 +244,12 @@ func source(given fields) (condition, error) {
 	}
 	return func(_ context.Context, search *search) (string, error) {
 		if isKind {
-			return search.from(func(origin origin) bool { return origin.Kind == wanted }), nil
+			return search.of(func(origin origin) bool { return origin.Kind == wanted }), nil
 		}
 		if !slices.ContainsFunc(search.origins, func(origin origin) bool { return origin.ID == id.String() }) {
 			return search.gone("source", id.String()), nil
 		}
-		return search.from(func(origin origin) bool { return origin.ID == id.String() }), nil
+		return search.of(func(origin origin) bool { return origin.ID == id.String() }), nil
 	}, nil
 }
 

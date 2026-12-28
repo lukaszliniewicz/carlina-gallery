@@ -42,7 +42,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/smartalbums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -120,8 +119,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
 	var tagsService tags.Service
-	var albumsService albums.Service
-	var smartAlbumsService smartalbums.Service
+	var albumChanges api.Albums
 	var preferencesService preferences.Service
 	var libraryPreferencesService librarypreferences.Service
 	var photoSurfacePreferencesService photosurfacepreferences.Service
@@ -180,11 +178,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("prepare taxonomy and user tags repository: %w", tagsErr)
 		}
 		tagsService = tagsRepository
-		albumsRepository, albumsErr := albums.NewRepository(pool)
-		if albumsErr != nil {
-			return fmt.Errorf("prepare albums repository: %w", albumsErr)
-		}
-		albumsService = albumsRepository
+		albumChanges = albums.NewRepository(pool)
 		preferencesRepository, preferencesErr := preferences.NewRepository(pool)
 		if preferencesErr != nil {
 			return fmt.Errorf("prepare preferences repository: %w", preferencesErr)
@@ -215,11 +209,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if analysisErr != nil {
 			return fmt.Errorf("prepare analysis service: %w", analysisErr)
 		}
-		smartAlbumsRepository, smartAlbumsErr := smartalbums.NewRepositoryWithCatalog(pool, browserCatalog)
-		if smartAlbumsErr != nil {
-			return fmt.Errorf("prepare smart albums catalog projection: %w", smartAlbumsErr)
-		}
-		smartAlbumsService = smartAlbumsRepository
 		catalogRepository, repositoryErr := catalog.New(pool)
 		if repositoryErr != nil {
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
@@ -467,8 +456,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			LocationAuthority: locationAuthorityService,
 
 			Tags:               tagsService,
-			Albums:             albumsService,
-			SmartAlbums:        smartAlbumsService,
+			Albums:             albumChanges,
 			Preferences:        preferencesService,
 			LibraryPreferences: libraryPreferencesService,
 

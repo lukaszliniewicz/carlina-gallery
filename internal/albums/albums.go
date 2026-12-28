@@ -1,0 +1,246 @@
+// Package albums changes albums. The contributors of a library change its albums.
+// A private one is only there for the person who created it.
+//
+// Package photolist reads them, because what is in an album depends on who asks.
+package albums
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+)
+
+// ErrNotAllowed is the answer to a person who may only look at an album.
+var ErrNotAllowed = errors.New("this person may not change the album")
+
+const (
+	maximumName = 160
+	maximumText = 2000
+)
+
+type New struct {
+	Name    string `json:"name"`
+	Library string `json:"library"`
+	Private bool   `json:"private"`
+}
+
+// A Change has what is to become different.
+type Change struct {
+	Name        *string
+	Description *string
+	// Order is "date" or "hand".
+	Order *string
+	// Private is for the person who created the album.
+	Private *bool
+	// Cover is a photo of the album, or nothing for the newest one.
+	Cover *string
+}
+
+type Repository struct{ pool *pgxpool.Pool }
+
+func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
+
+// Create adds an empty album and returns its ID. Everybody can have albums of
+// their own in a library whose photos they see.
+func (repository *Repository) Create(ctx context.Context, userID string, album New) (id string, err error) {
+	name, err := text(album.Name, maximumName)
+	if err != nil || name == "" {
+		return "", photolist.InputError("an album needs a name of at most 160 letters")
+	}
+	if !isID(album.Library) {
+		return "", photolist.ErrNotFound
+	}
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		var role string
+		if err := transaction.QueryRow(ctx, `
+			SELECT membership.role FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
+			WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
+			FOR SHARE`, album.Library, userID).Scan(&role); err != nil {
+			return missing(err)
+		}
+		if role == "viewer" && !album.Private {
+			return ErrNotAllowed
+		}
+		return transaction.QueryRow(ctx, `
+			INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, $3, $4) RETURNING album_id::text`,
+			album.Library, userID, album.Private, name).Scan(&id)
+	})
+	return id, failed("create an album", err)
+}
+
+func (repository *Repository) Change(ctx context.Context, userID, id string, change Change) error {
+	for given, maximum := range map[*string]int{change.Name: maximumName, change.Description: maximumText} {
+		if given == nil {
+			continue
+		}
+		var err error
+		if *given, err = text(*given, maximum); err != nil {
+			return err
+		}
+	}
+	if change.Name != nil && *change.Name == "" {
+		return photolist.InputError("an album needs a name")
+	}
+	if change.Order != nil && *change.Order != "date" && *change.Order != "hand" {
+		return photolist.InputError(`the order of an album is "date" or "hand"`)
+	}
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+		if change.Private != nil {
+			var mayHide bool
+			if err := transaction.QueryRow(ctx, `
+				SELECT `+photolist.MayHideAlbumSQL+` FROM carlina.albums AS album
+				JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
+				WHERE album.album_id = $1::uuid`, id, userID).Scan(&mayHide); err != nil {
+				return err
+			}
+			if !mayHide {
+				return ErrNotAllowed
+			}
+		}
+		if change.Cover != nil && *change.Cover != "" {
+			if err := inAlbum(ctx, transaction, userID, id, *change.Cover); err != nil {
+				return err
+			}
+		}
+		_, err := transaction.Exec(ctx, `
+			UPDATE carlina.albums SET name = COALESCE($2, name), description = COALESCE($3, description),
+				photo_order = COALESCE($4, photo_order), private = COALESCE($5, private),
+				cover_id = CASE WHEN $6::text IS NULL THEN cover_id ELSE NULLIF($6, '')::uuid END
+			WHERE album_id = $1::uuid`, id, change.Name, change.Description, change.Order, change.Private, change.Cover)
+		return err
+	})
+}
+
+// Delete removes an album for good. Its photos stay.
+func (repository *Repository) Delete(ctx context.Context, userID, id string) error {
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+		_, err := transaction.Exec(ctx, `DELETE FROM carlina.albums WHERE album_id = $1::uuid`, id)
+		return err
+	})
+}
+
+// Move puts photos in front of another one, or at the end, in the given order.
+// Photos that are not in the album are left out.
+func (repository *Repository) Move(ctx context.Context, userID, id string, photoIDs []string, before string) error {
+	for _, photoID := range photoIDs {
+		if !isID(photoID) {
+			return photolist.InputError("a photo to move has no valid ID")
+		}
+	}
+	if slices.Contains(photoIDs, before) {
+		return photolist.InputError("a photo cannot be moved in front of itself")
+	}
+	return repository.change(ctx, userID, id, func(transaction pgx.Tx) error {
+		if before != "" {
+			if err := inAlbum(ctx, transaction, userID, id, before); err != nil {
+				return err
+			}
+		}
+		_, err := transaction.Exec(ctx, `
+			WITH moved AS (
+				SELECT asset_id, min(place) AS place FROM unnest($2::uuid[]) WITH ORDINALITY AS given (asset_id, place) GROUP BY asset_id
+			), target AS (
+				SELECT COALESCE((SELECT position FROM carlina.album_photos WHERE album_id = $1::uuid AND asset_id = NULLIF($3, '')::uuid), 2147483647) AS position
+			), placed AS (
+				SELECT member.asset_id, row_number() OVER (
+					ORDER BY CASE WHEN moved.asset_id IS NULL THEN member.position ELSE target.position END, moved.place NULLS LAST, member.asset_id) AS position
+				FROM target, carlina.album_photos AS member LEFT JOIN moved USING (asset_id) WHERE member.album_id = $1::uuid
+			)
+			UPDATE carlina.album_photos AS member SET position = placed.position FROM placed
+			WHERE member.album_id = $1::uuid AND member.asset_id = placed.asset_id AND member.position <> placed.position`, id, photoIDs, before)
+		return err
+	})
+}
+
+func (repository *Repository) change(ctx context.Context, userID, id string, change func(pgx.Tx) error) error {
+	return failed("change an album", pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if _, err := Lock(ctx, transaction, userID, id); err != nil {
+			return err
+		}
+		return change(transaction)
+	}))
+}
+
+// Lock makes sure that a person may change an album until the end of the
+// transaction, and returns its library.
+func Lock(ctx context.Context, transaction pgx.Tx, userID, id string) (libraryID string, err error) {
+	if !isID(id) {
+		return "", photolist.ErrNotFound
+	}
+	var allowed bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT album.library_id::text, `+photolist.MayChangeAlbumSQL+`
+		FROM carlina.albums AS album
+		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id
+		JOIN carlina.users AS person ON person.user_id = membership.user_id
+		WHERE album.album_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active' AND person.state = 'active'
+		  AND `+photolist.VisibleAlbumSQL+`
+		FOR UPDATE OF album FOR SHARE OF membership, person`, id, userID).Scan(&libraryID, &allowed); err != nil {
+		return "", missing(err)
+	}
+	if !allowed {
+		return "", ErrNotAllowed
+	}
+	return libraryID, nil
+}
+
+// inAlbum makes sure that a photo is in an album, and that the person sees it.
+func inAlbum(ctx context.Context, transaction pgx.Tx, userID, id, photoID string) error {
+	var found bool
+	if isID(photoID) {
+		if err := transaction.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM carlina.album_photos WHERE album_id = $1::uuid AND asset_id = $2::uuid)`, id, photoID).Scan(&found); err != nil {
+			return err
+		}
+	}
+	if found {
+		photos, err := photolist.Load(ctx, transaction, userID, []string{photoID})
+		if err != nil {
+			return err
+		}
+		found = len(photos) == 1
+	}
+	if !found {
+		return photolist.InputError("this photo is not in the album")
+	}
+	return nil
+}
+
+func isID(text string) bool { return new(pgtype.UUID).Scan(text) == nil }
+
+// text tidies up what a person has written.
+func text(given string, maximum int) (string, error) {
+	given = norm.NFC.String(strings.TrimSpace(given))
+	if len([]rune(given)) > maximum {
+		return "", photolist.InputError(fmt.Sprintf("the text is longer than %d letters", maximum))
+	}
+	if strings.ContainsFunc(given, func(letter rune) bool { return unicode.IsControl(letter) && letter != '\n' }) {
+		return "", photolist.InputError("the text has characters that cannot be shown")
+	}
+	return given, nil
+}
+
+func missing(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return photolist.ErrNotFound
+	}
+	return err
+}
+
+// failed says what went wrong, except for answers that a person gets to see.
+func failed(what string, err error) error {
+	if _, isInput := errors.AsType[photolist.InputError](err); err == nil || isInput || errors.Is(err, photolist.ErrNotFound) || errors.Is(err, ErrNotAllowed) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}

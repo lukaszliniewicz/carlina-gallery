@@ -287,47 +287,14 @@ CREATE TEMP TABLE album ON COMMIT DROP AS
 SELECT album, pg_temp.id('album', album) AS album_id, library_id,
     CASE album WHEN 1 THEN photos / 28 ELSE 1 + photos * (100 + album * 37 % 350) / 142000 END AS size, photos
 FROM generate_series(1, 40) AS album, library, (SELECT current_setting('library.photos')::integer AS photos) AS total WHERE library.n = 1;
-CREATE TEMP TABLE member ON COMMIT DROP AS
-SELECT album, album_id, library_id, asset_id, revision_id, row_number() OVER (PARTITION BY album ORDER BY n) AS place
+INSERT INTO carlina.albums (album_id, library_id, created_by, private, name) SELECT album_id, library_id, user_id, false, 'Album ' || album FROM album, person WHERE person.n = 2;
+INSERT INTO carlina.album_photos (album_id, asset_id, position)
+SELECT album_id, asset_id, row_number() OVER (PARTITION BY album ORDER BY n)
 FROM (
-    SELECT DISTINCT album, album_id, photo.library_id, asset_id, revision_id, n
+    SELECT DISTINCT album, album_id, asset_id, n
     FROM album CROSS JOIN generate_series(1, size) AS place
     JOIN photo ON photo.n = 1 + (album::bigint * 997 + place * 20) % floor(photos * 0.74)::integer
 ) AS chosen;
-INSERT INTO carlina.albums (album_id, library_id) SELECT album_id, library_id FROM album;
-INSERT INTO carlina.album_revisions (album_revision_id, album_id, library_id, generation, operation, predecessor_revision_id, name, archived,
-    next_ordinal, member_asset_id, member_ordinal, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('album ' || album, place + 1), album_id, library_id, place + 1, CASE place WHEN 0 THEN 'create' ELSE 'add' END,
-    CASE WHEN place > 0 THEN pg_temp.id('album ' || album, place) END, 'Album ' || album, false,
-    place + 1, asset_id, NULLIF(place, 0), user_id, session_id, 'library', 'library ' || album || ' ' || place, repeat('a', 64)
-FROM (SELECT album, album_id, library_id, place, asset_id FROM member UNION ALL SELECT album, album_id, library_id, 0, NULL FROM album) AS step, person
-WHERE person.n = 2;
-INSERT INTO carlina.album_states (album_id, library_id, generation, head_album_revision_id, name, archived, next_ordinal)
-SELECT DISTINCT ON (album_id) album_id, library_id, generation, album_revision_id, name, false, next_ordinal
-FROM carlina.album_revisions WHERE request_id = 'library' ORDER BY album_id, generation DESC;
-INSERT INTO carlina.album_member_revisions (album_member_revision_id, album_revision_id, album_id, library_id, asset_id, operation, ordinal)
-SELECT pg_temp.id('member of album ' || album, place), pg_temp.id('album ' || album, place + 1), album_id, library_id, asset_id, 'add', place FROM member;
-INSERT INTO carlina.album_member_states (album_id, asset_id, library_id, generation, head_album_member_revision_id, included, ordinal)
-SELECT album_id, asset_id, library_id, 1, pg_temp.id('member of album ' || album, place), true, place FROM member;
-INSERT INTO carlina.album_member_order_revisions (album_member_order_revision_id, album_revision_id, album_id, asset_id, library_id, member_ordinal,
-    generation, operation, observed_revision_id, rank)
-SELECT pg_temp.id('order of album ' || album, place), pg_temp.id('album ' || album, place + 1), album_id, asset_id, library_id, place, 1, 'add', revision_id, place * 1024 FROM member;
-INSERT INTO carlina.album_member_order_states (album_id, asset_id, library_id, member_ordinal, generation, head_album_member_order_revision_id, included, rank)
-SELECT album_id, asset_id, library_id, place, 1, pg_temp.id('order of album ' || album, place), true, place * 1024 FROM member;
-UPDATE carlina.album_library_projection_states SET generation = generation + (SELECT count(*) FROM member) + 40 WHERE library_id = (SELECT library_id FROM library WHERE n = 1);
-
--- Two smart albums: a tag with everything below it since 2015, and part of a name.
-INSERT INTO carlina.smart_albums (smart_album_id, library_id) SELECT pg_temp.id('smart album', number), library_id FROM generate_series(1, 2) AS number, library WHERE library.n = 1;
-INSERT INTO carlina.smart_album_revisions (smart_album_revision_id, smart_album_id, library_id, generation, operation, name, archived, filename_terms,
-    capture_after, tag_branch_node_ids, sort, created_by_user_id, created_by_session_id, request_id, idempotency_key, command_sha256)
-SELECT pg_temp.id('smart album version', smart.n), pg_temp.id('smart album', smart.n), library_id, 1, 'create', 'Smart album ' || smart.n, false, terms,
-    after, branches, 'capture_newest', user_id, session_id, 'library', 'library ' || smart.n, repeat('a', 64)
-FROM (VALUES (1, '{}'::text[], timestamptz '2015-01-01', ARRAY[pg_temp.id('tag of library 1', 1)]), (2, '{img_2019}', NULL, '{}')) AS smart (n, terms, after, branches), library, person
-WHERE library.n = 1 AND person.n = 2;
-INSERT INTO carlina.smart_album_states (smart_album_id, library_id, generation, head_smart_album_revision_id, name, archived, expression_version,
-    filename_terms, capture_after, exact_tag_node_ids, tag_branch_node_ids, sort)
-SELECT smart_album_id, library_id, 1, smart_album_revision_id, name, false, 1, filename_terms, capture_after, '{}', tag_branch_node_ids, sort
-FROM carlina.smart_album_revisions WHERE request_id = 'library';
 
 -- Favourites and ratings, of the first two people and of the library.
 INSERT INTO carlina.asset_preference_revisions (asset_preference_revision_id, asset_id, library_id, scope_user_id, observed_revision_id, generation, operation,

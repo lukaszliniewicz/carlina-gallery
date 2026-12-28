@@ -27,33 +27,6 @@ func TestCatalogFilterV6NormalizesLiteralTermsAndRanges(t *testing.T) {
 	}
 }
 
-func TestCatalogFilterV6NormalizesOpaqueAlbumIdentityAndBindsDigest(t *testing.T) {
-	t.Parallel()
-	const albumID = "00000000-0000-4000-8000-000000000401"
-	filter, err := NormalizeCatalogFilter(CatalogFilter{AlbumID: strings.ToUpper(albumID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filter.AlbumID != albumID || !catalogFilterHasAlbumPredicate(filter) {
-		t.Fatalf("normalized album filter = %+v", filter)
-	}
-	for _, invalid := range []string{"not-a-uuid", "00000000-0000-4000-8000-00000000040", "00000000-0000-4000-8000-000000000401\n"} {
-		if _, err := NormalizeCatalogFilter(CatalogFilter{AlbumID: invalid}); err == nil {
-			t.Errorf("AlbumID %q succeeded", invalid)
-		}
-	}
-	without, err := NormalizeCatalogFilter(CatalogFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(catalogFilterDigestParts(filter), "\x00") == strings.Join(catalogFilterDigestParts(without), "\x00") {
-		t.Fatal("album predicate did not change canonical digest parts")
-	}
-	if got := catalogFilterDigestParts(filter)[0]; got != "catalog-filter-v6" {
-		t.Fatalf("catalog filter version = %q", got)
-	}
-}
-
 func TestCatalogFilterV6RejectsUnsafeOrAmbiguousInput(t *testing.T) {
 	t.Parallel()
 	for _, term := range []string{"", "ab", "abc\nxyz", "Trip/photo.jpg", `Trip\photo.jpg`, `quoted"term`, "glob*term", "range[abc]", string([]byte{'a', 0xff, 'b'}), strings.Repeat("a", 65)} {
@@ -142,7 +115,7 @@ func TestCatalogFilterV2CanonicalizesConjunctiveTagPredicates(t *testing.T) {
 func TestCatalogScalarHelpersMatchNeutralCompilerFragments(t *testing.T) {
 	t.Parallel()
 	filter, err := NormalizeCatalogFilter(CatalogFilter{
-		AlbumID: "00000000-0000-4000-8000-000000000401", Favorite: true, RatingMin: 4,
+		Favorite: true, RatingMin: 4,
 		LibraryFavorite: true, LibraryRatingMin: 3, ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000201"},
 	})
 	if err != nil {
@@ -150,7 +123,7 @@ func TestCatalogScalarHelpersMatchNeutralCompilerFragments(t *testing.T) {
 	}
 	compiled, err := catalogpredicate.CompileFilter(filter, catalogpredicate.FilterSQLReferences{
 		Asset: "asset.asset_id", Revision: "revision.revision_id", Library: "asset.library_id",
-		UserArgument: 1, LibraryArgument: 2, AlbumArgument: 22, ExactTagArgument: 23, BranchTagArgument: 24,
+		UserArgument: 1, LibraryArgument: 2, ExactTagArgument: 22, BranchTagArgument: 23,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,11 +134,8 @@ func TestCatalogScalarHelpersMatchNeutralCompilerFragments(t *testing.T) {
 	if got := catalogLibraryPreferenceMatchCTE(filter, 1, 2) + catalogLibraryPreferenceMatchJoin(filter, "asset.asset_id", "asset.library_id"); got != compiled.LibraryPreferenceCTE+compiled.LibraryPreferenceJoin {
 		t.Fatal("library preference helper drifted from neutral compiler")
 	}
-	if got := catalogTagMatchCTE(filter, 1, 2, 23, 24) + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id"); got != compiled.TagCTE+compiled.TagJoin {
+	if got := catalogTagMatchCTE(filter, 1, 2, 22, 23) + catalogTagMatchJoin(filter, "asset.asset_id", "revision.revision_id", "asset.library_id"); got != compiled.TagCTE+compiled.TagJoin {
 		t.Fatal("tag helper drifted from neutral compiler")
-	}
-	if got := catalogAlbumMatchCTE(filter, 1, 2, 22) + catalogAlbumMatchJoin(filter, "asset.asset_id", "asset.library_id"); got != compiled.AlbumCTE+compiled.AlbumJoin {
-		t.Fatal("album helper drifted from neutral compiler")
 	}
 }
 
@@ -286,48 +256,11 @@ func TestCatalogPreferenceMatchUsesOnlyCurrentUserState(t *testing.T) {
 	}
 }
 
-func TestCatalogAlbumMatchUsesOnlyAuthorizedCurrentMembership(t *testing.T) {
-	t.Parallel()
-	filter := CatalogFilter{AlbumID: "00000000-0000-4000-8000-000000000401"}
-	sql := catalogAlbumMatchCTE(filter, 1, 2, 22) + catalogAlbumMatchJoin(filter, "asset.asset_id", "asset.library_id")
-	for _, fragment := range []string{
-		"current_album_matches AS",
-		"carlina.album_states AS album",
-		"carlina.album_member_states AS member",
-		"membership.user_id = $1::uuid",
-		"membership.state = 'active'",
-		"cardinality($2::text[]) = 0",
-		"album_match.asset_id = asset.asset_id",
-	} {
-		if !strings.Contains(sql, fragment) {
-			t.Errorf("album SQL missing %q", fragment)
-		}
-	}
-	for _, forbidden := range []string{"album_revisions", "album_member_revisions", "album_member_order_states", "album_member_order_revisions", "rank"} {
-		if strings.Contains(sql, forbidden) {
-			t.Errorf("album SQL reads forbidden historical/order projection %q", forbidden)
-		}
-	}
-	if strings.Contains(sql, "NOT album.archived") {
-		t.Fatal("archived readable album was excluded from the catalog predicate")
-	}
-	if catalogAlbumMatchCTE(CatalogFilter{}, 1, 2, 22) != "" || catalogAlbumMatchJoin(CatalogFilter{}, "asset.asset_id", "asset.library_id") != "" {
-		t.Fatal("absent album predicate acquired current album projection")
-	}
-}
-
 func TestCatalogPredicateArgumentsKeepDynamicPlaceholderLayout(t *testing.T) {
 	t.Parallel()
-	album := CatalogFilter{AlbumID: "00000000-0000-4000-8000-000000000401"}
 	tags := CatalogFilter{ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000201"}, TagBranchNodeIDs: []string{"00000000-0000-4000-8000-000000000202"}}
-	if got := len(catalogPredicateArguments(album)); got != 1 {
-		t.Fatalf("album predicate arguments = %d, want 1", got)
-	}
 	if got := len(catalogPredicateArguments(tags)); got != 2 {
 		t.Fatalf("tag predicate arguments = %d, want 2", got)
-	}
-	if got := len(catalogPredicateArguments(CatalogFilter{AlbumID: album.AlbumID, ExactTagNodeIDs: tags.ExactTagNodeIDs, TagBranchNodeIDs: tags.TagBranchNodeIDs})); got != 3 {
-		t.Fatalf("album+tag predicate arguments = %d, want 3", got)
 	}
 	if got := len(catalogPredicateArguments(CatalogFilter{LibraryFavorite: true, LibraryRatingMin: 5})); got != 0 {
 		t.Fatalf("library preference arguments = %d, want 0", got)
@@ -338,9 +271,8 @@ func TestCatalogTextPredicateSurvivesEveryScalarQueryLayout(t *testing.T) {
 	t.Parallel()
 	for _, filter := range []CatalogFilter{
 		{TextTerms: []string{"100%_done", "日本語"}},
-		{TextTerms: []string{"100%_done"}, AlbumID: "00000000-0000-4000-8000-000000000401"},
 		{TextTerms: []string{"100%_done"}, ExactTagNodeIDs: []string{expressionTagA}},
-		{TextTerms: []string{"100%_done"}, AlbumID: "00000000-0000-4000-8000-000000000401", ExactTagNodeIDs: []string{expressionTagA}, Favorite: true, LibraryFavorite: true},
+		{TextTerms: []string{"100%_done"}, ExactTagNodeIDs: []string{expressionTagA}, Favorite: true, LibraryFavorite: true},
 	} {
 		arguments := catalogPredicateArguments(filter)
 		patterns, ok := arguments[len(arguments)-1].([]string)
@@ -390,7 +322,7 @@ func TestAnalysisTagFiltersBindEveryCatalogScalarLayout(t *testing.T) {
 	t.Parallel()
 	for _, filter := range []CatalogFilter{
 		{AnalysisTagNodeIDs: []string{expressionTagA}},
-		{AnalysisTagBranchNodeIDs: []string{expressionTagA}, TextTerms: []string{"100%_done"}, ExactTagNodeIDs: []string{expressionTagB}, AlbumID: expressionTagA, Favorite: true, LibraryFavorite: true},
+		{AnalysisTagBranchNodeIDs: []string{expressionTagA}, TextTerms: []string{"100%_done"}, ExactTagNodeIDs: []string{expressionTagB}, Favorite: true, LibraryFavorite: true},
 	} {
 		arguments := catalogPredicateArguments(filter)
 		for _, tc := range []struct {

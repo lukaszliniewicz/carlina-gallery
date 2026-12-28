@@ -72,9 +72,9 @@ describe('gallery API client', () => {
   });
 
   it('puts all filters into one selection', async () => {
-    const [library, other, album, folder, tag] = [1, 2, 3, 4, 5].map(uuid);
+    const [library, other, folder, tag] = [1, 2, 4, 5].map(uuid);
     expect(await asked({
-      libraryIDs: [library!, other!], albumID: album, folder: { id: folder!, subfolders: true }, sourceKind: 'nextcloud_dav', location: 'absent',
+      libraryIDs: [library!, other!], folder: { id: folder!, subfolders: true }, sourceKind: 'nextcloud_dav', location: 'absent',
       text: 'market square', q: 'lake "north shore"', captureAfter: '2026-01-02T03:04:05.000Z',
       tagIDs: [tag!], tagBranchIDs: [tag!.replace('5', '6')], analysisTagIDs: [tag!.replace('5', '7')], analysisTagBranchIDs: [tag!.replace('5', '8')],
       favorite: true, ratingMin: 5, libraryFavorite: true, libraryRatingMin: 2, sort: 'import_oldest'
@@ -82,7 +82,7 @@ describe('gallery API client', () => {
       sort: 'added_oldest',
       selection: {
         all: [
-          { any: [{ library }, { library: other }] }, { album }, { folder, subfolders: true }, { source: 'nextcloud' }, { located: false },
+          { any: [{ library }, { library: other }] }, { folder, subfolders: true }, { source: 'nextcloud' }, { located: false },
           { words: 'market square' }, { name: 'lake "north shore"' }, { taken: { from: '2026-01-02T03:04:05.000' } },
           { tag, from: 'people' }, { tag: uuid(6), below: true, from: 'people' }, { tag: uuid(7), from: 'ai' }, { tag: uuid(8), below: true, from: 'ai' },
           { favourite: 'mine' }, { rating: { min: 5, of: 'mine' } }, { favourite: 'library' }, { rating: { min: 2, of: 'library' } }
@@ -100,10 +100,7 @@ describe('gallery API client', () => {
   });
 
   it.each([
-    [{ q: 'ab' }, 'Each filename term must be between 3 and 64 characters.'],
-    [{ albumID: 'not-an-album' }, 'Album identity must be a valid UUID.'],
-    [{ albumID: uuid(3), expression: { version: 1 as const, root: { anyOf: [{ filenameTerms: ['summer lake'] }, { filenameTerms: ['forest'] }] } } },
-      'Boolean expression cannot be combined with this catalog context.']
+    [{ q: 'ab' }, 'Each filename term must be between 3 and 64 characters.']
   ])('refuses a filter before it asks the server %#', async (query, message) => {
     const fetcher = vi.fn<Fetcher>();
     await expect(getTimeline(query, fetcher)).rejects.toThrow(message);

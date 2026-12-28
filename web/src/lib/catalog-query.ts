@@ -75,7 +75,6 @@ export type CatalogSelectorScalar = {
   filename_terms?: string[];
   capture_after?: string;
   capture_before?: string;
-  album_id?: string;
   favorite?: true;
   rating_min?: 1 | 2 | 3 | 4 | 5;
   library_favorite?: true;
@@ -703,24 +702,15 @@ export function normalizeCatalogFilter(input: CatalogFilterLike | null | undefin
 /**
  * Lower a public catalog filter into the strict catalog selector7/8/9
  * document.  Map authorities always bind the exact current sort, including
- * the otherwise omitted default.  An album remains a scalar predicate so a
- * Places token issued from an album cannot silently widen to the whole map.
+ * the otherwise omitted default.
  */
 export function normalizeCatalogSelector(
-  filter: CatalogFilter | null | undefined,
-  albumID?: string | null
+  filter: CatalogFilter | null | undefined
 ): NormalizedCatalogSelector | { error: string } {
   const normalized = normalizeCatalogFilter(filter);
   if ('error' in normalized) return normalized;
-  const normalizedAlbumID = albumID === undefined || albumID === null || albumID === ''
-    ? undefined
-    : normalizeAlbumID(albumID);
-  if (albumID !== undefined && albumID !== null && albumID !== '' && !normalizedAlbumID) {
-    return { error: 'Album identity must be a valid UUID.' };
-  }
   const sort = normalized.filter.sort ?? DEFAULT_CATALOG_SORT;
   if (normalized.filter.expression) {
-    if (normalizedAlbumID) return { error: 'Boolean expression cannot be combined with an album context.' };
     const selector: CatalogSelector = {
       version: 7,
       expression: toSelectorExpressionWire(normalized.filter.expression),
@@ -735,7 +725,6 @@ export function normalizeCatalogSelector(
     ...(normalized.terms.length ? { filename_terms: normalized.terms } : {}),
     ...(normalized.filter.captureAfter ? { capture_after: selectorInstant(normalized.filter.captureAfter) } : {}),
     ...(normalized.filter.captureBefore ? { capture_before: selectorInstant(normalized.filter.captureBefore) } : {}),
-    ...(normalizedAlbumID ? { album_id: normalizedAlbumID } : {}),
     ...(normalized.filter.favorite ? { favorite: true as const } : {}),
     ...(normalized.filter.ratingMin === undefined ? {} : { rating_min: normalized.filter.ratingMin }),
     ...(normalized.filter.libraryFavorite ? { library_favorite: true as const } : {}),
@@ -751,8 +740,8 @@ export function normalizeCatalogSelector(
 }
 
 /** Encode a public filter as the v7 selector sent to the map authority API. */
-export function encodeCatalogSelector(filter: CatalogFilter | null | undefined, albumID?: string | null): CatalogSelector {
-  const normalized = normalizeCatalogSelector(filter, albumID);
+export function encodeCatalogSelector(filter: CatalogFilter | null | undefined): CatalogSelector {
+  const normalized = normalizeCatalogSelector(filter);
   if ('error' in normalized) throw new Error(normalized.error);
   return normalized.selector;
 }
@@ -843,8 +832,6 @@ export type CatalogURLView = 'timeline' | 'folders' | 'trash';
 export type CatalogURLState = {
   view: CatalogURLView;
   filter: CatalogFilter;
-  /** Opaque, authorization-scoped album predicate from the safe root URL. */
-  albumID?: string;
   /** Opaque, short-lived Places result predicate from the safe root URL. */
   placeResultID?: string;
   /** Opaque, short-lived Search result predicate from the safe root URL. */
@@ -864,24 +851,19 @@ export function serializeCatalogURLState(state: CatalogURLState): string {
   if (state.searchResultID !== undefined && !searchResultID) {
     throw new Error('Search result identity must be a valid UUID.');
   }
-  if (searchResultID !== undefined && (state.view !== 'timeline' || state.albumID !== undefined || state.placeResultID !== undefined)) {
+  if (searchResultID !== undefined && (state.view !== 'timeline' || state.placeResultID !== undefined)) {
     throw new Error('Search result cannot be combined with this catalog context.');
   }
-  if (state.view !== 'trash' && state.albumID !== undefined) {
-    const albumID = normalizeAlbumID(state.albumID);
-    if (!albumID) throw new Error('Album identity must be a valid UUID.');
-    parameters.set('album', albumID);
-  }
   if (state.placeResultID !== undefined && searchResultID === undefined) {
-    if (state.view !== 'timeline' || state.albumID !== undefined) {
+    if (state.view !== 'timeline') {
       throw new Error('Place result cannot be combined with this catalog context.');
     }
     const placeResultID = normalizePlaceResultID(state.placeResultID);
     if (!placeResultID) throw new Error('Place result identity must be a valid UUID.');
     parameters.set('place', placeResultID);
-    // A Places result is a frozen private snapshot. Its selector, sort, and
-    // album predicate were sealed when it was created and never travel in the
-    // result URL or get replayed by a later Timeline request.
+    // A Places result is a frozen private snapshot. Its selector and sort
+    // were sealed when it was created and never travel in the result URL or get
+    // replayed by a later Timeline request.
     return `?${parameters}`;
   }
   if (searchResultID !== undefined && state.filter.expression) {
@@ -892,7 +874,7 @@ export function serializeCatalogURLState(state: CatalogURLState): string {
     return `?${parameters}`;
   }
   const normalized = normalizeCatalogFilter(state.filter);
-  if ('filter' in normalized && normalized.filter.expression && (state.albumID !== undefined || state.placeResultID !== undefined)) {
+  if ('filter' in normalized && normalized.filter.expression && state.placeResultID !== undefined) {
     throw new Error('Boolean expression cannot be combined with this catalog context.');
   }
   if (state.view !== 'trash' && 'filter' in normalized) {
@@ -921,14 +903,12 @@ export function parseCatalogURLState(search: string): ParsedCatalogURLState {
   const parameters = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   const viewParameter = parameters.get('view');
   const view = viewParameter === 'folders' || viewParameter === 'trash' ? viewParameter : 'timeline';
-  const albumValues = parameters.getAll('album');
-  const albumID = view === 'trash' ? undefined : albumValues.length === 1 ? normalizeAlbumID(albumValues[0]) : undefined;
   const placeValues = parameters.getAll('place');
-  const placeResultID = view === 'timeline' && !albumID && placeValues.length === 1
+  const placeResultID = view === 'timeline' && placeValues.length === 1
     ? normalizePlaceResultID(placeValues[0])
     : undefined;
   const searchValues = parameters.getAll('search');
-  const searchResultID = view === 'timeline' && !albumID && !placeResultID && searchValues.length === 1
+  const searchResultID = view === 'timeline' && !placeResultID && searchValues.length === 1
     ? normalizeSearchResultID(searchValues[0])
     : undefined;
   const filter: CatalogFilter = {};
@@ -975,28 +955,17 @@ export function parseCatalogURLState(search: string): ParsedCatalogURLState {
   const libraryRatingMin = uniqueParameter(parameters, 'library_rating_min');
   const normalizedLibraryRatingMin = normalizeRatingMin(libraryRatingMin);
   if (!('error' in normalizedLibraryRatingMin) && normalizedLibraryRatingMin.value !== undefined) filter.libraryRatingMin = normalizedLibraryRatingMin.value;
-  if (expression && !('error' in expression) && !hasScalarPredicate && !albumID && !placeResultID && !searchResultID) {
+  if (expression && !('error' in expression) && !hasScalarPredicate && !placeResultID && !searchResultID) {
     filter.expression = expression;
   }
   const state = {
     view,
     filter: view === 'trash' || searchResultID || placeResultID ? {} : filter,
-    ...(albumID ? { albumID } : {}),
     ...(placeResultID ? { placeResultID } : {}),
     ...(searchResultID ? { searchResultID } : {})
   } satisfies CatalogURLState;
   const canonicalSearch = serializeCatalogURLState(state);
   return { state, canonicalSearch, canonical: canonicalSearch === (search ? (search.startsWith('?') ? search : `?${search}`) : '') };
-}
-
-/**
- * Normalize an opaque album identity for client requests and URL state. This
- * intentionally does not resolve the ID or learn whether it is authorized or
- * current; a syntactically valid stale ID is still a safe ordinary predicate.
- */
-export function normalizeAlbumID(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value !== value.trim() || !UUID.test(value)) return undefined;
-  return value.toLowerCase();
 }
 
 /** Normalize an opaque Places result identity without resolving its authority. */

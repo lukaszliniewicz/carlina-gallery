@@ -71,18 +71,6 @@
     type UserTagStatus
   } from './taxonomy-tags';
   import {
-    albumErrorMessage,
-    captionCodePointLength,
-    getAlbumCaptionStatus,
-    getAssetAlbumMemberships,
-    listAlbums,
-    updateAlbum,
-    type Album,
-    type AssetAlbumMembership,
-    type MemberCaptionHistory,
-    type MemberCaptionStatus
-  } from './albums';
-  import {
     getPreferences,
     isPreferenceConflict,
     preferenceErrorMessage,
@@ -112,9 +100,6 @@
   import { pollSourceMutationStatuses } from './source-mutation-polling';
   import { formatBytes, type UploadRequest } from './uploads';
 
-  const reviewAlbumPageLimit = 200;
-  const reviewAlbumMaximum = 1000;
-
   let {
     items,
     selectedIndex,
@@ -125,10 +110,6 @@
     locationAuthorityEnabled = false,
     taxonomyTagsEnabled = false,
     tagEditableLibraryIDs = [],
-    albumsEnabled = false,
-    albumCoversEnabled = false,
-    albumCaptionsEnabled = false,
-    albumWriteLibraryIDs = [],
     preferencesEnabled = false,
     libraryPreferencesEnabled = false,
     sourceMutationEnabled = false,
@@ -139,7 +120,6 @@
     onpreferencechange = () => {},
     onlibrarypreferencechange = () => {},
     onsourcemutationchange = () => {},
-    onalbummembershipchange = () => {},
     dynamicMembershipContext = '',
     ondynamicmembershipchange = () => {},
     browserUploadEnabled = false,
@@ -154,10 +134,6 @@
     locationAuthorityEnabled?: boolean;
     taxonomyTagsEnabled?: boolean;
     tagEditableLibraryIDs?: string[];
-    albumsEnabled?: boolean;
-    albumCoversEnabled?: boolean;
-    albumCaptionsEnabled?: boolean;
-    albumWriteLibraryIDs?: string[];
     preferencesEnabled?: boolean;
     libraryPreferencesEnabled?: boolean;
     sourceMutationEnabled?: boolean;
@@ -169,7 +145,6 @@
     onpreferencechange?: () => void;
     onlibrarypreferencechange?: () => void;
     onsourcemutationchange?: () => void;
-    onalbummembershipchange?: () => void;
     dynamicMembershipContext?: string;
     ondynamicmembershipchange?: (context: string) => void;
     browserUploadEnabled?: boolean;
@@ -234,19 +209,6 @@
   let tagState = $state<'idle' | 'loading' | 'ready' | 'saving' | 'error' | 'conflict'>('idle');
   let tagMessage = $state('');
   let selectedTagIDs = $state<Set<string>>(new Set());
-  let albumController: AbortController | null = null;
-  let albumGeneration = 0;
-  let albumState = $state<'idle' | 'loading' | 'ready' | 'saving' | 'error' | 'conflict'>('idle');
-  let albumMessage = $state('');
-  let albumCatalog = $state<Album[]>([]);
-  let assetAlbums = $state<AssetAlbumMembership[]>([]);
-  let captionController: AbortController | null = null;
-  let captionGeneration = 0;
-  let captionAlbumID = $state<string | null>(null);
-  let captionState = $state<'idle' | 'loading' | 'ready' | 'saving' | 'error' | 'conflict'>('idle');
-  let captionStatus = $state<MemberCaptionStatus | null>(null);
-  let captionDraft = $state('');
-  let captionMessage = $state('');
   let preferenceController: AbortController | null = null;
   let preferenceGeneration = 0;
   let preferenceState = $state<'idle' | 'loading' | 'ready' | 'saving' | 'error' | 'conflict'>('idle');
@@ -389,33 +351,6 @@
     libraryPreferenceState = 'loading';
     void loadLibraryPreferenceStatus(item, selectionKey, generation, controller);
     return () => controller.abort();
-  });
-
-  $effect(() => {
-    const item = detailItem;
-    albumController?.abort();
-    albumController = null;
-    albumGeneration += 1;
-    albumCatalog = [];
-    assetAlbums = [];
-    albumMessage = '';
-    if (!item || !albumsEnabled || !detailsRequested) {
-      albumState = 'idle';
-      return;
-    }
-    const controller = new AbortController();
-    albumController = controller;
-    const generation = albumGeneration;
-    albumState = 'loading';
-    void loadAlbumMemberships(item, generation, controller);
-    return () => controller.abort();
-  });
-
-  $effect(() => {
-    // Caption status is deliberately demand-loaded for one expanded album;
-    // never turn the general membership list into an N+1 request fan-out.
-    void detailSelectionKey;
-    resetCaptionPanel();
   });
 
   $effect(() => {
@@ -611,8 +546,6 @@
       correctionController?.abort();
       locationController?.abort();
       tagController?.abort();
-      albumController?.abort();
-      captionController?.abort();
       preferenceController?.abort();
       libraryPreferenceController?.abort();
       sourceMutationController?.abort();
@@ -896,329 +829,6 @@
 
   function isCurrentLibraryPreferenceSelection(item: TimelineItem) {
     return selected?.asset_id === item.asset_id && selected?.revision_id === item.revision_id;
-  }
-
-  async function loadAlbumMemberships(item: TimelineItem, generation: number, controller: AbortController) {
-    try {
-      const [albumList, memberships] = await Promise.all([
-        listAllAlbumsForReview(item.library_id, fetch, controller.signal),
-        getAssetAlbumMemberships(item.asset_id, fetch, controller.signal)
-      ]);
-      if (!isCurrentAlbumRequest(item, generation, controller)) return;
-      albumCatalog = albumList;
-      assetAlbums = memberships;
-      if (captionAlbumID && !memberships.some((membership) => membership.album_id === captionAlbumID)) resetCaptionPanel();
-      albumState = 'ready';
-    } catch (error) {
-      if (!isCurrentAlbumRequest(item, generation, controller)) return;
-      albumState = 'error';
-      albumMessage = albumErrorMessage(error);
-    } finally {
-      if (albumController === controller) albumController = null;
-    }
-  }
-
-  function isCurrentAlbumRequest(item: TimelineItem, generation: number, controller: AbortController) {
-    return !controller.signal.aborted && generation === albumGeneration &&
-      selected?.asset_id === item.asset_id && selected?.revision_id === item.revision_id;
-  }
-
-  function albumIsMember(albumID: string) {
-    return assetAlbums.some((membership) => membership.album_id === albumID && membership.archived !== true);
-  }
-
-  // Archived albums retain their included membership incarnation for safe
-  // caption history reads. Editing still uses albumIsMember plus the active
-  // album/role checks below.
-  function albumHasMember(albumID: string) {
-    return assetAlbums.some((membership) => membership.album_id === albumID);
-  }
-
-  function albumCanWrite(item: TimelineItem | undefined) {
-    return !!item && albumWriteLibraryIDs.includes(item.library_id);
-  }
-
-  async function changeAlbumMembership(album: Album | AssetAlbumMembership, operation: 'add' | 'remove') {
-    const item = selected;
-    if (!item || !albumsEnabled || !albumCanWrite(item) || albumState !== 'ready') return;
-    const albumID = 'id' in album ? album.id : album.album_id;
-    const generation = album.generation;
-    if (!Number.isSafeInteger(generation) || generation < 1) return;
-    albumState = 'saving';
-    albumMessage = operation === 'add' ? 'Adding to album…' : 'Removing from album…';
-    try {
-      await updateAlbum(albumID, {
-        operation,
-        expected_generation: generation,
-        asset_id: item.asset_id,
-        revision_id: item.revision_id
-      }, csrfToken, { fetcher: fetch });
-      // The parent Albums view must refresh even when Review is navigating or
-      // closing; only local state reconciliation is selection-scoped.
-      resetCaptionPanel();
-      onalbummembershipchange();
-      ondynamicmembershipchange(dynamicMembershipContext);
-      if (!isCurrentAlbumSelection(item)) return;
-      albumMessage = operation === 'add' ? 'Added to album.' : 'Removed from album.';
-      await reloadAlbumMemberships(item);
-    } catch (error) {
-      if (!isCurrentAlbumSelection(item)) return;
-      if (error instanceof Error && 'status' in error && (error as { status?: number }).status === 409) {
-        albumState = 'conflict';
-        albumMessage = 'This album or photograph changed. Reloading current membership…';
-        await reloadAlbumMemberships(item);
-      } else {
-        albumState = 'error';
-        albumMessage = albumErrorMessage(error);
-      }
-    }
-  }
-
-  function resetCaptionPanel() {
-    captionController?.abort();
-    captionController = null;
-    captionGeneration += 1;
-    captionAlbumID = null;
-    captionStatus = null;
-    captionDraft = '';
-    captionMessage = '';
-    captionState = 'idle';
-  }
-
-  function captionAlbum(albumID: string): Album | null {
-    return albumCatalog.find((album) => album.id === albumID) ?? null;
-  }
-
-  function captionCanWrite(album: Album | null, item: TimelineItem | undefined = selected) {
-    return !!item && !!album && albumCaptionsEnabled && !album.archived &&
-      albumIsMember(album.id) && albumWriteLibraryIDs.includes(item.library_id);
-  }
-
-  function toggleAlbumCaption(album: Album) {
-    if (!albumCaptionsEnabled || !selected || !albumHasMember(album.id)) return;
-    if (captionAlbumID === album.id) {
-      resetCaptionPanel();
-      return;
-    }
-    captionAlbumID = album.id;
-    captionStatus = null;
-    captionDraft = '';
-    captionMessage = '';
-    captionState = 'loading';
-    void loadCaptionStatus(album.id, selected);
-  }
-
-  async function loadCaptionStatus(albumID: string, item: TimelineItem) {
-    captionController?.abort();
-    const controller = new AbortController();
-    captionController = controller;
-    const generation = ++captionGeneration;
-    try {
-      const status = await getAlbumCaptionStatus(albumID, item.asset_id, fetch, controller.signal);
-      if (!isCurrentCaptionRequest(albumID, item, generation, controller)) return;
-      captionStatus = status;
-      captionDraft = status.caption ?? '';
-      captionState = 'ready';
-      captionMessage = '';
-    } catch (error) {
-      if (!isCurrentCaptionRequest(albumID, item, generation, controller)) return;
-      captionState = 'error';
-      captionMessage = albumErrorMessage(error);
-    } finally {
-      if (captionController === controller) captionController = null;
-    }
-  }
-
-  function isCurrentCaptionRequest(albumID: string, item: TimelineItem, generation: number, controller: AbortController) {
-    return !controller.signal.aborted && generation === captionGeneration && captionAlbumID === albumID &&
-      selected?.asset_id === item.asset_id && selected?.revision_id === item.revision_id;
-  }
-
-  async function saveAlbumCaption(event: SubmitEvent) {
-    event.preventDefault();
-    const item = selected;
-    const album = captionAlbumID ? captionAlbum(captionAlbumID) : null;
-    const status = captionStatus;
-    const caption = captionDraft.trim();
-    if (!item || !album || !status || !captionCanWrite(album, item) || captionState !== 'ready' || !caption) return;
-    if (captionCodePointLength(caption) > 1000) {
-      captionMessage = 'Captions are limited to 1,000 characters.';
-      return;
-    }
-    await changeAlbumCaption(album, item, {
-      operation: 'set_caption',
-      expected_generation: album.generation,
-      expected_caption_generation: status.generation,
-      asset_id: item.asset_id,
-      revision_id: item.revision_id,
-      caption
-    });
-  }
-
-  async function clearAlbumCaption() {
-    const item = selected;
-    const album = captionAlbumID ? captionAlbum(captionAlbumID) : null;
-    const status = captionStatus;
-    if (!item || !album || !status || !captionCanWrite(album, item) || captionState !== 'ready' || !status.caption) return;
-    await changeAlbumCaption(album, item, {
-      operation: 'clear_caption',
-      expected_generation: album.generation,
-      expected_caption_generation: status.generation,
-      asset_id: item.asset_id,
-      revision_id: item.revision_id
-    });
-  }
-
-  async function restoreAlbumCaption(entry: MemberCaptionHistory) {
-    const item = selected;
-    const album = captionAlbumID ? captionAlbum(captionAlbumID) : null;
-    const status = captionStatus;
-    if (!item || !album || !status || !captionCanWrite(album, item) || captionState !== 'ready') return;
-    await changeAlbumCaption(album, item, {
-      operation: 'restore_caption',
-      expected_generation: album.generation,
-      expected_caption_generation: status.generation,
-      asset_id: item.asset_id,
-      revision_id: item.revision_id,
-      restore_caption_revision_id: entry.revision_id
-    });
-  }
-
-  async function changeAlbumCaption(
-    album: Album,
-    item: TimelineItem,
-    command: Parameters<typeof updateAlbum>[1]
-  ) {
-    const albumID = album.id;
-    captionState = 'saving';
-    captionMessage = 'Saving caption…';
-    try {
-      await updateAlbum(albumID, command, csrfToken, { fetcher: fetch });
-      // Keep the Albums projection authoritative even if navigation or close
-      // happens while this request is completing.
-      onalbummembershipchange();
-      if (!isCurrentAlbumSelection(item) || captionAlbumID !== albumID) return;
-      captionMessage = 'Caption saved.';
-      await reloadCaptionStatus(albumID, item);
-    } catch (error) {
-      if (!isCurrentAlbumSelection(item) || captionAlbumID !== albumID) return;
-      if (error instanceof Error && 'status' in error && (error as { status?: number }).status === 409) {
-        captionState = 'conflict';
-        captionMessage = 'This album or photograph changed. Reloading the current caption…';
-        await reloadCaptionStatus(albumID, item);
-      } else {
-        captionState = 'error';
-        captionMessage = albumErrorMessage(error);
-      }
-    }
-  }
-
-  async function reloadCaptionStatus(albumID: string, item: TimelineItem) {
-    captionController?.abort();
-    const controller = new AbortController();
-    captionController = controller;
-    const generation = ++captionGeneration;
-    captionState = 'loading';
-    try {
-      const status = await getAlbumCaptionStatus(albumID, item.asset_id, fetch, controller.signal);
-      if (!isCurrentCaptionRequest(albumID, item, generation, controller)) return;
-      captionStatus = status;
-      captionDraft = status.caption ?? '';
-      captionState = 'ready';
-      captionMessage = 'Authoritative caption reloaded. Review it before saving again.';
-    } catch (error) {
-      if (!isCurrentCaptionRequest(albumID, item, generation, controller)) return;
-      captionState = 'error';
-      captionMessage = albumErrorMessage(error);
-    } finally {
-      if (captionController === controller) captionController = null;
-    }
-  }
-
-  function albumCoverIsSelected(album: Album, item: TimelineItem | undefined) {
-    return !!item && album.cover?.asset_id === item.asset_id && album.cover.revision_id === item.revision_id;
-  }
-
-  async function changeAlbumCover(album: Album, operation: 'set_cover' | 'clear_cover') {
-    const item = selected;
-    if (!item || !albumsEnabled || !albumCoversEnabled || album.archived || !albumCanWrite(item) || !albumIsMember(album.id) || albumState !== 'ready') return;
-    const generation = album.generation;
-    if (!Number.isSafeInteger(generation) || generation < 1) return;
-    albumState = 'saving';
-    albumMessage = operation === 'set_cover' ? 'Setting album cover…' : 'Clearing album cover…';
-    try {
-      const status = await updateAlbum(album.id, operation === 'set_cover'
-        ? {
-          operation,
-          expected_generation: generation,
-          asset_id: item.asset_id,
-          revision_id: item.revision_id
-        }
-        : { operation: 'clear_cover', expected_generation: generation }, csrfToken, { fetcher: fetch });
-      // Keep the parent projection fresh even if this Review instance has
-      // already moved to another photo or been closed.
-      onalbummembershipchange();
-      if (!isCurrentAlbumSelection(item)) return;
-      albumMessage = status.replayed
-        ? 'The previous cover command was safely replayed.'
-        : operation === 'set_cover' ? 'Album cover set.' : 'Album cover cleared.';
-      await reloadAlbumMemberships(item);
-    } catch (error) {
-      if (!isCurrentAlbumSelection(item)) return;
-      if (error instanceof Error && 'status' in error && (error as { status?: number }).status === 409) {
-        albumState = 'conflict';
-        albumMessage = 'This album or photograph changed. Reloading the current cover…';
-        await reloadAlbumMemberships(item);
-      } else {
-        albumState = 'error';
-        albumMessage = albumErrorMessage(error);
-      }
-    }
-  }
-
-  async function reloadAlbumMemberships(item: TimelineItem) {
-    albumController?.abort();
-    const controller = new AbortController();
-    albumController = controller;
-    const generation = ++albumGeneration;
-    albumState = 'loading';
-    try {
-      const [albumList, memberships] = await Promise.all([
-        listAllAlbumsForReview(item.library_id, fetch, controller.signal),
-        getAssetAlbumMemberships(item.asset_id, fetch, controller.signal)
-      ]);
-      if (!isCurrentAlbumRequest(item, generation, controller)) return;
-      albumCatalog = albumList;
-      assetAlbums = memberships;
-      albumState = 'ready';
-      albumMessage = 'Authoritative album membership reloaded.';
-    } catch (error) {
-      if (!isCurrentAlbumRequest(item, generation, controller)) return;
-      albumState = 'error';
-      albumMessage = albumErrorMessage(error);
-    } finally {
-      if (albumController === controller) albumController = null;
-    }
-  }
-
-  async function listAllAlbumsForReview(libraryID: string, fetcher: typeof fetch, signal: AbortSignal): Promise<Album[]> {
-    const albums: Album[] = [];
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Function-local working collection; publish the computed result rather than reactive intermediate mutations.
-    const seenCursors = new Set<string>();
-    let cursor = '';
-    while (albums.length < reviewAlbumMaximum) {
-      const page = await listAlbums(libraryID, cursor, reviewAlbumPageLimit, fetcher, signal, albumCoversEnabled, albumCaptionsEnabled);
-      albums.push(...page.albums);
-      if (!page.next_cursor) return albums;
-      if (seenCursors.has(page.next_cursor)) throw new Error('The album list cursor repeated.');
-      seenCursors.add(page.next_cursor);
-      cursor = page.next_cursor;
-    }
-    throw new Error('This library has too many albums to load safely in Review.');
-  }
-
-  function isCurrentAlbumSelection(item: TimelineItem) {
-    return mounted && selected?.asset_id === item.asset_id && selected?.revision_id === item.revision_id;
   }
 
   async function loadTags(
@@ -3207,85 +2817,6 @@
             {/if}
           </section>
         {/if}
-        {#if albumsEnabled}
-          <section class="review-albums-panel" aria-labelledby="review-albums-title">
-            <div class="review-albums-heading">
-              <div>
-                <h3 id="review-albums-title">Albums</h3>
-                <p>Membership is for this logical asset; commands are fenced to its current revision.</p>
-              </div>
-            </div>
-            {#if albumState === 'loading'}
-              <p class="capture-date-status" role="status" aria-live="polite">Loading album membership…</p>
-            {:else if albumState === 'error' || albumState === 'conflict'}
-              <p class="capture-date-status error" role="alert">{albumMessage} <button type="button" onclick={() => selected && void reloadAlbumMemberships(selected)}>Reload albums</button></p>
-            {:else}
-              {#if !albumCanWrite(selected)}<p class="capture-date-help">Your current role can view album membership but cannot change it.</p>{/if}
-              <div class="review-album-list">
-                {#each albumCatalog as album (album.id)}
-                  <div class="review-album-row">
-                    <span><strong>{album.name}</strong><small>{album.archived ? 'Archived' : 'Active'}{albumCoversEnabled && album.cover ? ` · Cover: ${album.cover.filename}` : ''}</small></span>
-                    {#if albumIsMember(album.id)}
-                      <button type="button" onclick={() => void changeAlbumMembership(album, 'remove')} disabled={!albumCanWrite(selected) || albumState === 'saving'}>{albumState === 'saving' ? 'Saving…' : 'Remove'}</button>
-                    {:else if !album.archived}
-                      <button type="button" onclick={() => void changeAlbumMembership(album, 'add')} disabled={!albumCanWrite(selected) || albumState === 'saving'}>{albumState === 'saving' ? 'Saving…' : 'Add'}</button>
-                    {/if}
-                    {#if albumCoversEnabled && albumIsMember(album.id) && !album.archived && albumCanWrite(selected)}
-                      {#if albumCoverIsSelected(album, selected)}
-                        <button type="button" aria-label={`Clear cover for ${album.name}`} onclick={() => void changeAlbumCover(album, 'clear_cover')} disabled={albumState === 'saving'}>{albumState === 'saving' ? 'Saving…' : 'Clear cover'}</button>
-                      {:else}
-                        <button type="button" aria-label={`Set current photograph as cover for ${album.name}`} onclick={() => void changeAlbumCover(album, 'set_cover')} disabled={albumState === 'saving'}>{albumState === 'saving' ? 'Saving…' : 'Set cover'}</button>
-                      {/if}
-                    {/if}
-                    {#if albumCaptionsEnabled && albumHasMember(album.id)}
-                      <button type="button" aria-expanded={captionAlbumID === album.id} aria-controls={`album-caption-${album.id}`} onclick={() => toggleAlbumCaption(album)}>{captionAlbumID === album.id ? 'Close caption' : 'View caption'}</button>
-                    {/if}
-                  </div>
-                  {#if albumCaptionsEnabled && captionAlbumID === album.id}
-                    <div id={`album-caption-${album.id}`} class="review-album-caption-panel">
-                      {#if captionState === 'loading'}
-                        <p class="capture-date-status" role="status" aria-live="polite">Loading caption history…</p>
-                      {:else if captionState === 'error' || captionState === 'conflict'}
-                        <p class="capture-date-status error" role="alert">{captionMessage} <button type="button" onclick={() => selected && void loadCaptionStatus(album.id, selected)}>Reload caption</button></p>
-                      {:else if captionStatus}
-                        {#if captionCanWrite(album, selected)}
-                          <form class="review-album-caption-form" onsubmit={saveAlbumCaption}>
-                            <label><span>Caption for this album member</span><textarea bind:value={captionDraft} rows="3" aria-label={`Caption for ${album.name}`} disabled={captionState === 'saving'} placeholder="Add a short plain-text caption…"></textarea></label>
-                            <div class="review-album-caption-actions">
-                              <button class="primary-action" type="submit" disabled={captionState === 'saving' || !captionDraft.trim()}>{captionState === 'saving' ? 'Saving…' : 'Save caption'}</button>
-                              {#if captionStatus.caption}<button class="secondary-action" type="button" onclick={() => void clearAlbumCaption()} disabled={captionState === 'saving'}>Clear caption</button>{/if}
-                            </div>
-                          </form>
-                        {:else}
-                          <p class="capture-date-help">Your current role can view this caption but cannot edit it.</p>
-                          {#if captionStatus.caption}<p class="review-album-caption-text">{captionStatus.caption}</p>{:else}<p class="capture-date-help">No caption has been set.</p>{/if}
-                        {/if}
-                        {#if captionMessage}<p class="capture-date-status" role="status" aria-live="polite">{captionMessage}</p>{/if}
-                        {#if captionStatus.history.length}
-                          <details class="capture-date-history review-album-caption-history">
-                            <summary>Caption history ({captionStatus.history.length})</summary>
-                            <ol>
-                              {#each captionStatus.history as entry (entry.revision_id)}
-                                <li><div><strong>{entry.operation === 'set_caption' ? 'Set caption' : entry.operation === 'clear_caption' ? 'Cleared caption' : 'Restored caption'}</strong><span>Generation {entry.generation} · {entry.created_by}{#if entry.caption} · {entry.caption}{/if}</span></div>{#if captionCanWrite(album, selected)}<button type="button" onclick={() => void restoreAlbumCaption(entry)} disabled={captionState === 'saving'}>Restore</button>{/if}</li>
-                              {/each}
-                            </ol>
-                          </details>
-                        {/if}
-                      {/if}
-                    </div>
-                  {/if}
-                {/each}
-                {#each assetAlbums as membership (membership.album_id)}
-                  {#if !albumCatalog.some((album) => album.id === membership.album_id)}
-                    <div class="review-album-row unavailable"><span><strong>{membership.name || 'Unavailable album'}</strong><small>{membership.archived ? 'Archived or unavailable' : 'Unavailable'}</small></span>{#if !membership.archived}<button type="button" onclick={() => void changeAlbumMembership(membership, 'remove')} disabled={!albumCanWrite(selected) || albumState === 'saving'}>Remove</button>{/if}</div>
-                  {/if}
-                {/each}
-                {#if !albumCatalog.length && !assetAlbums.length}<p class="capture-date-help">No active albums are available in this library.</p>{/if}
-              </div>
-              {#if albumMessage}<p class="capture-date-status" role="status" aria-live="polite">{albumMessage}</p>{/if}
-            {/if}
-          </section>
-        {/if}
 
         </div>
       </header>
@@ -3800,38 +3331,6 @@
     max-height: 280px;
     overflow: auto;
   }
-
-  .review-albums-panel {
-    display: grid;
-    flex: 1 0 100%;
-    gap: 10px;
-    margin: 4px 0 0;
-    padding: 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: 11px;
-    color: var(--ink-soft);
-    background: color-mix(in srgb, var(--paper) 86%, var(--purple-soft));
-    font-size: 11px;
-    line-height: 1.45;
-  }
-
-  .review-albums-heading h3, .review-albums-heading p { margin: 0; }
-  .review-albums-heading h3 { color: var(--ink); font-size: 12px; font-weight: 800; }
-  .review-albums-heading p { color: var(--ink-muted); font-size: 10px; }
-  .review-album-list { display: grid; gap: 5px; }
-  .review-album-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
-  .review-album-row > span { display: grid; min-width: 0; gap: 2px; }
-  .review-album-row strong { overflow: hidden; color: var(--ink-soft); text-overflow: ellipsis; white-space: nowrap; }
-  .review-album-row small { color: var(--ink-muted); font-size: 9px; }
-  .review-album-row button { flex: none; min-height: 25px; padding: 0 8px; font-size: 9px; }
-  .review-album-caption-panel { display: grid; gap: 7px; margin: -2px 0 4px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
-  .review-album-caption-form, .review-album-caption-form label { display: grid; gap: 5px; }
-  .review-album-caption-form label > span { color: var(--ink-muted); font-size: 9px; font-weight: 750; }
-  .review-album-caption-form textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 6px; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--ink); background: var(--paper); font: inherit; font-size: 10px; }
-  .review-album-caption-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-  .review-album-caption-actions button { min-height: 26px; padding: 0 8px; font-size: 9px; }
-  .review-album-caption-text { margin: 0; color: var(--ink); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .review-album-row.unavailable { border-style: dashed; }
 
   .review-tags-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
   .review-tags-heading h3, .review-tags-heading p { margin: 0; }

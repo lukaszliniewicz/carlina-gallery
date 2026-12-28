@@ -238,7 +238,7 @@ func compileViewportSelector(scope Scope) (ctes, joins, predicate string, argume
 		}
 		nextArgument := 10
 		userArgument, libraryArgument := 0, 0
-		if filter.HasPrivatePreferencePredicates() || filter.HasLibraryPreferencePredicates() || filter.HasTagPredicates() || filter.HasAlbumPredicate() || filter.HasAnalysisPredicates() {
+		if filter.HasPrivatePreferencePredicates() || filter.HasLibraryPreferencePredicates() || filter.HasTagPredicates() || filter.HasAnalysisPredicates() {
 			userArgument, libraryArgument = nextArgument, nextArgument+1
 			arguments = append(arguments, scope.UserID, libraryIDs)
 			nextArgument += 2
@@ -255,11 +255,6 @@ func compileViewportSelector(scope Scope) (ctes, joins, predicate string, argume
 		}
 		if filter.CaptureBefore != nil {
 			captureBeforeArgument = nextArgument
-			nextArgument++
-		}
-		albumArgument := 0
-		if filter.HasAlbumPredicate() {
-			albumArgument = nextArgument
 			nextArgument++
 		}
 		exactTagArgument, branchTagArgument := 0, 0
@@ -280,7 +275,7 @@ func compileViewportSelector(scope Scope) (ctes, joins, predicate string, argume
 			Filename: "revision.source_filename", Capture: "capture_effective.captured_at", Asset: "asset.asset_id", Revision: "revision.revision_id", Library: "asset.library_id",
 			UserArgument: userArgument, LibraryArgument: libraryArgument, FilenameArguments: filenameArguments,
 			CaptureAfterArgument: captureAfterArgument, CaptureBeforeArgument: captureBeforeArgument,
-			AlbumArgument: albumArgument, ExactTagArgument: exactTagArgument, BranchTagArgument: branchTagArgument, TextArgument: textArgument,
+			ExactTagArgument: exactTagArgument, BranchTagArgument: branchTagArgument, TextArgument: textArgument,
 			AnalysisExactTagArgument: analysisExactArgument, AnalysisBranchTagArgument: analysisBranchArgument,
 		})
 		if compileErr != nil {
@@ -292,8 +287,8 @@ func compileViewportSelector(scope Scope) (ctes, joins, predicate string, argume
 			}
 			arguments = append(arguments, bound.Value)
 		}
-		ctes = joinSelectorCTEs(compiled.PreferenceCTE, compiled.LibraryPreferenceCTE, compiled.TagCTE, compiled.AlbumCTE, compiled.TextCTE, compiled.AnalysisTagCTE)
-		joins = compiled.AlbumJoin + compiled.TagJoin + compiled.TextJoin + compiled.AnalysisTagJoin + compiled.PreferenceJoin + compiled.LibraryPreferenceJoin
+		ctes = joinSelectorCTEs(compiled.PreferenceCTE, compiled.LibraryPreferenceCTE, compiled.TagCTE, compiled.TextCTE, compiled.AnalysisTagCTE)
+		joins = compiled.TagJoin + compiled.TextJoin + compiled.AnalysisTagJoin + compiled.PreferenceJoin + compiled.LibraryPreferenceJoin
 		return ctes, joins, compiled.Predicate, arguments, nil
 	}
 	if scope.Selector.Expression == nil {

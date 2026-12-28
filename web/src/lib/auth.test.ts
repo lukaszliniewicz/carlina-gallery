@@ -65,22 +65,14 @@ describe('identity API client', () => {
           gallery_enabled: true,
           browser_upload_enabled: true,
           capture_date_correction_enabled: true,
-          taxonomy_tags_enabled: true,
-          albums_enabled: true,
-          album_covers_enabled: true,
-          album_captions_enabled: true,
-          album_reorder_enabled: true
+          taxonomy_tags_enabled: true
         }),
         { headers: { 'Content-Type': 'application/json' } }
       )
     );
     await expect(getPublicConfig(fetcher)).resolves.toMatchObject({
       browser_upload_enabled: true,
-      capture_date_correction_enabled: true,
-      albums_enabled: true,
-      album_covers_enabled: true,
-      album_captions_enabled: true,
-      album_reorder_enabled: true
+      capture_date_correction_enabled: true
     });
     expect(fetcher).toHaveBeenCalledWith(
       '/api/v1/config/public',
@@ -244,55 +236,18 @@ describe('identity API client', () => {
       browser_upload_enabled: false,
       capture_date_correction_enabled: false
     }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(fetcher)).resolves.toMatchObject({ taxonomy_tags_enabled: false, albums_enabled: false, album_covers_enabled: false, search_results_enabled: false });
+    await expect(getPublicConfig(fetcher)).resolves.toMatchObject({ taxonomy_tags_enabled: false, search_results_enabled: false });
   });
 
-  it('treats malformed optional album capability as invalid without exposing server-only config', async () => {
+  it('treats malformed optional capability as invalid without exposing server-only config', async () => {
     const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({
       product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
       nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
       browser_upload_enabled: false,
       capture_date_correction_enabled: false,
-      albums_enabled: 'yes', source_path: '/private'
+      taxonomy_tags_enabled: 'yes', source_path: '/private'
     }), { headers: { 'Content-Type': 'application/json' } }));
     await expect(getPublicConfig(fetcher)).rejects.toMatchObject({ code: 'invalid_public_config' });
-  });
-
-  it('rejects a malformed optional album-cover capability', async () => {
-    const fetcher: Fetcher = vi.fn(async () => new Response(JSON.stringify({
-      product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
-      nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      browser_upload_enabled: false,
-      capture_date_correction_enabled: false,
-      album_covers_enabled: 'yes'
-    }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(fetcher)).rejects.toMatchObject({ code: 'invalid_public_config' });
-  });
-
-  it('defaults the optional album-caption capability to false and rejects malformed values', async () => {
-    const base = {
-      product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
-      nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      browser_upload_enabled: false,
-      capture_date_correction_enabled: false
-    };
-    const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(absent)).resolves.toMatchObject({ album_captions_enabled: false });
-    const malformed: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, album_captions_enabled: 'yes' }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(malformed)).rejects.toMatchObject({ code: 'invalid_public_config' });
-  });
-
-  it('defaults the optional album-reorder capability to false and rejects malformed values', async () => {
-    const base = {
-      product_name: 'Carlina Gallery', environment: 'test', authentication_enabled: true,
-      nextcloud_linking_enabled: false, source_management_enabled: false, gallery_enabled: true,
-      browser_upload_enabled: false,
-      capture_date_correction_enabled: false
-    };
-    const absent: Fetcher = vi.fn(async () => new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(absent)).resolves.toMatchObject({ album_reorder_enabled: false });
-    const malformed: Fetcher = vi.fn(async () => new Response(JSON.stringify({ ...base, album_reorder_enabled: 'yes' }), { headers: { 'Content-Type': 'application/json' } }));
-    await expect(getPublicConfig(malformed)).rejects.toMatchObject({ code: 'invalid_public_config' });
   });
 
   it('sends login credentials only in a JSON body', async () => {

@@ -52,7 +52,19 @@ func (lists *stubPhotoLists) Folder(_ context.Context, userID, id string) (photo
 func (lists *stubPhotoLists) Details(_ context.Context, userID, id string) (photolist.Details, error) {
 	lists.calls++
 	lists.userID = userID
-	return photolist.Details{Photo: photolist.Photo{ID: id}, Tags: []photolist.Tag{}, Albums: []photolist.Album{}}, lists.err
+	return photolist.Details{Photo: photolist.Photo{ID: id}, Tags: []photolist.Tag{}, Albums: []photolist.AlbumName{}}, lists.err
+}
+
+func (lists *stubPhotoLists) Albums(_ context.Context, userID string) ([]photolist.Album, error) {
+	lists.calls++
+	lists.userID = userID
+	return []photolist.Album{}, lists.err
+}
+
+func (lists *stubPhotoLists) Album(_ context.Context, userID, id string) (photolist.Album, error) {
+	lists.calls++
+	lists.userID = userID
+	return photolist.Album{AlbumName: photolist.AlbumName{ID: id, Name: "Holiday"}, Cover: []photolist.Photo{}}, lists.err
 }
 
 func (lists *stubPhotoLists) Places(_ context.Context, text string) ([]placenames.Place, error) {
@@ -78,7 +90,7 @@ func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn 
 
 func TestListsOfPhotosAreForThePersonWhoIsSignedIn(t *testing.T) {
 	t.Parallel()
-	for address, sorted := range map[string]bool{"/api/v1/photos": true, "/api/v1/photos/months": true, "/api/v1/folders": false, "/api/v1/folders/1": false, "/api/v1/photos/1": false} {
+	for address, sorted := range map[string]bool{"/api/v1/photos": true, "/api/v1/photos/months": true, "/api/v1/folders": false, "/api/v1/folders/1": false, "/api/v1/photos/1": false, "/api/v1/albums": false, "/api/v1/albums/1": false} {
 		lists := &stubPhotoLists{}
 		if response := photoRequest(t, lists, address, false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
 			t.Errorf("%s without a session: %d, %d calls", address, response.Code, lists.calls)
