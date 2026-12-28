@@ -54,9 +54,6 @@ func TestPlacesResultCreateAndTimelineAreActorBoundAndSafe(t *testing.T) {
 		service.timelineResultID != authTestUUID(90) || service.timelineOptions.Limit != 7 || service.timelineOptions.Sort != "capture_newest" || service.timelineOptions.Location != "" {
 		t.Fatalf("timeline actor=%+v result=%q options=%+v", service.timelineActor, service.timelineResultID, service.timelineOptions)
 	}
-	if strings.Contains(response.Body.String(), "captured_local") {
-		t.Fatalf("default safe timeline projection leaked negotiated fields: %s", response.Body.String())
-	}
 	if !strings.Contains(response.Body.String(), `"sort":"filename_ascending"`) {
 		t.Fatalf("Places result omitted its sealed sort: %s", response.Body.String())
 	}

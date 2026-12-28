@@ -42,6 +42,27 @@ func TestRunStopsCleanlyWhenContextIsCancelled(t *testing.T) {
 	}
 }
 
+func TestThePhotoListIsRepairedAgainAfterAFailure(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	var log strings.Builder
+	calls := 0
+	runPhotoListRepairs(ctx, func(context.Context) (int, error) {
+		calls++
+		switch calls {
+		case 1:
+			return 0, errors.New("temporary failure")
+		case 2:
+			return 3, nil
+		default:
+			stop()
+			return 0, nil
+		}
+	}, time.Millisecond, slog.New(slog.NewTextHandler(&log, nil)))
+	if calls != 3 || !strings.Contains(log.String(), "temporary failure") || !strings.Contains(log.String(), "photos=3") {
+		t.Errorf("%d calls, log = %s", calls, log.String())
+	}
+}
+
 func TestRunPlacesResultCleanupLoopContinuesAfterFailureAndStops(t *testing.T) {
 	cleaner := &fakePlacesResultScopeCleaner{
 		calls:   make(chan context.Context, 4),

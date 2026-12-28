@@ -304,44 +304,14 @@ func createCorrectionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 			t.Fatalf("insert %s membership: %v", principal.role, err)
 		}
 	}
-	var blobID, assetID, revisionID, staleRevisionID string
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
-		VALUES ($1::uuid, $2::uuid, 'original', $3, repeat('1', 64), 11, 'image/jpeg')
-		RETURNING blob_id::text`, libraryID, storeID, "phase3c-correction-"+suffix+".jpg").Scan(&blobID); err != nil {
-		t.Fatalf("insert blob: %v", err)
+	stale, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{Name: "phase3c-stale.jpg"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatalf("insert asset: %v", err)
-	}
-	insertRevision := func(number int, filename string) string {
-		var revisionID, inspectionJobID string
-		if err := pool.QueryRow(ctx, `
-			INSERT INTO carlina.jobs (
-				queue, kind, payload, state, priority, idempotency_key, max_attempts,
-				result, finished_at
-			) VALUES ('media', 'media.inspect', '{}'::jsonb, 'succeeded', 10, $1, 5,
-				'{}'::jsonb, clock_timestamp())
-			RETURNING job_id::text`, "phase3c-inspect-"+suffix+fmt.Sprintf("-%d", number)).Scan(&inspectionJobID); err != nil {
-			t.Fatalf("insert inspection job %d: %v", number, err)
-		}
-		if err := pool.QueryRow(ctx, `
-			INSERT INTO carlina.asset_revisions (
-				asset_id, library_id, blob_id, revision_number, source_filename,
-				media_type, byte_length, sha256, state, source_width, source_height,
-				width, height, orientation, inspection_version, inspected_at, inspection_job_id
-			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'image/jpeg', 11, repeat('1', 64), 'ready',
-				100, 100, 100, 100, 1, 'media-inspection-v1', clock_timestamp(), $6::uuid)
-			RETURNING revision_id::text`, assetID, libraryID, blobID, number, filename, inspectionJobID).Scan(&revisionID); err != nil {
-			t.Fatalf("insert revision %d: %v", number, err)
-		}
-		return revisionID
-	}
-	staleRevisionID = insertRevision(1, "phase3c-stale.jpg")
-	revisionID = insertRevision(2, "phase3c-current.jpg")
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`, assetID, revisionID); err != nil {
-		t.Fatalf("set current revision: %v", err)
+	assetID := stale.AssetID
+	revisionID, err := testsupport.InsertRevision(ctx, pool, assetID, testsupport.Original{Name: "phase3c-current.jpg"})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.asset_revision_date_facts (
@@ -355,7 +325,7 @@ func createCorrectionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		return Actor{UserID: principal.userID, SessionID: principal.sessionID, CSRFHash: csrf, RequestID: "phase3c-" + suffix}
 	}
 	return correctionFixture{
-		libraryID: libraryID, assetID: assetID, revisionID: revisionID, staleRevisionID: staleRevisionID,
+		libraryID: libraryID, assetID: assetID, revisionID: revisionID, staleRevisionID: stale.RevisionID,
 		owner: actor(owner, owner.csrf), manager: actor(manager, manager.csrf), contributor: actor(contributor, contributor.csrf),
 		revoked: actor(revoked, revoked.csrf), expired: actor(expired, expired.csrf), rotatedCSRF: actor(owner, strings.Repeat("f", 64)),
 	}

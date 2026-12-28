@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestCompleteInspectionRequiresCurrentSourceAuthorityPostgreSQL(t *testing.T) {
@@ -196,6 +197,7 @@ func prepareInspectionAuthorityPublication(t *testing.T, ctx context.Context, po
 			t.Fatalf("prepare pending managed revision: %v", err)
 		}
 	}
+	testsupport.Relist(t, transaction, assetID)
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

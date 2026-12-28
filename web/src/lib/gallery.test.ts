@@ -96,8 +96,7 @@ describe('gallery API client', () => {
       expect.objectContaining({
         credentials: 'same-origin',
         headers: {
-          Accept: 'application/json',
-          'X-Carlina-Capture-Facts': '3'
+          Accept: 'application/json'
         }
       })
     );

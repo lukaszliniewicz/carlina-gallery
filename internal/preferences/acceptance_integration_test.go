@@ -391,24 +391,16 @@ func setPreferenceTestAssetState(t *testing.T, ctx context.Context, pool *pgxpoo
 	if state != "active" && state != "trashed" {
 		t.Fatalf("invalid preference fixture state %q", state)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	trashedAt := "NULL"
-	if state == "trashed" {
-		trashedAt = "clock_timestamp()"
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET state=$2,lifecycle_generation=0,lifecycle_mutation_id=NULL,trashed_at=`+trashedAt+` WHERE asset_id=$1::uuid`, assetID, state); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.assets SET state = $2, lifecycle_generation = 0, lifecycle_mutation_id = NULL,
+				trashed_at = CASE WHEN $2 = 'trashed' THEN now() END
+			WHERE asset_id = $1::uuid`, assetID, state)
+		return err
+	})
 }
 
 func TestPreferenceAcceptanceReplayCASAndEpochContentionPostgreSQL(t *testing.T) {
@@ -603,9 +595,7 @@ func intPtr(value int) *int { return &value }
 
 func mustExecPreference(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, statement, args...); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, statement, args...)
 }
 
 func expectPreferenceSQLFailure(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) {
@@ -683,6 +673,7 @@ func attachPreferenceSourceAuthority(t *testing.T, ctx context.Context, pool *pg
 		t.Fatal(err)
 	}
 	source.ObjectID = sourceObjectID
+	testsupport.Relist(t, tx, fixture.AssetID)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -730,42 +721,18 @@ func insertPreferenceActor(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 
 func insertPreferenceAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID, label string, index int, purpose string) (string, string) {
 	t.Helper()
-	var storeID, blobID, assetID, revisionID, jobID string
-	if err := pool.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{Name: fmt.Sprintf("%s-%d.jpg", label, index), Purpose: purpose})
+	if err != nil {
 		t.Fatal(err)
 	}
-	identity := fmt.Sprintf("%s-%d-%d", label, index, time.Now().UnixNano())
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,$3,$4,lpad(md5($4),64,'b'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, purpose, "preferences/"+identity+".jpg").Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4,'image/jpeg',1,lpad(md5($4),64,'c'),'ready',1,1,1,1,1,'preferences-test-v1',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, identity+".jpg", jobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return assetID, revisionID
+	return photo.AssetID, photo.RevisionID
 }
 
 func replacePreferenceRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture preferenceFixture) string {
 	t.Helper()
-	var blobID, jobID, revisionID string
-	identity := "replacement-" + fmt.Sprintf("%d", time.Now().UnixNano())
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'d'),1,'image/jpeg') RETURNING blob_id::text`, fixture.LibraryID, fixture.StoreID, "preferences/"+identity+".jpg").Scan(&blobID); err != nil {
+	revisionID, err := testsupport.InsertRevision(ctx, pool, fixture.AssetID, testsupport.Original{Name: "replacement.jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,2,$4,'image/jpeg',1,lpad(md5($4),64,'e'),'ready',1,1,1,1,1,'preferences-test-v2',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, fixture.AssetID, fixture.LibraryID, blobID, identity+".jpg", jobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	mustExecPreference(t, ctx, pool, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, fixture.AssetID, revisionID)
 	return revisionID
 }

@@ -1,0 +1,165 @@
+//go:build integration
+
+package photos_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+func openGallery(t *testing.T) (*pgxpool.Pool, *testsupport.Gallery) {
+	t.Helper()
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool, testsupport.NewGallery(t, pool, "photos")
+}
+
+func listed(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, _ := pool.Query(t.Context(), `SELECT asset_id::text FROM carlina.listed_photos ORDER BY asset_id`)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func TestAForgottenChangeIsFoundAndRepaired(t *testing.T) {
+	pool, gallery := openGallery(t)
+	kept := gallery.AddPhoto(t, testsupport.Original{})
+	hidden, renamed, missing := gallery.AddPhoto(t, testsupport.Original{}), gallery.AddPhoto(t, testsupport.Original{}), gallery.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("a", 64)})
+	if wrong, err := photos.Differences(t.Context(), pool); err != nil || len(wrong) != 0 {
+		t.Fatalf("wrong at first: %v, %v", wrong, err)
+	}
+	for _, statement := range []string{
+		`UPDATE carlina.blobs SET state = 'orphaned' WHERE blob_id = (SELECT blob_id FROM carlina.asset_revisions WHERE asset_id = '` + hidden.AssetID + `')`,
+		`UPDATE carlina.asset_revisions SET source_filename = 'other.jpg' WHERE asset_id = '` + renamed.AssetID + `'`,
+		`DELETE FROM carlina.listed_photos WHERE asset_id = '` + missing.AssetID + `'`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{hidden.AssetID, renamed.AssetID, missing.AssetID}
+	slices.Sort(want)
+	if wrong, err := photos.Differences(t.Context(), pool); err != nil || !slices.Equal(wrong, want) {
+		t.Fatalf("wrong: %v, %v, want %v", wrong, err, want)
+	}
+	if repaired, err := photos.Repair(t.Context(), pool); err != nil || repaired != 3 {
+		t.Fatalf("repaired %d, %v", repaired, err)
+	}
+	want = []string{kept.AssetID, renamed.AssetID, missing.AssetID}
+	slices.Sort(want)
+	if ids := listed(t, pool); !slices.Equal(ids, want) {
+		t.Fatalf("listed %v, want %v", ids, want)
+	}
+	if repaired, err := photos.Repair(t.Context(), pool); err != nil || repaired != 0 {
+		t.Fatalf("repaired %d again, %v", repaired, err)
+	}
+}
+
+// Two changes of one photo at the same time must not lose each other.
+func TestTheSecondOfTwoChangesSeesTheFirst(t *testing.T) {
+	pool, gallery := openGallery(t)
+	photo := gallery.AddPhoto(t, testsupport.Original{Name: "old.jpg"})
+	first, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(t.Context()) //nolint:errcheck
+	if _, err := first.Exec(t.Context(), `UPDATE carlina.asset_revisions SET source_filename = 'new.jpg' WHERE asset_id = $1::uuid`, photo.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if err := photos.Refresh(t.Context(), first, []string{photo.AssetID}); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		second <- pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			return photos.Refresh(t.Context(), tx, []string{photo.AssetID})
+		})
+	}()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := first.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(t.Context(), `SELECT name FROM carlina.listed_photos`).Scan(&name); err != nil || name != "new.jpg" {
+		t.Fatalf("name = %q, %v", name, err)
+	}
+}
+
+// An edited photo stays in its place, with its old version, until the new one has
+// been read.
+func TestAnEditedPhotoKeepsItsPlace(t *testing.T) {
+	pool, gallery := openGallery(t)
+	photo := gallery.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("a", 64)})
+	version := func() (revisionID string) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `SELECT revision_id::text FROM carlina.listed_photos WHERE asset_id = $1::uuid`, photo.AssetID).Scan(&revisionID); err != nil {
+			t.Fatal(err)
+		}
+		return revisionID
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE carlina.source_objects SET handled_version = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		WITH job AS (
+			INSERT INTO carlina.jobs (queue, kind) VALUES ('media', 'media.inspect') RETURNING job_id
+		), blob AS (
+			INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
+			SELECT library_id, store_id, purpose, 'sources/' || library_id || '/' || repeat('b', 64), repeat('b', 64), 1, media_type FROM carlina.blobs RETURNING blob_id
+		)
+		INSERT INTO carlina.asset_revisions (
+			asset_id, library_id, blob_id, revision_number, source_filename, media_type, byte_length, sha256, inspection_job_id)
+		SELECT asset_id, library_id, blob.blob_id, 2, source_filename, media_type, 1, repeat('b', 64), job_id
+		FROM carlina.asset_revisions, blob, job`); err != nil {
+		t.Fatal(err)
+	}
+	testsupport.Relist(t, pool, photo.AssetID)
+	if shown := version(); shown != photo.RevisionID {
+		t.Fatalf("version %s is listed before it was read, want %s", shown, photo.RevisionID)
+	}
+	digest := strings.Repeat("c", 64)
+	if edited := gallery.ReplaceOriginal(t, photo.AssetID, testsupport.Original{
+		SHA256: digest, ObjectKey: "sources/" + gallery.LibraryID + "/" + digest, Purpose: "source",
+	}); version() != edited.RevisionID {
+		t.Fatalf("the new version %s is not listed", edited.RevisionID)
+	}
+}
+
+func TestTheInventedLibraryIsListed(t *testing.T) {
+	library := testlibrary.New(t, 1000)
+	var all, folders, uploaded int
+	if err := library.Pool.QueryRow(t.Context(), `
+		SELECT count(*), count(folder_id), count(*) FILTER (WHERE origin_id IN (SELECT library_id FROM carlina.libraries))
+		FROM carlina.listed_photos`).Scan(&all, &folders, &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	// Of 40 uploaded photos, 4 are in the trash.
+	if all != 996 || folders != 960 || uploaded != 36 {
+		t.Fatalf("%d photos are listed, %d in folders, %d uploaded", all, folders, uploaded)
+	}
+}

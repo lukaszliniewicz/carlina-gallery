@@ -25,6 +25,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -488,13 +489,17 @@ func (ingestor *readyRacingIngestor) Ingest(ctx context.Context, request catalog
 	if err != nil {
 		return catalog.IngestResult{}, err
 	}
-	_, err = ingestor.pool.Exec(ctx, `
-		UPDATE carlina.asset_revisions
-		SET state = 'ready', source_width = 2, source_height = 2,
-			width = 2, height = 2, orientation = 1,
-			inspection_version = 'upload.integration.v1', inspected_at = clock_timestamp()
-		WHERE revision_id = $1::uuid AND state = 'pending_metadata'`, result.RevisionID)
-	return result, err
+	return result, pgx.BeginFunc(ctx, ingestor.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE carlina.asset_revisions
+			SET state = 'ready', source_width = 2, source_height = 2,
+				width = 2, height = 2, orientation = 1,
+				inspection_version = 'upload.integration.v1', inspected_at = clock_timestamp()
+			WHERE revision_id = $1::uuid AND state = 'pending_metadata'`, result.RevisionID); err != nil {
+			return err
+		}
+		return photos.Refresh(ctx, tx, []string{result.AssetID})
+	})
 }
 
 func insertUploadUserSession(t *testing.T, ctx context.Context, pool *pgxpool.Pool, username string, seed int, expired bool) identity.Session {

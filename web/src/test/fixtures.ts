@@ -77,7 +77,6 @@ const config: PublicConfig = {
   browser_upload_enabled: false,
   capture_timezone_enabled: false,
   capture_date_correction_enabled: false,
-  capture_date_candidate_backfill_enabled: false,
   taxonomy_tags_enabled: false
 };
 

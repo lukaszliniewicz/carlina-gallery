@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
 const (
@@ -257,6 +258,9 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		WHERE source_binding_id = $1::uuid AND state = 'active'
 	`, bindingID, now); err != nil {
 		return fmt.Errorf("hide revoked local source objects: %w", err)
+	}
+	if err := photos.RefreshSources(ctx, transaction, []string{bindingID}); err != nil {
+		return err
 	}
 	if err := insertAudit(ctx, transaction, session, libraryID, "source.binding_revoked", "source_binding",
 		bindingID, requestID, map[string]any{"kind": kind}); err != nil {
@@ -501,6 +505,9 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		SET state = 'missing', missing_at = $2, updated_at = $2
 		WHERE source_grant_id = $1::uuid AND state = 'active'`, grantID, now); err != nil {
 		return fmt.Errorf("hide revoked source objects: %w", err)
+	}
+	if err := photos.RefreshSources(ctx, transaction, []string{grantID}); err != nil {
+		return err
 	}
 	if err := insertAudit(ctx, transaction, session, libraryID, "source.grant_revoked", "source_grant",
 		grantID, requestID, map[string]any{}); err != nil {
@@ -1371,6 +1378,9 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 		`, authorization.GrantID, now); err != nil {
 			return selectionAuthorization{}, fmt.Errorf("advance DAV source authority after selection activation: %w", err)
 		}
+	}
+	if err := photos.RefreshSources(ctx, transaction, []string{authorization.SourceBindingID}); err != nil {
+		return selectionAuthorization{}, err
 	}
 	if err := insertAudit(ctx, transaction, session, authorization.LibraryID, "source.selection_activated",
 		"source_selection_policy", policy.ID, requestID,

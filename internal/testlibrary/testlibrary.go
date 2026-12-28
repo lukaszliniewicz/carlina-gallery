@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 )
 
@@ -37,7 +38,7 @@ type Library struct {
 }
 
 // New needs a few seconds, and a minute and a half for 142,000 photos.
-func New(t testing.TB, photos int) *Library {
+func New(t testing.TB, size int) *Library {
 	t.Helper()
 	library := &Library{url: testdb.URL(t)}
 	pool, err := database.Open(t.Context(), library.url, database.PoolSettings{MaxConnections: 8, ConnectTimeout: 10 * time.Second})
@@ -46,8 +47,14 @@ func New(t testing.TB, photos int) *Library {
 	}
 	t.Cleanup(pool.Close)
 	library.Pool = pool
-	if err := run(t.Context(), library.url, script, photos); err != nil {
+	if err := run(t.Context(), library.url, script, size); err != nil {
 		t.Fatalf("fill the library: %v", err)
+	}
+	if _, err := photos.Repair(t.Context(), pool); err != nil {
+		t.Fatalf("list the photos of the library: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `VACUUM ANALYZE carlina.listed_photos`); err != nil {
+		t.Fatal(err)
 	}
 	return library
 }
@@ -62,13 +69,13 @@ func (library *Library) AddVectors(t testing.TB) {
 
 // run uses a connection of its own, because a script leaves settings and
 // functions behind.
-func run(ctx context.Context, url, script string, photos int) error {
+func run(ctx context.Context, url, script string, size int) error {
 	connection, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return err
 	}
 	defer connection.Close(ctx) //nolint:errcheck
-	if _, err := connection.Exec(ctx, `SELECT set_config('library.photos', $1, false)`, fmt.Sprint(photos)); err != nil {
+	if _, err := connection.Exec(ctx, `SELECT set_config('library.photos', $1, false)`, fmt.Sprint(size)); err != nil {
 		return err
 	}
 	if _, err := connection.PgConn().Exec(ctx, script).ReadAll(); err != nil {

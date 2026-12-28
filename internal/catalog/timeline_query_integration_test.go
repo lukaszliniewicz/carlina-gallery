@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestBrowserCatalogTagPredicatesUseCurrentHeadsAndFenceBothCursors(t *testing.T) {
@@ -332,9 +333,9 @@ func TestBrowserCatalogTimelineQueryFiltersOrderingAndPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	knownLatest := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, timelineFixtureStoreID(t, ctx, transaction, fixture.LibraryID),
+	knownLatest := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID,
 		"original", "timeline-known-latest-"+suffix, "known%_latest.jpg")
-	knownEarliest := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, timelineFixtureStoreID(t, ctx, transaction, fixture.LibraryID),
+	knownEarliest := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID,
 		"original", "timeline-known-earliest-"+suffix, "Cafe\u0301-known.jpg")
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -570,23 +571,10 @@ func TestBrowserCatalogFilenamePhraseParsesAndFiltersTimelineAndFolders(t *testi
 	}
 }
 
-func timelineFixtureStoreID(t *testing.T, ctx context.Context, transaction pgx.Tx, libraryID string) string {
-	t.Helper()
-	var storeID string
-	if err := transaction.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id = $1::uuid`, libraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	return storeID
-}
-
 func setTimelineFixtureDates(t *testing.T, ctx context.Context, pool *pgxpool.Pool, assetID string, createdAt time.Time, capturedAt *time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET created_at = $2 WHERE asset_id = $1::uuid`, assetID, createdAt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.asset_revisions SET captured_at = $2 WHERE asset_id = $1::uuid`, assetID, capturedAt); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.assets SET created_at = $2 WHERE asset_id = $1::uuid`, assetID, createdAt)
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET captured_at = $2 WHERE asset_id = $1::uuid`, assetID, capturedAt)
 }
 
 func timePointer(value time.Time) *time.Time { return &value }

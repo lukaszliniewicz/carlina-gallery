@@ -171,18 +171,14 @@ func TestStaticAlbumMoveDestinationAuthorityAndReplayPostgreSQL(t *testing.T) {
 			}
 		}
 		move := Input{AlbumID: created.Album.ID, AssetID: targetAsset, RevisionID: targetRevision, ExpectedGeneration: 4, BeforeOrdinal: 2, Operation: MoveMember, IdempotencyKey: "move-hidden-destination"}
-		if _, err = pool.Exec(ctx, `UPDATE carlina.source_selection_decisions SET action='exclude',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID); err != nil {
-			t.Fatal(err)
-		}
+		testsupport.Exec(t, pool, `UPDATE carlina.source_selection_decisions SET action='exclude',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID)
 		if _, err = repository.Apply(ctx, actor, move); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("hidden destination move = %v, want ErrNotFound", err)
 		}
 
 		// Restore visibility, then hold the destination binding while a move has
 		// pre-resolved its ordinal. The revocation commits first and must win.
-		if _, err = pool.Exec(ctx, `UPDATE carlina.source_selection_decisions SET action='include',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID); err != nil {
-			t.Fatal(err)
-		}
+		testsupport.Exec(t, pool, `UPDATE carlina.source_selection_decisions SET action='include',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID)
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -199,6 +195,7 @@ func TestStaticAlbumMoveDestinationAuthorityAndReplayPostgreSQL(t *testing.T) {
 		if _, err = tx.Exec(ctx, `UPDATE carlina.source_selection_decisions SET action='exclude',evaluated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid`, authority.SourceObjectID, authority.BindingID); err != nil {
 			t.Fatal(err)
 		}
+		testsupport.Relist(t, tx, destinationAsset)
 		if err = tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -358,9 +355,7 @@ func TestAlbumItemsCursorSkipsUndeliverableFrontierMemberPostgreSQL(t *testing.T
 			t.Fatalf("add %d: %v", index, err)
 		}
 	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.blobs blob SET state='orphaned' FROM carlina.asset_revisions revision WHERE revision.revision_id=$1::uuid AND blob.blob_id=revision.blob_id`, hiddenRevision); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.blobs blob SET state='orphaned' FROM carlina.asset_revisions revision WHERE revision.revision_id=$1::uuid AND blob.blob_id=revision.blob_id`, hiddenRevision)
 	page, err := repository.Items(ctx, actor, created.Album.ID, "", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -405,9 +400,7 @@ func TestAlbumItemsUndeliverableFirstMemberDoesNotCreateCursorPostgreSQL(t *test
 	if _, err = repository.Apply(ctx, actor, Input{AlbumID: created.Album.ID, AssetID: validAsset, RevisionID: validRevision, ExpectedGeneration: 2, Operation: Add, IdempotencyKey: "deliverable-valid"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.blobs blob SET state='orphaned' FROM carlina.asset_revisions revision WHERE revision.revision_id=$1::uuid AND blob.blob_id=revision.blob_id`, unavailableRevision); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.blobs blob SET state='orphaned' FROM carlina.asset_revisions revision WHERE revision.revision_id=$1::uuid AND blob.blob_id=revision.blob_id`, unavailableRevision)
 	page, err := repository.Items(ctx, actor, created.Album.ID, "", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +413,7 @@ func TestAlbumItemsUndeliverableFirstMemberDoesNotCreateCursorPostgreSQL(t *test
 func insertAlbumFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (Actor, string, string, string) {
 	t.Helper()
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
-	var storeID, libraryID, userID, sessionID, blobID, assetID, revisionID, inspectionJobID string
+	var storeID, libraryID, userID, sessionID string
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, "albums-store-"+suffix).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
@@ -438,45 +431,19 @@ func insertAlbumFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.sessions(user_id,token_hash,csrf_hash,auth_revision,idle_expires_at,absolute_expires_at) VALUES($1::uuid,lpad(md5($2),64,'b'),$3,1,clock_timestamp()+interval '1 hour',clock_timestamp()+interval '2 hours') RETURNING session_id::text`, userID, suffix, csrf).Scan(&sessionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,$4,1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "albums/"+suffix+".jpg", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc").Scan(&blobID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{Name: "summer.jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&inspectionJobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,'summer.jpg','image/jpeg',1,$4,'ready',1,1,1,1,1,'albums-test-v1',clock_timestamp(),$5::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", inspectionJobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrf, RequestID: "albums-integration"}, libraryID, assetID, revisionID
+
+	return Actor{UserID: userID, SessionID: sessionID, CSRFHash: csrf, RequestID: "albums-integration"}, libraryID, photo.AssetID, photo.RevisionID
 }
 
 func insertAlbumExtraAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libraryID string) (string, string) {
 	t.Helper()
-	suffix := time.Now().UTC().Format("20060102150405.000000000")
-	var storeID, blobID, assetID, revisionID, jobID string
-	if err := pool.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, pool, libraryID, testsupport.Original{Name: "extra.jpg"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,lpad(md5($3),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID, "albums/extra-"+suffix).Scan(&blobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,state,result,finished_at) VALUES('media','media.inspect','succeeded','{}'::jsonb,clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,'extra.jpg','image/jpeg',1,lpad(md5($1::text),64,'d'),'ready',1,1,1,1,1,'albums-test-v1',clock_timestamp(),$4::uuid) RETURNING revision_id::text`, assetID, libraryID, blobID, jobID).Scan(&revisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, assetID, revisionID); err != nil {
-		t.Fatal(err)
-	}
-	return assetID, revisionID
+	return photo.AssetID, photo.RevisionID
 }

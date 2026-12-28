@@ -99,7 +99,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 		t.Fatalf("contributor command=%v", err)
 	}
 
-	secondRevision := readyRevision(t, ctx, pool, fixture, 2)
+	secondRevision := readyRevision(t, ctx, pool, fixture)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestLocationAuthorityPostgreSQL(t *testing.T) {
 		t.Fatalf("successor source projection=%q", got)
 	}
 
-	thirdRevision := readyRevision(t, ctx, pool, fixture, 3)
+	thirdRevision := readyRevision(t, ctx, pool, fixture)
 	tx, err = pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -237,8 +237,8 @@ func TestLocationAuthoritySameGenerationRacePostgreSQL(t *testing.T) {
 }
 
 type fixture struct {
-	library, blob, asset, revision string
-	owner, manager, contributor    Actor
+	library, asset, revision    string
+	owner, manager, contributor Actor
 }
 
 func newFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) fixture {
@@ -272,47 +272,29 @@ func newFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) fixture {
 	owner := makeActor("owner", "owner")
 	manager := makeActor("manager", "manager")
 	contributor := makeActor("contributor", "contributor")
-	var blob, asset, job, revision string
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'original',$3,repeat('1',64),10,'image/jpeg') RETURNING blob_id::text`, library, store, suffix+".jpg").Scan(&blob); err != nil {
+	photo, err := testsupport.InsertPhoto(ctx, pool, library, testsupport.Original{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, library).Scan(&asset); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,priority,idempotency_key,max_attempts,result,finished_at) VALUES('media','media.inspect','{}','succeeded',1,$1,1,'{}',clock_timestamp()) RETURNING job_id::text`, suffix).Scan(&job); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,source_width,source_height,width,height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,'location.jpg','image/jpeg',10,repeat('1',64),'ready',10,10,10,10,1,'media-inspection-v1',clock_timestamp(),$4::uuid) RETURNING revision_id::text`, asset, library, blob, job).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, asset, revision); err != nil {
-		t.Fatal(err)
-	}
+
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishEXIFFact(ctx, tx, asset, library, revision, "media-inspection-v1", &Point{Latitude: 50, Longitude: 19}); err != nil {
+	if err := PublishEXIFFact(ctx, tx, photo.AssetID, library, photo.RevisionID, "media-inspection-v1", &Point{Latitude: 50, Longitude: 19}); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return fixture{library, blob, asset, revision, owner, manager, contributor}
+	return fixture{library, photo.AssetID, photo.RevisionID, owner, manager, contributor}
 }
 
-func readyRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture fixture, number int) string {
+func readyRevision(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture fixture) string {
 	t.Helper()
-	suffix := fmt.Sprintf("location-revision-%d-%d", number, time.Now().UnixNano())
-	var job, revision string
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,priority,idempotency_key,max_attempts,result,finished_at) VALUES('media','media.inspect','{}','succeeded',1,$1,1,'{}',clock_timestamp()) RETURNING job_id::text`, suffix).Scan(&job); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,source_width,source_height,width,height,orientation,inspection_version,inspected_at,inspection_job_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,'image/jpeg',10,repeat('1',64),'ready',10,10,10,10,1,'media-inspection-v1',clock_timestamp(),$6::uuid) RETURNING revision_id::text`, fixture.asset, fixture.library, fixture.blob, number, suffix+".jpg", job).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, fixture.asset, revision); err != nil {
+	revision, err := testsupport.InsertRevision(ctx, pool, fixture.asset, testsupport.Original{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	return revision

@@ -517,6 +517,9 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		  AND c.user_id = $1::uuid AND o.state = 'active'`, targetUserID, now); err != nil {
 		return fmt.Errorf("hide disabled user source objects: %w", err)
 	}
+	if err := refreshNextcloudPhotos(ctx, transaction, targetUserID); err != nil {
+		return err
+	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.connector_credentials AS k
 		SET state = 'superseded', revoked_at = $2

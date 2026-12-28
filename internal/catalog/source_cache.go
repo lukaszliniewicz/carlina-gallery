@@ -12,6 +12,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -289,6 +290,9 @@ func (repository *Repository) keepCurrentContent(ctx context.Context, transactio
 		return SourceCacheResult{}, err
 	}
 	if err := showSourceVersion(ctx, transaction, result.RevisionID); err != nil {
+		return SourceCacheResult{}, err
+	}
+	if err := photos.Refresh(ctx, transaction, []string{result.AssetID}); err != nil {
 		return SourceCacheResult{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {

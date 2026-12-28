@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -858,9 +859,7 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, first.RevisionID); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET state='ready',inspection_version='acceptance-v1',inspected_at=clock_timestamp(),source_width=24,source_height=16,width=24,height=16,orientation=1 WHERE revision_id=$1::uuid`, first.RevisionID)
 	f := purgeFixture{library: libraryID, asset: first.AssetID, revision: first.RevisionID, blob: first.BlobID, store: store, blobs: []string{first.BlobID}}
 	for n := 1; n < history; n++ {
 		addPurgeHistoryBlob(t, ctx, pool, &f, n)
@@ -925,23 +924,7 @@ func newPurgeActor(t *testing.T, ctx context.Context, pool *pgxpool.Pool, user, 
 }
 func agePurgeAsset(t *testing.T, ctx context.Context, pool *pgxpool.Pool, asset string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET trashed_at=clock_timestamp()-interval '31 days' WHERE asset_id=$1::uuid`, asset); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='origin'`); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	setPurgeAge(t, ctx, pool, asset, 31)
 }
 func addPurgeHistoryBlob(t *testing.T, ctx context.Context, pool *pgxpool.Pool, f *purgeFixture, n int) {
 	t.Helper()
@@ -966,15 +949,9 @@ func addPurgeHistoryBlob(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 	if _, err = pool.Exec(ctx, `INSERT INTO carlina.jobs(job_id,queue,kind,state,result,finished_at) VALUES($1::uuid,'media','media.inspect','succeeded','{}',clock_timestamp())`, job); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO carlina.blobs(blob_id,library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,$3::uuid,'original',$4,$5,$6,'image/jpeg')`, blob, f.library, storeID, key, sha, len(content)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = pool.Exec(ctx, `INSERT INTO carlina.asset_revisions(revision_id,asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT $1::uuid,asset_id,library_id,$2::uuid,revision_number+1,$3,'image/jpeg',$4,$5,'ready',24,16,24,16,1,'acceptance-v1',clock_timestamp(),$6::uuid FROM carlina.asset_revisions WHERE revision_id=$7::uuid`, rev, blob, fmt.Sprintf("history-%d.jpg", n), len(content), sha, job, f.revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, f.asset, rev); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `INSERT INTO carlina.blobs(blob_id,library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,$3::uuid,'original',$4,$5,$6,'image/jpeg')`, blob, f.library, storeID, key, sha, len(content))
+	testsupport.Exec(t, pool, `INSERT INTO carlina.asset_revisions(revision_id,asset_id,library_id,blob_id,revision_number,source_filename,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT $1::uuid,asset_id,library_id,$2::uuid,revision_number+1,$3,'image/jpeg',$4,$5,'ready',24,16,24,16,1,'acceptance-v1',clock_timestamp(),$6::uuid FROM carlina.asset_revisions WHERE revision_id=$7::uuid`, rev, blob, fmt.Sprintf("history-%d.jpg", n), len(content), sha, job, f.revision)
+	testsupport.Exec(t, pool, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, f.asset, rev)
 	f.revision = rev
 	f.blob = blob
 	f.blobs = append(f.blobs, blob)
@@ -1002,6 +979,7 @@ func newPurgeAssetSharingBlob(t *testing.T, ctx context.Context, pool *pgxpool.P
 	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, asset, revision); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, tx, asset)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1037,51 +1015,31 @@ func addPurgeMember(t *testing.T, ctx context.Context, pool *pgxpool.Pool, libra
 
 func setPurgeAge(t *testing.T, ctx context.Context, pool *pgxpool.Pool, asset string, days int) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = tx.Exec(ctx, `UPDATE carlina.assets SET trashed_at=clock_timestamp()-($2::int * interval '1 day') WHERE asset_id=$1::uuid`, asset, days); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE carlina.assets SET trashed_at = now() - $2::int * interval '1 day' WHERE asset_id = $1::uuid`, asset, days)
+		return err
+	})
 }
 
 func setPurgeAssetState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, asset, state string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL session_replication_role='replica'`); err != nil {
-		t.Fatal(err)
-	}
-	var query string
-	if state == "active" {
-		query = `UPDATE carlina.assets SET state='active',trashed_at=NULL WHERE asset_id=$1::uuid`
-	} else {
-		query = `UPDATE carlina.assets SET state='trashed',trashed_at=clock_timestamp()-interval '31 days' WHERE asset_id=$1::uuid`
-	}
-	if _, err = tx.Exec(ctx, query, asset); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.assets SET state = $2, trashed_at = CASE WHEN $2 = 'trashed' THEN now() - interval '31 days' END
+			WHERE asset_id = $1::uuid`, asset, state)
+		return err
+	})
 }
 
 func setPurgeBlobPurpose(t *testing.T, ctx context.Context, pool *pgxpool.Pool, blob, purpose string) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `UPDATE carlina.blobs SET purpose=$2 WHERE blob_id=$1::uuid`, blob, purpose); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.blobs SET purpose=$2 WHERE blob_id=$1::uuid`, blob, purpose)
 }
 
 func setPurgeSourceAttachmentWitness(t *testing.T, ctx context.Context, pool *pgxpool.Pool, asset string) {

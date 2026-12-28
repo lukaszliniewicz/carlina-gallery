@@ -19,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
 const maximumHistory = 20
@@ -194,7 +195,7 @@ func (r *Repository) applyInTx(ctx context.Context, tx pgx.Tx, actor Actor, in I
 	if result.RowsAffected() != 1 {
 		return Status{}, ErrGeneration
 	}
-	if err = advanceTrashProjection(ctx, tx, a.libraryID); err != nil {
+	if err = showLifecycle(ctx, tx, a); err != nil {
 		return Status{}, err
 	}
 	a.generation++
@@ -389,13 +390,14 @@ func insertAudit(ctx context.Context, tx pgx.Tx, actor Actor, library, id string
 	return e
 }
 
-// advanceTrashProjection is deliberately called only after the exact asset
-// lifecycle CAS has succeeded.  The database's deferred pair of validators
-// then proves both directions: every lifecycle head change has an epoch, and
-// every non-initial epoch has a same-transaction append-only event.  This
-// keeps the established asset/domain locks ahead of the library epoch lock.
-func advanceTrashProjection(ctx context.Context, tx pgx.Tx, libraryID string) error {
-	tag, err := tx.Exec(ctx, `UPDATE carlina.trash_library_projection_states SET generation=generation+1 WHERE library_id=$1::uuid`, libraryID)
+// showLifecycle brings the lists into line with a photo whose state, or that of
+// its file, has just changed. The trash has a number for each library that ends
+// the pages of an older list.
+func showLifecycle(ctx context.Context, tx pgx.Tx, photo asset) error {
+	if err := photos.Refresh(ctx, tx, []string{photo.assetID}); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE carlina.trash_library_projection_states SET generation=generation+1 WHERE library_id=$1::uuid`, photo.libraryID)
 	if err != nil {
 		return fmt.Errorf("advance trash projection: %w", err)
 	}

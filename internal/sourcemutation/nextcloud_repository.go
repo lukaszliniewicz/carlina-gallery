@@ -168,7 +168,7 @@ func (r *Repository) applyNextcloudOnce(ctx context.Context, tx pgx.Tx, actor Ac
 	if result.RowsAffected() != 1 {
 		return Status{}, ErrGeneration
 	}
-	if err = advanceTrashProjection(ctx, tx, a.libraryID); err != nil {
+	if err = showLifecycle(ctx, tx, a); err != nil {
 		return Status{}, err
 	}
 	a.generation++

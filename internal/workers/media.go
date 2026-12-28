@@ -39,11 +39,6 @@ type mediaInspector interface {
 	Inspect(context.Context, media.InspectionSource) (media.Inspection, error)
 }
 
-type captureDateCandidateBackfillProcessor interface {
-	ProcessCaptureDateCandidateBackfill(context.Context, jobs.Job) (jobs.State, error)
-	FailCaptureDateCandidateBackfill(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
-}
-
 // DeepZoomRenderer makes all tiles of one photo.
 type DeepZoomRenderer interface {
 	BeginDeepZoom(context.Context, media.Original, media.DeepZoomPlan) (media.DeepZoomPyramid, error)
@@ -78,15 +73,14 @@ type MediaSummary struct {
 
 // MediaWorker consumes media.inspect jobs using configured opaque stores.
 type MediaWorker struct {
-	catalog                      *catalog.Repository
-	jobs                         *jobs.Repository
-	stores                       map[string]storage.ObjectStore
-	inspector                    mediaInspector
-	deepZoomRenderer             DeepZoomRenderer
-	decodeBudget                 *semaphore.Weighted
-	inspectionBudget             *semaphore.Weighted
-	captureTimezone              capturetime.MediaReprocessor
-	captureDateCandidateBackfill captureDateCandidateBackfillProcessor
+	catalog          *catalog.Repository
+	jobs             *jobs.Repository
+	stores           map[string]storage.ObjectStore
+	inspector        mediaInspector
+	deepZoomRenderer DeepZoomRenderer
+	decodeBudget     *semaphore.Weighted
+	inspectionBudget *semaphore.Weighted
+	captureTimezone  capturetime.MediaReprocessor
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -165,8 +159,7 @@ func NewMedia(
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
 		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
 		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
-		captureTimezone:              options.CaptureTimezoneReprocessor,
-		captureDateCandidateBackfill: catalogRepository,
+		captureTimezone: options.CaptureTimezoneReprocessor,
 	}
 	return worker, nil
 }
@@ -427,73 +420,11 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processDeepZoomReclaim(jobContext, job, summary)
 	case capturetime.ReprocessJobKind:
 		return worker.processCaptureTimezoneReprocess(jobContext, job, summary)
-	case catalog.CandidateBackfillJobKind:
-		return worker.processCaptureDateCandidateBackfill(jobContext, job, summary)
 	default:
 		return worker.recordGenericFailure(jobContext, job.CurrentLease(), jobs.Failure{
 			Code: "media.unsupported_job", Message: "unsupported media job kind", Retryable: false,
 		}, summary)
 	}
-}
-
-func (worker *MediaWorker) processCaptureDateCandidateBackfill(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
-	if worker.captureDateCandidateBackfill == nil {
-		if worker.jobs == nil {
-			return fmt.Errorf("capture date candidate backfill processor is unavailable")
-		}
-		return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{
-			Code: "media.capture_date_candidate_backfill_unavailable", Message: "capture date candidate backfill processor is unavailable", Retryable: true,
-		}, summary)
-	}
-	timeout := worker.options.JobTimeout
-	if timeout == 0 {
-		timeout = defaultMediaJobTimeout
-	}
-	jobContext, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := worker.captureDateCandidateBackfill.ProcessCaptureDateCandidateBackfill(jobContext, job)
-	if err != nil {
-		failure := jobs.Failure{
-			Code: "media.capture_date_candidate_backfill_failed", Message: "capture date candidate backfill failed", Retryable: true,
-		}
-		if errors.Is(err, catalog.ErrCandidateBackfillInvalidInput) {
-			return worker.recordGenericFailure(ctx, job.CurrentLease(), jobs.Failure{
-				Code: "media.capture_date_candidate_backfill_invalid", Message: "capture date candidate backfill payload is invalid", Retryable: false,
-			}, summary)
-		}
-		failureContext := ctx
-		if jobContext.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			failure = jobs.Failure{
-				Code: "capture_date_candidate_backfill.timeout", Message: "capture date candidate backfill timed out", Retryable: true,
-			}
-			var cleanupCancel context.CancelFunc
-			failureContext, cleanupCancel = context.WithTimeout(context.Background(), 5*time.Second)
-			defer cleanupCancel()
-		}
-		return worker.recordCaptureDateCandidateBackfillFailure(failureContext, job, failure, summary)
-	}
-	switch state {
-	case jobs.StateSucceeded:
-		summary.Succeeded++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	case jobs.StateDead:
-		summary.Dead++
-	default:
-		return fmt.Errorf("capture date candidate backfill returned job state %q", state)
-	}
-	return nil
-}
-
-func (worker *MediaWorker) recordCaptureDateCandidateBackfillFailure(ctx context.Context, job jobs.Job, failure jobs.Failure, summary *MediaSummary) error {
-	failed, err := worker.captureDateCandidateBackfill.FailCaptureDateCandidateBackfill(ctx, job, failure)
-	if err != nil {
-		if errors.Is(err, catalog.ErrCandidateBackfillInvalidInput) || errors.Is(err, catalog.ErrCandidateBackfillNoRun) {
-			return worker.recordGenericFailure(ctx, job.CurrentLease(), failure, summary)
-		}
-		return fmt.Errorf("record capture date candidate backfill failure: %w", err)
-	}
-	return countMediaFailure(failed, summary)
 }
 
 func (worker *MediaWorker) processCaptureTimezoneReprocess(ctx context.Context, job jobs.Job, summary *MediaSummary) error {

@@ -92,8 +92,7 @@ export async function getSearchResultTimeline(
     const suffix = parameters.size ? `?${parameters}` : '';
     const response = await fetcher(`/api/v1/search/results/${encodeURIComponent(normalizedID)}${suffix}`, {
       headers: {
-        Accept: 'application/json',
-        'X-Carlina-Capture-Facts': '3'
+        Accept: 'application/json'
       },
       credentials: 'same-origin',
       cache: 'no-store',

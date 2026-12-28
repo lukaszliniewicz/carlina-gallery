@@ -848,8 +848,8 @@ func TestCaptureTimezoneFrozenWorksetPublishesActiveAndPendingResults(t *testing
 	if err := transaction.QueryRow(ctx, `SELECT original_store_id::text FROM carlina.libraries WHERE library_id = $1::uuid`, fixture.LibraryID).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	gapAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, storeID, "original", "gap-"+suffix, "gap.jpg")
-	ambiguityAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, storeID, "original", "overlap-"+suffix, "overlap.jpg")
+	gapAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, "original", "gap-"+suffix, "gap.jpg")
+	ambiguityAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, "original", "overlap-"+suffix, "overlap.jpg")
 	var gapRevisionID, ambiguityRevisionID string
 	if err := transaction.QueryRow(ctx, `SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id = $1::uuid`, gapAssetID).Scan(&gapRevisionID); err != nil {
 		t.Fatal(err)
@@ -895,7 +895,7 @@ func TestCaptureTimezoneFrozenWorksetPublishesActiveAndPendingResults(t *testing
 		t.Fatal(err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	driftAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, storeID, "original", "drift-"+suffix, "drift.jpg")
+	driftAssetID := insertCatalogVisibilityAsset(t, ctx, transaction, fixture.LibraryID, "original", "drift-"+suffix, "drift.jpg")
 	var driftRevisionID string
 	if err := transaction.QueryRow(ctx, `SELECT revision_id::text FROM carlina.asset_revisions WHERE asset_id = $1::uuid`, driftAssetID).Scan(&driftRevisionID); err != nil {
 		t.Fatal(err)

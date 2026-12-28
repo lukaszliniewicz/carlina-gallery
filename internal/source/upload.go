@@ -21,6 +21,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -210,6 +211,9 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	}
 	if err := repository.upsertTargetedNextcloudUploadSelectionDecision(ctx, transaction, authority, objectID,
 		currentTarget.FinalPath); err != nil {
+		return NextcloudUploadReconcileResult{}, err
+	}
+	if err := photos.RefreshFiles(ctx, transaction, []string{objectID}); err != nil {
 		return NextcloudUploadReconcileResult{}, err
 	}
 	requested, err := repository.requestImport(ctx, transaction, objectID, priorityWaited)

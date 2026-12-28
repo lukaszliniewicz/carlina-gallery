@@ -32,6 +32,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
@@ -109,6 +110,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var searchResultService search.ResultScopeService
 	var searchResultScopes api.SearchResultScopeResolver
 	var searchResultPool api.SearchResultTransactionPool
+	var repairPhotoList func(context.Context) (int, error)
 	var searchResultCatalog api.SearchResultTimelineCatalog
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
@@ -116,7 +118,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var captureTimezoneService capturetime.Service
 	var captureDateService capturedate.Service
 	var locationAuthorityService locationauthority.Service
-	var candidateBackfillService catalog.CandidateBackfillService
 	var tagsService tags.Service
 	var albumsService albums.Service
 	var smartAlbumsService smartalbums.Service
@@ -231,7 +232,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if repositoryErr != nil {
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
 		}
-		candidateBackfillService = catalogRepository
 		if managedOriginalStore != nil {
 			managedIngestor, ingestorErr := catalog.NewIngestor(catalogRepository, managedOriginalStore)
 			if ingestorErr != nil {
@@ -311,6 +311,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultService = resultRepository
 		searchResultScopes = resultRepository
 		searchResultPool = pool
+		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		searchResultCatalog = browserCatalog
 		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
@@ -429,6 +430,18 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			<-probeDone
 		}()
 	}
+	if repairPhotoList != nil {
+		repairContext, repairCancel := context.WithCancel(context.Background())
+		repairDone := make(chan struct{})
+		go func() {
+			defer close(repairDone)
+			runPhotoListRepairs(repairContext, repairPhotoList, 24*time.Hour, logger)
+		}()
+		defer func() {
+			repairCancel()
+			<-repairDone
+		}()
+	}
 
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
@@ -459,7 +472,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			CaptureTimezone:   captureTimezoneService,
 			CaptureDate:       captureDateService,
 			LocationAuthority: locationAuthorityService,
-			CandidateBackfill: candidateBackfillService,
 
 			Tags:               tagsService,
 			Albums:             albumsService,
@@ -547,6 +559,24 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 				logger.Warn("AI provider does not work", "provider", result.ProviderKey,
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+// runPhotoListRepairs compares the list of photos with the photos at the start and
+// once a day. Nothing should be wrong, so a number in the log is a bug.
+func runPhotoListRepairs(ctx context.Context, repair func(context.Context) (int, error), interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if repaired, err := repair(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("compare the list of photos", "error", err)
+		} else if repaired != 0 {
+			logger.Warn("the list of photos was wrong and has been corrected", "photos", repaired)
 		}
 		select {
 		case <-ctx.Done():

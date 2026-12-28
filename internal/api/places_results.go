@@ -126,13 +126,6 @@ func registerPlacesResultRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			writeError(writer, request, http.StatusInternalServerError, "places_result_failed", "the Places result could not be loaded")
 			return
 		}
-		if !options.CaptureFactProjection {
-			page = withoutTimelineCaptureFacts(page)
-		} else if !options.CaptureFactProjectionV2 {
-			page = withoutTimelineCaptureTimezoneV2(page)
-		} else if !options.CaptureFactProjectionV3 {
-			page = withoutTimelineCaptureCorrectionV3(page)
-		}
 		writeJSON(writer, http.StatusOK, page)
 	})
 }

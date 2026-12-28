@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testpg"
 )
 
@@ -30,11 +31,26 @@ var (
 	templateReady string
 )
 
-// URL returns the URL of a fresh database with every migration applied. The
-// database is dropped after the test.
+// URL returns the URL of a fresh database with every migration applied. After
+// the test, the list of photos must be right, and the database is dropped.
 func URL(t testing.TB) string {
 	t.Helper()
-	return testpg.FromTemplate(t, template(t))
+	url := testpg.FromTemplate(t, template(t))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		connection, err := pgx.Connect(ctx, url)
+		if err != nil {
+			t.Errorf("connect to compare the list of photos: %v", err)
+			return
+		}
+		defer connection.Close(ctx) //nolint:errcheck
+		wrong, err := photos.Differences(ctx, connection)
+		if err != nil || len(wrong) != 0 {
+			t.Errorf("the list is wrong about %d photos, somebody has not called photos.Refresh: %v %v", len(wrong), wrong[:min(len(wrong), 5)], err)
+		}
+	})
+	return url
 }
 
 func template(t testing.TB) string {

@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
@@ -187,7 +188,12 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 		return false, nil
 	}
 	// Whatever the last scan saw in this place is gone, or the file would not be there.
-	if _, err = tx.Exec(ctx, `UPDATE carlina.source_objects SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() WHERE source_binding_id=$1::uuid AND path=$2 AND state='active' AND mutation_state='active' AND source_object_id<>$3::uuid`, bindingID, evidence.ObservedPath, request.SourceObjectID); err != nil {
+	rows, err := tx.Query(ctx, `UPDATE carlina.source_objects SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() WHERE source_binding_id=$1::uuid AND path=$2 AND state='active' AND mutation_state='active' AND source_object_id<>$3::uuid RETURNING source_object_id::text`, bindingID, evidence.ObservedPath, request.SourceObjectID)
+	var displaced []string
+	if err == nil {
+		displaced, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
 		return false, fmt.Errorf("clear the place of a restored file: %w", err)
 	}
 	tag, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET external_id=$3,path=$4,name=$5,etag=$6,content_length=$7,media_type=$8,modified_at=$9,permissions=$10,state='active',missing_at=NULL,updated_at=clock_timestamp() WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid AND mutation_id=$11::uuid AND mutation_state='active'`, request.SourceObjectID, bindingID, nextcloudFileExternalID(evidence.RemoteFileID), evidence.ObservedPath, evidence.ObservedName, evidence.ObservedETag, evidence.ObservedBytes, evidence.ObservedMediaType, evidence.ObservedModifiedAt, evidence.ObservedPermissions, request.MutationID)
@@ -197,7 +203,7 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 	if tag.RowsAffected() != 1 {
 		return false, sourcemutation.ErrRemoteTruthUncertain
 	}
-	return true, nil
+	return true, photos.RefreshFiles(ctx, tx, append(displaced, request.SourceObjectID))
 }
 
 // ExecuteNextcloudMutation implements sourcemutation.NextcloudMutationAdapter.

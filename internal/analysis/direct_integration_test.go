@@ -24,6 +24,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 type directTestInput struct {
@@ -209,10 +210,7 @@ func TestDirectHumanReadsHideReplacedRevisionAndNeedNoPreview(t *testing.T) {
 	if err != nil || len(page.Items) != 2 {
 		t.Fatalf("missing cache results=%+v err=%v", page, err)
 	}
-	_, err = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
 	page, err = s.Results(f.ctx, f.human(), ResultsInput{RunID: run.ID})
 	if err != nil || len(page.Items) != 1 || page.Items[0].AssetID == f.assets[0] {
 		t.Fatalf("hidden revision results=%+v err=%v", page, err)
@@ -367,9 +365,7 @@ func TestDirectRevisionDriftFencesInputAndSubmit(t *testing.T) {
 		t.Fatalf("initial claim = %v", err)
 	}
 	item := batch.Items[0]
-	if _, err = f.pool.Exec(f.ctx, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0]); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, `UPDATE carlina.assets SET current_revision_id=NULL WHERE asset_id=$1::uuid`, f.assets[0])
 	if _, err = s.shared.Input(f.ctx, actor, InputRequest{RunID: run.Run.ID, BatchID: batch.ID, ItemID: item.ID, LeaseToken: item.LeaseToken, InputSHA256: item.InputSHA256}); err == nil {
 		t.Fatal("stale revision input succeeded")
 	}

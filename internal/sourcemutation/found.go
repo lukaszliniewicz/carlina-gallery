@@ -66,5 +66,5 @@ func returnFoundPhoto(ctx context.Context, tx pgx.Tx, mutationID string) error {
 		WHERE asset_id = $1::uuid`, photo.assetID, generation); err != nil {
 		return err
 	}
-	return advanceTrashProjection(ctx, tx, photo.libraryID)
+	return showLifecycle(ctx, tx, photo)
 }

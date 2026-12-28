@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
@@ -455,7 +456,10 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 	}); err != nil {
 		return false, err
 	}
-	return held, scan.decide(ctx, tx, ids, stored)
+	if err := scan.decide(ctx, tx, ids, stored); err != nil {
+		return false, err
+	}
+	return held, photos.RefreshFiles(ctx, tx, ids)
 }
 
 // columnsOf turns files into one array per column.

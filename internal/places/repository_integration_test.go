@@ -316,11 +316,9 @@ func TestViewportRequiresLiveSourceAuthorityBeforeClustering(t *testing.T) {
 	`, libraryID).Scan(&sourceAssetID, &sourceBlobID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
+	testsupport.Exec(t, pool, `
 		UPDATE carlina.blobs SET purpose = 'cache' WHERE blob_id = $1::uuid
-	`, sourceBlobID); err != nil {
-		t.Fatal(err)
-	}
+	`, sourceBlobID)
 	authority := insertMapSourceAuthority(t, ctx, pool, libraryID, sourceAssetID, suffix)
 	scope := Scope{
 		CacheKey:            "source-authority-" + suffix,
@@ -530,6 +528,7 @@ func insertMapSourceAuthority(t *testing.T, ctx context.Context, pool *pgxpool.P
 	`, result.SourceObjectID, assetID, libraryID, inspectionJobID, cacheBlobID, revisionID, inspectionJobID); err != nil {
 		t.Fatal(err)
 	}
+	testsupport.Relist(t, transaction, assetID)
 	if err := transaction.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -554,9 +553,7 @@ func mustMapAuthorityExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	statement string, arguments ...any,
 ) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, statement, arguments...); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, pool, statement, arguments...)
 }
 
 type mapFixture struct {
@@ -603,53 +600,15 @@ func insertMapAsset(t *testing.T, ctx context.Context, pool mapTestPool, library
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", suffix, index)))
-	sha := hex.EncodeToString(digest[:])
-	var storeID, blobID, assetID, jobID, revisionID string
-	if err := transaction.QueryRow(ctx, `
-		SELECT original_store_id::text FROM carlina.libraries WHERE library_id = $1::uuid
-	`, libraryID).Scan(&storeID); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.blobs (
-			library_id, store_id, purpose, object_key, sha256, byte_length, media_type
-		) VALUES ($1::uuid, $2::uuid, 'original', $3, $4, 128, 'image/jpeg')
-		RETURNING blob_id::text
-	`, libraryID, storeID, "places/"+sha+".jpg", sha).Scan(&blobID); err != nil {
-		t.Fatalf("insert map blob: %v", err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.assets (library_id) VALUES ($1::uuid)
-		RETURNING asset_id::text
-	`, libraryID).Scan(&assetID); err != nil {
-		t.Fatalf("insert map asset: %v", err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.jobs (queue, kind, state, result, finished_at)
-		VALUES ('media', 'media.inspect', 'succeeded', '{}'::jsonb, clock_timestamp())
-		RETURNING job_id::text
-	`).Scan(&jobID); err != nil {
-		t.Fatalf("insert map job: %v", err)
-	}
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.asset_revisions (
-			asset_id, library_id, blob_id, revision_number, source_filename,
-			media_type, byte_length, sha256, state, width, height, captured_at,
-			source_width, source_height, orientation, inspection_version,
-			inspected_at, inspection_job_id
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, 1, $4, 'image/jpeg', 128, $5,
-			'ready', 24, 16, '2026-08-04T10:34:56Z'::timestamptz,
-			24, 16, 1, 'test-v1', clock_timestamp(), $6::uuid
-		) RETURNING revision_id::text
-	`, assetID, libraryID, blobID, fmt.Sprintf("places-%d.jpg", index), sha, jobID).Scan(&revisionID); err != nil {
-		t.Fatalf("insert map revision: %v", err)
+	photo, err := testsupport.InsertPhoto(ctx, transaction, libraryID, testsupport.Original{
+		Name: fmt.Sprintf("places-%d.jpg", index), SHA256: hex.EncodeToString(digest[:]), Width: 24, Height: 16,
+	})
+	if err != nil {
+		t.Fatalf("insert map photo: %v", err)
 	}
 	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.assets SET current_revision_id = $2::uuid
-		WHERE asset_id = $1::uuid
-	`, assetID, revisionID); err != nil {
-		t.Fatalf("select map current revision: %v", err)
+		UPDATE carlina.asset_revisions SET captured_at = '2026-08-04T10:34:56Z' WHERE revision_id = $1::uuid`, photo.RevisionID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.asset_locations (
@@ -658,7 +617,7 @@ func insertMapAsset(t *testing.T, ctx context.Context, pool mapTestPool, library
 			$1::uuid, $2::uuid, $3::uuid, 'exif', 'test-v1',
 			ST_SetSRID(ST_MakePoint($4, $5), 4326), $6
 		)
-	`, revisionID, assetID, libraryID, fixture.Longitude, fixture.Latitude, fixture.Policy); err != nil {
+	`, photo.RevisionID, photo.AssetID, libraryID, fixture.Longitude, fixture.Latitude, fixture.Policy); err != nil {
 		t.Fatalf("insert map location: %v", err)
 	}
 	if err := transaction.Commit(ctx); err != nil {

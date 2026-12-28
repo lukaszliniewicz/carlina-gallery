@@ -1,7 +1,9 @@
 package testsupport
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -26,13 +29,17 @@ type Gallery struct {
 	bindingID string // the server folder, once a photo needs it
 }
 
-// Original describes the file of a photo. It counts as a JPEG.
+// Original describes the file of a photo. It counts as a JPEG. What a test does
+// not care about can be left out.
 type Original struct {
+	Name      string
 	ObjectKey string
 	SHA256    string
 	Bytes     int64
 	Width     int
 	Height    int
+	// Purpose of the blob, if the gallery does not keep the file itself.
+	Purpose string
 }
 
 // Photo is a photo that has been read and can be shown.
@@ -79,18 +86,29 @@ func (gallery *Gallery) AddMember(t testing.TB, username, role string) string {
 // AddPhoto adds a photo whose original the gallery keeps itself.
 func (gallery *Gallery) AddPhoto(t testing.TB, original Original) Photo {
 	t.Helper()
-	var photo Photo
-	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
+	photo, err := InsertPhoto(t.Context(), gallery.pool, gallery.LibraryID, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return photo
+}
+
+// Beginner is a pool, or a transaction in which another one begins.
+type Beginner interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+// InsertPhoto adds a photo to any library.
+func InsertPhoto(ctx context.Context, database Beginner, libraryID string, original Original) (photo Photo, err error) {
+	err = pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text`,
-			gallery.LibraryID).Scan(&photo.AssetID); err != nil {
+			INSERT INTO carlina.assets (library_id) VALUES ($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&photo.AssetID); err != nil {
 			return err
 		}
-		var err error
-		photo.RevisionID, err = gallery.insertRevision(ctx, tx, photo.AssetID, original, "original")
+		photo.RevisionID, err = InsertRevision(ctx, tx, photo.AssetID, original)
 		return err
 	})
-	return photo
+	return photo, err
 }
 
 // AddPreview gives a photo a finished preview, instead of an older one if there
@@ -143,10 +161,10 @@ func WritePreviewFile(t testing.TB, folder, previewID, content string) {
 func (gallery *Gallery) ReplaceOriginal(t testing.TB, assetID string, original Original) Photo {
 	t.Helper()
 	photo := Photo{AssetID: assetID}
-	gallery.in(t, func(ctx context.Context, tx pgx.Tx) (err error) {
-		photo.RevisionID, err = gallery.insertRevision(ctx, tx, assetID, original, "original")
-		return err
-	})
+	var err error
+	if photo.RevisionID, err = InsertRevision(t.Context(), gallery.pool, assetID, original); err != nil {
+		t.Fatal(err)
+	}
 	return photo
 }
 
@@ -162,7 +180,10 @@ func (gallery *Gallery) SetTrashed(t testing.TB, assetID string, trashed bool) {
 			UPDATE carlina.assets
 			SET state = CASE WHEN $2 THEN 'trashed' ELSE 'active' END, trashed_at = CASE WHEN $2 THEN now() END
 			WHERE asset_id = $1::uuid`, assetID, trashed)
-		return err
+		if err != nil {
+			return err
+		}
+		return list(ctx, tx, assetID)
 	})
 }
 
@@ -170,18 +191,13 @@ func (gallery *Gallery) SetTrashed(t testing.TB, assetID string, trashed bool) {
 // original has not been fetched, and no job that could do it is running.
 func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 	t.Helper()
-	original.ObjectKey = "sources/" + gallery.LibraryID + "/" + original.SHA256
+	original.ObjectKey, original.Purpose = "sources/"+gallery.LibraryID+"/"+original.SHA256, "source"
 	photo := gallery.AddPhoto(t, original)
 	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
 		if gallery.bindingID == "" {
 			if err := gallery.insertFolder(ctx, tx); err != nil {
 				return err
 			}
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.blobs SET purpose = 'source'
-			WHERE blob_id = (SELECT blob_id FROM carlina.asset_revisions WHERE revision_id = $1::uuid)`, photo.RevisionID); err != nil {
-			return err
 		}
 		var objectID, jobID, materializationID string
 		if err := tx.QueryRow(ctx, `
@@ -219,7 +235,10 @@ func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 			INSERT INTO carlina.source_revision_inputs (revision_id, library_id, materialization_id, acquisition_job_id)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)`,
 			photo.RevisionID, gallery.LibraryID, materializationID, jobID)
-		return err
+		if err != nil {
+			return err
+		}
+		return list(ctx, tx, photo.AssetID)
 	})
 	return photo
 }
@@ -234,36 +253,89 @@ func (gallery *Gallery) WithdrawFolder(t testing.TB) {
 	})
 }
 
-func (gallery *Gallery) insertRevision(
-	ctx context.Context, tx pgx.Tx, assetID string, original Original, purpose string,
-) (string, error) {
-	var blobID, jobID, revisionID string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 'image/jpeg') RETURNING blob_id::text`,
-		gallery.LibraryID, gallery.StoreID, purpose, original.ObjectKey, original.SHA256, original.Bytes).Scan(&blobID); err != nil {
-		return "", err
-	}
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.jobs (queue, kind, state, finished_at)
-		VALUES ('media', 'media.inspect', 'succeeded', clock_timestamp()) RETURNING job_id::text`).Scan(&jobID); err != nil {
-		return "", err
-	}
-	if err := tx.QueryRow(ctx, `
+// InsertRevision gives a photo a new version, which has been read, and shows it.
+func InsertRevision(ctx context.Context, database Beginner, assetID string, original Original) (revisionID string, err error) {
+	random := make([]byte, sha256.Size)
+	_, _ = rand.Read(random)
+	digest := cmp.Or(original.SHA256, hex.EncodeToString(random))
+	err = pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+		WITH asset AS (
+			SELECT asset.asset_id, asset.library_id, library.original_store_id FROM carlina.assets AS asset
+			JOIN carlina.libraries AS library USING (library_id) WHERE asset_id = $1::uuid
+		), blob AS (
+			INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
+			SELECT library_id, original_store_id, $2, $3, $4, $5, 'image/jpeg' FROM asset RETURNING blob_id
+		), job AS (
+			INSERT INTO carlina.jobs (queue, kind, state, finished_at)
+			VALUES ('media', 'media.inspect', 'succeeded', clock_timestamp()) RETURNING job_id
+		)
 		INSERT INTO carlina.asset_revisions (
 			asset_id, library_id, blob_id, revision_number, source_filename, media_type, byte_length, sha256,
 			state, width, height, source_width, source_height, orientation, inspection_version, inspected_at, inspection_job_id
 		)
-		SELECT $1::uuid, $2::uuid, $3::uuid, count(*) + 1, 'photo.jpg', 'image/jpeg', $4, $5,
-			'ready', $6, $7, $6, $7, 1, 'test', clock_timestamp(), $8::uuid
-		FROM carlina.asset_revisions WHERE asset_id = $1::uuid
+		SELECT asset_id, library_id, blob_id, 1 + (SELECT count(*) FROM carlina.asset_revisions WHERE asset_id = $1::uuid),
+			$6, 'image/jpeg', $5, $4, 'ready', $7, $8, $7, $8, 1, 'test', clock_timestamp(), job_id
+		FROM asset, blob, job
 		RETURNING revision_id::text`,
-		assetID, gallery.LibraryID, blobID, original.Bytes, original.SHA256, original.Width, original.Height, jobID).Scan(&revisionID); err != nil {
-		return "", err
-	}
-	_, err := tx.Exec(ctx, `
-		UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`, assetID, revisionID)
+			assetID, cmp.Or(original.Purpose, "original"), cmp.Or(original.ObjectKey, "test/"+digest), digest, max(original.Bytes, 1),
+			cmp.Or(original.Name, "photo.jpg"), max(original.Width, 1), max(original.Height, 1)).Scan(&revisionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+		UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`, assetID, revisionID); err != nil {
+			return err
+		}
+		return list(ctx, tx, assetID)
+	})
 	return revisionID, err
+}
+
+// Exec changes the database behind the back of the gallery.
+func Exec(t testing.TB, pool *pgxpool.Pool, statement string, arguments ...any) {
+	t.Helper()
+	Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, statement, arguments...)
+		return err
+	})
+}
+
+// Change is Exec for more than one statement. The list of photos follows. It has
+// to be right before, or a writer of the gallery that forgets it would not be
+// noticed any more.
+func Change(t testing.TB, pool *pgxpool.Pool, change func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	if wrong, err := photos.Differences(ctx, pool); err != nil || len(wrong) != 0 {
+		t.Fatalf("the list is wrong about %v before the test changes anything, %v", wrong, err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return change(ctx, tx) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := photos.Repair(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Relist brings the list of photos up to date after a test has changed something
+// about them without the code that would do it.
+func Relist(t testing.TB, database Beginner, assetIDs ...string) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database, func(tx pgx.Tx) error {
+		return photos.Refresh(t.Context(), tx, assetIDs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// list does what every change of a photo does. A test of an older migration has
+// no list yet.
+func list(ctx context.Context, tx pgx.Tx, assetID string) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('carlina.listed_photos') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	return photos.Refresh(ctx, tx, []string{assetID})
 }
 
 func (gallery *Gallery) insertFolder(ctx context.Context, tx pgx.Tx) error {

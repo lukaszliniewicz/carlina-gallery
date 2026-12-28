@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
 const (
@@ -443,7 +444,7 @@ func (scan *scan) finish(ctx context.Context) error {
 	)
 	for more := true; more; {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
-			command, err := tx.Exec(ctx, `
+			rows, err := tx.Query(ctx, `
 				WITH RECURSIVE gone AS (`+goneFolders+`
 					UNION
 					SELECT inside.folder_id FROM carlina.source_folders AS inside JOIN gone ON gone.folder_id = inside.parent_id
@@ -463,9 +464,17 @@ func (scan *scan) finish(ctx context.Context) error {
 				)
 				UPDATE carlina.source_objects AS file
 				SET state = 'missing', missing_at = clock_timestamp(), absent_since = NULL, folder_id = NULL, updated_at = clock_timestamp()
-				WHERE source_object_id IN (SELECT source_object_id FROM lost)`, scan.sourceID, scan.lastEnd, scanWrites)
-			more = command.RowsAffected() > 0
-			return err
+				WHERE source_object_id IN (SELECT source_object_id FROM lost)
+				RETURNING source_object_id::text`, scan.sourceID, scan.lastEnd, scanWrites)
+			if err != nil {
+				return err
+			}
+			lost, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			more = len(lost) > 0
+			return photos.RefreshFiles(ctx, tx, lost)
 		}); err != nil {
 			return fmt.Errorf("record files that are gone: %w", err)
 		}

@@ -195,7 +195,7 @@ func (r *Repository) finishLifecycle(ctx context.Context, tx pgx.Tx, i execution
 	if result.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	if err = advanceTrashProjection(ctx, tx, a.libraryID); err != nil {
+	if err = showLifecycle(ctx, tx, a); err != nil {
 		return err
 	}
 	return nil

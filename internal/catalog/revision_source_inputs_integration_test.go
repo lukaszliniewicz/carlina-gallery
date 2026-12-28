@@ -111,12 +111,10 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		}
 
 		owned := newRevisionSourceInputPyramidLease(t, ctx, pool, jobRepository, fixture, suffix+"-stale-source", 2)
-		if _, err := pool.Exec(ctx, `
+		testsupport.Exec(t, pool, `
 			UPDATE carlina.source_objects SET etag='"changed"', updated_at=clock_timestamp()
 			WHERE source_object_id=$1::uuid
-		`, fixture.SourceObjectID); err != nil {
-			t.Fatalf("change current source observation: %v", err)
-		}
+		`, fixture.SourceObjectID)
 		if _, err := repository.AcquireRevisionSourceInput(ctx, owned, fixture.RevisionID); !errors.Is(err, ErrSourceAuthorityLost) {
 			t.Fatalf("AcquireRevisionSourceInput(after source change) = %v, want ErrSourceAuthorityLost", err)
 		}
@@ -235,16 +233,12 @@ func TestRevisionSourceInputLifecycleIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `
+		testsupport.Exec(t, pool, `
 			UPDATE carlina.blobs SET sha256=$2, object_key=$3 WHERE blob_id=$1::uuid
-		`, fixture.SourceBlobID, sha, witnessKey); err != nil {
-			t.Fatalf("align disposable source fixture digest to staged bytes: %v", err)
-		}
-		if _, err := pool.Exec(ctx, `
+		`, fixture.SourceBlobID, sha, witnessKey)
+		testsupport.Exec(t, pool, `
 			UPDATE carlina.asset_revisions SET sha256=$2 WHERE revision_id=$1::uuid
-		`, fixture.RevisionID, sha); err != nil {
-			t.Fatalf("align disposable revision digest to staged bytes: %v", err)
-		}
+		`, fixture.RevisionID, sha)
 		if _, err := pool.Exec(ctx, `
 			UPDATE carlina.source_input_reservations SET sha256=$2 WHERE input_id=$1::uuid
 		`, fixture.InputID, sha); err != nil {
@@ -527,12 +521,10 @@ func newRevisionSourceInputFixture(
 	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
 		t.Fatalf("configure source input fixture budget: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	testsupport.Exec(t, pool, `
 		UPDATE carlina.blobs SET purpose='source', object_key=$2
 		WHERE blob_id=$1::uuid
-	`, fixture.SourceBlobID, fixture.WitnessKey); err != nil {
-		t.Fatalf("mark fixture source blob as logical source witness: %v", err)
-	}
+	`, fixture.SourceBlobID, fixture.WitnessKey)
 	if withReadyInput {
 		if err := pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&fixture.InputID); err != nil {
 			t.Fatal(err)
@@ -725,13 +717,11 @@ func newRevisionSourceInputInspectionLease(
 	}
 	fixture.trackJob(queued.Job.ID)
 	claimed := claimRevisionSourceInputJobByID(t, ctx, pool, jobRepository, queued.Job.ID, "media", "media.inspect", "revision-input-inspect-"+suffix)
-	if _, err := pool.Exec(ctx, `
+	testsupport.Exec(t, pool, `
 		UPDATE carlina.asset_revisions
 		SET state='pending_metadata', inspection_job_id=$2::uuid
 		WHERE revision_id=$1::uuid
-	`, fixture.RevisionID, claimed.JobID); err != nil {
-		t.Fatalf("make current source revision pending inspection: %v", err)
-	}
+	`, fixture.RevisionID, claimed.JobID)
 	return claimed
 }
 
