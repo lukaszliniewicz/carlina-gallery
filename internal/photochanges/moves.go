@@ -19,6 +19,9 @@ func (moving *move) apply(ctx context.Context, batch *batch) error {
 	}
 	for _, photo := range batch.photos {
 		switch {
+		case photo.State == "purge_pending":
+			batch.refuse(photo.ID, Gone)
+			continue
 		case photo.State != from && photo.State != opposite:
 			batch.unchanged++
 			continue

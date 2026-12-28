@@ -333,7 +333,8 @@ const (
 	shownSQL = `JOIN carlina.assets AS asset
 		  ON asset.asset_id = photo.asset_id AND (photo.trashed_at IS NULL) = (asset.state IN ('active', 'restore_pending'))
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.state = 'ready'
-		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.state = 'available'
+		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id = revision.blob_id
+		 AND (current_revision_blob.state = 'available' OR asset.state = 'purge_pending')
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = asset.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
 		JOIN carlina.users AS person ON person.user_id = membership.user_id AND person.state = 'active'`
@@ -343,7 +344,8 @@ const (
 )
 
 // Load returns what lists say about photos, in the same order. It leaves out
-// those that the person may not see. Photos in the trash are among them.
+// those that the person may not see. Photos in the trash are among them, until
+// they are deleted for good.
 func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []string) ([]Photo, error) {
 	rows, _ := transaction.Query(ctx, `
 		SELECT asset.asset_id::text, revision.revision_id::text, asset.library_id::text, revision.source_filename, 'photo', revision.width, revision.height,

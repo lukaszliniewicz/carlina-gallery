@@ -50,10 +50,12 @@ func (repository *Repository) Moves(ctx context.Context, userID string) (Moves, 
 				WHEN 'source.authority_lost' THEN 'not_allowed' WHEN 'source.outcome_unknown' THEN 'unknown' WHEN 'source.execution_failed' THEN 'failed'
 				ELSE substr(event.failure_code, length('source.') + 1) END
 			FROM carlina.source_mutation_intents AS move
-			JOIN carlina.assets AS asset ON asset.asset_id = move.asset_id AND asset.lifecycle_mutation_id = move.mutation_id
-			  AND asset.state = CASE move.operation WHEN 'trash' THEN 'active' ELSE 'trashed' END
+			JOIN carlina.listed_photos AS photo ON photo.asset_id = move.asset_id
+			`+shownSQL+`
 			JOIN carlina.asset_lifecycle_events AS event ON event.mutation_id = move.mutation_id AND event.transition = 'rolled_back'
 			WHERE move.created_by_user_id = $1::uuid AND move.created_at > now() - interval '7 days' AND event.failure_code <> 'source.cancelled'
+			  AND asset.lifecycle_mutation_id = move.mutation_id AND asset.state = CASE move.operation WHEN 'trash' THEN 'active' ELSE 'trashed' END
+			  AND `+visibleSQL+`
 			ORDER BY event.created_at DESC, asset.asset_id LIMIT $2`, userID, maximumProblems)
 		var ids []string
 		problems := map[string]Problem{}

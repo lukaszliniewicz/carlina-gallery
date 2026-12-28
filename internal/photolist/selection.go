@@ -56,8 +56,9 @@ func (err InputError) Error() string { return string(err) }
 //	{"trashed": true} for the trash, which is in no selection without this condition
 type Selection struct {
 	matches condition
-	// trash says that there is a condition about the trash.
-	trash bool
+	// trash says that there is a condition about the trash, and onlyTrash that all of
+	// the photos are in it.
+	trash, onlyTrash bool
 	// mine says that there is a condition about the favourites or the stars of the
 	// person who asks, so that everybody gets other photos.
 	mine bool
@@ -81,13 +82,19 @@ func ParseSelection(text string) (Selection, error) {
 	if err != nil {
 		return Selection{}, err
 	}
-	type part struct{ Album string }
+	type part struct {
+		Album   string
+		Trashed bool
+	}
 	var parts struct {
 		part
 		All []part
 	}
 	_ = json.Unmarshal([]byte(text), &parts) // it was valid just now
 	selection := Selection{matches: matches, trash: parser.trash, mine: parser.mine}
+	for _, part := range append(parts.All, parts.part) {
+		selection.onlyTrash = selection.onlyTrash || part.Trashed
+	}
 	for _, part := range append(parts.All, parts.part) {
 		if part.Album != "" && selection.album != "" {
 			selection.album = ""
@@ -103,7 +110,7 @@ func (selection Selection) fits(sort string) error {
 	if sort == "album" && selection.album == "" {
 		return InputError(`only the photos of one album have the order "album"`)
 	}
-	if sort == "trashed" && !selection.trash {
+	if sort == "trashed" && !selection.onlyTrash {
 		return InputError(`only the trash has the order "trashed"`)
 	}
 	return nil
