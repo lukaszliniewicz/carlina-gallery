@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	// previewOutageDelay is how long a job waits when a disk is full or a
-	// source does not answer. A page that shows the photo ends the wait.
-	previewOutageDelay = time.Minute
+	// outageDelay is how long a job waits when a disk is full or a source does not
+	// answer. For previews, a page that shows the photo ends the wait.
+	outageDelay = time.Minute
 	// maximumPreviewBytes is far above the largest JPEG of 2,560 pixels.
 	maximumPreviewBytes = 64 << 20
 )
@@ -251,7 +251,21 @@ func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, 
 	if !failure.outage {
 		return worker.jobs.Fail(ctx, lease, failure.Failure)
 	}
-	job, err := worker.jobs.DeferFor(ctx, lease, failure.Failure, previewOutageDelay)
+	return worker.postpone(ctx, lease, failure.Failure)
+}
+
+// postpone puts a job off that has failed through no fault of the photo. It keeps
+// its attempts.
+func (worker *MediaWorker) postpone(ctx context.Context, lease jobs.Lease, failure jobs.Failure) (jobs.Job, error) {
+	var job jobs.Job
+	var err error
+	if failure.Code == media.CodeToolResources {
+		// The photo may be too much for this machine, so the job waits longer
+		// every time.
+		job, err = worker.jobs.Defer(ctx, lease, failure)
+	} else {
+		job, err = worker.jobs.DeferFor(ctx, lease, failure, outageDelay)
+	}
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		return worker.jobs.AcknowledgeCancellation(ctx, lease)
 	}
@@ -275,8 +289,6 @@ func classifyPreviewFailure(cause error) previewFailure {
 	code, message, retryable := media.ClassifyRenderError(cause)
 	return previewFailure{
 		Failure: jobs.Failure{Code: code, Message: message, Retryable: retryable},
-		// The renderer cannot tell a full disk from an original that ends early
-		// while it copies the original, so both count as an outage.
-		outage: code == "media.temporary_storage" || code == "media.tool_unavailable" || code == "media.source_read",
+		outage:  media.IsOutage(code),
 	}
 }

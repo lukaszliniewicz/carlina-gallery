@@ -318,13 +318,14 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 		return nil, classifyDeepZoomCommandFailure(ctx, err)
 	}
 	pyramidDirectory := filepath.Join(directory, "pyramid")
+	// Transparent parts become white, as in the previews.
 	dzContext, cancelDZSave := context.WithCancel(ctx)
 	monitor := startDeepZoomOutputMonitor(pyramidDirectory, DeepZoomMaximumPyramidOutputBytes, cancelDZSave)
 	_, dzErr := renderer.deepZoomRunner.RunDeepZoom(dzContext, directory, renderer.options.VIPSCommand,
 		"dzsave", normalizedPath, pyramidDirectory,
 		"--layout", "iiif3", "--tile-size", strconv.Itoa(DeepZoomTileSize),
 		"--overlap", strconv.Itoa(DeepZoomTileOverlap), "--depth", "onetile",
-		"--suffix", ".jpg[Q=88,strip]")
+		"--suffix", ".jpg[Q=88,strip,background=255]")
 	outputExceeded := monitor.Stop()
 	cancelDZSave()
 	if outputExceeded {

@@ -109,8 +109,8 @@ func (renderer *Renderer) renderPreviews(
 	thumbnail := func(input, output string, edge int, options ...string) error {
 		length := strconv.Itoa(edge)
 		arguments := append([]string{"thumbnail", input, output, length, "--height", length, "--size", "down"}, options...)
-		if _, err := renderer.runner.Run(ctx, renderer.options.VIPSCommand, arguments...); err != nil {
-			return classifyRenderCommandFailure(ctx, err)
+		if message, err := renderer.runner.Run(ctx, renderer.options.VIPSCommand, arguments...); err != nil {
+			return classifyRenderCommandFailure(ctx, err, message)
 		}
 		return nil
 	}

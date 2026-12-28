@@ -251,7 +251,7 @@ func TestRendererBuildsAndCleansDeepZoomPyramid(t *testing.T) {
 		t.Fatalf("unexpected fixed native calls = %#v", runner.calls)
 	}
 	wantDZSave := []string{"dzsave", filepath.Join(native.directory, "normalized-srgb.v"), filepath.Join(native.directory, "pyramid"),
-		"--layout", "iiif3", "--tile-size", "512", "--overlap", "0", "--depth", "onetile", "--suffix", ".jpg[Q=88,strip]"}
+		"--layout", "iiif3", "--tile-size", "512", "--overlap", "0", "--depth", "onetile", "--suffix", ".jpg[Q=88,strip,background=255]"}
 	if !equalStrings(runner.calls[3].args, wantDZSave) {
 		t.Fatalf("dzsave args = %#v, want %#v", runner.calls[3].args, wantDZSave)
 	}

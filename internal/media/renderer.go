@@ -162,13 +162,16 @@ func writePrivateFile(path string, contents []byte) error {
 	return closeErr
 }
 
-func classifyRenderCommandFailure(ctx context.Context, err error) error {
+func classifyRenderCommandFailure(ctx context.Context, err error, output []byte) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
 	var executableError *exec.Error
 	if errors.As(err, &executableError) {
 		return renderFailure("media.tool_unavailable", "preview tool is unavailable", true)
+	}
+	if outOfResources(err, output) {
+		return renderFailure(CodeToolResources, "an image tool ran out of memory or disk space", true)
 	}
 	return renderFailure("media.preview_encode", "preview could not be encoded", true)
 }

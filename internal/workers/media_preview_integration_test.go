@@ -414,6 +414,54 @@ func TestPreviewWorkerWaitsOutAnOutage(t *testing.T) {
 	}
 }
 
+// A new photo is not to blame either. Nobody reads it again by hand, so it must
+// not end as a broken one.
+func TestNewPhotoWaitsOutAnOutage(t *testing.T) {
+	for _, code := range []string{"media.temporary_storage", "media.tool_unavailable", "media.source_read", "media.tool_resources"} {
+		t.Run(code, func(t *testing.T) {
+			f := newPreviewFixture(t)
+			readable := f.worker.inspector
+			f.worker.inspector = fixedInspector{err: &media.InspectionError{Code: code, Message: "it did not work", Retryable: true}}
+			photo := f.upload(t)
+			again := func() {
+				t.Helper()
+				if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.jobs SET available_at = now() WHERE kind = 'media.inspect' AND state = 'queued'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 7 {
+				again()
+				f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+			}
+			f.worker.inspector = readable
+			again()
+			f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+			if set := f.set(t, photo); set.Small == nil {
+				t.Fatalf("previews = %+v", set)
+			}
+		})
+	}
+}
+
+func TestStoppedWorkersDoNotUseUpTheAttemptsOfANewPhoto(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.upload(t)
+	for range 7 {
+		ctx, stop := context.WithCancel(t.Context())
+		f.before = func(ctx context.Context) error { stop(); return ctx.Err() }
+		if _, err := f.pool.Exec(ctx, `UPDATE carlina.jobs SET available_at = now() WHERE state = 'queued'`); err != nil {
+			t.Fatal(err)
+		}
+		if summary, _ := f.worker.RunOnce(ctx, 1); summary.Retried != 1 {
+			t.Fatalf("worker = %+v", summary)
+		}
+	}
+	var failures int
+	if err := f.pool.QueryRow(t.Context(), `SELECT failure_count FROM carlina.jobs WHERE kind = 'media.inspect'`).Scan(&failures); err != nil || failures != 0 {
+		t.Fatalf("%d attempts are used up, %v", failures, err)
+	}
+}
+
 func TestPreviewWorkerWaitsForAnOriginalFromAFolder(t *testing.T) {
 	f := newPreviewFixture(t)
 	photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: hex.EncodeToString(make([]byte, 32)), Bytes: 11, Width: 3, Height: 2})

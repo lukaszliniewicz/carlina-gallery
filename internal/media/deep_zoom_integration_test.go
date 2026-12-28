@@ -74,6 +74,31 @@ func TestRendererRealDeepZoom(t *testing.T) {
 		// phone photos. In sRGB the same colour is about 216, 47, 53.
 		assertDeepZoomConvertsDisplayP3(t, ctx, vipsCommand, renderer)
 	})
+	t.Run("transparent parts", func(t *testing.T) {
+		// The left half shows nothing. It is white in the previews as well.
+		half := previewPhoto(image.NewNRGBA(image.Rect(0, 0, 64, 64)), color.NRGBA{R: 30, G: 200, B: 30}, previewBlue)
+		plan, err := DeepZoomPlanForDimensions(64, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyramid, err := renderer.BeginDeepZoom(ctx, previewSource(previewPNG(t, half), 64, 64, imageformat.FormatPNG), plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pyramid.Close() //nolint:errcheck
+		reader, err := pyramid.OpenTile(ctx, pyramid.Tiles()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close() //nolint:errcheck
+		tile, err := jpeg.Decode(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := color.NRGBAModel.Convert(tile.At(8, 32)).(color.NRGBA); !colorNear(got, previewWhite, 6) {
+			t.Errorf("a transparent part is %v", got)
+		}
+	})
 }
 
 func assertDeepZoomConvertsDisplayP3(t *testing.T, ctx context.Context, vipsCommand string, renderer *Renderer) {

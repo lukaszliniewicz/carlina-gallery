@@ -187,11 +187,12 @@ func TestRawInspectorCommandFailuresArePrivateAndRetryable(t *testing.T) {
 		name   string
 		output []byte
 		err    error
+		code   string
 	}{
-		{name: "malformed", output: []byte("private source/path output")},
-		{name: "oversized", output: bytes.Repeat([]byte("x"), maximumRawCaptureOutput+1)},
-		{name: "failed", output: []byte("private source/path output"), err: errors.New("private source/path failure")},
-		{name: "missing executable", err: &exec.Error{Name: "private/path", Err: exec.ErrNotFound}},
+		{name: "malformed", output: []byte("private source/path output"), code: "media.metadata_failed"},
+		{name: "oversized", output: bytes.Repeat([]byte("x"), maximumRawCaptureOutput+1), code: "media.metadata_failed"},
+		{name: "failed", output: []byte("private source/path output"), err: errors.New("private source/path failure"), code: "media.metadata_failed"},
+		{name: "missing executable", err: &exec.Error{Name: "private/path", Err: exec.ErrNotFound}, code: "media.tool_unavailable"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base := &fakeInspectionRunner{fields: inspectionFieldFixture()}
@@ -203,7 +204,7 @@ func TestRawInspectorCommandFailuresArePrivateAndRetryable(t *testing.T) {
 			}))
 			_, err := inspector.Inspect(context.Background(), rawInspectionSource(imageformat.FormatNEF))
 			code, message, retryable := ClassifyInspectionError(err)
-			if code != "media.metadata_failed" || !retryable || strings.Contains(message, "private") || strings.Contains(message, "path") {
+			if code != test.code || !retryable || strings.Contains(message, "private") || strings.Contains(message, "path") {
 				t.Fatalf("code=%s message=%s retryable=%v", code, message, retryable)
 			}
 		})

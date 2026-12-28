@@ -558,7 +558,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	target, err := worker.catalog.LoadInspectionTarget(jobContext, lease, payload.RevisionID)
 	if err != nil {
 		if jobContext.Err() != nil {
-			return worker.recordInspectionInterruption(lease, summary)
+			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
 		failure := jobs.Failure{Code: "media.target_unavailable", Message: "media inspection target is unavailable", Retryable: true}
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -575,7 +575,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	finishHold(holdOutcome)
 	if err != nil {
 		if jobContext.Err() != nil {
-			return worker.recordInspectionInterruption(lease, summary)
+			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
 		return worker.recordMediaSourceInputAcquireError(ctx, lease, err, summary,
 			func(failureContext context.Context, failure jobs.Failure) error {
@@ -589,26 +589,29 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	target.BackendKey, target.ObjectKey = sourceInput.BackendKey, sourceInput.ObjectKey
 	store, exists := worker.stores[target.BackendKey]
 	if !exists {
-		return worker.recordInspectionFailure(ctx, lease, jobs.Failure{
+		return worker.postponeInspection(ctx, lease, jobs.Failure{
 			Code: "media.store_unavailable", Message: "media source store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
 	releaseDecode, err := worker.reserveInspectionDecode(jobContext)
 	if err != nil {
-		return worker.recordInspectionInterruption(lease, summary)
+		return worker.recordInspectionInterruption(ctx, lease, summary)
 	}
 	defer releaseDecode()
 
 	object, err := store.Open(jobContext, target.ObjectKey, 0, -1)
 	if err != nil {
 		if jobContext.Err() != nil {
-			return worker.recordInspectionInterruption(lease, summary)
+			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
-		failure := jobs.Failure{Code: "media.object_read", Message: "media source object could not be read", Retryable: true}
 		if errors.Is(err, storage.ErrObjectNotFound) {
-			failure = jobs.Failure{Code: "media.object_missing", Message: "media source object is missing", Retryable: false}
+			return worker.recordInspectionFailure(ctx, lease, jobs.Failure{
+				Code: "media.object_missing", Message: "media source object is missing", Retryable: false,
+			}, summary)
 		}
-		return worker.recordInspectionFailure(ctx, lease, failure, summary)
+		return worker.postponeInspection(ctx, lease, jobs.Failure{
+			Code: "media.object_read", Message: "media source object could not be read", Retryable: true,
+		}, summary)
 	}
 	readerClosed := false
 	defer func() {
@@ -632,15 +635,17 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	}
 	if inspectErr != nil {
 		if jobContext.Err() != nil {
-			return worker.recordInspectionInterruption(lease, summary)
+			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
 		code, message, retryable := media.ClassifyInspectionError(inspectErr)
-		return worker.recordInspectionFailure(ctx, lease, jobs.Failure{
-			Code: code, Message: message, Retryable: retryable,
-		}, summary)
+		failure := jobs.Failure{Code: code, Message: message, Retryable: retryable}
+		if media.IsOutage(code) {
+			return worker.postponeInspection(ctx, lease, failure, summary)
+		}
+		return worker.recordInspectionFailure(ctx, lease, failure, summary)
 	}
 	if jobContext.Err() != nil {
-		return worker.recordInspectionInterruption(lease, summary)
+		return worker.recordInspectionInterruption(ctx, lease, summary)
 	}
 
 	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
@@ -658,7 +663,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	}
 	if err != nil {
 		if jobContext.Err() != nil {
-			return worker.recordInspectionInterruption(lease, summary)
+			return worker.recordInspectionInterruption(ctx, lease, summary)
 		}
 		return fmt.Errorf("complete media inspection: %w", err)
 	}
@@ -669,12 +674,29 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	return nil
 }
 
-func (worker *MediaWorker) recordInspectionInterruption(lease jobs.Lease, summary *MediaSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// recordInspectionInterruption is for a job that ran out of time or whose worker
+// is stopping. Only the first may be the fault of the photo.
+func (worker *MediaWorker) recordInspectionInterruption(ctx context.Context, lease jobs.Lease, summary *MediaSummary) error {
+	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return worker.recordInspectionFailure(cleanupContext, lease, jobs.Failure{
+	failure := jobs.Failure{
 		Code: "media.worker_stopped", Message: "media worker stopped before completion", Retryable: true,
-	}, summary)
+	}
+	if ctx.Err() != nil {
+		return worker.postponeInspection(cleanupContext, lease, failure, summary)
+	}
+	return worker.recordInspectionFailure(cleanupContext, lease, failure, summary)
+}
+
+// postponeInspection leaves the photo unread, to be read later.
+func (worker *MediaWorker) postponeInspection(
+	ctx context.Context, lease jobs.Lease, failure jobs.Failure, summary *MediaSummary,
+) error {
+	job, err := worker.postpone(ctx, lease, failure)
+	if err != nil {
+		return fmt.Errorf("postpone media inspection: %w", err)
+	}
+	return countMediaFailure(job, summary)
 }
 
 func (worker *MediaWorker) recordInspectionFailure(
