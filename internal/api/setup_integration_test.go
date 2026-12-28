@@ -59,6 +59,8 @@ func TestAProgramSetsUpTheGalleryWithTools(t *testing.T) {
 	}{
 		{"change_settings", object{"rescan_minutes": 60, "largest_file_mb": 2}, `"largest_file_mb":1,`, `"largest_file_mb":2,`,
 			`UPDATE carlina.settings SET value = value || '{"rescan_minutes":30}' WHERE topic = 'importing'`},
+		{"change_settings", object{"pace": "background"}, `"pace":"full"`, `"pace":"background"`,
+			`UPDATE carlina.settings SET value = value || '{"rescan_minutes":45}' WHERE topic = 'importing'`},
 		{"change_settings", object{"large_previews_in_advance": true}, `"large_previews_in_advance":false`, `"large_previews_in_advance":true`,
 			`UPDATE carlina.settings SET value = value || '{"round":7}' WHERE topic = 'previews'`},
 		{"change_settings", object{"preview_format": "jxl"}, `"preview_format":"jpeg","preview_quality":"balanced","large_previews_in_advance":false`,

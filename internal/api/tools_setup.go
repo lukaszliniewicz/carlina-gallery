@@ -66,6 +66,7 @@ type shownSettings struct {
 	LargestFileMB  int64                `json:"largest_file_mb"`
 	TemporaryMB    int64                `json:"temporary_space_mb"`
 	RescanMinutes  int                  `json:"rescan_minutes"`
+	Pace           importsettings.Pace  `json:"pace"`
 	PreviewFormat  media.PreviewFormat  `json:"preview_format"`
 	PreviewQuality media.PreviewQuality `json:"preview_quality"`
 	LargeInAdvance bool                 `json:"large_previews_in_advance"`
@@ -155,7 +156,7 @@ func (visit *visit) setup() (setup, error) {
 	found.Photos = pictures.Photos
 	found.Computer = shownComputer{here.Processors, gigabytes(here.MemoryBytes), gigabytes(here.FreeMemoryBytes), gigabytes(here.DiskBytes), gigabytes(here.FreeDiskBytes)}
 	found.Settings = shownSettings{
-		LargestFileMB: limits.LargestFileBytes / megabyte, TemporaryMB: limits.TemporarySpaceBytes / megabyte, RescanMinutes: limits.RescanMinutes,
+		LargestFileMB: limits.LargestFileBytes / megabyte, TemporaryMB: limits.TemporarySpaceBytes / megabyte, RescanMinutes: limits.RescanMinutes, Pace: limits.Pace,
 		PreviewFormat: pictures.Format, PreviewQuality: pictures.Quality, LargeInAdvance: pictures.LargeInAdvance, Faces: faceState.Enabled, MapStyle: chosenMap.StyleURL, Nextcloud: nextcloud.URL, OwnNetwork: nextcloud.OwnNetwork,
 		SearchModel: cmp.Or(found.searchModels.NextSpaceID, found.searchModels.SpaceID),
 	}
@@ -406,6 +407,7 @@ type settingsInput struct {
 	LargestFileMB    *int64               `json:"largest_file_mb,omitempty" jsonschema:"larger files stay out"`
 	TemporarySpaceMB *int64               `json:"temporary_space_mb,omitempty" jsonschema:"for copies while photos come in, at least largest_file_mb"`
 	RescanMinutes    *int                 `json:"rescan_minutes,omitempty" jsonschema:"how often the folders are looked through"`
+	Pace             importsettings.Pace  `json:"pace,omitempty" jsonschema:"full reads a photo for each processor, as far as the memory goes. background leaves most of the computer to other programs"`
 	PreviewFormat    media.PreviewFormat  `json:"preview_format,omitempty" jsonschema:"jpeg, or jxl, which takes less space. Who cannot read JPEG XL gets a JPEG that is made at that moment"`
 	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine"`
 	LargeInAdvance   *bool                `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
@@ -460,7 +462,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 	}
-	if input.LargestFileMB != nil || input.TemporarySpaceMB != nil || input.RescanMinutes != nil {
+	if input.LargestFileMB != nil || input.TemporarySpaceMB != nil || input.RescanMinutes != nil || input.Pace != "" {
 		var limits importsettings.Limits
 		if err := visit.ask(http.MethodGet, settings+"importing", nil, &limits); err != nil {
 			return nil, err
@@ -474,6 +476,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 		if input.RescanMinutes != nil {
 			limits.RescanMinutes = *input.RescanMinutes
 		}
+		limits.Pace = cmp.Or(input.Pace, limits.Pace)
 		if err := change("importing", http.MethodPut, "importing", limits); err != nil {
 			return nil, err
 		}
