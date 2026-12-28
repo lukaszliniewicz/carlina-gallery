@@ -103,6 +103,27 @@ Photos in Nextcloud need no folder. An administrator enters the address of the s
 in the settings, and then everybody connects their own account. The address takes
 effect at once.
 
+## Leave room for other programs
+
+While photos come in, the gallery reads one for each processor at the same time, as far as
+half of the memory goes. If that slows other programs down, an administrator can choose in
+the settings for importing that it works in the background. It then takes a quarter of the
+processors, and what somebody looks at still comes first.
+
+You can also set limits for its container in `compose.override.yaml`:
+
+```yaml
+services:
+  gallery:
+    cpu_shares: 256
+    cpus: 4
+```
+
+`cpu_shares` counts only while all processors are busy. Other containers have 1024, so each
+of them then gets four times as much as the gallery. `cpus` is the most that the gallery
+takes at any time, and it reads fewer photos at the same time to suit that. The same goes for
+`mem_limit`, of which it takes half for reading photos, but 1 GB at least.
+
 ## Let an assistant set it up
 
 An assistant such as Claude Code, Codex or opencode can do most of this with you.
