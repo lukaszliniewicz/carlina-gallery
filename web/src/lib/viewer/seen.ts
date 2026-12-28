@@ -1,34 +1,23 @@
-import type { Photo } from '../photos/api';
-import { ask } from '../request';
+import { detailsOf, type Details, type Photo } from '../photos/api';
+import type { Outcome } from '../photos/changes';
+import { follow } from '../request';
 
-/** What people have said about the answers of a model. `null` leaves the answer as it is, and an empty text hides it. */
-export type Corrections = {
-  blocked_node_ids: string[] | null;
-  blocked_landmark_names: string[] | null;
-  caption_override: string | null;
-  text_override: string | null;
-  landmark_override: string[] | null;
+/** The model that has looked at the photo, and when. `corrected` means that a person has said what is shown. */
+type By = { model?: string; at?: string; corrected?: boolean };
+
+/** What is in a photo. A part is missing if nobody has looked for it, and empty if there is nothing of the kind. */
+export type Seen = Details & {
+  description?: { text: string } & By;
+  text?: { text: string } & By;
+  landmarks?: { names: string[] } & By;
 };
 
-type Part<Data> = { status: 'ok' | 'failed' | 'not_assessed' | 'suppressed'; data?: Data };
+/** Takes the place of what a model has seen. */
+export type Correction = { text: string } | { landmarks: string[] };
 
-/** What a model has seen in a photo, with the corrections. */
-export type Seen = {
-  asset_id: string;
-  revision_id: string;
-  components: { ocr?: Part<{ text: string }>; landmarks?: Part<{ candidates: { name: string }[] }> };
-  provenance: { caption?: { model: string; published_at: string } };
-  review: { generation: number; input: Corrections };
-  can_review: boolean;
-};
+export const seenIn = (photo: Photo, signal?: AbortSignal): Promise<Seen> => detailsOf(photo.id, signal);
 
-const address = ({ id }: { id: string }) => `/api/v1/gallery/assets/${encodeURIComponent(id)}`;
-
-export const seenIn = (photo: Photo, signal?: AbortSignal) =>
-  ask<Seen>(`${address(photo)}/analysis?revision_id=${encodeURIComponent(photo.version)}`, { signal });
-
-export const correct = (photo: Photo, { revision_id, review }: Seen, what: Partial<Corrections>) =>
-  ask(`${address(photo)}/analysis-review`, {
-    method: 'PUT',
-    body: { ...review.input, ...what, asset_id: photo.id, revision_id, expected_generation: review.generation, request_key: crypto.randomUUID() }
-  });
+export async function correct(photo: Photo, change: Correction) {
+  const { refused_total } = await follow<Outcome>('/api/v1/photos/changes', { photos: [photo.id], change }, () => {});
+  if (refused_total) throw new Error('This photo cannot be changed.');
+}

@@ -2,7 +2,7 @@
 <script lang="ts">
   import type { Photo } from '../photos/api';
   import { locale, t } from '../text';
-  import { correct, seenIn, type Corrections, type Seen } from './seen';
+  import { correct, seenIn, type Correction, type Seen } from './seen';
 
   let { photo, description, readonly }: { photo: Photo; description: string; readonly: boolean } = $props();
 
@@ -12,13 +12,11 @@
   let busy = $state(false);
   let problem = $state('');
 
-  const seen = $derived(known?.asset_id === photo.id ? known : undefined);
-  const may = $derived(!readonly && seen?.can_review === true);
-  const text = $derived((seen?.components.ocr?.status === 'ok' && seen.components.ocr.data?.text) || '');
-  const landmarks = $derived([...new Set(
-    seen?.components.landmarks?.status === 'ok' ? seen.components.landmarks.data?.candidates.map(({ name }) => name) : []
-  )]);
-  const by = $derived(seen?.provenance.caption);
+  const seen = $derived(known?.photo.id === photo.id ? known : undefined);
+  const may = $derived(!readonly && seen?.may.change === true);
+  const text = $derived(seen?.text?.text ?? '');
+  const landmarks = $derived(seen?.landmarks?.names ?? []);
+  const by = $derived(seen?.description);
   const day = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
 
   $effect(() => {
@@ -38,12 +36,12 @@
     }
   }
 
-  async function change(what: Partial<Corrections>) {
+  async function change(what: Correction) {
     if (!seen || busy) return;
     busy = true;
     problem = '';
     try {
-      await correct(photo, seen, what);
+      await correct(photo, what);
       draft = undefined;
       await load();
     } catch {
@@ -54,7 +52,7 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    void change({ text_override: draft?.trim() ?? '' });
+    void change({ text: draft?.trim() ?? '' });
   }
 </script>
 
@@ -68,7 +66,7 @@
         <li>
           {name}
           {#if may}
-            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ blocked_landmark_names: [...(seen?.review.input.blocked_landmark_names ?? []), name] })}>{t.seen.remove}</button>
+            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ landmarks: landmarks.filter((other) => other !== name) })}>{t.seen.remove}</button>
           {/if}
         </li>
       {/each}
@@ -88,7 +86,7 @@
     <h3>{t.seen.text} {#if may}<button type="button" aria-label={t.seen.changeText} onclick={() => (draft = text)}>{t.photo.change}</button>{/if}</h3>
     <p class="text">{text}</p>
   {/if}
-  {#if by}<p class="by">{t.seen.by(by.model, day.format(new Date(by.published_at)))}</p>{/if}
+  {#if by?.model && by.at}<p class="by">{t.seen.by(by.model, day.format(new Date(by.at)))}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
 </details>
 
