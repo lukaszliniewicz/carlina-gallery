@@ -15,7 +15,7 @@ if [[ -z "${CARLINA_TEST_POSTGRES_URL:-}" ]]; then
   image="$(docker build --quiet --file dev/postgres.Dockerfile .)"
   # Nothing here has to survive a crash, so the data lives in memory.
   container="$(docker run --detach --rm --publish 127.0.0.1::5432 \
-    --tmpfs /var/lib/postgresql/data:rw,size=3g --shm-size 512m \
+    --tmpfs /var/lib/postgresql:rw,size=3g --shm-size 512m \
     --env POSTGRES_HOST_AUTH_METHOD=trust "$image" \
     postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
     -c max_connections=400 -c max_locks_per_transaction=256 -c shared_buffers=256MB)"

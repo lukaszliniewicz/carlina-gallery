@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const minimumPostgreSQLVersion = 160000
+// minimumPostgreSQLVersion is the oldest one that the tests run with.
+const minimumPostgreSQLVersion = 180000
 
 var requiredExtensions = []string{"vector", "postgis"}
 
@@ -144,7 +145,7 @@ func inspectCore(ctx context.Context, pool *pgxpool.Pool) coreInspection {
 	}
 	if inspection.server.VersionNum < minimumPostgreSQLVersion {
 		inspection.healthy = false
-		inspection.problem = fmt.Sprintf("PostgreSQL %s is older than required major version 16", inspection.server.Version)
+		inspection.problem = fmt.Sprintf("PostgreSQL %s is older than required major version 18", inspection.server.Version)
 		inspection.probes = append(inspection.probes, CapabilityProbe{
 			Name: "postgresql_version", Status: "error", Message: inspection.problem,
 		})

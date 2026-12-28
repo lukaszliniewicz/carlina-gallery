@@ -44,7 +44,7 @@ services:
     image: carlina-gallery-database
     network_mode: none
     volumes:
-      - database:/var/lib/postgresql/data
+      - database:/var/lib/postgresql
       - database-socket:/var/run/postgresql
     shm_size: 256m
     stop_grace_period: 60s
