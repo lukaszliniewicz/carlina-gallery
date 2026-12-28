@@ -23,7 +23,8 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
           page('nextcloud', t.settings.nextcloud),
           page('map', t.settings.map),
           page('importing', t.settings.importing),
-          page('previews', t.settings.previews)
+          page('previews', t.settings.previews),
+          page('faces', t.settings.faces)
         ]
       : [])
   ];
