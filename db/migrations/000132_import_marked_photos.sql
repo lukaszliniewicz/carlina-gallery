@@ -74,9 +74,20 @@ ALTER INDEX carlina.source_materializations_stage_projection_revision RENAME TO 
 CREATE INDEX source_materializations_under_way
     ON carlina.source_materializations (source_binding_id) WHERE state = 'requested';
 
+-- The worker shares its time between the sources, so a job says which one it is for.
+UPDATE carlina.jobs AS job
+SET payload = job.payload || jsonb_build_object('source_id', import.source_binding_id)
+FROM carlina.source_materializations AS import
+WHERE import.materialization_job_id = job.job_id AND job.kind = 'source.materialize'
+  AND job.state IN ('queued', 'waiting', 'running');
+
 -- A new choice of folders is done when it applies. It used to cancel the imports
--- of the old one afterwards; they now end by themselves.
-UPDATE carlina.source_selection_activation_work SET state = 'completed', completed_at = clock_timestamp() WHERE state = 'cleaning';
+-- of the old one afterwards, which could fail; they now end by themselves.
+UPDATE carlina.source_selection_activation_work AS work
+SET state = 'completed', failure_code = NULL, completed_at = COALESCE(work.completed_at, clock_timestamp())
+FROM carlina.source_bindings AS source
+WHERE source.source_binding_id = work.source_binding_id
+  AND (work.state = 'cleaning' OR work.state = 'failed' AND work.policy_id = source.active_policy_id);
 ALTER TABLE carlina.source_selection_activation_work
     DROP CONSTRAINT source_selection_activation_work_state_check,
     ADD CONSTRAINT source_selection_activation_work_state_check
