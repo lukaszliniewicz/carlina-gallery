@@ -3,6 +3,7 @@
   import type { Details } from '../photos/api';
   import type { Change } from '../photos/changes';
   import { locale, t } from '../text';
+  import Icon from '../ui/Icon.svelte';
 
   let { details, may, onchange }: { details: Details; may: boolean; onchange: (change: Change) => Promise<void> } = $props();
 
@@ -32,7 +33,7 @@
 </script>
 
 <details>
-  <summary>{t.photo.description}</summary>
+  <summary><Icon name="right" />{t.photo.description}</summary>
   {#if details.description}<p>{details.description.text}</p>{/if}
   {#if landmarks.length}
     <h3>{t.seen.landmarks}</h3>
@@ -69,10 +70,6 @@
     margin-top: 26px;
     padding-top: 18px;
     border-top: 1px solid var(--line);
-  }
-
-  summary {
-    cursor: pointer;
   }
 
   p,

@@ -149,25 +149,4 @@
   details {
     width: 100%;
   }
-
-  summary {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    gap: 8px;
-    list-style: none;
-    cursor: pointer;
-  }
-
-  summary::-webkit-details-marker {
-    display: none;
-  }
-
-  summary :global(svg) {
-    width: 18px;
-  }
-
-  [open] > summary :global(svg) {
-    rotate: 90deg;
-  }
 </style>

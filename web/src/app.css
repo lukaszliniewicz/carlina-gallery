@@ -276,6 +276,30 @@
     gap: 10px;
   }
 
+  /* Something that opens. An arrow comes before the words. */
+  summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 8px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  summary > svg:first-child {
+    width: 18px;
+    color: var(--quiet);
+  }
+
+  [open] > summary > svg:first-child {
+    rotate: 90deg;
+  }
+
   /* What came of an action */
   .form-message {
     padding: 12px 16px;
