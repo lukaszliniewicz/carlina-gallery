@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -156,6 +157,7 @@ def seed(scope: Scope) -> None:
 
 # Every invented photo gets the pictures of an uploaded pattern of the same shape. The
 # checksums make sure that these are the patterns, and not photos with such a name.
+# The answers are the names of two files, a new one and the one that it stands for.
 BORROW_PICTURES = """
 WITH pattern AS (
     SELECT preview.*, row_number() OVER (alike ORDER BY revision_id) AS place, count(*) OVER alike AS total
@@ -170,27 +172,46 @@ WHERE revision.revision_id = preview.revision_id AND revision.inspection_version
     AND pattern.size = CASE preview.size WHEN 'large' THEN 'medium' ELSE preview.size END
     AND (pattern.height > pattern.width) = (preview.height > preview.width)
     AND pattern.place = 1 + abs(hashtext(preview.asset_id::text)) % pattern.total
-RETURNING preview.preview_id, pattern.preview_id
+RETURNING format('previews/%s/%s.jpg', left(preview.preview_id::text, 2), preview.preview_id),
+    format('previews/%s/%s.jpg', left(pattern.preview_id::text, 2), pattern.preview_id)
+"""
+BORROW_FACES = """
+WITH pattern AS (
+    SELECT preview.*, row_number() OVER (ORDER BY revision_id) AS place, count(*) OVER () AS total
+    FROM carlina.previews AS preview JOIN carlina.asset_revisions AS revision USING (revision_id)
+    WHERE revision.sha256 IN (PATTERNS) AND size = 'small' AND preview.height = preview.width
+)
+UPDATE carlina.faces AS face SET byte_length = pattern.byte_length, sha256 = pattern.sha256
+FROM pattern, carlina.asset_revisions AS revision
+WHERE revision.revision_id = face.revision_id AND revision.inspection_version = 'library'
+    AND pattern.place = 1 + abs(hashtext(face.face_id::text)) % pattern.total
+RETURNING format('faces/%s/%s.jpg', left(face.face_id::text, 2), face.face_id),
+    format('previews/%s/%s.jpg', left(pattern.preview_id::text, 2), pattern.preview_id)
 """
 
 
-def borrow_pictures() -> str:
+def borrow_pictures(statement: str) -> str:
     checksums = (hashlib.sha256(fixture_png(index)).hexdigest() for index in range(FIXTURE_COUNT))
-    return BORROW_PICTURES.replace("PATTERNS", ", ".join(f"'{checksum}'" for checksum in checksums))
+    return statement.replace("PATTERNS", ", ".join(f"'{checksum}'" for checksum in checksums))
+
+
+def keep_faces(scope: Scope) -> str:
+    """Nobody has to look for faces in the invented photos, which have some already."""
+    source = (scope.root / "internal/media/faces.go").read_text(encoding="utf-8")
+    detector = re.search(r'FaceDetector = "([\w-]+)"', source)
+    if not detector:
+        raise DevError("The name of what looks for faces was not found.")
+    return f"UPDATE carlina.face_searches SET detector = '{detector[1]}' WHERE detector = 'library'"
 
 
 def link_pictures(pairs: Iterable[bytes], archive: IO[bytes]) -> int:
     """Write an archive that gives a file a second name. That takes no space."""
-
-    def path(preview_id: str) -> str:
-        return f"previews/{preview_id[:2]}/{preview_id}.jpg"
-
     count = 0
     with tarfile.open(fileobj=archive, mode="w|") as links:
         for pair in pairs:
             own, pattern = pair.decode().split()
-            link = tarfile.TarInfo(path(own))
-            link.type, link.linkname = tarfile.LNKTYPE, path(pattern)
+            link = tarfile.TarInfo(own)
+            link.type, link.linkname = tarfile.LNKTYPE, pattern
             links.addfile(link)
             count += 1
     return count
@@ -202,24 +223,28 @@ def add_library(scope: Scope, photos: int) -> None:
     options = ["-c", f"SET library.photos = {photos}", "-c", "SET library.person = 'dev.admin'"]
     started = time.monotonic()
     log = scope.directory / "logs" / "library.log"
-    with (
-        (scope.root / "internal/testlibrary/library.sql").open("rb") as script,
-        log.open("wb") as output,
-    ):
-        filled = subprocess.run(
-            scope.compose_command(*psql, *options, "-f", "-", "-c", "VACUUM ANALYZE"),
-            cwd=scope.root,
-            env=scope.env,
-            stdin=script,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-    if filled.returncode:
-        raise DevError(f"The library could not be written; it may be there already. See {log}.")
+    with log.open("wb") as output:
+        for name in ("library.sql", "faces.sql"):
+            with (scope.root / "internal/testlibrary" / name).open("rb") as script:
+                filled = subprocess.run(
+                    scope.compose_command(*psql, *options, "-f", "-", "-c", "VACUUM ANALYZE"),
+                    cwd=scope.root,
+                    env=scope.env,
+                    stdin=script,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    check=False,
+                )
+            if filled.returncode:
+                raise DevError(f"{name} failed; the library may be there already. See {log}.")
+    borrow = [
+        argument
+        for statement in (BORROW_PICTURES, BORROW_FACES)
+        for argument in ("-c", borrow_pictures(statement))
+    ]
     with (
         subprocess.Popen(
-            scope.compose_command(*psql, "-c", borrow_pictures()),
+            scope.compose_command(*psql, *borrow, "-c", keep_faces(scope)),
             cwd=scope.root,
             env=scope.env,
             stdin=subprocess.DEVNULL,
