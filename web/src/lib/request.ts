@@ -5,7 +5,7 @@ import { session } from './session.svelte';
 const longestWait = 45_000;
 
 /** Asks the server as the person who is signed in. A session that has ended leads to the sign-in page. */
-export function ask<T>(path: string, options: { method?: 'POST' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+export function ask<T>(path: string, options: { method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   // A change goes on without its answer, so only a question ends by itself.
   const signal = options.method ? options.signal

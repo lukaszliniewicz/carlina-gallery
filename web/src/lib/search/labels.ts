@@ -1,0 +1,85 @@
+import type { Selection } from '../photos/api';
+import type { Suggestion } from '../photos/changes';
+import { dayTitle, monthName } from '../photos/dates';
+import { ask } from '../request';
+import { t } from '../text';
+import type { IconName } from '../ui/Icon.svelte';
+
+/** One condition as it stands in the address of a page: `tag=…`, `taken=2024-07`, `is=raw`. */
+export type Condition = [kind: Kind, value: string];
+
+/** What nobody would find by typing what they look for. Their names are in the texts. */
+const named = {
+  raw: { type: 'raw' },
+  'four-stars': { rating: { min: 4 } },
+  'five-stars': { rating: { min: 5 } },
+  'no-place': { not: { located: true } }
+} satisfies Record<string, Selection>;
+
+export type Named = keyof typeof named;
+export const names = Object.keys(named) as Named[];
+
+const selections = {
+  place: (value) => ({ place: Number(value) }),
+  tag: (value) => ({ tag: value }),
+  taken: (value) => ({ taken: value }),
+  camera: (value) => ({ camera: value }),
+  uploader: (value) => ({ uploader: value }),
+  folder: (value) => ({ folder: value, subfolders: true }),
+  words: (value) => ({ words: value }),
+  is: (value) => named[value as Named]
+} satisfies Record<string, (value: string) => Selection>;
+
+export type Kind = keyof typeof selections;
+
+const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
+
+export const icons: Record<Kind, IconName> = {
+  place: 'place', tag: 'tag', taken: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', is: 'photos'
+};
+
+/** The conditions in an address, in its order. */
+export const conditionsIn = (search: string): Condition[] =>
+  [...new URLSearchParams(search)].filter((pair): pair is Condition => isKind(pair[0]) && (pair[0] !== 'is' || Object.hasOwn(named, pair[1])));
+
+export const selectionOf = ([kind, value]: Condition): Selection => selections[kind](value);
+
+/** The condition that a suggestion stands for. Albums have pages of their own, so they are none. */
+export function conditionOf(selection: Selection): Condition | undefined {
+  const kind = Object.keys(selection).find(isKind);
+  return kind && kind !== 'is' ? [kind, String(selection[kind])] : undefined;
+}
+
+export function addressOf(path: string, conditions: Condition[]): string {
+  const query = new URLSearchParams(conditions);
+  return query.size ? `${path}?${query}` : path;
+}
+
+const key = (condition: Condition) => condition.join('=');
+/** Names that the server has said once, so that a chosen suggestion does not have to be asked for again. */
+const known = new Map<string, string>();
+
+export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'label'>) {
+  const found = conditionOf(condition);
+  if (found) known.set(key(found), label);
+}
+
+/** What a label says, if that is known without asking. */
+export function nameOf([kind, value]: Condition): string | undefined {
+  if (kind === 'is') return t.search.named[value as Named];
+  if (kind === 'words') return t.search.quoted(value);
+  if (kind === 'camera') return value;
+  if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
+    return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
+  }
+  return known.get(key([kind, value]));
+}
+
+/** Asks for the names that are missing. A thing that is gone or hidden stays without one. */
+export async function learnNames(conditions: Condition[], signal?: AbortSignal) {
+  const missing = conditions.filter((condition) => !nameOf(condition));
+  if (!missing.length) return;
+  const query = new URLSearchParams({ selection: JSON.stringify({ all: missing.map(selectionOf) }) });
+  const { labels } = await ask<{ labels: { label?: string; condition: Selection }[] }>(`/api/v1/photos/labels?${query}`, { signal });
+  for (const { label, condition } of labels) if (label) remember({ label, condition });
+}

@@ -1,11 +1,13 @@
 <!-- The bar above every page: its title, what belongs to the page, and the person's own menu. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Search from '../search/Search.svelte';
   import { t } from '../text';
   import AccountMenu from './AccountMenu.svelte';
 
-  let { title, before, children }: {
+  let { title, search = false, before, children }: {
     title: string;
+    search?: boolean;
     /** In front of the title, such as the way back. */
     before?: Snippet;
     children?: Snippet;
@@ -16,7 +18,8 @@
 
 <header>
   {@render before?.()}
-  <h1>{title}</h1>
+  <h1 class={{ steady: search }}>{title}</h1>
+  {#if search}<Search />{/if}
   <div class="end">{@render children?.()}<AccountMenu /></div>
 </header>
 
@@ -34,9 +37,16 @@
   }
 
   h1 {
+    flex: none;
+    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* The search stays where it is while the month in the title changes. */
+  .steady {
+    min-width: 232px;
   }
 
   .end {
@@ -53,7 +63,12 @@
     }
 
     h1 {
+      min-width: 0;
       font-size: 23px;
+    }
+
+    .steady ~ .end {
+      margin-left: 0;
     }
   }
 </style>

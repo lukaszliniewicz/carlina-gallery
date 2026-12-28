@@ -5,6 +5,7 @@
   import type { Change } from '../photos/changes';
   import { moment } from '../photos/dates';
   import { cameraName, cameraSettings, measures } from '../photos/facts';
+  import { addressOf, type Condition } from '../search/labels';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
 
@@ -20,6 +21,8 @@
   let answer = $state.raw<Details>();
   let problem = $state(false);
   const details = $derived(answer?.photo.id === photo.id ? answer : undefined);
+  /** All photos that have this in common with the one on the stage. */
+  const alike = (...condition: Condition) => addressOf('/photos', [condition]);
   const may = $derived(readonly ? undefined : details?.may);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
 
@@ -93,9 +96,9 @@
     {#if details?.camera}
       <div>
         <dt><Icon name="camera" /><span class="sr-only">{t.photo.camera}</span></dt>
-        <dd>{cameraName(details.camera) || settings}</dd>
+        <dd>{#if details.camera.model}<a href={alike('camera', details.camera.model)}>{cameraName(details.camera)}</a>{:else}{settings}{/if}</dd>
         {#if details.camera.lens}<dd>{details.camera.lens}</dd>{/if}
-        {#if settings && cameraName(details.camera)}<dd>{settings}</dd>{/if}
+        {#if settings && details.camera.model}<dd>{settings}</dd>{/if}
       </div>
     {/if}
     <div>
@@ -107,14 +110,14 @@
     {#if details?.albums.length}
       <div>
         <dt><Icon name="album" /><span class="sr-only">{t.photo.albums}</span></dt>
-        <dd>{details.albums.map(({ name }) => name).join(', ')}</dd>
+        {#each details.albums as album (album.id)}<dd class="album"><a href="/albums/{album.id}">{album.name}</a></dd>{/each}
       </div>
     {/if}
     {#if details?.tags.length || may?.change}
       <div>
         <dt><Icon name="tag" /><span class="sr-only">{t.photo.tags}</span></dt>
         <dd class="tags">
-          {#each details?.tags ?? [] as tag (tag.id)}<span>{tag.name}</span>{/each}
+          {#each details?.tags ?? [] as tag (tag.id)}<a href={alike('tag', tag.id)}>{tag.name}</a>{/each}
           {#if may?.change}
             <button type="button" aria-label={details?.tags.length ? t.photo.changeTags : undefined} onclick={() => onask('tags')}>
               {details?.tags.length ? t.photo.change : t.photo.addTags}
@@ -257,11 +260,25 @@
     gap: 6px;
   }
 
-  .tags span {
+  dd a {
+    text-underline-offset: 3px;
+  }
+
+  dd + .album {
+    color: inherit;
+    font-size: inherit;
+  }
+
+  .tags a {
     padding: 5px 12px;
     border-radius: 18px;
     background: var(--press);
     font-size: 15px;
+    text-decoration: none;
+  }
+
+  .tags a:hover {
+    background: var(--line);
   }
 
   .tags button {

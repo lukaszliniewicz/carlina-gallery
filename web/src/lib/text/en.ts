@@ -270,6 +270,26 @@ export const en = {
     problem: 'The tags could not be changed. There may be one with this name already.'
   },
 
+  search: {
+    title: 'Search',
+    placeholder: 'Places, tags, dates, folders',
+    found: 'Suggestions',
+    words: (text: string) => `Everything with “${text}”`,
+    quoted: (text: string) => `“${text}”`,
+    remove: (label: string) => `Remove ${label}`,
+    gone: 'No longer there',
+    all: 'Choose all',
+    keep: 'Keep as an album',
+    none: 'No photo has all of this',
+    noneHelp: 'Take one of the labels away to see more.',
+    named: {
+      raw: 'RAW files',
+      'four-stars': 'Four stars or more',
+      'five-stars': 'Five stars',
+      'no-place': 'Without a place'
+    }
+  },
+
   /** Doing something with one or several photos */
   actions: {
     chosen: 'Chosen photos',
@@ -293,7 +313,15 @@ export const en = {
     trash: 'Trash',
     trashLong: 'Move to the trash',
     restore: 'Restore',
-    restoreLong: 'Take out of the trash'
+    restoreLong: 'Take out of the trash',
+    takeOut: 'Remove',
+    takeOutLong: 'Remove from this album',
+    move: 'Move within the album',
+    before: 'Before which photo?',
+    toEnd: 'To the end',
+    cover: 'Use as the cover',
+    addTo: (album: string) => `Add to ${album}`,
+    more: 'More'
   },
 
   /** What came of it. The number is a text such as "12 photos". */
@@ -306,6 +334,7 @@ export const en = {
     place: (photos: string) => `Place of ${photos} changed`,
     trash: (photos: string) => `${photos} moved to the trash`,
     restore: (photos: string) => `${photos} restored`,
+    cover: 'The album has a new cover.',
     nothing: 'Nothing had to be changed.',
     undone: 'Everything is as it was before.',
     undoProblem: 'Not everything could be undone. Look at the photos again.',
@@ -318,6 +347,36 @@ export const en = {
       read_only: (photos: string) => `${photos} stayed where they are, because the gallery may only read that folder.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
     }
+  },
+
+  albums: {
+    none: 'There are no albums yet',
+    noneHelp: 'Choose some photos and put them into an album, or start with an empty one.',
+    create: 'New album',
+    edit: 'Edit the album',
+    addPhotos: 'Add photos',
+    choose: (album: string) => `Photos for ${album}`,
+    back: 'All albums',
+    backTo: (album: string) => `Back to ${album}`,
+    empty: 'This album is empty',
+    emptyHelp: 'Add photos here, or choose them on any page and put them into this album.',
+    emptySmart: 'No photo fits this album',
+    emptySmartHelp: 'It fills by itself as soon as there are photos that do.',
+    gone: 'This album is not here',
+    goneHelp: 'It may have been deleted, or it belongs to somebody else.',
+    onlyYou: 'Only you',
+    smart: 'Fills itself',
+    name: 'Name',
+    description: 'Description',
+    fills: 'This album fills itself with all photos that have these labels, also with later ones.',
+    order: 'Order',
+    byDate: 'By date, the oldest photo first',
+    byHand: 'By hand',
+    byHandHelp: 'Choose photos in the album, and move them in front of another one.',
+    delete: 'Delete the album',
+    deleteHelp: 'The album goes, and all its photos stay in the gallery.',
+    reallyDelete: 'Delete it now',
+    deleted: (album: string) => `${album} deleted. Its photos are still in the gallery.`
   },
 
   albumDialog: {

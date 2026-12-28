@@ -1,6 +1,6 @@
 import { APIError } from '../auth';
 import { ask } from '../request';
-import type { Photo, Selection } from './api';
+import type { Photo, Question, Selection } from './api';
 
 /** Photos one by one, or all that belong to a selection, with the number that the person has seen. */
 export type Which = { photos: string[] } | { selection: Selection; expected: number };
@@ -77,9 +77,10 @@ export type KnownPlace = { id: number; name: string; region?: string; country: s
 export const placesCalled = async (text: string, signal?: AbortSignal) =>
   (await ask<{ places: KnownPlace[] }>(`/api/v1/places?${new URLSearchParams({ text })}`, { signal })).places;
 
-/** What a list can show at once, without asking the server again. */
-export function applied(photo: Photo, change: Change): Photo | undefined {
+/** What a list of these photos can show at once, without asking the server again. */
+export function applied(photo: Photo, change: Change, { selection }: Question): Photo | undefined {
   if ('trash' in change || 'restore' in change) return undefined;
+  if ('remove_from_album' in change && selection?.album === change.remove_from_album) return undefined;
   if ('favourite' in change) return { ...photo, favourite: change.favourite };
   if ('rating' in change) return { ...photo, rating: change.rating ?? undefined };
   return photo;

@@ -37,3 +37,9 @@ export const clock = (taken: string) => write(taken, { hour: '2-digit', minute: 
 /** The same clock some minutes later, or earlier. */
 export const moved = (taken: string, minutes: number) =>
   new Date(Date.parse(`${taken.length === 10 ? `${taken}T00:00` : taken.slice(0, 19)}Z`) + minutes * 60_000).toISOString().slice(0, 19);
+
+/** The time that some photos cover: 19 July 2024, or 1 to 19 July 2024. The language decides how much is written twice. */
+export function period(from: string, until: string): string {
+  const [first, last] = [from, until].map((day) => new Date(`${day.slice(0, 10)}T00:00:00Z`));
+  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).formatRange(first, last);
+}

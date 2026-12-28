@@ -92,8 +92,10 @@ export function find(places: Place[], anchor: Anchor): number {
   const photo = anchor.photo ? topOf(near, anchor.photo) : undefined;
   if (photo) return photo.top + Math.min(anchor.below ?? 0, photo.height);
   const all = (near.length ? near : places).flatMap(spans);
-  // If the month is gone, the next older one takes its place.
-  const span = all.find(({ month }) => month === anchor.month) ?? all.find(({ month }) => month === undated || month < anchor.month) ?? all.at(-1);
+  // If the month is gone, the next one takes its place.
+  const oldestFirst = all.length > 1 && all[0].month < all[1].month;
+  const span = all.find(({ month }) => month === anchor.month)
+    ?? all.find(({ month }) => month === undated || (oldestFirst ? month > anchor.month : month < anchor.month)) ?? all.at(-1);
   return span ? span.top + anchor.share * span.height : 0;
 }
 

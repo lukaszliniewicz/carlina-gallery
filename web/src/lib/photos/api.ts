@@ -38,12 +38,20 @@ export type Month = {
 /** Which photos are wanted. Nothing means all of them. The server explains the conditions. */
 export type Selection = { [condition: string]: unknown };
 
-export type Sort = 'taken' | 'added' | 'trashed';
+/** `album` is the order that somebody has given to the photos of an album. It has no months. */
+export type Sort = 'taken' | 'added' | 'trashed' | 'album';
 
-export type Question = { selection?: Selection; sort?: Sort };
+export type Question = {
+  selection?: Selection;
+  sort?: Sort;
+  /** The other way round, for photos that tell a story */
+  oldestFirst?: boolean;
+};
 
 /** Stands for the photos without a date. */
 export const undated = 'none';
+/** Stands for all photos of an album that somebody has put in order. */
+export const byHand = 'all';
 
 function address(path: string, { selection, sort }: Question, more: Record<string, string> = {}) {
   const query = new URLSearchParams(more);
@@ -55,9 +63,13 @@ function address(path: string, { selection, sort }: Question, more: Record<strin
 /** The months with photos, in the order of the list. Photos without a date come last. */
 export async function months(question: Question, signal?: AbortSignal): Promise<Month[]> {
   const found = await ask<{ months: Month[]; undated: { photos: number; width: number } }>(
-    address('/api/v1/photos/months', question), { signal }
+    address('/api/v1/photos/months', question.sort === 'album' ? { selection: question.selection } : question), { signal }
   );
-  return found.undated.photos ? [...found.months, { month: undated, days: 1, ...found.undated }] : found.months;
+  const dated = question.oldestFirst ? found.months.toReversed() : found.months;
+  const all = found.undated.photos ? [...dated, { month: undated, days: 1, ...found.undated }] : dated;
+  if (question.sort !== 'album' || !all.length) return all;
+  const sum = (count: (month: Month) => number) => all.reduce((total, month) => total + count(month), 0);
+  return [{ month: byHand, days: 1, photos: sum(({ photos }) => photos), width: sum(({ width }) => width) }];
 }
 
 export async function photosOfMonth(question: Question, month: string, signal?: AbortSignal): Promise<Photo[]> {
@@ -65,12 +77,12 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
   let after = '';
   do {
     const page = await ask<{ photos: Photo[]; next: string | null }>(
-      address('/api/v1/photos', question, { month, limit: '500', ...(after ? { after } : {}) }), { signal }
+      address('/api/v1/photos', question, { ...(month === byHand ? {} : { month }), limit: '500', ...(after ? { after } : {}) }), { signal }
     );
     photos.push(...page.photos);
     after = page.next ?? '';
   } while (after);
-  return photos;
+  return question.oldestFirst ? photos.reverse() : photos;
 }
 
 /** What the gallery knows about one photo. Parts that are not known are left out. */
@@ -105,6 +117,7 @@ export const detailsOf = (id: string, signal?: AbortSignal) =>
 
 /** The day under which a list has a photo, empty for one without a date. */
 export const dayOf = (photo: Photo, { sort }: Question) =>
-  (sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
+  (sort === 'album' ? undefined : sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
 
-export const monthOf = (photo: Photo, question: Question) => dayOf(photo, question).slice(0, 7) || undated;
+export const monthOf = (photo: Photo, question: Question) =>
+  question.sort === 'album' ? byHand : dayOf(photo, question).slice(0, 7) || undated;

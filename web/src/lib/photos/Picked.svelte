@@ -1,22 +1,37 @@
 <!-- While photos are chosen, this takes the place of the bar. On a phone, the actions are at the lower edge. -->
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { changeAlbum, type Album } from '../albums/api';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
+  import { message } from '../ui/message.svelte';
   import { act, download } from './actions';
-  import { isTrash } from './question';
   import Asking, { type Question } from './Asking.svelte';
   import type { Chosen } from './chosen.svelte';
   import type { PhotoList } from './list.svelte';
+  import { isTrash } from './question';
 
-  let { list, chosen }: { list: PhotoList; chosen: Chosen } = $props();
+  let { list, chosen, album, collect, placing = $bindable(), onend }: {
+    list: PhotoList;
+    chosen: Chosen;
+    album?: Album;
+    collect?: Album;
+    /** The photos are being moved within their album. */
+    placing: boolean;
+    /** Moves them to its end. */
+    onend: () => void;
+  } = $props();
 
   let asking = $state<Question>();
   let busy = $state(false);
+  let more = $state<HTMLElement>();
 
   const roles = $derived((session.current?.memberships ?? []).map(({ role }) => role));
   const mayChange = $derived(roles.some((role) => role !== 'viewer'));
   const mayCorrect = $derived(roles.some((role) => role === 'owner' || role === 'manager'));
+  const trashed = $derived(isTrash(list.question));
+  const mine = $derived(album?.may.change && !album.smart ? album : undefined);
 
   /** The photos stay chosen if nothing has come of it. */
   async function run(action: () => Promise<boolean>) {
@@ -36,31 +51,61 @@
     await download(chosen);
     return true;
   });
+  const takeOut = (from: Album) => run(() => act(list, chosen, [{ remove_from_album: from.id }], t.done.outOfAlbum));
+  const cover = (of: Album) => run(async () => {
+    const done = await changeAlbum(of.id, { cover: chosen.known()[0].id }).then(() => true, () => false);
+    message.say(done ? t.done.cover : t.done.problem);
+    return done;
+  });
+  const add = (to: Album) => run(async () => {
+    if (!(await act(list, chosen, [{ add_to_album: to.id }], (photos) => t.done.album(photos, to.name)))) return false;
+    await goto(`/albums/${to.id}`);
+    return true;
+  });
 
-  type Button = { icon: IconName; name: string; title: string; run: () => void };
-  const buttons: Button[] = $derived(isTrash(list.question) ? [
-    { icon: 'restore', name: t.actions.restore, title: t.actions.restoreLong, run: restore }
-  ] : [
-    { icon: 'heart', name: t.actions.favourite, title: t.actions.favourite, run: favourite },
-    { icon: 'album', name: t.actions.album, title: t.actions.albumLong, run: () => (asking = 'album') },
-    ...(mayChange ? [{ icon: 'tag', name: t.actions.tags, title: t.actions.tagsLong, run: () => (asking = 'tags') } as Button] : []),
-    { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
-    ...(mayCorrect ? [
-      { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date') } as Button,
-      { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place') } as Button
-    ] : []),
-    ...(mayChange ? [{ icon: 'trash', name: t.actions.trash, title: t.actions.trashLong, run: trash } as Button] : [])
-  ]);
+  type Button = {
+    icon: IconName; name: string; title: string; run: () => void;
+    /** Whether this person may do it here. */
+    when?: boolean;
+    /** Not needed often enough for a place in the bar. */
+    rare?: boolean;
+  };
+  const buttons = $derived(([
+    { icon: 'restore', name: t.actions.restore, title: t.actions.restoreLong, run: restore, when: trashed },
+    ...(trashed ? [] : [
+      { icon: 'heart', name: t.actions.favourite, title: t.actions.favourite, run: favourite },
+      { icon: 'album', name: t.actions.album, title: t.actions.albumLong, run: () => (asking = 'album') },
+      { icon: 'tag', name: t.actions.tags, title: t.actions.tagsLong, run: () => (asking = 'tags'), when: mayChange },
+      { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
+      { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayCorrect, rare: Boolean(mine) },
+      { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: mayCorrect, rare: Boolean(mine) },
+      ...(mine ? [
+        { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
+        { icon: 'move', name: t.actions.move, title: t.actions.move, run: () => (placing = true), when: mine.order === 'hand' && !chosen.everything, rare: true },
+        { icon: 'photos', name: t.actions.cover, title: t.actions.cover, run: () => cover(mine), when: chosen.count === 1, rare: true }
+      ] satisfies Button[] : []),
+      { icon: 'trash', name: t.actions.trash, title: t.actions.trashLong, run: trash, when: mayChange, rare: Boolean(mine) }
+    ] satisfies Button[])
+  ] satisfies Button[] as Button[]).filter(({ when = true }) => when));
+
+  function start(action: () => void) {
+    more?.hidePopover();
+    action();
+  }
 
   function keys(event: KeyboardEvent) {
     if (event.altKey || document.querySelector('dialog[open]')) return;
     if (event.target instanceof Element && event.target.closest('input, textarea, select')) return;
-    if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
+    if (event.key === 'a' && (event.ctrlKey || event.metaKey) && list.total) {
       event.preventDefault();
       chosen.all();
     } else if (!chosen.count || event.ctrlKey || event.metaKey) return;
-    else if (event.key === 'Escape') chosen.clear();
-    else if (event.key === 'Delete' && mayChange && !isTrash(list.question)) void trash();
+    else if (event.key === 'Escape') {
+      if (placing) placing = false;
+      else chosen.clear();
+    }
+    // In an album, this key could just as well mean the album. So there it does nothing.
+    else if (event.key === 'Delete' && mayChange && !trashed && !album && !collect) void trash();
   }
 </script>
 
@@ -68,16 +113,34 @@
 
 {#if chosen.count}
   <div class="picked" role="toolbar" aria-label={t.actions.chosen}>
-    <button class="square" type="button" aria-label={t.actions.clear} title={t.actions.clear} onclick={() => chosen.clear()}><Icon name="close" /></button>
-    <strong aria-live="polite">{t.actions.count(t.photos.count(chosen.count))}</strong>
-    {#if !chosen.everything && list.total > chosen.count}
-      <button class="all" type="button" onclick={() => chosen.all()}>{t.actions.all(list.total.toLocaleString(locale))}</button>
+    {#if placing}
+      <button class="square" type="button" aria-label={t.common.cancel} title={t.common.cancel} onclick={() => (placing = false)}><Icon name="close" /></button>
+      <strong role="status">{t.actions.before}</strong>
+      <button class="all" type="button" onclick={onend}>{t.actions.toEnd}</button>
+    {:else}
+      <button class="square" type="button" aria-label={t.actions.clear} title={t.actions.clear} onclick={() => chosen.clear()}><Icon name="close" /></button>
+      <strong aria-live="polite">{t.actions.count(t.photos.count(chosen.count))}</strong>
+      {#if !chosen.everything && list.total > chosen.count}
+        <button class="all" type="button" onclick={() => chosen.all()}>{t.actions.all(list.total.toLocaleString(locale))}</button>
+      {/if}
+      <div class="actions">
+        {#if collect}
+          <button class="wordy" type="button" disabled={busy} onclick={() => add(collect)}><Icon name="album" /><span>{t.actions.addTo(collect.name)}</span></button>
+        {:else}
+          {#each buttons.filter(({ rare }) => !rare) as { icon, name, title, run: action } (icon)}
+            <button type="button" {title} aria-label={title} disabled={busy} onclick={action}><Icon name={icon} /><span>{name}</span></button>
+          {/each}
+          {#if buttons.some(({ rare }) => rare)}
+            <button type="button" title={t.actions.more} aria-label={t.actions.more} popovertarget="more-actions"><Icon name="more" /></button>
+          {/if}
+        {/if}
+      </div>
     {/if}
-    <div class="actions">
-      {#each buttons as { icon, name, title, run: start } (icon)}
-        <button type="button" {title} aria-label={title} disabled={busy} onclick={start}><Icon name={icon} /><span>{name}</span></button>
-      {/each}
-    </div>
+  </div>
+  <div id="more-actions" popover bind:this={more}>
+    {#each buttons.filter(({ rare }) => rare) as { icon, title, run: action } (icon)}
+      <button type="button" disabled={busy} onclick={() => start(action)}><Icon name={icon} />{title}</button>
+    {/each}
   </div>
 {/if}
 {#if asking}
@@ -103,12 +166,15 @@
 
   strong {
     margin-left: 6px;
-    font: 600 22px/1 var(--title);
+    overflow: hidden;
+    font: 600 22px/1.2 var(--title);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   button {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: center;
     min-width: 44px;
@@ -148,12 +214,31 @@
     gap: 2px;
   }
 
+  [popover] {
+    position: fixed;
+    inset: calc(var(--bar) - 4px) 16px auto auto;
+    width: 268px;
+    margin: 0;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--ink);
+    background: var(--ground);
+    box-shadow: var(--shade);
+  }
+
+  [popover] button {
+    justify-content: start;
+    width: 100%;
+    gap: 12px;
+  }
+
   @media (max-width: 1380px) {
-    .actions button {
+    .actions button:not(.wordy) {
       padding: 0;
     }
 
-    .actions span {
+    .actions button:not(.wordy) span {
       display: none;
     }
   }
@@ -161,6 +246,10 @@
   @media (max-width: 700px) {
     .picked {
       padding: 0 4px;
+    }
+
+    strong {
+      font-size: 19px;
     }
 
     .all {
@@ -181,6 +270,15 @@
     .actions button {
       flex: 1;
       min-height: 62px;
+    }
+
+    .wordy span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    [popover] {
+      inset: auto 8px calc(70px + env(safe-area-inset-bottom)) auto;
     }
   }
 </style>
