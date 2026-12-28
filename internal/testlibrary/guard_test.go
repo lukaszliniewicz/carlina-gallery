@@ -67,6 +67,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			GROUP BY person_id HAVING count(*) = 1 ORDER BY person_id LIMIT 1)`, testlibrary.ID("library", 1)); err != nil {
 		t.Fatal(err)
 	}
+	var anna, ben string // the two with the most photos in the first library
+	if err := library.Pool.QueryRow(t.Context(), `SELECT md5('person 1 1')::uuid::text, md5('person 1 2')::uuid::text`).Scan(&anna, &ben); err != nil {
+		t.Fatal(err)
+	}
 	claim := fillQueue(t, library.Pool, user)
 	fillLog(t, library.Pool, user)
 	library.Tidy(t)
@@ -106,6 +110,25 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos of an area", 21000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":{"west":15,"south":50,"east":16,"north":51}}`)}), 200},
 		{"photos in a region by its name", 32000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"words":"mazowieckie"}`)}), 200},
 		{"photos of a town", 23000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"place":%s}`, town)}), 200},
+		// Several processes look for them, and how far each gets ahead varies.
+		{"photos of two people", 135000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"person":"%s"},{"person":"%s"}]}`, anna, ben)}), 200},
+		{"photos with a face without a name", 24000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"person":null}`)}), 200},
+		{"everybody in the photos", 12000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			everybody, err := people.New(pool).Everybody(ctx, user)
+			return len(everybody.People) + len(everybody.Groups) + len(everybody.Doubts), err
+		}, 145},
+		{"small groups of faces", 5500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			page, err := people.New(pool).Others(ctx, user, "small", "")
+			return len(page.Groups), err
+		}, 60},
+		{"one person", 3500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			person, err := people.New(pool).Person(ctx, user, anna)
+			return len(person.Sample), err
+		}, 12},
+		{"faces that nobody has confirmed", 3800, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			faces, err := people.New(pool).Unsure(ctx, user, anna, 48)
+			return len(faces), err
+		}, 48},
 		{"details of a photo", 200, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			details, err := photolist.New(pool).Details(ctx, user, testlibrary.ID("photo", 3000))
 			return len(details.Tags), err
@@ -114,9 +137,9 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			places, err := photolist.New(pool).Places(ctx, "san")
 			return len(places), err
 		}, 8},
-		{"suggestions before somebody types", 110000, suggestions(""), 8},
-		{"suggestions for one letter", 110000, suggestions("a"), 8},
-		{"suggestions for a word", 38000, suggestions("garden"), 8},
+		{"suggestions before somebody types", 110000, suggestions(""), 9},
+		{"suggestions for one letter", 110000, suggestions("a"), 9},
+		{"suggestions for a word", 38000, suggestions("garden"), 9},
 		{"names of the conditions", 700, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			labels, err := photolist.New(pool).Labels(ctx, user, fmt.Sprintf(`{"all":[{"folder":"%s"},{"place":%s},{"tag":"%s"},{"camera":"X-T4"}]}`, camera, town, testlibrary.ID("tag of library 1", 1)))
 			return len(labels), err
