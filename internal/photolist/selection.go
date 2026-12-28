@@ -188,10 +188,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "located":
 		return yesOrNo(given, name, func(search *search) string { return search.located("TRUE") })
 	case "camera":
-		return parser.withText(given, name, func(search *search, _ context.Context, model string) (string, error) {
-			return exists("photo_details AS details", `details.revision_id = photo.revision_id AND lower(`+search.argument(model)+`)
-				IN (lower(details.camera_model), lower(concat_ws(' ', details.camera_make, details.camera_model)))`), nil
-		})
+		return parser.withText(given, name, (*search).camera)
 	case "type":
 		return format(given)
 	case "uploader":

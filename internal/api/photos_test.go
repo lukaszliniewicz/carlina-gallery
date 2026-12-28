@@ -80,6 +80,27 @@ func (lists *stubPhotoLists) Summary(_ context.Context, userID string, which pho
 	return photolist.Summary{Tags: []photolist.Given{}, Albums: []photolist.Given{}}, lists.err
 }
 
+func (lists *stubPhotoLists) Suggestions(_ context.Context, userID, _, _ string, _ photolist.Selection) ([]photolist.Suggestion, error) {
+	lists.calls++
+	lists.userID = userID
+	return []photolist.Suggestion{}, lists.err
+}
+
+func (lists *stubPhotoLists) Labels(_ context.Context, userID, _ string) ([]photolist.Label, error) {
+	lists.calls++
+	lists.userID = userID
+	return []photolist.Label{}, lists.err
+}
+
+func (lists *stubPhotoLists) Originals(_ context.Context, userID string, which photolist.Which) ([]photolist.Original, error) {
+	lists.userID = userID
+	var originals []photolist.Original
+	for _, name := range which.Photos {
+		originals = append(originals, photolist.Original{ID: name, Name: name, Bytes: 7, Taken: authTestNow})
+	}
+	return originals, lists.err
+}
+
 func (lists *stubPhotoLists) Places(_ context.Context, text string) ([]placenames.Place, error) {
 	lists.calls++
 	return []placenames.Place{{ID: 1, Name: text, Country: "PL"}}, lists.err
@@ -103,7 +124,8 @@ func photoRequest(t *testing.T, lists *stubPhotoLists, address string, signedIn 
 
 func TestListsOfPhotosAreForThePersonWhoIsSignedIn(t *testing.T) {
 	t.Parallel()
-	for address, sorted := range map[string]bool{"/api/v1/photos": true, "/api/v1/photos/months": true, "/api/v1/folders": false, "/api/v1/folders/1": false, "/api/v1/photos/1": false, "/api/v1/photos/trash/problems": false, "/api/v1/albums": false, "/api/v1/albums/1": false} {
+	for address, sorted := range map[string]bool{"/api/v1/photos": true, "/api/v1/photos/months": true, "/api/v1/folders": false, "/api/v1/folders/1": false, "/api/v1/photos/1": false, "/api/v1/photos/trash/problems": false,
+		"/api/v1/photos/suggestions": false, "/api/v1/photos/labels": false, "/api/v1/albums": false, "/api/v1/albums/1": false} {
 		lists := &stubPhotoLists{}
 		if response := photoRequest(t, lists, address, false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
 			t.Errorf("%s without a session: %d, %d calls", address, response.Code, lists.calls)

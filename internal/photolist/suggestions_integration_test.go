@@ -1,0 +1,246 @@
+//go:build integration
+
+package photolist_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+// addNames gives the first photo everything by which it can be found, and the
+// other ones a part of it.
+func addNames(t *testing.T, pool *pgxpool.Pool, gallery *testsupport.Gallery, photos ...testsupport.Photo) {
+	t.Helper()
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES
+			(md5('Sea')::uuid, $1::uuid, '{Sea}', '{}'), (md5('Black Sea')::uuid, $1::uuid, '{Black Sea}', '{}'),
+			(md5('Łódź')::uuid, $1::uuid, '{Łódź}', '{}'), (md5('Seagull')::uuid, $1::uuid, '{Bird,Seagull}', ARRAY[md5('Bird')::uuid])`, gallery.LibraryID)
+	for index, photo := range photos {
+		testsupport.Exec(t, pool, `
+			INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id)
+			SELECT $1::uuid, keyword_id, library_id FROM carlina.file_keywords
+			WHERE path = '{Sea}' OR $2::integer < 2 AND path = '{Black Sea}' OR $2 < 1 AND path = '{Łódź}'`, photo.RevisionID, index)
+		testsupport.Exec(t, pool, `
+			INSERT INTO carlina.photo_details (revision_id, library_id, camera_make, camera_model)
+			SELECT revision_id, library_id, CASE $2::integer WHEN 0 THEN 'FUJIFILM' ELSE 'Canon' END, CASE $2 WHEN 0 THEN 'X-T4' WHEN 1 THEN 'Canon EOS 5D' ELSE 'CANON EOS 5D' END
+			FROM carlina.asset_revisions WHERE revision_id = $1::uuid ON CONFLICT (revision_id) DO UPDATE SET camera_make = EXCLUDED.camera_make, camera_model = EXCLUDED.camera_model`,
+			photo.RevisionID, index)
+		testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET captured_local = make_timestamp(2024 - $2::integer / 2, 7, 1 + $2, 12, 0, 0) WHERE revision_id = $1::uuid`, photo.RevisionID, index)
+		testsupport.Relist(t, pool, photo.AssetID)
+	}
+	testsupport.Exec(t, pool, `INSERT INTO carlina.photo_tags SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now`)
+}
+
+// suggested writes suggestions as "kind label photos", and checks that each of
+// them finds as many photos as it says.
+func suggested(t *testing.T, pool *pgxpool.Pool, userID, text, kind, within string) string {
+	t.Helper()
+	suggestions, err := photolist.New(pool).Suggestions(t.Context(), userID, text, kind, selection(t, within))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, suggestion := range suggestions {
+		condition, err := json.Marshal(suggestion.Condition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		both := string(condition)
+		if within != "" {
+			both = `{"all":[` + both + `,` + within + `]}`
+		}
+		if photos := len(walk(t, pool, userID, photolist.Query{Selection: selection(t, both), Limit: 100})); photos != suggestion.Photos {
+			t.Errorf("%s %s says %d photos, and %s finds %d", suggestion.Kind, suggestion.Label, suggestion.Photos, both, photos)
+		}
+		labels, err := photolist.New(pool).Labels(t.Context(), userID, string(condition))
+		if err != nil || len(labels) != 1 || labels[0].Kind != suggestion.Kind || !strings.EqualFold(labels[0].Label, suggestion.Label) || labels[0].Missing {
+			t.Errorf("%s is called %+v, %v, and %s before", condition, labels, err, suggestion.Label)
+		}
+		found = append(found, fmt.Sprintf("%s %s %d", suggestion.Kind, suggestion.Label, suggestion.Photos))
+	}
+	return strings.Join(found, ", ")
+}
+
+func TestSuggestions(t *testing.T) {
+	pool, gallery := openGallery(t)
+	addPlaces(t, pool)
+	photos := []testsupport.Photo{
+		gallery.AddFolderPhoto(t, testsupport.Original{Name: "0.jpg", SHA256: strings.Repeat("a", 64)}),
+		gallery.AddPhoto(t, testsupport.Original{Name: "1.jpg"}), gallery.AddPhoto(t, testsupport.Original{Name: "2.jpg"}),
+	}
+	addNames(t, pool, gallery, photos...)
+	gallery.AddPhoto(t, testsupport.Original{Name: "nothing is known.jpg"})
+	locate(t, pool, photos[0], 18.80, 54.60)
+	locate(t, pool, photos[1], 18.65, 54.35)
+	for name, private := range map[string]bool{"Seaside": false, "Search": true, "Empty": false} {
+		testsupport.Exec(t, pool, `
+			WITH album AS (INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, $3, $4) RETURNING album_id)
+			INSERT INTO carlina.album_photos (album_id, asset_id, position) SELECT album_id, $5::uuid, 1 FROM album WHERE $4 <> 'Empty'`,
+			gallery.LibraryID, gallery.UserID, private, name, photos[1].AssetID)
+	}
+	person := ""
+	if err := pool.QueryRow(t.Context(), `SELECT display_name FROM carlina.users WHERE user_id = $1::uuid`, gallery.UserID).Scan(&person); err != nil {
+		t.Fatal(err)
+	}
+	viewer := gallery.AddMember(t, "viewer", "viewer")
+
+	for _, test := range []struct{ userID, text, kind, within, want string }{
+		{gallery.UserID, "sea", "", "", "tag Sea 3, album Search 1, album Seaside 1, tag Black Sea 2"},
+		{viewer, " SEA ", "", "", "tag Sea 3, album Seaside 1, tag Black Sea 2"},
+		{viewer, "sea", "album", "", "album Seaside 1"},
+		{viewer, "sea", "", `{"camera":"x-t4"}`, "tag Sea 1, tag Black Sea 1"},
+		{viewer, "lodz", "", "", "tag Łódź 1"},
+		{viewer, "ea", "", "", "tag Sea 3, tag Black Sea 2, album Seaside 1"},
+		{viewer, "danzig", "", "", "place Gdańsk 1"},
+		{viewer, "pomor", "", "", "place Pomorskie 2"},
+		{viewer, "canon", "", "", "camera Canon EOS 5D 2"},
+		{viewer, "x-t", "", "", "camera FUJIFILM X-T4 1"},
+		{viewer, "2024", "", "", "date 2024 2, date July 2024 2"},
+		{viewer, "2024-07", "", "", "date July 2024 2"},
+		{viewer, "july", "", "", "date July 2024 2, date July 2023 1"},
+		{viewer, "lipca 2023", "", "", "date July 2023 1"},
+		{viewer, "august", "", "", ""},
+		{viewer, person, "", "", "person " + person + " 1"},
+		{viewer, "empty", "", "", ""},
+		{viewer, "seagull", "", "", ""},
+		{viewer, "%", "", "", ""},
+		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},
+		{viewer, "", "tag", `{"camera":"Canon EOS 5D"}`, "tag Black Sea 1"},
+		{viewer, "", "", `{"tag":"` + keyword(t, pool, "Sea") + `"}`,
+			"place Pomorskie 2, tag Black Sea 2, person " + person + " 1, camera Canon EOS 5D 2, date 2024 2, date July 2024 2, folder FOLDER 1, album Seaside 1"},
+	} {
+		got := suggested(t, pool, test.userID, test.text, test.kind, test.within)
+		if test.text == "" && test.kind == "" {
+			// The first one of each kind, whatever they are.
+			var gotKinds, wantKinds []string
+			for _, one := range strings.Split(got, ", ") {
+				gotKinds = append(gotKinds, strings.Fields(one)[0])
+			}
+			for _, one := range strings.Split(test.want, ", ") {
+				wantKinds = append(wantKinds, strings.Fields(one)[0])
+			}
+			if len(gotKinds) != 8 || len(wantKinds) != 8 {
+				t.Errorf("without a text: %s", got)
+			}
+			continue
+		}
+		if got != test.want {
+			t.Errorf("%q in %q within %s: %s, want %s", test.text, test.kind, test.within, got, test.want)
+		}
+	}
+	if _, err := photolist.New(pool).Suggestions(t.Context(), viewer, "sea", "colour", photolist.Selection{}); err == nil {
+		t.Error("there are colours")
+	}
+}
+
+func keyword(t *testing.T, pool *pgxpool.Pool, name string) (id string) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `SELECT md5($1)::uuid::text`, name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// The name of a tag, a folder or an album can say what is on a hidden photo.
+func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
+	for name, change := range map[string]string{
+		"the person has left":              `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE role = 'viewer'`,
+		"the person is disabled":           `UPDATE carlina.users SET state = 'disabled', disabled_at = now() WHERE username = 'viewer'`,
+		"the owner of the source has left": `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE role = 'owner'`,
+		"the source is disconnected":       `UPDATE carlina.source_bindings SET state = 'revoked'`,
+		"the folder is not chosen":         `UPDATE carlina.source_selection_decisions SET action = 'exclude'`,
+		"the photo is in the trash":        ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, gallery := openGallery(t)
+			addPlaces(t, pool)
+			photo := gallery.AddFolderPhoto(t, testsupport.Original{Name: "0.jpg", SHA256: strings.Repeat("a", 64)})
+			addNames(t, pool, gallery, photo)
+			locate(t, pool, photo, 18.80, 54.60)
+			testsupport.Exec(t, pool, `
+				WITH album AS (INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, FALSE, 'Secret') RETURNING album_id)
+				INSERT INTO carlina.album_photos (album_id, asset_id, position) SELECT album_id, $3::uuid, 1 FROM album`, gallery.LibraryID, gallery.UserID, photo.AssetID)
+			viewer := gallery.AddMember(t, "viewer", "viewer")
+			// A second photo without any names, so that the first one's names say something.
+			gallery.AddPhoto(t, testsupport.Original{Name: "other.jpg"})
+			repository := photolist.New(pool)
+			before, err := repository.Suggestions(t.Context(), viewer, "", "", photolist.Selection{})
+			if err != nil || len(before) != 8 {
+				t.Fatalf("before: %+v, %v", before, err)
+			}
+
+			testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+				if err == nil && change != "" {
+					_, err = tx.Exec(ctx, change)
+				}
+				return err
+			})
+			if change == "" {
+				gallery.SetTrashed(t, photo.AssetID, true)
+			} else if strings.Contains(change, "decisions") {
+				testsupport.Relist(t, pool, photo.AssetID)
+			}
+			after, err := repository.Suggestions(t.Context(), viewer, "", "", photolist.Selection{})
+			if err != nil || len(after) != 0 {
+				t.Errorf("after: %+v, %v", after, err)
+			}
+			for _, suggestion := range before {
+				if some, err := repository.Suggestions(t.Context(), viewer, suggestion.Label, suggestion.Kind, photolist.Selection{}); err != nil || len(some) != 0 {
+					t.Errorf("%s: %+v, %v", suggestion.Label, some, err)
+				}
+				if suggestion.Kind != "tag" && suggestion.Kind != "folder" && suggestion.Kind != "album" && suggestion.Kind != "person" {
+					continue
+				}
+				condition, _ := json.Marshal(suggestion.Condition)
+				// The first label is of the photo itself, which this person did see before.
+				labels, err := repository.Labels(t.Context(), viewer, string(condition))
+				want := photolist.Label{Kind: suggestion.Kind, Condition: condition, Missing: true}
+				if change == "" {
+					want.Missing = false // Everybody sees the trash.
+					want.Label = suggestion.Label
+				}
+				if err != nil || len(labels) != 1 || fmt.Sprintf("%+v", labels[0]) != fmt.Sprintf("%+v", want) {
+					t.Errorf("%s is called %+v, %v", condition, labels, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLabelsNameEachPartOfASelection(t *testing.T) {
+	pool, gallery := openGallery(t)
+	addPlaces(t, pool)
+	const unknown = `"00000000-0000-4000-8000-000000000001"`
+	labels, err := photolist.New(pool).Labels(t.Context(), gallery.UserID, `{"all":[{"place":11},{"place":99},{"tag":`+unknown+`},{"album":`+unknown+
+		`},{"folder":`+unknown+`,"subfolders":true},{"taken":"2024"},{"taken":"2024-07-19"},{"taken":{"from":"2024-01-01"}},{"camera":"X-T4"},{"favourite":"mine"},{"rating":{"min":4}},{"not":{"place":11}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(labels)
+	if want := `[{"kind":"place","label":"Hel","condition":{"place":11}},{"kind":"place","condition":{"place":99},"missing":true},` +
+		`{"kind":"tag","condition":{"tag":` + unknown + `},"missing":true},{"kind":"album","condition":{"album":` + unknown + `},"missing":true},` +
+		`{"kind":"folder","condition":{"folder":` + unknown + `,"subfolders":true},"missing":true},{"kind":"date","label":"2024","condition":{"taken":"2024"}},` +
+		`{"kind":"date","label":"19 July 2024","condition":{"taken":"2024-07-19"}},{"kind":"date","condition":{"taken":{"from":"2024-01-01"}}},` +
+		`{"kind":"camera","label":"X-T4","condition":{"camera":"X-T4"}},{"kind":"favourite","condition":{"favourite":"mine"}},` +
+		`{"kind":"rating","condition":{"rating":{"min":4}}},{"kind":"not","condition":{"not":{"place":11}}}]`; string(got) != want {
+		t.Errorf("labels %s\nwant %s", got, want)
+	}
+	for text, want := range map[string]int{"": 0, `{"all":[]}`: 0, `{"place":11}`: 1} {
+		if labels, err := photolist.New(pool).Labels(t.Context(), gallery.UserID, text); err != nil || len(labels) != want {
+			t.Errorf("%s: %+v, %v", text, labels, err)
+		}
+	}
+	if _, err := photolist.New(pool).Labels(t.Context(), gallery.UserID, `{"colour":"red"}`); err == nil {
+		t.Error("a selection that does not exist has a name")
+	}
+}

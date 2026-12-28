@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
@@ -201,12 +202,10 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, userID str
 		details.Description = &Description{description, "ai"}
 	}
 	rows, _ := transaction.Query(ctx, `
-		SELECT given.tag_id::text, COALESCE(tag.label, keyword.path[cardinality(keyword.path)]) AS name, given.origin
-		FROM carlina.photo_tags AS given
-		LEFT JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
-		LEFT JOIN carlina.file_keywords AS keyword ON keyword.keyword_id = given.tag_id
-		WHERE given.asset_id = $1::uuid AND (tag.node_id IS NOT NULL OR keyword.keyword_id IS NOT NULL)
-		ORDER BY lower(COALESCE(tag.label, keyword.path[cardinality(keyword.path)])), given.tag_id`, details.Photo.ID)
+		SELECT (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
+			CASE WHEN bool_or(given.origin = 'person') THEN 'person' WHEN bool_or(given.origin = 'ai') THEN 'ai' ELSE 'file' END
+		FROM carlina.photo_tags AS given JOIN `+phototags.NamesSQL+` AS tag USING (tag_id)
+		WHERE given.asset_id = $1::uuid GROUP BY tag.called ORDER BY tag.called`, details.Photo.ID)
 	tags, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Tag])
 	if err != nil {
 		return err

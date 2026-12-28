@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -56,6 +57,7 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 		t.Fatalf("the way back: %+v, %v", back, err)
 	}
 	is("restore_pending")
+	// Nobody moves the file, and a change does not wait for ever.
 	if other := f.apply(f.owner, `{"rating":3}`, kept); other.RefusedTotal != 1 || other.Refused[0].Reason != photochanges.Busy {
 		t.Errorf("a photo on its way back is changed: %+v", other)
 	}
@@ -71,4 +73,74 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 		t.Errorf("busy: %+v", busy)
 	}
 	is("trash_pending")
+}
+
+// Somebody who has just restored photos goes on working with them, while a worker
+// still has to move the files.
+func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
+	f := open(t)
+	ids, _ := f.differentPhotos()
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(change string, photos ...string) {
+		t.Helper()
+		if result := f.apply(f.owner, change, photos...); result.Changed != len(photos) {
+			t.Errorf("%s: %+v", change, result)
+		}
+	}
+	moveAll := func(photos []string) {
+		t.Helper()
+		for range photos {
+			if err := f.moves.ProcessSourceMutation(t.Context(), f.claimMove()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	onlyTheStateIsDifferent := func(what string, before map[string]string) {
+		t.Helper()
+		for id, text := range before {
+			before[id] = strings.Replace(text, "restore_pending", "active", 1)
+		}
+		f.sameAs(what, before)
+	}
+
+	change(`{"trash":true}`, ids...)
+	moveAll(ids)
+	change(`{"restore":true}`, ids...)
+	for _, now := range []string{
+		`{"add_tags":["Wind"]}`, `{"taken":{"at":"2001-02-03T04:05"}}`, `{"taken":{"shift_minutes":60}}`, `{"location":{"latitude":50,"longitude":20}}`,
+		`{"add_to_album":"` + album + `"}`,
+	} {
+		change(now, ids...)
+	}
+	change(`{"remove_tags":["Wind"]}`, ids[0])
+	change(`{"remove_from_album":"`+album+`"}`, ids[0])
+	if number := f.query(`SELECT count(*)::text FROM carlina.assets WHERE state = 'restore_pending'`); number != "4" {
+		t.Errorf("%s photos are on their way back", number)
+	}
+	before := f.everything(ids...)
+	moveAll(ids)
+	onlyTheStateIsDifferent("back from the trash", before)
+
+	// The database takes these only for a photo that has arrived, so they wait.
+	photo := ids[3]
+	for _, later := range []string{`{"favourite":true}`, `{"rating":2}`, `{"library_favourite":false}`, `{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
+		change(`{"trash":true}`, photo)
+		moveAll(ids[:1])
+		change(`{"restore":true}`, photo)
+		before := f.everything(photo)
+		job, finished := f.claimMove(), make(chan error)
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			finished <- f.moves.ProcessSourceMutation(t.Context(), job)
+		}()
+		result := f.apply(f.owner, later, photo)
+		if err := <-finished; err != nil || result.Changed != 1 || result.RefusedTotal != 0 {
+			t.Errorf("%s: %+v, %v", later, result, err)
+		}
+		f.takeBack(f.owner, result.Undo)
+		onlyTheStateIsDifferent(later+" taken back", before)
+	}
 }

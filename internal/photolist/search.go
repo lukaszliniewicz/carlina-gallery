@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
@@ -157,14 +158,20 @@ func (search *search) album(ctx context.Context, id string) (string, error) {
 	return exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = "+search.argument(id)+"::uuid"), nil
 }
 
+// tag finds the photos with a tag, and with all others of the same name.
 func (search *search) tag(ctx context.Context, id string, below bool, origin string) (string, error) {
 	tags, err := search.ids(ctx, `
-		SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE node_id = $1::uuid AND library_id = ANY($2::uuid[])
+		WITH tag AS MATERIALIZED (
+			SELECT * FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($2::uuid[])
+		), same AS MATERIALIZED (
+			SELECT tag_id FROM tag WHERE called IN (SELECT called FROM tag WHERE tag_id = $1::uuid)
+		)
+		SELECT tag_id::text FROM same
 		UNION
-		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND $1::uuid = ANY(ancestors) AND library_id = ANY($2::uuid[])
+		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])
 		UNION
-		SELECT keyword_id::text FROM carlina.file_keywords
-		WHERE library_id = ANY($2::uuid[]) AND (keyword_id = $1::uuid OR $3 AND ancestors @> ARRAY[$1::uuid])`, id, search.libraries(), below)
+		SELECT keyword_id::text FROM carlina.file_keywords WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])`,
+		id, search.libraries(), below)
 	if err != nil || len(tags) == 0 {
 		return search.gone("tag", id), err
 	}
@@ -211,21 +218,69 @@ func (search *search) located(condition string) string {
 		WHERE location.revision_id = photo.revision_id AND ` + notHiddenSQL + ` AND ` + condition + `)`
 }
 
+// These read the different values in an index one after the other, which takes a
+// few milliseconds. DISTINCT would read all photos of the libraries $1.
+const (
+	usedPlacesSQL = `(
+		SELECT mine.library_id, used.place_id FROM unnest($1::uuid[]) AS mine (library_id)
+		CROSS JOIN LATERAL (
+			WITH RECURSIVE used AS (
+				SELECT min(place_id) AS place_id FROM carlina.asset_locations WHERE library_id = mine.library_id
+				UNION ALL
+				SELECT (SELECT min(place_id) FROM carlina.asset_locations WHERE library_id = mine.library_id AND place_id > used.place_id)
+				FROM used WHERE used.place_id IS NOT NULL
+			)
+			SELECT place_id FROM used WHERE place_id IS NOT NULL
+		) AS used)`
+	camerasSQL = `(
+		SELECT mine.library_id, used.model, used.maker FROM unnest($1::uuid[]) AS mine (library_id)
+		CROSS JOIN LATERAL (
+			WITH RECURSIVE used AS (
+				(SELECT camera_model AS model, COALESCE(camera_make, '') AS maker FROM carlina.photo_details
+				WHERE library_id = mine.library_id AND camera_model IS NOT NULL ORDER BY 1, 2 LIMIT 1)
+				UNION ALL
+				SELECT next.* FROM used CROSS JOIN LATERAL (
+					SELECT camera_model, COALESCE(camera_make, '') FROM carlina.photo_details
+					WHERE library_id = mine.library_id AND (camera_model, COALESCE(camera_make, '')) > (used.model, used.maker)
+					ORDER BY 1, 2 LIMIT 1
+				) AS next
+			)
+			SELECT * FROM used WHERE model <> ''
+		) AS used)`
+)
+
+// camera matches the photos of a camera, by its model alone or with the maker.
+func (search *search) camera(ctx context.Context, name string) (string, error) {
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT DISTINCT model, maker FROM `+camerasSQL+` AS camera WHERE lower($2) IN (lower(model), lower(concat_ws(' ', maker, model)))`, search.libraries(), name)
+	var models, makers []string
+	var model, maker string
+	if _, err := pgx.ForEachRow(rows, []any{&model, &maker}, func() error {
+		models, makers = append(models, model), append(makers, maker)
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("read what a selection names: %w", err)
+	}
+	if len(models) == 0 {
+		return "FALSE", nil
+	}
+	return exists("photo_details AS details", fmt.Sprintf(
+		"details.revision_id = photo.revision_id AND (details.camera_model, COALESCE(details.camera_make, '')) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
+		search.argument(models), search.argument(makers))), nil
+}
+
 // at matches the photos of some places. The condition is about "shown", which is
 // what this person may know of a place, and the "region" of that. A photo in a
 // town is also in its region.
 func (search *search) at(ctx context.Context, condition string, value any) (string, error) {
 	rows, _ := search.transaction.Query(ctx, `
 		SELECT used.library_id::text, used.place_id
-		FROM (
-			SELECT DISTINCT library_id, place_id FROM carlina.asset_locations
-			WHERE library_id = ANY($2::uuid[]) AND place_id IS NOT NULL
-		) AS used
-		JOIN carlina.library_memberships AS membership ON membership.library_id = used.library_id AND membership.user_id = $1::uuid
+		FROM `+usedPlacesSQL+` AS used
+		JOIN carlina.library_memberships AS membership ON membership.library_id = used.library_id AND membership.user_id = $2::uuid
 		JOIN carlina.places AS place ON place.place_id = used.place_id
 		JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
 		LEFT JOIN carlina.places AS region ON region.place_id = shown.region_id
-		WHERE `+condition, search.userID, search.libraries(), value)
+		WHERE `+condition, search.libraries(), search.userID, value)
 	var libraries []string
 	var places []int32
 	var library string

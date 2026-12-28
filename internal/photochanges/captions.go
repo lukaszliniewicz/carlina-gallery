@@ -12,7 +12,7 @@ import (
 // caption is what a person writes about photos. Nil is the text from the file.
 type caption struct{ text *string }
 
-func (writing *caption) rules() rules { return rules{photos: 200, who: contributors} }
+func (writing *caption) rules() rules { return rules{photos: 200, who: contributors, arrived: true} }
 
 func (writing *caption) check() error {
 	if writing.text != nil && !analysis.ValidCaption(*writing.text) {

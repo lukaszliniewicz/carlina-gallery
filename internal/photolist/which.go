@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
 
 // Which says which photos a change or a question is about: some by their IDs, or
@@ -82,6 +85,59 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 	return ids, err
 }
 
+// Original is what a download needs to know about a photo.
+type Original struct {
+	ID, Name string
+	Bytes    int64
+	// Taken is when the photo was taken, or added if nobody knows. Without a time
+	// zone it is what the clock showed, as UTC.
+	Taken time.Time
+}
+
+// Originals returns those of the photos that the person can download now, the
+// oldest first. Photos in the trash cannot be downloaded.
+func (repository *Repository) Originals(ctx context.Context, userID string, which Which) ([]Original, error) {
+	ids, err := which.ids()
+	if err != nil {
+		return nil, err
+	}
+	selection := Selection{matches: photosWith(ids)}
+	if which.Selection != nil {
+		if selection, err = ParseSelection(string(which.Selection)); err != nil {
+			return nil, err
+		}
+		if selection.trash {
+			return nil, InputError("photos in the trash cannot be downloaded")
+		}
+	}
+	var originals []Original
+	err = repository.read(ctx, func(transaction pgx.Tx) error {
+		search, err := newSearch(ctx, transaction, userID, selection)
+		if err != nil {
+			return err
+		}
+		rows, _ := search.query(ctx, `
+			SELECT photo.asset_id::text, photo.name, revision.byte_length, CASE photo.taken_from WHEN 'import' THEN photo.added_at
+				ELSE (photo.taken_at - make_interval(mins => COALESCE(photo.taken_offset, 0))) AT TIME ZONE 'UTC' END
+			FROM carlina.listed_photos AS photo JOIN carlina.asset_revisions AS revision USING (revision_id)
+			WHERE `+search.where+` ORDER BY photo.taken_at, photo.asset_id`)
+		if originals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Original]); err != nil {
+			return fmt.Errorf("read what to download: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if which.Selection != nil && len(originals) != *which.Expected {
+		return nil, OtherNumber(len(originals))
+	}
+	if len(originals) == 0 {
+		return nil, ErrNotFound
+	}
+	return originals, nil
+}
+
 // A Summary says what some photos have in common.
 type Summary struct {
 	Photos int     `json:"photos"`
@@ -124,12 +180,10 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 			SELECT 'photos', '', '', count(*)::integer, COALESCE(sum(revision.byte_length), 0)::bigint
 			FROM chosen JOIN carlina.asset_revisions AS revision USING (revision_id)
 			UNION ALL (
-				SELECT 'tag', given.tag_id::text, COALESCE(tag.label, keyword.path[cardinality(keyword.path)]) AS name, given.photos, 0
-				FROM (SELECT tag_id, count(*)::integer AS photos FROM chosen JOIN carlina.photo_tags USING (asset_id) GROUP BY tag_id) AS given
-				LEFT JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
-				LEFT JOIN carlina.file_keywords AS keyword ON keyword.keyword_id = given.tag_id
-				WHERE tag.node_id IS NOT NULL OR keyword.keyword_id IS NOT NULL
-				ORDER BY given.photos DESC, lower(COALESCE(tag.label, keyword.path[cardinality(keyword.path)])), given.tag_id LIMIT 100
+				SELECT 'tag', (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
+					count(DISTINCT asset_id)::integer AS photos, 0
+				FROM chosen JOIN carlina.photo_tags USING (asset_id) JOIN `+phototags.NamesSQL+` AS tag USING (tag_id)
+				GROUP BY tag.called ORDER BY photos DESC, tag.called LIMIT 100
 			) UNION ALL (
 				SELECT 'album', album.album_id::text, album.name, member.photos, 0
 				FROM (SELECT album_id, count(*)::integer AS photos FROM chosen JOIN carlina.album_photos USING (asset_id) GROUP BY album_id) AS member

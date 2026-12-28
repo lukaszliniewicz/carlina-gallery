@@ -11,6 +11,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -102,4 +103,78 @@ func TestChangesAtTheSameTime(t *testing.T) {
 	}
 	group.Wait()
 	testsupport.CheckPhotoTags(t, f.pool)
+}
+
+// People, an AI service and the file can all say "Sea". For everybody who looks at
+// the photo this is one tag.
+func TestTagsOfOneNameAreOneTag(t *testing.T) {
+	f := open(t)
+	var ids []string
+	for number := range 4 {
+		photo := f.AddPhoto(t, testsupport.Original{Name: fmt.Sprint(number, ".jpg")})
+		ids = append(ids, photo.AssetID)
+		if number > 0 {
+			testsupport.Exec(t, f.pool, `
+				WITH keyword AS (
+					INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES (md5('SEA')::uuid, $1::uuid, '{SEA}', '{}')
+					ON CONFLICT (keyword_id) DO UPDATE SET path = EXCLUDED.path RETURNING keyword_id
+				)
+				INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id) SELECT $2::uuid, keyword_id, $1::uuid FROM keyword`, f.LibraryID, photo.RevisionID)
+		}
+	}
+	f.apply(f.owner, `{"add_tags":["Sea"]}`, ids[0])
+	tag, keyword := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Sea'`), f.query(`SELECT keyword_id::text FROM carlina.file_keywords`)
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.asset_analysis_projections (asset_id, revision_id, library_id, generation, component_generations, review_generation, components, model_tag_node_ids, provenance, search_text)
+		SELECT asset_id, current_revision_id, library_id, 1, '{}', 0, '{}', ARRAY[$2::uuid], '{}', '' FROM carlina.assets WHERE asset_id = $1::uuid`, ids[1], tag)
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now ON CONFLICT DO NOTHING`)
+
+	lists := photolist.New(f.pool)
+	is := func(photo, want string) {
+		t.Helper()
+		details, err := lists.Details(t.Context(), f.UserID, photo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(details.Tags); got != want {
+			t.Errorf("the photo has %s, want %s", got, want)
+		}
+	}
+	is(ids[0], "[{"+tag+" Sea person}]")
+	is(ids[1], "[{"+tag+" Sea ai}]")
+	is(ids[2], "[{"+keyword+" SEA file}]")
+	for _, id := range []string{tag, keyword} {
+		selection, err := photolist.ParseSelection(`{"tag":"` + id + `"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page, err := lists.Page(t.Context(), f.UserID, photolist.Query{Selection: selection, Limit: 10}); err != nil || len(page.Photos) != 4 {
+			t.Errorf("%s finds %+v, %v", id, page.Photos, err)
+		}
+	}
+	summary, err := lists.Summary(t.Context(), f.UserID, photolist.Which{Photos: ids})
+	if err != nil || fmt.Sprint(summary.Tags) != "[{"+tag+" Sea 4}]" {
+		t.Errorf("summary %+v, %v", summary.Tags, err)
+	}
+
+	before := f.everything()
+	if result := f.apply(f.owner, `{"add_tags":["`+keyword+`","sea"]}`, ids...); result.Unchanged != 4 {
+		t.Errorf("each of them has the tag: %+v", result)
+	}
+	for _, name := range []string{tag, keyword, "sea"} {
+		result := f.apply(f.owner, `{"remove_tags":["`+name+`"]}`, ids...)
+		if result.Changed != 4 {
+			t.Errorf("remove %s: %+v", name, result)
+		}
+		for _, photo := range ids {
+			is(photo, "[]")
+		}
+		f.takeBack(f.owner, result.Undo)
+		f.sameAs("remove "+name+" taken back", before)
+	}
+	// Whoever wants the tag of a file for another photo gives it one of their own.
+	other := f.AddPhoto(t, testsupport.Original{Name: "other.jpg"}).AssetID
+	f.apply(f.owner, `{"add_tags":["`+keyword+`"]}`, other)
+	is(other, "[{"+tag+" Sea person}]")
 }

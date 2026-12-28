@@ -218,9 +218,10 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"folder":"` + archive + `","subfolders":true}`, `file.path LIKE '/photos/library-1/Archive/%'`},
 		{`{"album":"` + album + `"}`, `asset.asset_id IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
 		{`{"not":{"album":"` + album + `"}}`, `asset.asset_id NOT IN (SELECT asset_id FROM carlina.album_photos WHERE album_id = '` + album + `')`},
-		{`{"tag":"` + tag + `"}`, fmt.Sprintf(tags, `node_id = '`+tag+`'`)},
-		{`{"tag":"` + tag + `","below":true}`, fmt.Sprintf(tags, `'`+tag+`' = ANY(ancestors || node_id)`)},
-		{`{"tag":"` + tag + `","from":"people"}`, fmt.Sprintf(tags, `node_id = '`+tag+`'`)},
+		// The other library has a tag of the same name.
+		{`{"tag":"` + tag + `"}`, fmt.Sprintf(tags, "label = 'Tag 1'")},
+		{`{"tag":"` + tag + `","below":true}`, fmt.Sprintf(tags, "ancestors || node_id && ARRAY(SELECT node_id FROM carlina.active_tags WHERE label = 'Tag 1')")},
+		{`{"tag":"` + tag + `","from":"people"}`, fmt.Sprintf(tags, "label = 'Tag 1'")},
 		{`{"tag":"` + tag + `","from":"ai"}`, "FALSE"},
 		{`{"taken":"2019"}`, "EXTRACT(year FROM " + shown + ") = 2019"},
 		{`{"taken":"2019-07"}`, "to_char(" + shown + ", 'YYYY-MM') = '2019-07'"},
