@@ -492,8 +492,10 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		ids, batch.actor.UserID); err != nil {
 		return err
 	}
+	// Others can still write rows that only refer to the photo. Whoever moves a tag does,
+	// and may be the one for whom this transaction has to wait next.
 	if _, err := batch.Exec(ctx, `
-		SELECT FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) ORDER BY asset_id FOR UPDATE`, ids); err != nil {
+		SELECT FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) ORDER BY asset_id FOR NO KEY UPDATE`, ids); err != nil {
 		return err
 	}
 	if photos, err = photolist.See(ctx, batch.Tx, batch.actor.UserID, ids); err != nil {
