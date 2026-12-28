@@ -14,16 +14,16 @@ import (
 // serializable transaction, and repeats that as a whole if somebody was faster.
 func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, operation Operation) error {
 	photo := asset{assetID: assetID}
-	var kept bool
+	var kept, folder bool
 	var source string
 	if err := tx.QueryRow(ctx, `
 		SELECT asset.library_id::text, asset.current_revision_id::text, asset.lifecycle_generation, asset.state,
-			asset.source_attachment_generation = 0, COALESCE(source.kind, '')
+			asset.source_attachment_generation = 0, COALESCE(source.kind, ''), COALESCE(source.may_change, FALSE)
 		FROM carlina.assets AS asset
 		LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id
 		LEFT JOIN carlina.source_bindings AS source ON source.source_binding_id = source_asset.source_binding_id
 		WHERE asset.asset_id = $1::uuid`, assetID).Scan(
-		&photo.libraryID, &photo.revisionID, &photo.generation, &photo.state, &kept, &source); err != nil {
+		&photo.libraryID, &photo.revisionID, &photo.generation, &photo.state, &kept, &source, &folder); err != nil {
 		return fmt.Errorf("read the photo that is to be moved: %w", err)
 	}
 	from, pending := Active, TrashPending
@@ -38,6 +38,8 @@ func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID 
 	switch {
 	case source == "nextcloud_dav":
 		mutationID, err = beginInNextcloud(ctx, tx, actor, photo, operation)
+	case folder:
+		mutationID, err = beginInFolder(ctx, tx, actor, photo, operation)
 	case kept:
 		mutationID, err = insertIntent(ctx, tx, actor, photo, operation, "managed_original")
 	default:
@@ -78,6 +80,9 @@ func (r *Repository) TakeBack(ctx context.Context, tx pgx.Tx, assetID string) (b
 		WHERE asset.asset_id = $1::uuid`, assetID).Scan(&mutationID, &target); err != nil {
 		return false, fmt.Errorf("find the move of a photo: %w", err)
 	}
+	if target == localFolder {
+		return r.takeBackFile(ctx, tx, mutationID)
+	}
 	inNextcloud := target == "nextcloud_dav"
 	if inNextcloud {
 		if err := lockNextcloudTerminalBinding(ctx, tx, mutationID); err != nil {
@@ -104,16 +109,7 @@ func (r *Repository) TakeBack(ctx context.Context, tx pgx.Tx, assetID string) (b
 			return false, nil
 		}
 	}
-	var jobID string
-	var state jobs.State
-	if err := tx.QueryRow(ctx, `
-		SELECT job_id::text, state FROM carlina.jobs WHERE idempotency_key = 'source.mutation.' || $1 FOR UPDATE`, mutationID).Scan(&jobID, &state); err != nil {
-		return false, fmt.Errorf("read the job of a move: %w", err)
-	}
-	if state != jobs.StateQueued && state != jobs.StateWaiting {
-		return false, nil
-	}
-	if _, err := r.jobs.RequestCancellationTx(ctx, tx, jobID); err != nil {
+	if cancelled, err := r.cancelJob(ctx, tx, mutationID); err != nil || !cancelled {
 		return false, err
 	}
 	if !inNextcloud {
@@ -123,4 +119,19 @@ func (r *Repository) TakeBack(ctx context.Context, tx pgx.Tx, assetID string) (b
 		return false, err
 	}
 	return true, releaseNextcloudCredentialHold(ctx, tx, mutationID)
+}
+
+// cancelJob returns false if a worker has the job of a move.
+func (r *Repository) cancelJob(ctx context.Context, tx pgx.Tx, mutationID string) (bool, error) {
+	var jobID string
+	var state jobs.State
+	if err := tx.QueryRow(ctx, `
+		SELECT job_id::text, state FROM carlina.jobs WHERE idempotency_key = 'source.mutation.' || $1 FOR UPDATE`, mutationID).Scan(&jobID, &state); err != nil {
+		return false, fmt.Errorf("read the job of a move: %w", err)
+	}
+	if state != jobs.StateQueued && state != jobs.StateWaiting {
+		return false, nil
+	}
+	_, err := r.jobs.RequestCancellationTx(ctx, tx, jobID)
+	return err == nil, err
 }

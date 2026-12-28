@@ -100,6 +100,8 @@ type NextcloudMutationAdapter interface {
 type Processor struct {
 	repository *Repository
 	adapter    NextcloudMutationAdapter
+	// Folders is nil if the gallery changes no folders on this server.
+	Folders Folders
 	// ErrorOutput is told why a photo did not go into the trash or come back,
 	// unless it is nil. It gets no names, paths or addresses.
 	ErrorOutput io.Writer
@@ -140,6 +142,9 @@ func (p *Processor) process(ctx context.Context, job jobs.Job) (cause, err error
 	}
 	if kind == "managed_original" {
 		return nil, p.repository.ProcessSourceMutation(ctx, job)
+	}
+	if kind == localFolder {
+		return p.moveFile(ctx, job, id)
 	}
 	if kind != "nextcloud_dav" {
 		return nil, ErrInvalidPayload
@@ -722,6 +727,9 @@ func (p *Processor) FailSourceMutation(ctx context.Context, job jobs.Job, failur
 	if err != nil {
 		return jobs.Job{}, err
 	}
+	if kind == localFolder {
+		return p.failFileMove(ctx, job, id, failure)
+	}
 	if kind != "nextcloud_dav" {
 		return p.repository.FailSourceMutation(ctx, job, failure)
 	}
@@ -834,33 +842,25 @@ func (p *Processor) ReapExpiredSourceMutations(ctx context.Context, limit int) (
 		if !ok {
 			continue
 		}
-		kind, kindErr := p.targetKind(ctx, id)
-		if kindErr != nil || kind != "nextcloud_dav" {
-			job, recovered, reapErr := p.repository.reapExpiredSourceMutation(ctx, candidate)
-			if errors.Is(reapErr, jobs.ErrLeaseLost) || errors.Is(reapErr, jobs.ErrNotFound) {
-				continue
-			}
-			if reapErr != nil {
-				return summary, reapErr
-			}
-			if recovered {
-				switch job.State {
-				case jobs.StateQueued:
-					summary.Retried++
-				case jobs.StateDead:
-					summary.Dead++
-				case jobs.StateCancelled:
-					summary.Cancelled++
-				}
-			}
+		kind, err := p.targetKind(ctx, id)
+		var recovered jobs.Job
+		done := true
+		switch {
+		case err == nil && kind == "nextcloud_dav":
+			recovered, err = p.requeueExpiredNextcloudMutation(ctx, candidate, id)
+		case err == nil && kind == localFolder:
+			recovered, done, err = p.recoverFileMove(ctx, candidate, id)
+		default:
+			recovered, done, err = p.repository.reapExpiredSourceMutation(ctx, candidate)
+		}
+		if errors.Is(err, jobs.ErrLeaseLost) || errors.Is(err, jobs.ErrNotFound) {
 			continue
 		}
-		recovered, reapErr := p.requeueExpiredNextcloudMutation(ctx, candidate, id)
-		if errors.Is(reapErr, jobs.ErrLeaseLost) || errors.Is(reapErr, jobs.ErrNotFound) {
-			continue
+		if err != nil {
+			return summary, err
 		}
-		if reapErr != nil {
-			return summary, reapErr
+		if !done {
+			continue
 		}
 		switch recovered.State {
 		case jobs.StateQueued:
@@ -914,7 +914,7 @@ func (p *Processor) requeueExpiredNextcloudMutation(ctx context.Context, candida
 	// A live worker can heartbeat the same token while this transaction waits on
 	// canonical domain locks, so re-lock and prove this exact attempt remains
 	// expired before either rollback or reconciliation recovery changes it.
-	if err = revalidateExpiredNextcloudLease(ctx, tx, candidate); err != nil {
+	if err = revalidateExpiredLease(ctx, tx, candidate); err != nil {
 		return jobs.Job{}, err
 	}
 	err = tx.QueryRow(ctx, `SELECT rs.state FROM carlina.nextcloud_mutation_remote_states rs WHERE rs.mutation_id=$1::uuid FOR UPDATE`, mutationID).Scan(&remoteState)
@@ -946,26 +946,43 @@ func (p *Processor) requeueExpiredNextcloudMutation(ctx context.Context, candida
 		}
 		return recovered, nil
 	}
-	var attempt int32
-	if err = tx.QueryRow(ctx, `UPDATE carlina.job_attempts SET status='lease_expired',finished_at=clock_timestamp(),last_heartbeat_at=clock_timestamp(),error_code='source.remote_reconcile_required',error_message='remote truth requires reconciliation' WHERE job_id=$1::uuid AND attempt_number=$2 AND lease_token=$3::uuid AND status='running' RETURNING attempt_number`, candidate.ID, candidate.AttemptCount, candidate.LeaseToken).Scan(&attempt); errors.Is(err, pgx.ErrNoRows) {
-		return jobs.Job{}, jobs.ErrLeaseLost
-	} else if err != nil {
+	recovered, err := requeueExpired(ctx, tx, candidate,
+		jobs.Failure{Code: "source.remote_reconcile_required", Message: "remote truth requires reconciliation"})
+	if err != nil {
 		return jobs.Job{}, err
 	}
-	command, err := tx.Exec(ctx, `UPDATE carlina.jobs SET state='queued',available_at=clock_timestamp()+interval '1 second',lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,cancel_requested_at=NULL,last_error_code='source.remote_reconcile_required',last_error_message='remote truth requires reconciliation',updated_at=clock_timestamp() WHERE job_id=$1::uuid AND state='running' AND lease_owner=$2 AND lease_token=$3::uuid`, candidate.ID, candidate.LeaseOwner, candidate.LeaseToken)
+	return recovered, tx.Commit(ctx)
+}
+
+// requeueExpired gives a job to the next worker without counting a failed attempt.
+func requeueExpired(ctx context.Context, tx pgx.Tx, candidate jobs.Job, reason jobs.Failure) (jobs.Job, error) {
+	command, err := tx.Exec(ctx, `
+		UPDATE carlina.job_attempts
+		SET status = 'lease_expired', finished_at = clock_timestamp(), last_heartbeat_at = clock_timestamp(), error_code = $4, error_message = $5
+		WHERE job_id = $1::uuid AND attempt_number = $2 AND lease_token = $3::uuid AND status = 'running'`,
+		candidate.ID, candidate.AttemptCount, candidate.LeaseToken, reason.Code, reason.Message)
 	if err != nil {
 		return jobs.Job{}, err
 	}
 	if command.RowsAffected() != 1 {
 		return jobs.Job{}, jobs.ErrLeaseLost
 	}
-	if err = tx.Commit(ctx); err != nil {
+	command, err = tx.Exec(ctx, `
+		UPDATE carlina.jobs
+		SET state = 'queued', available_at = clock_timestamp() + interval '1 second', lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
+			cancel_requested_at = NULL, last_error_code = $4, last_error_message = $5, updated_at = clock_timestamp()
+		WHERE job_id = $1::uuid AND state = 'running' AND lease_owner = $2 AND lease_token = $3::uuid`,
+		candidate.ID, candidate.LeaseOwner, candidate.LeaseToken, reason.Code, reason.Message)
+	if err != nil {
 		return jobs.Job{}, err
+	}
+	if command.RowsAffected() != 1 {
+		return jobs.Job{}, jobs.ErrLeaseLost
 	}
 	return jobs.Job{State: jobs.StateQueued}, nil
 }
 
-func revalidateExpiredNextcloudLease(ctx context.Context, tx pgx.Tx, candidate jobs.Job) error {
+func revalidateExpiredLease(ctx context.Context, tx pgx.Tx, candidate jobs.Job) error {
 	var one int
 	err := tx.QueryRow(ctx, `
 		SELECT 1

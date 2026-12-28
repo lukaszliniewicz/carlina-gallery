@@ -148,12 +148,14 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, in CommandInput
 	if a.revision != c.revision || a.generation != c.generation || a.policyGeneration != c.policyGeneration || a.holdGeneration != c.holdGeneration {
 		return Status{}, ErrStale
 	}
-	plan, err := freezePlan(ctx, tx, a)
-	if err != nil {
-		return Status{}, err
-	}
-	if len(plan) == 0 {
-		return Status{}, ErrNotEligible
+	var plan []planItem
+	if a.file == nil {
+		if plan, err = freezePlan(ctx, tx, a); err != nil {
+			return Status{}, err
+		}
+		if len(plan) == 0 {
+			return Status{}, ErrNotEligible
+		}
 	}
 	var purgeID string
 	err = tx.QueryRow(ctx, `INSERT INTO carlina.managed_purge_intents(asset_id,library_id,observed_revision_id,execution_generation,policy_generation,hold_generation,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256,confirmation_digest) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7::uuid,$8::uuid,$9,$10,$11,$12) RETURNING purge_id::text`, a.asset, a.library, a.revision, a.generation+1, a.policyGeneration, a.holdGeneration, actor.UserID, actor.SessionID, actor.RequestID, in.IdempotencyKey, commandDigest, confirmationDigest).Scan(&purgeID)
@@ -234,6 +236,8 @@ func (r *Repository) CleanupExpiredConfirmations(ctx context.Context, limit int)
 type assetRow struct {
 	asset, library, revision                     string
 	generation, policyGeneration, holdGeneration int64
+	// file is nil if the gallery keeps the photo itself.
+	file *trashedFile
 }
 type confirmationRow = assetRow
 
@@ -249,6 +253,16 @@ func lockEligible(ctx context.Context, tx pgx.Tx, actor Actor, asset string, csr
 	a, err := readOwned(ctx, tx, actor, asset)
 	if err != nil {
 		return a, err
+	}
+	file, hasFile, err := lockTrashedFile(ctx, tx, asset)
+	if err != nil {
+		return a, err
+	}
+	if hasFile {
+		if a.file = file; file == nil {
+			return a, ErrNotEligible
+		}
+		return lockEligibleFile(ctx, tx, actor, a)
 	}
 	var ok bool
 	// Re-read and lock every mutable authority witness in one canonical query.

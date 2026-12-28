@@ -81,7 +81,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	localRoots, err := source.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
-		return fmt.Errorf("load local read-only source roots: %w", err)
+		return fmt.Errorf("load the folders on this server: %w", err)
 	}
 
 	var databaseProbe readiness.DatabasePinger
@@ -269,7 +269,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 				return fmt.Errorf("prepare browser upload spool: %w", spoolErr)
 			}
 			uploads, err = upload.NewWithOptions(pool, managedUploadIngestor, upload.Options{
-				Nextcloud: sourceCoordinator, Spool: spool,
+				Nextcloud: sourceCoordinator, Folders: sourceCoordinator, Spool: spool,
 				ChunkThreshold: cfg.BrowserUploadChunkThreshold,
 			})
 			if err != nil {

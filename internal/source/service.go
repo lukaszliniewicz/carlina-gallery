@@ -639,15 +639,15 @@ func (cache *browseDirectoryCache) removeSnapshotLocked(snapshot *browseDirector
 // to that library.
 func (coordinator *Coordinator) ListNextcloudUploadDestinations(ctx context.Context,
 	session identity.Session,
-) ([]NextcloudUploadDestination, error) {
+) ([]UploadDestination, error) {
 	return coordinator.repository.listNextcloudUploadDestinations(ctx, session)
 }
 
-// NextcloudUploadFolder turns a folder of the gallery into the destination of an
+// UploadFolder turns a folder of the gallery into the destination of an
 // upload. A folder that is not for this person is as good as none. Whether they may
 // upload there at this moment is up to the upload.
-func (coordinator *Coordinator) NextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
-	return coordinator.repository.nextcloudUploadFolder(ctx, session, libraryID, folderID)
+func (coordinator *Coordinator) UploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (UploadTargetInput, error) {
+	return coordinator.repository.uploadFolder(ctx, session, libraryID, folderID)
 }
 
 // ResolveNextcloudUploadTarget validates one opaque destination and an
@@ -655,8 +655,8 @@ func (coordinator *Coordinator) NextcloudUploadFolder(ctx context.Context, sessi
 // mutation: the authenticated transport must still prove that ParentPath
 // already exists before it publishes FinalPath.
 func (coordinator *Coordinator) ResolveNextcloudUploadTarget(ctx context.Context, session identity.Session,
-	input NextcloudUploadTargetInput,
-) (NextcloudUploadTarget, error) {
+	input UploadTargetInput,
+) (UploadTarget, error) {
 	return coordinator.repository.resolveNextcloudUploadTarget(ctx, session, input)
 }
 
@@ -666,10 +666,10 @@ func (coordinator *Coordinator) ResolveNextcloudUploadTarget(ctx context.Context
 // opaque transport-owned staging/upload identifier; it cannot select a
 // connector, root, username, password, or server.
 func (coordinator *Coordinator) PublishNextcloudUpload(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget, request NextcloudUploadPublishRequest,
+	target UploadTarget, request NextcloudUploadPublishRequest,
 ) (VerifiedNextcloudUploadObject, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
-		NextcloudUploadTargetInput{
+		UploadTargetInput{
 			DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename,
 		})
 	if err != nil {
@@ -725,17 +725,17 @@ func credentialMatchesNextcloudUploadAuthority(credential identity.ConnectorCred
 // never runs a directory scan or changes sibling objects; the normal source
 // materialization worker remains responsible for reading and caching bytes.
 func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject, requestID string,
-) (NextcloudUploadReconcileResult, error) {
+	target UploadTarget, object VerifiedNextcloudUploadObject, requestID string,
+) (UploadReconcileResult, error) {
 	publication := object.Publication
 	if !publication.Valid() {
 		var err error
 		object, publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
 		if err != nil {
-			return NextcloudUploadReconcileResult{Publication: publication}, err
+			return UploadReconcileResult{Publication: publication}, err
 		}
 	}
-	return database.Retry(ctx, func() (NextcloudUploadReconcileResult, error) {
+	return database.Retry(ctx, func() (UploadReconcileResult, error) {
 		return coordinator.repository.reconcileUploadedNextcloudObject(ctx, session, target, object, requestID, publication)
 	})
 }
@@ -747,10 +747,10 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 // edited the file since, so the object it returns is what the server says now.
 // With ErrChanged it returns the publication as well, because the server has said so.
 func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject,
+	target UploadTarget, object VerifiedNextcloudUploadObject,
 ) (VerifiedNextcloudUploadObject, NextcloudPublication, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
-		NextcloudUploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
+		UploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
 	if err != nil {
 		return object, NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
 	}

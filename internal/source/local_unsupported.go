@@ -17,7 +17,28 @@ func (*localFolder) Close() {}
 func (*localFolder) list(context.Context, string, bool) ([]LocalEntry, error) {
 	return nil, ErrLocalUnsupported
 }
-func (*localFolder) open(string) (*localFile, error) { return nil, ErrLocalUnsupported }
+func (*localFolder) open(string) (*localFile, error)       { return nil, ErrLocalUnsupported }
+func (*localFolder) look(string) (LocalEntry, error)       { return LocalEntry{}, ErrLocalUnsupported }
+func (*localFolder) free(string, []string) (string, error) { return "", ErrLocalUnsupported }
+func (*localFolder) move(context.Context, string, string, string) (LocalEntry, error) {
+	return LocalEntry{}, ErrLocalUnsupported
+}
+func (*localFolder) putBack(string, string) error { return ErrLocalUnsupported }
+func (*localFolder) openInTrash(context.Context, string) (*fileInTrash, error) {
+	return nil, ErrLocalUnsupported
+}
+func (*localFolder) tidyTrash(string)                 {}
+func (*localFolder) removePart(string) error          { return ErrLocalUnsupported }
+func (*localFolder) tryChanges(context.Context) error { return ErrLocalUnsupported }
+func (*localFolder) add(string, string, io.Reader, func(LocalEntry, string) error) error {
+	return ErrLocalUnsupported
+}
+
+type fileInTrash struct{}
+
+func (*fileInTrash) SHA256() string { return "" }
+func (*fileInTrash) Delete() error  { return ErrLocalUnsupported }
+func (*fileInTrash) Close()         {}
 
 type localFile struct {
 	io.ReadCloser

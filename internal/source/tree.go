@@ -343,7 +343,7 @@ func (coordinator *Coordinator) reach(ctx context.Context, database queryer, sou
 	if err != nil {
 		return found{}, sourceUnavailable(err)
 	}
-	if source.RootIdentity != "" && len(top.files)+len(top.folders)+len(top.skipped) == 0 {
+	if source.RootIdentity != "" && len(top.files)+len(top.folders)+len(top.skipped) == 0 && !hasTrash(tree) {
 		return found{}, &unavailable{reason: unavailableEmpty}
 	}
 	rows, err := database.Query(ctx, `
@@ -391,6 +391,17 @@ func (coordinator *Coordinator) reach(ctx context.Context, database queryer, sou
 		return found{}, &unavailable{reason: unavailableOther}
 	}
 	return root, nil
+}
+
+// hasTrash is true for a folder on this server from which somebody has moved photos to
+// the trash, maybe all of them. A listing does not say that.
+func hasTrash(tree tree) bool {
+	local, ok := tree.(*localTree)
+	if !ok {
+		return false
+	}
+	_, err := local.folder.look(joinLocalPath(local.chosen, trashFolder))
+	return errors.Is(err, ErrChanged) // it is there, and no file
 }
 
 // sameMoment allows for the clocks of FAT drives. Their times are local ones, so

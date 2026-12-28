@@ -22,7 +22,8 @@ services:
     volumes:
       - gallery:/data
       - database-socket:/run/postgresql
-      # Folders with photos that the gallery may read, each under its own name:
+      # Folders with photos, each under its own name. With ":ro" the gallery can only
+      # read them:
       # - /home/me/Pictures:/photos/Pictures:ro
       # The folder in which drives appear needs another word, see the instructions:
       # - /media/me:/photos/Drives:ro,rslave

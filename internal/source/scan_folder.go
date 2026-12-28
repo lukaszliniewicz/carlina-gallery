@@ -158,6 +158,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			changed = append(changed, file)
 		}
 	}
+	if changed, err = scan.withoutTrashed(ctx, changed); err != nil {
+		return false, err
+	}
 	for files := range slices.Chunk(changed, scanWrites) {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
 			someHeld, someMoving, err := scan.writeFiles(ctx, tx, folder, files, listed, known.readAt, last)
@@ -374,10 +377,8 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 	for _, file := range files {
 		identities, paths = append(identities, file.ExternalID), append(paths, file.Path)
 	}
-	if scan.source.Kind != "local_readonly" {
-		if err := sourcemutation.ReturnFoundPhotos(ctx, tx, scan.source.GrantID, identities, listedAt); err != nil {
-			return false, false, err
-		}
+	if err := sourcemutation.ReturnFoundPhotos(ctx, tx, scan.sourceID, identities, listedAt); err != nil {
+		return false, false, err
 	}
 	// A first scan begins with empty tables. A plan from then, or one that relies on
 	// statistics, would soon read all files of the source each time. So this is
@@ -443,6 +444,10 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		}
 	}
 
+	if created, err = scan.withoutMoving(ctx, tx, created, listedAt); err != nil {
+		return false, false, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE carlina.source_objects SET absent_since = clock_timestamp()
 		WHERE source_object_id = ANY($1::uuid[]) AND absent_since IS NULL`, displaced); err != nil {
@@ -500,6 +505,59 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		return false, false, err
 	}
 	return held, moving, photos.RefreshFiles(ctx, tx, ids)
+}
+
+// withoutTrashed leaves out files that are the same as one that is still in the trash of
+// the gallery. In a snapshot of a Btrfs disk, a file has the identity of the original.
+func (scan *scan) withoutTrashed(ctx context.Context, files []found) ([]found, error) {
+	tree, local := scan.tree.(*localTree)
+	if !local || len(files) == 0 {
+		return files, nil
+	}
+	identities := make([]string, 0, len(files))
+	for _, file := range files {
+		identities = append(identities, file.ExternalID)
+	}
+	rows, _ := scan.connection.Query(ctx, `
+		SELECT external_id, trash_path, etag FROM carlina.source_objects
+		WHERE source_binding_id = $1::uuid AND external_id = ANY($2::text[]) AND mutation_state = 'trashed' AND trash_path IS NOT NULL`,
+		scan.sourceID, identities)
+	inTrash := make(map[string]bool)
+	var identity, path, etag string
+	if _, err := pgx.ForEachRow(rows, []any{&identity, &path, &etag}, func() error {
+		file, err := tree.folder.look(path)
+		left := errors.Is(err, ErrNotFound) || errors.Is(err, ErrChanged) || err == nil && file.ETag != etag
+		inTrash[identity] = !left
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which files are in the trash: %w", err)
+	}
+	return slices.DeleteFunc(files, func(file found) bool { return inTrash[file.ExternalID] }), nil
+}
+
+// withoutMoving leaves out files that only seem to be new, because the gallery is
+// moving a photo out of the trash to this place, or has moved one from there into the
+// trash since the folder was listed. The next scan sees what has become of them. Nobody
+// asks for one at once, because a move can wait for a drive for days.
+func (scan *scan) withoutMoving(ctx context.Context, tx pgx.Tx, files []found, listedAt time.Time) ([]found, error) {
+	if scan.source.Kind != "local_readonly" || len(files) == 0 {
+		return files, nil
+	}
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Path)
+	}
+	rows, _ := tx.Query(ctx, `
+		SELECT moving_to FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND moving_to = ANY($2::text[])
+		UNION ALL
+		SELECT path FROM carlina.source_objects
+		WHERE source_binding_id = $1::uuid AND path = ANY($2::text[]) AND mutation_state = 'trashed' AND updated_at >= $3`,
+		scan.sourceID, paths, listedAt)
+	moving, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which files are moving: %w", err)
+	}
+	return slices.DeleteFunc(files, func(file found) bool { return slices.Contains(moving, file.Path) }), nil
 }
 
 // columnsOf turns files into one array per column.

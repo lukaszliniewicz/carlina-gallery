@@ -25,6 +25,8 @@ type Processor struct {
 	pool   *pgxpool.Pool
 	jobs   *jobs.Repository
 	stores map[string]storage.ObjectStore
+	// Folders is nil if the gallery changes no folders on this server.
+	Folders Folders
 }
 
 func NewProcessor(pool *pgxpool.Pool, jobRepository *jobs.Repository, stores []storage.ObjectStore) (*Processor, error) {
@@ -43,6 +45,11 @@ func (p *Processor) ProcessManagedPurge(ctx context.Context, job jobs.Job) error
 	id, err := purgeIDFromJob(job)
 	if err != nil {
 		return ErrInvalidInput
+	}
+	if file, err := p.isOfFile(ctx, id); err != nil {
+		return err
+	} else if file {
+		return p.purgeFile(ctx, job, id)
 	}
 	marked, err := database.Retry(ctx, func() (*purgeItem, error) {
 		return p.processManagedPurgeOnce(ctx, job, id)
@@ -249,6 +256,11 @@ func (p *Processor) verifyDeletedOnce(ctx context.Context, job jobs.Job, item pu
 }
 
 func (p *Processor) FailManagedPurge(ctx context.Context, job jobs.Job, failure jobs.Failure) (jobs.Job, error) {
+	if id, err := purgeIDFromJob(job); err == nil {
+		if file, err := p.isOfFile(ctx, id); err == nil && file {
+			return p.failPurgeOfFile(ctx, job, id, failure)
+		}
+	}
 	return p.jobs.Fail(ctx, job.CurrentLease(), failure)
 }
 
@@ -267,6 +279,9 @@ func (p *Processor) ReapExpiredManagedPurges(ctx context.Context, limit int) (in
 			continue
 		}
 		recovered, reapErr := database.Retry(ctx, func() (bool, error) {
+			if file, err := p.isOfFile(ctx, id); err == nil && file {
+				return p.reapPurgeOfFile(ctx, job, id)
+			}
 			return p.reapExpiredPurgeOnce(ctx, job, id)
 		})
 		if reapErr != nil {
@@ -347,7 +362,7 @@ func skippedUnlessConflict(err error) error {
 
 type purgeIntent struct {
 	id, asset, library, revision, user, session, request string
-	generation                                           int64
+	generation, policy, hold                             int64
 	state                                                State
 	authorized                                           bool
 }
@@ -359,15 +374,21 @@ type purgeItem struct {
 	started, verified       bool
 }
 
-// lockPurge locks the one mutable intent row and then the canonical live
-// authority witnesses. It intentionally does not load the immutable plan:
-// historical plans are unbounded, while a lease handles just one next item.
-func lockPurge(ctx context.Context, tx pgx.Tx, id string) (purgeIntent, error) {
+// lockIntent locks the one mutable intent row.
+func lockIntent(ctx context.Context, tx pgx.Tx, id string) (purgeIntent, error) {
 	var in purgeIntent
-	err := tx.QueryRow(ctx, `SELECT purge_id::text,asset_id::text,library_id::text,observed_revision_id::text,created_by_user_id::text,created_by_session_id::text,request_id,execution_generation,state FROM carlina.managed_purge_intents WHERE purge_id=$1::uuid FOR UPDATE`, id).Scan(&in.id, &in.asset, &in.library, &in.revision, &in.user, &in.session, &in.request, &in.generation, &in.state)
+	err := tx.QueryRow(ctx, `SELECT purge_id::text,asset_id::text,library_id::text,observed_revision_id::text,created_by_user_id::text,created_by_session_id::text,request_id,execution_generation,policy_generation,hold_generation,state FROM carlina.managed_purge_intents WHERE purge_id=$1::uuid FOR UPDATE`, id).Scan(&in.id, &in.asset, &in.library, &in.revision, &in.user, &in.session, &in.request, &in.generation, &in.policy, &in.hold, &in.state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return in, ErrNotFound
 	}
+	return in, err
+}
+
+// lockPurge locks the intent and then the canonical live authority witnesses. It
+// intentionally does not load the immutable plan: historical plans are unbounded,
+// while a lease handles just one next item.
+func lockPurge(ctx context.Context, tx pgx.Tx, id string) (purgeIntent, error) {
+	in, err := lockIntent(ctx, tx, id)
 	if err != nil {
 		return in, err
 	}

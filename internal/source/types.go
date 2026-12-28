@@ -54,10 +54,16 @@ type Binding struct {
 	LibraryName          string `json:"library_name"`
 	// RootPath is the chosen folder: from the top of the Nextcloud account, or from
 	// the folder that the operator offers, whose name is RootLabel.
-	RootPath          string    `json:"root_path,omitempty"`
-	RootReference     string    `json:"root_reference,omitempty"`
-	RootLabel         string    `json:"root_label,omitempty"`
-	State             string    `json:"state"`
+	RootPath      string `json:"root_path,omitempty"`
+	RootReference string `json:"root_reference,omitempty"`
+	RootLabel     string `json:"root_label,omitempty"`
+	State         string `json:"state"`
+	// MayChange is true for a folder on this server that the gallery may upload into
+	// and whose photos it may move to the trash.
+	MayChange bool `json:"may_change"`
+	// AlsoIn has the names of other libraries with this folder, a part of it or one
+	// around it. Only somebody who decides about MayChange sees them.
+	AlsoIn            []string  `json:"also_in,omitempty"`
 	Revision          int64     `json:"revision"`
 	AuthorityRevision int64     `json:"authority_revision"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -300,11 +306,9 @@ type BrowseLocalDirectoryResult struct {
 	PreviousCursor string           `json:"previous_cursor,omitempty"`
 }
 
-// NextcloudUploadDestination is the deliberately small browser-facing
-// projection of one connector-owner-owned Nextcloud source binding. ID is an
-// opaque stable capability name; it is never a root path, connector ID, DAV
-// URL, or credential reference.
-type NextcloudUploadDestination struct {
+// UploadDestination is a source to which somebody can add photos: a folder of their own
+// Nextcloud account, or one on this server that the gallery may change.
+type UploadDestination struct {
 	LibraryID   string
 	LibraryName string
 	// The chosen folder. Both are empty before the first scan.
@@ -312,21 +316,21 @@ type NextcloudUploadDestination struct {
 	FolderName string
 }
 
-// NextcloudUploadTargetInput is the untrusted, root-relative location chosen
+// UploadTargetInput is the untrusted, root-relative location chosen
 // by a browser upload. RelativeChild is a directory below the already-bound
 // source root; Filename is exactly one child name.
-type NextcloudUploadTargetInput struct {
+type UploadTargetInput struct {
 	DestinationID string
 	RelativeChild string
 	Filename      string
 }
 
-// NextcloudUploadTarget is an internal upload boundary value. It may be
+// UploadTarget is an internal upload boundary value. It may be
 // passed between Carlina packages but must never be serialized to the browser:
-// FinalPath and ParentPath are paths in Nextcloud. Whether the person may still
+// FinalPath and ParentPath are paths of the source. Whether the person may still
 // upload there, and whether the folder still belongs to the library, is asked again
 // before each step.
-type NextcloudUploadTarget struct {
+type UploadTarget struct {
 	DestinationID   string `json:"-"`
 	SourceBindingID string `json:"-"`
 	LibraryID       string `json:"-"`
@@ -384,9 +388,8 @@ type VerifiedNextcloudUploadObject struct {
 	Publication NextcloudPublication `json:"-"`
 }
 
-// NextcloudUploadReconcileResult reports the single source object and normal
-// materialization requested by a targeted remote upload observation.
-type NextcloudUploadReconcileResult struct {
+// UploadReconcileResult has the file that an upload has become, and its import.
+type UploadReconcileResult struct {
 	// Publication is only there with ErrChanged, to write down that the file is gone.
 	Publication     NextcloudPublication `json:"-"`
 	SourceObjectID  string               `json:"-"`
@@ -397,11 +400,26 @@ type NextcloudUploadReconcileResult struct {
 // source HTTP consumers do not accidentally gain provider upload authority.
 // The upload package receives this internal coordinator contract directly.
 type NextcloudUploadAuthority interface {
-	ListNextcloudUploadDestinations(context.Context, identity.Session) ([]NextcloudUploadDestination, error)
-	NextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error)
-	ResolveNextcloudUploadTarget(context.Context, identity.Session, NextcloudUploadTargetInput) (NextcloudUploadTarget, error)
-	PublishNextcloudUpload(context.Context, identity.Session, NextcloudUploadTarget, NextcloudUploadPublishRequest) (VerifiedNextcloudUploadObject, error)
-	ReconcileUploadedNextcloudObject(context.Context, identity.Session, NextcloudUploadTarget, VerifiedNextcloudUploadObject, string) (NextcloudUploadReconcileResult, error)
+	ListNextcloudUploadDestinations(context.Context, identity.Session) ([]UploadDestination, error)
+	UploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (UploadTargetInput, error)
+	ResolveNextcloudUploadTarget(context.Context, identity.Session, UploadTargetInput) (UploadTarget, error)
+	PublishNextcloudUpload(context.Context, identity.Session, UploadTarget, NextcloudUploadPublishRequest) (VerifiedNextcloudUploadObject, error)
+	ReconcileUploadedNextcloudObject(context.Context, identity.Session, UploadTarget, VerifiedNextcloudUploadObject, string) (UploadReconcileResult, error)
+}
+
+// FolderUploads puts new photos into folders on this server that the gallery may
+// change. The upload package keeps the record of each upload.
+type FolderUploads interface {
+	FolderUploadDestinations(context.Context, identity.Session) ([]UploadDestination, error)
+	ResolveFolderUpload(context.Context, identity.Session, UploadTargetInput) (UploadTarget, error)
+	// WriteUpload writes a file. It has the name of a part until ready has agreed.
+	// ready gets what has been written: its ETag, its length and its SHA-256.
+	WriteUpload(ctx context.Context, target UploadTarget, part string, content io.Reader, ready func(etag string, bytes int64, sha256 string) error) error
+	// HasUpload finds out whether a file with this ETag is where the upload was to go.
+	HasUpload(ctx context.Context, target UploadTarget, etag string) (bool, error)
+	// RemovePart deletes what an upload to this path has left behind.
+	RemovePart(ctx context.Context, sourceID, finalPath, part string) error
+	RecordFolderUpload(ctx context.Context, session identity.Session, target UploadTarget, etag, requestID string) (UploadReconcileResult, error)
 }
 
 // Service is the source contract consumed by the same-origin HTTP API.
@@ -411,6 +429,7 @@ type Service interface {
 	ListBindings(context.Context, identity.Session) ([]Binding, error)
 	CreateLocalBinding(context.Context, identity.Session, CreateLocalBindingInput, string) (CreateBindingResult, error)
 	RevokeBinding(context.Context, identity.Session, string, string) error
+	SetMayChange(ctx context.Context, session identity.Session, bindingID string, mayChange bool, requestID string) (Binding, error)
 	ListConfiguredLocalRoots(context.Context, identity.Session) ([]LocalRoot, error)
 	BrowseLocalRootDirectory(context.Context, identity.Session, string, string) (BrowseLocalDirectoryResult, error)
 	ContinueLocalRootDirectory(context.Context, identity.Session, string, string) (BrowseLocalDirectoryResult, error)

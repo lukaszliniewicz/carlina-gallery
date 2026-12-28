@@ -16,7 +16,7 @@ import (
 
 type uploadInput struct {
 	Library string       `json:"library,omitempty" jsonschema:"ID, if there are several"`
-	Folder  string       `json:"folder,omitempty" jsonschema:"ID of a folder in Nextcloud. Without it, the gallery keeps the files itself"`
+	Folder  string       `json:"folder,omitempty" jsonschema:"ID of a folder in Nextcloud or on the server. Without it, the gallery keeps the files itself"`
 	Files   []uploadFile `json:"files" jsonschema:"up to 50"`
 }
 

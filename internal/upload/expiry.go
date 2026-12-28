@@ -33,7 +33,7 @@ func (repository *Repository) Expire(ctx context.Context) (int64, error) {
 	if repository.spool != nil {
 		err = errors.Join(err, repository.spool.RemoveUnused(ctx, cutoff))
 	}
-	return ended.RowsAffected(), err
+	return ended.RowsAffected(), errors.Join(err, repository.removeLeftParts(ctx))
 }
 
 // goOn marks an upload that is sent again, so that it does not expire meanwhile.

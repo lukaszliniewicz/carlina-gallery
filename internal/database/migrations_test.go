@@ -22,8 +22,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	if len(migrations) != 179 {
-		t.Fatalf("len(migrations) = %d, want 179", len(migrations))
+	if len(migrations) != 183 {
+		t.Fatalf("len(migrations) = %d, want 183", len(migrations))
 	}
 	want := []struct {
 		version  int64
@@ -210,6 +210,10 @@ func TestLoadMigrations(t *testing.T) {
 		{177, "photos_of_a_tag", "ed4efc679b32e12e4a66eea523e377c5eacf8ed519d0398dfe6d95e205b3eeab", "INCLUDE (asset_id)"},
 		{178, "first_tags", "916b86e53b10d9af67bd68f1278b2223326e4af53f9e4db04888ab85d34a8223", "polish"},
 		{179, "people", "fc73d971c99920954895753652da1623303c9423677b446a4bb65b81cd05cc7f", "CREATE TABLE carlina.people"},
+		{180, "photos_that_were_not_purged", "ce954353b55299c1820f20099af8a3d9464f15af700200549b279fed6e7ddee8", "earlier.state='rolled_back'"},
+		{181, "folders_that_may_change", "11c3e83a44a21a1d9ced7b05a9f533419428c947fd226c07c469c331dffea472", "validate_local_file_transition"},
+		{182, "files_deleted_for_good", "8283fb0f52b5d948361d52b424df86c56a63b1447aaa1d4149b08054321646d5", "carlina.check_purge_of_file"},
+		{183, "uploads_into_folders", "06c04539c0ef41140145c6217216bd337f4f21e9c207787e99f60a4b04e7b50d", "upload_intents_left_parts"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]
@@ -231,8 +235,8 @@ func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 179 || current[178].Version != 179 {
-		t.Fatalf("current migration count = %d, want 179 ending at schema 179", len(current))
+	if len(current) != 183 || current[182].Version != 183 {
+		t.Fatalf("current migration count = %d, want 183 ending at schema 183", len(current))
 	}
 	legacyBinary := append([]Migration(nil), current[:29]...)
 	applied := make([]AppliedMigration, 0, len(current))

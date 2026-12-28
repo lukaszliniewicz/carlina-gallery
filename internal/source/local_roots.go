@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -244,9 +245,10 @@ func (roots *LocalRoots) ListDirectories(ctx context.Context, rootID, path strin
 }
 
 // NormalizeLocalSourcePath checks a path that is relative to a folder which the
-// operator offers. It performs no filesystem access.
+// operator offers. It performs no filesystem access. Nobody can choose the trash.
 func NormalizeLocalSourcePath(value string) (string, error) {
-	if canonical, err := NormalizeSelectionPath(value); err != nil || canonical != value || len(value) > maximumLocalPathBytes {
+	if canonical, err := NormalizeSelectionPath(value); err != nil || canonical != value || len(value) > maximumLocalPathBytes ||
+		slices.Contains(strings.Split(value, "/"), trashFolder) {
 		return "", ErrLocalPath
 	}
 	return value, nil

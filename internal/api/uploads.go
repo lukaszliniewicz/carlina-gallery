@@ -239,6 +239,7 @@ func writeUploadInputError(writer http.ResponseWriter, request *http.Request) {
 
 func writeUploadError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, operation string, err error) {
 	switch {
+	case writeFolderProblem(writer, request, err):
 	case errors.Is(err, upload.ErrInvalidInput):
 		writeUploadInputError(writer, request)
 	case errors.Is(err, upload.ErrInvalidContent):

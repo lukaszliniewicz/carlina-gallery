@@ -49,14 +49,14 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 	if repository.nextcloud == nil || repository.spool == nil || content == nil {
 		return Status{}, ErrUnsupported
 	}
-	normalized, descriptor, err := normalizeCreateNextcloudRequest(request)
+	normalized, descriptor, err := normalizeSourceRequest(request, DestinationKindNextcloudDAV)
 	if err != nil {
 		return Status{}, err
 	}
 	if normalized.ContentLength > normalized.MaximumBytes {
 		return Status{}, ErrTooLarge
 	}
-	target, err := repository.nextcloud.ResolveNextcloudUploadTarget(ctx, session, source.NextcloudUploadTargetInput{
+	target, err := repository.nextcloud.ResolveNextcloudUploadTarget(ctx, session, source.UploadTargetInput{
 		DestinationID: normalized.DestinationID, RelativeChild: normalized.RelativeChild, Filename: normalized.Filename,
 	})
 	if err != nil {
@@ -173,7 +173,7 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 		// of polling a state that cannot advance on its own.
 		return status, mapSourceError(err)
 	}
-	status, err = repository.recordNextcloudReconciliation(ctx, session, normalized, prepared, reconciled)
+	status, err = repository.recordReconciliation(ctx, session, normalized, prepared.UploadID, prepared.LibraryID, reconciled)
 	if err != nil {
 		return Status{}, err
 	}
@@ -185,12 +185,13 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 	return status, nil
 }
 
-func normalizeCreateNextcloudRequest(request CreateRequest) (CreateRequest, imageformat.Descriptor, error) {
+// normalizeSourceRequest checks a request to put a file into a folder of a source.
+func normalizeSourceRequest(request CreateRequest, kind string) (CreateRequest, imageformat.Descriptor, error) {
 	request.DestinationID = strings.ToLower(strings.TrimSpace(request.DestinationID))
-	if !strings.HasPrefix(request.DestinationID, DestinationKindNextcloudDAV+":") {
+	if !strings.HasPrefix(request.DestinationID, kind+":") {
 		return CreateRequest{}, imageformat.Descriptor{}, ErrInvalidInput
 	}
-	if _, err := normalizeUUID(strings.TrimPrefix(request.DestinationID, DestinationKindNextcloudDAV+":")); err != nil {
+	if _, err := normalizeUUID(strings.TrimPrefix(request.DestinationID, kind+":")); err != nil {
 		return CreateRequest{}, imageformat.Descriptor{}, ErrInvalidInput
 	}
 	filename, err := normalizeFilename(request.Filename)
@@ -198,9 +199,11 @@ func normalizeCreateNextcloudRequest(request CreateRequest) (CreateRequest, imag
 		return CreateRequest{}, imageformat.Descriptor{}, err
 	}
 	request.Filename = filename
-	request.RelativeChild, err = normalizeRelativeChild(request.RelativeChild)
-	if err != nil {
-		return CreateRequest{}, imageformat.Descriptor{}, err
+	// A folder on a disk is what its name is, in whatever form of Unicode.
+	if kind == DestinationKindNextcloudDAV {
+		if request.RelativeChild, err = normalizeRelativeChild(request.RelativeChild); err != nil {
+			return CreateRequest{}, imageformat.Descriptor{}, err
+		}
 	}
 	descriptor, err := imageformat.Resolve(request.Filename, request.DeclaredMedia)
 	if err != nil {
@@ -220,7 +223,7 @@ func normalizeCreateNextcloudRequest(request CreateRequest) (CreateRequest, imag
 }
 
 func (repository *Repository) prepareNextcloudIntent(ctx context.Context, session identity.Session,
-	request CreateRequest, target source.NextcloudUploadTarget,
+	request CreateRequest, target source.UploadTarget,
 ) (nextcloudPreparedIntent, error) {
 	spoolToken, err := NewSpoolToken()
 	if err != nil {
@@ -312,7 +315,7 @@ func (repository *Repository) prepareNextcloudIntent(ctx context.Context, sessio
 }
 
 func queryNextcloudPrepared(row pgx.Row, request CreateRequest,
-	target source.NextcloudUploadTarget,
+	target source.UploadTarget,
 ) (nextcloudPreparedIntent, bool, error) {
 	var prepared nextcloudPreparedIntent
 	var destinationID, relativeChild, filename, declaredMedia string
@@ -425,8 +428,10 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 	return prepared, status, nil
 }
 
-func (repository *Repository) recordNextcloudReconciliation(ctx context.Context, session identity.Session,
-	request CreateRequest, prepared nextcloudPreparedIntent, result source.NextcloudUploadReconcileResult,
+// recordReconciliation connects an upload with the file and the import that it has
+// become. What becomes of the import is written down by triggers.
+func (repository *Repository) recordReconciliation(ctx context.Context, session identity.Session,
+	request CreateRequest, uploadID, libraryID string, result source.UploadReconcileResult,
 ) (Status, error) {
 	materialization := result.Materialization
 	state, failure := StateReconciling, ""
@@ -450,7 +455,7 @@ func (repository *Repository) recordNextcloudReconciliation(ctx context.Context,
 	}
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
-		return Status{}, fmt.Errorf("begin Nextcloud reconciliation record: %w", err)
+		return Status{}, fmt.Errorf("begin the record of an upload: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	status, err := scanStatus(transaction.QueryRow(ctx, `
@@ -461,27 +466,27 @@ func (repository *Repository) recordNextcloudReconciliation(ctx context.Context,
 			completed_at = CASE WHEN $4 IN ('ready', 'failed') THEN clock_timestamp() ELSE NULL END,
 			updated_at = clock_timestamp()
 		WHERE upload_id = $1::uuid AND actor_user_id = $9::uuid
-		  AND destination_kind = 'nextcloud_dav' AND remote_outcome = 'verified'
+		  AND remote_outcome = 'verified'
 		  AND state IN ('reconciling', 'inspecting')
 		  AND (source_object_id IS NULL OR source_object_id = $2::uuid)
 		  AND (materialization_id IS NULL OR materialization_id = $3::uuid)
 		RETURNING upload_id::text, state, COALESCE(job_id::text, ''), COALESCE(asset_id::text, ''),
 			COALESCE(revision_id::text, ''), COALESCE(byte_length, 0),
 			COALESCE(detected_media_type, ''), filename, created_at, updated_at`,
-		prepared.UploadID, result.SourceObjectID, materialization.ID, state, assetID, revisionID, jobID,
+		uploadID, result.SourceObjectID, materialization.ID, state, assetID, revisionID, jobID,
 		failure, session.User.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, ErrConflict
 	}
 	if err != nil {
-		return Status{}, fmt.Errorf("record Nextcloud source reconciliation: %w", err)
+		return Status{}, fmt.Errorf("record the file of an upload: %w", err)
 	}
-	if err := insertAudit(ctx, transaction, session, prepared.LibraryID, "upload.source_reconciled", prepared.UploadID,
+	if err := insertAudit(ctx, transaction, session, libraryID, "upload.source_reconciled", uploadID,
 		request.RequestID, map[string]any{"materialization_id": materialization.ID}); err != nil {
 		return Status{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return Status{}, fmt.Errorf("commit Nextcloud source reconciliation: %w", err)
+		return Status{}, fmt.Errorf("commit the file of an upload: %w", err)
 	}
 	return status, nil
 }
@@ -618,7 +623,10 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 }
 
 func mapSourceError(err error) error {
+	var folder *source.CannotChange
 	switch {
+	case errors.As(err, &folder):
+		return err
 	case errors.Is(err, source.ErrInvalidInput):
 		return ErrInvalidInput
 	case errors.Is(err, source.ErrForbidden), errors.Is(err, source.ErrNotFound):

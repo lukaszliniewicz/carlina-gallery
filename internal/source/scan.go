@@ -21,8 +21,8 @@ const (
 	// fullCheckEvery is how often a scan lists every folder in Nextcloud, because
 	// not all storage behind it reports changes.
 	fullCheckEvery = 7 * 24 * time.Hour
-	// trashCheckEvery is how often a scan asks which deleted files Nextcloud still
-	// has, because that can be a very long list.
+	// trashCheckEvery is how often a scan finds out which deleted files are still in
+	// the trash, because that can be a very long list.
 	trashCheckEvery = 24 * time.Hour
 	// progressEvery is how often a scan says how many folders are left.
 	progressEvery = 2 * time.Second
@@ -463,14 +463,10 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 	})
 }
 
-// checkTrash finds out which photos in the trash Nextcloud no longer keeps in its
-// own, so that nobody is offered to restore them. If one is there after all, the
-// next check offers it again.
+// checkTrash finds out which photos in the trash have no file there any more, because
+// Nextcloud or somebody else has deleted it, so that nobody is offered to restore
+// them. If one is there after all, the next check offers it again.
 func (scan *scan) checkTrash(ctx context.Context) error {
-	cloud, ok := scan.tree.(*nextcloudTree)
-	if !ok {
-		return nil
-	}
 	var askedAt time.Time
 	err := scan.connection.QueryRow(ctx, `
 		UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
@@ -482,6 +478,10 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 	}
 	if err != nil {
 		return fmt.Errorf("plan a look into the trash: %w", err)
+	}
+	cloud, ok := scan.tree.(*nextcloudTree)
+	if !ok {
+		return scan.checkLocalTrash(ctx, scan.tree.(*localTree), askedAt)
 	}
 	kept, certain, err := cloud.trash(ctx)
 	if errors.Is(err, nextcloud.ErrUnauthorized) {

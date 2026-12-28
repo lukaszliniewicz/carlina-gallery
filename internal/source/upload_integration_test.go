@@ -153,12 +153,12 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("ListNextcloudUploadDestinations(non-owner contributor) = %+v, %v", hidden, listErr)
 	}
 	destinationID := nextcloudUploadDestinationPrefix + grant.Grant.ID
-	if _, resolveErr := coordinator.ResolveNextcloudUploadTarget(ctx, adminSession, NextcloudUploadTargetInput{
+	if _, resolveErr := coordinator.ResolveNextcloudUploadTarget(ctx, adminSession, UploadTargetInput{
 		DestinationID: destinationID, RelativeChild: "/", Filename: "Lake.jpg",
 	}); !errors.Is(resolveErr, ErrNotFound) {
 		t.Fatalf("ResolveNextcloudUploadTarget(non-owner contributor) = %v", resolveErr)
 	}
-	target, err := coordinator.ResolveNextcloudUploadTarget(ctx, session, NextcloudUploadTargetInput{
+	target, err := coordinator.ResolveNextcloudUploadTarget(ctx, session, UploadTargetInput{
 		DestinationID: destinationID, RelativeChild: "/", Filename: "Lake.jpg",
 	})
 	if err != nil {

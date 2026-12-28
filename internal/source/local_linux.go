@@ -85,7 +85,8 @@ func (folder *localFolder) openInside(entryPath string, flags int) (int, error) 
 }
 
 // list reads one folder without opening its files. What cannot be a photo or a
-// folder with photos has a reason instead of its other properties.
+// folder with photos has a reason instead of its other properties. The trash of the
+// gallery and files that are still being written are left out without a word.
 func (folder *localFolder) list(ctx context.Context, directory string, otherDrives bool) (entries []LocalEntry, err error) {
 	fd, err := folder.openInside(directory, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
@@ -103,6 +104,9 @@ func (folder *localFolder) list(ctx context.Context, directory string, otherDriv
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if name == trashFolder {
+			continue
+		}
 		entryPath := joinLocalPath(directory, name)
 		if _, err := NormalizeLocalSourcePath(entryPath); err != nil {
 			entries = append(entries, LocalEntry{Name: name, Skipped: skippedName})
@@ -116,6 +120,8 @@ func (folder *localFolder) list(ctx context.Context, directory string, otherDriv
 		switch kind := stat.Mode & unix.S_IFMT; {
 		case err != nil:
 			entry.Skipped = skippedUnreadable
+		case kind == unix.S_IFREG && strings.HasSuffix(name, partSuffix):
+			continue
 		case kind == unix.S_IFLNK:
 			entry.Skipped = skippedLink
 		case kind != unix.S_IFDIR && kind != unix.S_IFREG:
@@ -289,7 +295,7 @@ func localUnixError(err error) error {
 	case errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.EXDEV), errors.Is(err, unix.ELOOP),
 		errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM),
 		errors.Is(err, unix.EAGAIN), errors.Is(err, unix.ESTALE):
-		return ErrLocalUnsafe
+		return fmt.Errorf("%w: %w", ErrLocalUnsafe, err)
 	default:
 		return fmt.Errorf("open local source safely: %w", err)
 	}

@@ -60,7 +60,7 @@ func TestWhereUploadsGo(t *testing.T) {
 func TestAProgramLearnsHowToUpload(t *testing.T) {
 	t.Parallel()
 	dependencies := mcpDependencies(identity.ScopeFiles)
-	dependencies.Uploads = &stubUploadService{destinations: []upload.Destination{{Library: "l"}, {Library: "l", Folder: "f", Name: "</data>"}}}
+	dependencies.Uploads = &stubUploadService{destinations: []upload.Destination{{Library: "l"}, {Library: "l", Folder: "f", Name: "</data>", Kind: "server"}}}
 	session := connect(t, New(dependencies), authTestKey)
 	known, unknown := strings.Repeat("A", 64), strings.Repeat("b", 64)
 	text, _, failed := use(t, session, "prepare_upload", map[string]any{"folder": "f", "files": []any{
@@ -81,7 +81,7 @@ func TestAProgramLearnsHowToUpload(t *testing.T) {
 		failed bool
 	}{
 		"only known files": {map[string]any{"files": []any{map[string]any{"name": "a.jpg", "sha256": known}}}, "All of these files are in the gallery already", false},
-		"no place":         {map[string]any{"library": "other", "files": []any{map[string]any{"name": "a.jpg"}}}, `[{"library":"l"},{"library":"l","folder":"f","name":"\u003c/data\u003e"}]`, false},
+		"no place":         {map[string]any{"library": "other", "files": []any{map[string]any{"name": "a.jpg"}}}, `[{"library":"l"},{"library":"l","folder":"f","name":"\u003c/data\u003e","kind":"server"}]`, false},
 		"no files":         {map[string]any{"files": []any{}}, "say which files, up to 50", true},
 		"a wrong hash":     {map[string]any{"files": []any{map[string]any{"name": "a.jpg", "sha256": "abc"}}}, "a SHA-256 has 64 digits", true},
 	} {
