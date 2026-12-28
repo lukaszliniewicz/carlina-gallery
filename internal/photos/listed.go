@@ -125,10 +125,31 @@ func Repair(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 		return 0, err
 	}
 	for assetIDs := range slices.Chunk(differences, refreshLimit) {
+		var free []string
 		if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-			return Refresh(ctx, transaction, assetIDs)
+			rows, err := transaction.Query(ctx, `
+				SELECT asset_id::text FROM carlina.assets WHERE asset_id = ANY($1::uuid[]) FOR NO KEY UPDATE SKIP LOCKED`, assetIDs)
+			if err != nil {
+				return fmt.Errorf("lock photos for their list: %w", err)
+			}
+			if free, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return fmt.Errorf("lock photos for their list: %w", err)
+			}
+			return Refresh(ctx, transaction, free)
 		}); err != nil {
 			return 0, err
+		}
+		// Somebody is changing the others, and may want one of the free ones next. So
+		// this holds nothing while it waits.
+		for _, assetID := range assetIDs {
+			if slices.Contains(free, assetID) {
+				continue
+			}
+			if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+				return Refresh(ctx, transaction, []string{assetID})
+			}); err != nil {
+				return 0, err
+			}
 		}
 	}
 	return len(differences), nil

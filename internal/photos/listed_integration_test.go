@@ -3,6 +3,7 @@
 package photos_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,59 @@ func TestAForgottenChangeIsFoundAndRepaired(t *testing.T) {
 	}
 }
 
+// waitForLock returns as soon as one transaction waits for another one. Every test has a
+// database of its own, so it is one of this test.
+func waitForLock(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatalf("nobody waits: %v", err)
+		}
+	}
+}
+
+// Somebody restores a photo, and then changes the one that is in its place. If the repair
+// held that one while it waits for the first, neither could go on.
+func TestRepairHoldsNothingWhileItWaits(t *testing.T) {
+	pool, gallery := openGallery(t)
+	for range 3 {
+		gallery.AddFolderPhoto(t, testsupport.Original{})
+	}
+	ids := listed(t, pool)
+	if _, err := pool.Exec(t.Context(), `DELETE FROM carlina.listed_photos`); err != nil {
+		t.Fatal(err)
+	}
+	change, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer change.Rollback(t.Context()) //nolint:errcheck
+	if err := photos.Refresh(t.Context(), change, ids[1:2]); err != nil {
+		t.Fatal(err)
+	}
+	repaired := make(chan error, 1)
+	go func() {
+		_, err := photos.Repair(t.Context(), pool)
+		repaired <- err
+	}()
+	waitForLock(t, pool)
+	if err := photos.Refresh(t.Context(), change, ids[:1]); err != nil {
+		t.Errorf("the change cannot go on: %v", err)
+	}
+	if err := change.Commit(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := <-repaired; err != nil {
+		t.Errorf("the repair: %v", err)
+	}
+	if now := listed(t, pool); !slices.Equal(now, ids) {
+		t.Errorf("listed %v, want %v", now, ids)
+	}
+}
+
 // Two changes of one photo at the same time must not lose each other.
 func TestTheSecondOfTwoChangesSeesTheFirst(t *testing.T) {
 	pool, gallery := openGallery(t)
@@ -93,11 +147,7 @@ func TestTheSecondOfTwoChangesSeesTheFirst(t *testing.T) {
 			return photos.Refresh(t.Context(), tx, []string{photo.AssetID})
 		})
 	}()
-	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
-		if err := pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted)`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-	}
+	waitForLock(t, pool)
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
