@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"math"
 	"os"
@@ -161,21 +162,28 @@ func TestDescribeFace(t *testing.T) {
 	}
 }
 
-func TestReadRGBPutsWhiteBehindTransparentParts(t *testing.T) {
+func TestReadRGB(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "picture.v")
-	if err := os.WriteFile(path, libvipsFile(2, 1, 4, []byte{10, 20, 30, 255, 10, 20, 30, 0}), 0o600); err != nil {
+	pixels := []byte{10, 20, 30, 40, 50, 60}
+	if err := os.WriteFile(path, libvipsFile(2, 1, 3, append(pixels, "<xml/>"...)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	picture, err := readRGB(path)
-	if err != nil || picture.width != 2 || picture.height != 1 || !bytes.Equal(picture.pixels, []byte{10, 20, 30, 255, 255, 255}) {
+	if err != nil || picture.Bounds() != image.Rect(0, 0, 2, 1) || !bytes.Equal(picture.pixels, pixels) ||
+		picture.At(1, 0) != (color.RGBA{R: 40, G: 50, B: 60, A: 255}) {
 		t.Errorf("picture = %v, %v", picture, err)
 	}
-	if err := os.WriteFile(path, libvipsFile(2, 2, 3, []byte{1, 2, 3}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readRGB(path); err == nil {
-		t.Error("a file without all its pixels was read")
+	for name, contents := range map[string][]byte{
+		"without all its pixels": libvipsFile(2, 2, 3, pixels),
+		"with transparency":      libvipsFile(1, 1, 4, pixels),
+	} {
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readRGB(path); err == nil {
+			t.Errorf("a file %s was read", name)
+		}
 	}
 }
 
@@ -299,7 +307,7 @@ func TestFacesAndPreviewsShareOneDecoding(t *testing.T) {
 			if err != nil || !searched {
 				t.Errorf("a photo without faces was not reported: %v", err)
 			}
-			if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, func(PreviewFile) error { return nil }); err != nil {
+			if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, balancedJPEG, func(PreviewFile) error { return nil }); err != nil {
 				t.Error(err)
 			}
 			if len(tools.calls) != 2 || !strings.Contains(tools.calls[0][1], "fail-on=error") || tools.calls[1][1] != tools.calls[0][5] {

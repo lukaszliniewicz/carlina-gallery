@@ -9,37 +9,43 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Files are the JPEGs of one table in the stores for previews. Whatever is no
+// Files are the pictures of one table in the stores for previews. Whatever is no
 // longer in the table is on the list carlina.preview_files_to_delete, and CleanUp
 // deletes it when it is due.
 type Files struct {
 	Table  string
 	ID     string // the column with the ID, which names the file
 	Folder string
+	// Ending is that of the name of the file of a row, in SQL.
+	Ending string
 }
 
-var files = Files{Table: "carlina.previews", ID: "preview_id", Folder: "previews"}
+var files = Files{
+	Table: "carlina.previews", ID: "preview_id", Folder: "previews", Ending: `CASE format WHEN 'jxl' THEN '.jxl' ELSE '.jpg' END`,
+}
 
 // fileKey is storage.PreviewObjectKey for a row of carlina.previews.
 var fileKey = files.Key()
 
 // Key is the name of the file of a row, in SQL.
-func (files Files) Key() string {
-	return `'` + files.Folder + `/' || left(` + files.ID + `::text, 2) || '/' || ` + files.ID + `::text || '.jpg'`
+func (files Files) Key() string { return files.key(files.Ending) }
+
+func (files Files) key(ending string) string {
+	return `'` + files.Folder + `/' || left(` + files.ID + `::text, 2) || '/' || ` + files.ID + `::text || ` + ending
 }
 
-// Reserve returns the IDs for new files. They are on the list of files to delete
-// until Keep takes them off, so nothing stays behind when the worker stops in
-// between.
-func (files Files) Reserve(ctx context.Context, pool *pgxpool.Pool, storeID string, count int) ([]string, error) {
+// Reserve returns the IDs for new files with an ending such as .jpg. They are on the
+// list of files to delete until Keep takes them off, so nothing stays behind when the
+// worker stops in between.
+func (files Files) Reserve(ctx context.Context, pool *pgxpool.Pool, storeID string, count int, ending string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
 		WITH new AS MATERIALIZED (
 			SELECT gen_random_uuid() AS `+files.ID+` FROM generate_series(1, $2::integer)
 		), listed AS (
 			INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
-			SELECT $1::uuid, `+files.Key()+`, statement_timestamp() + interval '1 day' FROM new
+			SELECT $1::uuid, `+files.key("$3::text")+`, statement_timestamp() + interval '1 day' FROM new
 		)
-		SELECT `+files.ID+`::text FROM new`, storeID, count)
+		SELECT `+files.ID+`::text FROM new`, storeID, count, ending)
 	if err != nil {
 		return nil, fmt.Errorf("reserve files in %s: %w", files.Folder, err)
 	}
@@ -51,11 +57,11 @@ func (files Files) Reserve(ctx context.Context, pool *pgxpool.Pool, storeID stri
 }
 
 // Keep takes files off the list that are about to get a row.
-func (files Files) Keep(ctx context.Context, transaction pgx.Tx, storeID string, ids []string) error {
+func (files Files) Keep(ctx context.Context, transaction pgx.Tx, storeID string, ids []string, ending string) error {
 	kept, err := transaction.Exec(ctx, `
 		DELETE FROM carlina.preview_files_to_delete
-		WHERE store_id = $1::uuid AND object_key IN (SELECT `+files.Key()+` FROM unnest($2::uuid[]) AS new (`+files.ID+`))`,
-		storeID, ids)
+		WHERE store_id = $1::uuid AND object_key IN (SELECT `+files.key("$3::text")+` FROM unnest($2::uuid[]) AS new (`+files.ID+`))`,
+		storeID, ids, ending)
 	if err != nil {
 		return fmt.Errorf("keep new files in %s: %w", files.Folder, err)
 	}
@@ -70,9 +76,9 @@ func (files Files) Keep(ctx context.Context, transaction pgx.Tx, storeID string,
 func (files Files) Remove(ctx context.Context, transaction pgx.Tx, condition string, arguments ...any) error {
 	_, err := transaction.Exec(ctx, `
 		WITH removed AS (
-			DELETE FROM `+files.Table+` WHERE `+condition+` RETURNING store_id, `+files.ID+`
+			DELETE FROM `+files.Table+` WHERE `+condition+` RETURNING store_id, `+files.Key()+` AS object_key
 		)
 		INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
-		SELECT store_id, `+files.Key()+`, statement_timestamp() + interval '7 days' FROM removed`, arguments...)
+		SELECT store_id, object_key, statement_timestamp() + interval '7 days' FROM removed`, arguments...)
 	return err
 }

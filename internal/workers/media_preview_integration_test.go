@@ -90,7 +90,7 @@ func (store countingStore) Open(ctx context.Context, key string, offset, length 
 }
 
 func (f *previewFixture) RenderPreviews(
-	ctx context.Context, source media.Original, sizes []media.PreviewSize, use func(media.PreviewFile) error,
+	ctx context.Context, source media.Original, sizes []media.PreviewSize, encoding media.PreviewEncoding, use func(media.PreviewFile) error,
 ) error {
 	if err := f.before(ctx); err != nil {
 		return err
@@ -99,7 +99,7 @@ func (f *previewFixture) RenderPreviews(
 		return err
 	}
 	for _, size := range sizes {
-		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: bytes.NewReader([]byte(size))}
+		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: strings.NewReader(string(size) + encoding.Format.Ending())}
 		if size == media.PreviewSmall {
 			file.Fingerprint = new(uint64(1 << 63))
 		}
@@ -264,11 +264,40 @@ func TestPreviewWorkerPublishesFiles(t *testing.T) {
 		}
 		content, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(file.ObjectKey)))
 		digest := sha256.Sum256(content)
-		if err != nil || string(content) != string(want) || file.SHA256 != hex.EncodeToString(digest[:]) || file.Bytes != int64(len(content)) {
+		if err != nil || string(content) != string(want)+".jpg" || file.SHA256 != hex.EncodeToString(digest[:]) || file.Bytes != int64(len(content)) {
 			t.Fatalf("file = %q, %+v, %v", content, file, err)
 		}
 	}
 	f.run(t, MediaSummary{})
+}
+
+func TestPreviewWorkerWritesTheChosenFormat(t *testing.T) {
+	f := newPreviewFixture(t)
+	before := f.photo(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	testsupport.Exec(t, f.pool, `INSERT INTO carlina.settings (topic, value) VALUES ('previews', '{"format": "jxl", "quality": "fine", "round": 1}')`)
+	waiting, read := f.photo(t), f.upload(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	for _, photo := range []testsupport.Photo{before, waiting, read} {
+		file, err := f.previews.Authorize(t.Context(), f.UserID, f.set(t, photo).Medium.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		format := media.PreviewJXL
+		if photo == before {
+			format = media.PreviewJPEG
+		}
+		content, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(file.ObjectKey)))
+		if err != nil || file.Format != format || filepath.Ext(file.ObjectKey) != format.Ending() || string(content) != "medium"+format.Ending() {
+			t.Errorf("file = %q, %+v, %v, want %s", content, file, err, format)
+		}
+	}
+	f.passTime(t, "30 days")
+	f.maintain(t)
+	if files := f.files(t); len(files) != 6 {
+		t.Errorf("files that belong to a photo were deleted: %v", files)
+	}
 }
 
 // An original may be on the other side of a slow network. It is opened once.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
@@ -67,11 +68,12 @@ type EmbeddingWorker struct {
 	repository embeddingRepository
 	provider   EmbeddingProvider
 	stores     map[string]storage.ObjectStore
+	converter  *media.Converter
 	options    EmbeddingOptions
 }
 
 func NewEmbedding(repository embeddingRepository, provider EmbeddingProvider, stores []storage.ObjectStore,
-	options EmbeddingOptions,
+	converter *media.Converter, options EmbeddingOptions,
 ) (*EmbeddingWorker, error) {
 	if repository == nil || provider == nil {
 		return nil, fmt.Errorf("embedding worker requires repository and provider dependencies")
@@ -98,7 +100,7 @@ func NewEmbedding(repository embeddingRepository, provider EmbeddingProvider, st
 	if len(storeMap) == 0 {
 		return nil, fmt.Errorf("embedding worker requires at least one object store")
 	}
-	return &EmbeddingWorker{repository: repository, provider: provider, stores: storeMap, options: options}, nil
+	return &EmbeddingWorker{repository: repository, provider: provider, stores: storeMap, converter: converter, options: options}, nil
 }
 
 // RunOnce sends some of the missing photos to every model in use, and follows up
@@ -228,7 +230,7 @@ func (worker *EmbeddingWorker) loadPicture(ctx context.Context, model search.Spa
 	if err != nil {
 		return nil, err
 	}
-	data, err := readPicture(ctx, worker.stores, picture, worker.options.MaximumBytes)
+	data, err := readPicture(ctx, worker.stores, worker.converter, picture, worker.options.MaximumBytes)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		if err := worker.repository.PictureLost(ctx, picture.ID); err != nil {
 			return nil, err
@@ -238,9 +240,11 @@ func (worker *EmbeddingWorker) loadPicture(ctx context.Context, model search.Spa
 	return data, err
 }
 
-// readPicture reads the file of a preview. The error is storage.ErrObjectNotFound if it
-// is gone, and otherwise an embeddingFailure.
-func readPicture(ctx context.Context, stores map[string]storage.ObjectStore, picture previews.File, maximum int64) ([]byte, error) {
+// readPicture reads a preview as a JPEG, whatever its file is. The error is
+// storage.ErrObjectNotFound if it is gone, and otherwise an embeddingFailure.
+func readPicture(
+	ctx context.Context, stores map[string]storage.ObjectStore, converter *media.Converter, picture previews.File, maximum int64,
+) ([]byte, error) {
 	if picture.Bytes < 1 || picture.Bytes > maximum {
 		return nil, &embeddingFailure{code: "embedding.input_size"}
 	}
@@ -265,7 +269,15 @@ func readPicture(ctx context.Context, stores map[string]storage.ObjectStore, pic
 		clear(data)
 		return nil, &embeddingFailure{code: "embedding.object_integrity"}
 	}
-	return data, nil
+	if picture.Format != media.PreviewJXL {
+		return data, nil
+	}
+	defer clear(data)
+	converted, err := converter.JPEG(ctx, picture.ID, func(context.Context) ([]byte, error) { return data, nil })
+	if err != nil {
+		return nil, &embeddingFailure{code: "embedding.object_conversion", again: true}
+	}
+	return converted, nil
 }
 
 func embeddingInputIntegrityValid(data []byte, expected string) bool {

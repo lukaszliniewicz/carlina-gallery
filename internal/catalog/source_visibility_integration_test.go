@@ -42,7 +42,7 @@ func TestBrowserCatalogRequiresLiveSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func assertCatalogSourceVisibility(t *testing.T, ctx context.Context, browser *B
 	if sourceVisible {
 		return
 	}
-	if _, err := browser.OpenPreview(ctx, fixture.UserID, fixture.SourcePreviewID); !errors.Is(err, ErrNotFound) {
+	if _, err := browser.OpenPreview(ctx, fixture.UserID, fixture.SourcePreviewID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenPreview(source after authority change) error = %v, want ErrNotFound", err)
 	}
 }

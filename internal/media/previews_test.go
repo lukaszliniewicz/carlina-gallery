@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
-	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -61,17 +61,22 @@ func TestPreviewMemoryLeavesRoomForDecoders(t *testing.T) {
 		{"RAW", imageformat.FormatDNG, 8192, 5464, 756 * mebibyte},
 		{"RAW with 24 megapixels", imageformat.FormatDNG, 6000, 4000, 417 * mebibyte},
 	} {
-		if got := PreviewMemory(test.format, test.width, test.height); got < test.measured || got > 2*test.measured {
+		if got := PreviewMemory(test.format, test.width, test.height, balancedJPEG); got < test.measured || got > 2*test.measured {
 			t.Errorf("%s: %d MiB, measured %d MiB", test.name, got/mebibyte, test.measured/mebibyte)
 		}
 	}
-	if got := PreviewMemory(imageformat.FormatDNG, 60000, 60000); got != 64*mebibyte+2<<30 {
+	jxl := PreviewEncoding{Format: PreviewJXL, Quality: QualityBalanced}
+	if got := PreviewMemory(imageformat.FormatJPEG, 2560, 1706, jxl); got < 183*mebibyte || got > 200*mebibyte {
+		t.Errorf("writing JPEG XL: %d MiB, measured 183 MiB", got/mebibyte)
+	}
+	if got := PreviewMemory(imageformat.FormatDNG, 60000, 60000, jxl); got != 64*mebibyte+2<<30 {
 		t.Errorf("largest need = %d", got)
 	}
 }
 
 // previewRunner takes the place of vips and of the program that makes several
-// pictures: it writes JPEGs of the asked sizes.
+// pictures: it writes grey pictures of the asked sizes, and the names of the others
+// into their files.
 type previewRunner struct {
 	calls [][]string
 	fail  error
@@ -89,22 +94,25 @@ func (runner *previewRunner) Run(_ context.Context, command string, arguments ..
 	if command != "test-pictures" {
 		wanted = wanted[:3]
 	}
+	var printed bytes.Buffer
 	for picture := range slices.Chunk(wanted, 3) {
 		longest, _, _ := strings.Cut(picture[2], ",")
-		edge, err := strconv.Atoi(longest)
+		width, err := strconv.Atoi(longest)
 		if err != nil {
 			return nil, err
 		}
-		var contents bytes.Buffer
-		if err := jpeg.Encode(&contents, image.NewGray(image.Rect(0, 0, edge, max(1, edge*2/3))), nil); err != nil {
-			return nil, err
-		}
+		height := max(1, width*2/3)
 		path, _, _ := strings.Cut(picture[1], "[")
-		if err := os.WriteFile(path, contents.Bytes(), 0o600); err != nil {
+		contents := []byte(filepath.Base(picture[1]))
+		if filepath.Ext(path) == ".v" {
+			contents = libvipsFile(width, height, 3, make([]byte, 3*width*height))
+		}
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
 			return nil, err
 		}
+		fmt.Fprintln(&printed, width, height)
 	}
-	return nil, nil
+	return printed.Bytes(), nil
 }
 
 func previewRenderer(t *testing.T, runner commandRunner) (*Renderer, string) {
@@ -131,23 +139,28 @@ func previewSource(contents []byte, width, height int, format imageformat.Format
 	}
 }
 
+var balancedJPEG = PreviewEncoding{Format: PreviewJPEG, Quality: QualityBalanced}
+
 func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 	t.Parallel()
 	runner := &previewRunner{}
 	renderer, root := previewRenderer(t, runner)
 	var got []PreviewFile
 	err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF),
-		[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, func(file PreviewFile) error {
+		[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, balancedJPEG, func(file PreviewFile) error {
+			if (file.Fingerprint != nil) != (file.Size == PreviewSmall) {
+				t.Errorf("%s: fingerprint = %v", file.Size, file.Fingerprint)
+			}
 			got = append(got, PreviewFile{Size: file.Size, Width: file.Width, Height: file.Height})
 			return nil
 		})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PreviewFile{
-		{Size: PreviewSmall, Width: 540, Height: 360},
-		{Size: PreviewMedium, Width: 768, Height: 512},
+	want := []PreviewFile{ // With the largest first, the program needs less memory.
 		{Size: PreviewLarge, Width: 2560, Height: 1706},
+		{Size: PreviewMedium, Width: 768, Height: 512},
+		{Size: PreviewSmall, Width: 540, Height: 360},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("previews = %+v, want %+v", got, want)
@@ -162,6 +175,53 @@ func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 		t.Errorf("the original was read again: %v", runner.calls[1])
 	}
 	assertEmptyDirectory(t, root)
+}
+
+func TestPreviewsAreWrittenAsChosen(t *testing.T) {
+	t.Parallel()
+	for _, format := range []PreviewFormat{PreviewJPEG, PreviewJXL} {
+		written := map[PreviewQuality][]string{}
+		for _, quality := range []PreviewQuality{QualityCompact, QualityBalanced, QualityFine} {
+			chosen := PreviewEncoding{format, quality}
+			if !chosen.Valid() {
+				t.Errorf("%v is not valid", chosen)
+			}
+			renderer, _ := previewRenderer(t, &previewRunner{})
+			err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatJPEG),
+				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, chosen, func(file PreviewFile) error {
+					name, err := io.ReadAll(file.Reader)
+					if want := string(file.Size) + format.Ending() + "["; !strings.HasPrefix(string(name), want) {
+						t.Errorf("%v: %s, want %s", chosen, name, want)
+					}
+					written[quality] = append(written[quality], string(name))
+					return err
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		compact, balanced, fine := written[QualityCompact], written[QualityBalanced], written[QualityFine]
+		if !slices.Equal(compact[1:], balanced[1:]) || compact[0] == balanced[0] || fine[0] == balanced[0] || fine[2] == balanced[2] {
+			t.Errorf("%s: compact %v, balanced %v, fine %v", format, compact, balanced, fine)
+		}
+	}
+	for _, unknown := range []PreviewEncoding{{}, {"webp", QualityFine}, {PreviewJPEG, "libjpeg-85"}} {
+		if unknown.Valid() {
+			t.Errorf("%v is valid", unknown)
+		}
+	}
+}
+
+func TestPictureSizes(t *testing.T) {
+	t.Parallel()
+	if got, err := pictureSizes([]byte("(process:7): a warning\n540 360\n540 360\n2560 1707\n"), 2); err != nil || got[0] != image.Pt(540, 360) || got[1] != image.Pt(2560, 1707) {
+		t.Errorf("sizes = %v, %v", got, err)
+	}
+	for _, printed := range []string{"", "540 360\n", "540 360\nwide\n"} {
+		if got, err := pictureSizes([]byte(printed), 2); err == nil {
+			t.Errorf("%q: sizes = %v", printed, got)
+		}
+	}
 }
 
 // A photo that is read for the first time is not copied again for its previews.
@@ -187,7 +247,7 @@ func TestInspectorHandsOverItsVerifiedCopy(t *testing.T) {
 			t.Errorf("original = %+v with %q, %v", original, contents, err)
 		}
 		copied = original.verified
-		if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, func(PreviewFile) error { return nil }); err != nil {
+		if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, balancedJPEG, func(PreviewFile) error { return nil }); err != nil {
 			t.Error(err)
 		}
 	}); err != nil {
@@ -214,7 +274,7 @@ func TestRenderPreviewsReportsFailuresWithoutDetails(t *testing.T) {
 	ignore := func(PreviewFile) error { return nil }
 
 	renderer, root := previewRenderer(t, &previewRunner{fail: errors.New("exit status 1")})
-	err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes, ignore)
+	err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes, balancedJPEG, ignore)
 	if code, message, retryable := ClassifyRenderError(err); code != "media.preview_encode" || !retryable || strings.Contains(message, "secret") {
 		t.Errorf("a broken photo: %s, %q, retryable %t", code, message, retryable)
 	}
@@ -227,13 +287,13 @@ func TestRenderPreviewsReportsFailuresWithoutDetails(t *testing.T) {
 	renderer, root = previewRenderer(t, runner)
 	changed := previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG)
 	changed.Reader = strings.NewReader("other")
-	if err := renderer.RenderPreviews(t.Context(), changed, sizes, ignore); err == nil || len(runner.calls) != 0 {
+	if err := renderer.RenderPreviews(t.Context(), changed, sizes, balancedJPEG, ignore); err == nil || len(runner.calls) != 0 {
 		t.Errorf("a changed original was used: %v", err)
 	}
 	assertEmptyDirectory(t, root)
 
 	full := errors.New("the store is full")
-	err = renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes,
+	err = renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes, balancedJPEG,
 		func(PreviewFile) error { return full })
 	if !errors.Is(err, full) {
 		t.Errorf("error = %v, want the error of the caller", err)

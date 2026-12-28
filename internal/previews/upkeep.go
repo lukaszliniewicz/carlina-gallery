@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -18,22 +19,53 @@ const (
 	jobBatch     = 1000
 )
 
-// backlog has the photos that lack a picture they should have. $1 is the current
-// round, $2 says whether every photo needs a large one.
+// backlog has the photos that lack a picture they should have, by the rule of missing.
+// The arguments are those of backlogArguments.
 var backlog = Backlog{Kind: JobKind, Key: "preview:", Priority: PriorityRest, Incomplete: `
 	SELECT asset.asset_id, asset.library_id, revision.blob_id,
 		revision.created_at AS revision_created_at, COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at
 	FROM carlina.assets AS asset
 	LEFT JOIN carlina.previews AS small
 	  ON small.revision_id = asset.current_revision_id AND small.size = 'small' AND small.made_with >= $1::integer
+	  AND (NOT $3::boolean OR (small.format, small.quality) = ($4::text, $5::text))
 	LEFT JOIN carlina.previews AS medium
 	  ON medium.revision_id = asset.current_revision_id AND medium.size = 'medium' AND medium.made_with >= $1::integer
+	  AND (NOT $3::boolean OR (medium.format, medium.quality) = ($4::text, $5::text))
 	LEFT JOIN carlina.previews AS large
 	  ON large.revision_id = asset.current_revision_id AND large.size = 'large'
 	JOIN carlina.asset_revisions AS revision
 	  ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id
 	WHERE asset.state = 'active' AND revision.state = 'ready'
-	  AND (small.size IS NULL OR medium.size IS NULL OR large.made_with < $1::integer OR ($2::boolean AND large.size IS NULL))`}
+	  AND (small.size IS NULL OR medium.size IS NULL OR large.made_with < $1::integer OR ($2::boolean AND large.size IS NULL)
+	    OR ($3::boolean AND (large.format, large.quality) <> ($4::text, $6::text)))`}
+
+func backlogArguments(chosen Settings) []any {
+	return []any{
+		chosen.Round, chosen.LargeInAdvance, chosen.RemakeOthers,
+		chosen.Format, chosen.For(media.PreviewSmall).Quality, chosen.Quality,
+	}
+}
+
+// countOthers returns how many active photos have a picture of another format or
+// quality than the chosen one that stays as it is.
+func countOthers(ctx context.Context, database interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, chosen Settings) (others int, err error) {
+	if chosen.RemakeOthers {
+		return 0, nil
+	}
+	err = database.QueryRow(ctx, `
+		SELECT count(DISTINCT preview.asset_id)
+		FROM carlina.previews AS preview
+		JOIN carlina.assets AS asset ON asset.asset_id = preview.asset_id AND asset.current_revision_id = preview.revision_id
+		WHERE asset.state = 'active' AND preview.made_with >= $1
+		  AND (preview.format, preview.quality) <> ($2::text, CASE preview.size WHEN 'large' THEN $3::text ELSE $4::text END)`,
+		chosen.Round, chosen.Format, chosen.Quality, chosen.For(media.PreviewSmall).Quality).Scan(&others)
+	if err != nil {
+		return 0, fmt.Errorf("count previews of another format or quality: %w", err)
+	}
+	return others, nil
+}
 
 // TopUp adds photos to a queue that is nearly empty. It reports whether there was
 // nothing to add because every photo has what it needs.
@@ -44,7 +76,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 	}
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		var assetIDs []string
-		if assetIDs, complete, err = backlog.Next(ctx, transaction, chosen.Round, chosen.LargeInAdvance); err != nil {
+		if assetIDs, complete, err = backlog.Next(ctx, transaction, backlogArguments(chosen)...); err != nil {
 			return err
 		}
 		_, err = Request(ctx, transaction, assetIDs, false, PriorityRest)
@@ -59,11 +91,15 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 // Status is what the settings page shows. The numbers count active photos of all
 // libraries.
 type Status struct {
+	media.PreviewEncoding
 	LargeInAdvance bool `json:"large_in_advance"`
 	// Waiting photos lack a picture that they should have, see Backlog.Count.
 	Waiting int `json:"waiting"`
 	// Failed photos stay as they are until RetryFailed or MakeAgain is called.
 	Failed int `json:"failed"`
+	// Others have pictures of another format or quality, which stay until Remake is
+	// called.
+	Others int `json:"others"`
 	// Photos is how many there are in all libraries.
 	Photos int `json:"photos"`
 }
@@ -73,8 +109,11 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	status := Status{LargeInAdvance: chosen.LargeInAdvance}
-	status.Waiting, status.Failed, err = backlog.Count(ctx, repository.pool, chosen.Round, chosen.LargeInAdvance)
+	status := Status{PreviewEncoding: chosen.PreviewEncoding, LargeInAdvance: chosen.LargeInAdvance}
+	status.Waiting, status.Failed, err = backlog.Count(ctx, repository.pool, backlogArguments(chosen)...)
+	if err == nil {
+		status.Others, err = countOthers(ctx, repository.pool, chosen)
+	}
 	if err == nil {
 		err = repository.pool.QueryRow(ctx, `SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL`).Scan(&status.Photos)
 	}

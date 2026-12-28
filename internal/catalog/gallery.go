@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
@@ -44,7 +45,7 @@ type Delivery struct {
 
 type GalleryService interface {
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
-	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
+	OpenPreview(ctx context.Context, userID, previewID string, jxl bool) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
 	PrepareDeepZoom(context.Context, string, string) (DeepZoomInfo, error)
 	ReclaimDeepZoomCache(context.Context, string, string) (DeepZoomReclaimResult, error)
@@ -60,9 +61,11 @@ type BrowserCatalog struct {
 	jobs     *jobs.Repository
 	previews *previews.Repository
 	stores   map[string]storage.ObjectStore
+	// converter is for browsers and programs that cannot read JPEG XL.
+	converter *media.Converter
 }
 
-func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*BrowserCatalog, error) {
+func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore, converter *media.Converter) (*BrowserCatalog, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("browser catalog requires a database pool")
 	}
@@ -83,7 +86,9 @@ func NewBrowserCatalog(pool *pgxpool.Pool, stores []storage.ObjectStore) (*Brows
 	if err != nil {
 		return nil, fmt.Errorf("prepare browser catalog jobs: %w", err)
 	}
-	return &BrowserCatalog{pool: pool, jobs: jobRepository, previews: previews.New(pool, jobRepository), stores: storeMap}, nil
+	return &BrowserCatalog{
+		pool: pool, jobs: jobRepository, previews: previews.New(pool, jobRepository), stores: storeMap, converter: converter,
+	}, nil
 }
 
 func (catalog *BrowserCatalog) OpenOriginal(ctx context.Context, userID, assetID string, requested ByteRange) (Delivery, error) {

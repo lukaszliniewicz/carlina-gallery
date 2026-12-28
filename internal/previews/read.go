@@ -66,6 +66,7 @@ func ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string)
 // File is a finished preview and where it lies.
 type File struct {
 	ID         string
+	Format     media.PreviewFormat
 	Width      int
 	Height     int
 	BackendKey string
@@ -81,12 +82,12 @@ func Find(ctx context.Context, database interface {
 }, revisionID string, size media.PreviewSize) (File, error) {
 	var file File
 	err := database.QueryRow(ctx, `
-		SELECT preview.preview_id::text, preview.width, preview.height,
+		SELECT preview.preview_id::text, preview.format, preview.width, preview.height,
 			store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
 		FROM carlina.previews AS preview
 		JOIN carlina.stores AS store ON store.store_id = preview.store_id
 		WHERE preview.revision_id = $1::uuid AND preview.size = $2`, revisionID, size).Scan(
-		&file.ID, &file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
+		&file.ID, &file.Format, &file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return File{}, ErrNotFound
 	}
@@ -106,7 +107,7 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 	// The joins are in the order in which PostgreSQL should go. With currentPhoto
 	// as one block, it would first put all photos of the gallery together.
 	err := repository.pool.QueryRow(ctx, `
-		SELECT preview.width, preview.height, store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
+		SELECT preview.format, preview.width, preview.height, store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
 		FROM carlina.previews AS preview
 		JOIN carlina.stores AS store ON store.store_id = preview.store_id AND store.state IN ('active', 'read_only')
 		JOIN carlina.library_memberships AS membership
@@ -118,7 +119,7 @@ func (repository *Repository) Authorize(ctx context.Context, userID, previewID s
 		JOIN carlina.blobs AS current_revision_blob
 		  ON current_revision_blob.blob_id = revision.blob_id AND current_revision_blob.library_id = revision.library_id
 		WHERE preview.preview_id = $1::uuid AND `+mayBeSeen, previewID, userID).Scan(
-		&file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
+		&file.Format, &file.Width, &file.Height, &file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return File{}, ErrNotFound
 	}

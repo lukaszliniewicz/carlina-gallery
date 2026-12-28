@@ -276,7 +276,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedObjectKey, managedSentinel)
 	assertSourceInputMaterializerSentinel(t, ctx, store, previewObjectKey, previewSentinel)
 
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func sourceInputMaterializerSentinelKeys(t *testing.T, ctx context.Context, pool
 		WHERE revision.revision_id=$1::uuid`, fixture.ManagedRevisionID).Scan(&managedKey); err != nil {
 		t.Fatal(err)
 	}
-	previewKey, err := storage.PreviewObjectKey(fixture.SourcePreviewID)
+	previewKey, err := storage.PreviewObjectKey(fixture.SourcePreviewID, ".jpg")
 	if err != nil {
 		t.Fatal(err)
 	}

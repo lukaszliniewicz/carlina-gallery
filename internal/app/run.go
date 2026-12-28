@@ -28,6 +28,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -48,6 +49,10 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
+
+// convertedPreviewBytes is the memory for JPEGs of previews that are JPEG XL: about 80
+// large ones, or 1,200 for a grid.
+const convertedPreviewBytes = 64 << 20
 
 // Run starts galleryd and blocks until the context is cancelled or the HTTP
 // server fails. Cancellation triggers a bounded graceful shutdown.
@@ -157,7 +162,8 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		tagsService = tagsRepository
 		albumChanges = albums.NewRepository(pool)
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
-		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores)
+		converter := media.NewConverter(convertedPreviewBytes)
+		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores, converter)
 		if catalogErr != nil {
 			return fmt.Errorf("prepare browser catalog: %w", catalogErr)
 		}
@@ -230,7 +236,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		photoChanges = changes
 		changeLog = changelist.New(pool)
 		describing = queue.New(pool, lists, changes)
-		describer = workers.NewDescribing(describing, aiSettings, previewRepository, previewStore, logger)
+		describer = workers.NewDescribing(describing, aiSettings, previewRepository, previewStore, converter, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)

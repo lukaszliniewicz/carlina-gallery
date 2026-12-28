@@ -153,7 +153,7 @@ func workPicture(ctx context.Context, dependencies Dependencies, userID string, 
 	if size == media.PreviewLarge {
 		preview = task.Photo.Previews.Large
 	}
-	delivery, err := dependencies.Gallery.OpenPreview(ctx, userID, preview.ID)
+	delivery, err := dependencies.Gallery.OpenPreview(ctx, userID, preview.ID, false)
 	if err != nil {
 		return nil, err
 	}

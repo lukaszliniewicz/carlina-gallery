@@ -84,10 +84,14 @@ func (worker *MediaWorker) searchPhoto(ctx context.Context, lease jobs.Lease, wo
 	}
 	err = storage.ErrObjectNotFound
 	if store, exists := worker.stores[work.Preview.BackendKey]; exists {
+		format := imageformat.FormatJPEG
+		if work.Preview.Format == media.PreviewJXL {
+			format = imageformat.FormatJXL
+		}
 		err = worker.withPicture(ctx, store, work.Preview.ObjectKey, media.Original{
-			SHA256: work.Preview.SHA256, Bytes: work.Preview.Bytes, Format: imageformat.FormatJPEG,
+			SHA256: work.Preview.SHA256, Bytes: work.Preview.Bytes, Format: format,
 			Width: work.Preview.Width, Height: work.Preview.Height,
-		}, search)
+		}, media.PreviewEncoding{}, search)
 		for index := range found { // The size counts in pixels of the original.
 			found[index].Pixels = int(math.Round(float64(found[index].Pixels) * float64(work.Source.Width) / float64(work.Preview.Width)))
 		}

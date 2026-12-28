@@ -5,7 +5,7 @@
   import { t } from './text';
 
   /** `waiting` counts the photos that lack a picture, `failed` those whose file cannot be read. */
-  type Status = { large_in_advance: boolean; waiting: number; failed: number };
+  type Status = { format: string; quality: string; large_in_advance: boolean; waiting: number; failed: number };
 
   let { auth }: { auth: AuthenticatedSession } = $props();
 
@@ -29,7 +29,7 @@
       <label class="choice">
         <input
           type="checkbox" bind:checked={inAdvance}
-          onchange={() => change('PUT', '', t.previewSettings.problem, { large_in_advance: inAdvance })}
+          onchange={() => change('PUT', '', t.previewSettings.problem, { format: status?.format, quality: status?.quality, large_in_advance: inAdvance })}
         />
         <span>
           <strong>{t.previewSettings.inAdvance}</strong>

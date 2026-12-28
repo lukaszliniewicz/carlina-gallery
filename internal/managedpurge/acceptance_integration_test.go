@@ -67,8 +67,8 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 	// does not shortcut the frozen whole-plan fence or leave later originals.
 	f := newPurgeFixture(t, ctx, pool, 64)
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with)
-		SELECT gen_random_uuid(), asset.library_id, asset.asset_id, asset.current_revision_id, library.original_store_id, size, 24, 16, 100, repeat('a', 64), 1
+		INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, format, quality)
+		SELECT gen_random_uuid(), asset.library_id, asset.asset_id, asset.current_revision_id, library.original_store_id, size, 24, 16, 100, repeat('a', 64), 1, 'jpeg', 'balanced'
 		FROM carlina.assets AS asset JOIN carlina.libraries AS library USING (library_id), unnest(ARRAY['small', 'medium']) AS size
 		WHERE asset.asset_id = $1::uuid`, f.asset); err != nil {
 		t.Fatal(err)

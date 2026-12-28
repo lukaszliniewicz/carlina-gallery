@@ -33,7 +33,7 @@ func TestAnOriginalWithAPlaceIsOnlyForThoseWhoMayKnowIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -30,7 +31,8 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	testsupport.PicturesProgram(t)
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, media.NewConverter(1000))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,16 +43,16 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 		return testsupport.Original{ObjectKey: fmt.Sprintf("originals/%d.jpg", added), SHA256: fmt.Sprintf("%064x", added), Bytes: 128, Width: 60, Height: 40}
 	}
 	// file adds a finished preview with its file.
-	file := func(owner *testsupport.Gallery, photo testsupport.Photo, size string) string {
+	fileAs := func(format media.PreviewFormat, owner *testsupport.Gallery, photo testsupport.Photo, size string) string {
 		t.Helper()
 		var id string
 		if err := pool.QueryRow(ctx, `
-			INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with)
-			VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 60, 40, $6, repeat('a', 64), 1)
-			RETURNING preview_id::text`, owner.LibraryID, photo.AssetID, photo.RevisionID, gallery.StoreID, size, len(size)).Scan(&id); err != nil {
+			INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, format, quality)
+			VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 60, 40, $6, repeat('a', 64), 1, $7, 'balanced')
+			RETURNING preview_id::text`, owner.LibraryID, photo.AssetID, photo.RevisionID, gallery.StoreID, size, len(size), format).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		key, err := storage.PreviewObjectKey(id)
+		key, err := storage.PreviewObjectKey(id, format.Ending())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,6 +64,10 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 			t.Fatal(err)
 		}
 		return id
+	}
+	file := func(owner *testsupport.Gallery, photo testsupport.Photo, size string) string {
+		t.Helper()
+		return fileAs(media.PreviewJPEG, owner, photo, size)
 	}
 	finished, fresh, failed, folder := gallery.AddPhoto(t, original()), gallery.AddPhoto(t, original()), gallery.AddPhoto(t, original()), gallery.AddFolderPhoto(t, original())
 	small, medium := file(gallery, finished, "small"), file(gallery, finished, "medium")
@@ -106,34 +112,52 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 		t.Fatalf("%d jobs for a large preview, want 1", got)
 	}
 
-	delivery, err := browser.OpenPreview(ctx, gallery.UserID, medium)
-	if err != nil {
-		t.Fatal(err)
+	jxl := fileAs(media.PreviewJXL, gallery, finished, "large")
+	digests := map[string]bool{}
+	for _, test := range []struct {
+		id        string
+		readsJXL  bool
+		content   string
+		mediaType string
+	}{
+		{medium, false, "medium", "image/jpeg"},
+		{medium, true, "medium", "image/jpeg"},
+		{jxl, true, "large", "image/jxl"},
+		{jxl, false, "a JPEG of large", "image/jpeg"},
+	} {
+		delivery, err := browser.OpenPreview(ctx, gallery.UserID, test.id, test.readsJXL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(delivery.Reader)
+		delivery.Reader.Close() //nolint:errcheck
+		if err != nil || string(content) != test.content || delivery.Length != int64(len(test.content)) || delivery.MediaType != test.mediaType {
+			t.Fatalf("preview = %q, %+v, %v, want %+v", content, delivery, err, test)
+		}
+		digests[delivery.SHA256] = true
 	}
-	content, err := io.ReadAll(delivery.Reader)
-	delivery.Reader.Close() //nolint:errcheck
-	if err != nil || string(content) != "medium" || delivery.Length != 6 || delivery.MediaType != "image/jpeg" {
-		t.Fatalf("preview = %q, %+v, %v", content, delivery, err)
+	if len(digests) != 2 { // The files have the same one in this test.
+		t.Fatalf("digests = %v, want another one for the JPEG", digests)
 	}
-	if delivery, err := browser.OpenPreview(ctx, gallery.UserID, trashedPreview); err != nil {
+	if delivery, err := browser.OpenPreview(ctx, gallery.UserID, trashedPreview, false); err != nil {
 		t.Errorf("preview in the trash: %v", err)
 	} else {
 		delivery.Reader.Close() //nolint:errcheck
 	}
 	for name, id := range map[string]string{"foreign": foreignPreview, "withdrawn": folderSmall, "unknown": finished.AssetID, "not an ID": "small"} {
-		if _, err := browser.OpenPreview(ctx, gallery.UserID, id); !errors.Is(err, ErrNotFound) {
+		if _, err := browser.OpenPreview(ctx, gallery.UserID, id, false); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s preview: %v", name, err)
 		}
 	}
 
-	key, _ := storage.PreviewObjectKey(small)
+	key, _ := storage.PreviewObjectKey(small, ".jpg")
 	if err := store.Delete(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := browser.OpenPreview(ctx, gallery.UserID, small); !errors.Is(err, storage.ErrObjectNotFound) {
+	if _, err := browser.OpenPreview(ctx, gallery.UserID, small, false); !errors.Is(err, storage.ErrObjectNotFound) {
 		t.Fatalf("preview without a file: %v", err)
 	}
-	if _, err := browser.OpenPreview(ctx, gallery.UserID, small); !errors.Is(err, ErrNotFound) {
+	if _, err := browser.OpenPreview(ctx, gallery.UserID, small, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second time: %v", err)
 	}
 	if got := jobs(previews.PriorityOpen, true); got != 1 {

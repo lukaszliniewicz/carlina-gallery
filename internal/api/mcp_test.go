@@ -27,6 +27,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -82,7 +83,7 @@ func (*wholeGallery) RequestPreviews(_ context.Context, _ string, ids []string, 
 	return photos, nil
 }
 
-func (*wholeGallery) OpenPreview(_ context.Context, _, id string) (catalog.Delivery, error) {
+func (*wholeGallery) OpenPreview(_ context.Context, _, id string, _ bool) (catalog.Delivery, error) {
 	picture := testPicture(80, 60)
 	if id == "l" {
 		picture = testPicture(400, 300)
@@ -93,7 +94,7 @@ func (*wholeGallery) OpenPreview(_ context.Context, _, id string) (catalog.Deliv
 func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	person := programStub(identity.SystemRoleAdmin, scopes...)
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
-	pictures := &stubPreviews{status: previews.Status{Photos: 9}}
+	pictures := &stubPreviews{status: previews.Status{PreviewEncoding: media.PreviewEncoding{Format: media.PreviewJPEG, Quality: media.QualityBalanced}, Photos: 9}}
 	return Dependencies{
 		MapSettings: &stubMapSettings{chosen: mapsettings.Map{StyleURL: "https://maps.example.com/style.json?key=secret-key"}}, FaceSettings: &stubFaces{}, PreviewSettings: pictures,
 		NextcloudSettings: &stubNextcloudSettings{server: nextcloudsettings.Server{URL: "https://photos.example.com/cloud"}}, LibrarySearch: &stubLibrarySearch{}, TimeZones: stubTimeZones{},
@@ -350,7 +351,7 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 		"check_setup": {func() ([]mcp.Content, error) { return checkSetup(visit, struct{}{}) }},
 		"change_settings": {
 			func() ([]mcp.Content, error) {
-				return changeSettings(visit, settingsInput{Nextcloud: new("https://cloud.example.com"), Expected: new(3), RescanMinutes: new(30), LargeInAdvance: new(true),
+				return changeSettings(visit, settingsInput{Nextcloud: new("https://cloud.example.com"), Expected: new(3), RescanMinutes: new(30), PreviewFormat: "jxl", LargeInAdvance: new(true),
 					Faces: new(true), MapStyle: new(""), SearchModel: "space", CheckService: "model-1", Again: "failed_previews"})
 			},
 			func() ([]mcp.Content, error) { return changeSettings(visit, settingsInput{Again: "all_previews"}) },

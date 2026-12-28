@@ -91,7 +91,7 @@ func newDescribingFixture(t *testing.T) *describingFixture {
 
 // start is what happens when the gallery starts again.
 func (f *describingFixture) start() {
-	f.worker = NewDescribing(f.entries, f, f.previews, f.store, slog.New(slog.NewTextHandler(&f.log, nil)))
+	f.worker = NewDescribing(f.entries, f, f.previews, f.store, nil, slog.New(slog.NewTextHandler(&f.log, nil)))
 }
 
 func (f *describingFixture) must(err error) {

@@ -71,8 +71,8 @@ func ClassifyRenderError(err error) (code, message string, retryable bool) {
 	return "media.preview_failed", "preview generation failed", true
 }
 
-// Renderer makes the previews and the deep zoom of a photo: JPEGs in sRGB, without
-// metadata, and never larger than the photo.
+// Renderer makes the previews and the deep zoom of a photo: pictures in sRGB, without
+// other metadata, and never larger than the photo.
 type Renderer struct {
 	options        RendererOptions
 	runner         commandRunner

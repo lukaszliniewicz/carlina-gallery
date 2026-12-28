@@ -12,10 +12,12 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // embeddingStub stands for the repository and the provider. It notes what the
@@ -136,7 +138,7 @@ func newEmbeddingStub(t *testing.T) (*EmbeddingWorker, *embeddingStub) {
 		models: []search.Space{{ID: "model"}}, photos: []search.Photo{{AssetID: "1"}},
 		picture: previews.File{ID: "preview", BackendKey: store.BackendKey(), ObjectKey: key, Bytes: int64(len(data)), SHA256: hex.EncodeToString(digest[:])},
 	}
-	worker, err := NewEmbedding(stub, stub, []storage.ObjectStore{store}, EmbeddingOptions{})
+	worker, err := NewEmbedding(stub, stub, []storage.ObjectStore{store}, nil, EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +161,18 @@ func TestAPictureIsSentAfterACheckAndForgotten(t *testing.T) {
 	stub.run(t, worker, EmbeddingSummary{Embedded: 1}, "open 1", "authorize", "send", "store")
 	if len(stub.sent) != 1 || strings.Trim(string(stub.sent[0]), "\x00") != "" {
 		t.Errorf("the picture stays in memory: %q", stub.sent)
+	}
+}
+
+func TestModelsGetAJPEGOfAJPEGXL(t *testing.T) {
+	testsupport.PicturesProgram(t)
+	worker, stub := newEmbeddingStub(t)
+	for format, want := range map[media.PreviewFormat]string{media.PreviewJPEG: "a preview", media.PreviewJXL: "a JPEG of a preview"} {
+		stub.picture.Format = format
+		data, err := readPicture(t.Context(), worker.stores, media.NewConverter(0), stub.picture, 1000)
+		if err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v, want %q", format, data, err, want)
+		}
 	}
 }
 

@@ -232,9 +232,9 @@ WHERE n % 3 = 0;
 INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point, release_policy)
 SELECT revision_id, asset_id, library_id, 'exif', source_revision, point, 'exact' FROM carlina.asset_revision_location_facts JOIN library USING (library_id);
 
-INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with)
+INSERT INTO carlina.previews (preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, format, quality)
 SELECT pg_temp.id(size, n), library_id, asset_id, revision_id, previews, size,
-    CASE WHEN n % 4 = 0 THEN edge * 3 / 4 ELSE edge END, CASE WHEN n % 4 = 0 THEN edge ELSE edge * 3 / 4 END, edge * 40, pg_temp.hash(-n), 1
+    CASE WHEN n % 4 = 0 THEN edge * 3 / 4 ELSE edge END, CASE WHEN n % 4 = 0 THEN edge ELSE edge * 3 / 4 END, edge * 40, pg_temp.hash(-n), 1, 'jpeg', 'balanced'
 FROM photo, store, (VALUES ('small', 384), ('medium', 768), ('large', 2560)) AS pictures (size, edge)
 WHERE size <> 'large' OR n % 5 = 0;
 
