@@ -265,7 +265,7 @@ test('every page of the settings opens, and the way back leads to the photos', a
   await expect(list).toBeVisible();
   const addresses = await list.getByRole('link').evaluateAll((links) => links.map((link) => new URL(link.href).pathname));
   expect(addresses).toContain('/settings/account');
-  expect(addresses).toContain('/settings/people');
+  expect(addresses).toContain('/settings/accounts');
   for (const address of addresses) {
     // Nothing is wrong with a page as long as it waits for an answer.
     await page.goto(address, { waitUntil: 'networkidle' });

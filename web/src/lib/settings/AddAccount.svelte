@@ -58,11 +58,11 @@
         },
         auth.csrf_token
       );
-      onadded(await giveAccess(person.id).then(() => t.people.added(name.trim()), () => t.people.addedOnly(name.trim())));
+      onadded(await giveAccess(person.id).then(() => t.accounts.added(name.trim()), () => t.accounts.addedOnly(name.trim())));
     } catch (error) {
       const code = error instanceof APIError ? error.code : '';
       problem =
-        code === 'identity_conflict' ? t.people.usernameTaken : code === 'invalid_identity_input' ? t.welcome.invalidAccount : t.people.addProblem;
+        code === 'identity_conflict' ? t.accounts.usernameTaken : code === 'invalid_identity_input' ? t.welcome.invalidAccount : t.accounts.addProblem;
     } finally {
       busy = false;
     }
@@ -70,13 +70,13 @@
 </script>
 
 <form class="settings-card settings-form" onsubmit={submit} aria-labelledby="add-person">
-  <h2 id="add-person">{t.people.add}</h2>
+  <h2 id="add-person">{t.accounts.add}</h2>
   <div class="field">
-    <label for="person-name">{t.people.name}</label>
+    <label for="person-name">{t.accounts.name}</label>
     <input id="person-name" bind:value={name} required maxlength="200" autocomplete="off" />
   </div>
   <div class="field">
-    <label for="person-username">{t.people.username}</label>
+    <label for="person-username">{t.accounts.username}</label>
     <input
       id="person-username" bind:value={username} required minlength="3" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"
       title={t.welcome.usernameHelp} autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="person-username-help"
@@ -84,20 +84,20 @@
     <small id="person-username-help">{t.welcome.usernameHelp}</small>
   </div>
   <div class="field">
-    <label for="person-password">{t.people.firstPassword}</label>
+    <label for="person-password">{t.accounts.firstPassword}</label>
     <input
       id="person-password" type="password" bind:value={password} required minlength="12" maxlength="1024"
       autocomplete="new-password" aria-describedby="person-password-help"
     />
-    <small id="person-password-help">{t.people.firstPasswordHelp}</small>
+    <small id="person-password-help">{t.accounts.firstPasswordHelp}</small>
   </div>
   <div class="field">
-    <label for="person-email">{t.people.email}</label>
+    <label for="person-email">{t.accounts.email}</label>
     <input id="person-email" type="email" bind:value={email} maxlength="320" autocomplete="off" />
   </div>
   {#each offered as library (library.library_id)}
     <div class="field">
-      <label for="access-{library.library_id}">{t.people.access(library.name)}</label>
+      <label for="access-{library.library_id}">{t.accounts.access(library.name)}</label>
       <select
         id="access-{library.library_id}" value={access[library.library_id] ?? usual}
         onchange={(event) => (access[library.library_id] = event.currentTarget.value as Membership['role'])}
@@ -113,11 +113,11 @@
   </label>
   <label class="choice">
     <input type="checkbox" bind:checked={administrator} />
-    <span><strong>{t.people.administrator}</strong><small>{t.people.administratorHelp}</small></span>
+    <span><strong>{t.accounts.administrator}</strong><small>{t.accounts.administratorHelp}</small></span>
   </label>
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   <div class="actions">
-    <button class="primary-action" type="submit" disabled={busy}>{busy ? t.people.adding : t.people.add}</button>
+    <button class="primary-action" type="submit" disabled={busy}>{busy ? t.accounts.adding : t.accounts.add}</button>
     <button class="quiet-action" type="button" disabled={busy} onclick={oncancel}>{t.common.cancel}</button>
   </div>
 </form>

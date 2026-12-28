@@ -112,7 +112,7 @@ describe('opening the gallery', () => {
   });
 
   it('lets an administrator without a library into the settings, and nobody else', async () => {
-    window.history.replaceState({}, '', '/settings/people');
+    window.history.replaceState({}, '', '/settings/accounts');
     open({ session: session({ memberships: [] }) });
     expect(await screen.findByText('A settings page')).toBeTruthy();
     cleanup();

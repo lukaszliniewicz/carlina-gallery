@@ -190,7 +190,7 @@ export const en = {
     library: 'Library',
     tags: 'Tags',
     descriptions: 'Descriptions',
-    people: 'People',
+    accounts: 'Accounts',
     ai: 'AI providers',
     nextcloud: 'Nextcloud',
     map: 'Map',
@@ -420,7 +420,7 @@ export const en = {
     ignoreOf: (tag: string) => `Ignore ${tag}`
   },
 
-  people: {
+  accounts: {
     saved: (person: string) => `Saved. This is what ${person} may do from now on.`,
     add: 'Add a person',
     name: 'Name',

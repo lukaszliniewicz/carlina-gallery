@@ -186,7 +186,7 @@ export const pl: Text = {
     library: 'Biblioteka',
     tags: 'Tagi',
     descriptions: 'Opisy',
-    people: 'Osoby',
+    accounts: 'Konta',
     ai: 'Dostawcy AI',
     nextcloud: 'Nextcloud',
     map: 'Mapa',
@@ -415,7 +415,7 @@ export const pl: Text = {
     ignoreOf: (tag) => `Pomiń: ${tag}`
   },
 
-  people: {
+  accounts: {
     saved: (person) => `Zapisano. ${person} ma odtąd takie uprawnienia.`,
     add: 'Dodaj osobę',
     name: 'Imię',

@@ -18,7 +18,7 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
     ...(changes ? [page('descriptions', t.settings.descriptions)] : []),
     ...(administrator
       ? [
-          page('people', t.settings.people, true),
+          page('accounts', t.settings.accounts, true),
           page('ai', t.settings.ai),
           page('nextcloud', t.settings.nextcloud),
           page('map', t.settings.map),
