@@ -26,6 +26,7 @@ const aloneSQL = `(
 	AND (SELECT count(*) = 1 AND NOT bool_or(member.confirmed) FROM (
 		SELECT confirmed FROM carlina.person_faces WHERE person_id = person.person_id LIMIT 2) AS member)
 	AND NOT EXISTS (SELECT FROM carlina.faces_taken_away AS taken WHERE taken.person_id = person.person_id)
+	AND NOT EXISTS (SELECT FROM carlina.people_joined AS joined WHERE joined.person_id = person.person_id)
 	AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.different AND person.person_id IN (pair.one, pair.other)))`
 
 // exemplarsSQL says how many exemplars of a model somebody has, and whether these are

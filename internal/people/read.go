@@ -191,7 +191,8 @@ func (repository *Repository) Others(ctx context.Context, userID, which, after s
 	return page, err
 }
 
-// Person returns one person or group.
+// Person returns one person or group. The ID can be that of somebody who was joined
+// into them.
 func (repository *Repository) Person(ctx context.Context, userID, id string) (person Group, err error) {
 	err = repository.read(ctx, userID, func(reader reader) error {
 		person, err = reader.person(ctx, id)
@@ -207,13 +208,14 @@ func (repository *Repository) Unsure(ctx context.Context, userID, id string, lim
 	}
 	faces := []photolist.Face{}
 	err := repository.read(ctx, userID, func(reader reader) error {
-		if _, err := reader.person(ctx, id); err != nil {
+		person, err := reader.person(ctx, id)
+		if err != nil {
 			return err
 		}
 		rows, _ := reader.Query(ctx, `
 			SELECT `+photolist.FaceSQL+` FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id)
 			WHERE member.person_id = $1::uuid AND member.origin_id = ANY($2::uuid[]) AND NOT member.confirmed
-			ORDER BY member.likeness, member.face_id LIMIT $3`, id, reader.origins, limit)
+			ORDER BY member.likeness, member.face_id LIMIT $3`, person.ID, reader.origins, limit)
 		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[photolist.Face])
 		faces = append(faces, found...)
 		return err
@@ -244,6 +246,10 @@ func (repository *Repository) Picture(ctx context.Context, userID, faceID string
 func (reader reader) person(ctx context.Context, id string) (Group, error) {
 	if !isID(id) {
 		return Group{}, photolist.ErrNotFound
+	}
+	id, err := photolist.PersonNow(ctx, reader, id)
+	if err != nil {
+		return Group{}, err
 	}
 	groups, err := reader.groups(ctx, "person_id = $3::uuid", "TRUE", id)
 	if err != nil {

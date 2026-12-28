@@ -34,6 +34,14 @@ const FaceSQL = `face.face_id::text, member.asset_id::text, '/api/v1/faces/' || 
 // photo of them, see internal/people.
 const VisiblePersonSQL = `(person.name <> '' OR membership.role <> 'viewer')`
 
+// PersonNow returns the ID of the person into whom somebody was joined, or the same one
+// if they were not.
+func PersonNow(ctx context.Context, transaction pgx.Tx, id string) (now string, err error) {
+	err = transaction.QueryRow(ctx, `
+		SELECT COALESCE((SELECT person_id FROM carlina.people_joined WHERE gone_id = $1::uuid), $1::uuid)::text`, id).Scan(&now)
+	return now, err
+}
+
 // PhotoFace is a face in the details of a photo.
 type PhotoFace struct {
 	Face   Face       `json:"face"`
@@ -84,34 +92,38 @@ func withPerson(given fields) (condition, error) {
 }
 
 func (search *search) person(ctx context.Context, id string) (string, error) {
-	if _, err := search.personName(ctx, id); errors.Is(err, ErrNotFound) {
+	now, _, err := search.personNow(ctx, id)
+	if errors.Is(err, ErrNotFound) {
 		return search.gone("person", id), nil
 	} else if err != nil {
 		return "", err
 	}
-	return exists("person_faces AS member", "member.asset_id = photo.asset_id AND member.person_id = "+search.argument(id)+"::uuid"), nil
+	return exists("person_faces AS member", "member.asset_id = photo.asset_id AND member.person_id = "+search.argument(now)+"::uuid"), nil
 }
 
 // seenFaceSQL is about "person", with the IDs of all origins of whoever asks.
 const seenFaceSQL = `EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.person_id = person.person_id AND member.origin_id = ANY(%s::uuid[]))`
 
-// personName returns the name of somebody, which can be empty, or ErrNotFound if this
-// person does not see them.
-func (search *search) personName(ctx context.Context, id string) (name string, err error) {
+// personNow returns the ID and the name of whoever has an ID now, or ErrNotFound if this
+// person does not see them. The name can be empty.
+func (search *search) personNow(ctx context.Context, id string) (now, name string, err error) {
+	if now, err = PersonNow(ctx, search.transaction, id); err != nil {
+		return "", "", err
+	}
 	err = search.transaction.QueryRow(ctx, `
 		SELECT person.name FROM carlina.people AS person
 		JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
 		WHERE person.person_id = $1::uuid AND `+VisiblePersonSQL+` AND `+fmt.Sprintf(seenFaceSQL, "$3"),
-		id, search.userID, search.originIDs(anyOrigin)).Scan(&name)
+		now, search.userID, search.originIDs(anyOrigin)).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
-	return name, err
+	return now, name, err
 }
 
 // personLabel is the name as suggestions have it.
 func (search *search) personLabel(ctx context.Context, id string) (string, error) {
-	name, err := search.personName(ctx, id)
+	id, name, err := search.personNow(ctx, id)
 	if err != nil || name == "" {
 		return "", err
 	}

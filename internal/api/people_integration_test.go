@@ -3,8 +3,11 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -93,4 +96,39 @@ func TestAProgramGivesNames(t *testing.T) {
 	says("undo_change", map[string]any{"change": step}, "This has been taken back.")
 	says("look_up", map[string]any{"kind": "person"}, `{"found":[]}`)
 	says("undo_change", map[string]any{"change": step}, "it has been changed or taken back since")
+}
+
+// The album belongs to somebody else than whoever joins the two, so nobody changes it.
+func TestAnAlbumOfSomebodyWhoIsJoinedKeepsItsPhotos(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeView)
+	group, anna := gallery.AddPerson(t, ""), gallery.AddPerson(t, "Anna")
+	gallery.AddFace(t, gallery.own, group, 0.25)
+	gallery.AddFace(t, gallery.inFolder, anna, 0.25)
+	ask := func(method, address, body, wanted string) string {
+		t.Helper()
+		response := gallery.send("", method, address, body)
+		found := regexp.MustCompile(wanted).FindStringSubmatch(response.Body.String())
+		if response.Code >= http.StatusBadRequest || found == nil {
+			t.Fatalf("%s: %d %s, want %s", address, response.Code, response.Body, wanted)
+		}
+		return found[len(found)-1]
+	}
+	album := ask(http.MethodPost, "/api/v1/albums", `{"name":"Her","selection":{"person":"`+group+`"}}`, `"id":"([^"]+)"`)
+	// expect is about the photos of the album and of the ID, and about whom the page shows.
+	expect := func(photos int, person string) {
+		t.Helper()
+		for _, selection := range []string{`{"album":"` + album + `"}`, `{"person":"` + group + `"}`} {
+			var page struct{ Photos []struct{ Name string } }
+			response := gallery.send("", http.MethodGet, "/api/v1/photos?selection="+url.QueryEscape(selection), "")
+			if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Photos) != photos {
+				t.Errorf("%s has %d photos, want %d: %s", selection, len(page.Photos), photos, response.Body)
+			}
+		}
+		ask(http.MethodGet, "/api/v1/people/"+group, "", `^\{"id":"`+person+`"`)
+	}
+	expect(1, group)
+	undo := ask(http.MethodPost, "/api/v1/people/"+group+"/join", `{"person":"`+anna+`"}`, `"undo":"([^"]+)"`)
+	expect(2, anna)
+	ask(http.MethodPost, "/api/v1/people/undo/"+undo, "", "")
+	expect(1, group)
 }
