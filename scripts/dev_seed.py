@@ -24,6 +24,13 @@ from urllib.parse import urlencode
 from dev import Client, DevError, Scope
 
 FIXTURE_COUNT = 12
+# A folder of the server for everybody who wants to try one. Nothing is imported from it by itself.
+FAMILY = (
+    "Holidays/Hel/beach.png",
+    "Holidays/mountains.png",
+    "Work/office.png",
+    "Work/Party/cake.png",
+)
 
 
 def fixture_png(index: int) -> bytes:
@@ -69,6 +76,10 @@ def seed(scope: Scope) -> None:
         else:
             library = session["memberships"][0]["library_id"]
         client.request("/api/v1/onboarding/ai/skip", {})
+        for index, name in enumerate(FAMILY):
+            photo = scope.directory / "photos" / "Family" / name
+            photo.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            photo.write_bytes(fixture_png(FIXTURE_COUNT + index))
         destinations = client.request("/api/v1/uploads/destinations")["destinations"]
         destination = next(
             (

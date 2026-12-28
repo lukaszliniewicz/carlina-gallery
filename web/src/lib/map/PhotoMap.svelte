@@ -75,6 +75,11 @@
 
   onMount(() => {
     const under = new AbortController();
+    // The browser learns when a page is loaded which map server it may ask. In a tab from before somebody chose this map,
+    // it has to load the page again. Afterwards it may ask, so this happens once.
+    document.addEventListener('securitypolicyviolation', ({ blockedURI }) => {
+      if (blockedURI.startsWith(new URL(style).origin)) location.reload();
+    }, { signal: under.signal });
     void start(under.signal);
     return () => {
       under.abort();

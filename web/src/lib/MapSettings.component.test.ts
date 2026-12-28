@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import MapSettings from './MapSettings.svelte';
+import { session as here } from './session.svelte';
 import { OPEN_FREE_MAP_STYLE } from './maps';
 import { fakeServer } from '../test/fake-server';
 import { session } from '../test/fixtures';
@@ -10,7 +11,8 @@ const settingPath = '/api/v1/admin/settings/map';
 
 function show(current: string, answer: unknown = { style_url: '' }) {
   const server = fakeServer({ 'GET /api/v1/maps/config': { style_url: current }, [`PUT ${settingPath}`]: answer });
-  render(MapSettings, { auth: session() });
+  here.signedIn(session());
+  render(MapSettings);
   return { server, user: userEvent.setup() };
 }
 
@@ -31,7 +33,7 @@ describe('map setting', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     const link = await screen.findByRole('link', { name: 'Open the map' });
-    expect(link.getAttribute('href')).toBe('/?view=places');
+    expect(link.getAttribute('href')).toBe('/places');
     expect(server.requests.filter((r) => r.method === 'PUT').map((r) => r.body)).toEqual([{ style_url: OPEN_FREE_MAP_STYLE }]);
   });
 

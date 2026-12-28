@@ -121,6 +121,64 @@ test('make an album and take a photo out of it', async ({ page }, testInfo) => {
   await expect(page.getByRole('link', { name: new RegExp(name) })).toHaveCount(0);
 });
 
+test('give photos a tag, find them by it, and keep the search as an album', async ({ page }, testInfo) => {
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  const tag = `Tested on ${testInfo.project.name}`;
+  await choose(page, one, other);
+  await button(page, 'Add or remove tags').click();
+  const dialog = page.getByRole('dialog', { name: 'Tags of 2 photos' });
+  await dialog.getByLabel('Add a tag', { exact: true }).fill(tag);
+  await dialog.getByRole('button', { name: `New tag “${tag}”`, exact: true }).click();
+  await button(page, 'Save').click();
+  await says(page, 'Tags of 2 photos changed');
+
+  await page.goto('/');
+  await expect(tiles(page).first()).toBeVisible();
+  const search = page.getByRole('combobox', { name: 'Search' });
+  await search.focus();
+  await search.fill('TESTED ON');
+  await expect(page.getByRole('option', { name: `${tag} 2 photos` })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('suggestions.png') });
+  await page.getByRole('option', { name: `${tag} 2 photos` }).click();
+  await expect(tiles(page)).toHaveCount(2);
+  await expect(page.getByRole('link', { name: `Remove ${tag}` })).toBeVisible();
+  // Whoever gets this address sees the same name, although nobody has picked it there.
+  await page.reload();
+  await expect(page.getByRole('link', { name: `Remove ${tag}` })).toBeVisible();
+
+  await button(page, 'Keep as an album').click();
+  await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill(tag);
+  await button(page, `Create “${tag}”`).click();
+  await expect(page.getByRole('heading', { name: tag, exact: true })).toBeVisible();
+  await expect(tiles(page)).toHaveCount(2);
+  const album = page.url();
+
+  await choose(page, one, other);
+  await button(page, 'Add or remove tags').click();
+  await page.getByRole('dialog').getByRole('button', { name: `Remove ${tag}`, exact: true }).click();
+  await button(page, 'Save').click();
+  await says(page, 'Tags of 2 photos changed');
+  await page.goto(album);
+  await expect(page.getByText('No photo fits this album')).toBeVisible();
+  await button(page, 'Edit the album').click();
+  await button(page, 'Delete the album').click();
+  await button(page, 'Delete it now').click();
+  await expect(page).toHaveURL(/\/albums$/);
+});
+
+test('download the originals of several photos', async ({ page }) => {
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  await choose(page, one, other);
+  const saved = page.waitForEvent('download');
+  await button(page, 'Download the originals').click();
+  const download = await saved;
+  expect(download.suggestedFilename()).toMatch(/^photos-\d{4}-\d\d-\d\d\.zip$/);
+  const archive = readFileSync(await download.path());
+  const names = [...archive.toString('latin1').matchAll(/PK\x01\x02.{42}(dev-pattern-[\w.-]+?\.(?:jpg|png|webp|tiff?))/gs)].map(([, name]) => name);
+  expect(new Set(names).size).toBe(2);
+  await expect(page.getByRole('toolbar')).toHaveCount(0);
+});
+
 test('go from one photo to the next', async ({ page }) => {
   await tiles(page).first().click();
   await picturesOf(page.locator('dialog .strip img'));
@@ -216,6 +274,137 @@ test('every page of the settings opens, and the way back leads to the photos', a
   }
   await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Photos', exact: true }).click();
   await expect(tiles(page).first()).toBeVisible();
+});
+
+test('put photos on a map, and open them there', async ({ page }, testInfo) => {
+  // The map server is not a part of this, but the gallery has to let the browser ask it.
+  const pieces = [];
+  await page.context().route('https://tiles.openfreemap.org/**', (route) => {
+    const { pathname } = new URL(route.request().url());
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (pathname.startsWith('/styles/')) {
+      return route.fulfill({ headers, json: {
+        version: 8,
+        sources: { land: { type: 'vector', tiles: ['https://tiles.openfreemap.org/land/{z}/{x}/{y}.pbf'], maxzoom: 14 } },
+        layers: [
+          { id: 'sea', type: 'background', paint: { 'background-color': '#9cc3d5' } },
+          { id: 'land', type: 'fill', source: 'land', 'source-layer': 'land', paint: { 'fill-color': '#e9e4d4' } }
+        ]
+      } });
+    }
+    if (pathname.startsWith('/land/')) pieces.push(pathname);
+    return route.fulfill({ headers, contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+  });
+  const setMap = async (name) => {
+    await page.goto('/settings/map');
+    await page.getByRole('radio', { name }).check();
+    await button(page, 'Save').click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+  };
+
+  const [one, other] = await tiles(page).evaluateAll((links) => links.slice(0, 2).map((link) => link.dataset.photo));
+  const place = async (action) => {
+    await page.goto(patterns);
+    await expect(tile(page, one)).toBeVisible();
+    await choose(page, one, other);
+    await button(page, 'Change the place').click();
+    await action(page.getByRole('dialog', { name: 'Place of 2 photos' }));
+    await says(page, /2 photos|Nothing had to be changed/);
+  };
+  // Far away from the places of the invented library.
+  await place(async (dialog) => {
+    await dialog.getByLabel('Town or region').fill('honolu');
+    await dialog.getByRole('button', { name: /^Honolulu/ }).first().click();
+  });
+
+  // Somebody else has the gallery open while the map is chosen.
+  const earlier = await page.context().newPage();
+  await earlier.goto('/');
+  await expect(tiles(earlier).first()).toBeVisible();
+  await setMap(/OpenFreeMap/);
+  await earlier.getByRole('link', { name: 'Places' }).click();
+  await expect.poll(() => pieces.length).toBeGreaterThan(0);
+  await earlier.close();
+  pieces.length = 0;
+  await page.getByRole('link', { name: 'Open the map' }).click();
+  await expect.poll(() => pieces.length).toBeGreaterThan(0);
+  const pin = page.getByRole('button', { name: 'Honolulu, 2 photos', exact: true });
+  await expect(pin).toBeVisible();
+  await picturesOf(pin.locator('img'));
+  await page.screenshot({ path: testInfo.outputPath('map.png') });
+  await fits(page);
+  await pin.click();
+  await expect(tiles(page)).toHaveCount(2);
+  await expect(tile(page, one)).toBeVisible();
+  await expect(tile(page, other)).toBeVisible();
+
+  await place((dialog) => dialog.getByRole('button', { name: 'Use the place from the file again' }).click());
+  await setMap(/No map/);
+  await page.goto('/places');
+  await expect(page.getByRole('link', { name: 'Choose a map' })).toBeVisible();
+});
+
+test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {
+  const inside = '/?words=';
+  const names = { all: ['beach', 'cake', 'mountains', 'office'], without: ['beach', 'mountains'] };
+  const found = async (expected) => {
+    for (const name of names.all) {
+      await page.goto(inside + name);
+      if (expected.includes(name)) await expect(tiles(page)).toHaveCount(1);
+      else await expect(page.getByText('No photo has all of this')).toBeVisible();
+    }
+  };
+  const folder = page.getByRole('listitem', { name: 'Family' });
+  const openChoice = async () => {
+    await page.goto('/settings/folders');
+    await folder.getByText('Choose folders').click();
+    await expect(folder.getByRole('checkbox', { name: 'Work', exact: true })).toBeVisible();
+  };
+
+  const remove = async () => {
+    await page.goto('/settings/folders');
+    await expect(button(page, 'Add a folder')).toBeVisible();
+    await expect(page.getByText('Loading…')).toHaveCount(0);
+    if (await folder.count() === 0) return;
+    page.once('dialog', (question) => question.accept());
+    await folder.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(folder).toHaveCount(0);
+  };
+
+  await remove(); // An interrupted run may have left it there.
+  await button(page, 'Add a folder').click();
+  await button(page, 'Family').click();
+  await button(page, 'Add “Family”').click();
+  await expect(folder.getByText('4 photos')).toBeVisible({ timeout: 90_000 });
+  await found(names.all);
+
+  await page.goto(`${inside}cake`);
+  await tiles(page).first().focus();
+  await page.keyboard.press('x');
+  await button(page, 'Favourite').click();
+  await says(page, '1 photo added to the favourites');
+
+  await openChoice();
+  await folder.getByRole('checkbox', { name: 'Work', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('folders.png') });
+  await fits(page);
+  await button(page, 'Save').click();
+  await expect(page.getByRole('dialog').getByText('2 photos will leave the gallery')).toBeVisible();
+  await button(page, 'Take them out').click();
+  await expect(page.getByText('The folders are saved.')).toBeVisible();
+  await found(names.without);
+
+  await openChoice();
+  await button(page, 'Folders in Work').click();
+  await folder.getByRole('checkbox', { name: 'Party', exact: true }).click();
+  await button(page, 'Save').click();
+  await expect(page.getByText('The folders are saved.')).toBeVisible();
+  await found([...names.without, 'cake']);
+  await page.goto('/favourites?words=cake');
+  await expect(tiles(page)).toHaveCount(1);
+
+  await remove();
+  await found([]);
 });
 
 test('nobody sees a photo after signing out', async ({ page }) => {

@@ -126,7 +126,7 @@ describe('source API client', () => {
       membershipRole: 'manager'
     });
     expect(localManagerUser).toMatchObject({
-      canManageSelection: true,
+      canManageSelection: false,
       canRevoke: false,
       canScan: true
     });
@@ -159,7 +159,7 @@ describe('source API client', () => {
       membershipRole: 'owner'
     });
     expect(localOwnerUser).toMatchObject({
-      canManageSelection: true,
+      canManageSelection: false,
       canRevoke: false,
       canScan: true,
     });

@@ -112,6 +112,14 @@ jobs:
           cd dev
           npx playwright test --config playwright.installation.config.mjs --grep "new containers"
 
+      - name: Give its only administrator a new password
+        env:
+          GALLERY_PASSWORD: another one for this gallery
+        run: |
+          echo "$GALLERY_PASSWORD" | docker compose exec -T gallery galleryd admin reset-password --username test.person
+          cd dev
+          npx playwright test --config playwright.installation.config.mjs --grep "new containers"
+
       - name: Keep the pictures of a failure
         if: failure()
         uses: actions/upload-artifact@v7

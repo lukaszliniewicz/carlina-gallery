@@ -1,9 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { APIError, type AuthenticatedSession } from './auth';
+  import { APIError } from './auth';
   import { getMap, OPEN_FREE_MAP_STYLE, saveMap } from './maps';
-
-  let { auth }: { auth: AuthenticatedSession } = $props();
 
   let choice = $state<'free' | 'own' | 'none'>();
   let address = $state('');
@@ -32,7 +30,7 @@
     saved = false;
     problem = '';
     try {
-      await saveMap(style, auth.csrf_token);
+      await saveMap(style);
       saved = true;
     } catch (error) {
       problem = error instanceof APIError && error.code === 'invalid_map_style'
@@ -98,7 +96,7 @@
         Saved.
         {#if style}
           <!-- A full page load, so that the browser learns which map server it may use. -->
-          <a href="/?view=places" data-sveltekit-reload>Open the map</a>
+          <a href="/places" data-sveltekit-reload>Open the map</a>
         {/if}
       </p>
     {/if}

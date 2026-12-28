@@ -1,13 +1,13 @@
 <!-- The tags of a library: a tree, in which one tag can be changed at a time. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { AuthenticatedSession, Membership } from '../auth';
-  import { getTaxonomy, TaxonomyTagError, updateTaxonomy, type TaxonomyCommand, type TaxonomyNode, type TaxonomyStatus } from '../taxonomy-tags';
+  import { APIError, type AuthenticatedSession, type Membership } from '../auth';
   import { locale, t } from '../text';
+  import { changeTags, tagsOf, type Step, type Tag, type Tags } from './taxonomy';
 
   let { auth, membership }: { auth: AuthenticatedSession; membership: Membership } = $props();
 
-  let status = $state.raw<TaxonomyStatus>();
+  let status = $state.raw<Tags>();
   /** The tag whose form is open, and what is in the form. */
   let changing = $state('');
   let name = $state('');
@@ -29,13 +29,13 @@
 
   async function load() {
     try {
-      status = await getTaxonomy(membership.library_id);
+      status = await tagsOf(membership.library_id);
     } catch {
       problem = t.common.loadProblem;
     }
   }
 
-  function change(tag: TaxonomyNode) {
+  function change(tag: Tag) {
     changing = changing === tag.id ? '' : tag.id;
     name = tag.label;
     parent = tag.parent_id ?? '';
@@ -45,7 +45,7 @@
   }
 
   /** Every tag that this one can belong to, with the names above it. */
-  function parents(tag: TaxonomyNode) {
+  function parents(tag: Tag) {
     const found: { id: string; path: string }[] = [];
     const walk = (above: string, path: string) => {
       for (const next of children.get(above) ?? []) {
@@ -59,22 +59,17 @@
     return found;
   }
 
-  /** A command without the version of the tags that it is meant for. */
-  type Step = TaxonomyCommand extends infer Command ? (Command extends unknown ? Omit<Command, 'expected_generation'> : never) : never;
-
   async function apply(...steps: Step[]) {
     if (!status || busy) return false;
     busy = true;
     message = '';
     problem = '';
     try {
-      for (const step of steps) {
-        status = await updateTaxonomy(membership.library_id, { ...step, expected_generation: status.generation } as TaxonomyCommand, auth.csrf_token);
-      }
+      for (const step of steps) status = await changeTags(membership.library_id, status.generation, step);
       message = t.tags.saved;
       return true;
     } catch (error) {
-      problem = error instanceof TaxonomyTagError && error.status === 409 ? t.tags.changedElsewhere : t.tags.problem;
+      problem = error instanceof APIError && error.status === 409 ? t.tags.changedElsewhere : t.tags.problem;
       await load();
       return false;
     } finally {
@@ -82,7 +77,7 @@
     }
   }
 
-  async function save(event: SubmitEvent, tag: TaxonomyNode) {
+  async function save(event: SubmitEvent, tag: Tag) {
     event.preventDefault();
     const steps: Step[] = [];
     if (name.trim() !== tag.label) steps.push({ operation: 'rename', node_id: tag.id, label: name.trim() });
@@ -90,7 +85,7 @@
     if (await apply(...steps)) changing = '';
   }
 
-  async function add(event: SubmitEvent, tag: TaxonomyNode) {
+  async function add(event: SubmitEvent, tag: Tag) {
     event.preventDefault();
     if (await apply({ operation: 'create', parent_node_id: tag.id, label: below.trim() })) below = '';
   }

@@ -10,8 +10,11 @@
   }
 </script>
 
+{#if message.share !== undefined}
+  <div class="message"><div class="said working"><span>{message.text}<progress value={message.share} aria-label={message.text}></progress></span></div></div>
+{/if}
 <div class="message" role="status">
-  {#if message.text}
+  {#if message.text && message.share === undefined}
     <!-- svelte-ignore a11y_no_static_element_interactions (only waits longer) -->
     <div class="said" onpointerenter={() => message.hold()} onpointerleave={() => message.wait()} onfocusin={() => message.hold()} onfocusout={() => message.wait()}>
       <span>{message.text}</span>
@@ -44,10 +47,23 @@
     box-shadow: 0 10px 30px #0006;
   }
 
+  .working {
+    padding-right: 18px;
+  }
+
   span {
     flex: 1;
     padding: 6px 0;
     line-height: 1.35;
+  }
+
+  progress {
+    display: block;
+    width: 260px;
+    max-width: 100%;
+    height: 6px;
+    margin: 8px 0 4px;
+    accent-color: var(--thistle);
   }
 
   button {

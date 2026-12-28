@@ -1,3 +1,5 @@
+import { APIError } from '../auth';
+import { BrokenOff, Stopped } from '../request';
 import { t } from '../text';
 import { message, type Action } from '../ui/message.svelte';
 import type { Photo } from './api';
@@ -21,9 +23,16 @@ function tooMany(which: Which) {
 }
 
 function explain(error: unknown) {
-  if (isOtherNumber(error)) void refreshLists();
-  message.say(isOtherNumber(error) ? t.done.otherNumber : t.done.problem);
+  const half = error instanceof BrokenOff || error instanceof Stopped;
+  if (half || isOtherNumber(error)) void refreshLists();
+  message.say(isOtherNumber(error) ? t.done.otherNumber
+    : error instanceof BrokenOff ? t.done.brokenOff
+    : error instanceof Stopped ? t.done.stopped
+    : error instanceof APIError && error.code === 'archive_running' ? t.done.stillDownloading
+    : t.done.problem);
 }
+
+const working = (done: number, all: number) => message.work(t.done.working(done, all), done / all);
 
 /**
  * Changes photos, shows it in their list and says what came of it, with the way back.
@@ -41,7 +50,7 @@ export async function act(
   let refusals = 0;
   try {
     for (const change of changes) {
-      const outcome: Outcome = await send({ ...which, change });
+      const outcome: Outcome = await send({ ...which, change }, working);
       changed = Math.max(changed, outcome.changed);
       refusals = Math.max(refusals, outcome.refused_total);
       for (const { id, reason } of outcome.refused) refused.set(id, reason);
@@ -71,9 +80,19 @@ function mostFrequent(reasons: Refusal[]): Refusal {
 }
 
 async function takeBack(steps: Step[], months: string[]) {
+  // There can be a step for each photo, for example if all had other dates.
+  const sizes = steps.map((step) => ('photos' in step ? step.photos.length : step.expected));
+  const all = sizes.reduce((sum, size) => sum + size, 0);
+  const started = Date.now();
+  let before = 0;
   try {
     let complete = true;
-    for (const step of steps) complete = !(await send(step)).refused_total && complete;
+    for (const [index, step] of steps.entries()) {
+      const outcome = await send(step, (done) => working(before + done, all));
+      complete = !outcome.refused_total && complete;
+      before += sizes[index];
+      if (Date.now() - started > 700) working(before, all);
+    }
     message.say(complete ? t.done.undone : t.done.undoProblem);
   } catch {
     message.say(t.done.undoProblem);
@@ -81,16 +100,24 @@ async function takeBack(steps: Step[], months: string[]) {
   await refreshLists(months);
 }
 
+/** A download that fails must not take the place of the page. */
+function fetchFile(address: string) {
+  const link = document.createElement('a');
+  link.href = address;
+  link.download = '';
+  link.click();
+}
+
 /** Lets the browser save the originals: one file as it is, several in a ZIP file. */
 export async function download(target: Target) {
   const which = target.which();
   if (tooMany(which)) return;
   if ('photos' in which && which.photos.length === 1) {
-    location.assign(originalOf(which.photos[0]));
+    fetchFile(originalOf(which.photos[0]));
     return;
   }
   try {
-    location.assign((await archive(which)).address);
+    fetchFile((await archive(which)).address);
   } catch (error) {
     explain(error);
   }
