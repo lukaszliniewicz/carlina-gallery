@@ -55,7 +55,7 @@ func TestManyPolicyChangesAtOncePostgreSQL(t *testing.T) {
 
 	for number := range libraries {
 		name := fmt.Sprintf("together-%d", number)
-		libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool, name, name, storeID, "", "")
+		libraryID, err := testsupport.InsertLibrary(ctx, pool, name, name, storeID, "")
 		if err != nil {
 			t.Fatal(err)
 		}

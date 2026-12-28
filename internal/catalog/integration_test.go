@@ -45,8 +45,8 @@ func TestManagedLocalIngestAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("insert integration store: %v", err)
 	}
 	libraryKey := "itest.library." + suffix
-	if _, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool, libraryKey,
-		"Integration test library", storeID, "", ""); err != nil {
+	if _, err := testsupport.InsertLibrary(ctx, pool, libraryKey,
+		"Integration test library", storeID, ""); err != nil {
 		t.Fatalf("insert integration library fixture: %v", err)
 	}
 	library, err := repository.GetLibraryByKey(ctx, libraryKey)
@@ -170,8 +170,8 @@ func TestManagedLocalIngestAgainstPostgreSQL(t *testing.T) {
 	}
 
 	otherKey := "itest.other." + suffix
-	if _, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool, otherKey,
-		"Other integration library", storeID, "", ""); err != nil {
+	if _, err := testsupport.InsertLibrary(ctx, pool, otherKey,
+		"Other integration library", storeID, ""); err != nil {
 		t.Fatalf("insert other integration library fixture: %v", err)
 	}
 	otherLibrary, err := repository.GetLibraryByKey(ctx, otherKey)

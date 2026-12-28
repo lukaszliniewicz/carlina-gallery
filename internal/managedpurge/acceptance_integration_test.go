@@ -837,8 +837,8 @@ func newPurgeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, hist
 		VALUES ($1, 'local') RETURNING store_id::text`, key).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"purge."+suffix, "Purge acceptance", storeID, "", "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool,
+		"purge."+suffix, "Purge acceptance", storeID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

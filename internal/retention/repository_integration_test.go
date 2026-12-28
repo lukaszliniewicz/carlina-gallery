@@ -147,8 +147,8 @@ func retentionFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) ret
 		VALUES ($1, 'local') RETURNING store_id::text`, storeKey).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"retention."+suffix, "Retention", storeID, "", "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool,
+		"retention."+suffix, "Retention", storeID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

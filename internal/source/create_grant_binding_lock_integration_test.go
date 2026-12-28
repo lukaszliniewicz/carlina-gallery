@@ -388,8 +388,8 @@ func newCreateGrantBindingLockFixture(t *testing.T, ctx context.Context,
 		t.Fatal(err)
 	}
 	var insertErr error
-	if fixture.libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"grant-binding-lock-library-"+suffix, "Grant binding lock library "+suffix, fixture.storeID, "", ""); insertErr != nil {
+	if fixture.libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		"grant-binding-lock-library-"+suffix, "Grant binding lock library "+suffix, fixture.storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := pool.QueryRow(ctx, `

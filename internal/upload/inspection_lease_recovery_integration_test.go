@@ -58,7 +58,7 @@ func newInspectionLeaseFixture(t *testing.T) inspectionLeaseFixture {
 	if err = pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, key).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "lease."+suffix, "Inspection recovery fixture", storeID, "", "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool, "lease."+suffix, "Inspection recovery fixture", storeID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

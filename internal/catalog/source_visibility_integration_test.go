@@ -455,8 +455,8 @@ func insertCatalogSourceVisibilityFixture(t *testing.T, ctx context.Context, poo
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"catalog.visibility."+suffix, "Catalog visibility "+suffix, storeID, storeID, ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, transaction,
+		"catalog.visibility."+suffix, "Catalog visibility "+suffix, storeID, storeID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	fixture.LibraryID = libraryID

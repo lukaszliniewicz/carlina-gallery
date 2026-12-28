@@ -55,8 +55,8 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		VALUES ($1, 'local') RETURNING store_id::text`, storeKey).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"upload."+suffix, "Upload integration", storeID, "", "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool,
+		"upload."+suffix, "Upload integration", storeID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

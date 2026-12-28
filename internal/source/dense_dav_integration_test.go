@@ -53,8 +53,8 @@ func TestDenseDAVDirectoryDiscoveryPostgreSQL(t *testing.T) {
 		"dense.dav.cache."+suffix).Scan(&derivativeStoreID); err != nil {
 		t.Fatal(err)
 	}
-	if libraryID, err = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"dense-dav-"+suffix, "Dense DAV test", storeID, derivativeStoreID, ""); err != nil {
+	if libraryID, err = testsupport.InsertLibrary(ctx, pool,
+		"dense-dav-"+suffix, "Dense DAV test", storeID, derivativeStoreID); err != nil {
 		t.Fatal(err)
 	}
 

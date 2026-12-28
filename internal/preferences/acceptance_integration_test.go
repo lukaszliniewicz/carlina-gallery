@@ -700,7 +700,7 @@ func insertPreferenceFixture(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		t.Fatal(err)
 	}
 	var insertErr error
-	if fixture.LibraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "preferences-"+suffix, "Preferences "+label, fixture.StoreID, fixture.StoreID, ""); insertErr != nil {
+	if fixture.LibraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "preferences-"+suffix, "Preferences "+label, fixture.StoreID, fixture.StoreID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	fixture.Actor = insertPreferenceActor(t, ctx, pool, fixture.LibraryID, "contributor", "Preferences contributor "+suffix)

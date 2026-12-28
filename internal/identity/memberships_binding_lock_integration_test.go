@@ -159,8 +159,8 @@ func newBindingLockIdentityFixture(t *testing.T, ctx context.Context, pool *pgxp
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"binding-lock-library-"+suffix, "Binding lock library "+suffix, storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool,
+		"binding-lock-library-"+suffix, "Binding lock library "+suffix, storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := pool.QueryRow(ctx, `

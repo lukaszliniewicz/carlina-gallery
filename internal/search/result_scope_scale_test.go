@@ -181,8 +181,8 @@ func seedSearchResultScaleCorpusN(t *testing.T, ctx context.Context, p *pgxpool.
 		t.Fatal(err)
 	}
 	var insertErr error
-	if fixture.LibraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, tx,
-		"search-result-scale."+suffix, "Search result scale "+suffix, storeID, "", ""); insertErr != nil {
+	if fixture.LibraryID, insertErr = testsupport.InsertLibrary(ctx, tx,
+		"search-result-scale."+suffix, "Search result scale "+suffix, storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role,created_by) VALUES($1::uuid,$2::uuid,'owner',$2::uuid)`, fixture.LibraryID, fixture.UserID); err != nil {

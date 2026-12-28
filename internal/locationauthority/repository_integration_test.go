@@ -249,7 +249,7 @@ func newFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) fixture {
 		t.Fatal(err)
 	}
 	var err error
-	library, err = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, suffix, "Location "+suffix, store, "", "")
+	library, err = testsupport.InsertLibrary(ctx, pool, suffix, "Location "+suffix, store, "")
 	if err != nil {
 		t.Fatal(err)
 	}

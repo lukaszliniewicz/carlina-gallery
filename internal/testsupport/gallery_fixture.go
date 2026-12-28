@@ -51,7 +51,7 @@ func NewGallery(t testing.TB, pool *pgxpool.Pool, storeKey string) *Gallery {
 			return err
 		}
 		var err error
-		gallery.LibraryID, err = InsertLibraryWithMigrationBindingTx(ctx, tx, storeKey, "Photos", gallery.StoreID, gallery.StoreID, "")
+		gallery.LibraryID, err = InsertLibrary(ctx, tx, storeKey, "Photos", gallery.StoreID, gallery.StoreID)
 		return err
 	})
 	gallery.UserID = gallery.AddMember(t, storeKey+".owner", "owner")

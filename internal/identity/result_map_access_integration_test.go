@@ -34,7 +34,7 @@ func TestResolveResultMapAccessBindsLiveTokenToExactActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "result-map-"+suffix, "Result map integration", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "result-map-"+suffix, "Result map integration", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.users(display_name) VALUES('Result map owner') RETURNING user_id::text`).Scan(&ownerID); err != nil {

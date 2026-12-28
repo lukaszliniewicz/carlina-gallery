@@ -686,8 +686,8 @@ func insertMapLibrary(t *testing.T, ctx context.Context, pool mapTestPool, key s
 		t.Fatalf("insert map store: %v", err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"places."+key, "Places integration "+key, storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, transaction,
+		"places."+key, "Places integration "+key, storeID, ""); insertErr != nil {
 		t.Fatalf("insert map library: %v", insertErr)
 	}
 	if err := transaction.Commit(ctx); err != nil {

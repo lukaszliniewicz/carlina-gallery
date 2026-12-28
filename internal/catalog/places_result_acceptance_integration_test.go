@@ -751,7 +751,7 @@ func insertPlacesResultUnrelatedLibrary(t *testing.T, ctx context.Context, p *pg
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, p, "places.unrelated."+suffix, "Places unrelated "+suffix, storeID, storeID, ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, p, "places.unrelated."+suffix, "Places unrelated "+suffix, storeID, storeID); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := p.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role,created_by) VALUES($1::uuid,$2::uuid,'viewer',$2::uuid)`, libraryID, userID); err != nil {

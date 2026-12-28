@@ -333,14 +333,9 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 		t.Fatal(err)
 	}
 	var insertErr error
-	if fixture.libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, transaction,
-		"replay-library", "Replay Library", originalStoreID, derivativeStoreID, ""); insertErr != nil {
+	if fixture.libraryID, insertErr = testsupport.InsertLibrary(ctx, transaction,
+		"replay-library", "Replay Library", originalStoreID, derivativeStoreID); insertErr != nil {
 		t.Fatal(insertErr)
-	}
-	// The library helper flushes its setup with ALL IMMEDIATE. Restore this
-	// transaction's deferred fixture mode before seeding cyclic source facts.
-	if _, err := transaction.Exec(ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
-		t.Fatal(err)
 	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.connector_accounts (

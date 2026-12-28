@@ -35,7 +35,7 @@ func TestProjectionEpochRejectsDirectMutation(t *testing.T) {
 		t.Fatalf("insert store: %v", err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "preference-epoch-"+suffix[:12], "Preference epoch", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "preference-epoch-"+suffix[:12], "Preference epoch", storeID, ""); insertErr != nil {
 		t.Fatalf("insert library: %v", insertErr)
 	}
 

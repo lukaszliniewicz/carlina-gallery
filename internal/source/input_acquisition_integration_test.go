@@ -71,8 +71,8 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		derivativeBackend).Scan(&derivativeStoreID); err != nil {
 		t.Fatal(err)
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool,
-		"source.input."+suffix, "Source input integration", originalStoreID, derivativeStoreID, "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool,
+		"source.input."+suffix, "Source input integration", originalStoreID, derivativeStoreID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -997,7 +997,7 @@ func insertFixture(t *testing.T, ctx context.Context, p *pgxpool.Pool) fixture {
 		t.Fatal(err)
 	}
 	var insertErr error
-	if f.library, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, p, n, n, f.store, f.store, ""); insertErr != nil {
+	if f.library, insertErr = testsupport.InsertLibrary(ctx, p, n, n, f.store, f.store); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	f.contributor = insertActor(t, ctx, p, f.library, "contributor", n+" contributor")

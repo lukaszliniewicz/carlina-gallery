@@ -362,7 +362,7 @@ func bootstrapWorkerLibraryFixture(
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, derivativeStoreKey).Scan(&derivativeStoreID); err != nil {
 		return workerLibraryFixture{}, err
 	}
-	libraryID, err := testsupport.InsertLibraryWithMigrationBinding(ctx, pool, libraryKey, name, originalStoreID, derivativeStoreID, "")
+	libraryID, err := testsupport.InsertLibrary(ctx, pool, libraryKey, name, originalStoreID, derivativeStoreID)
 	if err != nil {
 		return workerLibraryFixture{}, err
 	}

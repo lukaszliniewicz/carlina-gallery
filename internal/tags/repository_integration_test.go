@@ -39,7 +39,7 @@ func TestSchema34And35SeedAndProtectTaxonomyAndCatalogTagProjectionState(t *test
 		t.Fatal(err)
 	}
 	var insertErr error
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "tags-it-library-"+suffix, "Tags integration library", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "tags-it-library-"+suffix, "Tags integration library", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	var generation int64
@@ -86,7 +86,7 @@ func TestSchema34And35SeedAndProtectTaxonomyAndCatalogTagProjectionState(t *test
 	assertPostgresCode(t, err, "55000")
 
 	var futureLibraryID string
-	if futureLibraryID, insertErr = testsupport.InsertLibraryWithMigrationBinding(ctx, pool, "tags-it-future-"+suffix, "Tags future integration library", storeID, "", ""); insertErr != nil {
+	if futureLibraryID, insertErr = testsupport.InsertLibrary(ctx, pool, "tags-it-future-"+suffix, "Tags future integration library", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if epoch := catalogTagProjectionEpoch(t, ctx, pool, futureLibraryID); epoch != 0 {
@@ -1443,7 +1443,7 @@ func insertForeignTaxonomy(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, `tags-foreign-store-`+suffix).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, tx, `tags-foreign-library-`+suffix, "Foreign taxonomy", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, tx, `tags-foreign-library-`+suffix, "Foreign taxonomy", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role) VALUES($1::uuid,$2::uuid,'owner')`, libraryID, actor.UserID); err != nil {
@@ -1529,7 +1529,7 @@ func insertTagsRepositoryFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.stores(backend_key,kind) VALUES($1,'local') RETURNING store_id::text`, "tags-repo-store-"+suffix).Scan(&storeID); err != nil {
 		t.Fatal(err)
 	}
-	if libraryID, insertErr = testsupport.InsertLibraryWithMigrationBindingTx(ctx, tx, "tags-repo-library-"+suffix, "Tags repo library", storeID, "", ""); insertErr != nil {
+	if libraryID, insertErr = testsupport.InsertLibrary(ctx, tx, "tags-repo-library-"+suffix, "Tags repo library", storeID, ""); insertErr != nil {
 		t.Fatal(insertErr)
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO carlina.users(display_name) VALUES('Tags repository user') RETURNING user_id::text`).Scan(&userID); err != nil {
