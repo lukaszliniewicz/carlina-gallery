@@ -33,11 +33,12 @@
 
   const right = $derived(faces.length - wrong.length);
 
-  async function save({ name }: Group) {
+  /** The ID in the address can be that of somebody who is part of another person now. */
+  async function save({ id: now, name }: Group) {
     busy = true;
     const are = faces.map(({ id }) => id).filter((face) => !wrong.includes(face));
     const refresh = () => load().then(loaded, () => (failed = 'problem'));
-    await make(() => sort(id, { are, are_not: wrong }), t.people.checked(faces.length, name), refresh);
+    await make(() => sort(now, { are, are_not: wrong }), t.people.checked(faces.length, name), refresh);
     busy = false;
     window.scrollTo({ top: 0 });
   }
