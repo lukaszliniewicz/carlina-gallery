@@ -157,6 +157,21 @@ func TestBrowseNextcloudDirectoryRejectsCursorScopeAndExpiry(t *testing.T) {
 	}
 }
 
+func TestBrowseNextcloudDirectorySaysWhenAFolderIsNotThere(t *testing.T) {
+	t.Parallel()
+	connectorID := "00000000-0000-4000-8000-000000000115"
+	loader := &browseCredentialLoader{credential: browseCredential(connectorID, []byte("directory browse app password")), cloneAppPassword: true}
+	for name, test := range map[string]struct{ answer, want error }{
+		"no such folder": {nextcloud.ErrDAVNotFound, ErrNotFound},
+		"another reason": {errors.New("Nextcloud is busy"), ErrRemote},
+	} {
+		_, err := browseCoordinator(t, loader, &browseDAV{err: test.answer}, 1).BrowseNextcloudDirectory(t.Context(), browseSession(), connectorID, "/Photos")
+		if !errors.Is(err, test.want) || errors.Is(err, ErrNotFound) != errors.Is(test.want, ErrNotFound) {
+			t.Errorf("%s: %v, want %v", name, err, test.want)
+		}
+	}
+}
+
 func TestContinueNextcloudDirectoryPropagatesUnexpectedCredentialErrors(t *testing.T) {
 	t.Parallel()
 	connectorID := "00000000-0000-4000-8000-000000000114"

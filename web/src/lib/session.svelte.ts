@@ -19,14 +19,25 @@ class Session {
   current = $state.raw<AuthenticatedSession>();
   /** The gallery has signed the person out, so they should learn why they see the sign-in page. */
   expired = $state(false);
+  private opening?: Promise<void>;
+  private leaving?: Promise<void>;
 
-  async open() {
+  /** The page tries again by itself, and somebody can ask for that as well. */
+  open() {
+    return (this.opening ??= this.find().finally(() => (this.opening = undefined)));
+  }
+
+  private async find() {
+    const under = new AbortController();
+    const fetcher: typeof fetch = (input, init) => fetch(input, { ...init, signal: under.signal });
     try {
-      const [config, found] = await Promise.all([getPublicConfig(), getSession()]);
+      const [config, found] = await Promise.all([getPublicConfig(fetcher), getSession(fetcher)]);
       this.config = config;
       if (found.authenticated) this.signedIn(found);
       else this.phase = (await administratorNeeded()) ? 'setup' : 'signed out';
     } catch {
+      // An answer to this attempt that comes late would take away the cookies of somebody who has signed in since then.
+      under.abort();
       this.phase = 'unreachable';
     }
   }
@@ -45,7 +56,11 @@ class Session {
     this.expired = true;
   }
 
-  async signOut() {
+  signOut() {
+    return (this.leaving ??= this.end().finally(() => (this.leaving = undefined)));
+  }
+
+  private async end() {
     if (!this.current) return;
     try {
       await logout(this.current.csrf_token);
@@ -64,4 +79,10 @@ class Session {
 }
 
 export const session = new Session();
-whenRefused(() => session.expire());
+whenRefused(() => {
+  const token = session.current?.csrf_token;
+  // Somebody can have signed in again before the answer came.
+  return () => {
+    if (token && session.current?.csrf_token === token) session.expire();
+  };
+});

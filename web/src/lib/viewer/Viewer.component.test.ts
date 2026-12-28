@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
@@ -22,6 +22,7 @@ let server: ReturnType<typeof fakeServer>;
 beforeEach(() => {
   // The test environment knows dialogs, but not how to show them.
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLElement.prototype.setPointerCapture = () => {};
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   server = fakeServer({
     'GET /api/v1/photos/months': { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } },
@@ -39,6 +40,15 @@ async function open(photo: Photo) {
   render(Viewer, { list, id: photo.id, onstay, onclose });
   await waitFor(() => expect(document.title).not.toMatch(/^Photo,/));
   return { list, onstay, onclose, user: userEvent.setup() };
+}
+
+/** One finger goes this far, and then something happens to it. */
+async function swipe(x: number, y: number, then: typeof fireEvent.pointerUp) {
+  const stage = document.querySelector('.stage')!;
+  const finger = { pointerId: 1, pointerType: 'touch', button: 0 };
+  await fireEvent.pointerDown(stage, { ...finger, clientX: 300, clientY: 100 });
+  await fireEvent.pointerMove(stage, { ...finger, clientX: 300 + x, clientY: 100 + y });
+  await then(stage, { ...finger, clientX: 300 + x, clientY: 100 + y });
 }
 
 const current = () => document.querySelector('.strip [aria-current]');
@@ -90,6 +100,34 @@ describe('viewer', () => {
     expect(onclose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: july[1].id }));
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(onstay).not.toHaveBeenCalled();
+  });
+
+  it('shows a photo in the middle again to which somebody comes back after swiping', async () => {
+    const { user } = await open(july[0]);
+    const row = document.querySelector<HTMLElement>('.row')!;
+    await swipe(-200, 0, fireEvent.pointerUp);
+    await waitFor(() => expect(position()).toBe(1));
+    await user.keyboard('{ArrowLeft}');
+    expect(position()).toBe(0);
+    expect(row.style.translate).toMatch(/^0px( 0px)?$/);
+    expect(row.classList.contains('ends')).toBe(false);
+  });
+
+  it('closes when somebody pulls the photo down, but not when the browser takes the finger over', async () => {
+    const { onclose } = await open(july[0]);
+    await swipe(0, 300, fireEvent.pointerCancel);
+    const row = document.querySelector<HTMLElement>('.row')!;
+    await waitFor(() => expect(row.classList.contains('ends')).toBe(false));
+    expect(row.style.translate).toMatch(/^0px( 0px)?$/);
+    expect(onclose).not.toHaveBeenCalled();
+    await swipe(0, 300, fireEvent.pointerUp);
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a photo by its address, also if the months could not be loaded', async () => {
+    server.on('GET /api/v1/photos/months', status(503));
+    await open(july[0]);
+    expect(document.title).toBe('28 July 2024 at 12:00, Carlina Gallery');
   });
 
   it('shows a photo that is not in the list without neighbours, and says when there is none', async () => {

@@ -30,7 +30,7 @@ const timeZoneNames = `
 
 func (repository *Repository) TimeZone(ctx context.Context, session Session, libraryID string) (zone TimeZone, err error) {
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if zone.Name, err = repository.ownTimeZone(ctx, transaction, session, libraryID); err != nil {
+		if zone.Name, err = repository.ownTimeZone(ctx, transaction, session, libraryID, false); err != nil {
 			return err
 		}
 		rows, err := transaction.Query(ctx, timeZoneNames+` ORDER BY name`)
@@ -45,11 +45,15 @@ func (repository *Repository) TimeZone(ctx context.Context, session Session, lib
 	return zone, err
 }
 
+// ErrDatesLater means that a time zone is saved, but not all dates have followed yet. The
+// daily comparison of the list of photos finishes that.
+var ErrDatesLater = errors.New("the time zone is saved, and the dates of photos follow later")
+
 // SetTimeZone changes the dates that come from the files themselves. All other
 // dates are what a clock showed, and stay.
 func (repository *Repository) SetTimeZone(ctx context.Context, session Session, libraryID, name, requestID string) error {
 	if err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if _, err := repository.ownTimeZone(ctx, transaction, session, libraryID); err != nil {
+		if _, err := repository.ownTimeZone(ctx, transaction, session, libraryID, true); err != nil {
 			return err
 		}
 		command, err := transaction.Exec(ctx, `
@@ -65,19 +69,26 @@ func (repository *Repository) SetTimeZone(ctx context.Context, session Session, 
 	}); err != nil {
 		return err
 	}
-	// Many photos can change, so they are not all locked in one transaction. If
-	// this is interrupted, the daily comparison finishes it.
-	_, err := photos.Repair(ctx, repository.pool)
-	return err
+	// The change is saved, so this goes on when the browser goes away.
+	if err := photos.RefreshFileDates(context.WithoutCancel(ctx), repository.pool, libraryID); err != nil {
+		return fmt.Errorf("%w: %w", ErrDatesLater, err)
+	}
+	return nil
 }
 
-// ownTimeZone returns the zone if the library belongs to the person.
-func (repository *Repository) ownTimeZone(ctx context.Context, transaction pgx.Tx, session Session, libraryID string) (name string, err error) {
+// ownTimeZone returns the zone if the library belongs to the person. If it is to change,
+// the library is locked before the membership, as when somebody changes its members.
+func (repository *Repository) ownTimeZone(ctx context.Context, transaction pgx.Tx, session Session, libraryID string, toChange bool) (name string, err error) {
 	if !uuidPattern.MatchString(libraryID) {
 		return "", ErrForbidden
 	}
 	if _, err := loadUserForSession(ctx, transaction, session.ID, session.User.ID, repository.now().UTC()); err != nil {
 		return "", err
+	}
+	if toChange {
+		if _, err := transaction.Exec(ctx, `SELECT FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE`, libraryID); err != nil {
+			return "", fmt.Errorf("lock a library to change its time zone: %w", err)
+		}
 	}
 	err = transaction.QueryRow(ctx, `
 		SELECT library.time_zone FROM carlina.libraries AS library

@@ -7,7 +7,7 @@
   import { page } from '$app/state';
   import { tick, untrack } from 'svelte';
   import { anchorAt, arrange, between, find, isLoaded, monthAt, spans, topOf, type Anchor, type Place } from './places';
-  import type { Photo } from './api';
+  import { monthOf, type Photo } from './api';
   import { dayName } from './dates';
   import type { PhotoList } from './list.svelte';
   import Rail from './Rail.svelte';
@@ -50,7 +50,7 @@
 
   function scrolled() {
     look();
-    if (Math.abs(at - put) > 40) wished = undefined;
+    if (Math.abs(at - put) > 40) wished = awaited = undefined;
   }
 
   function goTo(place: number) {
@@ -69,6 +69,8 @@
   let wished: Anchor | undefined = page.state.at;
   /** Where this page has scrolled to by itself. */
   let put = 0;
+  /** A photo that gets the keyboard as soon as it is laid out. */
+  let awaited: string | undefined;
 
   $effect(() => {
     const now = places;
@@ -82,6 +84,7 @@
       if (Math.abs(place - at) > 0.5) goTo(place);
       // A wish for a photo holds until its month is there, and ends when somebody scrolls away.
       if (!wished?.photo || isLoaded(now, wished.month)) wished = undefined;
+      if (awaited && topOf(now, awaited)) void reveal(awaited);
     });
   });
 
@@ -112,7 +115,16 @@
   /** Brings a photo into view if it is not, and the keyboard to it. */
   export async function reveal(photo: string) {
     const found = topOf(places, photo);
-    if (!found) return;
+    awaited = undefined;
+    if (!found) {
+      const known = list.around(photo, 0)?.photo;
+      if (!known) return;
+      // Other months that are laid out together with its own are still on their way.
+      awaited = photo;
+      wished = { month: monthOf(known, list.question), share: 0, photo, below: -screen / 3 };
+      goTo(find(places, wished));
+      return;
+    }
     if (found.top < at || found.top + found.height > at + screen) goTo(found.top + found.height / 2 - screen / 2);
     await tick();
     wall?.querySelector<HTMLElement>(`[data-photo="${CSS.escape(photo)}"]`)?.focus({ preventScroll: true });
@@ -136,7 +148,7 @@
   </div>
 </div>
 {#if marks.length > 1 && height > screen}
-  <Rail {marks} at={Math.min(1, Math.max(0, at / range))} onmove={(place) => goTo(place * range)} onmonth={(name) => goTo(find(places, { month: name, share: 0 }))} />
+  <Rail {marks} at={Math.min(1, Math.max(0, at / range))} pixel={1 / range} onmove={(place) => goTo(place * range)} onmonth={(name) => goTo(find(places, { month: name, share: 0 }))} />
 {/if}
 
 <style>

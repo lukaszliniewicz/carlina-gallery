@@ -36,8 +36,8 @@
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let left = false;
-  // An answer that was under way when something changed is out of date.
-  let changes = 0;
+  // Only the answer to the newest question counts.
+  let latest = 0;
 
   onMount(() => {
     void refresh();
@@ -53,25 +53,21 @@
 
   async function refresh() {
     clearTimeout(timer);
+    const turn = ++latest;
     try {
       if (document.visibilityState !== 'hidden') {
-        const before = changes;
         const answer = (await listSources()).sources;
-        if (before === changes) sources = answer;
+        if (turn !== latest) return;
+        sources = answer;
         problem = '';
       }
     } catch {
+      if (turn !== latest) return;
       if (!sources) problem = 'The folders could not be loaded. Reload the page to try again.';
     }
     if (left) return;
-    clearTimeout(timer);
     const busy = sources?.some(({ status }) => status.checking || status.waiting > 0 || !(status.checked_at || status.unavailable));
     timer = setTimeout(refresh, busy ? 2_500 : 15_000);
-  }
-
-  function changed() {
-    changes += 1;
-    void refresh();
   }
 
   const permissionsFor = (source: SourceBinding) =>
@@ -94,10 +90,11 @@
           : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: path },
         auth.csrf_token
       );
-      const source = { ...(result.grant ?? result.binding), yours: true };
+      const source = result.grant ?? result.binding;
       sources = [source, ...(sources ?? []).filter((one) => one.id !== source.id)];
+      problem = '';
       adding = false;
-      changed();
+      void refresh();
     } catch (error) {
       const texts: Record<string, string> = {
         source_conflict: 'This folder, or one above or below it, is already in the gallery.',
@@ -115,7 +112,7 @@
 <div class="settings-card">
   <header>
     <p>Carlina shows the photos in these folders and looks for new ones by itself.</p>
-    {#if mayAdd && origins.length > 0 && !adding}<button class="primary-action" type="button" onclick={() => { adding = true; }}>Add a folder</button>{/if}
+    {#if mayAdd && origins.length > 0 && !adding}<button class="primary-action" type="button" onclick={() => { adding = true; origin = chosen; }}>Add a folder</button>{/if}
   </header>
 
   {#if mayAdd && origins.length === 0 && sources}
@@ -169,8 +166,8 @@
           permissions={permissionsFor(source)}
           csrfToken={auth.csrf_token}
           severalLibraries={auth.memberships.length > 1}
-          onchanged={changed}
-          onremoved={() => { sources = (sources ?? []).filter((one) => one.id !== source.id); changed(); }}
+          onchanged={refresh}
+          onremoved={() => { sources = (sources ?? []).filter((one) => one.id !== source.id); void refresh(); }}
         />
       {/each}
     </ul>

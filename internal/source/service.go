@@ -367,6 +367,9 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 		if errors.Is(listErr, context.DeadlineExceeded) || errors.Is(listErr, context.Canceled) {
 			return BrowseNextcloudDirectoryResult{}, listErr
 		}
+		if errors.Is(listErr, nextcloud.ErrDAVNotFound) {
+			return BrowseNextcloudDirectoryResult{}, ErrNotFound
+		}
 		return BrowseNextcloudDirectoryResult{}, fmt.Errorf("%w: browse Nextcloud directory", ErrRemote)
 	}
 

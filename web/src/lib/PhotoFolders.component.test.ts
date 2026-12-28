@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import PhotoFolders from './PhotoFolders.svelte';
 import type { ConnectorAccount } from './auth';
 import { fakeServer, status } from '../test/fake-server';
@@ -140,6 +140,73 @@ describe('folders with photos', () => {
       { kind: 'local_readonly', library_id: library.library_id, root_id: 'family', root_path: '/' }
     ]);
     expect(screen.queryByRole('group', { name: 'Folder' })).toBeNull();
+  });
+
+  it('shows a new folder although the list could not be loaded, and as the server describes it', async () => {
+    const failing = { ...source, root_path: '/', yours: false, status: { ...source.status, failed: 2 } };
+    const server = fakeServer({
+      'GET /api/v1/sources': status(503, { error: { code: 'unavailable' } }),
+      'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
+      'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
+      // Another administrator has added it before.
+      'POST /api/v1/sources': { created: false, binding: failing }
+    });
+    const person = userEvent.setup();
+    show('admin');
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    await person.click(await screen.findByRole('button', { name: 'Add a folder' }));
+    await person.click(await screen.findByRole('button', { name: 'Add all of it' }));
+    const added = within(await screen.findByRole('listitem', { name: 'Family archive' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(added.queryByRole('button', { name: /could not be read/ })).toBeNull();
+    expect(server.calls('GET /api/v1/sources').length).toBeGreaterThan(1);
+  });
+
+  it('stays with the place that somebody has begun with', async () => {
+    let answer = (_: unknown) => {};
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [] },
+      'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
+      'GET /api/v1/connectors': () => new Promise((resolve) => { answer = resolve; }),
+      'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
+      'POST /api/v1/sources': { created: true, binding: { ...source, root_path: '/' } }
+    });
+    const person = userEvent.setup();
+    show('admin', true);
+    await person.click(await screen.findByRole('button', { name: 'Add a folder' }));
+    const add = await screen.findByRole('button', { name: 'Add all of it' });
+    answer({ connectors: [account] });
+    expect((await screen.findByLabelText<HTMLSelectElement>('Where are the photos?')).selectedOptions[0].textContent).toBe('This server, Family archive');
+    await person.click(add);
+    await waitFor(() => expect(server.calls('POST /api/v1/sources').map(({ body }) => (body as { kind: string }).kind)).toEqual(['local_readonly']));
+  });
+
+  it('asks again only after the newest answer', async () => {
+    const answers: ((photos: number) => void)[] = [];
+    fakeServer({
+      'GET /api/v1/sources': () => new Promise((resolve) => {
+        answers.push((photos) => resolve({ sources: [{ ...source, status: { ...source.status, photos } }] }));
+      }),
+      [`POST /api/v1/sources/${source.id}/scan`]: () => status(202)
+    });
+    const person = userEvent.setup();
+    show();
+    answers[0](1);
+    const look = await screen.findByRole('button', { name: 'Look now' });
+    await person.click(look);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await person.click(look);
+    await waitFor(() => expect(answers).toHaveLength(3));
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    answers[1](2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(answers).toHaveLength(3);
+    expect(screen.queryByText('2 photos')).toBeNull();
+    answers[2](3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(screen.getByText('3 photos')).toBeTruthy();
+    expect(answers).toHaveLength(4);
   });
 
   it('removes a folder only after a question', async () => {

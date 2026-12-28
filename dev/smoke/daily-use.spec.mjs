@@ -555,7 +555,9 @@ test('every page of the settings opens, and the way back leads to the photos', a
   expect(addresses).toContain('/settings/account');
   expect(addresses).toContain('/settings/people');
   for (const address of addresses) {
-    await page.goto(address);
+    // Nothing is wrong with a page as long as it waits for an answer.
+    await page.goto(address, { waitUntil: 'networkidle' });
+    await expect(page.getByRole('main')).toBeVisible();
     await expect(page.getByRole('main').getByText('Loading…')).toHaveCount(0);
     await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), address).toBe(true);

@@ -51,6 +51,8 @@ export function fakeServer(initial: Record<string, Reply> = {}) {
     on(key: string, reply: Reply) {
       routes.set(key, reply);
     },
+    /** What a route answers at present. */
+    answer: (key: string) => routes.get(key),
     /** The requests made so far to one route. */
     calls(key: string) {
       return requests.filter((request) => `${request.method} ${request.path}` === key);

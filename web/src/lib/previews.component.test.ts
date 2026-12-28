@@ -100,6 +100,7 @@ describe('PreviewStore', () => {
     const lost = photo('a', { small: picture('s'), medium: picture('m', 768) });
     for (let time = 0; time < 4; time += 1) store.broken(lost, lost.previews.medium!);
     expect(store.of(lost)).toEqual({ small: picture('s'), failed: true });
+    expect(store.of(photo('a', { small: picture('s2'), medium: picture('m', 768) }))).toEqual({ small: picture('s2') });
   });
 
   it('gets to every photo, also when the server leaves out the first hundred', async () => {

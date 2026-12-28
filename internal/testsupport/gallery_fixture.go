@@ -191,6 +191,7 @@ func (gallery *Gallery) SetTrashed(t testing.TB, assetID string, trashed bool) {
 // original has not been fetched, and no job that could do it is running.
 func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 	t.Helper()
+	original.SHA256 = cmp.Or(original.SHA256, randomDigest())
 	original.ObjectKey, original.Purpose = "sources/"+gallery.LibraryID+"/"+original.SHA256, "source"
 	photo := gallery.AddPhoto(t, original)
 	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
@@ -253,11 +254,15 @@ func (gallery *Gallery) WithdrawFolder(t testing.TB) {
 	})
 }
 
-// InsertRevision gives a photo a new version, which has been read, and shows it.
-func InsertRevision(ctx context.Context, database Beginner, assetID string, original Original) (revisionID string, err error) {
+func randomDigest() string {
 	random := make([]byte, sha256.Size)
 	_, _ = rand.Read(random)
-	digest := cmp.Or(original.SHA256, hex.EncodeToString(random))
+	return hex.EncodeToString(random)
+}
+
+// InsertRevision gives a photo a new version, which has been read, and shows it.
+func InsertRevision(ctx context.Context, database Beginner, assetID string, original Original) (revisionID string, err error) {
+	digest := cmp.Or(original.SHA256, randomDigest())
 	err = pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
 		WITH asset AS (

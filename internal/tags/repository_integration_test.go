@@ -1541,7 +1541,7 @@ func insertTagsRepositoryFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.library_memberships(library_id,user_id,role) VALUES($1::uuid,$2::uuid,'owner')`, libraryID, userID); err != nil {
 		t.Fatal(err)
 	}
-	photo, err := testsupport.InsertPhoto(ctx, tx, libraryID, testsupport.Original{})
+	photo, err := testsupport.InsertPhoto(ctx, tx, libraryID, testsupport.Original{Name: "tags.jpg"})
 	if err != nil {
 		t.Fatal(err)
 	}

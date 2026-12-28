@@ -170,7 +170,7 @@ func TestListDAVDirectoryRefusesOtherPlaces(t *testing.T) {
 	t.Parallel()
 	const folder = "/remote.php/dav/files/user/Photos/"
 	for _, href := range []string{"https://attacker.example.com" + folder + "a.jpg", "/remote.php/dav/files/other/Photos/a.jpg",
-		folder + "nested/a.jpg", folder + "a%2Fb.jpg", folder + "%2E%2E", folder + "a.jpg?b", ""} {
+		folder + "nested/a.jpg", folder + "nested/%FF.jpg", "/remote.php/dav/files/user/Other/%FF.jpg", folder + "a%2Fb.jpg", folder + "%2E%2E", folder + "a.jpg?b", ""} {
 		entries, err := listDAVPhotos(t, davListing(davListed(folder+"first.jpg", `<oc:fileid>2</oc:fileid>`), davListed(href, "")))
 		if entries != nil || !errors.Is(err, ErrInvalidResponse) && !errors.Is(err, ErrUnexpectedServer) {
 			t.Errorf("%s: %d entries, %v", href, len(entries), err)

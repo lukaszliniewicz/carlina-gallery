@@ -543,11 +543,14 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 		if err = execution.Publication.Publish(ctx, tx); err != nil {
 			return fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, err)
 		}
-	} else if err = lockDisconnectedAccount(ctx, tx, id); err != nil {
-		return err
 	}
 	if err = lockNextcloudTerminalBinding(ctx, tx, id); err != nil {
 		return err
+	}
+	if execution.Publication == nil {
+		if err = lockDisconnectedAccount(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	if err = lockNextcloudTerminalSourceObject(ctx, tx, id); err != nil {
 		return err

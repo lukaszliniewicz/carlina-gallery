@@ -4,11 +4,13 @@
   import { undated } from './api';
   import { monthName } from './dates';
 
-  let { marks, at, onmove, onmonth }: {
+  let { marks, at, pixel, onmove, onmonth }: {
     /** Every month, from top to bottom, with its place from 0 to 1. */
     marks: { month: string; at: number }[];
     /** The place that is on the screen. */
     at: number;
+    /** How much of it one pixel is. */
+    pixel: number;
     onmove: (at: number) => void;
     onmonth: (month: string) => void;
   } = $props();
@@ -19,8 +21,13 @@
   /** Where the pointer is, from 0 to 1. */
   let pointed = $state<number>();
 
-  const monthAt = (place: number) => Math.max(0, marks.findLastIndex((mark) => mark.at <= place + 0.0005));
-  const present = $derived(monthAt(at));
+  const monthAt = (place: number) => Math.max(0, marks.findLastIndex((mark) => mark.at <= place + pixel));
+  /** The month to which the keys have led last. At the end of the page, several months have the same place. */
+  let reached = $state<string>();
+  const present = $derived.by(() => {
+    const index = marks.findIndex(({ month }) => month === reached);
+    return index >= 0 && Math.abs(marks[index].at - at) <= pixel ? index : monthAt(at);
+  });
   const named = $derived(pointed ?? (focused ? at : undefined));
 
   /** Years where there is room for them, and a dot for months in between. */
@@ -62,7 +69,8 @@
     const step = steps[event.key];
     if (!step) return;
     event.preventDefault();
-    onmonth(marks[Math.min(marks.length - 1, Math.max(0, present + step))].month);
+    reached = marks[Math.min(marks.length - 1, Math.max(0, present + step))].month;
+    onmonth(reached);
   }
 </script>
 

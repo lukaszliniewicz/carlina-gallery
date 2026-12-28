@@ -62,16 +62,18 @@ export function monthAt(places: Place[], at: number): string | undefined {
 
 export function anchorAt(places: Place[], at: number): Anchor | undefined {
   const place = last(places, (candidate) => candidate.top <= at);
-  const span = place && last(spans(place), (candidate) => candidate.top <= at);
-  if (!span) return undefined;
-  const anchor: Anchor = { month: span.month, share: span.height ? Math.min(1, (at - span.top) / span.height) : 0 };
+  if (!place) return undefined;
+  const months = spans(place);
+  const within = ({ month, top, height }: (typeof months)[number]): Anchor => ({ month, share: height ? Math.min(1, Math.max(0, (at - top) / height)) : 0 });
+  const usual = last(months, (candidate) => candidate.top <= at)!;
   for (const day of place.wall?.days ?? []) {
     const above = place.top + day.top;
     if (above + day.height <= at) continue;
     const tile = day.tiles.find((candidate) => above + candidate.top + candidate.height > at);
-    if (tile) return { ...anchor, photo: tile.photo.id, below: at - above - tile.top };
+    // Short days share a row, also those of two months.
+    if (tile) return { ...within(months.find(({ month }) => month === monthOf(day)) ?? usual), photo: tile.photo.id, below: at - above - tile.top };
   }
-  return anchor;
+  return within(usual);
 }
 
 /** The place of one photo, if it is loaded. */
