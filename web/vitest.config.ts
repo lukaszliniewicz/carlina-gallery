@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
+import { compilerOptions } from './vite.config';
 
 export default defineConfig({
   test: {
@@ -15,8 +15,7 @@ export default defineConfig({
         }
       },
       {
-        plugins: [svelte(), svelteTesting()],
-        resolve: { alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) } },
+        plugins: [svelte({ compilerOptions }), svelteTesting()],
         test: {
           name: 'components',
           environment: 'jsdom',
