@@ -173,6 +173,7 @@ type SessionPolicy struct {
 // Service is the identity contract consumed by the HTTP layer. Repository
 // implements this interface against PostgreSQL.
 type Service interface {
+	Accounts
 	AuthenticateLocal(context.Context, string, []byte, string, string) (IssuedSession, error)
 	ResolveSession(context.Context, string) (Session, error)
 	RefreshCSRF(context.Context, Session) (string, error)

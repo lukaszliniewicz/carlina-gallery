@@ -146,7 +146,7 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	if cfg.AuthMapFilterTTL, err = readDuration(lookup, "CARLINA_AUTH_MAP_FILTER_TTL", 5*time.Minute); err != nil {
 		return Config{}, err
 	}
-	if cfg.AuthLoginLockDuration, err = readDuration(lookup, "CARLINA_AUTH_LOGIN_LOCK_DURATION", 15*time.Minute); err != nil {
+	if cfg.AuthLoginLockDuration, err = readDuration(lookup, "CARLINA_AUTH_LOGIN_LOCK_DURATION", time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.NextcloudRequestTimeout, err = readDuration(lookup, "CARLINA_NEXTCLOUD_REQUEST_TIMEOUT", 15*time.Second); err != nil {

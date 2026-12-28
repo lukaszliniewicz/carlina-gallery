@@ -25,7 +25,7 @@ describe('opening the gallery', () => {
     await user.type(await screen.findByLabelText('Username'), 'ada');
     await user.type(screen.getByLabelText('Password'), 'wrong-test-password');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('The username or the password is wrong.');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^The username or the password is wrong\./);
     expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe('');
 
     await user.type(screen.getByLabelText('Password'), 'right-test-password');

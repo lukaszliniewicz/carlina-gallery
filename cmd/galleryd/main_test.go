@@ -78,10 +78,31 @@ func TestRunAdminRejectsInvalidArguments(t *testing.T) {
 		{args: []string{"bootstrap", "--username", "admin"}, want: "--display-name"},
 		{args: []string{"bootstrap", "--username", "admin", "--display-name", "Admin"}, want: "--password-file"},
 		{args: []string{"bootstrap", "--username", "admin", "--display-name", "Admin", "--password-file", "x", "--timeout", "0s"}, want: "positive"},
+		{args: []string{"reset-password"}, want: "--username"},
+		{args: []string{"reset-password", "--username", "admin", "--timeout", "0s"}, want: "positive"},
 	}
 	for _, test := range tests {
 		if err := runAdmin(test.args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("runAdmin(%q) = %v, want containing %q", test.args, err, test.want)
+		}
+	}
+}
+
+func TestANewPasswordComesFromTheInput(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{"a sufficiently long password\nmore\n": "a sufficiently long password", "without a line ending": "without a line ending", "short\n": "", "": ""} {
+		path := filepath.Join(t.TempDir(), "input")
+		if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		password, err := askForPassword(file, &bytes.Buffer{})
+		file.Close()
+		if string(password) != want || (err == nil) != (want != "") {
+			t.Errorf("%q gives %q, %v", input, password, err)
 		}
 	}
 }

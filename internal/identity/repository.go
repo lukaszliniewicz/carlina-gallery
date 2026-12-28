@@ -140,46 +140,21 @@ func (repository *Repository) AuthenticateLocal(ctx context.Context, rawUsername
 		return IssuedSession{}, fmt.Errorf("load local credential: %w", scanErr)
 	}
 
-	matched, err := repository.passwords.Verify(password, passwordHash)
-	if err != nil {
-		return IssuedSession{}, fmt.Errorf("verify stored local credential: %w", err)
-	}
-	now := repository.now().UTC()
-	if user.State != "active" || (lockedUntil != nil && now.Before(*lockedUntil)) {
+	if user.State != "active" {
+		_, _ = repository.passwords.Verify(password, repository.dummyHash)
 		return IssuedSession{}, ErrInvalidCredentials
 	}
-	if !matched {
-		failedAttempts++
-		if failedAttempts > 100 {
-			failedAttempts = 100
-		}
-		var nextLockedUntil *time.Time
-		if failedAttempts >= repository.policy.LoginFailureLimit {
-			value := now.Add(repository.policy.LoginLockDuration)
-			nextLockedUntil = &value
-		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.local_credentials
-			SET failed_attempts = $2, locked_until = $3
-			WHERE user_id = $1::uuid`, user.ID, failedAttempts, nextLockedUntil); err != nil {
-			return IssuedSession{}, fmt.Errorf("record failed authentication: %w", err)
-		}
-		if err := insertAudit(ctx, transaction, user.ID, "", "identity.login", "user", user.ID,
-			"denied", requestID, map[string]any{"method": "local"}); err != nil {
-			return IssuedSession{}, err
-		}
-		if err := transaction.Commit(ctx); err != nil {
-			return IssuedSession{}, fmt.Errorf("commit failed authentication: %w", err)
-		}
-		return IssuedSession{}, ErrInvalidCredentials
+	if err := repository.checkPassword(ctx, transaction, localCredential{
+		userID: user.ID, passwordHash: passwordHash, failedAttempts: failedAttempts, lockedUntil: lockedUntil,
+	}, password, "identity.login", requestID); err != nil {
+		return IssuedSession{}, err
 	}
-
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.local_credentials SET failed_attempts = 0, locked_until = NULL
 		WHERE user_id = $1::uuid`, user.ID); err != nil {
 		return IssuedSession{}, fmt.Errorf("reset authentication failures: %w", err)
 	}
-	issued, err := repository.insertSession(ctx, transaction, user, clientLabel, now)
+	issued, err := repository.insertSession(ctx, transaction, user, clientLabel, repository.now().UTC())
 	if err != nil {
 		return IssuedSession{}, err
 	}

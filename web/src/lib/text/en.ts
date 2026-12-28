@@ -88,7 +88,7 @@ export const en = {
     expired: 'You have been signed out. Sign in to go on where you were.',
     username: 'Username',
     password: 'Password',
-    wrongPassword: 'The username or the password is wrong.',
+    wrongPassword: 'The username or the password is wrong. After several wrong ones, wait a minute before you try again.',
     signInProblem: 'Signing in did not work. Try again in a moment.',
     withNextcloud: 'Sign in with Nextcloud',
 
@@ -174,6 +174,30 @@ export const en = {
     disconnectProblem: 'Nextcloud could not be disconnected. Try again.'
   },
 
+  password: {
+    title: 'Password',
+    present: 'Present password',
+    next: 'New password',
+    again: 'Repeat the new password',
+    change: 'Change password',
+    changed: 'Your password is changed. Your other devices are signed out.',
+    wrong: 'The present password is wrong. After several wrong ones, wait a minute before you try again.',
+    unsuitable: 'Choose a password with at least 12 characters.',
+    problem: 'The password could not be changed. Try again.'
+  },
+
+  devices: {
+    title: 'Where you are signed in',
+    help: 'Sign out a device that you have lost or do not use any more. All others are also signed out when you change your password.',
+    browserOn: (browser: string, system: string) => `${browser} on ${system}`,
+    unknown: 'Unknown device',
+    current: 'This device',
+    lastSeen: (time: string) => `Last used ${time}`,
+    signOutOf: (device: string) => `Sign out ${device}`,
+    signOutOthers: 'Sign out everywhere else',
+    problem: 'The device could not be signed out. Try again.'
+  },
+
   people: {
     add: 'Add a person',
     name: 'Name',
@@ -192,6 +216,14 @@ export const en = {
     disableQuestion: (name: string) => `Switch off the account of ${name}?`,
     disableHelp: 'They are signed out at once and cannot sign in again. Their photos stay in the library.',
     disableProblem: 'The account could not be switched off. Try again.',
+    enable: 'Switch on this account',
+    enableHelp: 'Switched on again, it has its old password, but needs access to a library.',
+    enableProblem: 'The account could not be switched on. Try again.',
+    setPassword: 'Set a new password',
+    newPassword: (name: string) => `New password for ${name}`,
+    newPasswordHelp: 'At least 12 characters. They are signed out everywhere. Tell them in a safe way, and they can choose their own afterwards.',
+    passwordSet: (name: string) => `${name} has a new password.`,
+    passwordProblem: 'The password could not be set. Try again.',
     removeQuestion: (name: string, library: string) => `Take ${library} away from ${name}?`,
     removeHelp: 'Folders with photos that they have added to this library leave the gallery. The files stay as they are.',
     remove: 'Take access away',
