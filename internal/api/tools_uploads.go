@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -72,7 +71,7 @@ func prepareUpload(visit *visit, input uploadInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 	}
-	gallery := cmp.Or(canonicalOrigin(visit.dependencies.Config.PublicURL), requestOrigin(visit.request))
+	gallery := visit.origin()
 	files, there := make([]preparedFile, len(input.Files)), 0
 	for index, file := range input.Files {
 		files[index] = preparedFile{Name: file.Name, Photo: known.Photos[file.SHA256]}

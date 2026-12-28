@@ -29,6 +29,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
@@ -93,7 +94,24 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
 		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Uploads: &stubUploadService{destinations: []upload.Destination{{Library: "l"}}}, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1024}},
+		Sources: someFolders(), Nextcloud: &stubNextcloudService{connectors: []identity.ConnectorAccount{{ID: authTestUUID(7), LoginName: "ada", State: "active"}}},
 		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com", BrowserUploadConcurrency: 3}}
+}
+
+// foldersService has a folder of the server, for which new rules are on their way.
+type foldersService struct{ stubSourceService }
+
+func (*foldersService) CancelSelectionActivation(context.Context, identity.Session, string, string, string) (source.SelectionState, error) {
+	return source.SelectionState{}, nil
+}
+
+func someFolders() *foldersService {
+	return &foldersService{stubSourceService{
+		grants:          []source.Grant{{ID: authTestUUID(9), RootPath: "/Photos", RootReference: "photos", LibraryName: "Family", Status: source.Status{Photos: 5}}},
+		configuredRoots: []source.LocalRoot{{ID: "photos", Label: "Photos"}}, localCreateResult: source.CreateBindingResult{Created: true},
+		createSelectionResult: source.CreateSelectionPolicyResult{Policy: source.SelectionPolicyVersion{ID: authTestUUID(11)}},
+		selectionState:        source.SelectionState{Activation: &source.SelectionActivationWork{ID: authTestUUID(10), State: "running"}},
+	}}
 }
 
 // withKey sends a key with every request, as clients do that have it in a header.
@@ -152,12 +170,14 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		tools  []string
 	}{
 		{[]identity.Scope{identity.ScopeAdmin}, nil},
+		{[]identity.Scope{identity.ScopeImportRead}, []string{"check_folders"}},
+		{[]identity.Scope{identity.ScopeImport}, []string{"change_folder", "check_folders", "undo_change"}},
 		{[]identity.Scope{identity.ScopeTagList}, []string{"change_tag_list", "undo_change"}},
 		{[]identity.Scope{identity.ScopeDescribe}, []string{"keep_photos", "next_photos", "queue_status", "submit_results"}},
 		{[]identity.Scope{identity.ScopeQueue}, []string{"change_queue", "queue_photos", "queue_status"}},
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
 		{[]identity.Scope{identity.ScopePictures}, []string{"view_photos"}},
-		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdmin}, []string{"download_photos"}},
+		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdminRead}, []string{"download_photos"}},
 		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "prepare_upload", "undo_change"}},
@@ -173,7 +193,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			names = append(names, tool.Name)
 			kind := changes
 			switch tool.Name {
-			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list":
+			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder":
 			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
@@ -281,6 +301,34 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Show: "done"}) },
 			func() ([]mcp.Content, error) { return changeEntry(visit, queueChangeInput{Entry: "1", Remove: true}) },
 		},
+		"check_folders": {
+			func() ([]mcp.Content, error) { return checkFolders(visit, foldersInput{}) },
+			func() ([]mcp.Content, error) { return checkFolders(visit, foldersInput{In: "photos"}) },
+			func() ([]mcp.Content, error) {
+				return checkFolders(visit, foldersInput{In: authTestUUID(7), After: "c"})
+			},
+			func() ([]mcp.Content, error) { return checkFolders(visit, foldersInput{Folder: authTestUUID(9)}) },
+		},
+		"change_folder": {
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Library: "l", In: "photos", Path: "/"})
+			},
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Folder: authTestUUID(9), Rules: []folderRule{}, Expected: new(0)})
+			},
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Folder: authTestUUID(9), Do: "scan"})
+			},
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Folder: authTestUUID(9), Do: "retry"})
+			},
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Folder: authTestUUID(9), Do: "stop"})
+			},
+			func() ([]mcp.Content, error) {
+				return changeFolder(visit, folderInput{Folder: authTestUUID(9), Do: "remove", Expected: new(5)})
+			},
+		},
 	} {
 		clear(asked)
 		for index, use := range uses {
@@ -290,7 +338,7 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 		}
 		want := []string{}
 		for pattern, right := range rights {
-			if right.tool == tool {
+			if right.tool == tool || slices.Contains(right.also, tool) {
 				want = append(want, pattern)
 			}
 		}

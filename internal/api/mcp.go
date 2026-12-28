@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -146,6 +147,11 @@ type visit struct {
 	request      *http.Request
 	gallery      http.Handler
 	dependencies Dependencies
+}
+
+// origin is the address under which a program and its person reach the gallery.
+func (visit *visit) origin() string {
+	return cmp.Or(canonicalOrigin(visit.dependencies.Config.PublicURL), requestOrigin(visit.request))
 }
 
 // ask reads the JSON that an address of the gallery answers with.

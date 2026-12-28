@@ -99,7 +99,7 @@ func TestAProgramWorksWithAGallery(t *testing.T) {
 func TestConditionsFromToolsFindTheirPhotos(t *testing.T) {
 	library := testlibrary.New(t, 2000)
 	library.AddPlaces(t)
-	handler, key := connectToDatabase(t, library.Pool, t.TempDir(), testlibrary.ID("person", 1), testlibrary.ID("session", 1), []identity.Scope{identity.ScopeView})
+	handler, key, _ := connectToDatabase(t, library.Pool, t.TempDir(), t.TempDir(), testlibrary.ID("person", 1), testlibrary.ID("session", 1), []identity.Scope{identity.ScopeView})
 	session := connect(t, handler, key)
 	ask := func(tool string, input map[string]any, answer any) {
 		t.Helper()

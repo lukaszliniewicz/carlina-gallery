@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -48,8 +50,9 @@ type realGallery struct {
 	key           string
 	own, inFolder testsupport.Photo
 	previews      []string
-	// folder has the files of the gallery.
-	folder string
+	// folder has the files of the gallery, and photos those that people can add.
+	folder, photos string
+	sources        *source.Coordinator
 }
 
 func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
@@ -60,7 +63,7 @@ func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
 	}
 	t.Cleanup(pool.Close)
 	folder := t.TempDir()
-	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, folder: folder}
+	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, folder: folder, photos: t.TempDir()}
 	gallery.own = gallery.AddPhoto(t, testsupport.Original{Name: "own.jpg", ObjectKey: "originals/own.jpg", Bytes: 8, Width: 60, Height: 40})
 	if err := errors.Join(os.MkdirAll(filepath.Join(folder, "originals"), 0o750),
 		os.WriteFile(filepath.Join(folder, "originals", "own.jpg"), []byte("original"), 0o600)); err != nil {
@@ -76,13 +79,21 @@ func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
 	session := gallery.SignIn(t, gallery.manager)
 	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET token_hash = $2, csrf_hash = $3 WHERE session_id = $1::uuid`,
 		session.SessionID, authTestHash(authTestSecret(2)), authTestHash(authTestSecret(1)))
-	gallery.handler, gallery.key = connectToDatabase(t, pool, folder, gallery.manager, session.SessionID, scopes)
+	// The gallery only offers folders that are there when it starts.
+	for _, name := range []string{"photos/ours.jpg", "archive/2024/sea.jpg", "archive/2024/Screenshots/one.png", "archive/Phone/Screenshots/two.png", "archive/Garage/camera.jpg"} {
+		path := filepath.Join(gallery.photos, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte("\xff\xd8\xff\xe0"+name), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gallery.handler, gallery.key, gallery.sources = connectToDatabase(t, pool, folder, gallery.photos, gallery.manager, session.SessionID, scopes)
 	return gallery
 }
 
 // connectToDatabase returns the gallery in front of a database, and the key of a
-// program that a person has connected in a session.
-func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, sessionID string, scopes []identity.Scope) (handler http.Handler, key string) {
+// program that a person has connected in a session. With a key for the settings, the
+// person is an administrator and owns the library.
+func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID, sessionID string, scopes []identity.Scope) (handler http.Handler, key string, sources *source.Coordinator) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -113,13 +124,27 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	check(err)
 	_, err = pool.Exec(t.Context(), `UPDATE carlina.users SET programs = TRUE WHERE user_id = $1::uuid`, userID)
 	check(err)
-	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: identity.User{ID: userID}}, "Claude", scopes, 90, "test")
+	person := identity.User{ID: userID}
+	if slices.Contains(scopes, identity.ScopeAdmin) {
+		person.SystemRole = identity.SystemRoleAdmin
+		_, err = pool.Exec(t.Context(), `
+			WITH administrator AS (UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid)
+			UPDATE carlina.library_memberships SET role = 'owner' WHERE user_id = $1::uuid`, userID)
+		check(err)
+	}
+	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: person}, "Claude", scopes, 90, "test")
 	check(err)
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
+	offered, err := source.LoadPhotoDirectory(photos, folder)
+	check(err)
+	sourceRepository, err := source.NewRepository(pool)
+	check(err)
+	sources, err = source.NewCoordinatorWithOptions(sourceRepository, people, nil, source.CoordinatorOptions{LocalRoots: offered})
+	check(err)
 	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
-	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool),
+	return New(Dependencies{Identity: people, Sources: sources, Nextcloud: &stubNextcloudService{}, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool),
 		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
-		Uploads: uploads, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1 << 20}}}), key
+		Uploads: uploads, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1 << 20}}}), key, sources
 }
 
 // connect connects another program of the person, and returns its key.

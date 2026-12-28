@@ -45,7 +45,7 @@ func (gallery *realGallery) changes(t *testing.T, key string) (changes []changel
 // something write into the log, whichever way the program goes, and the person in a
 // browser does not.
 func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
-	gallery := newRealGallery(t, identity.Scopes[:len(identity.Scopes)-2]...)
+	gallery := newRealGallery(t, identity.Scopes...)
 	photo := gallery.own.AssetID
 	answer := gallery.send("", http.MethodPost, "/api/v1/albums", `{"name":"Holiday"}`)
 	album := regexp.MustCompile(`"id":"([^"]+)"`).FindStringSubmatch(answer.Body.String())
@@ -74,10 +74,17 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		"POST /api/v1/queue/{entryID}/retry":   {`{}`, `{}`},
 		"DELETE /api/v1/queue/{entryID}":       {},
 		"POST /api/v1/queue/tags":              {`{"name":"kite","as":"ignore"}`, `{"name":"ship","as":"new"}`},
+
+		// See TestAProgramLooksAfterTheFoldersWithTools, which takes each of them back.
+		"POST /api/v1/sources": {}, "DELETE /api/v1/sources/{sourceID}": {}, "POST /api/v1/sources/{sourceID}/selection/{policyID}/activate": {},
 	}
 	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests", "POST /api/v1/uploads/known",
 		// What a model has seen says itself where it comes from, and the queue counts it.
-		"POST /api/v1/queue/claims", "PATCH /api/v1/queue/claims/{claimID}", "POST /api/v1/queue/claims/{claimID}/results"}
+		"POST /api/v1/queue/claims", "PATCH /api/v1/queue/claims/{claimID}", "POST /api/v1/queue/claims/{claimID}/results",
+		"POST /api/v1/connectors/nextcloud/{connectorID}/directories", "POST /api/v1/sources/local-roots/{rootID}/directories",
+		"POST /api/v1/sources/{sourceID}/scan", "POST /api/v1/sources/{sourceID}/retry", "POST /api/v1/sources/{sourceID}/selection/preview",
+		// These are rules that nobody uses yet, or not any more.
+		"POST /api/v1/sources/{sourceID}/selection", "POST /api/v1/sources/{sourceID}/selection/activations/{workID}/cancel"}
 	for pattern, right := range rights {
 		if _, known := bodies[pattern]; right.closed == "" && !strings.HasPrefix(pattern, "GET ") && !known && !slices.Contains(changesNothing, pattern) {
 			t.Errorf("%s: does it change something, and does the log know?", pattern)
