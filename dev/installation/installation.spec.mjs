@@ -63,10 +63,27 @@ test('a new gallery takes an account, a library and a first photo', async ({ pag
   await expectPhoto(page);
 });
 
-test('the account and the photo survive new containers', async ({ page }) => {
+async function signIn(page) {
   await page.goto('/');
   await page.getByLabel('Username', { exact: true }).fill(account.username);
   await page.getByLabel('Password', { exact: true }).fill(process.env.GALLERY_PASSWORD ?? account.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+}
+
+test('the account and the photo survive new containers', async ({ page }) => {
+  await signIn(page);
   await expectPhoto(page);
+});
+
+test('the gallery also works through a proxy with HTTPS', async ({ page, context }) => {
+  await signIn(page);
+  await expectPhoto(page);
+  const cookies = await context.cookies();
+  expect(cookies.length).toBeGreaterThan(0);
+  expect(cookies.filter(({ secure }) => !secure)).toEqual([]);
+
+  await page.getByRole('button', { name: 'Upload', exact: true }).first().click();
+  await page.getByRole('dialog').locator('input[type=file]').setInputFiles({ name: 'second-photo.png', mimeType: 'image/png', buffer: photo(1200, 900) });
+  await expect(page.getByRole('status').filter({ hasText: '1 photo uploaded' })).toBeVisible({ timeout: 90_000 });
+  await expect(page.locator('.tile a')).toHaveCount(2);
 });
