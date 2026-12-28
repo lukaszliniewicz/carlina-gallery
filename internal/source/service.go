@@ -638,9 +638,10 @@ func (coordinator *Coordinator) ListNextcloudUploadDestinations(ctx context.Cont
 }
 
 // NextcloudUploadFolder turns a folder of the gallery into the destination of an
-// upload. It does not say whether the person may upload there. The upload does.
-func (coordinator *Coordinator) NextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
-	return coordinator.repository.nextcloudUploadFolder(ctx, libraryID, folderID)
+// upload. A folder that is not for this person is as good as none. Whether they may
+// upload there at this moment is up to the upload.
+func (coordinator *Coordinator) NextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
+	return coordinator.repository.nextcloudUploadFolder(ctx, session, libraryID, folderID)
 }
 
 // ResolveNextcloudUploadTarget validates one opaque destination and an

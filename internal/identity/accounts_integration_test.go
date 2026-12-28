@@ -116,6 +116,75 @@ func TestWrongPasswordsCountWhenChangingOne(t *testing.T) {
 	}
 }
 
+// Whoever tries passwords on the sign-in page must not keep the person who is
+// signed in from choosing another one.
+func TestSomebodySignedInDoesNotWaitForOthers(t *testing.T) {
+	test := newAccountsTest(t)
+	here, there := test.signIn(t, "bea", firstPassword, ""), test.signIn(t, "bea", firstPassword, "")
+	for range 5 {
+		test.wantRefused(t, "bea", "a wrong long password")
+	}
+	for range 3 {
+		if err := test.ChangePassword(t.Context(), there.Session, []byte("a wrong long password"), []byte(secondPassword), "test"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatal(err)
+		}
+	}
+	if err := test.ChangePassword(t.Context(), here.Session, []byte(firstPassword), []byte(secondPassword), "test"); err != nil {
+		t.Fatalf("with the right password, while others try: %v", err)
+	}
+	test.signIn(t, "bea", secondPassword, "")
+}
+
+// A request can wait between the check of its session and what it changes.
+func TestNothingChangesForASessionThatHasEnded(t *testing.T) {
+	test := newAccountsTest(t)
+	ada, bea, other := test.signIn(t, "ada", firstPassword, ""), test.signIn(t, "bea", firstPassword, ""), test.signIn(t, "bea", firstPassword, "")
+	cid, err := test.CreateLocalUser(t.Context(), test.admin.ID, CreateLocalUserInput{Username: "cid", DisplayName: "Cid", Password: []byte(firstPassword)}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.DisableUser(t.Context(), test.admin.ID, cid.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ended := range []IssuedSession{ada, bea} {
+		if err := test.RevokeSession(t.Context(), ended.Session, "logout", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, err := range map[string]error{
+		"change a password": test.ChangePassword(t.Context(), bea.Session, []byte(firstPassword), []byte(secondPassword), "test"),
+		"sign out others":   test.SignOut(t.Context(), bea.Session, "", "test"),
+		"set a password":    test.SetPassword(t.Context(), ada.Session, test.bea.ID, []byte(secondPassword), "test"),
+		"enable a user":     test.EnableUser(t.Context(), ada.Session, cid.ID, "test"),
+	} {
+		if !errors.Is(err, ErrUnauthenticated) {
+			t.Errorf("%s: %v, want it refused", name, err)
+		}
+	}
+	test.wantSignedIn(t, true, other)
+	test.signIn(t, "bea", firstPassword, "")
+	test.wantRefused(t, "cid", firstPassword)
+}
+
+// Both administrators hold what the other one needs, unless they begin with the same.
+func TestTwoAdministratorsSetTheirPasswordsAtOnce(t *testing.T) {
+	test := newAccountsTest(t)
+	if _, err := test.pool.Exec(t.Context(), `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, test.bea.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		ada, bea := test.signIn(t, "ada", firstPassword, "").Session, test.signIn(t, "bea", firstPassword, "").Session
+		results := make(chan error, 2)
+		go func() { results <- test.SetPassword(t.Context(), ada, bea.User.ID, []byte(firstPassword), "test") }()
+		go func() { results <- test.SetPassword(t.Context(), bea, ada.User.ID, []byte(firstPassword), "test") }()
+		// The first one signs the other one out.
+		one, other := <-results, <-results
+		if one != nil && !errors.Is(one, ErrUnauthenticated) || other != nil && !errors.Is(other, ErrUnauthenticated) || (one == nil) == (other == nil) {
+			t.Fatalf("they got %v and %v", one, other)
+		}
+	}
+}
+
 func TestWrongPasswordsMakeEverybodyWaitButNotForLong(t *testing.T) {
 	test := newAccountsTest(t)
 	for range 2 {
@@ -140,13 +209,14 @@ func TestAnAdministratorSetsAPassword(t *testing.T) {
 	for range 3 {
 		test.wantRefused(t, "bea", "a wrong long password")
 	}
-	if err := test.SetPassword(t.Context(), test.bea.ID, test.admin.ID, []byte(secondPassword), "test"); !errors.Is(err, ErrForbidden) {
+	ada := test.signIn(t, "ada", firstPassword, "").Session
+	if err := test.SetPassword(t.Context(), bea.Session, test.admin.ID, []byte(secondPassword), "test"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("by somebody who is no administrator: %v", err)
 	}
-	if err := test.SetPassword(t.Context(), test.admin.ID, test.admin.ID, []byte(secondPassword), "test"); !errors.Is(err, ErrForbidden) {
+	if err := test.SetPassword(t.Context(), ada, test.admin.ID, []byte(secondPassword), "test"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("for themselves: %v", err)
 	}
-	if err := test.SetPassword(t.Context(), test.admin.ID, test.bea.ID, []byte(secondPassword), "test"); err != nil {
+	if err := test.SetPassword(t.Context(), ada, test.bea.ID, []byte(secondPassword), "test"); err != nil {
 		t.Fatal(err)
 	}
 	test.wantSignedIn(t, false, bea)
@@ -164,15 +234,15 @@ func TestAnAdministratorSetsAPassword(t *testing.T) {
 
 func TestAnAccountIsSwitchedOnAgain(t *testing.T) {
 	test := newAccountsTest(t)
-	before := test.signIn(t, "bea", firstPassword, "")
-	if err := test.EnableUser(t.Context(), test.admin.ID, test.bea.ID, "test"); !errors.Is(err, ErrConflict) {
+	before, ada := test.signIn(t, "bea", firstPassword, ""), test.signIn(t, "ada", firstPassword, "").Session
+	if err := test.EnableUser(t.Context(), ada, test.bea.ID, "test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("one that is on: %v", err)
 	}
 	if err := test.DisableUser(t.Context(), test.admin.ID, test.bea.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
 	test.wantRefused(t, "bea", firstPassword)
-	if err := test.EnableUser(t.Context(), test.admin.ID, test.bea.ID, "test"); err != nil {
+	if err := test.EnableUser(t.Context(), ada, test.bea.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
 	test.wantSignedIn(t, false, before)

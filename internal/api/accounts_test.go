@@ -22,12 +22,12 @@ func (stub *stubAccounts) ChangePassword(_ context.Context, _ identity.Session, 
 	return stub.err
 }
 
-func (stub *stubAccounts) SetPassword(_ context.Context, _, userID string, next []byte, _ string) error {
+func (stub *stubAccounts) SetPassword(_ context.Context, _ identity.Session, userID string, next []byte, _ string) error {
 	stub.done = "set " + userID + " to " + string(next)
 	return stub.err
 }
 
-func (stub *stubAccounts) EnableUser(_ context.Context, _, userID, _ string) error {
+func (stub *stubAccounts) EnableUser(_ context.Context, _ identity.Session, userID, _ string) error {
 	stub.done = "enable " + userID
 	return stub.err
 }

@@ -68,7 +68,7 @@ func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		}
 		if metadata.libraryID != "" {
 			var err error
-			metadata.destinationID, metadata.relativeChild, err = dependencies.Uploads.Locate(request.Context(), metadata.libraryID, metadata.folderID)
+			metadata.destinationID, metadata.relativeChild, err = dependencies.Uploads.Locate(request.Context(), session, metadata.libraryID, metadata.folderID)
 			if err != nil {
 				writeUploadError(writer, request, dependencies, "find the folder of an upload", err)
 				return

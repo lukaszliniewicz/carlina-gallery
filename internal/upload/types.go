@@ -123,7 +123,7 @@ type Service interface {
 	ListDestinations(context.Context, identity.Session) ([]Destination, error)
 	// Locate finds the destination for a folder of the gallery, or for what the
 	// gallery keeps itself if there is no folder.
-	Locate(ctx context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error)
+	Locate(ctx context.Context, session identity.Session, libraryID, folderID string) (destinationID, relativeChild string, err error)
 	Create(context.Context, identity.Session, CreateRequest, io.Reader) (Status, error)
 	Get(context.Context, identity.Session, string) (Status, error)
 	Cancel(context.Context, identity.Session, string, string) (Status, error)

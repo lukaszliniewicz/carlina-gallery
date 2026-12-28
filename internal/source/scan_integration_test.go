@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -673,6 +674,7 @@ func TestAFolderOfTheGalleryTakesUploads(t *testing.T) {
 	if err != nil || len(destinations) != 1 || destinations[0].FolderName != path.Base(cloudFolder) {
 		t.Fatalf("the places for uploads are %+v, %v", destinations, err)
 	}
+	others := map[string]identity.Session{"": g.person(t, "somebody", "user", ""), "manager": g.person(t, "manager", "user", "manager")}
 	for folder, below := range map[string]string{cloudFolder: "/", cloudFolder + "/trip": "/trip", cloudFolder + "/trip/day": "/trip/day"} {
 		var id string
 		if err := g.pool.QueryRow(t.Context(), `SELECT folder_id::text FROM carlina.source_folders WHERE path = $1`, folder).Scan(&id); err != nil {
@@ -681,13 +683,22 @@ func TestAFolderOfTheGalleryTakesUploads(t *testing.T) {
 		if (id == destinations[0].FolderID) != (folder == cloudFolder) {
 			t.Fatalf("%s is %s, and the chosen folder is %s", folder, id, destinations[0].FolderID)
 		}
-		target, err := g.sources.NextcloudUploadFolder(t.Context(), g.library, id)
+		target, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, g.library, id)
 		if want := (source.NextcloudUploadTargetInput{DestinationID: destinations[0].ID, RelativeChild: below}); err != nil || target != want {
 			t.Fatalf("%s is %+v, %v, want %+v", folder, target, err, want)
 		}
-		if _, err := g.sources.NextcloudUploadFolder(t.Context(), id, id); !errors.Is(err, source.ErrNotFound) {
+		if _, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, id, id); !errors.Is(err, source.ErrNotFound) {
 			t.Fatalf("%s in another library: %v", folder, err)
 		}
+		for role, session := range others {
+			if _, err := g.sources.NextcloudUploadFolder(t.Context(), session, g.library, id); !errors.Is(err, source.ErrNotFound) {
+				t.Fatalf("%s for somebody else, %q in the library: %v", folder, role, err)
+			}
+		}
+	}
+	g.exec(t, `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = '`+g.session.User.ID+`'`)
+	if _, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, g.library, destinations[0].FolderID); !errors.Is(err, source.ErrNotFound) {
+		t.Fatalf("for somebody who only looks: %v", err)
 	}
 }
 

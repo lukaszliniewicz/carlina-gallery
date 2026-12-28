@@ -263,7 +263,7 @@ func (service *stubUploadService) ListDestinations(context.Context, identity.Ses
 	return append([]upload.Destination(nil), service.destinations...), nil
 }
 
-func (service *stubUploadService) Locate(_ context.Context, libraryID, folderID string) (destinationID, relativeChild string, err error) {
+func (service *stubUploadService) Locate(_ context.Context, _ identity.Session, libraryID, folderID string) (destinationID, relativeChild string, err error) {
 	if folderID == "missing" {
 		return "", "", upload.ErrForbidden
 	}

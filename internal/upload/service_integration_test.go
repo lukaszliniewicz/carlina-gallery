@@ -500,7 +500,7 @@ func (fake *nextcloudUploadAuthorityFake) ListNextcloudUploadDestinations(contex
 	return append([]source.NextcloudUploadDestination(nil), fake.destinations...), nil
 }
 
-func (fake *nextcloudUploadAuthorityFake) NextcloudUploadFolder(context.Context, string, string) (source.NextcloudUploadTargetInput, error) {
+func (fake *nextcloudUploadAuthorityFake) NextcloudUploadFolder(context.Context, identity.Session, string, string) (source.NextcloudUploadTargetInput, error) {
 	return source.NextcloudUploadTargetInput{DestinationID: fake.target.DestinationID, RelativeChild: fake.target.RelativeChild}, nil
 }
 

@@ -130,7 +130,7 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 	return destinations, nil
 }
 
-func (repository *Repository) nextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
+func (repository *Repository) nextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
 	if !uuidPattern.MatchString(libraryID) || !uuidPattern.MatchString(folderID) {
 		return NextcloudUploadTargetInput{}, ErrInvalidInput
 	}
@@ -140,8 +140,13 @@ func (repository *Repository) nextcloudUploadFolder(ctx context.Context, library
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
 		JOIN carlina.source_bindings AS binding ON binding.source_binding_id = folder.source_binding_id
-		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.kind = 'nextcloud_dav'
-		  AND folder.absent_since IS NULL`, folderID, libraryID).Scan(&bindingID, &below)
+		JOIN carlina.library_memberships AS membership ON membership.library_id = binding.library_id AND membership.user_id = $3::uuid
+		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.kind = 'nextcloud_dav' AND binding.state = 'active'
+		  AND folder.absent_since IS NULL AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
+		  AND EXISTS (SELECT FROM carlina.source_grants AS source_grant
+			JOIN carlina.connector_accounts AS connector ON connector.connector_account_id = source_grant.connector_account_id
+			WHERE source_grant.source_grant_id = binding.nextcloud_source_grant_id AND connector.user_id = $3::uuid)`,
+		folderID, libraryID, session.User.ID).Scan(&bindingID, &below)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NextcloudUploadTargetInput{}, ErrNotFound
 	}

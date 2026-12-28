@@ -474,7 +474,7 @@ type NextcloudUploadReconcileResult struct {
 // The upload package receives this internal coordinator contract directly.
 type NextcloudUploadAuthority interface {
 	ListNextcloudUploadDestinations(context.Context, identity.Session) ([]NextcloudUploadDestination, error)
-	NextcloudUploadFolder(ctx context.Context, libraryID, folderID string) (NextcloudUploadTargetInput, error)
+	NextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error)
 	ResolveNextcloudUploadTarget(context.Context, identity.Session, NextcloudUploadTargetInput) (NextcloudUploadTarget, error)
 	PublishNextcloudUpload(context.Context, identity.Session, NextcloudUploadTarget, NextcloudUploadPublishRequest) (VerifiedNextcloudUploadObject, error)
 	ReconcileUploadedNextcloudObject(context.Context, identity.Session, NextcloudUploadTarget, VerifiedNextcloudUploadObject, string) (NextcloudUploadReconcileResult, error)

@@ -282,8 +282,8 @@ func (cfg Config) Validate() error {
 	if cfg.AuthMapFilterTTL < 30*time.Second || cfg.AuthMapFilterTTL > time.Hour {
 		return fmt.Errorf("CARLINA_AUTH_MAP_FILTER_TTL must be between 30s and 1h")
 	}
-	if cfg.AuthLoginFailureLimit < 2 || cfg.AuthLoginFailureLimit > 100 {
-		return fmt.Errorf("CARLINA_AUTH_LOGIN_FAILURE_LIMIT must be between 2 and 100")
+	if cfg.AuthLoginFailureLimit < 2 || cfg.AuthLoginFailureLimit > 50 {
+		return fmt.Errorf("CARLINA_AUTH_LOGIN_FAILURE_LIMIT must be between 2 and 50")
 	}
 	if cfg.AuthPasswordConcurrency < 1 || cfg.AuthPasswordConcurrency > 16 {
 		return fmt.Errorf("CARLINA_AUTH_PASSWORD_CONCURRENCY must be between 1 and 16")

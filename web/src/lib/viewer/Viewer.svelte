@@ -77,6 +77,8 @@
     if (!photo) return;
     const month = monthOf(photo, list.question);
     const needs = around?.needs ?? [];
+    // The list only takes months that it knows, and perhaps it does not know them yet.
+    void list.months;
     untrack(() => list.wantMonths([month, ...needs]));
   });
   $effect(() => () => list.wantMonths([]));

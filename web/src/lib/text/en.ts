@@ -182,7 +182,7 @@ export const en = {
     change: 'Change password',
     changed: 'Your password is changed. Your other devices are signed out.',
     wrong: 'The present password is wrong. After several wrong ones, wait a minute before you try again.',
-    unsuitable: 'Choose a password with at least 12 characters.',
+    unsuitable: 'Choose a password with at least 12 and at most 300 characters.',
     problem: 'The password could not be changed. Try again.'
   },
 
