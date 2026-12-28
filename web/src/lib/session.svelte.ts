@@ -1,6 +1,6 @@
 import {
-  administratorNeeded,
   APIError,
+  firstAccount,
   getPublicConfig,
   getSession,
   logout,
@@ -10,7 +10,10 @@ import {
 } from './auth';
 import { previewStore } from './previews.svelte';
 
-export type Phase = 'opening' | 'unreachable' | 'setup' | 'signed out' | 'signed in';
+/** `closed` is a new gallery in which the first account can no longer be created. */
+export type Phase = 'opening' | 'unreachable' | 'setup' | 'closed' | 'signed out' | 'signed in';
+
+const withoutSession = { needed: 'setup', closed: 'closed', there: 'signed out' } as const;
 
 /** How long the gallery has for its first answers. After that the page tries again. */
 const patience = 30_000;
@@ -60,7 +63,7 @@ class Session {
       const [config, found] = await Promise.all([getPublicConfig(fetcher), getSession(fetcher)]);
       this.config = config;
       if (found.authenticated) this.signedIn(found);
-      else this.phase = (await administratorNeeded(fetcher)) ? 'setup' : 'signed out';
+      else this.phase = withoutSession[await firstAccount(fetcher)];
     } catch {
       // An answer to this attempt that comes late would take away the cookies of somebody who has signed in since then.
       under.abort();

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
@@ -45,7 +46,7 @@ func addressOf(pattern string) (method, address string) {
 
 func TestEveryAddressSaysWhatProgramsMayDoThere(t *testing.T) {
 	t.Parallel()
-	known := slices.Sorted(slices.Values(register(Dependencies{}).patterns))
+	known := slices.Sorted(slices.Values(register(Dependencies{Now: time.Now}).patterns))
 	if table := slices.Sorted(maps.Keys(rights)); !slices.Equal(known, table) {
 		for _, pattern := range known {
 			if _, found := rights[pattern]; !found {

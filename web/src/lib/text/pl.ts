@@ -172,6 +172,9 @@ export const pl: Text = {
 
     setUp: 'Przygotuj swoją galerię',
     setUpHelp: 'Najpierw utwórz swoje konto. Będzie zarządzać folderami ze zdjęciami, ustawieniami i kontami innych osób.',
+    closed: 'Galeria czeka na ponowne uruchomienie',
+    closedHelp: 'Pierwsze konto można utworzyć tylko w ciągu godziny od uruchomienia, aby nikt obcy nie przejął zapomnianej galerii. Uruchom to na jej serwerze, w folderze z plikiem compose.yaml:',
+    closedThen: 'Ta strona przejdzie wtedy dalej sama.',
     yourName: 'Twoje imię',
     usernameHelp: 'Litery bez znaków diakrytycznych, cyfry, kropki, łączniki i podkreślenia',
     newPassword: 'Hasło',

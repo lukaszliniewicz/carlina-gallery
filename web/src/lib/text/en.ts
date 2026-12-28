@@ -178,6 +178,9 @@ export const en = {
 
     setUp: 'Set up your gallery',
     setUpHelp: 'Create your account first. It manages the photo folders, the settings and the accounts of other people.',
+    closed: 'This gallery is waiting for a restart',
+    closedHelp: 'The first account can only be created within an hour after a start, so that no stranger takes over a gallery that was forgotten. Run this on its server, in the folder with compose.yaml:',
+    closedThen: 'This page then goes on by itself.',
     yourName: 'Your name',
     usernameHelp: 'Letters without accents, digits, dots, hyphens and underscores',
     newPassword: 'Password',

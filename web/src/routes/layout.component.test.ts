@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../test/App.svelte';
 import { fakeServer, status } from '../test/fake-server';
 import { appRoutes, library, session } from '../test/fixtures';
@@ -50,11 +50,22 @@ describe('opening the gallery', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('explains why a gallery that was left alone needs a restart, and goes on after it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = open({}, { ...nobody, 'GET /api/v1/setup': { administrator_needed: true, closed: true } });
+    expect(await screen.findByRole('heading', { name: 'This gallery is waiting for a restart' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+    server.on('GET /api/v1/setup', { administrator_needed: true, closed: false });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await screen.findByRole('button', { name: 'Create account' })).toBeTruthy();
+    vi.useRealTimers();
+  });
+
   it('lets the first visitor of a new gallery create the administrator', async () => {
     let attempts = 0;
     const { server, user } = open({}, {
       ...nobody,
-      'GET /api/v1/setup': { administrator_needed: true },
+      'GET /api/v1/setup': { administrator_needed: true, closed: false },
       'POST /api/v1/setup/administrator': () =>
         ++attempts === 1 ? status(400, { error: { code: 'invalid_identity_input', message: 'No.' } }) : session()
     });
@@ -80,7 +91,7 @@ describe('opening the gallery', () => {
   it('shows the sign-in page when somebody else has just set up the gallery', async () => {
     const { user } = open({}, {
       ...nobody,
-      'GET /api/v1/setup': { administrator_needed: true },
+      'GET /api/v1/setup': { administrator_needed: true, closed: false },
       'POST /api/v1/setup/administrator': status(409, { error: { code: 'setup_complete', message: 'No.' } })
     });
     await user.type(await screen.findByLabelText('Your name'), 'Eve');
