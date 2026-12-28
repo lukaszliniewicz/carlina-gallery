@@ -169,6 +169,10 @@ describe('search', () => {
     expect(questionIn('?meaning=two+boats&tag=t')).toEqual({
       selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't' }] }, sort: 'meaning'
     });
+    // No calendar has these days.
+    expect(conditionsIn('?added=2026-12-32&taken=2026-02-30&taken=2026-13&taken=2026&taken=2026-07&taken=2024-winter&added=2026-12-27')).toEqual([
+      ['taken', '2026'], ['taken', '2026-07'], ['taken', '2024-winter'], ['added', '2026-12-27']
+    ]);
     // The server has no order for two of them.
     expect(questionIn('?meaning=boats&meaning=sunset')).toEqual({ selection: { all: [{ meaning: 'boats', best: 500 }, { meaning: 'sunset', best: 500 }] } });
     expect(pageOf('?like=p')).toBe('/?like=p');

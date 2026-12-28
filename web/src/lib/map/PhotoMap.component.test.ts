@@ -87,7 +87,10 @@ it('loads the page again for a map that the browser may not ask, but only once',
   const reload = vi.fn();
   vi.stubGlobal('location', { ...window.location, reload });
   await open();
-  const forbidden = () => document.dispatchEvent(Object.assign(new Event('securitypolicyviolation'), { blockedURI: 'https://tiles.example/7/1/2.pbf' }));
+  const forbidden = (blockedURI = 'https://tiles.example/7/1/2.pbf') => document.dispatchEvent(Object.assign(new Event('securitypolicyviolation'), { blockedURI }));
+  // Another try would not help with these.
+  for (const other of ['https://tiles.example:8443/sprite.png', 'https://tiles.example.org/7/1/2.pbf', 'inline']) forbidden(other);
+  expect(reload).not.toHaveBeenCalled();
   forbidden();
   expect(reload).toHaveBeenCalledTimes(1);
   forbidden();

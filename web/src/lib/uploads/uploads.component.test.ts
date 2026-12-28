@@ -174,6 +174,14 @@ describe('uploads', () => {
     expect(server.calls('GET /api/v1/uploads/destinations')).toHaveLength(asked);
   });
 
+  it('are found again when it was midnight in between', async () => {
+    vi.setSystemTime(new Date('2026-12-28T23:59:59.500Z'));
+    render(UploadPanel);
+    uploads.add(files('a.jpg'), { library }, limits);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await screen.findByRole('link', { name: 'Show them' })).getAttribute('href')).toBe('/?added=2026-12-28&added=2026-12-29');
+  });
+
   it('let the page of a folder look again when a photo has arrived', async () => {
     const before = folders.changes;
     uploads.add(files('a.jpg'), { library, folder: 'f' }, limits);
