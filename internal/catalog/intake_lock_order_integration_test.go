@@ -159,7 +159,7 @@ func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
 	// the live deadlock: library first, then the asset.
 	if _, err = libraryTx.Exec(ctx, `
 		UPDATE carlina.assets
-		SET focal_revision=focal_revision+1
+		SET updated_at=clock_timestamp()
 		WHERE asset_id=$1::uuid AND library_id=$2::uuid
 	`, pending.AssetID, fixture.LibraryID); err != nil {
 		t.Fatalf("library-first visibility publication deadlocked: %v", err)
