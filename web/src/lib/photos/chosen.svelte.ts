@@ -1,6 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import type { Photo } from './api';
-import type { Which } from './changes';
+import { summaryOf, type Which } from './changes';
 import type { PhotoList } from './list.svelte';
 
 /** The photos of a list that somebody has chosen to do something with them. */
@@ -53,6 +53,22 @@ export class Chosen {
     this.marked.clear();
     this.everything = false;
     this.last = undefined;
+  }
+
+  /** After a change, some of them may not belong to this page any more. Nobody should go on with photos that they do not see. */
+  async settle() {
+    const { selection } = this.list.question;
+    if (!selection || !this.count) return;
+    const { turn } = this;
+    const which = this.which();
+    const here = 'photos' in which ? { selection: { all: [selection, { photos: which.photos }] }, expected: which.photos.length } : which;
+    const photos = await summaryOf(here).then((found) => found.photos, () => here.expected);
+    if (turn !== this.turn || photos === here.expected) return;
+    if (this.everything) return this.clear();
+    await this.list.refresh(this.list.monthsWith((id) => this.marked.has(id)));
+    if (turn !== this.turn) return;
+    for (const id of [...this.marked]) if (!this.list.known(id)) this.marked.delete(id);
+    if (!this.marked.size) this.clear();
   }
 
   /** The chosen photos, as the server takes them. */

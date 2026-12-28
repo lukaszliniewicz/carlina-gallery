@@ -56,12 +56,16 @@ export async function act(
   const undo: Back[] = [];
   let changed = 0;
   let along = 0;
+  let told = false;
   const refused = new Map<string, Refusal>();
   let refusals = 0;
   const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : []);
   try {
     for (const change of changes) {
-      const outcome: Outcome = await send({ ...which, change }, working);
+      const outcome: Outcome = await send({ ...which, change }, (done, all) => {
+        told = true;
+        working(done, all);
+      });
       changed = Math.max(changed, outcome.changed);
       refusals = Math.max(refusals, outcome.refused_total);
       for (const { id, reason } of outcome.refused) refused.set(id, reason);
@@ -75,7 +79,8 @@ export async function act(
     // The changes before this one stay, so there has to be a way back from them.
     if (undo.length && !isHalf(error)) message.say(t.done.partly, ...back());
     else explain(error);
-    void refreshLists([...months]);
+    // Some of the photos may have changed all the same.
+    void refreshLists([...months, ...list.monthsWith(meant)]);
     return false;
   }
   void refreshLists([...months]);
@@ -85,6 +90,8 @@ export async function act(
   if (refusals) words.push(refusalWords([...refused.values()], refusals));
   if (!changed && !refusals && said) words.push(t.done.nothing);
   if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back()] : []));
+  // Without words, nothing else would end what was said on the way.
+  else if (told && message.share !== undefined) message.close();
   return changed > 0 || !refusals;
 }
 

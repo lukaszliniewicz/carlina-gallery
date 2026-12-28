@@ -22,6 +22,8 @@
   <div class={['message', { above }]}><div class="said working"><span>{message.text}<progress value={message.share} aria-label={message.text}></progress></span></div></div>
 {/if}
 <div class={['message', { above }]} role="status">
+  <!-- Said once. Every step of it would be too much to listen to. -->
+  {#if message.share !== undefined}<span class="sr-only">{t.common.saving}</span>{/if}
   {#if message.text && message.share === undefined}
     <!-- svelte-ignore a11y_no_static_element_interactions (only waits longer) -->
     <div class="said" onpointerenter={() => message.hold()} onpointerleave={wait} onfocusin={() => message.hold()} onfocusout={wait}>

@@ -115,13 +115,18 @@ export class PhotoList {
     this.problem = '';
   }
 
+  /** The loaded months with some of these photos */
+  monthsWith(touches: (id: string) => boolean): string[] {
+    return [...this.loaded].filter(([, photos]) => photos.some(({ id }) => touches(id))).map(([month]) => month);
+  }
+
   /** Shows what has happened to photos, and returns the months they were in. */
   show(change: Change, touches: (id: string) => boolean): string[] {
-    const touched = [...this.loaded].filter(([, photos]) => photos.some(({ id }) => touches(id)));
-    for (const [month, photos] of touched) {
-      this.loaded.set(month, photos.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question) ?? []) : photo)));
+    const touched = this.monthsWith(touches);
+    for (const month of touched) {
+      this.loaded.set(month, this.loaded.get(month)!.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question) ?? []) : photo)));
     }
-    return touched.map(([month]) => month);
+    return touched;
   }
 
   /** All photos that are loaded. */
