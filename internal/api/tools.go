@@ -24,14 +24,15 @@ import (
 // tools are those of the MCP server by their names, which the table of rights has too.
 var tools = map[string]func(*visit, *mcp.Server, string){
 	"find_photos":     offerTool(looks, "Lists photos, the newest first. sum_up_photos counts them.", findPhotos),
-	"look_up":         offerTool(looks, "Finds the tags, albums, folders, places, people and cameras of the photos, each with its condition for a selection.", lookUp),
+	"look_up":         offerTool(looks, "Finds the tags, albums, folders, places, people and cameras of the photos, each with its condition for a selection, and the faces of people.", lookUp),
 	"sum_up_photos":   offerTool(looks, "Counts photos, all together or by month, tag, album or area.", sumUpPhotos),
-	"get_photos":      offerTool(looks, "Says everything about up to 20 photos: date, place, camera, file, caption, description, text in it, landmarks, tags, albums, and what you may do with them.", getPhotos),
-	"view_photos":     offerTool(looks, "Shows up to 8 photos.", viewPhotos),
+	"get_photos":      offerTool(looks, "Says everything about up to 20 photos: date, place, camera, file, caption, description, text in it, landmarks, the people in it and where their faces are, tags, albums, and what you may do with them.", getPhotos),
+	"view_photos":     offerTool(looks, "Shows up to 8 photos, or 24 faces.", viewPhotos),
 	"download_photos": offerTool(looks, "Gives you the address of an original file, or of a ZIP file with several. Fetch it with the same Authorization header as this server.", downloadPhotos),
 	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),
 	"undo_change":     offerTool(changes, "Takes back one of your own changes, or lists them. What somebody has changed again since then stays.", undoChange),
 	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
+	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs, hides them, or puts two together who are the same person. undo_change takes each step back.", decideAboutPeople),
 	"next_photos":     offerTool(works, "Gives you photos to describe, and says how. You hand in the results with submit_results.", nextPhotos),
 	"submit_results":  offerTool(worksAgain, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
 	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),
@@ -51,6 +52,7 @@ const (
 	usualPage      = 50
 	maximumDetails = 20
 	maximumViewed  = 8
+	maximumFaces   = 24
 	maximumLarge   = 2
 	maximumThings  = 200
 	maximumAreas   = 60
@@ -109,9 +111,10 @@ func findPhotos(visit *visit, input findInput) ([]mcp.Content, error) {
 }
 
 type lookUpInput struct {
-	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, uploader or camera"`
-	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders or places, and the most frequent ones of the others"`
+	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, group (the largest groups of faces without a name, and questions whether two are the same person), uploader or camera"`
+	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders, places or people, all groups, and the most frequent ones of the others"`
 	Folder string `json:"folder,omitempty" jsonschema:"ID of a folder, for the folders in it"`
+	Person string `json:"person,omitempty" jsonschema:"ID of a person or group, for their most typical and their least certain faces. view_photos shows them"`
 }
 
 // thing is something that photos have in common.
@@ -125,6 +128,8 @@ type thing struct {
 func lookUp(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 	things := []thing{}
 	switch {
+	case input.Person != "", input.Kind == "group", input.Kind == "person" && input.Text == "":
+		return lookUpPeople(visit, input)
 	case input.Folder != "":
 		var folder photolist.Folder
 		if err := visit.ask(http.MethodGet, "/api/v1/folders/"+url.PathEscape(input.Folder), nil, &folder); err != nil {
@@ -303,7 +308,8 @@ func getPhotos(visit *visit, input getInput) ([]mcp.Content, error) {
 }
 
 type viewInput struct {
-	Photos []string `json:"photos" jsonschema:"their IDs"`
+	Photos []string `json:"photos,omitempty" jsonschema:"their IDs"`
+	Faces  []string `json:"faces,omitempty" jsonschema:"or the IDs of faces, for a small picture of each"`
 	Size   string   `json:"size,omitempty" jsonschema:"medium (768 pixels, the default), or large (2560 pixels) for small print, at most 2 photos"`
 	Area   *area    `json:"area,omitempty" jsonschema:"Only this part of one photo, from its large picture. All four are between 0 and 1: {\"x\":0.5,\"y\":0,\"width\":0.5,\"height\":0.5} is the upper right quarter"`
 }
@@ -317,6 +323,9 @@ type area struct {
 }
 
 func viewPhotos(visit *visit, input viewInput) ([]mcp.Content, error) {
+	if len(input.Faces) > 0 {
+		return viewFaces(visit, input)
+	}
 	large := input.Area != nil || input.Size == "large"
 	switch {
 	case input.Size != "" && input.Size != "medium" && input.Size != "large":

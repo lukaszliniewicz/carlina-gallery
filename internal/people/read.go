@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
@@ -222,7 +223,7 @@ func (repository *Repository) Unsure(ctx context.Context, userID, id string, lim
 
 // Picture returns where the cut-out of a face is.
 func (repository *Repository) Picture(ctx context.Context, userID, faceID string) (previews.File, error) {
-	file := previews.File{ID: faceID}
+	file := previews.File{ID: faceID, Format: media.PreviewJPEG}
 	if !isID(faceID) {
 		return file, photolist.ErrNotFound
 	}

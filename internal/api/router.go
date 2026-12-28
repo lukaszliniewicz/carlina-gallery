@@ -54,6 +54,7 @@ type Dependencies struct {
 	Uploads            upload.Service
 	Tags               tags.Service
 	Albums             Albums
+	People             People
 	PhotoChanges       PhotoChanges
 	Queue              Queue
 	ChangeLog          ChangeLog
@@ -111,6 +112,7 @@ func register(dependencies Dependencies) *routes {
 			"search_results_enabled":    dependencies.Identity != nil && dependencies.LibrarySearch != nil,
 			"browser_upload_enabled":    dependencies.Identity != nil && dependencies.Uploads != nil,
 			"taxonomy_tags_enabled":     dependencies.Identity != nil && dependencies.Tags != nil,
+			"people":                    facesEnabled(request, dependencies),
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)
@@ -130,6 +132,7 @@ func register(dependencies Dependencies) *routes {
 	registerGalleryRoutes(mux, dependencies)
 	registerPreviewRoutes(mux, dependencies)
 	registerFaceRoutes(mux, dependencies)
+	registerPeopleRoutes(mux, dependencies)
 	registerLibrarySearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
 	registerConsentRoutes(mux, dependencies)

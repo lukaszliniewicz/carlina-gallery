@@ -46,6 +46,7 @@ type Delivery struct {
 type GalleryService interface {
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string, jxl bool) (Delivery, error)
+	OpenPreviewFile(ctx context.Context, file previews.File) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
 	PrepareDeepZoom(context.Context, string, string) (DeepZoomInfo, error)
 	ReclaimDeepZoomCache(context.Context, string, string) (DeepZoomReclaimResult, error)

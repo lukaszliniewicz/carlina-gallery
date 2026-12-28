@@ -42,33 +42,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		}
 		previewID := request.PathValue("previewID")
 		delivery, err := dependencies.Gallery.OpenPreview(request.Context(), session.User.ID, previewID, namesJXL(request))
-		switch {
-		case errors.Is(err, catalog.ErrNotFound):
-			writeError(writer, request, http.StatusNotFound, "preview_not_found", "the preview was not found")
-			return
-		case errors.Is(err, storage.ErrObjectNotFound):
-			dependencies.Logger.Warn("preview file is missing and is made again", "request_id", requestID(request), "preview_id", previewID)
-			writeError(writer, request, http.StatusNotFound, "preview_file_missing", "the file of this preview is missing")
-			return
-		case err != nil:
-			dependencies.Logger.Error("open preview", "request_id", requestID(request), "error", err)
-			writeError(writer, request, http.StatusInternalServerError, "gallery_delivery_failed", "the preview could not be opened")
-			return
-		}
-		defer delivery.Reader.Close() //nolint:errcheck
-		headers := writer.Header()
-		headers.Set("Cache-Control", previewCacheControl)
-		headers.Set("Vary", "Cookie, Accept")
-		headers.Set("Cross-Origin-Resource-Policy", "same-origin")
-		headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
-		if request.Header.Get("If-None-Match") == headers.Get("ETag") {
-			writer.WriteHeader(http.StatusNotModified)
-			return
-		}
-		headers.Set("Content-Type", delivery.MediaType)
-		headers.Set("Content-Length", strconv.FormatInt(delivery.Length, 10))
-		writer.WriteHeader(http.StatusOK)
-		_, _ = sendBody(writer, delivery.Reader, delivery.Length)
+		sendPreview(writer, request, dependencies, previewID, delivery, err)
 	})
 	mux.HandleFunc("POST /api/v1/previews/requests", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
@@ -186,6 +160,37 @@ func writePreviewChange(writer http.ResponseWriter, request *http.Request, depen
 		return
 	}
 	writePreviewStatus(writer, request, dependencies)
+}
+
+// sendPreview answers with a preview or a cut-out, or with the error from opening it.
+func sendPreview(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, id string, delivery catalog.Delivery, err error) {
+	switch {
+	case errors.Is(err, catalog.ErrNotFound):
+		writeError(writer, request, http.StatusNotFound, "preview_not_found", "the preview was not found")
+		return
+	case errors.Is(err, storage.ErrObjectNotFound):
+		dependencies.Logger.Warn("preview file is missing", "request_id", requestID(request), "preview_id", id)
+		writeError(writer, request, http.StatusNotFound, "preview_file_missing", "the file of this preview is missing")
+		return
+	case err != nil:
+		dependencies.Logger.Error("open preview", "request_id", requestID(request), "error", err)
+		writeError(writer, request, http.StatusInternalServerError, "gallery_delivery_failed", "the preview could not be opened")
+		return
+	}
+	defer delivery.Reader.Close() //nolint:errcheck
+	headers := writer.Header()
+	headers.Set("Cache-Control", previewCacheControl)
+	headers.Set("Vary", "Cookie, Accept")
+	headers.Set("Cross-Origin-Resource-Policy", "same-origin")
+	headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
+	if request.Header.Get("If-None-Match") == headers.Get("ETag") {
+		writer.WriteHeader(http.StatusNotModified)
+		return
+	}
+	headers.Set("Content-Type", delivery.MediaType)
+	headers.Set("Content-Length", strconv.FormatInt(delivery.Length, 10))
+	writer.WriteHeader(http.StatusOK)
+	_, _ = sendBody(writer, delivery.Reader, delivery.Length)
 }
 
 func writePreviewStatus(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {

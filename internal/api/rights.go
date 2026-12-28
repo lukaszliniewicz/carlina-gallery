@@ -53,6 +53,11 @@ var rights = map[string]right{
 	"GET /api/v1/previews/{previewID}": by("view_photos", identity.ScopePictures),
 	"POST /api/v1/previews/requests":   by("view_photos", identity.ScopePictures),
 
+	"GET /api/v1/people":                  by("look_up", identity.ScopeView),
+	"GET /api/v1/people/{personID}":       by("look_up", identity.ScopeView),
+	"GET /api/v1/people/{personID}/faces": by("look_up", identity.ScopeView),
+	"GET /api/v1/faces/{faceID}/picture":  by("view_photos", identity.ScopePictures),
+
 	"GET /api/v1/gallery/assets/{assetID}/original": by("download_photos", identity.ScopeOriginals),
 	"POST /api/v1/photos/archive":                   by("download_photos", identity.ScopeOriginals),
 	"GET /api/v1/photos/archive/{token}":            by("download_photos", identity.ScopeOriginals),
@@ -68,6 +73,10 @@ var rights = map[string]right{
 	"PATCH /api/v1/albums/{albumID}":      by("change_album", identity.ScopeOrganise),
 	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
 	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
+
+	"PATCH /api/v1/people/{personID}":       by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/{personID}/{what}": by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/doubts/{doubtID}":  by("change_people", identity.ScopeOrganise),
 
 	"GET /api/v1/libraries/{libraryID}/taxonomy":           by("change_tag_list", identity.ScopeTagList),
 	"POST /api/v1/libraries/{libraryID}/taxonomy/commands": by("change_tag_list", identity.ScopeTagList),
@@ -147,6 +156,8 @@ var rights = map[string]right{
 
 	"GET /api/v1/photos/labels":                                                    {closed: otherwise},
 	"GET /api/v1/places":                                                           {closed: otherwise},
+	"GET /api/v1/people/others":                                                    {closed: otherwise},
+	"POST /api/v1/people/undo/{stepID}":                                            {closed: otherwise},
 	"GET /api/v1/albums/{albumID}":                                                 {closed: otherwise},
 	"GET /api/v1/photos/trash/problems":                                            {closed: otherwise},
 	"POST /api/v1/gallery/assets/{assetID}/deep-zoom/prepare":                      {closed: otherwise},

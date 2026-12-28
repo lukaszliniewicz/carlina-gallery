@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -187,7 +188,7 @@ func TestTheFacesOfAPerson(t *testing.T) {
 	}
 
 	file, err := g.Picture(t.Context(), g.UserID, faces[14])
-	if err != nil || file.ObjectKey != "faces/"+faces[14][:2]+"/"+faces[14]+".jpg" || file.Bytes != 4 || file.BackendKey != "people" {
+	if err != nil || file.ObjectKey != "faces/"+faces[14][:2]+"/"+faces[14]+".jpg" || file.Bytes != 4 || file.BackendKey != "people" || file.Format != media.PreviewJPEG {
 		t.Errorf("the picture is %+v, %v", file, err)
 	}
 	cover(faces[14])

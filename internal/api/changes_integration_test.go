@@ -55,12 +55,18 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	testsupport.Exec(t, gallery.pool, `
 		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, text, tag_ids, proposed, model, shown)
 		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,ship}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, photo)
+	somebody := gallery.AddPerson(t, "")
+	face := gallery.AddFace(t, gallery.own, somebody, 0)
 	subject := gallery.query(t, `SELECT node_id::text FROM carlina.active_tags WHERE facet = 'subject' AND ancestors = '{}'`)
 	newTag := func(generation int, name string) string {
 		return fmt.Sprintf(`{"expected_generation":%d,"operation":"create","parent_node_id":%q,"label":%q}`, generation, subject, name)
 	}
 	bodies := map[string][2]string{
 		"POST /api/v1/libraries/{libraryID}/taxonomy/commands": {newTag(1, "Pier"), newTag(2, "Whale")},
+
+		"PATCH /api/v1/people/{personID}":       {`{"name":"Anna"}`, `{"name":"Ben"}`},
+		"POST /api/v1/people/{personID}/{what}": {`{"are":["` + face + `"]}`, `{"are":["` + face + `"]}`},
+		"POST /api/v1/people/doubts/{doubtID}":  {}, // the same as before
 
 		"POST /api/v1/photos/changes":          {`{"photos":["` + photo + `"],"change":{"rating":4}}`, `{"photos":["` + photo + `"],"change":{"rating":3}}`},
 		"POST /api/v1/albums":                  {`{"name":"New"}`, `{"name":"Another"}`},
@@ -100,10 +106,11 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	}
 	gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`","`+gallery.inFolder.AssetID+`"],"change":{"add_to_album":"`+album[1]+`"}}`)
 	queued := gallery.describe(t, "Hel", nil, 2)
-	for _, pattern := range []string{"POST /api/v1/libraries/{libraryID}/taxonomy/commands", "POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}",
+	for _, pattern := range []string{"PATCH /api/v1/people/{personID}", "POST /api/v1/people/{personID}/{what}",
+		"POST /api/v1/libraries/{libraryID}/taxonomy/commands", "POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}",
 		"POST /api/v1/queue", "PATCH /api/v1/queue/{entryID}", "POST /api/v1/queue/{entryID}/retry", "DELETE /api/v1/queue/{entryID}", "POST /api/v1/queue/tags"} {
 		method, address, _ := strings.Cut(pattern, " ")
-		address = strings.NewReplacer("{albumID}", album[1], "{libraryID}", gallery.LibraryID).Replace(address)
+		address = strings.NewReplacer("{albumID}", album[1], "{libraryID}", gallery.LibraryID, "{personID}", somebody, "{what}", "faces").Replace(address)
 		if address = strings.Replace(address, "{entryID}", queued, 1); pattern == "DELETE /api/v1/queue/{entryID}" {
 			address += "?results=keep"
 		}

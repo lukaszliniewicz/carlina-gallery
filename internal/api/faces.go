@@ -11,6 +11,7 @@ import (
 
 // FaceSettings is what an administrator can see and change about faces.
 type FaceSettings interface {
+	Enabled(context.Context) (bool, error)
 	Status(context.Context) (faces.Status, error)
 	SetEnabled(context.Context, settings.Actor, bool) error
 	RetryFailed(context.Context, settings.Actor) error

@@ -116,7 +116,7 @@ func TestConditionsFromToolsFindTheirPhotos(t *testing.T) {
 		ask("sum_up_photos", map[string]any{"selection": condition}, &answer)
 		return answer.Photos
 	}
-	for _, kind := range []string{"tag", "album", "folder", "place", "person", "uploader", "camera"} {
+	for _, kind := range []string{"tag", "album", "folder", "place", "person", "group", "uploader", "camera"} {
 		var things struct{ Found []thing }
 		ask("look_up", map[string]any{"kind": kind}, &things)
 		if len(things.Found) == 0 {
