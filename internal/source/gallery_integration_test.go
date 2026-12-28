@@ -74,7 +74,7 @@ func newGalleryIn(t *testing.T, pool *pgxpool.Pool) *gallery {
 		t.Fatal(err)
 	}
 	g := &gallery{pool: pool, library: fixture.LibraryID, folder: t.TempDir(), cloud: source.NewFakeNextcloud(cloudFolder),
-		session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}},
+		session: identity.Session{ID: fixture.Actor.SessionID, User: identity.User{ID: fixture.Actor.UserID}, CSRFHash: fixture.Actor.CSRFHash},
 		inspect: func(string) error { return nil }}
 	identities, accountID := source.ConnectAccountForTest(t, pool, g.session)
 	g.account, g.people = accountID, identities
