@@ -2,8 +2,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { APIError } from './auth';
-  import { choiceFrom, everything, isSame, mostFolders, rulesFrom, takesAway, type Choice } from './folder-choice';
-  import FolderTree from './FolderTree.svelte';
+  import { choiceFrom, definitionOf, everything, isSame, mostRules, ruleProblem, rulesFrom, takesAway, type Choice, type Rules } from './folder-choice';
+  import LeaveOut from './LeaveOut.svelte';
   import {
     activateSourceSelectionPolicy, cancelSourceSelectionActivation, createSourceSelectionPolicy, followGeneralSourceSelection,
     getSourceSelectionState, previewSourceSelection, type SourceBinding, type SourceProcessingPurpose, type SourceSelectionState
@@ -26,22 +26,21 @@
   let saved = $state.raw<SourceSelectionState | null>(null);
   /** What is in the gallery, for the other two parts. They can only leave out more. */
   let gallery = $state.raw<Choice>();
-  let draft = $state.raw<Choice>(everything);
+  let draft = $state.raw<Rules>(rulesFrom(everything));
   /** Everything that is in the gallery, without a choice of its own. */
   let follows = $state(false);
-  let byHand = $state(false);
   let busy = $state(false);
   let problem = $state('');
   /** What came of saving. It goes with the next change. */
   let outcome = $state('');
-  let leaving = $state<{ photos: number | null }>();
+  let leaving = $state.raw<{ photos: number; examples: string[] }>();
 
   const id = $props.id();
   const purpose = $derived(part === 'gallery' ? undefined : part);
-  const before = $derived(saved?.active_policy ? choiceFrom(saved.active_policy) : everything);
+  const before = $derived<Rules>(saved?.active_policy ?? rulesFrom(everything));
   const working = $derived(saved?.activation?.state === 'queued' || saved?.activation?.state === 'running');
   const changed = $derived(
-    saved !== null && (follows ? saved.active_policy !== null : (purpose && !saved.active_policy) || !before || !isSame(before, draft))
+    saved !== null && (follows ? saved.active_policy !== null : (purpose && !saved.active_policy) || !isSame(before, draft))
   );
   const origin = $derived(source.kind === 'nextcloud_dav' ? { account: source.connector_account_id } : { server: source.root_reference });
   let latest = 0;
@@ -80,9 +79,7 @@
 
   function show(present: SourceSelectionState) {
     saved = present;
-    const choice = present.active_policy ? choiceFrom(present.active_policy) : (gallery ?? everything);
-    draft = choice ?? everything;
-    byHand = !choice;
+    draft = present.active_policy ?? rulesFrom(gallery ?? everything);
     follows = purpose !== undefined && !present.active_policy;
   }
 
@@ -116,7 +113,7 @@
       if (error instanceof APIError && error.status === 409) {
         await load();
         problem = t.folderChoice.changedElsewhere;
-      } else problem = t.common.saveProblem;
+      } else problem = ruleProblem(error) ?? t.common.saveProblem;
     } finally {
       busy = false;
     }
@@ -125,13 +122,14 @@
   const save = (event: SubmitEvent) => {
     event.preventDefault();
     void run(async () => {
-      if (draft.folders.size > mostFolders) {
+      if (draft.rules.length > mostRules) {
         problem = t.folderChoice.tooManyFolders;
         return;
       }
-      if (purpose || (before && !takesAway(before, draft))) return apply();
-      const { evaluation } = await previewSourceSelection(source.id, { definition: rulesFrom(draft), samples: [] }, csrfToken);
-      if (evaluation.hidden || evaluation.truncated) leaving = { photos: evaluation.truncated ? null : evaluation.hidden };
+      const [old, wanted] = [choiceFrom(before), choiceFrom(draft)];
+      if (purpose || (old && wanted && !takesAway(old, wanted))) return apply();
+      const effect = await previewSourceSelection(source.id, { definition: definitionOf(draft), samples: [] }, csrfToken);
+      if (effect.evaluation.hidden) leaving = { photos: effect.evaluation.hidden, examples: effect.leaving.slice(0, 5).map(({ path }) => path.slice(1)) };
       else await apply();
     });
   };
@@ -143,7 +141,7 @@
       show((await followGeneralSourceSelection(source.id, purpose, expectedGeneration, csrfToken)).state);
       return done();
     }
-    const { policy } = await createSourceSelectionPolicy(source.id, rulesFrom(draft), csrfToken, fetch, { purpose });
+    const { policy } = await createSourceSelectionPolicy(source.id, definitionOf(draft), csrfToken, fetch, { purpose });
     const result = await activateSourceSelectionPolicy(source.id, policy.id, csrfToken, fetch, { purpose, expectedGeneration });
     if (result.activation && !result.activated) {
       saved = { ...result.state, activation: result.activation };
@@ -152,6 +150,9 @@
     show(result.state);
     done();
   }
+
+  const ask = async (path: string) =>
+    (await previewSourceSelection(source.id, { definition: definitionOf(draft), samples: [path] }, csrfToken, fetch, { purpose })).caller_decisions[0];
 
   const stop = () => run(async () => {
     show(await cancelSourceSelectionActivation(source.id, saved!.activation!.id, csrfToken));
@@ -174,22 +175,15 @@
     </div>
   {:else if saved}
     {#if saved.activation?.state === 'failed'}<p class="form-message error" role="status">{t.folderChoice.failed}</p>{/if}
-    {#if byHand}
-      <div class="notice">
-        <p>{t.folderChoice.byHand}</p>
-        <button class="secondary-action" type="button" onclick={() => (byHand = false)}>{t.folderChoice.instead}</button>
-      </div>
-    {:else}
-      {#if purpose}
-        <label class="choice"><input type="checkbox" bind:checked={follows} disabled={busy} /><span>{t.folderChoice.follow}</span></label>
-      {/if}
-      {#if !follows}
-        <FolderTree {origin} root={source.root_path} {name} {csrfToken} bind:choice={draft} within={gallery} disabled={busy} />
-      {/if}
-      <div class="actions">
-        <button class="primary-action" type="submit" disabled={busy || !changed}>{busy ? t.common.saving : t.common.save}</button>
-      </div>
+    {#if purpose}
+      <label class="choice"><input type="checkbox" bind:checked={follows} disabled={busy} /><span>{t.folderChoice.follow}</span></label>
     {/if}
+    {#if !follows}
+      <LeaveOut {origin} root={source.root_path} {name} {csrfToken} bind:rules={draft} within={gallery} disabled={busy} {ask} />
+    {/if}
+    <div class="actions">
+      <button class="primary-action" type="submit" disabled={busy || !changed}>{busy ? t.common.saving : t.common.save}</button>
+    </div>
   {:else if !problem}
     <p>{t.common.loading}</p>
   {/if}
@@ -205,6 +199,9 @@
 {#if leaving}
   <Dialog title={t.folderChoice.leaveTitle} onclose={() => (leaving = undefined)}>
     <p>{t.folderChoice.leave(leaving.photos)}</p>
+    {#if leaving.examples.length}
+      <ul class="examples" aria-label={t.folderChoice.examples}>{#each leaving.examples as path (path)}<li>{path}</li>{/each}{#if leaving.examples.length < leaving.photos}<li aria-hidden="true">…</li>{/if}</ul>
+    {/if}
     <div class="actions answers">
       <button class="primary-action" type="button" onclick={() => run(apply)}>{t.folderChoice.takeOut}</button>
       <button class="quiet-action" type="button" onclick={() => (leaving = undefined)}>{t.common.cancel}</button>
@@ -259,6 +256,16 @@
 
   p {
     max-width: 68ch;
+  }
+
+  .examples {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    gap: 4px;
+    color: var(--quiet);
+    list-style: none;
+    overflow-wrap: anywhere;
   }
 
   .answers {

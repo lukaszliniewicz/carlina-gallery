@@ -231,8 +231,7 @@ describe('source API client', () => {
       changed: 2,
       hidden: 2,
       reactivated: 0,
-      evaluated: 3,
-      truncated: false
+      evaluated: 3
     };
     const preview = {
       definition: {
@@ -243,7 +242,8 @@ describe('source API client', () => {
       },
       digest: 'a'.repeat(64),
       caller_decisions: [{ path: '/cache/image.jpg', action: 'exclude' as const, included: false, winning_rule: policy.rules[0] }],
-      inventory_samples: [{ source_object_id: 'object/id', decision: { path: '/cache/image.jpg', action: 'exclude' as const, included: false, winning_rule: policy.rules[0] }, previous_action: 'include' as const }],
+      leaving: [{ photo: 'photo/id', path: '/cache/image.jpg' }],
+      coming: [],
       evaluation
     };
     const responses = [state, { policy, created: true }, preview, { state, activated: true, previous_policy_id: 'previous/id', evaluation }];
