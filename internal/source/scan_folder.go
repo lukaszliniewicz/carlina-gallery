@@ -134,8 +134,8 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 // there any more. A photo that is uploaded meanwhile was not known, so nobody can
 // think that it is missing.
 //
-// It reports true if it left out a file that may have replaced another one. This
-// can be decided when the rest of the source has been looked at, with last set.
+// It reports true if it left out a file or folder that may have replaced another one.
+// This can be decided when the rest of the source has been looked at, with last set.
 //
 // An answer of Nextcloud can leave out something that is there. So a folder in
 // which something is missing for the first time does not count as compared, and
@@ -200,6 +200,11 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			if err != nil {
 				return err
 			}
+			folders, someHeld, err := scan.replaceFolders(ctx, tx, folders, known.folders, ids, last)
+			if err != nil {
+				return err
+			}
+			held = held || someHeld
 			return scan.writeFolders(ctx, tx, folder, folders, ids)
 		}); err != nil {
 			return false, fmt.Errorf("record folders: %w", err)
@@ -281,8 +286,12 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			return false, fmt.Errorf("record that a folder was compared: %w", err)
 		}
 	}
-	if scan.source.Kind == "local_readonly" && !last {
-		for _, inside := range slices.Backward(listing.folders) {
+	if scan.source.Kind == "local_readonly" {
+		toList := listing.folders
+		if last {
+			toList = changed // the others have had their turn
+		}
+		for _, inside := range slices.Backward(toList) {
 			if id := ids[inside.ExternalID]; id != "" { // or the gallery is moving it
 				scan.waiting = append(scan.waiting, scanFolder{ID: id, Path: inside.Path})
 			}
@@ -362,6 +371,57 @@ func (scan *scan) leave(ctx context.Context, folder scanFolder, reason string) e
 		return fmt.Errorf("leave out a folder: %w", err)
 	}
 	return nil
+}
+
+// replaceFolders is for new folders at the place of others that are gone. After somebody
+// has restored a backup, or copied everything to a new disk, each folder has another
+// identity. For people it is the same, and its address and the albums that show it have its
+// ID. So the old one becomes the new one, but not before the rest of the source has been
+// looked at: it can have moved, and then the new one is another folder. It returns the
+// folders that can be written now, and whether there are others.
+func (scan *scan) replaceFolders(ctx context.Context, tx pgx.Tx, folders []found, known map[string]knownFolder, ids map[string]string, last bool) (
+	ready []found, held bool, err error,
+) {
+	gone := make(map[string]knownFolder)
+	for identity, old := range known {
+		if _, there := ids[identity]; !there {
+			gone[old.Path] = old
+		}
+	}
+	var identities []string
+	for _, folder := range folders {
+		if _, replaces := gone[folder.Path]; replaces {
+			identities = append(identities, folder.ExternalID)
+		}
+	}
+	if len(identities) == 0 {
+		return folders, false, nil
+	}
+	rows, _ := tx.Query(ctx, `
+		SELECT external_id FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND external_id = ANY($2::text[])`, scan.sourceID, identities)
+	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, fmt.Errorf("read which folders are known: %w", err)
+	}
+	for _, folder := range folders {
+		old, replaces := gone[folder.Path]
+		if !replaces || slices.Contains(moved, folder.ExternalID) {
+			ready = append(ready, folder)
+			continue
+		}
+		ids[old.ExternalID] = "" // It is not gone.
+		if !last {
+			held = true
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE carlina.source_folders SET external_id = $2, listed_etag = NULL, tried_at = NULL
+			WHERE folder_id = $1::uuid AND path = $3`, old.ID, folder.ExternalID, folder.Path); err != nil {
+			return nil, false, fmt.Errorf("record that a folder was replaced: %w", err)
+		}
+		ready = append(ready, folder)
+	}
+	return ready, held, nil
 }
 
 func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder, folders []found, ids map[string]string) error {

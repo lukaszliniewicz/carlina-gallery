@@ -333,8 +333,8 @@ func (scan *scan) walk(ctx context.Context) error {
 		}
 		last := false
 		if !found {
-			// Now that everything else has been looked at, it is clearer whether a
-			// file was replaced by another one or has only moved.
+			// Now that everything else has been looked at, it is clearer whether a file
+			// or folder was replaced by another one or has only moved.
 			if len(heldBack) == 0 {
 				return nil
 			}

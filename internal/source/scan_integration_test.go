@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -168,6 +171,164 @@ func TestALibraryOnAnotherDrive(t *testing.T) {
 	g.wantPhotos(t, map[string]string{"a.jpg": "a", "folder/b.jpg": "b"})
 	if after := number(t, g, `SELECT count(*) FROM carlina.jobs`); after != fetched {
 		t.Fatalf("the photos were fetched again: %d jobs instead of %d", after, fetched)
+	}
+}
+
+// folders gives the IDs of the folders below the chosen one that are there, by their places.
+// Each photo has to be in the folder of its path.
+func (g *gallery) folders(t *testing.T, where string) map[string]string {
+	t.Helper()
+	sourceID := g.server
+	if where != "" {
+		sourceID = g.nextcloud
+	}
+	rows, err := g.pool.Query(t.Context(), `
+		SELECT path, folder_id::text FROM carlina.source_folders
+		WHERE source_binding_id = $1::uuid AND parent_id IS NOT NULL AND absent_since IS NULL`, sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders := make(map[string]string)
+	var place, id string
+	if _, err := pgx.ForEachRow(rows, []any{&place, &id}, func() error {
+		name := strings.TrimPrefix(strings.TrimPrefix(place, cloudFolder), "/")
+		if folders[name] != "" {
+			t.Errorf("two folders are at %s", name)
+		}
+		folders[name] = id
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if elsewhere := number(t, g, `
+		SELECT count(*) FROM carlina.source_objects AS file LEFT JOIN carlina.source_folders AS folder USING (folder_id)
+		WHERE file.state = 'active' AND file.path IS DISTINCT FROM rtrim(folder.path, '/') || '/' || file.name`); elsewhere != 0 {
+		t.Errorf("%d photos are not in the folder of their path", elsewhere)
+	}
+	return folders
+}
+
+// chosenBy gives the names of the photos in a folder and below it, as an album has them.
+func (g *gallery) chosenBy(t *testing.T, folder string) []string {
+	t.Helper()
+	selection, err := photolist.ParseSelection(`{"folder":"` + folder + `","subfolders":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := photolist.New(g.pool).Page(t.Context(), g.session.User.ID, photolist.Query{Selection: selection, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, photo := range page.Photos {
+		names = append(names, g.nameOf(t, photo.ID))
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (g *gallery) nameOf(t *testing.T, photo string) (name string) {
+	t.Helper()
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT file.name FROM carlina.source_objects AS file JOIN carlina.source_assets USING (source_object_id) WHERE asset_id = $1::uuid`, photo).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// onEveryDisk is inBothSources, and also for a disk that knows its files only by their
+// names. save knows where the files belong.
+func onEveryDisk(t *testing.T, test func(t *testing.T, g *gallery, where string, save func(name string, age int))) {
+	t.Helper()
+	for disk, where := range map[string]string{"server": "", "only names": "", "Nextcloud": "cloud:"} {
+		t.Run(disk, func(t *testing.T) {
+			g := newGallery(t)
+			test(t, g, where, func(name string, age int) {
+				t.Helper()
+				g.save(t, where+name, name, age)
+				if disk != "only names" {
+					return
+				}
+				if err := os.Link(filepath.Join(g.folder, name), filepath.Join(t.TempDir(), "another-name")); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+// A backup is restored, or everything is copied to a new disk. Each folder has another
+// identity then, but its address and the albums that show it still work.
+func TestAFolderAtTheSamePlaceStaysTheSame(t *testing.T) {
+	files := []string{"trip/a.jpg", "trip/day/b.jpg", "trip/day/late/c.jpg", "trip/night/d.jpg", "other/e.jpg"}
+	for name, again := range map[string][]string{"one folder": {"trip"}, "a folder in it": {"trip/day"}, "everything": {"trip", "other"}} {
+		t.Run(name, func(t *testing.T) {
+			onEveryDisk(t, func(t *testing.T, g *gallery, where string, save func(string, int)) {
+				for age, file := range files {
+					save(file, age)
+				}
+				g.work(t)
+				folders, photos := g.folders(t, where), g.identities(t)
+				for _, folder := range again {
+					if where != "" {
+						g.remove(t, where+folder)
+					} else if err := os.Rename(filepath.Join(g.folder, folder), filepath.Join(t.TempDir(), "old")); err != nil {
+						t.Fatal(err) // The old one stays on the disk, so that no other folder gets its number.
+					}
+					for age, file := range files {
+						if strings.HasPrefix(file, folder+"/") {
+							save(file, age)
+						}
+					}
+				}
+				before := number(t, g, `SELECT count(*) FROM carlina.source_folders`)
+				g.work(t)
+				if after := number(t, g, `SELECT count(*) FROM carlina.source_folders`); after != before {
+					t.Errorf("%d folders are known, before %d", after, before)
+				}
+				if got := g.folders(t, where); !maps.Equal(got, folders) {
+					t.Errorf("the folders are %v, before %v", got, folders)
+				}
+				g.wantIdentities(t, "after that", photos)
+				if got, want := g.chosenBy(t, folders["trip"]), []string{"a.jpg", "b.jpg", "c.jpg", "d.jpg"}; !slices.Equal(got, want) {
+					t.Errorf("an album of the folder has %v, want %v", got, want)
+				}
+			})
+		})
+	}
+}
+
+// A folder has moved, and there is another one at its place. The first one stays the same,
+// no matter whether a scan sees it before or after that.
+func TestAFolderThatHasMovedAndLeftItsPlace(t *testing.T) {
+	for _, target := range []string{"trip-2024", "a/trip", "z/trip"} {
+		t.Run(target, func(t *testing.T) {
+			onEveryDisk(t, func(t *testing.T, g *gallery, where string, save func(string, int)) {
+				for age, name := range []string{"trip/a.jpg", "trip/day/b.jpg", "a/x.jpg", "z/y.jpg", "deleted/z.jpg", "comes/c.jpg"} {
+					save(name, age)
+				}
+				g.work(t)
+				before := g.folders(t, where)
+				g.move(t, where+"trip", where+target)
+				save("trip/new.jpg", 10)
+				// Here the gallery knows the other one already.
+				g.remove(t, where+"deleted")
+				g.move(t, where+"comes", where+"deleted")
+				g.work(t)
+				after := g.folders(t, where)
+				if after[target] != before["trip"] || after[target+"/day"] != before["trip/day"] || after["deleted"] != before["comes"] {
+					t.Errorf("the folders are %v, before %v", after, before)
+				}
+				if after["trip"] == "" || slices.Contains(slices.Collect(maps.Values(before)), after["trip"]) {
+					t.Error("the new folder is not one of its own")
+				}
+				for folder, want := range map[string][]string{before["trip"]: {"a.jpg", "b.jpg"}, after["trip"]: {"new.jpg"}, before["comes"]: {"c.jpg"}} {
+					if got := g.chosenBy(t, folder); !slices.Equal(got, want) {
+						t.Errorf("an album of a folder has %v, want %v", got, want)
+					}
+				}
+			})
+		})
 	}
 }
 
