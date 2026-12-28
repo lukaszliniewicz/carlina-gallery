@@ -86,7 +86,7 @@ func previewOutage(code, message string) error {
 func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
 	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
 	defer cancel()
-	ended, err := worker.makePreviews(jobContext, job)
+	work, ended, err := worker.makePreviews(jobContext, job)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = previewOutage(codeWorkerStopped, "media worker stopped before completion")
@@ -94,7 +94,7 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 		// The result is written down even when the worker is stopping.
 		endContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		ended, err = worker.endPreviewJob(endContext, job.CurrentLease(), err)
+		ended, err = worker.endPreviewJob(endContext, job.CurrentLease(), work, err)
 	}
 	if errors.Is(err, jobs.ErrLeaseLost) {
 		return nil // Another worker has the job now.
@@ -109,29 +109,28 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 	return countMediaFailure(ended, summary)
 }
 
-func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (jobs.Job, error) {
+func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (work previews.Work, ended jobs.Job, err error) {
 	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
-		return jobs.Job{}, previewOutage("media.renderer_unavailable", "previews are not available on this worker")
+		return work, ended, previewOutage("media.renderer_unavailable", "previews are not available on this worker")
 	}
-	work, err := worker.options.Previews.Load(ctx, job)
-	if err != nil {
-		return jobs.Job{}, err
+	if work, err = worker.options.Previews.Load(ctx, job); err != nil {
+		return work, ended, err
 	}
 	var pictures []previews.Picture
 	if len(work.Sizes) > 0 {
 		var waiting *jobs.Job
 		pictures, waiting, err = worker.renderPreviews(ctx, job.CurrentLease(), work)
 		if err != nil {
-			return jobs.Job{}, err
+			return work, ended, err
 		}
 		if waiting != nil {
-			return *waiting, nil
+			return work, *waiting, nil
 		}
 	}
 	ctx, finish := observability.Start(ctx, observability.MediaPublish)
-	ended, err := worker.options.Previews.Publish(ctx, job.CurrentLease(), work, pictures)
+	ended, err = worker.options.Previews.Publish(ctx, job.CurrentLease(), work, pictures)
 	finish(observability.OutcomeForError(err))
-	return ended, err
+	return work, ended, err
 }
 
 // renderPreviews writes the files of the missing pictures. The original and the
@@ -245,16 +244,19 @@ func storePreview(ctx context.Context, store storage.ObjectStore, id string, fil
 
 // endPreviewJob decides what an error means for the job: the photo no longer
 // needs previews, the job waits for better times, or it uses up an attempt.
-func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, cause error) (jobs.Job, error) {
+func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, work previews.Work, cause error) (jobs.Job, error) {
 	if errors.Is(cause, previews.ErrGone) || errors.Is(cause, catalog.ErrSourceAuthorityLost) ||
 		errors.Is(cause, catalog.ErrNotFound) || errors.Is(cause, jobs.ErrCancellationRequested) {
 		return worker.options.Previews.Cancel(ctx, lease)
 	}
 	failure := classifyPreviewFailure(cause)
-	if !failure.outage {
+	if failure.outage {
+		return worker.postpone(ctx, lease, failure.Failure)
+	}
+	if work.AssetID == "" { // It is not known which version it was.
 		return worker.jobs.Fail(ctx, lease, failure.Failure)
 	}
-	return worker.postpone(ctx, lease, failure.Failure)
+	return worker.options.Previews.Fail(ctx, lease, work, failure.Failure)
 }
 
 // postpone puts a job off that has failed through no fault of the photo. It keeps

@@ -375,6 +375,32 @@ func TestPreviewWorkerGivesUpOnABadPhoto(t *testing.T) {
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 }
 
+// The last attempt fails, but by then the photo has another version. That one has
+// not failed.
+func TestAFailureDoesNotCountForANewerVersion(t *testing.T) {
+	f := newPreviewFixture(t)
+	photo := f.photo(t)
+	broken := &media.RenderError{Code: "media.preview_encode", Message: "preview could not be encoded", Retryable: true}
+	f.before = func(context.Context) error { return broken }
+	for range 4 {
+		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.before = func(context.Context) error {
+		photo = f.ReplaceOriginal(t, photo.AssetID, f.original(t))
+		return broken
+	}
+	f.run(t, MediaSummary{Claimed: 1, Cancelled: 1})
+	if set := f.set(t, photo); set.Failed {
+		t.Fatal("the new version counts as failed")
+	}
+	f.before = func(context.Context) error { return nil }
+	if state := f.request(t, photo); state != previews.Waiting {
+		t.Fatalf("state = %q", state)
+	}
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+}
+
 func TestPreviewWorkerWaitsOutAnOutage(t *testing.T) {
 	for name, test := range map[string]struct {
 		code    string

@@ -2,6 +2,10 @@ package previews
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
@@ -36,10 +40,12 @@ func (repository *Repository) MakeAllAgain(ctx context.Context, actor settings.A
 }
 
 func (repository *Repository) change(ctx context.Context, actor settings.Actor, apply func(*Settings)) error {
-	chosen, err := repository.Settings(ctx)
-	if err != nil {
-		return err
-	}
-	apply(&chosen)
-	return repository.records.Write(ctx, actor, settingsTopic, chosen)
+	return repository.records.Change(ctx, actor, settingsTopic, func(_ context.Context, _ pgx.Tx, current []byte) (any, error) {
+		chosen := Settings{Round: 1}
+		if err := json.Unmarshal(current, &chosen); err != nil {
+			return nil, fmt.Errorf("decode the settings of previews: %w", err)
+		}
+		apply(&chosen)
+		return chosen, nil
+	})
 }
