@@ -769,6 +769,10 @@ export const en = {
   people: {
     none: 'Nobody has been found yet',
     noneHelp: 'The gallery goes through all photos in the background, the newest first. People appear here once it has found a face several times.',
+    unsearched: (photos: number) =>
+      photos === 1
+        ? 'The gallery still has to look for faces in one photo.'
+        : `The gallery still has to look for faces in ${count(photos)}, so somebody may be missing here.`,
     unnamed: 'Without a name',
     who: 'Who is this?',
     nameThem: 'Name them',

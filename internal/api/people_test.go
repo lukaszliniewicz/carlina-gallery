@@ -100,7 +100,8 @@ func (stub *stubPeople) Undo(_ context.Context, actor changelog.Actor, id string
 }
 
 func peopleHandler(stub *stubPeople, gallery *stubPreviews) http.Handler {
-	return New(Dependencies{Identity: authenticatedStub(identity.SystemRoleUser), People: stub, Gallery: gallery, Logger: slog.New(slog.DiscardHandler)})
+	return New(Dependencies{Identity: authenticatedStub(identity.SystemRoleUser), People: stub, Gallery: gallery,
+		FaceSettings: &stubFaces{status: faces.Status{Waiting: 7}}, Logger: slog.New(slog.DiscardHandler)})
 }
 
 func TestTheAddressesOfPeople(t *testing.T) {
@@ -112,6 +113,7 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		answer                      string
 	}{
 		{"GET", "", "", "everybody", 200, `"small":0,"hidden":0,"doubts":[{"id":"d","one":{"id":"1","library":"","name":"Anna","photos":3,"unsure":2,"hidden":false,"sample":[{"id":"f1","photo":"p1"}]}`},
+		{"GET", "", "", "everybody", 200, `"unsearched":7}`},
 		{"GET", "/others?which=small&after=x", "", `others small after "x"`, 200, `{"groups":[],"next":"more"}`},
 		{"GET", "/1", "", "person 1", 200, `{"id":"1","library":"","name":"Anna"`},
 		{"GET", "/1/faces?unsure=true&limit=20", "", "unsure 1, 20", 200, `{"faces":[{"id":"u","photo":"p"}]}`},

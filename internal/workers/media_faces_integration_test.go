@@ -143,6 +143,14 @@ func (f *faceFixture) vectors(t *testing.T) map[string]int {
 	return counts
 }
 
+// stillToSearch is what the People page tells a member.
+func (f *faceFixture) stillToSearch(t *testing.T, userID string, want int) {
+	t.Helper()
+	if photos, err := f.faces.Unsearched(t.Context(), userID); err != nil || photos != want {
+		t.Fatalf("%d photos are still to be searched, %v, want %d", photos, err, want)
+	}
+}
+
 func (f *faceFixture) switchOn(t *testing.T, enabled bool) {
 	t.Helper()
 	if err := f.faces.SetEnabled(t.Context(), f.admin, enabled); err != nil {
@@ -391,6 +399,7 @@ func TestADetectorThatCrashesDoesNotStopTheImport(t *testing.T) {
 		t.Fatalf("previews = %+v", set)
 	}
 	f.expect(t, faces.Status{Enabled: true, Waiting: 1})
+	f.stillToSearch(t, f.UserID, 1)
 	f.maintain(t)
 	for range 4 {
 		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
@@ -398,6 +407,7 @@ func TestADetectorThatCrashesDoesNotStopTheImport(t *testing.T) {
 	}
 	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
 	f.expect(t, faces.Status{Enabled: true, Failed: 1})
+	f.stillToSearch(t, f.UserID, 0)
 	if text := log.String(); strings.Count(text, "code=media.faces_failed") != 1 || strings.Contains(text, photo.AssetID) || strings.Contains(text, "photo.jpg") {
 		t.Errorf("log = %s", text)
 	}
@@ -412,6 +422,24 @@ func TestADetectorThatCrashesDoesNotStopTheImport(t *testing.T) {
 	}
 	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
 	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	f.stillToSearch(t, f.UserID, 0)
+}
+
+func TestAMemberHearsOfPhotosStillToSearch(t *testing.T) {
+	f := newFaceFixture(t)
+	viewer, stranger := f.AddMember(t, "viewer", "viewer"), f.AddMember(t, "stranger", "viewer")
+	testsupport.Exec(t, f.pool, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1::uuid`, stranger)
+	f.unseenPhoto(t)
+	f.stillToSearch(t, viewer, 0)
+	f.switchOn(t, true)
+	trashed := f.unseenPhoto(t)
+	f.stillToSearch(t, viewer, 2)
+	f.stillToSearch(t, stranger, 0)
+	f.SetTrashed(t, trashed.AssetID, true)
+	f.stillToSearch(t, viewer, 1)
+	f.maintain(t)
+	f.runAll(t)
+	f.stillToSearch(t, viewer, 0)
 }
 
 func TestSwitchingOffStopsTheSearchAndKeepsTheFaces(t *testing.T) {

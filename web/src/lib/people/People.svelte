@@ -85,6 +85,7 @@
 <main>
   {#if problem}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
   {#if known}
+    {#if known.unsearched}<p class="help">{t.people.unsearched(known.unsearched)}</p>{/if}
     {#if doubt}<Doubt {doubt} {busy} onanswer={answer} onlater={() => (later = [...later, doubt.id])} />{/if}
     {#if !known.people.length && !known.groups.length && !known.small}
       <div class="none"><h2>{t.people.none}</h2><p>{t.people.noneHelp}</p></div>
@@ -183,6 +184,12 @@
 
   .more {
     margin: 22px 0 0 -16px;
+  }
+
+  .help {
+    max-width: 62ch;
+    margin: 0 0 22px;
+    color: var(--quiet);
   }
 
   .none {

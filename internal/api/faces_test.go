@@ -30,6 +30,10 @@ func (stub *stubFaces) call(name string, actor settings.Actor) error {
 
 func (stub *stubFaces) Status(context.Context) (faces.Status, error) { return stub.status, nil }
 
+func (stub *stubFaces) Unsearched(context.Context, string) (int, error) {
+	return stub.status.Waiting, nil
+}
+
 func (stub *stubFaces) Enabled(context.Context) (bool, error) { return stub.status.Enabled, nil }
 
 func (stub *stubFaces) SetEnabled(_ context.Context, actor settings.Actor, enabled bool) error {

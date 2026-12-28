@@ -751,6 +751,7 @@ export const pl: Text = {
   people: {
     none: 'Nikogo jeszcze nie znaleziono',
     noneHelp: 'Galeria przegląda w tle wszystkie zdjęcia, zaczynając od najnowszych. Osoby pojawią się tutaj, gdy znajdzie tę samą twarz kilka razy.',
+    unsearched: (photos) => `Zdjęcia, na których galeria jeszcze nie szukała twarzy: ${number(photos)}. Kogoś może tu więc brakować.`,
     unnamed: 'Bez imienia',
     who: 'Kto to jest?',
     nameThem: 'Nadaj imiona',

@@ -29,13 +29,25 @@ type People interface {
 	Undo(ctx context.Context, actor changelog.Actor, id string) error
 }
 
+// everybody also says how many photos are still to be searched for faces, because
+// people may be missing until then.
+type everybody struct {
+	people.Everybody
+	Unsearched int `json:"unsearched,omitempty"`
+}
+
 // maximumPeopleBody has room for the faces of everybody whom somebody can check at once.
 const maximumPeopleBody = 1 << 20
 
 func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 	const path = "/api/v1/people"
 	mux.HandleFunc("GET "+path, showList(dependencies, nil, func(request *http.Request, userID string, _ url.Values) (any, error) {
-		return dependencies.People.Everybody(request.Context(), userID)
+		answer := everybody{}
+		var err error
+		if answer.Everybody, err = dependencies.People.Everybody(request.Context(), userID); err == nil {
+			answer.Unsearched, err = dependencies.FaceSettings.Unsearched(request.Context(), userID)
+		}
+		return answer, err
 	}))
 	mux.HandleFunc("GET "+path+"/others", showList(dependencies, []string{"which", "after"},
 		func(request *http.Request, userID string, values url.Values) (any, error) {
