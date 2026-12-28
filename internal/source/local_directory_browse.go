@@ -12,8 +12,8 @@ import (
 )
 
 // localBrowseDirectoryCache is deliberately separate from the DAV picker
-// cache: local snapshots bind a configured-root fingerprint rather than a
-// credential and must never accidentally acquire DAV continuation semantics.
+// cache: local snapshots belong to no credential and must never accidentally
+// acquire DAV continuation semantics.
 type localBrowseDirectoryCache struct {
 	mu          sync.Mutex
 	snapshots   map[*localBrowseDirectorySnapshot]struct{}
@@ -23,16 +23,15 @@ type localBrowseDirectoryCache struct {
 }
 
 type localBrowseDirectorySnapshot struct {
-	sessionID       string
-	userID          string
-	rootID          string
-	rootFingerprint string
-	parentPath      string
-	expiresAt       time.Time
-	directories     []LocalDirectory
-	chargedBytes    int64
-	lastAccess      uint64
-	cursorByOffset  map[int]string
+	sessionID      string
+	userID         string
+	rootID         string
+	parentPath     string
+	expiresAt      time.Time
+	directories    []LocalDirectory
+	chargedBytes   int64
+	lastAccess     uint64
+	cursorByOffset map[int]string
 }
 
 type localBrowseDirectoryCursor struct {
@@ -47,14 +46,11 @@ func newLocalBrowseDirectoryCache() *localBrowseDirectoryCache {
 	}
 }
 
-// BrowseLocalRootDirectory performs one descriptor-confined directory-only
-// listing for an administrator. No file is read, hashed, or projected.
+// BrowseLocalRootDirectory lists the folders in a folder for an administrator.
+// No file is read or shown.
 func (coordinator *Coordinator) BrowseLocalRootDirectory(ctx context.Context, session identity.Session, rootID,
 	requestedPath string,
 ) (BrowseLocalDirectoryResult, error) {
-	if coordinator.localRoots == nil {
-		return BrowseLocalDirectoryResult{}, ErrNotFound
-	}
 	if err := coordinator.repository.validateSystemAdministrator(ctx, session); err != nil {
 		return BrowseLocalDirectoryResult{}, err
 	}
@@ -62,41 +58,24 @@ func (coordinator *Coordinator) BrowseLocalRootDirectory(ctx context.Context, se
 	if err != nil {
 		return BrowseLocalDirectoryResult{}, fmt.Errorf("%w: local directory path is invalid", ErrInvalidInput)
 	}
-	root, ok := coordinator.localRoots.Root(rootID)
-	if !ok {
-		return BrowseLocalDirectoryResult{}, ErrNotFound
-	}
-	entries, err := coordinator.localRoots.ListDirectories(rootID, canonicalPath)
+	directories, err := coordinator.localRoots.ListDirectories(rootID, canonicalPath)
 	if err != nil {
-		if errors.Is(err, ErrTooLarge) {
-			return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseTooLarge
-		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocalUnsafe) {
 			return BrowseLocalDirectoryResult{}, ErrNotFound
 		}
 		return BrowseLocalDirectoryResult{}, fmt.Errorf("browse configured local directory: %w", err)
 	}
-	if len(entries) > maximumBrowseDirectoryEntries {
-		return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseTooLarge
-	}
-	directories := make([]LocalDirectory, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsCollection || entry.Name == "" || entry.Path == "" {
-			return BrowseLocalDirectoryResult{}, ErrNotFound
-		}
-		directories = append(directories, LocalDirectory{Name: entry.Name, Path: entry.Path})
-	}
 	sort.Slice(directories, func(left, right int) bool { return directories[left].Path < directories[right].Path })
-	return coordinator.storeLocalBrowseDirectorySnapshot(session, rootID, root.Fingerprint, canonicalPath, directories)
+	return coordinator.storeLocalBrowseDirectorySnapshot(session, rootID, canonicalPath, directories)
 }
 
 // ContinueLocalRootDirectory returns one page from a stable snapshot. It
-// revalidates the administrator session and current configured root identity,
-// but it deliberately never repeats any filesystem listing.
+// revalidates the administrator session, but it deliberately never repeats any
+// filesystem listing.
 func (coordinator *Coordinator) ContinueLocalRootDirectory(ctx context.Context, session identity.Session, rootID,
 	cursor string,
 ) (BrowseLocalDirectoryResult, error) {
-	if coordinator.localRoots == nil || cursor == "" {
+	if cursor == "" {
 		return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseCursor
 	}
 	cache := coordinator.localBrowseDirectoryCache
@@ -124,17 +103,13 @@ func (coordinator *Coordinator) ContinueLocalRootDirectory(ctx context.Context, 
 		}
 		return BrowseLocalDirectoryResult{}, err
 	}
-	root, ok := coordinator.localRoots.Root(rootID)
-	if !ok || root.Fingerprint != snapshot.rootFingerprint {
-		return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseCursor
-	}
 	return coordinator.localBrowseDirectoryPage(snapshot, cursor, entry.offset)
 }
 
-func localBrowseDirectorySnapshotCharge(session identity.Session, rootID, rootFingerprint, parentPath string,
+func localBrowseDirectorySnapshotCharge(session identity.Session, rootID, parentPath string,
 	directories []LocalDirectory, pageCount int,
 ) int64 {
-	stringBytes := int64(len(session.ID) + len(session.User.ID) + len(rootID) + len(rootFingerprint) + len(parentPath))
+	stringBytes := int64(len(session.ID) + len(session.User.ID) + len(rootID) + len(parentPath))
 	for _, directory := range directories {
 		stringBytes += int64(len(directory.Name) + len(directory.Path))
 	}
@@ -143,8 +118,7 @@ func localBrowseDirectorySnapshotCharge(session identity.Session, rootID, rootFi
 		int64(pageCount)*(browseDirectoryPageCharge+browseDirectoryCursorCharge+browseDirectoryCursorTokenBytes)
 }
 
-func (coordinator *Coordinator) storeLocalBrowseDirectorySnapshot(session identity.Session, rootID, rootFingerprint,
-	parentPath string, directories []LocalDirectory,
+func (coordinator *Coordinator) storeLocalBrowseDirectorySnapshot(session identity.Session, rootID, parentPath string, directories []LocalDirectory,
 ) (BrowseLocalDirectoryResult, error) {
 	if len(directories) > maximumBrowseDirectoryEntries {
 		return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseTooLarge
@@ -156,7 +130,7 @@ func (coordinator *Coordinator) storeLocalBrowseDirectorySnapshot(session identi
 	copy(retainedDirectories, directories)
 	directories = retainedDirectories
 	pageCount := (len(directories) + maximumBrowseDirectoryPage - 1) / maximumBrowseDirectoryPage
-	chargedBytes := localBrowseDirectorySnapshotCharge(session, rootID, rootFingerprint, parentPath, directories, pageCount)
+	chargedBytes := localBrowseDirectorySnapshotCharge(session, rootID, parentPath, directories, pageCount)
 	if chargedBytes > maximumBrowseSnapshotBytes {
 		return BrowseLocalDirectoryResult{}, ErrDirectoryBrowseTooLarge
 	}
@@ -166,7 +140,7 @@ func (coordinator *Coordinator) storeLocalBrowseDirectorySnapshot(session identi
 	}
 	now := coordinator.browseNow()
 	snapshot := &localBrowseDirectorySnapshot{sessionID: session.ID, userID: session.User.ID, rootID: rootID,
-		rootFingerprint: rootFingerprint, parentPath: parentPath, expiresAt: now.Add(browseDirectorySnapshotTTL),
+		parentPath: parentPath, expiresAt: now.Add(browseDirectorySnapshotTTL),
 		directories: directories, chargedBytes: chargedBytes, cursorByOffset: make(map[int]string)}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()

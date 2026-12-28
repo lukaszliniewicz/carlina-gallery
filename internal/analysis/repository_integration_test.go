@@ -383,7 +383,7 @@ func (f *analysisFixture) localBinding(t *testing.T, attach bool) string {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_bindings(source_binding_id,library_id,kind,root_reference,local_root_path,root_fingerprint,local_root_directory_fingerprint,state,active_policy_id,selection_generation,created_by,provenance,runtime_available) VALUES($1::uuid,$2::uuid,'local_readonly',$3,'/',repeat('a',64),repeat('b',64),'active',$4::uuid,1,$5::uuid,'analysis-test',TRUE)`, binding, f.fx.LibraryID, "analysis_"+strings.ReplaceAll(binding, "-", ""), policy, f.fx.Actor.UserID)
+	_, e = tx.Exec(f.ctx, `INSERT INTO carlina.source_bindings(source_binding_id,library_id,kind,root_reference,local_root_path,state,active_policy_id,selection_generation,created_by,provenance,runtime_available) VALUES($1::uuid,$2::uuid,'local_readonly',$3,'/','active',$4::uuid,1,$5::uuid,'analysis-test',TRUE)`, binding, f.fx.LibraryID, "analysis_"+strings.ReplaceAll(binding, "-", ""), policy, f.fx.Actor.UserID)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -168,32 +168,16 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 	if err := os.WriteFile(fixturePath, localIntegrationOriginalBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{
-		ID: "photos", Label: "Generated test photos", HostPath: root,
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	spool := t.TempDir()
-	roots, err := LoadLocalRootsWithOptions(manifestPath,
-		LocalRootOptions{}, spool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer roots.Close() //nolint:errcheck
+	roots := localRootsForTest(t, root)
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
+		LocalRoots: roots,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	admissionProbe := &sourceInputAdmissionProbe{}
 	deniedCoordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, LocalOriginalSpoolDirectory: spool,
+		LocalRoots:           roots,
 		SourceInputAdmission: admissionProbe,
 	})
 	if err != nil {

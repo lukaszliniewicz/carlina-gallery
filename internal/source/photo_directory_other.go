@@ -3,6 +3,6 @@
 package source
 
 // LoadPhotoDirectory is only supported on Linux, like all local sources.
-func LoadPhotoDirectory(string, LocalRootOptions, ...string) (*LocalRoots, error) {
+func LoadPhotoDirectory(string, ...string) (*LocalRoots, error) {
 	return nil, ErrLocalUnsupported
 }

@@ -21,16 +21,12 @@ import (
 // LoadPhotoDirectory offers what is mounted at directory to administrators:
 // each folder in it on its own, or directory itself when that is the mount.
 // A missing or empty directory simply offers nothing.
-func LoadPhotoDirectory(directory string, options LocalRootOptions, managedPaths ...string) (*LocalRoots, error) {
-	options, err := normalizeLocalRootOptions(options)
-	if err != nil {
-		return nil, err
-	}
+func LoadPhotoDirectory(directory string, managedPaths ...string) (*LocalRoots, error) {
 	entries, err := photoDirectoryEntries(directory)
 	if err != nil {
 		return nil, fmt.Errorf("read the photo folders: %w", err)
 	}
-	return loadLocalRootEntries(entries, options, managedPaths, openLocalRoot)
+	return loadLocalRootEntries(entries, managedPaths)
 }
 
 func photoDirectoryEntries(directory string) ([]LocalRootManifestEntry, error) {

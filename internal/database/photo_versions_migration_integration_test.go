@@ -26,6 +26,24 @@ func TestMigration124KnowsWhatPhotosWereMadeFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	gallery := testsupport.NewGallery(t, pool, "photo-versions")
+	// An account was disconnected and its folder was not.
+	if _, err := pool.Exec(ctx, `
+		WITH account AS (
+			INSERT INTO carlina.connector_accounts (user_id, provider, server_url, external_subject, login_name, state, revoked_at)
+			VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.com', 'person', 'person', 'revoked', clock_timestamp())
+			RETURNING connector_account_id
+		)
+		INSERT INTO carlina.source_grants (connector_account_id, library_id, root_path)
+		SELECT connector_account_id, $2::uuid, '/Photos' FROM account`, gallery.UserID, gallery.LibraryID); err != nil {
+		t.Fatal(err)
+	}
+	// Columns of that time, which photos of today do without.
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE carlina.source_bindings
+			ALTER COLUMN root_fingerprint SET DEFAULT repeat('a', 64),
+			ALTER COLUMN local_root_directory_fingerprint SET DEFAULT repeat('b', 64)`); err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]bool{}
 	for number, test := range []struct {
 		change  string
@@ -58,17 +76,6 @@ func TestMigration124KnowsWhatPhotosWereMadeFrom(t *testing.T) {
 			source_etag, source_byte_length, source_media_type, 'renamed.jpg', source_binding_id, selection_policy_id,
 			selection_generation, selection_digest, 'failed', 'test', clock_timestamp()
 		FROM carlina.source_materializations`); err != nil {
-		t.Fatal(err)
-	}
-	// An account was disconnected and its folder was not.
-	if _, err := pool.Exec(ctx, `
-		WITH account AS (
-			INSERT INTO carlina.connector_accounts (user_id, provider, server_url, external_subject, login_name, state, revoked_at)
-			VALUES ($1::uuid, 'nextcloud', 'https://cloud.example.com', 'person', 'person', 'revoked', clock_timestamp())
-			RETURNING connector_account_id
-		)
-		INSERT INTO carlina.source_grants (connector_account_id, library_id, root_path)
-		SELECT connector_account_id, $2::uuid, '/Photos' FROM account`, gallery.UserID, gallery.LibraryID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ApplyMigrations(ctx, pool); err != nil {

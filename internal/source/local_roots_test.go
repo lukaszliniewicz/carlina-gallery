@@ -3,373 +3,362 @@
 package source
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-func TestLocalRootsRejectUnsafePathsAndEntries(t *testing.T) {
+func writeLocalFile(t *testing.T, content string, path ...string) string {
+	t.Helper()
+	name := filepath.Join(path...)
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func openTestFolder(t *testing.T, root, chosen string) *localFolder {
+	t.Helper()
+	folder, err := openLocalFolder(root, chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(folder.Close)
+	return folder
+}
+
+func listTestFolder(t *testing.T, root, directory string) (map[string]LocalEntry, int) {
+	t.Helper()
+	entries, skipped, err := openTestFolder(t, root, "/").list(directory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]LocalEntry, len(entries))
+	for _, entry := range entries {
+		byName[entry.Name] = entry
+	}
+	return byName, skipped
+}
+
+// Nothing in a folder keeps the rest of it from being scanned.
+func TestLocalFolderListsWhatCanBeAPhoto(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "image.jpg"), []byte("image"), 0o600); err != nil {
+	names := []string{"photo.jpg", " spaces .jpg ", "tab\there.jpg", `back\slash.jpg`, "Cafe\u0301.jpg", "new\nline.jpg"}
+	for _, name := range names {
+		writeLocalFile(t, "image", root, name)
+	}
+	if err := os.Mkdir(filepath.Join(root, "folder"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("image.jpg", filepath.Join(root, "inside-link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/etc/passwd", filepath.Join(root, "outside-link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-
-	for _, path := range []string{"", "relative", "//etc", "/../etc", "/a/../b", "/a\\b", "/a\x00b", "/e\u0301"} {
-		if _, err := roots.List("photos", path); !errors.Is(err, ErrLocalPath) {
-			t.Errorf("List(%q) error = %v, want ErrLocalPath", path, err)
+	writeLocalFile(t, "image", root, "not valid text \xff.jpg")
+	for link, target := range map[string]string{"link.jpg": "photo.jpg", "outside.jpg": "/etc/passwd", "loop": ".", "dangling": "missing"} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{"/inside-link", "/outside-link", "/pipe", "/missing"} {
-		if _, _, err := roots.Open("photos", path, LocalFilePin{}); err == nil ||
-			(!errors.Is(err, ErrLocalUnsafe) && !errors.Is(err, ErrNotFound)) {
-			t.Errorf("Open(%q) error = %v, want unsafe/not-found", path, err)
+	if err := unix.Mkfifo(filepath.Join(root, "pipe.jpg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	skippedWant := 6
+	if os.Geteuid() != 0 { // root may read everything
+		if err := os.Chmod(writeLocalFile(t, "image", root, "secret.jpg"), 0); err != nil {
+			t.Fatal(err)
+		}
+		skippedWant++
+	}
+	entries, skipped := listTestFolder(t, root, "/")
+	if skipped != skippedWant || len(entries) != len(names)+1 || !entries["folder"].IsCollection {
+		t.Fatalf("skipped %d, want %d; entries = %+v", skipped, skippedWant, entries)
+	}
+	for _, name := range names {
+		if entry := entries[name]; entry.Path != "/"+name || entry.Size != 5 || entry.ExternalID == "" || entry.ETag == "" {
+			t.Errorf("%q = %+v", name, entry)
 		}
 	}
-	if _, err := roots.List("photos", "/"); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("List(root with unsafe entries) error = %v, want ErrLocalUnsafe", err)
+}
+
+func TestLocalFolderHasNoLimits(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const files = 10500
+	for index := range files {
+		writeLocalFile(t, "", root, fmt.Sprintf("%05d.jpg", index))
+	}
+	for index := range 3 {
+		if err := os.Truncate(filepath.Join(root, fmt.Sprintf("%05d.jpg", index)), 1<<30); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries, skipped := listTestFolder(t, root, "/"); len(entries) != files || skipped != 0 {
+		t.Fatalf("listed %d and skipped %d, want %d", len(entries), skipped, files)
 	}
 }
 
-func TestLocalRootsListsEmptyDirectories(t *testing.T) {
+func TestLocalFolderKeepsToItself(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "empty"), 0o700); err != nil {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "photos")
+	if err := os.MkdirAll(filepath.Join(root, "chosen", "inside"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	entries, err := roots.List("photos", "/")
-	if err != nil || len(entries) != 1 || !entries[0].IsCollection {
-		t.Fatalf("List(root) = %+v, %v", entries, err)
-	}
-	empty, err := roots.List("photos", "/empty")
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("List(empty child) = %+v, %v", empty, err)
-	}
-}
-
-func TestLocalRootsDirectoryPickerListsOnlyVerifiedImmediateDirectories(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "safe"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "ignore.jpg"), []byte("image"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("safe", filepath.Join(root, "symlink")); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	entries, err := roots.ListDirectories("photos", "/")
-	if err != nil || len(entries) != 1 || entries[0].Name != "safe" || entries[0].Path != "/safe" || !entries[0].IsCollection ||
-		entries[0].ExternalID != "" || entries[0].ETag != "" || entries[0].Size != 0 || entries[0].ModifiedUnix != 0 {
-		t.Fatalf("ListDirectories() = %+v, %v", entries, err)
-	}
-}
-
-func TestLocalRootsDirectoryPickerRejectsUnsafeSelectedDirectory(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.Symlink(root, filepath.Join(root, "outside")); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	if _, err := roots.ListDirectories("photos", "/outside"); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("ListDirectories(symlink) error=%v, want ErrLocalUnsafe", err)
-	}
-}
-
-func TestLocalRootsTypedPathValidationDoesNotEnumerateOversizedFolder(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	selected := filepath.Join(root, "selected")
-	if err := os.Mkdir(selected, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for index := 0; index <= maximumLocalEntries; index++ {
-		if err := os.Mkdir(filepath.Join(selected, fmt.Sprintf("child-%05d", index)), 0o700); err != nil {
+	writeLocalFile(t, "private", parent, "private.jpg")
+	writeLocalFile(t, "neighbour", root, "neighbour.jpg")
+	for link, target := range map[string]string{"up": "..", "file.jpg": "../neighbour.jpg", "far": parent} {
+		if err := os.Symlink(target, filepath.Join(root, "chosen", link)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	before, err := roots.ValidateDirectory("photos", "/selected")
-	if err != nil || !isSHA256Hex(before) {
-		t.Fatalf("ValidateDirectory(oversized selected path) = %q, %v", before, err)
+	for _, path := range []string{"/neighbour.jpg", "/chosen/../neighbour.jpg", "/chosen/file.jpg", "/chosen/up/neighbour.jpg",
+		"/chosen/far/private.jpg", "/chosen/inside", "/chosen", "/chosen/missing.jpg"} {
+		if file, err := roots.openFile("photos", "/chosen", path, localPin{}); err == nil {
+			_ = file.Close()
+			t.Errorf("opened %q", path)
+		}
 	}
-	if err := os.Mkdir(filepath.Join(selected, "normal-child-addition"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, chosen := range []string{"", "chosen", "/..", "/chosen/up", "/chosen/far", "/neighbour.jpg", "/missing"} {
+		if folder, err := roots.openFolder("photos", chosen); err == nil {
+			folder.Close()
+			t.Errorf("opened the folder %q", chosen)
+		}
 	}
-	after, err := roots.ValidateDirectory("photos", "/selected")
-	if err != nil || after != before {
-		t.Fatalf("ValidateDirectory(normal child addition) = %q, %v; want stable %q", after, err, before)
+	if _, err := roots.openFolder("other", "/chosen"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("open a folder that nobody offers = %v", err)
 	}
-	if _, err := roots.ValidateDirectory("photos", "/selected"); err != nil {
-		t.Fatalf("ValidateDirectory(oversized selected path) = %v", err)
-	}
-	if _, err := roots.ListDirectories("photos", "/selected"); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("ListDirectories(oversized selected path) error=%v, want ErrTooLarge", err)
+	directories, err := roots.ListDirectories("photos", "/chosen")
+	if err != nil || !slices.Equal(directories, []LocalDirectory{{Name: "inside", Path: "/chosen/inside"}}) {
+		t.Errorf("folders to choose from = %+v, %v", directories, err)
 	}
 }
 
-func TestLocalRootsTypedPathValidationRejectsOrdinaryDirectoryReplacement(t *testing.T) {
+func TestLocalFolderDoesNotEnterAnotherDrive(t *testing.T) {
+	t.Parallel()
+	// /proc and /dev are other drives than what they are in.
+	folder := openTestFolder(t, "/", "/")
+	entries, skipped, err := folder.list("/", false)
+	if err != nil || skipped == 0 || slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" }) {
+		t.Fatalf("skipped %d of %+v, %v", skipped, entries, err)
+	}
+	if _, _, err := folder.list("/proc", false); !errors.Is(err, ErrLocalUnsafe) {
+		t.Fatalf("list another drive = %v", err)
+	}
+	// Somebody can choose one nevertheless.
+	entries, _, err = folder.list("/", true)
+	if err != nil || !slices.ContainsFunc(entries, func(entry LocalEntry) bool { return entry.Name == "proc" }) {
+		t.Fatalf("folders to choose from = %+v, %v", entries, err)
+	}
+	openTestFolder(t, "/", "/proc")
+}
+
+func TestLocalFilesAreRecognised(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	selected := filepath.Join(root, "selected")
-	if err := os.Mkdir(selected, 0o700); err != nil {
+	path := writeLocalFile(t, "image", root, "photo.jpg")
+	before, _ := listTestFolder(t, root, "/")
+	photo := before["photo.jpg"]
+	if openTestFolder(t, root, "/").identity == "" {
+		t.Skip("this disk does not number its files for good")
+	}
+
+	if err := os.Rename(path, filepath.Join(root, "renamed.jpg")); err != nil {
 		t.Fatal(err)
 	}
+	after, _ := listTestFolder(t, root, "/")
+	if renamed := after["renamed.jpg"]; renamed.ExternalID != photo.ExternalID || renamed.ETag != photo.ETag {
+		t.Errorf("a new name made another file of it: %+v, was %+v", renamed, photo)
+	}
+
+	writeLocalFile(t, "edited", root, "renamed.jpg")
+	after, _ = listTestFolder(t, root, "/")
+	edited := after["renamed.jpg"]
+	if edited.ExternalID != photo.ExternalID || edited.ETag == photo.ETag {
+		t.Errorf("the edited file = %+v, was %+v", edited, photo)
+	}
+
+	// A backup with hard links gives every file a second name.
+	if err := os.Link(filepath.Join(root, "renamed.jpg"), filepath.Join(root, "backup.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	after, _ = listTestFolder(t, root, "/")
+	if first, second := after["renamed.jpg"], after["backup.jpg"]; first.ExternalID == second.ExternalID ||
+		first.ETag != edited.ETag || second.ETag != edited.ETag {
+		t.Errorf("a file with two names = %+v and %+v", first, second)
+	}
+
+	// Some programs write a new file and set the old time.
+	replacement := writeLocalFile(t, "EDITED", root, "replacement")
+	if err := os.Chtimes(replacement, edited.ModifiedAt, edited.ModifiedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, filepath.Join(root, "renamed.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	after, _ = listTestFolder(t, root, "/")
+	if replaced := after["renamed.jpg"]; replaced.ETag == edited.ETag {
+		t.Errorf("the replaced file looks unchanged: %+v", replaced)
+	}
+}
+
+func TestLocalFilePin(t *testing.T) {
+	t.Parallel()
+	modified := time.Date(2024, time.May, 6, 7, 8, 9, 0, time.UTC)
+	later := modified.Add(time.Second)
+	entry := LocalEntry{ETag: `"local-v2-1"`, Size: 5, ModifiedAt: modified}
+	for name, test := range map[string]struct {
+		pin  localPin
+		want bool
+	}{
+		"same":                     {localPin{ETag: `"local-v2-1"`}, true},
+		"other content":            {localPin{ETag: `"local-v2-2"`, Size: 5, ModifiedAt: &modified}, false},
+		"scanned before an update": {localPin{ETag: oldLocalETag + `x"`, Size: 5, ModifiedAt: &modified}, true},
+		"edited since":             {localPin{ETag: oldLocalETag + `x"`, Size: 5, ModifiedAt: &later}, false},
+		"other size since":         {localPin{ETag: oldLocalETag + `x"`, Size: 6, ModifiedAt: &modified}, false},
+	} {
+		if got := test.pin.matches(entry); got != test.want {
+			t.Errorf("%s: matches = %t", name, got)
+		}
+	}
+}
+
+// A download that has begun cannot be taken back. It must not end as if it were
+// complete, though.
+func TestLocalFileEndsEarlyIfItChanges(t *testing.T) {
+	t.Parallel()
+	const content = "0123456789"
+	for name, change := range map[string]func(path string, entry LocalEntry) error{
+		"nothing": func(string, LocalEntry) error { return nil },
+		"longer":  func(path string, _ LocalEntry) error { return os.WriteFile(path, []byte(content+"more"), 0o600) },
+		"shorter": func(path string, _ LocalEntry) error { return os.Truncate(path, 7) },
+		"other content with the old time": func(path string, entry LocalEntry) error {
+			if err := os.WriteFile(path, []byte("abcdefghij"), 0o600); err != nil {
+				return err
+			}
+			return os.Chtimes(path, entry.ModifiedAt, entry.ModifiedAt)
+		},
+	} {
+		for _, part := range [][2]int64{{0, 10}, {2, 7}} {
+			root := t.TempDir()
+			path := writeLocalFile(t, content, root, "photo.jpg")
+			file, err := openTestFolder(t, root, "/").open("/photo.jpg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close() //nolint:errcheck
+			if err := file.section(part[0], part[1]); err != nil {
+				t.Fatal(err)
+			}
+			first := make([]byte, 3)
+			if _, err := io.ReadFull(file, first); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Millisecond) // file times are not finer than a tick of the kernel
+			if err := change(path, file.entry); err != nil {
+				t.Fatal(err)
+			}
+			rest, err := io.ReadAll(file)
+			if name == "nothing" {
+				if want := content[part[0] : part[0]+part[1]]; err != nil || string(first)+string(rest) != want {
+					t.Errorf("read %q, %v, want %q", string(first)+string(rest), err, want)
+				}
+				continue
+			}
+			if !errors.Is(err, ErrChanged) || int64(len(first)+len(rest)) >= part[1] {
+				t.Errorf("%s, bytes %v: read %d bytes and %v, want an early end", name, part, len(first)+len(rest), err)
+			}
+		}
+	}
+}
+
+func TestReadLocalFolder(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "photos")
+	if err := os.MkdirAll(filepath.Join(root, "2024"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalFile(t, "image", root, "2024", "photo.jpg")
 	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	before, err := roots.ValidateDirectory("photos", "/selected")
-	if err != nil {
+	first := localScanStep{RootID: "photos", LocalRootPath: "/", Directory: "/"}
+	listing, fault := readLocalFolder(roots, first, 1<<20)
+	if fault != "" || len(listing.objects) != 1 || listing.folder == "" {
+		t.Fatalf("the chosen folder = %+v, %q", listing, fault)
+	}
+	first.FolderIdentity = listing.folder
+	inside := first
+	inside.Directory = "/2024"
+	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || len(listing.objects) != 1 || listing.unread {
+		t.Fatalf("a folder in it = %+v, %q", listing, fault)
+	}
+	if listing, _ = readLocalFolder(roots, inside, 4); !listing.objects[0].TooLarge {
+		t.Fatalf("a file over the limit = %+v", listing)
+	}
+
+	// A folder that cannot be read says nothing about its photos, unlike one that
+	// is gone.
+	if err := os.Rename(filepath.Join(root, "2024"), filepath.Join(parent, "2024")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(selected, filepath.Join(root, "selected-replaced")); err != nil {
+	if err := os.Symlink("../2024", filepath.Join(root, "2024")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(selected, 0o700); err != nil {
+	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || !listing.unread {
+		t.Fatalf("an unreadable folder = %+v, %q", listing, fault)
+	}
+	if err := os.Remove(filepath.Join(root, "2024")); err != nil {
 		t.Fatal(err)
 	}
-	after, err := roots.ValidateDirectory("photos", "/selected")
-	if err != nil || before == after {
-		t.Fatalf("ValidateDirectory(replaced selected path) = %q, %v; want changed fingerprint from %q", after, err, before)
+	if listing, fault = readLocalFolder(roots, inside, 1<<20); fault != "" || listing.unread || len(listing.objects) != 0 {
+		t.Fatalf("a deleted folder = %+v, %q", listing, fault)
+	}
+	// Somebody emptied the chosen folder itself.
+	if listing, fault = readLocalFolder(roots, first, 1<<20); fault != "" || len(listing.objects) != 0 {
+		t.Fatalf("an emptied folder = %+v, %q", listing, fault)
+	}
+
+	// The drive is away. Its place is an empty folder, or not there at all.
+	if err := os.Rename(root, filepath.Join(parent, "drive")); err != nil {
+		t.Fatal(err)
+	}
+	if _, fault = readLocalFolder(roots, first, 1<<20); fault != "local_folder_unavailable" {
+		t.Fatalf("no folder: %q", fault)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, fault = readLocalFolder(roots, first, 1<<20); fault != "local_folder_empty" {
+		t.Fatalf("the place of the drive: %q", fault)
+	}
+	if _, fault = readLocalFolder(roots, inside, 1<<20); fault != "local_folder_changed" {
+		t.Fatalf("the drive went away during a scan: %q", fault)
+	}
+	// Another folder with photos is believed.
+	writeLocalFile(t, "image", root, "other.jpg")
+	if listing, fault = readLocalFolder(roots, first, 1<<20); fault != "" || listing.folder == first.FolderIdentity {
+		t.Fatalf("another folder = %+v, %q", listing, fault)
 	}
 }
 
-func TestLocalRootsSelectedDescriptorCannotRetargetAfterPathSwap(t *testing.T) {
+func TestNormalizeLocalSourcePath(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	selected := filepath.Join(root, "selected")
-	if err := os.Mkdir(selected, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(selected, "original.jpg"), []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close() //nolint:errcheck
-	fingerprint, err := roots.ValidateDirectory("photos", "/selected")
-	if errors.Is(err, ErrLocalUnsafe) {
-		t.Skip("filesystem does not provide selected-directory birth time")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots.afterSelectedDirectoryOpen = func() {
-		if err := os.Rename(selected, filepath.Join(root, "selected-previous")); err != nil {
-			t.Fatalf("rename selected after descriptor open: %v", err)
+	for _, value := range []string{"/", "/2026/Trips", "/ Cafe\u0301\t\\ "} {
+		if got, err := NormalizeLocalSourcePath(value); err != nil || got != value {
+			t.Errorf("NormalizeLocalSourcePath(%q) = %q, %v", value, got, err)
 		}
-		if err := os.Mkdir(selected, 0o700); err != nil {
-			t.Fatalf("recreate selected after descriptor open: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(selected, "replacement.jpg"), []byte("replacement"), 0o600); err != nil {
-			t.Fatalf("write replacement after descriptor open: %v", err)
-		}
 	}
-	entries, err := roots.ListSelectedContext(context.Background(), "photos", "/selected", fingerprint, "/selected", 1<<20)
-	if err != nil || len(entries) != 1 || entries[0].Path != "/selected/original.jpg" || entries[0].Name != "original.jpg" {
-		t.Fatalf("ListSelectedContext(after selected path swap) = %+v, %v", entries, err)
-	}
-	for _, entry := range entries {
-		if entry.Name == "replacement.jpg" || strings.Contains(entry.Path, "selected-previous") {
-			t.Fatalf("selected descriptor listing escaped or retargeted: %+v", entry)
-		}
-	}
-}
-
-func TestLinuxSelectedDirectoryIdentityRequiresBirthTime(t *testing.T) {
-	t.Parallel()
-	identity := localIdentity{deviceMajor: 8, deviceMinor: 1, inode: 42}
-	if _, err := identity.directoryIdentity(); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("directoryIdentity(without birth time) error=%v, want ErrLocalUnsafe", err)
-	}
-}
-
-func TestQualifiedLocalDirectoryFingerprintRejectsLegacySentinel(t *testing.T) {
-	t.Parallel()
-	if qualifiedLocalDirectoryFingerprint(legacyLocalDirectoryFingerprint) {
-		t.Fatal("legacy selected-directory sentinel qualified for runtime re-enable")
-	}
-	if !qualifiedLocalDirectoryFingerprint(strings.Repeat("a", 64)) {
-		t.Fatal("valid selected-directory fingerprint did not qualify")
-	}
-}
-
-func TestLocalRootsTypedPathValidationRejectsSymlink(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.Symlink(root, filepath.Join(root, "outside")); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	if _, err := roots.ValidateDirectory("photos", "/outside"); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("ValidateDirectory(symlink) error=%v, want ErrLocalUnsafe", err)
-	}
-}
-
-func TestNormalizeLocalSourcePathRequiresCanonicalNFCRelativePath(t *testing.T) {
-	t.Parallel()
-	if got, err := NormalizeLocalSourcePath("/2026/Trips"); err != nil || got != "/2026/Trips" {
-		t.Fatalf("NormalizeLocalSourcePath() = %q, %v", got, err)
-	}
-	for _, value := range []string{"", "relative", "/../private", "/a//b", "/e\u0301", "/a\\b"} {
+	for _, value := range []string{"", "relative", "/../private", "/a//b", "/a/", "/a\x00b", "/\xff", "/" + strings.Repeat("a", 2048)} {
 		if _, err := NormalizeLocalSourcePath(value); !errors.Is(err, ErrLocalPath) {
 			t.Errorf("NormalizeLocalSourcePath(%q) error=%v, want ErrLocalPath", value, err)
 		}
-	}
-}
-
-func TestLocalRootsRejectDirectoryReplacedBySymlink(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	directory := filepath.Join(root, "pending")
-	if err := os.Mkdir(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	if err := os.Remove(directory); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(root, directory); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := roots.List("photos", "/pending"); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("List(directory replaced by symlink) error = %v, want ErrLocalUnsafe", err)
-	}
-}
-
-func TestLocalRootsDiscoveryHonorsCancellationBeforeFilesystemRead(t *testing.T) {
-	t.Parallel()
-	roots := localRootsForTest(t, t.TempDir())
-	defer roots.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := roots.ListContext(ctx, "photos", "/", 1<<20); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ListContext(cancelled) error = %v, want context.Canceled", err)
-	}
-}
-
-func TestLocalRootsRejectDuplicateExternalIdentity(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	first := filepath.Join(root, "first.jpg")
-	if err := os.WriteFile(first, []byte("hardlink"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(first, filepath.Join(root, "alias.jpg")); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-	if _, err := roots.List("photos", "/"); !errors.Is(err, ErrLocalUnsafe) {
-		t.Fatalf("List(hardlinked root) error = %v, want ErrLocalUnsafe", err)
-	}
-}
-
-func TestLocalRootsDoNotReadAnOversizeFile(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "oversize.jpg"), []byte("six-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer roots.Close()
-	entries, err := roots.ListContext(t.Context(), "photos", "/", 4)
-	if err != nil || len(entries) != 1 || !entries[0].TooLarge || entries[0].ETag != "" {
-		t.Fatalf("List(oversize) = %+v, %v, want one entry that was not read", entries, err)
-	}
-}
-
-func TestLocalRootsRejectAggregateDiscoveryHashBudget(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	for _, name := range []string{"first.jpg", "second.jpg"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte("five!"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumDiscoveryBytes: 8})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer roots.Close()
-	if _, err := roots.List("photos", "/"); !errors.Is(err, ErrLocalDiscoveryBudget) {
-		t.Fatalf("List(aggregate discovery budget) error = %v, want ErrLocalDiscoveryBudget", err)
-	}
-}
-
-func TestLocalRootsAllowsZeroByteEntryAfterAggregateDiscoveryBudget(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "full.jpg"), []byte("five!"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "zero.jpg"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{MaximumDiscoveryBytes: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer roots.Close()
-	entries, err := roots.List("photos", "/")
-	if err != nil || len(entries) != 2 {
-		t.Fatalf("List(zero byte at exhausted aggregate budget) = %+v, %v", entries, err)
 	}
 }
 
@@ -379,152 +368,56 @@ func TestLocalRootManifestRejectsNonRegularFile(t *testing.T) {
 	if err := unix.Mkfifo(manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadLocalRootsWithOptions(manifest, LocalRootOptions{}); err == nil {
-		t.Fatal("LoadLocalRootsWithOptions(FIFO manifest) error = nil")
+	if _, err := LoadLocalRoots(manifest); err == nil {
+		t.Fatal("LoadLocalRoots(FIFO manifest) error = nil")
 	}
 }
 
-func TestLocalRootPublicJSONOmitsFingerprint(t *testing.T) {
-	t.Parallel()
-	document, err := json.Marshal(LocalRoot{ID: "photos", Label: "Photos", Fingerprint: strings.Repeat("a", 64)})
-	if err != nil || string(document) != `{"id":"photos","label":"Photos"}` {
-		t.Fatalf("marshal public root = %s, %v", document, err)
-	}
-}
-
-func TestLocalRootsPinsStableRenameAndRejectsMutation(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	firstPath := filepath.Join(root, "first.jpg")
-	if err := os.WriteFile(firstPath, []byte("before"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots := localRootsForTest(t, root)
-	defer roots.Close()
-
-	entries, err := roots.List("photos", "/")
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("List() = %+v, %v", entries, err)
-	}
-	first := entries[0]
-	rawEntries, err := roots.roots["photos"].handle.list("/", maximumLocalEntries)
-	if err != nil || len(rawEntries) != 1 {
-		t.Fatalf("raw local descriptor listing = %+v, %v", rawEntries, err)
-	}
-	raw := rawEntries[0]
-	contentDigest := sha256.Sum256([]byte("before"))
-	configured, ok := roots.Root("photos")
-	if !ok || strings.Contains(first.ETag, configured.Fingerprint) || !validLocalOpaqueETag(first.ETag) ||
-		!strings.HasPrefix(first.ExternalID, "local-v1-") || strings.Contains(first.ExternalID, raw.ExternalID) ||
-		strings.Contains(first.ETag, raw.ExternalID) || strings.Contains(first.ETag, raw.ETag) ||
-		strings.Contains(first.ETag, hex.EncodeToString(contentDigest[:])) {
-		t.Fatalf("local public pins leaked raw identity or content digest: entry=%+v raw=%+v", first, raw)
-	}
-	if err := os.Rename(firstPath, filepath.Join(root, "renamed.jpg")); err != nil {
-		t.Fatal(err)
-	}
-	entries, err = roots.List("photos", "/")
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("List(after rename) = %+v, %v", entries, err)
-	}
-	if entries[0].ExternalID != first.ExternalID {
-		t.Fatalf("rename changed external identity: before=%q after=%q", first.ExternalID, entries[0].ExternalID)
-	}
-
-	reader, observed, err := roots.Open("photos", "/renamed.jpg", LocalFilePin{ExternalID: entries[0].ExternalID, ETag: entries[0].ETag, Size: entries[0].Size})
-	if err != nil {
-		t.Fatalf("Open(pinned) error = %v", err)
-	}
-	if observed.ETag != entries[0].ETag {
-		t.Fatalf("Open observed %+v, want %+v", observed, entries[0])
-	}
-	// Keep the same byte length to prove the ETag's nanosecond version fields,
-	// not just the size check, fence an in-place replacement.
-	if err := os.WriteFile(filepath.Join(root, "renamed.jpg"), []byte("after!"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, readErr := io.ReadAll(reader)
-	closeErr := reader.Close()
-	if !errors.Is(readErr, ErrChanged) && !errors.Is(closeErr, ErrChanged) {
-		t.Fatalf("mutation errors: read=%v close=%v, want ErrChanged", readErr, closeErr)
-	}
-	if _, _, err := roots.Open("photos", "/renamed.jpg", LocalFilePin{ExternalID: first.ExternalID, ETag: first.ETag, Size: first.Size}); !errors.Is(err, ErrChanged) {
-		t.Fatalf("Open(stale pin) error = %v, want ErrChanged", err)
-	}
-}
-
-func TestLocalRootsDigestRejectsSameLengthSameMetadataMutation(t *testing.T) {
-	t.Parallel()
-	handle := &mutableLocalRootHandle{entry: LocalEntry{Path: "/photo.jpg", Name: "photo.jpg",
-		ExternalID: "local:test", ETag: `"unchanged-statx-version"`, Size: int64(len("before"))}, content: "before"}
-	roots := &LocalRoots{roots: map[string]*localRoot{"photos": {
-		LocalRoot: LocalRoot{ID: "photos", Label: "Photos", Fingerprint: strings.Repeat("f", 64)},
-		handle:    handle,
-	}}, maximumDiscoveryBytes: 1024}
-	entries, err := roots.List("photos", "/")
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("List(before mutation) = %+v, %v", entries, err)
-	}
-	// This fake descriptor deliberately reports the same identity, size, and
-	// timestamps/ETag on both opens. It models filesystems or adversarial
-	// writers that preserve stat metadata: only the content pin may detect it.
-	handle.content = "after!"
-	reader, _, err := roots.Open("photos", "/photo.jpg", LocalFilePin{ExternalID: entries[0].ExternalID,
-		ETag: entries[0].ETag, Size: entries[0].Size})
-	if !errors.Is(err, ErrChanged) || reader != nil {
-		t.Fatalf("Open(same metadata mutation) = %v, reader=%v; want ErrChanged before exposure", err, reader)
-	}
-}
-
-func TestLocalRootsRejectOverlappingManagedDirectoryAndChangesFingerprint(t *testing.T) {
+func TestLoadLocalRootsRejectsWhatItMustNotOffer(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
-	root := filepath.Join(parent, "root")
-	if err := os.Mkdir(root, 0o700); err != nil {
+	root, managed := filepath.Join(parent, "root"), filepath.Join(parent, "managed")
+	for _, path := range []string{filepath.Join(root, "inside"), managed} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link, aliasParent, pipe := filepath.Join(parent, "link"), filepath.Join(t.TempDir(), "alias"), filepath.Join(parent, "pipe")
+	if err := errors.Join(os.Symlink(root, link), os.Symlink(parent, aliasParent), unix.Mkfifo(pipe, 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}, root); err == nil {
-		t.Fatal("LoadLocalRootsWithOptions(overlap) error = nil")
+	offer := func(paths ...string) (entries []LocalRootManifestEntry) {
+		for index, path := range paths {
+			entries = append(entries, LocalRootManifestEntry{ID: fmt.Sprintf("folder-%d", index), Label: "Folder", HostPath: path})
+		}
+		return entries
 	}
-	first := localRootsForTest(t, root)
-	firstRoot, ok := first.Root("photos")
-	if !ok {
-		t.Fatal("configured root missing")
+	if _, err := localRootsWithManifest(t, offer(root), managed); err != nil {
+		t.Fatalf("a folder next to a managed one = %v", err)
 	}
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
+	for name, test := range map[string]struct {
+		entries []LocalRootManifestEntry
+		managed string
+	}{
+		"a symbolic link":                {entries: offer(link)},
+		"a path through a symbolic link": {entries: offer(filepath.Join(aliasParent, "root"))},
+		"a pipe":                         {entries: offer(pipe)},
+		"a managed folder":               {entries: offer(root), managed: root},
+		"a folder with a managed one":    {entries: offer(root), managed: filepath.Join(root, "inside")},
+		"a folder in a managed one":      {entries: offer(filepath.Join(root, "inside")), managed: root},
+		"two folders, one in the other":  {entries: offer(root, filepath.Join(root, "inside"))},
+	} {
+		if _, err := localRootsWithManifest(t, test.entries, test.managed); !errors.Is(err, ErrLocalUnsafe) {
+			t.Errorf("%s = %v, want ErrLocalUnsafe", name, err)
+		}
 	}
-	second := localRootsForTest(t, root)
-	defer second.Close()
-	secondRoot, ok := second.Root("photos")
-	if !ok || firstRoot.Fingerprint != secondRoot.Fingerprint {
-		t.Fatalf("root fingerprint must survive restart: first=%+v second=%+v", firstRoot, secondRoot)
-	}
-}
-
-func TestLocalRootsAcceptsDisjointManagedDirectoryAfterBackingValidation(t *testing.T) {
-	t.Parallel()
-	parent := t.TempDir()
-	root := filepath.Join(parent, "root")
-	managed := filepath.Join(parent, "managed")
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(managed, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}, managed)
-	if err != nil {
-		t.Fatalf("LoadLocalRootsWithOptions(disjoint managed directory) = %v", err)
-	}
-	defer roots.Close() //nolint:errcheck
 }
 
 func localRootsForTest(t *testing.T, root string) *LocalRoots {
 	t.Helper()
 	roots, err := localRootsWithManifest(t, []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}})
 	if err != nil {
-		t.Fatalf("LoadLocalRootsWithOptions() error = %v", err)
+		t.Fatalf("LoadLocalRoots() error = %v", err)
 	}
 	return roots
 }
@@ -535,42 +428,5 @@ func localRootsWithManifest(t *testing.T, entries []LocalRootManifestEntry, mana
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifest, document, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return LoadLocalRootsWithOptions(manifest, LocalRootOptions{}, managed...)
-}
-
-type mutableLocalRootHandle struct {
-	entry   LocalEntry
-	content string
-}
-
-func (handle *mutableLocalRootHandle) close() error { return nil }
-
-func (handle *mutableLocalRootHandle) list(string, int) ([]LocalEntry, error) {
-	return []LocalEntry{handle.entry}, nil
-}
-
-func (handle *mutableLocalRootHandle) listDirectories(string, int) ([]LocalEntry, error) {
-	if handle.entry.IsCollection {
-		return []LocalEntry{handle.entry}, nil
-	}
-	return nil, nil
-}
-
-func (handle *mutableLocalRootHandle) openDirectory(path string) (localRootHandle, localDirectoryIdentity, error) {
-	if path == "/" || (handle.entry.IsCollection && path == handle.entry.Path) {
-		return handle, "mutable-directory", nil
-	}
-	return nil, "", ErrNotFound
-}
-
-func (handle *mutableLocalRootHandle) open(path string, expected LocalFilePin) (io.ReadCloser, LocalEntry, error) {
-	if path != handle.entry.Path || (expected.ExternalID != "" && expected.ExternalID != handle.entry.ExternalID) ||
-		(expected.Size != 0 && expected.Size != handle.entry.Size) {
-		return nil, LocalEntry{}, ErrChanged
-	}
-	return io.NopCloser(strings.NewReader(handle.content)), handle.entry, nil
+	return LoadLocalRoots(writeLocalFile(t, string(document), t.TempDir(), "roots.json"), managed...)
 }

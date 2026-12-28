@@ -64,7 +64,7 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 		SELECT user_id::text FROM viewer`, photo.libraryID).Scan(&photo.viewerID); err != nil {
 		t.Fatal(err)
 	}
-	photo.imported(t)
+	photo.assetID = importWithoutFile(t, pool, photo.storeID, photo.file.Path)
 	return photo
 }
 
@@ -88,13 +88,14 @@ func (photo *folderPhoto) scan(t *testing.T, files ...discoveredObject) {
 	}
 }
 
-// imported leaves the photo as an import does, without the file.
-func (photo *folderPhoto) imported(t *testing.T) {
+// importWithoutFile makes a photo from a scanned file as an import does, without
+// reading the file.
+func importWithoutFile(t *testing.T, pool *pgxpool.Pool, storeID, path string) (assetID string) {
 	t.Helper()
-	if err := photo.pool.QueryRow(t.Context(), `
+	if err := pool.QueryRow(t.Context(), `
 		WITH file AS (
 			UPDATE carlina.source_objects SET handled_version = version
-			WHERE external_id = 'fileid:7' RETURNING *
+			WHERE path = $2 RETURNING *, lpad(md5(path), 64, 'a') AS sha256
 		), asset AS (
 			INSERT INTO carlina.assets (asset_id, library_id, current_revision_id)
 			SELECT gen_random_uuid(), library_id, gen_random_uuid() FROM file RETURNING *
@@ -104,7 +105,7 @@ func (photo *folderPhoto) imported(t *testing.T) {
 			SELECT source_object_id, source_binding_id, source_grant_id, connector_account_id, asset.library_id, asset_id FROM file, asset
 		), original AS (
 			INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
-			SELECT library_id, $1::uuid, 'source', 'sources/' || library_id || '/' || repeat('a', 64), repeat('a', 64), content_length, media_type
+			SELECT library_id, $1::uuid, 'source', 'sources/' || library_id || '/' || sha256, sha256, content_length, media_type
 			FROM file RETURNING *
 		), job AS (
 			INSERT INTO carlina.jobs (queue, kind, state, finished_at)
@@ -117,9 +118,10 @@ func (photo *folderPhoto) imported(t *testing.T) {
 				file.media_type, file.content_length, original.sha256, 'ready', 1, 1, 1, 1, 1, 'test', clock_timestamp(), job_id
 			FROM file, asset, original, job
 		)
-		SELECT asset_id::text FROM asset`, photo.storeID).Scan(&photo.assetID); err != nil {
+		SELECT asset_id::text FROM asset`, storeID, path).Scan(&assetID); err != nil {
 		t.Fatal(err)
 	}
+	return assetID
 }
 
 // assertVisible asks every place that decides whether somebody may see a photo.

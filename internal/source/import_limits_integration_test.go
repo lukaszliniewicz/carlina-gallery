@@ -5,7 +5,6 @@ package source
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -86,32 +85,19 @@ func requestedPhotos(t *testing.T, pool *pgxpool.Pool) string {
 func TestTheLargestFileAppliesToTheNextScanOfAFolderPostgreSQL(t *testing.T) {
 	ctx := t.Context()
 	pool, fixture, session := importLimitTestPool(t)
-	root, spool := t.TempDir(), t.TempDir()
+	root := t.TempDir()
 	for name, size := range map[string]int{"small.jpg": 10, "large.jpg": 100} {
 		content := append([]byte{0xff, 0xd8, 0xff, 0xe0}, make([]byte, size-4)...)
 		if err := os.WriteFile(filepath.Join(root, name), content, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{ID: "photos", Label: "Photos", HostPath: root}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	repository, err := NewRepository(pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots, err := LoadLocalRootsWithOptions(manifestPath, LocalRootOptions{}, spool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer roots.Close() //nolint:errcheck
 	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots, ImportLimits: importsettings.New(settings.NewRecords(pool)), LocalOriginalSpoolDirectory: spool,
+		LocalRoots: localRootsForTest(t, root), ImportLimits: importsettings.New(settings.NewRecords(pool)),
 	})
 	if err != nil {
 		t.Fatal(err)

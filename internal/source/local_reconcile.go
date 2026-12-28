@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -14,35 +13,35 @@ import (
 )
 
 type localScanStep struct {
-	ScanID                   string
-	SourceBindingID          string
-	AuthorityRevision        int64
-	SelectionPolicyID        string
-	SelectionGeneration      int64
-	SelectionDigest          string
-	Selection                *CompiledSelection
-	LibraryID                string
-	RootID                   string
-	LocalRootPath            string
-	RootFingerprint          string
-	RootDirectoryFingerprint string
-	Directory                string
-	PendingPaths             []string
-	ProcessedPaths           []string
-	Directories              int
-	Objects                  int
-	Ignored                  int
-	LeaseToken               string
-	ActorUserID              string
-	ActorSessionID           string
-	RequestID                string
-	Scheduled                bool
-	ScheduledJobID           string
-	ScheduledWorker          string
-	ScheduledLease           string
-	Generation               int64
-	Interval                 time.Duration
-	CompletedScan            *Scan
+	ScanID              string
+	SourceBindingID     string
+	AuthorityRevision   int64
+	SelectionPolicyID   string
+	SelectionGeneration int64
+	SelectionDigest     string
+	Selection           *CompiledSelection
+	LibraryID           string
+	RootID              string
+	LocalRootPath       string
+	// FolderIdentity is what the chosen folder was when a scan last read it.
+	FolderIdentity  string
+	Directory       string
+	PendingPaths    []string
+	ProcessedPaths  []string
+	Directories     int
+	Objects         int
+	Ignored         int
+	LeaseToken      string
+	ActorUserID     string
+	ActorSessionID  string
+	RequestID       string
+	Scheduled       bool
+	ScheduledJobID  string
+	ScheduledWorker string
+	ScheduledLease  string
+	Generation      int64
+	Interval        time.Duration
+	CompletedScan   *Scan
 }
 
 // localSelectionPath converts a configured-root-relative inventory path to
@@ -184,8 +183,7 @@ func (repository *Repository) loadLocalScanAuthority(ctx context.Context, transa
 	if scheduled {
 		err := transaction.QueryRow(ctx, `
 			SELECT binding.source_binding_id::text, binding.authority_revision,
-				binding.library_id::text, binding.root_reference, binding.local_root_path, binding.root_fingerprint,
-				binding.local_root_directory_fingerprint,
+				binding.library_id::text, binding.root_reference, binding.local_root_path, binding.local_folder_identity,
 				binding.selection_generation, policy.policy_id::text, policy.definition_digest,
 				binding.created_by::text, membership.role
 			FROM carlina.source_bindings AS binding
@@ -205,8 +203,7 @@ func (repository *Repository) loadLocalScanAuthority(ctx context.Context, transa
 			  AND job.lease_expires_at > clock_timestamp() AND job.cancel_requested_at IS NULL
 			FOR UPDATE OF binding, policy, creator, membership, job
 		`, bindingID, target.AuthorityRevision, target.Generation, lease.JobID, lease.WorkerID, lease.Token).Scan(
-			&step.SourceBindingID, &step.AuthorityRevision, &step.LibraryID, &step.RootID, &step.LocalRootPath, &step.RootFingerprint,
-			&step.RootDirectoryFingerprint,
+			&step.SourceBindingID, &step.AuthorityRevision, &step.LibraryID, &step.RootID, &step.LocalRootPath, &step.FolderIdentity,
 			&step.SelectionGeneration, &step.SelectionPolicyID, &step.SelectionDigest, &step.ActorUserID, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return localScanStep{}, ErrNotFound
@@ -217,8 +214,7 @@ func (repository *Repository) loadLocalScanAuthority(ctx context.Context, transa
 	} else {
 		err := transaction.QueryRow(ctx, `
 			SELECT binding.source_binding_id::text, binding.authority_revision,
-				binding.library_id::text, binding.root_reference, binding.local_root_path, binding.root_fingerprint,
-				binding.local_root_directory_fingerprint,
+				binding.library_id::text, binding.root_reference, binding.local_root_path, binding.local_folder_identity,
 				binding.selection_generation, policy.policy_id::text, policy.definition_digest,
 				membership.role
 			FROM carlina.source_bindings AS binding
@@ -235,7 +231,7 @@ func (repository *Repository) loadLocalScanAuthority(ctx context.Context, transa
 			  AND creator_membership.role IN ('owner', 'manager', 'contributor')
 			FOR UPDATE OF binding, policy, membership, creator, creator_membership
 		`, bindingID, actorUserID).Scan(&step.SourceBindingID, &step.AuthorityRevision, &step.LibraryID,
-			&step.RootID, &step.LocalRootPath, &step.RootFingerprint, &step.RootDirectoryFingerprint, &step.SelectionGeneration, &step.SelectionPolicyID,
+			&step.RootID, &step.LocalRootPath, &step.FolderIdentity, &step.SelectionGeneration, &step.SelectionPolicyID,
 			&step.SelectionDigest, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return localScanStep{}, ErrForbidden
@@ -245,7 +241,7 @@ func (repository *Repository) loadLocalScanAuthority(ctx context.Context, transa
 		}
 		step.ActorUserID = actorUserID
 	}
-	if !roleMayContribute(role) || len(step.RootFingerprint) != 64 || !qualifiedLocalDirectoryFingerprint(step.RootDirectoryFingerprint) {
+	if !roleMayContribute(role) {
 		return localScanStep{}, ErrForbidden
 	}
 	if canonicalPath, err := NormalizeLocalSourcePath(step.LocalRootPath); err != nil || canonicalPath != step.LocalRootPath {
@@ -317,11 +313,8 @@ func (repository *Repository) acquireLocalLease(ctx context.Context, transaction
 	return step, nil
 }
 
-func (repository *Repository) applyLocalStep(ctx context.Context, step localScanStep, entries []discoveredObject,
-) (Scan, error) {
-	if step.Selection == nil || len(entries) > maximumLocalEntries {
-		return Scan{}, ErrInvalidInput
-	}
+func (repository *Repository) applyLocalStep(ctx context.Context, step localScanStep, listing localListing) (Scan, error) {
+	entries := listing.objects
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
 		return Scan{}, fmt.Errorf("begin local source reconciliation: %w", err)
@@ -370,71 +363,43 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	if len(pending) == 0 || pending[0] != step.Directory {
 		return Scan{}, ErrConflict
 	}
-	externalPaths := make(map[string]string, len(entries))
+	now := repository.now().UTC()
+	if step.Directory == step.LocalRootPath && listing.folder != step.FolderIdentity {
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.source_bindings SET local_folder_identity = $2 WHERE source_binding_id = $1::uuid`,
+			step.SourceBindingID, listing.folder); err != nil {
+			return Scan{}, fmt.Errorf("record the chosen folder: %w", err)
+		}
+	}
+	if listing.unread {
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.source_objects SET seen_scan_id = $2::uuid
+			WHERE source_binding_id = $1::uuid AND state = 'active' AND starts_with(path, $3 || '/')`,
+			step.SourceBindingID, step.ScanID, step.Directory); err != nil {
+			return Scan{}, fmt.Errorf("keep what is known of an unreadable folder: %w", err)
+		}
+	}
 	externalIDs := make([]string, 0, len(entries))
 	discoveredPaths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if err := validateLocalPath(entry.Path); err != nil || path.Dir(entry.Path) != step.Directory ||
-			strings.TrimSpace(entry.ExternalID) == "" {
-			return Scan{}, ErrLocalUnsafe
-		}
-		if !entry.IsCollection {
-			if entry.ContentLength == nil || *entry.ContentLength < 0 ||
-				(!entry.TooLarge && !validLocalOpaqueETag(entry.ETag)) {
-				return Scan{}, ErrLocalUnsafe
-			}
-		}
-		if previous, duplicate := externalPaths[entry.ExternalID]; duplicate && previous != entry.Path {
-			return Scan{}, ErrLocalUnsafe
-		}
-		externalPaths[entry.ExternalID] = entry.Path
 		externalIDs = append(externalIDs, entry.ExternalID)
 		discoveredPaths = append(discoveredPaths, entry.Path)
 	}
-	if len(externalIDs) > 0 {
-		rows, err := transaction.Query(ctx, `
-			SELECT external_id, path
-			FROM carlina.source_objects
-			WHERE source_binding_id = $1::uuid AND seen_scan_id = $2::uuid
-			  AND external_id = ANY($3::text[])
-			FOR KEY SHARE`, step.SourceBindingID, step.ScanID, externalIDs)
-		if err != nil {
-			return Scan{}, fmt.Errorf("lock local source scan identities: %w", err)
-		}
-		for rows.Next() {
-			var externalID, existingPath string
-			if err := rows.Scan(&externalID, &existingPath); err != nil {
-				return Scan{}, fmt.Errorf("scan local source scan identity: %w", err)
-			}
-			if discoveredPath, ok := externalPaths[externalID]; !ok || discoveredPath != existingPath {
-				return Scan{}, ErrLocalUnsafe
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return Scan{}, fmt.Errorf("iterate local source scan identities: %w", err)
-		}
-		rows.Close()
+	unchanged, err := adoptLocalFiles(ctx, transaction, step.SourceBindingID, entries)
+	if err != nil {
+		return Scan{}, err
 	}
-	// A replacement may keep a canonical path while receiving a new stable
-	// descriptor identity. Hide the old active identity before the upsert so the
-	// partial active-(binding,path) uniqueness never rejects the new snapshot,
-	// and so a partial scan cannot keep serving the old cache at that path.
-	now := repository.now().UTC()
-	if len(discoveredPaths) > 0 {
-		if _, err := transaction.Exec(ctx, `
-			UPDATE carlina.source_objects AS existing
-			SET state = 'missing', missing_at = $4, updated_at = $4
-			WHERE existing.source_binding_id = $1::uuid AND existing.state = 'active' AND existing.mutation_state = 'active'
-			  AND existing.path = ANY($2::text[])
-			  AND NOT EXISTS (
-				SELECT 1
-				FROM unnest($2::text[], $3::text[]) AS discovered(path, external_id)
-				WHERE discovered.path = existing.path AND discovered.external_id = existing.external_id
-			  )
-		`, step.SourceBindingID, discoveredPaths, externalIDs, now); err != nil {
-			return Scan{}, fmt.Errorf("pre-hide replaced local source paths: %w", err)
-		}
+	// Two files that swapped their names must not be at the same path for a
+	// moment. One of them comes back below.
+	swapped, err := queryStrings(ctx, transaction, `
+		UPDATE carlina.source_objects AS known
+		SET state = 'missing', missing_at = $4, updated_at = $4
+		FROM unnest($2::text[], $3::text[]) AS found(path, external_id)
+		WHERE known.source_binding_id = $1::uuid AND known.state = 'active'
+		  AND known.path = found.path AND known.external_id <> found.external_id
+		RETURNING known.source_object_id::text`, step.SourceBindingID, discoveredPaths, externalIDs, now)
+	if err != nil {
+		return Scan{}, fmt.Errorf("make way for local files: %w", err)
 	}
 	seenPaths := make(map[string]struct{}, len(pending)+len(processed)+len(entries))
 	for _, item := range pending {
@@ -457,14 +422,6 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 		if err != nil {
 			return Scan{}, err
 		}
-		var contentLength any
-		if !entry.IsCollection {
-			contentLength = *entry.ContentLength
-		}
-		if entry.ModifiedAt == nil {
-			return Scan{}, ErrLocalUnsafe
-		}
-		modified := entry.ModifiedAt.UTC()
 		if entry.TooLarge {
 			// A new file stays out until a scan with a higher limit. An unchanged
 			// file that is already listed stays as it is, so that lowering the
@@ -484,7 +441,7 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 				ON CONFLICT (source_object_id, policy_id) DO UPDATE SET source_binding_id = EXCLUDED.source_binding_id,
 					normalized_path = EXCLUDED.normalized_path, action = EXCLUDED.action,
 					winning_rule_ordinal = EXCLUDED.winning_rule_ordinal, evaluated_at = EXCLUDED.evaluated_at
-			`, step.SourceBindingID, entry.ExternalID, step.ScanID, entry.Path, contentLength, modified,
+			`, step.SourceBindingID, entry.ExternalID, step.ScanID, entry.Path, entry.ContentLength, entry.ModifiedAt,
 				step.SelectionPolicyID, selectionPath, decision.Action, winningOrdinal(decision))
 			continue
 		}
@@ -501,7 +458,7 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 				seen_scan_id = EXCLUDED.seen_scan_id, updated_at = clock_timestamp()
 			RETURNING source_object_id::text
 		`, step.SourceBindingID, step.LibraryID, entry.ExternalID, entry.Path, entry.Name, entry.IsCollection,
-			entry.MediaType, entry.ETag, contentLength, modified, step.ScanID)
+			entry.MediaType, entry.ETag, entry.ContentLength, entry.ModifiedAt, step.ScanID)
 		batch.Queue(`
 			INSERT INTO carlina.source_selection_decisions (
 				source_object_id, policy_id, source_binding_id, normalized_path, action, winning_rule_ordinal, evaluated_at
@@ -540,13 +497,22 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	if err := results.Close(); err != nil {
 		return Scan{}, fmt.Errorf("finish local source object batch: %w", err)
 	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET state = 'active', missing_at = NULL
+		WHERE source_object_id = ANY($1::uuid[]) AND source_object_id = ANY($2::uuid[])`, swapped, objectIDs); err != nil {
+		return Scan{}, fmt.Errorf("bring back swapped local files: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = ANY($1::uuid[])`, unchanged); err != nil {
+		return Scan{}, fmt.Errorf("keep the photos of unchanged local files: %w", err)
+	}
 	if err := followRenames(ctx, transaction, objectIDs); err != nil {
 		return Scan{}, err
 	}
 	processed = append(processed, step.Directory)
 	directories++
 	objectsSeen += len(entries) - tooLarge
-	ignoredSeen += tooLarge
+	ignoredSeen += tooLarge + listing.ignored
 	if len(nextPending) > maximumScanPaths || len(processed) > maximumScanPaths {
 		return Scan{}, ErrTooLarge
 	}
@@ -597,82 +563,70 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 		IgnoredSeen: ignoredSeen, UpdatedAt: now, CompletedAt: completedAtTime(completedAt)}, nil
 }
 
-// failLocalScan atomically turns a terminal runtime root/listing fault into a
-// binding authority fence. A descriptor safety failure is not a retryable
-// upstream outage: no local bytes, scheduled scan, or cache publication may
-// remain visible until a later process-start runtime sync proves the same root
-// fingerprint is configured again.
+// adoptLocalFiles gives a photo whose file was replaced to the new file at the
+// same path, which is what most programs do when they save. A photo that was gone
+// comes back only with the content that it had, for example from a backup. It
+// returns the photos that are up to date with the new file.
+func adoptLocalFiles(ctx context.Context, transaction pgx.Tx, bindingID string, entries []discoveredObject) ([]string, error) {
+	type column = []any
+	var externalIDs, paths, etags, sizes, times, collections column
+	for _, entry := range entries {
+		externalIDs, paths, etags = append(externalIDs, entry.ExternalID), append(paths, entry.Path), append(etags, entry.ETag)
+		sizes, times, collections = append(sizes, entry.ContentLength), append(times, entry.ModifiedAt), append(collections, entry.IsCollection)
+	}
+	unchanged, err := queryStrings(ctx, transaction, `
+		WITH found AS (
+			SELECT * FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[], $6::timestamptz[], $7::bool[])
+				AS found(external_id, path, etag, size, modified_at, is_collection)
+		), unknown AS MATERIALIZED (
+			SELECT * FROM found WHERE NOT EXISTS (
+				SELECT FROM carlina.source_objects AS known
+				WHERE known.source_binding_id = $1::uuid AND known.external_id = found.external_id)
+		), replaced AS (
+			SELECT DISTINCT ON (unknown.path) known.source_object_id, unknown.external_id,
+				known.handled_version = known.version AND (known.etag = unknown.etag OR (
+					known.etag LIKE $8 || '%' AND known.content_length = unknown.size AND known.modified_at = unknown.modified_at
+				)) AS unchanged
+			FROM unknown
+			JOIN carlina.source_objects AS known
+			  ON known.source_binding_id = $1::uuid AND known.path = unknown.path AND known.is_collection = unknown.is_collection
+			WHERE (known.state = 'active' OR (known.content_length = unknown.size AND known.modified_at = unknown.modified_at))
+			  AND NOT EXISTS (SELECT FROM found WHERE found.external_id = known.external_id)
+			ORDER BY unknown.path, known.state = 'active' DESC, known.updated_at DESC
+		), adopted AS (
+			UPDATE carlina.source_objects AS known SET external_id = replaced.external_id
+			FROM replaced WHERE replaced.source_object_id = known.source_object_id
+		)
+		SELECT source_object_id::text FROM replaced WHERE unchanged`,
+		bindingID, externalIDs, paths, etags, sizes, times, collections, oldLocalETag)
+	if err != nil {
+		return nil, fmt.Errorf("find the photos of replaced local files: %w", err)
+	}
+	return unchanged, nil
+}
+
+func queryStrings(ctx context.Context, transaction pgx.Tx, query string, arguments ...any) ([]string, error) {
+	rows, err := transaction.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// failLocalScan ends a scan because of its chosen folder. The photos stay, and
+// the next scan starts from the beginning.
 func (repository *Repository) failLocalScan(ctx context.Context, step localScanStep, code string) error {
-	if !uuidPattern.MatchString(step.ScanID) || !uuidPattern.MatchString(step.SourceBindingID) ||
-		!uuidPattern.MatchString(step.LeaseToken) || !failureCodePattern.MatchString(code) {
-		return ErrInvalidInput
-	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin local source scan failure: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	now := repository.now().UTC()
-	var reconcileJobID *string
-	err = transaction.QueryRow(ctx, `
-		SELECT reconcile_job_id::text
-		FROM carlina.source_bindings
-		WHERE source_binding_id = $1::uuid AND kind = 'local_readonly'
-		  AND state = 'active' AND runtime_available AND authority_revision = $2
-		FOR UPDATE`, step.SourceBindingID, step.AuthorityRevision).Scan(&reconcileJobID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrConflict
-	}
-	if err != nil {
-		return fmt.Errorf("lock local source runtime fault authority: %w", err)
-	}
-	command, err := transaction.Exec(ctx, `
+	command, err := repository.pool.Exec(ctx, `
 		UPDATE carlina.source_scans
-		SET state = 'failed', failure_code = $4, completed_at = $5, updated_at = $5,
+		SET state = 'failed', failure_code = $3, completed_at = $4, updated_at = $4,
 			lease_token = NULL, lease_expires_at = NULL
-		WHERE scan_id = $1::uuid AND source_binding_id = $2::uuid AND lease_token = $3::uuid
-		  AND authority_revision = $6 AND state = 'running'`,
-		step.ScanID, step.SourceBindingID, step.LeaseToken, code, now, step.AuthorityRevision)
+		WHERE scan_id = $1::uuid AND lease_token = $2::uuid AND state = 'running'`,
+		step.ScanID, step.LeaseToken, code, repository.now().UTC())
 	if err != nil {
 		return fmt.Errorf("fail local source scan: %w", err)
 	}
 	if command.RowsAffected() != 1 {
 		return ErrConflict
-	}
-	command, err = transaction.Exec(ctx, `
-		UPDATE carlina.source_bindings
-		SET runtime_available = FALSE, authority_revision = authority_revision + 1,
-			reconcile_generation = reconcile_generation + 1, reconcile_job_id = NULL,
-			next_reconcile_at = $2, updated_at = $2
-		WHERE source_binding_id = $1::uuid AND kind = 'local_readonly'
-		  AND state = 'active' AND runtime_available AND authority_revision = $3`,
-		step.SourceBindingID, now, step.AuthorityRevision)
-	if err != nil {
-		return fmt.Errorf("fence unavailable local source binding: %w", err)
-	}
-	if command.RowsAffected() != 1 {
-		return ErrConflict
-	}
-	if reconcileJobID != nil && *reconcileJobID != "" {
-		if err := cancelSourceJob(ctx, transaction, *reconcileJobID, now); err != nil {
-			return fmt.Errorf("cancel unavailable local source reconciliation: %w", err)
-		}
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_scans
-		SET state = 'cancelled', failure_code = NULL, completed_at = $2, updated_at = $2,
-			lease_token = NULL, lease_expires_at = NULL
-		WHERE source_binding_id = $1::uuid AND state = 'running'`, step.SourceBindingID, now); err != nil {
-		return fmt.Errorf("cancel unavailable local source scans: %w", err)
-	}
-	if err := cancelSourceMaterializationJobs(ctx, transaction, step.SourceBindingID, now); err != nil {
-		return fmt.Errorf("cancel unavailable local source materializations: %w", err)
-	}
-	if err := cancelSourcePreparationJobs(ctx, transaction, step.SourceBindingID, now); err != nil {
-		return fmt.Errorf("cancel unavailable local source preparations: %w", err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return fmt.Errorf("commit local source scan failure: %w", err)
 	}
 	return nil
 }

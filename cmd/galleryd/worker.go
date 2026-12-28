@@ -348,12 +348,10 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		return err
 	}
 	localRoots, err := gallerysource.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
-		gallerysource.LocalRootOptions{},
 		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
 		return fmt.Errorf("load local read-only source roots: %w", err)
 	}
-	defer localRoots.Close() //nolint:errcheck
 	if cfg.DatabaseURL != "" && cfg.CredentialKeyFile == "" {
 		return fmt.Errorf("a credential key is required for the database-backed source worker")
 	}
@@ -437,8 +435,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	options := gallerysource.CoordinatorOptions{
 		RemoteConcurrency: int(cfg.NextcloudConcurrency), ImportLimits: importSettings,
 		OriginalTimeout: cfg.SourceOriginalTimeout, LocalRoots: localRoots,
-		LocalOriginalSpoolDirectory: cfg.PreviewDirectory,
-		SourceInputAdmission:        cacher,
+		SourceInputAdmission: cacher,
 	}
 	materializer, err := gallerysource.NewCoordinatorWithOptions(sourceRepository, identityRepository, nextcloudServers, options)
 	if err != nil {

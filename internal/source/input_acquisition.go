@@ -98,8 +98,8 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 			object.name, revision.media_type, COALESCE(object.etag, ''), object.version,
 			COALESCE(object.content_length, -1), object.modified_at,
 			binding.kind, binding.source_binding_id::text,
-			COALESCE(binding.root_reference, ''), COALESCE(binding.root_fingerprint, ''),
-			COALESCE(object.external_id, ''), revision.revision_id::text,
+			COALESCE(binding.root_reference, ''), COALESCE(binding.local_root_path, ''),
+			revision.revision_id::text,
 		revision.sha256, policy.policy_id::text, binding.selection_generation,
 		policy.definition_digest
 		FROM carlina.source_revision_inputs AS input
@@ -200,7 +200,7 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 		&target.ConnectorID, &target.ConnectorUpdated, &target.CanonicalUserID,
 		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Version, &target.Bytes,
 		&target.ModifiedAt, &target.Kind, &target.SourceBindingID,
-		&target.RootID, &target.RootFingerprint, &target.ExternalID,
+		&target.RootID, &target.FolderPath,
 		&target.RevisionID, &target.ExpectedSHA256, &target.SelectionPolicyID,
 		&target.SelectionGeneration, &target.SelectionDigest)
 	if errors.Is(err, pgx.ErrNoRows) {

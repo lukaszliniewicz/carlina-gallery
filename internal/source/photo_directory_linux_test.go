@@ -21,11 +21,10 @@ func TestPhotoDirectoryOffersEachFolderInIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(photos, "note.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := LoadPhotoDirectory(photos, LocalRootOptions{}, filepath.Join(filepath.Dir(photos), "data"))
+	roots, err := LoadPhotoDirectory(photos, filepath.Join(filepath.Dir(photos), "data"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer roots.Close() //nolint:errcheck
 	labels := map[string]string{}
 	for _, root := range roots.ConfiguredRoots() {
 		labels[root.Label] = root.ID
@@ -34,12 +33,12 @@ func TestPhotoDirectoryOffersEachFolderInIt(t *testing.T) {
 		t.Fatalf("folders: %v", labels)
 	}
 
-	missing, err := LoadPhotoDirectory(filepath.Join(photos, "missing"), LocalRootOptions{})
+	missing, err := LoadPhotoDirectory(filepath.Join(photos, "missing"))
 	if err != nil || len(missing.ConfiguredRoots()) != 0 {
 		t.Fatalf("a missing directory: %v", err)
 	}
 	// Previews inside a photo folder would become photos themselves.
-	if _, err := LoadPhotoDirectory(photos, LocalRootOptions{}, filepath.Join(photos, "family", "previews")); err == nil {
+	if _, err := LoadPhotoDirectory(photos, filepath.Join(photos, "family", "previews")); err == nil {
 		t.Fatal("accepted a data folder inside a photo folder")
 	}
 	// A place where a disk is mounted is one folder, whatever it contains.
@@ -57,11 +56,10 @@ func TestPhotoDirectoryTakesFoldersWithOddNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	roots, err := LoadPhotoDirectory(photos, LocalRootOptions{})
+	roots, err := LoadPhotoDirectory(photos)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer roots.Close() //nolint:errcheck
 	var labels []string
 	for _, root := range roots.ConfiguredRoots() {
 		labels = append(labels, root.Label)
