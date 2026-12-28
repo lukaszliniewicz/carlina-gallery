@@ -80,6 +80,11 @@ def seed(scope: Scope) -> None:
             photo = scope.directory / "photos" / "Family" / name
             photo.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             photo.write_bytes(fixture_png(FIXTURE_COUNT + index))
+        # The gallery can change the garden, so the browser checks begin with a new one.
+        rose = fixture_png(FIXTURE_COUNT + len(FAMILY))
+        for place in ("photos/Garden/Flowers", "fixtures"):
+            (scope.directory / place).mkdir(mode=0o700, parents=True, exist_ok=True)
+            (scope.directory / place / "rose.png").write_bytes(rose)
         destinations = client.request("/api/v1/uploads/destinations")["destinations"]
         if not any(d["library"] == library and "folder" not in d for d in destinations):
             raise DevError("No authorized managed-original destination is available.")

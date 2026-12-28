@@ -68,6 +68,7 @@ services:
       - ../var/dev/bin/galleryd:/usr/local/bin/galleryd:ro,z
       - ../var/dev/secrets:/run/carlina-dev:ro,z
       - ../var/dev/photos:/photos:ro,z
+      - ../var/dev/photos/Garden:/photos/Garden:z
       - state:/data
     depends_on:
       db:
@@ -113,6 +114,7 @@ services:
       - ../var/dev/bin/galleryd:/usr/local/bin/galleryd:ro,z
       - ../var/dev/secrets:/run/carlina-dev:ro,z
       - ../var/dev/photos:/photos:ro,z
+      - ../var/dev/photos/Garden:/photos/Garden:z
       - state:/data
     depends_on:
       db:

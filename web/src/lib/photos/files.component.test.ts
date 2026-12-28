@@ -62,7 +62,7 @@ describe('the file of a photo', () => {
     await person.click(await dialog.findByRole('button', { name: 'Move to “Older”' }));
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
     expect(server.calls(changes)[0].body).toEqual({ photos: [photo.id], change: { move: { to: 'o', number: false } } });
-    expect(message.text).toBe('1 photo moved to “Older”, with 2 files that belong to them');
+    expect(message.text).toBe('1 photo moved to “Older”, together with 2 other files');
 
     server.on('POST /api/v1/changes/c1/undo', { ...outcome, id: undefined });
     message.actions[0].run();

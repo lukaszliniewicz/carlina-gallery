@@ -888,7 +888,7 @@ export const en = {
     place: (photos: string) => `Place of ${photos} changed`,
     /** `along` counts the files that belong to the photos, such as their edits. */
     move: (photos: string, folder: string, along: number) =>
-      `${photos} moved to “${folder}”${along ? `, with ${along === 1 ? '1 file that belongs' : `${along.toLocaleString('en-GB')} files that belong`} to them` : ''}`,
+      `${photos} moved to “${folder}”${along ? `, together with ${along === 1 ? '1 other file' : `${along.toLocaleString('en-GB')} other files`}` : ''}`,
     rename: (name: string) => `The file is now called “${name}”`,
     trash: (photos: string) => `${photos} moved to the trash`,
     restore: (photos: string) => `${photos} restored`,
