@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -179,8 +178,7 @@ func classifyRenderCommandFailure(ctx context.Context, err error, output []byte)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	var executableError *exec.Error
-	if errors.As(err, &executableError) {
+	if notStarted(err, output) {
 		return withCause(renderFailure("media.tool_unavailable", "preview tool is unavailable", true), err, output)
 	}
 	if diskFull.Match(output) {

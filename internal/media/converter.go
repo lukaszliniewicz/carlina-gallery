@@ -79,7 +79,7 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 }
 
 func (converter *Converter) convert(ctx context.Context, contents []byte) ([]byte, error) {
-	directory, err := os.MkdirTemp("", "carlina-convert-")
+	directory, err := privateFolder("", "convert")
 	if err != nil {
 		return nil, previewStorageFailure()
 	}

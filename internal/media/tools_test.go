@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,5 +106,27 @@ func writeTool(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAProgramThatWasNotStarted(t *testing.T) {
+	t.Parallel()
+	status := func(script string) error { return exec.Command("/bin/sh", "-c", script).Run() }
+	const words = "carlina-confine: /usr/local/bin/vips: No such file or directory\n"
+	for _, test := range []struct {
+		name   string
+		err    error
+		output string
+		want   bool
+	}{
+		{"missing", exec.Command("carlina-no-such-program").Run(), "", true},
+		{"refused", status("exit 125"), words, true},
+		{"the same status from the program", status("exit 125"), "the photo is damaged", false},
+		{"failed", status("exit 1"), words, false},
+		{"worked", nil, "", false},
+	} {
+		if got := notStarted(test.err, []byte(test.output)); got != test.want {
+			t.Errorf("%s: notStarted() = %v for %v", test.name, got, test.err)
+		}
 	}
 }

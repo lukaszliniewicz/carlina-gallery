@@ -163,6 +163,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		albumChanges = albums.NewRepository(pool)
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		converter := media.NewConverter(convertedPreviewBytes)
+		if files, err := media.Confinement(ctx); err == nil && !files {
+			logger.Warn("the kernel of this computer has no Landlock, so a photo made to attack the gallery could read its files")
+		}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores, converter)
 		if catalogErr != nil {
 			return fmt.Errorf("prepare browser catalog: %w", catalogErr)

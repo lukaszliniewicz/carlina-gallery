@@ -56,7 +56,8 @@ func (tools Tools) Check(ctx context.Context, concurrency int, timeout time.Dura
 		VIPSCommand: tools.VIPS, LibRawCapabilitiesCommand: tools.LibRaw,
 		VIPSConcurrency: concurrency, Suite: DoctorSuiteQuick, Timeout: timeout,
 	})
-	return errors.Join(checkVIPSHeader(ctx, tools.VIPSHeader), report.problems())
+	_, unconfined := Confinement(ctx)
+	return errors.Join(unconfined, checkVIPSHeader(ctx, tools.VIPSHeader), report.problems())
 }
 
 // checkVIPSHeader asks the helper for the format of its answers, which must be the

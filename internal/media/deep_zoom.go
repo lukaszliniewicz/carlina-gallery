@@ -9,7 +9,6 @@ import (
 	"image/jpeg"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -82,9 +81,8 @@ type deepZoomCommandRunner interface {
 type execDeepZoomCommandRunner struct{}
 
 func (execDeepZoomCommandRunner) RunDeepZoom(ctx context.Context, workingDirectory, commandPath string, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, commandPath, args...)
+	command := launch(ctx, commandPath, args...)
 	command.Dir = workingDirectory
-	command.Env = nativeRuntimeEnvironment()
 	output := newBoundedOutput(maxDoctorCommandOutput)
 	command.Stdout = output
 	command.Stderr = output
@@ -272,7 +270,7 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 		return nil, deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true)
 	}
 	descriptor, _ := sourceDescriptor(source.Format)
-	directory, err := os.MkdirTemp(renderer.options.TemporaryRoot, "carlina-deep-zoom-")
+	directory, err := privateFolder(renderer.options.TemporaryRoot, "deep-zoom")
 	if err != nil {
 		return nil, deepZoomFailure("media.temporary_storage", "media deep-zoom temporary storage is unavailable", true)
 	}
@@ -794,8 +792,7 @@ func classifyDeepZoomCommandFailure(ctx context.Context, err error, output []byt
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var executableError *exec.Error
-	if errors.As(err, &executableError) {
+	if notStarted(err, output) {
 		return withCause(deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true), err, output)
 	}
 	return withCause(deepZoomFailure("media.deep_zoom_render", "media deep-zoom pyramid could not be rendered", true), err, output)

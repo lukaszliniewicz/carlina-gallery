@@ -234,7 +234,7 @@ func (renderer *Renderer) prepare(ctx context.Context, source Original) (directo
 	if err != nil {
 		return "", "", previewStorageFailure()
 	}
-	made, err := os.MkdirTemp(temporaryRoot, "carlina-preview-")
+	made, err := privateFolder(temporaryRoot, "preview")
 	if err != nil {
 		return "", "", previewStorageFailure()
 	}
