@@ -240,6 +240,28 @@ func TestSwitchingNextcloudOffKeepsTheAccounts(t *testing.T) {
 	}
 }
 
+// A password that waits to be deleted from a server at home can only be deleted
+// if the gallery still knows that it may go there.
+func TestSwitchingNextcloudOffRemembersTheNetworkOfItsServer(t *testing.T) {
+	remote := newFakeNextcloud(t, "old.example.com")
+	g := openGallery(t, remote)
+	g.save(t, oldAddress)
+	remote.keepPasswords.Store(true)
+	for range 2 {
+		if _, err := g.connect(t, &g.session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := g.settings.SaveServer(t.Context(), g.actor, nextcloudsettings.Server{URL: oldAddress, OwnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	g.save(t, "")
+	g.save(t, newAddress)
+	if left := g.count(t, `SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE server_url = $1 AND own_network`, oldAddress); left != 1 {
+		t.Fatalf("%d passwords wait to be deleted from the server at home, want 1", left)
+	}
+}
+
 func TestAnAnswerFromBeforeTheMoveIsNotStored(t *testing.T) {
 	before, now := newFakeNextcloud(t, "old.example.com"), newFakeNextcloud(t, "new.example.com")
 	g := openGallery(t, before, now)
