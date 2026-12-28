@@ -188,13 +188,20 @@ func (worker *MediaWorker) renderPreviews(
 }
 
 // makeNewPreviews makes the previews of a photo while it is read. If that does
-// not work, the photo is shown all the same, and a job tries again. Reading the
-// photo has decoded it before, so its memory is enough for this too.
+// not work, the photo is shown all the same, and a job tries again. That is also
+// for photos so large that the previews need more memory than reading reserves.
 func (worker *MediaWorker) makeNewPreviews(
 	ctx context.Context, target catalog.InspectionTarget, original media.Original,
 ) previews.Finished {
-	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
+	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil ||
+		media.PreviewMemory(original.Format, original.Width, original.Height) > worker.inspectionMemory() {
 		return previews.Finished{}
+	}
+	// What has been read still has to be written down, so not all the time is for this.
+	if deadline, limited := ctx.Deadline(); limited {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)*3/4)
+		defer cancel()
 	}
 	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
 	destination, exists := worker.stores[work.BackendKey]
