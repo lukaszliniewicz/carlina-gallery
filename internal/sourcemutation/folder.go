@@ -88,7 +88,7 @@ type fileMove struct {
 
 // beginInFolder writes down that a file on this server is on its way. It returns
 // ErrUnsupported if the gallery may not change the folder, or if the file has
-// changed.
+// changed or is just getting another place.
 func beginInFolder(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, operation Operation) (string, error) {
 	var fileID string
 	err := tx.QueryRow(ctx, `
@@ -100,6 +100,7 @@ func beginInFolder(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, ope
 		  AND file.state = 'active' AND file.etag IS NOT NULL AND file.trash_emptied_at IS NULL
 		  AND file.mutation_state = CASE $2 WHEN 'restore' THEN 'trashed' ELSE 'active' END
 		  AND (file.handled_version <> file.version) IS NOT TRUE
+		  AND NOT carlina.is_moving(source.source_binding_id, file.path)
 		FOR UPDATE OF source_asset, file, source`, photo.assetID, operation).Scan(&fileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrUnsupported
@@ -297,7 +298,8 @@ func (p *Processor) takePlace(ctx context.Context, job jobs.Job, mutationID, pla
 					SELECT source_object_id, source_binding_id FROM carlina.source_objects WHERE lower(normalize(moving_to)) = lower(normalize($3))
 				) AS other JOIN carlina.source_bindings AS its USING (source_binding_id)
 				WHERE other.source_object_id <> $1::uuid
-				  AND its.root_reference = (SELECT root_reference FROM carlina.source_bindings WHERE source_binding_id = $2::uuid))`,
+				  AND its.root_reference = (SELECT root_reference FROM carlina.source_bindings WHERE source_binding_id = $2::uuid))
+				OR carlina.is_moving($2::uuid, $3)`,
 			move.fileID, move.sourceID, place).Scan(&taken); err != nil {
 			return fmt.Errorf("look for a photo that has a place already: %w", err)
 		}
@@ -338,14 +340,11 @@ func (p *Processor) fileMoved(ctx context.Context, job jobs.Job, mutationID, ide
 		} else if err := fileReturned(ctx, tx, move, identity); err != nil {
 			return err
 		}
-		// The version of a file on this server names its identity. Only a file whose
-		// content the gallery shows can be moved, and that has not changed.
-		if _, err := tx.Exec(ctx, `
-			UPDATE carlina.source_objects SET handled_version = version
-			WHERE source_object_id = $1::uuid AND handled_version <> version`, move.fileID); err != nil {
-			return fmt.Errorf("keep the version of a moved file: %w", err)
+		// Only a file whose content the gallery shows can be moved.
+		if err := KeepVersions(ctx, tx, []string{move.fileID}); err != nil {
+			return err
 		}
-		if err := p.repository.finishLifecycle(ctx, tx, move.executionIntent, move.photo, true, ""); err != nil {
+		if err := finishLifecycle(ctx, tx, move.executionIntent, true, ""); err != nil {
 			return err
 		}
 		if move.operation == Restore {
@@ -359,7 +358,7 @@ func (p *Processor) fileMoved(ctx context.Context, job jobs.Job, mutationID, ide
 }
 
 func fileReturned(ctx context.Context, tx pgx.Tx, move fileMove, identity string) error {
-	if err := ClearPlace(ctx, tx, move.sourceID, move.fileID, identity, move.to); err != nil {
+	if err := ClearPlaces(ctx, tx, move.sourceID, []string{move.fileID}, []string{identity}, []string{move.to}); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -375,20 +374,31 @@ func fileReturned(ctx context.Context, tx pgx.Tx, move fileMove, identity string
 	return nil
 }
 
-// ClearPlace makes room for a file that the gallery has just put somewhere. fileID is
-// empty if it is new. Whatever else was at this place is gone, or the file would not be
+// ClearPlaces makes room for files that the gallery has just put somewhere. A file has no
+// ID if it is new. Whatever else was at such a place is gone, or the file would not be
 // there. A scan can also have seen the file already, and taken it for a new one.
-func ClearPlace(ctx context.Context, tx pgx.Tx, sourceID, fileID, identity, path string) error {
+func ClearPlaces(ctx context.Context, tx pgx.Tx, sourceID string, fileIDs, identities, paths []string) error {
 	rows, _ := tx.Query(ctx, `
-		UPDATE carlina.source_objects
-		SET external_id = CASE external_id WHEN $3 THEN 'gone:' || source_object_id ELSE external_id END,
+		WITH arrived AS (
+			SELECT NULLIF(id, '')::uuid AS id, identity, path FROM unnest($2::text[], $3::text[], $4::text[]) AS file (id, identity, path)
+		)
+		UPDATE carlina.source_objects AS other
+		SET external_id = CASE WHEN external_id = ANY($3::text[]) THEN 'gone:' || source_object_id ELSE external_id END,
 			state = 'missing', missing_at = COALESCE(missing_at, clock_timestamp()), absent_since = NULL, updated_at = clock_timestamp()
-		WHERE source_binding_id = $1::uuid AND source_object_id IS DISTINCT FROM NULLIF($2, '')::uuid AND mutation_state = 'active'
-		  AND (external_id = $3 OR path = $4 AND state = 'active')
-		RETURNING source_object_id::text`, sourceID, fileID, identity, path)
+		WHERE source_object_id IN (
+			SELECT same.source_object_id FROM arrived CROSS JOIN LATERAL (
+				SELECT source_object_id FROM carlina.source_objects
+				WHERE source_binding_id = $1::uuid AND external_id = arrived.identity AND mutation_state = 'active' OFFSET 0) AS same
+			WHERE same.source_object_id IS DISTINCT FROM arrived.id
+			UNION ALL
+			SELECT same.source_object_id FROM arrived CROSS JOIN LATERAL (
+				SELECT source_object_id FROM carlina.source_objects
+				WHERE source_binding_id = $1::uuid AND path = arrived.path AND mutation_state = 'active' AND state = 'active' OFFSET 0) AS same
+			WHERE same.source_object_id IS DISTINCT FROM arrived.id)
+		RETURNING source_object_id::text`, sourceID, fileIDs, identities, paths)
 	displaced, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("clear the place of a file: %w", err)
+		return fmt.Errorf("clear the places of files: %w", err)
 	}
 	return photos.RefreshFiles(ctx, tx, displaced)
 }
@@ -446,7 +456,7 @@ func (r *Repository) rollBackFile(ctx context.Context, tx pgx.Tx, move fileMove,
 			}
 		}
 	}
-	return r.finishLifecycle(ctx, tx, move.executionIntent, move.photo, false, failure)
+	return finishLifecycle(ctx, tx, move.executionIntent, false, failure)
 }
 
 // takeBackFile is TakeBack for a file on this server.

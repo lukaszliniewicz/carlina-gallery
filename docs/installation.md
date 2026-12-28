@@ -66,17 +66,19 @@ docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_
 
 ### Folders that the gallery may change
 
-If the gallery is to put new photos into a folder and delete some there, leave out `:ro`
-for that folder, as in `- /home/me/Pictures:/photos/Pictures`, and run
-`docker compose up --detach`. An administrator can then allow it for the folder in the
-settings. The gallery first tries whether it can write, rename and delete there, and
-until somebody allows it, it only reads. If you remove the folder from its library and add
-it again, somebody has to allow it again. New files belong to the user that the gallery
-runs as.
+If the gallery is to put new photos into a folder, and to move, rename and delete photos
+and folders there, leave out `:ro` for that folder, as in
+`- /home/me/Pictures:/photos/Pictures`, and run `docker compose up --detach`. An
+administrator can then allow it for the folder in the settings. The gallery first tries
+whether it can write, rename and delete there, and until somebody allows it, it only
+reads. If you remove the folder from its library and add it again, somebody has to allow
+it again. New files belong to the user that the gallery runs as.
 
 Two libraries can have the same folder, or one a folder inside that of the other. A photo
-that somebody deletes in one of them is then gone from both. The settings show which
-other libraries have a folder.
+that somebody deletes in one of them is then gone from both. If it moves within both
+folders, it keeps its albums and tags in both. If it leaves one of them, it is gone there
+until it comes back. The settings show which other libraries have a folder. The folder that
+one of them has as a whole keeps its name and place.
 
 Deleted photos go into the hidden folder `.carlina-trash` at the top of the folder that
 you have added. They keep their folders and names there, with a number if a name is taken.
@@ -87,6 +89,10 @@ it needs its space.
 Before that, the gallery compares the content. If something else is in the place of the
 photo by then, for example because you have edited it in the trash, nothing is deleted and
 the photo stays in the trash. Move or delete that file by hand, and then try again.
+
+A folder goes to the trash with everything in it. The gallery first says how many of the
+files are not photos, and never deletes those for good. Once nobody needs them any more,
+delete them in `.carlina-trash` by hand.
 
 Some network drives cannot rename a file without the risk of replacing another one. The
 gallery refuses to change those.

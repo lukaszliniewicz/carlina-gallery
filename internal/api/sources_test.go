@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -287,6 +289,43 @@ func TestLettingTheGalleryChangeAFolder(t *testing.T) {
 	}
 }
 
+func TestChangingFolders(t *testing.T) {
+	t.Parallel()
+	const folders = "/api/v1/folders"
+	for name, test := range map[string]struct {
+		method, address, body string
+		err                   error
+		status                int
+		answer, asked         string
+	}{
+		"make":      {"POST", folders, `{"in":"above","name":"Beach"}`, nil, 201, `{"folder":"new","change":"entry"}`, "make Beach in above"},
+		"rename":    {"PATCH", folders + "/one", `{"name":"Beach"}`, nil, 200, `{"folder":"one","change":"entry"}`, "change one to Beach in "},
+		"move":      {"PATCH", folders + "/one", `{"in":"above"}`, nil, 200, `{"folder":"one","change":"entry"}`, "change one to  in above"},
+		"ask first": {"POST", folders + "/one/trash", `{}`, nil, 409, `{"photos":120,"other_files":3,"folders":2,"error":{"code":"not_confirmed"`, "trash one"},
+		"trash":     {"POST", folders + "/one/trash", `{"photos":120,"other_files":3}`, nil, 200, `{"change":"entry","photos":120,"other_files":3}`, "trash one"},
+		"refused":   {"PATCH", folders + "/one", `{"name":"Beach"}`, &source.FolderRefused{Reason: source.FolderNameTaken}, 409, `"name_taken"`, "change one to Beach in "},
+		"read only": {"PATCH", folders + "/one", `{"name":"Beach"}`, &source.CannotChange{Reason: sourcemutation.FolderReadOnly}, 409, `"folder_read_only"`, "change one to Beach in "},
+		"forbidden": {"PATCH", folders + "/one", `{"name":"Beach"}`, source.ErrForbidden, 403, `"not_allowed"`, "change one to Beach in "},
+		"gone":      {"PATCH", folders + "/one", `{"name":"Beach"}`, source.ErrNotFound, 404, `"not_found"`, "change one to Beach in "},
+		"bad name":  {"PATCH", folders + "/one", `{"name":"a/b"}`, source.ErrInvalidInput, 400, `"invalid_source_input"`, "change one to a/b in "},
+	} {
+		service := &stubSourceService{folderErr: test.err}
+		response := httptest.NewRecorder()
+		sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service).ServeHTTP(response, authenticatedRequest(test.method, test.address, test.body, true))
+		if response.Code != test.status || !strings.Contains(response.Body.String(), test.answer) || service.folder != test.asked {
+			t.Errorf("%s = %d %s, asked for %q", name, response.Code, response.Body, service.folder)
+		}
+	}
+	for _, manages := range []bool{true, false} {
+		response := httptest.NewRecorder()
+		sourceTestHandler(authenticatedStub(identity.SystemRoleUser), &stubSourceService{managesFiles: manages}).ServeHTTP(response,
+			httptest.NewRequest(http.MethodGet, "/api/v1/config/public", nil))
+		if want := fmt.Sprintf(`"manage_files":%t`, manages); !strings.Contains(response.Body.String(), want) {
+			t.Errorf("without %s: %s", want, response.Body)
+		}
+	}
+}
+
 func TestConfiguredLocalRootsExposeOnlyOpaqueIDAndLabel(t *testing.T) {
 	t.Parallel()
 	service := &stubSourceService{configuredRoots: []source.LocalRoot{{
@@ -519,6 +558,9 @@ type stubSourceService struct {
 	retryCalls                 int
 	scanErr                    error
 	mayChangeErr               error
+	managesFiles               bool
+	folder                     string
+	folderErr                  error
 	selectionState             source.SelectionState
 	selectionErr               error
 	getSelectionCalls          int
@@ -562,6 +604,33 @@ func (service *stubSourceService) CreateLocalBinding(context.Context, identity.S
 
 func (service *stubSourceService) SetMayChange(_ context.Context, _ identity.Session, id string, mayChange bool, _ string) (source.Binding, error) {
 	return source.Binding{ID: id, MayChange: mayChange}, service.mayChangeErr
+}
+
+func (service *stubSourceService) ManagesFiles(context.Context) (bool, error) {
+	return service.managesFiles, nil
+}
+
+func (service *stubSourceService) MakeFolder(_ context.Context, _ identity.Session, aboveID, name, _ string) (source.FolderChange, error) {
+	service.folder = "make " + name + " in " + aboveID
+	return source.FolderChange{Folder: "new", Change: "entry"}, service.folderErr
+}
+
+func (service *stubSourceService) ChangeFolder(_ context.Context, _ identity.Session, folderID, name, aboveID, _ string) (source.FolderChange, error) {
+	service.folder = "change " + folderID + " to " + name + " in " + aboveID
+	return source.FolderChange{Folder: folderID, Change: "entry"}, service.folderErr
+}
+
+func (service *stubSourceService) TrashFolder(_ context.Context, _ identity.Session, folderID string, confirmed source.Confirmed, _ string) (source.TrashedFolder, error) {
+	service.folder = "trash " + folderID
+	if confirmed.Photos == nil {
+		return source.TrashedFolder{}, &source.FolderRefused{Reason: source.FolderNotConfirmed, Contents: source.FolderContents{Photos: 120, OtherFiles: 3, Folders: 2}}
+	}
+	return source.TrashedFolder{Change: "entry", Photos: *confirmed.Photos, OtherFiles: *confirmed.OtherFiles}, service.folderErr
+}
+
+func (service *stubSourceService) TakeBackFolder(_ context.Context, _ identity.Session, change changelog.Entry, _ string) error {
+	service.folder = "take back " + change.ID
+	return service.folderErr
 }
 
 func (service *stubSourceService) RevokeBinding(context.Context, identity.Session, string, string) error {

@@ -25,6 +25,7 @@ const (
 	Search   = "search"
 	Member   = "member"
 
+	// Folder is also what an entry is about if somebody has made, moved or deleted one.
 	Folder = "folder"
 	Rules  = "rules"
 )

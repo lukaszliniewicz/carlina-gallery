@@ -32,44 +32,47 @@ type asset struct {
 	state                                      LifecycleState
 }
 
-// setState gives a photo its next state, with an entry in its history and a line in
-// the audit log. The state of its file has to be right before.
-func setState(ctx context.Context, tx pgx.Tx, actor Actor, mutationID string, operation Operation, photo asset, transition string, to LifecycleState, failure string) error {
+// setStates gives the photos of some moves their next state, each with an entry in its
+// history and a line in the audit log. The caller holds the photos, and the states of
+// their files have to be right before.
+func setStates(ctx context.Context, tx pgx.Tx, mutationIDs []string, transition string, to LifecycleState, failure string) error {
+	const moving = `
+		FROM unnest($1::uuid[]) AS wanted (mutation_id) JOIN carlina.source_mutation_intents AS move USING (mutation_id)
+		JOIN carlina.assets AS photo ON photo.asset_id = move.asset_id`
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO carlina.asset_lifecycle_events (asset_id, library_id, mutation_id, generation, operation, transition, from_state, to_state, observed_revision_id, failure_code)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9::uuid, NULLIF($10, ''))`,
-		photo.assetID, photo.libraryID, mutationID, photo.generation+1, operation, transition, photo.state, to, photo.revisionID, failure); err != nil {
+		SELECT photo.asset_id, photo.library_id, move.mutation_id, photo.lifecycle_generation + 1, move.operation, $2, photo.state, $3, photo.current_revision_id, NULLIF($4, '')`+moving,
+		mutationIDs, transition, to, failure); err != nil {
 		return fmt.Errorf("write the history of a move: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO carlina.audit_events (actor_user_id, actor_session_id, library_id, event_type, subject_type, subject_id, outcome, request_id, details)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'source_mutation.' || $4::text, 'source_mutation', $5, 'success', $6,
-			jsonb_build_object('operation', $4::text, 'transition', $7::text, 'generation', $8::bigint))`,
-		actor.UserID, actor.SessionID, photo.libraryID, operation, mutationID, actor.RequestID, transition, photo.generation+1); err != nil {
+		SELECT move.created_by_user_id, move.created_by_session_id, photo.library_id, 'source_mutation.' || move.operation, 'source_mutation', move.mutation_id::text,
+			'success', move.request_id, jsonb_build_object('operation', move.operation, 'transition', $2::text, 'generation', photo.lifecycle_generation + 1)`+moving,
+		mutationIDs, transition); err != nil {
 		return fmt.Errorf("write a move to the audit log: %w", err)
 	}
-	changed, err := tx.Exec(ctx, `
-		UPDATE carlina.assets SET state = $3, lifecycle_generation = lifecycle_generation + 1, lifecycle_mutation_id = $4::uuid,
-			trashed_at = CASE WHEN $3 <> 'active' THEN COALESCE(trashed_at, clock_timestamp()) END, updated_at = clock_timestamp()
-		WHERE asset_id = $1::uuid AND lifecycle_generation = $2 AND state = $5`, photo.assetID, photo.generation, to, mutationID, photo.state)
+	rows, _ := tx.Query(ctx, `
+		UPDATE carlina.assets AS photo SET state = $2, lifecycle_generation = photo.lifecycle_generation + 1, lifecycle_mutation_id = move.mutation_id,
+			trashed_at = CASE WHEN $2 <> 'active' THEN COALESCE(photo.trashed_at, clock_timestamp()) END, updated_at = clock_timestamp()
+		FROM carlina.source_mutation_intents AS move WHERE move.mutation_id = ANY($1::uuid[]) AND photo.asset_id = move.asset_id
+		RETURNING photo.asset_id::text`, mutationIDs, to)
+	photoIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return fmt.Errorf("set the state of a photo: %w", err)
 	}
-	if changed.RowsAffected() != 1 {
+	if len(photoIDs) != len(mutationIDs) {
 		return ErrGeneration
 	}
-	if err := photos.Refresh(ctx, tx, []string{photo.assetID}); err != nil {
+	if err := photos.Refresh(ctx, tx, photoIDs); err != nil {
 		return err
 	}
 	// The database asks for this number whenever something comes into the trash or
 	// leaves it, also for good.
-	counted, err := tx.Exec(ctx, `
-		UPDATE carlina.trash_library_projection_states SET generation = generation + 1 WHERE library_id = $1::uuid`, photo.libraryID)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `
+		UPDATE carlina.trash_library_projection_states SET generation = generation + 1
+		WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY($1::uuid[]))`, photoIDs); err != nil {
 		return fmt.Errorf("count a change of the trash: %w", err)
-	}
-	if counted.RowsAffected() != 1 {
-		return ErrGeneration
 	}
 	return nil
 }

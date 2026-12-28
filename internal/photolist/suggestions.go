@@ -348,7 +348,7 @@ func (search *search) folders(ctx context.Context) ([]thing, error) {
 		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = folder.source_binding_id
 		JOIN carlina.users AS owner ON owner.user_id = source_binding.created_by
 		JOIN carlina.libraries AS library ON library.library_id = source_binding.library_id
-		WHERE folder.source_binding_id = ANY($1::uuid[]) ORDER BY 3, 1`, search.sources())
+		WHERE folder.source_binding_id = ANY($1::uuid[]) AND NOT folder.in_trash ORDER BY 3, 1`, search.sources())
 	var things []thing
 	known, above := map[string]int{}, map[string]string{}
 	var tops, owners, libraries []string

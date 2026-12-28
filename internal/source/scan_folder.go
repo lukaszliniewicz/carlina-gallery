@@ -84,13 +84,20 @@ type contents struct {
 	// listedETag is empty if it has not been compared since something was missing.
 	listedETag string
 	readAt     time.Time
+	// moved: the gallery has moved the folder or removed it since this scan began, or
+	// is about to.
+	moved bool
 }
 
 func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error) {
 	known := contents{files: make(map[string]knownFile), folders: make(map[string]knownFolder)}
 	err := scan.connection.QueryRow(ctx, `
-		SELECT skipped, listed_etag IS NOT DISTINCT FROM etag, COALESCE(listed_etag, ''), clock_timestamp()
-		FROM carlina.source_folders WHERE folder_id = $1::uuid`, folder.ID).Scan(&known.skipped, &known.listed, &known.listedETag, &known.readAt)
+		SELECT skipped, listed_etag IS NOT DISTINCT FROM etag, COALESCE(listed_etag, ''), clock_timestamp(), carlina.is_moving(source_binding_id, $2, $3)
+		FROM carlina.source_folders WHERE folder_id = $1::uuid`, folder.ID, folder.Path, scan.startedAt).
+		Scan(&known.skipped, &known.listed, &known.listedETag, &known.readAt, &known.moved)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && known.moved {
+		return contents{moved: true}, nil
+	}
 	if err != nil {
 		return contents{}, fmt.Errorf("read what is known of a folder: %w", err)
 	}
@@ -108,7 +115,7 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 	}
 	rows, err = scan.connection.Query(ctx, `
 		SELECT folder_id::text, external_id, path, etag, external_storage, absent_since
-		FROM carlina.source_folders WHERE parent_id = $1::uuid`, folder.ID)
+		FROM carlina.source_folders WHERE parent_id = $1::uuid AND NOT in_trash`, folder.ID)
 	if err == nil {
 		var folders []knownFolder
 		folders, err = pgx.CollectRows(rows, pgx.RowToStructByPos[knownFolder])
@@ -136,7 +143,8 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 // that the gallery is just moving to the trash or back.
 func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (held bool, err error) {
 	known, err := scan.known(ctx, folder)
-	if err != nil {
+	if err != nil || known.moved {
+		scan.again = scan.again || known.moved
 		return false, err
 	}
 	listing, err := scan.tree.List(ctx, folder.Path)
@@ -163,6 +171,10 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	}
 	for files := range slices.Chunk(changed, scanWrites) {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			files, err := scan.withoutMoved(ctx, tx, files, known.readAt)
+			if err != nil {
+				return err
+			}
 			someHeld, someMoving, err := scan.writeFiles(ctx, tx, folder, files, listed, known.readAt, last)
 			held, moving = held || someHeld, moving || someMoving
 			return err
@@ -183,7 +195,13 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 	for folders := range slices.Chunk(changed, scanWrites) {
-		if err := scan.write(ctx, func(tx pgx.Tx) error { return scan.writeFolders(ctx, tx, folder, folders, ids) }); err != nil {
+		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			folders, err := scan.withoutMoved(ctx, tx, folders, known.readAt)
+			if err != nil {
+				return err
+			}
+			return scan.writeFolders(ctx, tx, folder, folders, ids)
+		}); err != nil {
 			return false, fmt.Errorf("record folders: %w", err)
 		}
 	}
@@ -262,7 +280,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	}
 	if scan.source.Kind == "local_readonly" && !last {
 		for _, inside := range slices.Backward(listing.folders) {
-			scan.waiting = append(scan.waiting, scanFolder{ID: ids[inside.ExternalID], Path: inside.Path})
+			if id := ids[inside.ExternalID]; id != "" { // or the gallery is moving it
+				scan.waiting = append(scan.waiting, scanFolder{ID: id, Path: inside.Path})
+			}
 		}
 	}
 	return held, nil
@@ -307,6 +327,14 @@ func (scan *scan) skip(ctx context.Context, folder scanFolder, problem error) er
 	if _, err := scan.coordinator.reach(ctx, scan.connection, scan.sourceID, scan.source, scan.tree); err != nil {
 		return err
 	}
+	var moved bool
+	if err := scan.connection.QueryRow(ctx, `SELECT carlina.is_moving($1::uuid, $2, $3)`, scan.sourceID, folder.Path, scan.startedAt).Scan(&moved); err != nil {
+		return fmt.Errorf("read whether a folder has moved: %w", err)
+	}
+	if moved {
+		scan.again = true
+		return nil
+	}
 	reason := skippedUnreadable
 	switch {
 	case errors.Is(problem, nextcloud.ErrDAVForbidden), errors.Is(problem, ErrLocalUnsafe):
@@ -348,7 +376,7 @@ func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder
 		SELECT $1::uuid, $2::uuid, found.* FROM unnest($3::text[], $4::text[], $5::text[], $6::boolean[]) AS found
 		ON CONFLICT (source_binding_id, external_id) DO UPDATE
 		SET parent_id = EXCLUDED.parent_id, path = EXCLUDED.path, etag = EXCLUDED.etag,
-			external_storage = EXCLUDED.external_storage, absent_since = NULL,
+			external_storage = EXCLUDED.external_storage, absent_since = NULL, in_trash = false,
 			listed_etag = CASE WHEN folder.path = EXCLUDED.path THEN folder.listed_etag END,
 			tried_at = CASE WHEN folder.path = EXCLUDED.path THEN folder.tried_at END
 		RETURNING folder.external_id, folder.folder_id::text`, scan.sourceID, parent.ID, identities, paths, etags, external)
@@ -558,6 +586,20 @@ func (scan *scan) withoutMoving(ctx context.Context, tx pgx.Tx, files []found, l
 		return nil, fmt.Errorf("read which files are moving: %w", err)
 	}
 	return slices.DeleteFunc(files, func(file found) bool { return slices.Contains(moving, file.Path) }), nil
+}
+
+// withoutMoved leaves out files and folders that the gallery is moving, or has moved
+// since the folder was listed. What it knows of them by now is newer than the listing,
+// and on some disks a file would seem to be a new one at its old place.
+func (scan *scan) withoutMoved(ctx context.Context, tx pgx.Tx, entries []found, listedAt time.Time) ([]found, error) {
+	if scan.source.Kind != "local_readonly" || len(entries) == 0 {
+		return entries, nil
+	}
+	moved, err := movesSince(ctx, tx, scan.sourceID, &listedAt)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(entries), func(entry found) bool { return moved.covers(entry.Path) }), nil
 }
 
 // columnsOf turns files into one array per column.

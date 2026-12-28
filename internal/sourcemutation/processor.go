@@ -707,7 +707,7 @@ func (p *Processor) finishNextcloudLifecycle(ctx context.Context, tx pgx.Tx, i e
 	} else if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, "completed", to, "")
+	return setStates(ctx, tx, []string{i.mutationID}, "completed", to, "")
 }
 
 func withinPinnedSourceRoot(rootPath, candidate string) bool {
@@ -1047,7 +1047,7 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 	if tag.RowsAffected() != 1 {
 		return ErrGeneration
 	}
-	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, "rolled_back", assetState, failure)
+	return setStates(ctx, tx, []string{i.mutationID}, "rolled_back", assetState, failure)
 }
 
 var _ interface {

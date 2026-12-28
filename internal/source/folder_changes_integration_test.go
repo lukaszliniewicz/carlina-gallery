@@ -1,0 +1,799 @@
+//go:build integration && linux
+
+package source_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
+)
+
+// at gives the ID of the folder at a place.
+func (g *changing) at(place string) string {
+	g.Helper()
+	return g.text(`SELECT folder_id::text FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND path = $2`, g.server, "/"+place)
+}
+
+func (g *changing) made(change source.FolderChange, err error) source.FolderChange {
+	g.Helper()
+	if err != nil || change.Folder == "" || change.Change == "" {
+		g.Fatalf("change a folder: %+v, %v", change, err)
+	}
+	return change
+}
+
+func (g *changing) changeFolder(folder, name, above string) (source.FolderChange, error) {
+	return g.sources.ChangeFolder(g.Context(), g.session, folder, name, above, "test")
+}
+
+func (g *changing) trashFolder(folder string, photos, others int) (source.TrashedFolder, error) {
+	return g.sources.TrashFolder(g.Context(), g.session, folder, source.Confirmed{Photos: &photos, OtherFiles: &others}, "test")
+}
+
+func (g *changing) undo(change string) error {
+	g.Helper()
+	entry, err := changelist.New(g.pool).Find(g.Context(), changelog.Actor{UserID: g.session.User.ID}, change)
+	if err != nil {
+		return err
+	}
+	return g.sources.TakeBackFolder(g.Context(), g.session, entry, "test")
+}
+
+// whenMoved lets something happen when the next move is over on the disk, and nobody has
+// stored that yet.
+func (g *changing) whenMoved(happens func()) {
+	const lock = "SELECT FROM carlina.source_bindings\n\t\tWHERE (kind" // once to begin, and once to end
+	g.before(lock, func() { g.before(lock, happens) })
+}
+
+// reason is what people get to see of a refusal.
+func reason(err error) string {
+	var refused *source.FolderRefused
+	var problem *source.CannotChange
+	switch {
+	case err == nil:
+		return "done"
+	case errors.As(err, &refused):
+		return refused.Reason
+	case errors.As(err, &problem):
+		return "folder_" + problem.Reason
+	case errors.Is(err, changelog.ErrChangedSince):
+		return "changed_since"
+	case errors.Is(err, source.ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, source.ErrNotFound):
+		return "gone"
+	case errors.Is(err, source.ErrInvalidInput):
+		return "invalid"
+	}
+	return err.Error()
+}
+
+func (g *changing) wantReason(what string, err error, want string) {
+	g.Helper()
+	if got := reason(err); got != want {
+		g.Errorf("%s: %s, want %s", what, got, want)
+	}
+}
+
+func (g *changing) imports() int {
+	return number(g.T, g.gallery, `SELECT count(*) FROM carlina.jobs WHERE kind = 'source.materialize'`)
+}
+
+// filesOf are the files that a source has, by their places, with their IDs.
+func (g *changing) filesOf(sourceID string) map[string]string {
+	g.Helper()
+	files := map[string]string{}
+	for line := range strings.Lines(g.text(`
+		SELECT COALESCE(string_agg(ltrim(path, '/') || '=' || source_object_id, E'\n'), '') FROM carlina.source_objects
+		WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active' AND absent_since IS NULL`, sourceID)) {
+		place, id, _ := strings.Cut(strings.TrimSpace(line), "=")
+		files[place] = id
+	}
+	return files
+}
+
+// samePhotos compares the files with those from before, by their new places, first at
+// once and then after a scan. None of them is imported again.
+func (g *changing) samePhotos(when string, before map[string]string, places map[string]string) {
+	g.Helper()
+	want := map[string]string{}
+	for old, now := range places {
+		want[now] = before[old]
+	}
+	imports := g.imports()
+	for _, moment := range []string{"at once", "after a scan"} {
+		got := g.filesOf(g.server)
+		if !maps.Equal(got, want) {
+			g.Fatalf("%s, %s: the photos are %v, want %v", when, moment, got, want)
+		}
+		g.work(g.T)
+	}
+	if now := g.imports(); now != imports {
+		g.Errorf("%s: %d photos were imported again", when, now-imports)
+	}
+}
+
+// onBothDisks runs a test on a disk that knows its files, and on one that knows only
+// names.
+func onBothDisks(t *testing.T, files map[string]string, test func(t *testing.T, g *changing)) {
+	for _, names := range []bool{false, true} {
+		t.Run(fmt.Sprintf("only names=%t", names), func(t *testing.T) {
+			g := newChanging(t)
+			for index, name := range slices.Sorted(maps.Keys(files)) {
+				if strings.HasSuffix(name, ".jpg") {
+					g.save(t, name, files[name], index)
+				} else if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(g.folder, name)), 0o700),
+					os.WriteFile(filepath.Join(g.folder, name), []byte(files[name]), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if names {
+				g.onlyNames(slices.Collect(maps.Keys(files))...)
+			}
+			g.work(t)
+			test(t, g)
+		})
+	}
+}
+
+func TestAFolderIsMadeAndGoesAgain(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "2024/a.jpg", "a", 0)
+	g.work(t)
+	top := g.at("")
+	make := func(name string) (source.FolderChange, error) {
+		return g.sources.MakeFolder(t.Context(), g.session, top, name, "test")
+	}
+	beach := g.made(make("Beach"))
+	if info, err := os.Stat(filepath.Join(g.folder, "Beach")); err != nil || !info.IsDir() {
+		t.Fatalf("the folder is not there: %v", err)
+	}
+	g.scan(t)
+	if g.at("Beach") != beach.Folder {
+		t.Error("a scan takes the new folder for another one")
+	}
+	for name, want := range map[string]string{"Beach": "name_taken", "beach": "name_taken", "2024": "name_taken", "": "invalid", "a/b": "invalid", "..": "invalid",
+		".carlina-trash": "invalid", "a\nb": "invalid", " a": "invalid", strings.Repeat("a", 300): "invalid", "x.part": "invalid"} {
+		_, err := make(name)
+		g.wantReason("make "+name, err, want)
+	}
+
+	// Somebody puts something there, and takes it away again.
+	note := filepath.Join(g.folder, "Beach", "notes.txt")
+	if err := os.WriteFile(note, []byte("sunny"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.wantReason("take back a folder with something in it", g.undo(beach.Change), "changed_since")
+	if err := os.Remove(note); err != nil {
+		t.Fatal(err)
+	}
+	g.wantReason("take back an empty folder", g.undo(beach.Change), "done")
+	if _, err := os.Stat(filepath.Join(g.folder, "Beach")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+	g.wantReason("take it back twice", g.undo(beach.Change), "changed_since")
+
+	// Nobody else may do that.
+	for name, test := range map[string]struct {
+		session identity.Session
+		want    string
+	}{
+		"somebody who only adds photos": {g.person(t, "helper", "user", "contributor"), "forbidden"},
+		"somebody who only looks":       {g.person(t, "guest", "user", "viewer"), "forbidden"},
+		"somebody else":                 {g.person(t, "stranger", "admin", ""), "gone"},
+	} {
+		_, err := g.sources.MakeFolder(t.Context(), test.session, top, "Theirs", "test")
+		g.wantReason(name, err, test.want)
+		_, err = g.sources.ChangeFolder(t.Context(), test.session, g.at("2024"), "Theirs", "", "test")
+		g.wantReason(name, err, test.want)
+		_, err = g.sources.TrashFolder(t.Context(), test.session, g.at("2024"), source.Confirmed{}, "test")
+		g.wantReason(name, err, test.want)
+	}
+	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
+	_, err := make("Late")
+	g.wantReason("a folder that may only be read", err, "forbidden")
+	g.wantFiles(map[string]string{"2024/a.jpg": "a"})
+}
+
+func TestPhotosGoWithTheirFolder(t *testing.T) {
+	onBothDisks(t, map[string]string{"2024/Italy/a.jpg": "a", "2024/Italy/deep/b.jpg": "b", "2024/c.jpg": "c", "d.jpg": "d", "2024/Italy/notes.txt": "n"}, func(t *testing.T, g *changing) {
+		// One more library has everything, and one the year.
+		all, year := g.inAnotherLibrary(t, "All", "/"), g.inAnotherLibrary(t, "Year", "/2024")
+		g.work(t)
+		photos, inAll, inYear, italy := g.filesOf(g.server), g.filesOf(all), g.filesOf(year), g.at("2024/Italy")
+
+		renamed := g.made(g.changeFolder(italy, "Rome", ""))
+		places := map[string]string{"2024/Italy/a.jpg": "2024/Rome/a.jpg", "2024/Italy/deep/b.jpg": "2024/Rome/deep/b.jpg", "2024/c.jpg": "2024/c.jpg", "d.jpg": "d.jpg"}
+		g.wantFiles(map[string]string{"2024/Rome/a.jpg": "a", "2024/Rome/deep/b.jpg": "b", "2024/c.jpg": "c", "d.jpg": "d", "2024/Rome/notes.txt": "n"})
+		g.samePhotos("renamed", photos, places)
+		if g.at("2024/Rome") != italy {
+			t.Error("the folder is another one")
+		}
+		if now := g.filesOf(all); now["2024/Rome/a.jpg"] != inAll["2024/Italy/a.jpg"] || now["2024/Rome/deep/b.jpg"] != inAll["2024/Italy/deep/b.jpg"] {
+			t.Errorf("another library with the folder has %v, before %v", now, inAll)
+		}
+		if now := g.filesOf(year); now["2024/Rome/a.jpg"] != inYear["2024/Italy/a.jpg"] {
+			t.Errorf("a library with the folder above has %v, before %v", now, inYear)
+		}
+
+		moved := g.made(g.changeFolder(italy, "Roma", g.at("")))
+		places["2024/Italy/a.jpg"], places["2024/Italy/deep/b.jpg"] = "Roma/a.jpg", "Roma/deep/b.jpg"
+		g.samePhotos("moved", photos, places)
+		if now := g.filesOf(all); now["Roma/a.jpg"] != inAll["2024/Italy/a.jpg"] {
+			t.Errorf("another library with the folder has %v, before %v", now, inAll)
+		}
+		if now := g.filesOf(year); len(now) != 1 {
+			t.Errorf("a library that the folder has left has %v", now)
+		}
+		if change, err := g.changeFolder(italy, "Roma", ""); err != nil || change.Change != "" {
+			t.Errorf("a name that it has already: %+v, %v", change, err)
+		}
+
+		g.wantReason("take back the first change", g.undo(renamed.Change), "changed_since")
+		g.wantReason("take back the last change", g.undo(moved.Change), "done")
+		g.work(t) // so that a library which it had left finds it, also by its name alone
+		g.wantReason("take back the first change now", g.undo(renamed.Change), "done")
+		g.samePhotos("taken back", photos, map[string]string{"2024/Italy/a.jpg": "2024/Italy/a.jpg", "2024/Italy/deep/b.jpg": "2024/Italy/deep/b.jpg", "2024/c.jpg": "2024/c.jpg", "d.jpg": "d.jpg"})
+		if now := g.filesOf(all); !maps.Equal(now, inAll) {
+			t.Errorf("another library has %v, before %v", now, inAll)
+		}
+		if now := g.filesOf(year); !maps.Equal(now, inYear) {
+			t.Errorf("a library to which the folder has come back has %v, before %v", now, inYear)
+		}
+	})
+}
+
+func TestAFolderThatStaysWhereItIs(t *testing.T) {
+	g := newUploading(t)
+	for _, name := range []string{"2024/Italy/a.jpg", "2024/Rome/b.jpg", "2024/Spain/hidden/c.jpg", "2025/d.jpg", "Club/e.jpg"} {
+		g.save(t, name, name, 0)
+	}
+	g.inAnotherLibrary(t, "Club", "/Club")
+	other := g.inAnotherLibrary(t, "Other", "/2025")
+	policy, err := g.sources.CreateSelectionPolicy(t.Context(), g.session, g.server, source.CreateSelectionPolicyInput{
+		Definition: source.SelectionDefinition{Name: "Rules", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive,
+			Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/2024/Spain/hidden"}}}}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.exec(t, `UPDATE carlina.source_bindings SET may_change = TRUE WHERE source_binding_id = $1::uuid`, other)
+	theirs := g.text(`SELECT folder_id::text FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND parent_id IS NULL`, other)
+	files, photos := source.ContentOf(t, g.folder), g.filesOf(g.server)
+
+	italy := g.at("2024/Italy")
+	for name, test := range map[string]struct{ folder, name, above, want string }{
+		"a name that is taken":                     {italy, "Rome", "", "name_taken"},
+		"a name that is almost taken":              {italy, "rOme", "", "name_taken"},
+		"no name":                                  {italy, "..", "", "invalid"},
+		"the chosen folder":                        {g.at(""), "Photos", "", "chosen_folder"},
+		"the folder of another library":            {g.at("Club"), "Friends", "", "used_elsewhere"},
+		"a folder into itself":                     {g.at("2024"), "", italy, "inside_itself"},
+		"a folder into one of another library":     {italy, "", theirs, "other_drive"},
+		"a folder with something that is left out": {g.at("2024/Spain"), "Portugal", "", "left_out"},
+		"a folder that is gone":                    {g.server, "New", "", "gone"},
+		"into a folder that is gone":               {italy, "", g.server, "gone"},
+	} {
+		_, err := g.changeFolder(test.folder, test.name, test.above)
+		g.wantReason(name, err, test.want)
+	}
+	for name, folder := range map[string]string{"chosen_folder": g.at(""), "used_elsewhere": g.at("Club")} {
+		_, err := g.trashFolder(folder, len(photos), 0)
+		if name == "used_elsewhere" {
+			_, err = g.trashFolder(folder, 1, 0)
+		}
+		g.wantReason("delete it", err, name)
+	}
+
+	// A photo of the folder is on its way to the trash.
+	g.begin(g.photo("2024/Italy/a.jpg"), sourcemutation.Trash)
+	_, err = g.changeFolder(italy, "Italia", "")
+	g.wantReason("rename a folder with a photo on its way", err, "busy")
+	_, err = g.changeFolder(g.at("2024"), "2023", "")
+	g.wantReason("rename a folder above it", err, "busy")
+	g.moveAll()
+	g.move(g.text(`SELECT asset_id::text FROM carlina.source_assets JOIN carlina.source_objects USING (source_object_id) WHERE mutation_state = 'trashed'`), sourcemutation.Restore)
+
+	// A file arrives in it.
+	g.named = func() error {
+		_, err := g.changeFolder(italy, "Italia", "")
+		g.wantReason("rename a folder into which a file comes", err, "busy")
+		return nil
+	}
+	g.mustUpload("/2024/Italy", "new.jpg", "new", "new")
+	files["2024/Italy/new.jpg"], g.named = jpegHeader+"new", nil
+	if got := source.ContentOf(t, g.folder); !maps.Equal(got, files) {
+		t.Errorf("the folder has %v, want %v", got, files)
+	}
+	g.work(t)
+	g.made(g.changeFolder(italy, "Italia", ""))
+}
+
+// Somebody moves a folder while somebody else sends a file. The upload ends without a
+// file in the old place, in the new one or in the trash.
+func TestAFolderMovesDuringAnUpload(t *testing.T) {
+	for _, what := range []string{"moves", "goes to the trash"} {
+		t.Run(what, func(t *testing.T) {
+			g := newUploading(t)
+			g.save(t, "in/a.jpg", "a", 0)
+			g.work(t)
+			folder := g.at("in")
+			// More than what the gallery looks at before it writes anything.
+			content := strings.Repeat("late", 2000)
+			request := g.request("/in", "late.jpg", "late", content)
+			request.MaximumBytes = request.ContentLength
+			if _, err := g.uploads.Create(t.Context(), g.person, request,
+				io.MultiReader(strings.NewReader(jpegHeader+content), readerFunc(func() {
+					if what == "moves" {
+						g.made(g.changeFolder(folder, "out", ""))
+					} else if _, err := g.trashFolder(folder, 1, 1); err != nil {
+						t.Error(err) // the other file is the part of the upload
+					}
+				}))); !errors.Is(err, upload.ErrConflict) {
+				t.Errorf("the upload = %v", err)
+			}
+			want := map[string]string{"out/a.jpg": "a"}
+			if what != "moves" {
+				want = map[string]string{trash + "in/a.jpg": "a"}
+			}
+			g.wantFiles(want)
+		})
+	}
+}
+
+func TestAFolderGoesToTheTrashAndBack(t *testing.T) {
+	onBothDisks(t, map[string]string{"in/a.jpg": "a", "in/deep/b.jpg": "b", "in/deep/list.txt": "l", "in/.hidden": "h", "c.jpg": "c"}, func(t *testing.T, g *changing) {
+		other := g.inAnotherLibrary(t, "Other", "/")
+		g.work(t)
+		folder, photos, theirs := g.at("in"), g.filesOf(g.server), g.filesOf(other)
+		all := source.ContentOf(t, g.folder)
+
+		// Nobody hears about a file for the first time when it is gone.
+		for name, confirmed := range map[string]func() error{
+			"nothing": func() error {
+				_, err := g.sources.TrashFolder(t.Context(), g.session, folder, source.Confirmed{}, "test")
+				return err
+			},
+			"less photos": func() error { _, err := g.trashFolder(folder, 1, 2); return err },
+			"less files":  func() error { _, err := g.trashFolder(folder, 2, 0); return err },
+		} {
+			var refused *source.FolderRefused
+			if err := confirmed(); !errors.As(err, &refused) || refused.Reason != source.FolderNotConfirmed || refused.Contents != (source.FolderContents{Photos: 2, OtherFiles: 2, Folders: 1}) {
+				t.Errorf("somebody has confirmed %s: %v, %+v", name, err, refused)
+			}
+		}
+		// Somebody saves something in there at the last moment.
+		late := filepath.Join(g.folder, "in/late.txt")
+		g.before("INSERT INTO carlina.file_moves", func() {
+			if err := os.WriteFile(late, []byte("late"), 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		var refused *source.FolderRefused
+		if _, err := g.trashFolder(folder, 2, 2); !errors.As(err, &refused) || refused.Contents.OtherFiles != 3 {
+			t.Errorf("a folder with one more file: %v, %+v", err, refused)
+		}
+		if err := os.Remove(late); err != nil {
+			t.Fatal(err)
+		}
+		g.samePhotos("still here", photos, map[string]string{"in/a.jpg": "in/a.jpg", "in/deep/b.jpg": "in/deep/b.jpg", "c.jpg": "c.jpg"})
+		if got := source.ContentOf(t, g.folder); !maps.Equal(got, all) {
+			t.Fatalf("the folder has %v, want %v", got, all)
+		}
+
+		trashed, err := g.trashFolder(folder, 2, 2)
+		if err != nil || trashed.Photos != 2 || trashed.OtherFiles != 2 {
+			t.Fatalf("delete a folder: %+v, %v", trashed, err)
+		}
+		g.wantState(photoOf(g, photos["in/a.jpg"]), "trashed completed")
+		g.wantFiles(map[string]string{trash + "in/a.jpg": "a", trash + "in/deep/b.jpg": "b", trash + "in/deep/list.txt": "l", trash + "in/.hidden": "h", "c.jpg": "c"})
+		g.samePhotos("in the trash", photos, map[string]string{"c.jpg": "c.jpg"})
+		if now := g.filesOf(other); len(now) != 1 {
+			t.Errorf("another library still has %v", now)
+		}
+		_, err = g.changeFolder(folder, "out", "")
+		g.wantReason("rename a folder in the trash", err, "gone")
+
+		// Its name is free again, until it comes back.
+		again := g.made(g.sources.MakeFolder(t.Context(), g.session, g.at(""), "in", "test"))
+		g.wantReason("take back with another folder in the place", g.undo(trashed.Change), "changed_since")
+		g.wantReason("take back the other folder", g.undo(again.Change), "done")
+		imports := g.imports()
+		g.wantReason("take back", g.undo(trashed.Change), "done")
+		g.samePhotos("back", photos, map[string]string{"in/a.jpg": "in/a.jpg", "in/deep/b.jpg": "in/deep/b.jpg", "c.jpg": "c.jpg"})
+		if got := source.ContentOf(t, g.folder); !maps.Equal(got, all) {
+			t.Errorf("the folder has %v, want %v", got, all)
+		}
+		if g.at("in") != folder {
+			t.Error("the folder is another one")
+		}
+		if now := g.filesOf(other); !maps.Equal(now, theirs) {
+			t.Errorf("another library has %v, before %v", now, theirs)
+		}
+		if now := g.imports(); now != imports {
+			t.Errorf("%d photos were imported again", now-imports)
+		}
+		g.wantReason("take back twice", g.undo(trashed.Change), "changed_since")
+	})
+}
+
+func photoOf(g *changing, file string) string {
+	return g.text(`SELECT asset_id::text FROM carlina.source_assets WHERE source_object_id = $1::uuid`, file)
+}
+
+func TestUndoneWhenOtherThingsHaveChanged(t *testing.T) {
+	g := newChanging(t)
+	for index, name := range []string{"2024/Italy/a.jpg", "2024/Italy/b.jpg", "Trips/c.jpg"} {
+		g.save(t, name, name[len(name)-5:], index)
+	}
+	g.work(t)
+	photos := g.filesOf(g.server)
+	italy, trips := g.at("2024/Italy"), g.at("Trips")
+
+	// The folder where it was is gone by now.
+	moved := g.made(g.changeFolder(italy, "", trips))
+	year, err := g.trashFolder(g.at("2024"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.wantReason("take back a move from a folder that is gone", g.undo(moved.Change), "done")
+	want := map[string]string{"2024/Italy/a.jpg": "2024/Italy/a.jpg", "2024/Italy/b.jpg": "2024/Italy/b.jpg", "Trips/c.jpg": "Trips/c.jpg"}
+	g.samePhotos("back in a folder that was gone", photos, want)
+	g.wantReason("take back the folder that was made again", g.undo(year.Change), "changed_since")
+
+	// The folder above has another name and another place.
+	trashed, err := g.trashFolder(italy, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.made(g.changeFolder(g.at("2024"), "Last year", trips))
+	g.wantReason("take back into a folder that has moved", g.undo(trashed.Change), "done")
+	want["2024/Italy/a.jpg"], want["2024/Italy/b.jpg"] = "Trips/Last year/Italy/a.jpg", "Trips/Last year/Italy/b.jpg"
+	g.samePhotos("back in a folder that has moved", photos, want)
+
+	// One of the photos has come back alone.
+	if trashed, err = g.trashFolder(italy, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	g.move(photoOf(g, photos["2024/Italy/a.jpg"]), sourcemutation.Restore)
+	g.wantReason("take back a folder without one of its photos", g.undo(trashed.Change), "changed_since")
+	delete(want, "2024/Italy/b.jpg")
+	g.samePhotos("one is back", photos, want)
+
+	// Somebody else has a change of their own.
+	own := g.made(g.changeFolder(trips, "Travels", ""))
+	if _, err := changelist.New(g.pool).Find(t.Context(), changelog.Actor{UserID: g.person(t, "friend", "admin", "owner").User.ID}, own.Change); err == nil {
+		t.Error("somebody else can take the change back")
+	}
+	log, err := changelist.New(g.pool).Files(t.Context(), changelog.Actor{UserID: g.session.User.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for _, change := range log.Changes {
+		if change.Program != nil || change.Person == nil || change.Person.ID != g.session.User.ID || change.About != changelog.Folder {
+			t.Errorf("an entry of the log: %+v", change)
+		}
+		entries = append(entries, string(change.Change)+" "+change.Undo)
+	}
+	if want := []string{
+		`{"to": "Travels", "name": "Trips", "what": "renamed"} possible`,
+		`{"name": "Italy", "what": "trashed"} possible`,
+		`{"to": "Trips", "name": "2024", "what": "moved", "new_name": "Last year"} possible`,
+		`{"name": "Italy", "what": "trashed"} done`,
+		`{"name": "2024", "what": "trashed"} possible`,
+		`{"to": "Trips", "name": "Italy", "what": "moved"} done`,
+	}; !slices.Equal(entries, want) {
+		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(entries, "\n"), strings.Join(want, "\n"))
+	}
+	if page, err := changelist.New(g.pool).Page(t.Context(), changelog.Actor{UserID: g.session.User.ID}, ""); err != nil || len(page.Changes) != 0 {
+		t.Errorf("the log of programs has %+v, %v", page, err)
+	}
+}
+
+// Two people begin at the same moment, and one has to wait for the other. Whoever comes
+// second knows what the first one has done.
+func TestAFolderMovesWhileSomebodyWaits(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "in/a.jpg", "a", 0)
+	g.save(t, "in/b.jpg", "b", 1)
+	g.work(t)
+	folder := g.at("in")
+	begin := func(second func() error) <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- second() }()
+		for tries := 0; number(t, g.gallery, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0; tries++ {
+			if tries == 200 {
+				t.Error("nobody waits")
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return done
+	}
+
+	var renamed <-chan error
+	g.before("SET state = 'publishing'", func() {
+		renamed = begin(func() error { _, err := g.changeFolder(folder, "out", ""); return err })
+	})
+	g.mustUpload("/in", "new.jpg", "new", "new")
+	g.wantReason("rename a folder into which a file comes", <-renamed, "busy")
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "in/b.jpg": "b", "in/new.jpg": "new"})
+	g.work(t)
+
+	var trashed <-chan error
+	photo := g.photo("in/a.jpg")
+	g.before("INSERT INTO carlina.file_moves", func() {
+		trashed = begin(func() error { return g.tryToBegin(photo, sourcemutation.Trash) })
+	})
+	g.made(g.changeFolder(folder, "out", ""))
+	if err := <-trashed; err == nil {
+		t.Error("a photo goes to the trash while its folder moves")
+	}
+	g.wantFiles(map[string]string{"out/a.jpg": "a", "out/b.jpg": "b", "out/new.jpg": "new"})
+	g.work(t)
+	g.move(photo, sourcemutation.Trash)
+	g.wantFiles(map[string]string{trash + "out/a.jpg": "a", "out/b.jpg": "b", "out/new.jpg": "new"})
+
+	// Nobody can take one photo out of a folder on its way to the trash.
+	photo = g.photo("out/b.jpg")
+	g.whenMoved(func() {
+		if err := pgx.BeginFunc(t.Context(), g.pool, func(tx pgx.Tx) error {
+			taken, err := g.moves.TakeBack(t.Context(), tx, photo)
+			if taken {
+				t.Error("a photo stays without its folder")
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := g.trashFolder(folder, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	g.wantState(photo, "trashed completed")
+}
+
+// moveStep moves the folder or photo with an ID. place says where the photos are then.
+type moveStep struct {
+	name, place string
+	do          func(ctx context.Context, g *changing, id string) error
+}
+
+// folderSteps change a folder in every way.
+var folderSteps = []moveStep{
+	{"rename", "out/", func(ctx context.Context, g *changing, folder string) error {
+		_, err := g.sources.ChangeFolder(ctx, g.session, folder, "out", "", "test")
+		return err
+	}},
+	{"rename back", "in/", func(ctx context.Context, g *changing, folder string) error {
+		_, err := g.sources.ChangeFolder(ctx, g.session, folder, "in", "", "test")
+		return err
+	}},
+	{"trash", "", func(ctx context.Context, g *changing, folder string) error {
+		photos, others := 2, 0
+		_, err := g.sources.TrashFolder(ctx, g.session, folder, source.Confirmed{Photos: &photos, OtherFiles: &others}, "test")
+		return err
+	}},
+	{"restore", "in/", func(ctx context.Context, g *changing, _ string) error {
+		entry, err := changelist.New(g.pool).Find(ctx, changelog.Actor{UserID: g.session.User.ID},
+			g.text(`SELECT change_id::text FROM carlina.change_log ORDER BY at DESC LIMIT 1`))
+		if err != nil {
+			return err
+		}
+		return g.sources.TakeBackFolder(ctx, g.session, entry, "test")
+	}},
+}
+
+var inOneFolder = map[string]string{"in/a.jpg": "a", "in/deep/b.jpg": "b", "c.jpg": "c"}
+
+func placesIn(place string) map[string]string {
+	places := map[string]string{"c.jpg": "c.jpg"}
+	if place != "" {
+		places["in/a.jpg"], places["in/deep/b.jpg"] = place+"a.jpg", place+"deep/b.jpg"
+	}
+	return places
+}
+
+// Whoever moves a folder dies before the rename, or before anybody knows about it. The
+// next scan finds out.
+func TestAFolderMoveThatStopsInTheMiddle(t *testing.T) {
+	onBothDisks(t, inOneFolder, func(t *testing.T, g *changing) {
+		photos, folder, place := g.filesOf(g.server), g.at("in"), "in/"
+		for _, step := range folderSteps {
+			for _, moved := range []bool{false, true} {
+				before := source.ContentOf(t, g.folder)
+				ctx, stop := context.WithCancel(t.Context())
+				g.before("UPDATE carlina.file_moves SET done_at", func() {
+					stop()
+					if !moved {
+						// As if it had not come that far.
+						g.putBack()
+					}
+				})
+				if err := step.do(ctx, g, folder); err == nil {
+					t.Fatalf("%s did not stop", step.name)
+				}
+				// Whoever hangs can still go on, so the scan waits.
+				g.scan(t)
+				if open := number(t, g.gallery, `SELECT count(*) FROM carlina.file_moves WHERE done_at IS NULL`); open != 1 {
+					t.Fatalf("%d moves are open", open)
+				}
+				g.exec(t, `UPDATE carlina.file_moves SET until = clock_timestamp() - interval '1 second' WHERE done_at IS NULL`)
+				g.scan(t)
+				if moved {
+					place = step.place
+				} else if after := source.ContentOf(t, g.folder); !maps.Equal(after, before) {
+					t.Fatalf("%s: the folder has %v, before %v", step.name, after, before)
+				}
+				g.samePhotos(fmt.Sprintf("%s, moved=%t", step.name, moved), photos, placesIn(place))
+			}
+		}
+		if id := g.at("in"); id != folder {
+			t.Error("the folder is another one")
+		}
+	})
+}
+
+// putBack takes back the last move by hand.
+func (g *changing) putBack() {
+	g.Helper()
+	paths := strings.Split(g.text(`SELECT to_paths[1] || '|' || from_paths[1] FROM carlina.file_moves WHERE done_at IS NULL`), "|")
+	g.rename(paths[0], paths[1])
+}
+
+// Somebody hangs for so long that a scan finds out about the move, and then goes on.
+func TestAFolderMoveThatTakesTooLong(t *testing.T) {
+	onBothDisks(t, inOneFolder, func(t *testing.T, g *changing) {
+		photos, folder := g.filesOf(g.server), g.at("in")
+		for _, step := range folderSteps {
+			g.whenMoved(func() {
+				g.exec(t, `UPDATE carlina.file_moves SET until = clock_timestamp() - interval '1 second' WHERE done_at IS NULL`)
+				g.scan(t)
+			})
+			if err := step.do(t.Context(), g, folder); err != nil {
+				t.Logf("the answer to %s: %v", step.name, err)
+			}
+			g.samePhotos(step.name, photos, placesIn(step.place))
+		}
+		if entries := number(t, g.gallery, `SELECT count(*) FROM carlina.change_log`); entries != 3 {
+			t.Errorf("the log has %d entries, want 3", entries)
+		}
+	})
+}
+
+func TestAFolderMovesDuringAScan(t *testing.T) {
+	moveDuringAScan(t, inOneFolder, folderSteps, func(g *changing) string { return g.at("in") }, placesIn)
+}
+
+// moveDuringAScan moves something while a scan is at any moment. The move is over before
+// the scan goes on, or it takes until after the scan.
+func moveDuringAScan(t *testing.T, files map[string]string, steps []moveStep, find func(*changing) string, placesIn func(string) map[string]string) {
+	source.WriteLessPerTransaction(t, 1)
+	for _, slow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slow=%t", slow), func(t *testing.T) {
+			onBothDisks(t, files, func(t *testing.T, g *changing) {
+				photos, id, reached := g.filesOf(g.server), find(g), true
+				for number := 1; reached; number++ {
+					for _, step := range steps {
+						// The scan looks at everything again.
+						g.exec(t, `UPDATE carlina.source_folders SET listed_etag = NULL`)
+						reached = false
+						recorded, scanned, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+						g.afterCommit(number, func() {
+							reached = true
+							if !slow {
+								done <- step.do(t.Context(), g, id)
+								return
+							}
+							g.whenMoved(func() { close(recorded); <-scanned })
+							go func() { done <- step.do(t.Context(), g, id) }()
+							select {
+							case <-recorded:
+							case err := <-done:
+								done <- fmt.Errorf("it did not move: %w", err)
+							}
+						})
+						g.scan(t)
+						close(scanned)
+						g.before("", nil)
+						if !reached {
+							done <- step.do(t.Context(), g, id)
+						}
+						if err := <-done; err != nil {
+							t.Fatalf("%s after transaction %d: %v", step.name, number, err)
+						}
+						g.samePhotos(fmt.Sprintf("%s after transaction %d", step.name, number), photos, placesIn(step.place))
+					}
+					if number == 1 && !reached {
+						t.Fatal("the scan has done nothing")
+					}
+				}
+			})
+		})
+	}
+}
+
+// A drive that is not there gets no folder, and loses none.
+func TestAFolderOnADriveThatIsAway(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "in/a.jpg", "a", 0)
+	g.work(t)
+	top, folder := g.at(""), g.at("in")
+	for _, place := range []bool{true, false} {
+		g.takeAway(place)
+		_, err := g.sources.MakeFolder(t.Context(), g.session, top, "new", "test")
+		g.wantReason("make a folder", err, "folder_away")
+		_, err = g.changeFolder(folder, "out", "")
+		g.wantReason("rename a folder", err, "folder_away")
+		_, err = g.trashFolder(folder, 1, 0)
+		g.wantReason("delete a folder", err, "folder_away")
+		g.bringBack()
+	}
+	g.wantFiles(map[string]string{"in/a.jpg": "a"})
+	if err := os.Chmod(g.folder, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.changeFolder(folder, "out", "")
+	g.wantReason("a folder of somebody else", err, "folder_not_permitted")
+	if err := os.Chmod(g.folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g.samePhotos("after all that", g.filesOf(g.server), map[string]string{"in/a.jpg": "in/a.jpg"})
+}
+
+func TestWhoSeesWhichFolders(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "in/a.jpg", "a", 0)
+	g.save(t, "old/b.jpg", "b", 1)
+	g.work(t)
+	g.made(g.sources.MakeFolder(t.Context(), g.session, g.at(""), "Empty", "test"))
+	if _, err := g.trashFolder(g.at("old"), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	lists := photolist.New(g.pool)
+	all, own := photolist.FolderRights{MayChange: true, MayReceive: true}, photolist.FolderRights{MayReceive: true}
+	owner, contributor, viewer := g.session, g.person(t, "helper", "user", "contributor"), g.person(t, "guest", "user", "viewer")
+	want := func(name string, session identity.Session, rights photolist.FolderRights, folders ...string) {
+		t.Helper()
+		tops, err := lists.Folders(t.Context(), session.User.ID)
+		if err != nil || len(tops) != 1 || tops[0].FolderRights != rights {
+			t.Fatalf("%s sees the sources %+v, %v, want rights %+v", name, tops, err, rights)
+		}
+		folder, err := lists.Folder(t.Context(), session.User.ID, tops[0].ID)
+		var names []string
+		for _, inside := range folder.Folders {
+			names = append(names, inside.Name)
+		}
+		if err != nil || folder.FolderRights != rights || !slices.Equal(names, folders) {
+			t.Errorf("%s sees %v, %+v, %v, want %v, %+v", name, names, folder.FolderRights, err, folders, rights)
+		}
+	}
+	want("the owner", owner, all, "Empty", "in")
+	want("somebody who adds photos", contributor, own, "Empty", "in")
+	want("somebody who looks", viewer, photolist.FolderRights{}, "in")
+	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
+	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, "in")
+}

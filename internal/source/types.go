@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
@@ -430,6 +431,11 @@ type Service interface {
 	CreateLocalBinding(context.Context, identity.Session, CreateLocalBindingInput, string) (CreateBindingResult, error)
 	RevokeBinding(context.Context, identity.Session, string, string) error
 	SetMayChange(ctx context.Context, session identity.Session, bindingID string, mayChange bool, requestID string) (Binding, error)
+	ManagesFiles(ctx context.Context) (bool, error)
+	MakeFolder(ctx context.Context, session identity.Session, aboveID, name, requestID string) (FolderChange, error)
+	ChangeFolder(ctx context.Context, session identity.Session, folderID, name, aboveID, requestID string) (FolderChange, error)
+	TrashFolder(ctx context.Context, session identity.Session, folderID string, confirmed Confirmed, requestID string) (TrashedFolder, error)
+	TakeBackFolder(ctx context.Context, session identity.Session, change changelog.Entry, requestID string) error
 	ListConfiguredLocalRoots(context.Context, identity.Session) ([]LocalRoot, error)
 	BrowseLocalRootDirectory(context.Context, identity.Session, string, string) (BrowseLocalDirectoryResult, error)
 	ContinueLocalRootDirectory(context.Context, identity.Session, string, string) (BrowseLocalDirectoryResult, error)

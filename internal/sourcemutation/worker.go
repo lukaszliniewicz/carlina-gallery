@@ -57,10 +57,10 @@ func (r *Repository) processSourceMutationOnce(ctx context.Context, job jobs.Job
 		return err
 	}
 	if !authority {
-		if err = r.finishLifecycle(ctx, tx, intent, assetRow, false, "source.authority_lost"); err != nil {
+		if err = finishLifecycle(ctx, tx, intent, false, "source.authority_lost"); err != nil {
 			return err
 		}
-	} else if err = r.finishLifecycle(ctx, tx, intent, assetRow, true, ""); err != nil {
+	} else if err = finishLifecycle(ctx, tx, intent, true, ""); err != nil {
 		return err
 	}
 	outcome := "completed"
@@ -82,14 +82,9 @@ type executionPayload struct {
 	ExecutionGeneration int64  `json:"execution_generation"`
 }
 type executionIntent struct {
-	mutationID, assetID, libraryID, revisionID, userID, sessionID, requestID string
-	operation                                                                Operation
-	generation                                                               int64
-}
-
-// actor is the person who began the move. Their session may have ended.
-func (i executionIntent) actor() Actor {
-	return Actor{UserID: i.userID, SessionID: i.sessionID, RequestID: i.requestID}
+	mutationID, assetID, libraryID, revisionID, userID string
+	operation                                          Operation
+	generation                                         int64
 }
 
 func (p executionPayload) json() json.RawMessage {
@@ -117,14 +112,14 @@ func lockExecution(ctx context.Context, tx pgx.Tx, mutationID string) (execution
 	var state string
 	err := tx.QueryRow(ctx, `
 		SELECT i.mutation_id::text,i.asset_id::text,i.library_id::text,i.observed_revision_id::text,
-		       i.created_by_user_id::text,i.created_by_session_id::text,i.request_id,i.operation,i.execution_generation,
+		       i.created_by_user_id::text,i.operation,i.execution_generation,
 		       a.asset_id::text,a.library_id::text,a.current_revision_id::text,a.lifecycle_generation,a.state,COALESCE(a.lifecycle_mutation_id::text,'')
 		FROM carlina.source_mutation_intents i
 		JOIN carlina.assets a ON a.asset_id=i.asset_id AND a.library_id=i.library_id
 		WHERE i.mutation_id=$1::uuid
 		FOR UPDATE OF i,a
 	`, mutationID).Scan(
-		&i.mutationID, &i.assetID, &i.libraryID, &i.revisionID, &i.userID, &i.sessionID, &i.requestID, &i.operation, &i.generation,
+		&i.mutationID, &i.assetID, &i.libraryID, &i.revisionID, &i.userID, &i.operation, &i.generation,
 		&a.assetID, &a.libraryID, &a.revisionID, &a.generation, &state, &a.mutationID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -171,7 +166,7 @@ func executionAuthority(ctx context.Context, tx pgx.Tx, i executionIntent, a ass
 	return allowed, nil
 }
 
-func (r *Repository) finishLifecycle(ctx context.Context, tx pgx.Tx, i executionIntent, a asset, success bool, failure string) error {
+func finishLifecycle(ctx context.Context, tx pgx.Tx, i executionIntent, success bool, failure string) error {
 	to := Active
 	transition := "completed"
 	if i.operation == Trash {
@@ -185,7 +180,7 @@ func (r *Repository) finishLifecycle(ctx context.Context, tx pgx.Tx, i execution
 			to = Active
 		}
 	}
-	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, transition, to, failure)
+	return setStates(ctx, tx, []string{i.mutationID}, transition, to, failure)
 }
 
 func pendingFor(operation Operation, state LifecycleState) bool {
@@ -271,7 +266,7 @@ func (r *Repository) reapExpiredSourceMutation(ctx context.Context, candidate jo
 		if recovered.State == jobs.StateCancelled {
 			code = "source.cancelled"
 		}
-		if err = r.finishLifecycle(ctx, tx, i, a, false, code); err != nil {
+		if err = finishLifecycle(ctx, tx, i, false, code); err != nil {
 			return jobs.Job{}, false, err
 		}
 	}
@@ -347,7 +342,7 @@ func (r *Repository) failSourceMutationOnce(ctx context.Context, job jobs.Job, f
 			code = "source.cancelled"
 		}
 		if a.generation == i.generation && a.mutationID == i.mutationID && pendingFor(i.operation, a.state) {
-			if err = r.finishLifecycle(ctx, tx, i, a, false, code); err != nil {
+			if err = finishLifecycle(ctx, tx, i, false, code); err != nil {
 				return jobs.Job{}, err
 			}
 		}

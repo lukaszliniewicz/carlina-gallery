@@ -85,6 +85,21 @@ type LocalEntry struct {
 	Skipped string
 }
 
+// anyFolder is the mark of a folder on a drive that cannot tell folders apart.
+const anyFolder = "folder"
+
+// mark tells an entry from anything else that could be in its place: the ETag of a file,
+// and the identity of a folder.
+func (entry LocalEntry) mark() string {
+	switch {
+	case !entry.IsCollection:
+		return entry.ETag
+	case entry.ExternalID == localPathIdentity(entry.Path):
+		return anyFolder
+	}
+	return entry.ExternalID
+}
+
 // OpenServerFolders finds the folders on this server which administrators may
 // add as sources: those in photoDirectory, or those that a manifest lists.
 func OpenServerFolders(photoDirectory, manifestPath string, managedPaths ...string) (*LocalRoots, error) {

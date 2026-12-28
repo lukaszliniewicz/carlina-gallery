@@ -208,7 +208,7 @@ func (scan *scan) storeUpload(ctx context.Context, tx pgx.Tx, file LocalEntry) (
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("look for an uploaded file: %w", err)
 	}
-	if err := sourcemutation.ClearPlace(ctx, tx, scan.sourceID, fileID, file.ExternalID, file.Path); err != nil {
+	if err := sourcemutation.ClearPlaces(ctx, tx, scan.sourceID, []string{fileID}, []string{file.ExternalID}, []string{file.Path}); err != nil {
 		return "", err
 	}
 	if fileID == "" {

@@ -240,7 +240,9 @@ func (repository *Repository) recordWritten(ctx context.Context, session identit
 		stored, err := tx.Exec(ctx, `
 			UPDATE carlina.upload_intents
 			SET state = 'publishing', byte_length = $3, sha256 = $4, detected_media_type = $5, remote_etag = $6, updated_at = clock_timestamp()
-			WHERE upload_id = $1::uuid AND spool_token = $2 AND state IN ('receiving', 'publishing') AND remote_outcome = 'pending'`,
+			WHERE upload_id = $1::uuid AND spool_token = $2 AND state IN ('receiving', 'publishing') AND remote_outcome = 'pending'
+			  -- Somebody can have moved the folder, or put it into the trash, while the file came.
+			  AND NOT carlina.is_moving(source_binding_id, remote_final_path, updated_at)`,
 			upload.id, upload.part, length, digest, request.DeclaredMedia, upload.etag)
 		if err != nil {
 			return fmt.Errorf("record what has been uploaded: %w", err)

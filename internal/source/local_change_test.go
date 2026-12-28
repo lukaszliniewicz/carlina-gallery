@@ -3,7 +3,9 @@
 package source
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -172,6 +174,80 @@ func TestOnlyTheKnownFileMoves(t *testing.T) {
 }
 
 // Between the look and the move, somebody has put something else in the place.
+func TestFoldersOnTheDisk(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := map[string]string{"in/a.jpg": "a", "in/deep/.hidden": "h", "taken/b.jpg": "b", "file": "f"}
+	fill(t, root, files)
+	outside := t.TempDir()
+	fill(t, outside, map[string]string{"private.jpg": "private"})
+	for name, target := range map[string]string{"in/link": outside, "way": outside} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := openTestFolder(t, root, "/")
+	made, err := folder.makeFolder("/new")
+	if err != nil || !made.IsCollection || made.Path != "/new" {
+		t.Fatalf("make a folder = %+v, %v", made, err)
+	}
+	for place, want := range map[string]error{"/new": sourcemutation.ErrTaken, "/file": sourcemutation.ErrTaken, "/way": sourcemutation.ErrTaken,
+		"/nowhere/new": ErrNotFound, "/way/new": ErrNotFound} {
+		if _, err := folder.makeFolder(place); !errors.Is(err, want) {
+			t.Errorf("make %s = %v, want %v", place, err, want)
+		}
+	}
+	for place, want := range map[string]error{"/in": ErrChanged, "/file": ErrChanged, "/way": ErrChanged, "/nowhere": ErrNotFound, "/way/x": ErrNotFound} {
+		if err := folder.removeFolder(place); !errors.Is(err, want) {
+			t.Errorf("remove %s = %v, want %v", place, err, want)
+		}
+	}
+
+	// A folder moves with all that is in it, but only the one that was seen.
+	in, err := folder.at("/in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for to, want := range map[string]error{"/taken": sourcemutation.ErrTaken, "/file": sourcemutation.ErrTaken, "/way": sourcemutation.ErrTaken, "/way/in": ErrLocalUnsafe} {
+		if _, err := folder.move(t.Context(), "/in", to, in.mark()); !errors.Is(err, want) {
+			t.Errorf("move to %s = %v, want %v", to, err, want)
+		}
+	}
+	for from, mark := range map[string]string{"/in": made.mark(), "/way": in.mark(), "/file": in.mark(), "/taken": in.mark()} {
+		if _, err := folder.move(t.Context(), from, "/other", mark); !errors.Is(err, ErrChanged) {
+			t.Errorf("move %s for another one = %v", from, err)
+		}
+	}
+	if err := folder.removeFolder("/new"); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := folder.move(t.Context(), "/in", "/new", in.mark()); err != nil || moved.mark() != in.mark() {
+		t.Fatalf("move a folder = %+v, %v", moved, err)
+	}
+	var seen []string
+	if err := folder.walk(t.Context(), "/new", func(entry LocalEntry) error {
+		seen = append(seen, fmt.Sprintf("%s %t", entry.Path, entry.IsCollection))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(seen)
+	if want := []string{"/new/a.jpg false", "/new/deep true", "/new/deep/.hidden false", "/new/link false"}; !slices.Equal(seen, want) {
+		t.Errorf("in the folder is %q, want %q", seen, want)
+	}
+	wantContent(t, outside, "outside", map[string]string{"private.jpg": "private"})
+}
+
+func TestWhyAFolderStays(t *testing.T) {
+	t.Parallel()
+	for problem, want := range map[error]string{sourcemutation.ErrTaken: FolderNameTaken, unix.EXDEV: FolderOtherDrive, errTakenOver: FolderBusy, context.DeadlineExceeded: FolderBusy} {
+		var refused *FolderRefused
+		if err := folderProblem(fmt.Errorf("move: %w", problem)); !errors.As(err, &refused) || refused.Reason != want {
+			t.Errorf("%v is %v, want %s", problem, err, want)
+		}
+	}
+}
+
 func TestAFileThatIsReplacedInBetweenGoesBack(t *testing.T) {
 	t.Parallel()
 	for name, replace := range map[string]func(string) error{

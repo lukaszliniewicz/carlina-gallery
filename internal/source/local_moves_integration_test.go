@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
 
@@ -34,12 +36,73 @@ type changing struct {
 	purges    *managedpurge.Repository
 	purger    *managedpurge.Processor
 	worker    *workers.SourceWorker
+	*moment
+}
+
+// moment lets something happen once, just before the gallery sends a certain statement
+// to the database, or after one of its transactions.
+type moment struct {
+	mutex     sync.Mutex
+	statement string
+	commits   int
+	happens   func()
+}
+
+func (moment *moment) before(statement string, happens func()) {
+	moment.mutex.Lock()
+	defer moment.mutex.Unlock()
+	moment.statement, moment.commits, moment.happens = statement, 0, happens
+}
+
+// afterCommit counts the transactions from now on.
+func (moment *moment) afterCommit(number int, happens func()) {
+	moment.mutex.Lock()
+	defer moment.mutex.Unlock()
+	moment.statement, moment.commits, moment.happens = "commit", number, happens
+}
+
+type itsMoment struct{}
+
+func (moment *moment) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	moment.mutex.Lock()
+	happens, after := moment.happens, moment.commits > 0
+	if happens == nil || !strings.Contains(query.SQL, moment.statement) {
+		moment.mutex.Unlock()
+		return ctx
+	}
+	if moment.commits > 1 {
+		moment.commits--
+		moment.mutex.Unlock()
+		return ctx
+	}
+	moment.happens = nil
+	moment.mutex.Unlock()
+	if after {
+		return context.WithValue(ctx, itsMoment{}, happens)
+	}
+	happens()
+	return ctx
+}
+
+func (moment *moment) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if happens, ok := ctx.Value(itsMoment{}).(func()); ok {
+		happens()
+	}
 }
 
 func newChanging(t *testing.T) *changing {
 	t.Helper()
-	g := &changing{gallery: newGallery(t), T: t}
-	var err error
+	g := &changing{T: t, moment: &moment{}}
+	config, err := pgxpool.ParseConfig(testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.ConnConfig.Tracer, config.MaxConns = g.moment, 16
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.gallery = newGalleryIn(t, pool)
 	if g.moves, err = sourcemutation.NewRepository(g.pool, g.queue); err == nil {
 		g.processor, err = sourcemutation.NewProcessor(g.moves, g.sources)
 	}
