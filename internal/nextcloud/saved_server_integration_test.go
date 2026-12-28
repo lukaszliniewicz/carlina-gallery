@@ -262,6 +262,37 @@ func TestSwitchingNextcloudOffRemembersTheNetworkOfItsServer(t *testing.T) {
 	}
 }
 
+// The decision to give up is made before the password is forgotten. An administrator can
+// save the old address again in between.
+func TestAPasswordOfTheSavedServerIsNotGivenUp(t *testing.T) {
+	remote := newFakeNextcloud(t, "old.example.com")
+	g := openGallery(t, remote)
+	g.save(t, oldAddress)
+	remote.keepPasswords.Store(true)
+	for range 2 {
+		if _, err := g.connect(t, &g.session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.save(t, newAddress)
+	var cleanupID string
+	if err := g.pool.QueryRow(t.Context(), `SELECT cleanup_id::text FROM carlina.nextcloud_credential_cleanups WHERE server_url = $1`, oldAddress).Scan(&cleanupID); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		saved string
+		want  int
+	}{{oldAddress, 1}, {newAddress, 0}} {
+		g.save(t, step.saved)
+		if err := g.accounts.AbandonNextcloudCredentialCleanup(t.Context(), cleanupID); err != nil {
+			t.Fatal(err)
+		}
+		if left := g.count(t, `SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE cleanup_id = $1::uuid`, cleanupID); left != step.want {
+			t.Fatalf("with %s saved, %d passwords wait to be deleted, want %d", step.saved, left, step.want)
+		}
+	}
+}
+
 func TestAnAnswerFromBeforeTheMoveIsNotStored(t *testing.T) {
 	before, now := newFakeNextcloud(t, "old.example.com"), newFakeNextcloud(t, "new.example.com")
 	g := openGallery(t, before, now)

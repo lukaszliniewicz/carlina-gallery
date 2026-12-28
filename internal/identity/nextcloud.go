@@ -1266,14 +1266,15 @@ func (repository *Repository) RecordNextcloudCredentialCleanupFailure(ctx contex
 }
 
 // AbandonNextcloudCredentialCleanup forgets an app password that could not be
-// deleted from its server.
+// deleted from its server, unless that is the saved server again.
 func (repository *Repository) AbandonNextcloudCredentialCleanup(ctx context.Context, cleanupID string) error {
 	if !uuidPattern.MatchString(cleanupID) {
 		return ErrInvalidInput
 	}
 	if _, err := repository.pool.Exec(ctx, `
 		DELETE FROM carlina.nextcloud_credential_cleanups
-		WHERE cleanup_id = $1::uuid AND state = 'pending'`, cleanupID); err != nil {
+		WHERE cleanup_id = $1::uuid AND state = 'pending'
+		  AND server_url IS DISTINCT FROM (SELECT value->>'url' FROM carlina.settings WHERE topic = 'nextcloud')`, cleanupID); err != nil {
 		return fmt.Errorf("abandon Nextcloud credential cleanup: %w", err)
 	}
 	return nil
