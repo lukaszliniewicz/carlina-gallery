@@ -220,20 +220,19 @@ func TestCatalogScalarHelperCompileFailureFailsClosed(t *testing.T) {
 	}
 }
 
-func TestCatalogTagMatchCTEUsesOnlyCurrentHeadsAndCurrentTaxonomy(t *testing.T) {
+func TestCatalogTagMatchCTEReadsTheTableOfTags(t *testing.T) {
 	t.Parallel()
 	filter := CatalogFilter{ExactTagNodeIDs: []string{"00000000-0000-4000-8000-000000000201"}, TagBranchNodeIDs: []string{"00000000-0000-4000-8000-000000000202"}}
 	sql := catalogTagMatchCTE(filter, 1, 2, 22, 23)
 	for _, fragment := range []string{
-		"WITH ORDINALITY", "tag_filter_branch_nodes", "active_taxonomy_version_id", "active_user_tag_revision_id",
-		"user_tag_revision_members", "HAVING count(DISTINCT ordinal)", "taxonomy_version_nodes",
+		"WITH ORDINALITY", "carlina.active_tags AS below", "carlina.photo_tags AS tag", "HAVING count(DISTINCT ordinal)",
 	} {
 		if !strings.Contains(sql, fragment) {
 			t.Errorf("tag CTE missing %q", fragment)
 		}
 	}
-	if strings.Contains(sql, "user_tag_revisions AS") || strings.Contains(sql, "user_tag_revisions\n") {
-		t.Fatal("tag CTE may not scan immutable history")
+	if strings.Contains(sql, "user_tag") {
+		t.Fatal("tag CTE may not read what the table is made from")
 	}
 	if catalogTagMatchCTE(CatalogFilter{}, 1, 2, 3, 4) != "" || catalogTagMatchJoin(CatalogFilter{}, "asset.asset_id", "revision.revision_id", "asset.library_id") != "" {
 		t.Fatal("no-tag query acquired tag projection")

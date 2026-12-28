@@ -205,7 +205,7 @@ func TestAnalysisTagSelector9CompilesForViewportAndFilmstrip(t *testing.T) {
 		t.Fatalf("viewport AI=%v", err)
 	}
 	ctes, joins, _, selectorArgs, err := compileViewportSelector(normalized)
-	if err != nil || !strings.Contains(ctes, "tag.source='model'") || !strings.Contains(joins, "analysis_tag_match") || len(selectorArgs) != len(args)-9 {
+	if err != nil || !strings.Contains(ctes, "tag.origin='ai'") || !strings.Contains(joins, "analysis_tag_match") || len(selectorArgs) != len(args)-9 {
 		t.Fatalf("shared AI=%v", err)
 	}
 	scope.UserID = ""

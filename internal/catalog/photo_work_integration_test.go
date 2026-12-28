@@ -161,6 +161,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	if after := read(); !reflect.DeepEqual(after, before) {
 		t.Errorf("after the file changed:\n%+v\nbefore:\n%+v", after, before)
 	}
+	testsupport.CheckPhotoTags(t, pool)
 	// The next change continues the same history.
 	must(tagged.ApplyUserTags(ctx, tags.Actor(person), tags.UserTagInput{
 		AssetID: photo.AssetID, RevisionID: photo.RevisionID, ExpectedGeneration: 1, ExpectedTaxonomyGeneration: taxonomy.Generation,

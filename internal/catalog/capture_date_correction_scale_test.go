@@ -765,6 +765,7 @@ func seedCatalogTagScaleProjection(t *testing.T, ctx context.Context, pool *pgxp
 		`INSERT INTO carlina.user_tag_revisions(user_tag_revision_id,asset_id,observed_revision_id,library_id,generation,operation,taxonomy_version_id,taxonomy_generation,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) SELECT user_tag_revision_id,asset_id,revision_id,'` + libraryID + `'::uuid,1,'set','` + versionID + `'::uuid,` + fmt.Sprintf("%d", generation) + `,'` + userID + `'::uuid,'` + sessionID + `'::uuid,'catalog-tag-scale','catalog-tag-scale-' || asset_id,lpad(md5(asset_id::text),64,'0') FROM catalog_tag_scale_rows`,
 		`UPDATE carlina.user_tag_states state SET generation=1,head_user_tag_revision_id=rows.user_tag_revision_id,active_user_tag_revision_id=rows.user_tag_revision_id FROM catalog_tag_scale_rows rows WHERE state.asset_id=rows.asset_id`,
 		`UPDATE carlina.catalog_tag_projection_library_states SET generation=1 WHERE library_id='` + libraryID + `'::uuid`,
+		`INSERT INTO carlina.photo_tags(asset_id,tag_id,origin) SELECT asset_id,tag_id,origin FROM carlina.photo_tags_now`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed catalog tag scale projection: %v", err)

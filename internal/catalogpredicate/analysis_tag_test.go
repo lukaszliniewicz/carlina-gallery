@@ -100,7 +100,7 @@ func TestAnalysisTagSQLBindsAfterExistingDynamicSuffix(t *testing.T) {
 	if !ok || patterns[0] != `%100\%\_done%` {
 		t.Fatalf("text suffix changed: %#v", compiled.DynamicArguments)
 	}
-	for _, fragment := range []string{"unnest($8::text[])", "unnest($9::text[])", "taxonomy.active_taxonomy_version_id", "ARRAY[scope.library_id],NULL::uuid,NULL::text,scope.node_ids", "tag.source='model'", "count(DISTINCT ordinal)=cardinality($8::text[])+cardinality($9::text[])"} {
+	for _, fragment := range []string{"unnest($8::text[])", "unnest($9::text[])", "carlina.photo_tags AS tag", "tag.origin='ai'", "count(DISTINCT ordinal)=cardinality($8::text[])+cardinality($9::text[])"} {
 		if !strings.Contains(compiled.AnalysisTagCTE, fragment) {
 			t.Errorf("missing %s", fragment)
 		}

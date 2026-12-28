@@ -2,8 +2,7 @@ package catalogpredicate
 
 import "fmt"
 
-// analysisTagCTE expands requested current branches before selecting model
-// candidates through the same effective relation as ordinary asset details.
+// analysisTagCTE finds the photos with the given tags of AI services.
 func analysisTagCTE(userArgument, libraryArgument, exactArgument, branchArgument int) string {
 	return fmt.Sprintf(`
 analysis_tag_filter_scope AS MATERIALIZED (
@@ -21,47 +20,20 @@ analysis_tag_filter_predicates AS MATERIALIZED (
 	SELECT node_id::uuid, 'branch'::text, ordinal+cardinality($%[3]d::text[])
 	FROM unnest($%[4]d::text[]) WITH ORDINALITY AS branch_node(node_id,ordinal)
 ),
-analysis_tag_current_taxonomy AS MATERIALIZED (
-	SELECT state.library_id,state.active_taxonomy_version_id
-	FROM carlina.taxonomy_states AS state
-	JOIN analysis_tag_filter_scope AS scope ON scope.library_id=state.library_id
-),
-analysis_tag_branch_nodes AS (
-	SELECT taxonomy.library_id,predicate.ordinal,node.node_id
-	FROM analysis_tag_current_taxonomy AS taxonomy
-	JOIN analysis_tag_filter_predicates AS predicate ON predicate.match_kind='branch'
-	JOIN carlina.taxonomy_version_nodes AS node
-	  ON node.taxonomy_version_id=taxonomy.active_taxonomy_version_id
-	 AND node.library_id=taxonomy.library_id AND node.node_id=predicate.node_id
-	UNION ALL
-	SELECT branch.library_id,branch.ordinal,child.node_id
-	FROM analysis_tag_branch_nodes AS branch
-	JOIN analysis_tag_current_taxonomy AS taxonomy ON taxonomy.library_id=branch.library_id
-	JOIN carlina.taxonomy_version_nodes AS child
-	  ON child.taxonomy_version_id=taxonomy.active_taxonomy_version_id
-	 AND child.library_id=branch.library_id AND child.parent_node_id=branch.node_id
-),
-analysis_tag_filter_nodes AS MATERIALIZED (
-	SELECT taxonomy.library_id,predicate.ordinal,node.node_id
-	FROM analysis_tag_current_taxonomy AS taxonomy
-	JOIN analysis_tag_filter_predicates AS predicate ON predicate.match_kind='exact'
-	JOIN carlina.taxonomy_version_nodes AS node
-	  ON node.taxonomy_version_id=taxonomy.active_taxonomy_version_id
-	 AND node.library_id=taxonomy.library_id AND node.node_id=predicate.node_id
+analysis_tag_filter_tags AS MATERIALIZED (
+	SELECT predicate.ordinal, predicate.node_id AS tag_id
+	FROM analysis_tag_filter_predicates AS predicate
 	UNION
-	SELECT library_id,ordinal,node_id FROM analysis_tag_branch_nodes
-),
-analysis_tag_node_sets AS MATERIALIZED (
-	SELECT library_id,array_agg(DISTINCT node_id) AS node_ids
-	FROM analysis_tag_filter_nodes GROUP BY library_id
+	SELECT predicate.ordinal, below.node_id
+	FROM analysis_tag_filter_predicates AS predicate
+	JOIN carlina.active_tags AS below ON predicate.match_kind='branch' AND predicate.node_id=ANY(below.ancestors)
 ),
 analysis_tag_predicate_matches AS (
-	SELECT tag.asset_id,tag.revision_id,tag.library_id,node.ordinal
-	FROM analysis_tag_node_sets AS scope
-	CROSS JOIN LATERAL carlina.gallery_effective_analysis_tags(
-		$%[1]d::uuid,ARRAY[scope.library_id],NULL::uuid,NULL::text,scope.node_ids) AS tag
-	JOIN analysis_tag_filter_nodes AS node ON node.library_id=tag.library_id AND node.node_id=tag.node_id
-	WHERE tag.source='model'
+	SELECT tag.asset_id,asset.current_revision_id AS revision_id,asset.library_id,wanted.ordinal
+	FROM analysis_tag_filter_tags AS wanted
+	JOIN carlina.photo_tags AS tag ON tag.tag_id=wanted.tag_id AND tag.origin='ai'
+	JOIN carlina.assets AS asset ON asset.asset_id=tag.asset_id
+	JOIN analysis_tag_filter_scope AS scope ON scope.library_id=asset.library_id
 ),
 current_analysis_tag_matches AS MATERIALIZED (
 	SELECT asset_id,revision_id,library_id FROM analysis_tag_predicate_matches

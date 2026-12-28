@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 )
 
 const materializationAdvisorySeed int64 = 0x4361726c4d6174
@@ -643,6 +644,9 @@ func activateCachedMaterializationReplay(ctx context.Context, transaction pgx.Tx
 	}
 	if err := locationauthority.Refresh(
 		ctx, transaction, materialization.AssetID, materialization.LibraryID, materialization.RevisionID); err != nil {
+		return err
+	}
+	if err := phototags.Refresh(ctx, transaction, []string{materialization.AssetID}); err != nil {
 		return err
 	}
 	if _, err := transaction.Exec(ctx, `

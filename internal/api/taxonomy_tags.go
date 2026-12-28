@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -19,6 +20,7 @@ const (
 	maximumTaxonomyBodyBytes = 4096
 	maximumUserTagsBodyBytes = 4096
 	maximumUserTagNodes      = 64
+	maximumKeywordSearch     = 100
 )
 
 func registerTaxonomyTagRoutes(mux *http.ServeMux, dependencies Dependencies) {
@@ -42,6 +44,29 @@ func registerTaxonomyTagRoutes(mux *http.ServeMux, dependencies Dependencies) {
 			return
 		}
 		writeJSON(writer, http.StatusOK, status)
+	})
+
+	mux.HandleFunc("GET /api/v1/libraries/{libraryID}/keywords", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		search := request.URL.Query().Get("search")
+		if request.ContentLength != 0 || utf8.RuneCountInString(search) > maximumKeywordSearch {
+			writeTaxonomyInputError(writer, request)
+			return
+		}
+		if dependencies.Tags == nil {
+			writeError(writer, request, http.StatusServiceUnavailable, "taxonomy_unavailable", "taxonomy is not configured")
+			return
+		}
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok {
+			return
+		}
+		page, err := dependencies.Tags.FileKeywords(request.Context(), taxonomyTagActor(session, request), request.PathValue("libraryID"), search)
+		if err != nil {
+			writeTaxonomyServiceError(writer, request, dependencies, "read keywords of files", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, page)
 	})
 
 	mux.HandleFunc("POST /api/v1/libraries/{libraryID}/taxonomy/commands", func(writer http.ResponseWriter, request *http.Request) {

@@ -3,16 +3,19 @@
 package source
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // Somebody undoes an edit, so the file has a content that the gallery knows. It
-// is not read again. The photo keeps the place that a person gave it.
+// is not read again. The photo keeps the place that a person gave it, and the
+// keywords of that content are back.
 func TestAPhotoKeepsItsPlaceWhenAnEditIsUndone(t *testing.T) {
 	ctx := t.Context()
 	photo := openFolderPhoto(t)
@@ -45,11 +48,38 @@ func TestAPhotoKeepsItsPlaceWhenAnEditIsUndone(t *testing.T) {
 		return shown
 	}
 
-	edited := gallery.ReplaceOriginal(t, first.AssetID, original("b"))
 	if err := pgx.BeginFunc(ctx, photo.pool, func(tx pgx.Tx) error {
-		return locationauthority.PublishEXIFFact(ctx, tx, edited.AssetID, gallery.LibraryID, edited.RevisionID, "exif-location-v1", nil)
+		if _, err := tx.Exec(ctx, `
+			WITH keyword AS (
+				INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors)
+				VALUES (gen_random_uuid(), $1::uuid, '{Lake}', '{}') RETURNING keyword_id
+			)
+			INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id)
+			SELECT $2::uuid, keyword_id, $1::uuid FROM keyword`, gallery.LibraryID, first.RevisionID); err != nil {
+			return err
+		}
+		return phototags.Refresh(ctx, tx, []string{first.AssetID})
 	}); err != nil {
 		t.Fatal(err)
+	}
+	tagged := func() (count int) {
+		t.Helper()
+		if err := photo.pool.QueryRow(ctx, `SELECT count(*) FROM carlina.photo_tags WHERE asset_id = $1::uuid`, first.AssetID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	edited := gallery.ReplaceOriginal(t, first.AssetID, original("b"))
+	if err := pgx.BeginFunc(ctx, photo.pool, func(tx pgx.Tx) error {
+		return errors.Join(
+			locationauthority.PublishEXIFFact(ctx, tx, edited.AssetID, gallery.LibraryID, edited.RevisionID, "exif-location-v1", nil),
+			phototags.Refresh(ctx, tx, []string{edited.AssetID}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count := tagged(); count != 0 {
+		t.Fatalf("the edited photo has %d keywords of the file before", count)
 	}
 	if !onTheMap() {
 		t.Fatal("the edited photo has lost its place")
@@ -66,5 +96,8 @@ func TestAPhotoKeepsItsPlaceWhenAnEditIsUndone(t *testing.T) {
 	}
 	if !onTheMap() {
 		t.Error("the photo has lost its place after the edit was undone")
+	}
+	if count := tagged(); count != 1 {
+		t.Errorf("the photo has %d keywords after the edit was undone, want 1", count)
 	}
 }

@@ -429,6 +429,9 @@ func readStatus(ctx context.Context, tx pgx.Tx, a assetRow) (PreferenceStatus, e
 	var h sql.NullString
 	var f sql.NullBool
 	var r sql.NullInt16
+	if e := tx.QueryRow(ctx, `SELECT (SELECT rating FROM carlina.photo_file_ratings WHERE asset_id=$1::uuid)`, a.assetID).Scan(&s.FileRating); e != nil {
+		return s, e
+	}
 	e := tx.QueryRow(ctx, `SELECT generation,head_library_asset_preference_revision_id::text,favorite,rating FROM carlina.library_asset_preference_states WHERE asset_id=$1::uuid`, a.assetID).Scan(&s.Generation, &h, &f, &r)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return s, nil

@@ -114,13 +114,16 @@ func (f *previewFixture) photo(t *testing.T) testsupport.Photo {
 // unseenPhoto adds a photo with a file that nobody has looked at.
 func (f *previewFixture) unseenPhoto(t *testing.T) testsupport.Photo {
 	t.Helper()
+	return f.AddPhoto(t, f.original(t))
+}
+
+// original writes a file into the store.
+func (f *previewFixture) original(t *testing.T) testsupport.Original {
+	t.Helper()
 	f.photos++
 	name := fmt.Sprintf("photo-%d.jpg", f.photos)
 	content := []byte("the original of " + name)
 	digest := sha256.Sum256(content)
-	photo := f.AddPhoto(t, testsupport.Original{
-		ObjectKey: "originals/" + name, SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(content)), Width: 3, Height: 2,
-	})
 	path := filepath.Join(f.root, "originals", name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
@@ -128,7 +131,9 @@ func (f *previewFixture) unseenPhoto(t *testing.T) testsupport.Photo {
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return photo
+	return testsupport.Original{
+		ObjectKey: "originals/" + name, SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(content)), Width: 3, Height: 2,
+	}
 }
 
 // upload adds a photo that nobody has read yet.

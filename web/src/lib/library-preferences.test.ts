@@ -32,6 +32,8 @@ describe('library preference client contract', () => {
   it('accepts the absent-generation projection with editable status and rejects private additions', () => {
     expect(isLibraryPreferenceStatus(status(), assetID)).toBe(true);
     expect(isLibraryPreferenceStatus({ ...status(), private_path: '/not-safe' }, assetID)).toBe(false);
+    for (const stars of [-1, 1, 5]) expect(isLibraryPreferenceStatus({ ...status(), file_rating: stars }, assetID)).toBe(true);
+    for (const stars of [0, 6, null]) expect(isLibraryPreferenceStatus({ ...status(), file_rating: stars }, assetID)).toBe(false);
     expect(isLibraryPreferenceStatus({ ...status(), preference_revision_id: preferenceRevisionID }, assetID)).toBe(false);
     expect(isLibraryPreferenceStatus({ ...status(), editable: 'yes' }, assetID)).toBe(false);
     expect(isLibraryPreferenceStatus({

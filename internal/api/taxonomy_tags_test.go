@@ -215,6 +215,10 @@ type stubTagsService struct {
 	userTagInput       tags.UserTagInput
 }
 
+func (*stubTagsService) FileKeywords(_ context.Context, _ tags.Actor, _, search string) (tags.FileKeywordPage, error) {
+	return tags.FileKeywordPage{Keywords: []tags.FileKeyword{{NodeID: "id", Label: search, Path: []string{"Places", search}}}}, nil
+}
+
 func (service *stubTagsService) TaxonomyStatus(_ context.Context, actor tags.Actor, _ string) (tags.TaxonomyStatus, error) {
 	service.taxonomyCalls++
 	service.taxonomyActor = actor
@@ -237,4 +241,22 @@ func (service *stubTagsService) ApplyUserTags(_ context.Context, actor tags.Acto
 	service.userTagApplyCalls++
 	service.userTagActor, service.userTagInput = actor, input
 	return service.userTagApply, service.userTagApplyErr
+}
+
+func TestFileKeywordsAreSearchedInOneLibrary(t *testing.T) {
+	t.Parallel()
+	handler := New(Dependencies{
+		Config: config.Config{}, Identity: authenticatedStub(identity.SystemRoleUser), Tags: &stubTagsService{},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/libraries/library/keywords?search=Berlin", "", false))
+	if want := `{"keywords":[{"node_id":"id","label":"Berlin","path":["Places","Berlin"]}],"more":false}`; response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+		t.Errorf("keywords = %d %s, want %s", response.Code, response.Body, want)
+	}
+	tooLong := httptest.NewRecorder()
+	handler.ServeHTTP(tooLong, authenticatedRequest(http.MethodGet, "/api/v1/libraries/library/keywords?search="+strings.Repeat("x", 101), "", false))
+	if tooLong.Code != http.StatusBadRequest {
+		t.Errorf("long search = %d", tooLong.Code)
+	}
 }
