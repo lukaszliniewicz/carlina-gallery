@@ -180,12 +180,19 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Ac
 }
 
 // TopUp adds photos to a queue that is nearly empty. It reports whether there was
-// nothing to add.
+// nothing to add. What somebody has decided about people is worked through also while
+// the search is off.
 func (repository *Repository) TopUp(ctx context.Context) (complete bool, err error) {
 	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		chosen, err := lockSettings(ctx, transaction)
-		if complete = !chosen.Enabled; err != nil || complete {
+		if err != nil {
 			return err
+		}
+		if err := people.Resume(ctx, transaction); err != nil {
+			return err
+		}
+		if complete = !chosen.Enabled; complete {
+			return nil
 		}
 		var assetIDs []string
 		if assetIDs, complete, err = backlog.Next(ctx, transaction, media.FaceDetector, chosen.models()); err != nil {

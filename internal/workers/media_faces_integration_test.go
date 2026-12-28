@@ -623,6 +623,28 @@ func TestAJobSortsNewFaces(t *testing.T) {
 	}
 }
 
+// Even if nothing new comes, whoever waits is looked at in the end. What somebody has
+// decided needs that also while the search is switched off.
+func TestAFailedJobForPeopleStartsAgain(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.upload(t)
+	f.runAll(t)
+	f.switchOn(t, false)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET waiting_since = now()`)
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.jobs (queue, kind, idempotency_key, payload, state, finished_at)
+		VALUES ('media', 'media.people', 'people:' || $1::text, jsonb_build_object('library_id', $1::text), 'dead', now())`, f.LibraryID)
+	for _, wanted := range []int{2, 0} { // the first time, it has only just failed
+		f.maintain(t)
+		f.runAll(t)
+		if waiting := f.number(t, `SELECT count(*) FROM carlina.people WHERE waiting_since IS NOT NULL`); waiting != wanted {
+			t.Errorf("%d faces are waiting, want %d", waiting, wanted)
+		}
+		testsupport.Exec(t, f.pool, `UPDATE carlina.jobs SET finished_at = finished_at - interval '11 minutes' WHERE state = 'dead'`)
+	}
+}
+
 // What somebody has said about a face holds for whatever is found in its place: by a
 // better detector, or in a file that another program has written again.
 func TestAFaceInTheSamePlaceIsTheSamePerson(t *testing.T) {
