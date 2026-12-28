@@ -580,10 +580,15 @@ func (p *Processor) giveUpNextcloudMutationOnce(ctx context.Context, job jobs.Jo
 	return tx.Commit(ctx)
 }
 
+// LookAgainSQL is what somebody writes as the listed_etag of a folder that has to be
+// listed again. No folder has such an ETag. A listing that began before that sees that
+// it is another value than at its beginning, so it does not count.
+const LookAgainSQL = `('again ' || gen_random_uuid())`
+
 func hideUntilNextScan(ctx context.Context, tx pgx.Tx, mutationID, assetID string) error {
 	for _, statement := range []string{
 		`UPDATE carlina.source_objects AS object SET state='missing',missing_at=clock_timestamp(),updated_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND object.source_object_id=target.source_object_id`,
-		`UPDATE carlina.source_folders AS folder SET listed_etag=NULL FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
+		`UPDATE carlina.source_folders AS folder SET listed_etag=` + LookAgainSQL + ` FROM carlina.nextcloud_mutation_targets AS target JOIN carlina.source_objects AS object ON object.source_object_id=target.source_object_id WHERE target.mutation_id=$1::uuid AND folder.folder_id=object.folder_id`,
 		`UPDATE carlina.source_bindings AS binding SET next_scan_at=clock_timestamp() FROM carlina.nextcloud_mutation_targets AS target WHERE target.mutation_id=$1::uuid AND binding.source_binding_id=target.source_binding_id`,
 	} {
 		if _, err := tx.Exec(ctx, statement, mutationID); err != nil {
@@ -1010,6 +1015,11 @@ func (p *Processor) finishNextcloudRollback(ctx context.Context, tx pgx.Tx, i ex
 	if i.operation == Restore {
 		objectState = "trashed"
 		assetState = Trashed
+		// Perhaps the file is back all the same. A scan that has found it since then has
+		// left its folder open for the next one.
+		if _, err := tx.Exec(ctx, `UPDATE carlina.source_bindings SET next_scan_at=clock_timestamp() WHERE source_binding_id=$1::uuid`, bindingID); err != nil {
+			return err
+		}
 	}
 	// A scan can have found another file in the place of a photo that was to be
 	// trashed. Then its own file is gone from there.

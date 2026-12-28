@@ -66,7 +66,7 @@ func TestWhoMayDoWhatWithASource(t *testing.T) {
 			}
 		}
 		sources, err := g.sources.ListBindings(t.Context(), person.session)
-		if err != nil || (len(sources) == 1) != person.sees || (person.sees && sources[0].ID != g.server) {
+		if err != nil || (person.sees && (len(sources) != 1 || sources[0].ID != g.server)) || (!person.sees && len(sources) > 0) {
 			t.Errorf("%+v sees the sources %+v, %v", person, sources, err)
 		}
 		files, err := g.sources.ListObjects(t.Context(), person.session, g.server, 10)

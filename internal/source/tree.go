@@ -118,6 +118,17 @@ func (result *listing) leaveOut(reason, name, path string) {
 	result.unread[path] = true
 }
 
+// hides is true for what is there but cannot be used, and for what is in such a folder.
+func (result *listing) hides(path string) bool {
+	for path != "" {
+		if result.unread[path] {
+			return true
+		}
+		path = path[:max(0, strings.LastIndex(path, "/"))]
+	}
+	return false
+}
+
 func (result *listing) addFile(file found, mediaType string) {
 	descriptor, err := imageformat.Resolve(file.Name, mediaType)
 	switch {

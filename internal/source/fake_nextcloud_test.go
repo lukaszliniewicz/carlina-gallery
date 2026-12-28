@@ -25,6 +25,8 @@ type FakeNextcloud struct {
 	Fault func(request, path string) error
 	// LeaveOut, if set, says what is missing in a listing, although it is there.
 	LeaveOut func(path string) bool
+	// Unreadable, if set, says what is in a listing without what one has to know.
+	Unreadable func(path string) bool
 	// KeepETags is a server that does not notice changes.
 	KeepETags bool
 
@@ -225,7 +227,9 @@ func (cloud *FakeNextcloud) ListDAVDirectory(_ context.Context, _, _ string, _ [
 	entries := []nextcloud.DAVEntry{cloud.entry(directory, folder)}
 	for _, name := range slices.Sorted(maps.Keys(cloud.files)) {
 		if name != "/" && path.Dir(name) == directory && (cloud.LeaveOut == nil || !cloud.LeaveOut(name)) {
-			entries = append(entries, cloud.entry(name, cloud.files[name]))
+			entry := cloud.entry(name, cloud.files[name])
+			entry.Unreadable = cloud.Unreadable != nil && cloud.Unreadable(name)
+			entries = append(entries, entry)
 		}
 	}
 	return entries, nil

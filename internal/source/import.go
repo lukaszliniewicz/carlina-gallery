@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 // ImportJobKind is the kind of the jobs in the source queue that fetch a photo
@@ -411,7 +412,7 @@ func (repository *Repository) endImport(ctx context.Context, lease jobs.Lease, e
 				SET failed_etag = $4, failure = $2, failed_at = clock_timestamp()
 				WHERE source_object_id = $1::uuid AND version = $3 AND COALESCE(etag, '') = $4 RETURNING folder_id
 			), folder AS (
-				UPDATE carlina.source_folders AS folder SET listed_etag = NULL
+				UPDATE carlina.source_folders AS folder SET listed_etag = `+sourcemutation.LookAgainSQL+`
 				FROM file WHERE folder.folder_id = file.folder_id AND $5
 			)
 			UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp()

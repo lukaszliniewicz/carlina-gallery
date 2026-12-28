@@ -19,8 +19,9 @@ import (
 type folder struct {
 	files   []nextcloud.DAVEntry
 	changes int
-	// listing, if set, is called while the folder is listed.
-	listing func()
+	// listing, if set, is called while the folder is listed, and after when the answer
+	// is known.
+	listing, after func()
 }
 
 func (folder *folder) StatDAVDirectory(context.Context, string, string, []byte, string) (nextcloud.DAVEntry, error) {
@@ -33,7 +34,12 @@ func (folder *folder) ListDAVDirectory(ctx context.Context, _, _ string, _ []byt
 		folder.listing = nil
 	}
 	self, err := folder.StatDAVDirectory(ctx, "", "", nil, "")
-	return append([]nextcloud.DAVEntry{self}, folder.files...), err
+	answer := append([]nextcloud.DAVEntry{self}, folder.files...)
+	if folder.after != nil {
+		folder.after()
+		folder.after = nil
+	}
+	return answer, err
 }
 
 func (*folder) OpenDAVFile(context.Context, string, string, []byte, nextcloud.DAVFileRequest) (nextcloud.DAVFileResponse, error) {
@@ -175,14 +181,29 @@ func TestARestoreDoesNotHideANewerFileForGood(t *testing.T) {
 }
 
 // The photo is given up while a scan reads the folder. What it reads can be from
-// before the photo went to the trash, so only the next scan counts.
+// before the photo went to the trash, so only the next listing counts.
 func TestAListingFromBeforeProvesNothing(t *testing.T) {
-	photo := openScannedPhoto(t)
-	found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
-	photo.scan(t, found)
-	photo.folder.listing = func() { photo.GiveUpRestore(t.Context(), t) }
-	photo.scan(t, found)
-	photo.assert(t, "a scan from before", "trashed active trashed /Photos/a.jpg 11 rolled_back")
-	photo.scan(t, found)
-	photo.assert(t, "the next scan", "active active active /Photos/lake.jpg 12 found")
+	for name, test := range map[string]struct {
+		left bool
+		want string
+	}{
+		"the file is there":  {false, "active active active /Photos/lake.jpg 12 found"},
+		"the file was there": {true, "trashed active trashed /Photos/a.jpg 11 rolled_back"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			photo := openScannedPhoto(t)
+			found := file("remote-file-17", "/Photos/lake.jpg", "lake.jpg", 12)
+			photo.scan(t, found)
+			photo.folder.listing = func() { photo.GiveUpRestore(t.Context(), t) }
+			photo.folder.after = func() {
+				if test.left {
+					photo.folder.files = nil
+				}
+			}
+			photo.scan(t, found)
+			photo.assert(t, "the scan", test.want)
+			photo.scanAgain(t)
+			photo.assert(t, "the next scan", test.want)
+		})
+	}
 }

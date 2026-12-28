@@ -40,14 +40,17 @@ type knownFile struct {
 	Active      bool
 	// Ours is false while the photo is in the trash of the gallery or on its way.
 	// Then only the gallery decides about it.
-	Ours        bool
+	Ours bool
+	// TrashedAt is set if the photo is in the trash, and not on its way.
+	TrashedAt   *time.Time
 	AbsentSince *time.Time
 	Handled     bool
 }
 
 const knownFileColumns = `file.source_object_id::text, file.external_id, file.path, COALESCE(file.etag, ''),
 	COALESCE(file.media_type, ''), COALESCE(file.content_length, 0), file.modified_at, COALESCE(file.permissions, ''),
-	file.state = 'active', file.mutation_state = 'active', file.absent_since, file.handled_version IS NOT DISTINCT FROM file.version`
+	file.state = 'active', file.mutation_state = 'active',
+	CASE WHEN file.mutation_state = 'trashed' THEN file.updated_at END, file.absent_since, file.handled_version IS NOT DISTINCT FROM file.version`
 
 func (known knownFile) is(file found) bool {
 	return known.Active && known.Ours && known.AbsentSince == nil && known.Path == file.Path && known.ETag == file.ETag &&
@@ -78,14 +81,16 @@ type contents struct {
 	skipped skippedList
 	// listed: the folder has been compared at its present ETag.
 	listed bool
-	readAt time.Time
+	// listedETag is empty if it has not been compared since something was missing.
+	listedETag string
+	readAt     time.Time
 }
 
 func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error) {
 	known := contents{files: make(map[string]knownFile), folders: make(map[string]knownFolder)}
 	err := scan.connection.QueryRow(ctx, `
-		SELECT skipped, listed_etag IS NOT DISTINCT FROM etag, clock_timestamp()
-		FROM carlina.source_folders WHERE folder_id = $1::uuid`, folder.ID).Scan(&known.skipped, &known.listed, &known.readAt)
+		SELECT skipped, listed_etag IS NOT DISTINCT FROM etag, COALESCE(listed_etag, ''), clock_timestamp()
+		FROM carlina.source_folders WHERE folder_id = $1::uuid`, folder.ID).Scan(&known.skipped, &known.listed, &known.listedETag, &known.readAt)
 	if err != nil {
 		return contents{}, fmt.Errorf("read what is known of a folder: %w", err)
 	}
@@ -127,7 +132,8 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 //
 // An answer of Nextcloud can leave out something that is there. So a folder in
 // which something is missing for the first time does not count as compared, and
-// the next scan lists it again.
+// the next scan lists it again. The same goes for a folder with the file of a photo
+// that the gallery is just moving to the trash or back.
 func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (held bool, err error) {
 	known, err := scan.known(ctx, folder)
 	if err != nil {
@@ -144,7 +150,7 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		return false, scan.leave(ctx, folder, skippedAway)
 	}
 
-	changed := make([]found, 0)
+	changed, moving := make([]found, 0), false
 	listed := make(map[string]bool, len(listing.files))
 	for _, file := range listing.files {
 		listed[file.ExternalID] = true
@@ -154,8 +160,8 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	}
 	for files := range slices.Chunk(changed, scanWrites) {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
-			some, err := scan.writeFiles(ctx, tx, folder, files, listed, known.readAt, last)
-			held = held || some
+			someHeld, someMoving, err := scan.writeFiles(ctx, tx, folder, files, listed, known.readAt, last)
+			held, moving = held || someHeld, moving || someMoving
 			return err
 		}); err != nil {
 			return false, fmt.Errorf("record files: %w", err)
@@ -179,11 +185,11 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 
-	var gone, goneFolders []string
+	var gone, goneFolders, thereFolders []string
 	missed := false // for the first time
 	for _, id := range slices.Sorted(maps.Keys(known.files)) {
 		file := known.files[id]
-		if !file.Active || !file.Ours || listed[id] || listing.unread[file.Path] {
+		if !file.Active || !file.Ours || listed[id] || listing.hides(file.Path) {
 			continue
 		}
 		if file.AbsentSince == nil {
@@ -193,7 +199,13 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	}
 	for _, id := range slices.Sorted(maps.Keys(known.folders)) {
 		inside := known.folders[id]
-		if _, there := ids[id]; there || listing.unread[inside.Path] {
+		if _, there := ids[id]; there {
+			continue
+		}
+		if listing.unread[inside.Path] {
+			if inside.AbsentSince != nil {
+				thereFolders = append(thereFolders, inside.ID)
+			}
 			continue
 		}
 		if inside.External && !folder.External && !places[inside.Path] {
@@ -218,10 +230,10 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 
-	again := held || missed
+	again := held || missed || moving
 	// At the end, a file that is still held back waits for the next scan too.
 	scan.again = scan.again || missed || (held && last)
-	if !known.listed || again || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
+	if !known.listed || again || len(listing.unread) > 0 || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
 		scan.source.Kind != "local_readonly" {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
@@ -229,13 +241,17 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 				WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid AND absent_since IS NULL`, goneFolders, folder.ID); err != nil {
 				return err
 			}
+			if err := scan.keepUnread(ctx, tx, folder, listing, thereFolders); err != nil {
+				return err
+			}
 			// The ETag of the listing counts, not the one that was reported before:
-			// something can have happened in between.
+			// something can have happened in between. If somebody has asked for another
+			// look since then, this one does not count.
 			_, err := tx.Exec(ctx, `
 				UPDATE carlina.source_folders
-				SET etag = $2, listed_etag = CASE WHEN $3 THEN NULL ELSE $2 END,
-					tried_at = CASE WHEN $3 THEN clock_timestamp() ELSE tried_at END, skipped = $4
-				WHERE folder_id = $1::uuid`, folder.ID, listing.folder.ETag, again, listing.skipped)
+				SET etag = $2, tried_at = CASE WHEN $3 THEN clock_timestamp() ELSE tried_at END, skipped = $4,
+					listed_etag = CASE WHEN $3 THEN NULL WHEN COALESCE(listed_etag, '') <> $5 THEN listed_etag ELSE $2 END
+				WHERE folder_id = $1::uuid`, folder.ID, listing.folder.ETag, again, listing.skipped, known.listedETag)
 			return err
 		}); err != nil {
 			return false, fmt.Errorf("record that a folder was compared: %w", err)
@@ -247,6 +263,28 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 	return held, nil
+}
+
+// keepUnread notes that something is there, although it cannot be used at the moment.
+// So it is not missing any more. An uploaded photo that no scan has found yet gets its
+// place in this folder, even if it is further below, until its own can be read.
+func (scan *scan) keepUnread(ctx context.Context, tx pgx.Tx, folder scanFolder, listing listing, folders []string) error {
+	if len(listing.unread) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE carlina.source_folders SET absent_since = NULL
+		WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid`, folders, folder.ID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE carlina.source_objects AS file SET folder_id = $2::uuid, absent_since = NULL
+		WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active'
+		  AND (file.absent_since IS NOT NULL OR file.folder_id IS NULL) AND (file.folder_id = $2::uuid OR file.folder_id IS NULL)
+		  AND EXISTS (SELECT FROM unnest($3::text[]) AS unread(path)
+			WHERE file.path = unread.path OR starts_with(file.path, unread.path || '/'))`,
+		scan.sourceID, folder.ID, slices.Sorted(maps.Keys(listing.unread)))
+	return err
 }
 
 // newlyAbsent is true for what no complete scan has missed before.
@@ -331,14 +369,14 @@ func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder
 //     many programs save by writing another file;
 //   - a new photo.
 func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, files []found, listed map[string]bool,
-	listedAt time.Time, last bool) (held bool, err error) {
+	listedAt time.Time, last bool) (held, moving bool, err error) {
 	var identities, paths []string
 	for _, file := range files {
 		identities, paths = append(identities, file.ExternalID), append(paths, file.Path)
 	}
 	if scan.source.Kind != "local_readonly" {
 		if err := sourcemutation.ReturnFoundPhotos(ctx, tx, scan.source.GrantID, identities, listedAt); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	// A first scan begins with empty tables. A plan from then, or one that relies on
@@ -357,11 +395,11 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		) AS file
 		ORDER BY file.state = 'active' DESC, file.missing_at DESC, file.source_object_id`, pgx.QueryExecModeCacheDescribe, scan.sourceID, identities, paths)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	known, err := pgx.CollectRows(rows, pgx.RowToStructByPos[knownFile])
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	byIdentity, byPath := make(map[string]knownFile, len(known)), make(map[string][]knownFile)
 	for _, file := range known {
@@ -400,13 +438,15 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 			created = append(created, file)
 		case photo.Ours:
 			updated, updatedIDs = append(updated, file), append(updatedIDs, photo.ID)
+		case photo.TrashedAt == nil || !photo.TrashedAt.Before(listedAt):
+			moving = true // so this can be the file from before that
 		}
 	}
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE carlina.source_objects SET absent_since = clock_timestamp()
 		WHERE source_object_id = ANY($1::uuid[]) AND absent_since IS NULL`, displaced); err != nil {
-		return false, err
+		return false, false, err
 	}
 	values := columnsOf(updated)
 	if _, err := tx.Exec(ctx, `
@@ -421,14 +461,14 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::timestamptz[], $11::text[])
 			AS found(id, external_id, kind, path, name, etag, media_type, bytes, modified_at, permissions)
 		WHERE file.source_object_id = found.id`, append([]any{folder.ID, updatedIDs}, values...)...); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = ANY($1::uuid[])`, unchangedIDs); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := followRenames(ctx, tx, updatedIDs); err != nil {
-		return false, err
+		return false, false, err
 	}
 	rows, err = tx.Query(ctx, `
 		INSERT INTO carlina.source_objects (
@@ -443,7 +483,7 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		RETURNING source_object_id::text, path`,
 		append([]any{scan.sourceID, scan.source.GrantID, scan.source.ConnectorID, scan.libraryID, folder.ID}, columnsOf(created)...)...)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	ids, stored := updatedIDs, make([]string, 0, len(updated)+len(created))
 	for _, file := range updated {
@@ -454,12 +494,12 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 		ids, stored = append(ids, id), append(stored, path)
 		return nil
 	}); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := scan.decide(ctx, tx, ids, stored); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return held, photos.RefreshFiles(ctx, tx, ids)
+	return held, moving, photos.RefreshFiles(ctx, tx, ids)
 }
 
 // columnsOf turns files into one array per column.

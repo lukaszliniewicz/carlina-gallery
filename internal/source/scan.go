@@ -38,6 +38,9 @@ const (
 // most. A test makes it smaller.
 var scanWrites = 1000
 
+// errScannedElsewhere means that another process looks through a source.
+var errScannedElsewhere = errors.New("another process is at it")
+
 // errScanOver ends a scan whose source was disconnected or changed meanwhile.
 // Whatever is still true about it is found out by the next one.
 var errScanOver = errors.New("the source has changed during the scan")
@@ -131,6 +134,8 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 			delete(retry, finished.sourceID)
 			if finished.err != nil {
 				retry[finished.sourceID] = time.Now().Add(scanRetry)
+			}
+			if finished.err != nil && !errors.Is(finished.err, errScannedElsewhere) {
 				fmt.Fprintf(errorOutput, "a scan failed: %v\n", finished.err) //nolint:errcheck
 			}
 		case <-time.After(poll):
@@ -174,7 +179,7 @@ func (coordinator *Coordinator) scanSource(ctx context.Context, sourceID string,
 		return ignoreEnd(ctx, fmt.Errorf("lock a source for a scan: %w", err))
 	}
 	if !alone {
-		return nil
+		return errScannedElsewhere
 	}
 	defer func() {
 		unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
