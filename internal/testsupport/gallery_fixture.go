@@ -378,7 +378,8 @@ func (gallery *Gallery) insertFolder(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO carlina.source_selection_policies (
 			policy_id, source_binding_id, version, name, default_action, case_mode, definition_digest, created_by
-		) VALUES ($1::uuid, $2::uuid, 1, 'Everything', 'include', 'sensitive', repeat('a', 64), $3::uuid)`,
+		) VALUES ($1::uuid, $2::uuid, 1, 'All folders', 'include', 'sensitive',
+			'e546332b72dbb9c048b90c8b99e22f228607fab3f96ac288c6925b69a80387ff', $3::uuid)`,
 		policyID, gallery.bindingID, gallery.UserID); err != nil {
 		return err
 	}

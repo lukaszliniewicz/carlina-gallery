@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -208,7 +209,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return len(outcomes), err
 		}, 1},
 		{"what programs have changed", 11000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			page, err := changelog.New(pool).Page(ctx, changelog.Actor{UserID: user}, "")
+			page, err := changelist.New(pool).Page(ctx, changelog.Actor{UserID: user}, "")
 			return len(page.Changes) + len(page.Changes[0].Names), err
 		}, 51},
 		{"photos of 60 files", 4000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {

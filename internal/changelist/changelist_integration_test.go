@@ -1,6 +1,6 @@
 //go:build integration
 
-package changelog_test
+package changelist_test
 
 import (
 	"encoding/json"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -28,7 +29,7 @@ func TestTheLogHasPagesAndForgets(t *testing.T) {
 	gallery := testsupport.NewGallery(t, pool, "photos")
 	program := changelog.Actor{UserID: gallery.UserID, ProgramID: gallery.ConnectProgram(t, gallery.UserID, "Claude").SessionID}
 	photo := gallery.AddPhoto(t, testsupport.Original{}).AssetID
-	log := changelog.New(pool)
+	log := changelist.New(pool)
 	for number := range 120 {
 		if err := pgx.BeginFunc(t.Context(), pool, func(transaction pgx.Tx) error {
 			return changelog.Write(t.Context(), transaction, program, changelog.Entry{

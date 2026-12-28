@@ -21,7 +21,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -117,7 +117,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	check(err)
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
 	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
-	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelog.New(pool),
+	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool),
 		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
 		Uploads: uploads, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1 << 20}}}), key
 }

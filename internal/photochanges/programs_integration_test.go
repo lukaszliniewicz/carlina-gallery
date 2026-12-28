@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -20,7 +21,7 @@ import (
 // undo takes back a change of a program, as the page does for its person.
 func (f *fixture) undo(id string) (photochanges.Result, error) {
 	f.Helper()
-	change, err := changelog.New(f.pool).Find(f.Context(), changelog.Actor{UserID: f.UserID}, id)
+	change, err := changelist.New(f.pool).Find(f.Context(), changelog.Actor{UserID: f.UserID}, id)
 	if err != nil {
 		return photochanges.Result{}, err
 	}
@@ -28,13 +29,13 @@ func (f *fixture) undo(id string) (photochanges.Result, error) {
 }
 
 // logged returns the only entry of the log with some ID.
-func (f *fixture) logged(id string) changelog.Change {
+func (f *fixture) logged(id string) changelist.Change {
 	f.Helper()
-	page, err := changelog.New(f.pool).Page(f.Context(), changelog.Actor{UserID: f.UserID}, "")
+	page, err := changelist.New(f.pool).Page(f.Context(), changelog.Actor{UserID: f.UserID}, "")
 	if err != nil {
 		f.Fatal(err)
 	}
-	index := slices.IndexFunc(page.Changes, func(change changelog.Change) bool { return change.ID == id })
+	index := slices.IndexFunc(page.Changes, func(change changelist.Change) bool { return change.ID == id })
 	if index < 0 {
 		f.Fatalf("%q is not in the log", id)
 	}
@@ -272,7 +273,7 @@ func TestAChangeAndItsEntryBelongTogether(t *testing.T) {
 	if _, err := f.try(program, `{"rating":5}`, ids...); !errors.Is(err, photochanges.ErrSignedOut) || entries() != "1" {
 		t.Errorf("without a key: %v, %s entries", err, entries())
 	}
-	half, err := changelog.New(f.pool).Find(t.Context(), changelog.Actor{UserID: f.UserID}, result.ID)
+	half, err := changelist.New(f.pool).Find(t.Context(), changelog.Actor{UserID: f.UserID}, result.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +288,7 @@ func TestAChangeAndItsEntryBelongTogether(t *testing.T) {
 	// The process ends after the first batch of an undo. Somebody goes on with the rest.
 	other := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Another"))
 	trashed := f.apply(other, `{"trash":true}`, ids...)
-	half, err = changelog.New(f.pool).Find(t.Context(), changelog.Actor{UserID: f.UserID}, trashed.ID)
+	half, err = changelist.New(f.pool).Find(t.Context(), changelog.Actor{UserID: f.UserID}, trashed.ID)
 	if err != nil || len(half.Undo) != 2 {
 		t.Fatalf("%d steps, %v", len(half.Undo), err)
 	}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -13,8 +14,9 @@ import (
 // ChangeLog knows what programs have changed. A person sees what their own programs
 // have done, also an administrator, and a program what it has done itself.
 type ChangeLog interface {
-	Page(ctx context.Context, actor changelog.Actor, before string) (changelog.Page, error)
+	Page(ctx context.Context, actor changelog.Actor, before string) (changelist.Page, error)
 	Find(ctx context.Context, actor changelog.Actor, id string) (changelog.Entry, error)
+	Done(ctx context.Context, entry changelog.Entry) error
 }
 
 func registerChangeRoutes(mux *routes, dependencies Dependencies) {
@@ -31,6 +33,10 @@ func registerChangeRoutes(mux *routes, dependencies Dependencies) {
 		change, err := dependencies.ChangeLog.Find(request.Context(), actor, request.PathValue("changeID"))
 		if err != nil {
 			writeListError(writer, request, dependencies, err)
+			return
+		}
+		if change.About == changelog.Setting {
+			takeSettingBack(writer, request, dependencies, session, change)
 			return
 		}
 		doInFull(writer, request, dependencies, session, func(ctx context.Context, who photochanges.Actor, report func(photochanges.Progress)) (photochanges.Result, error) {

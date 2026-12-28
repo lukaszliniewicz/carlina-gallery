@@ -17,7 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -108,7 +108,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var tagsService tags.Service
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
-	var changeLog *changelog.Repository
+	var changeLog *changelist.Repository
 	var describing *queue.Service
 	var describer *workers.DescribingWorker
 	var retentionService retention.Service
@@ -227,7 +227,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		photoLists = lists
 		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		photoChanges = changes
-		changeLog = changelog.New(pool)
+		changeLog = changelist.New(pool)
 		describing = queue.New(pool, lists, changes)
 		describer = workers.NewDescribing(describing, aiSettings, previewRepository, previewStore, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }

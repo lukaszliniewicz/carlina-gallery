@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -21,9 +22,9 @@ type stubChangeLog struct {
 	err    error
 }
 
-func (stub *stubChangeLog) Page(_ context.Context, actor changelog.Actor, before string) (changelog.Page, error) {
+func (stub *stubChangeLog) Page(_ context.Context, actor changelog.Actor, before string) (changelist.Page, error) {
 	stub.asked, stub.before = actor, before
-	return changelog.Page{Changes: []changelog.Change{{
+	return changelist.Page{Changes: []changelist.Change{{
 		ID: authTestUUID(60), About: changelog.Photos, Change: json.RawMessage(`{"add_tags":["t"]}`), Names: map[string]string{"t": "Sea"},
 		Photos: 3, Undo: "possible", Sample: []photolist.Photo{},
 	}}}, stub.err
@@ -41,6 +42,8 @@ func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id str
 	}
 	return changelog.Entry{}, photolist.ErrNotFound
 }
+
+func (stub *stubChangeLog) Done(context.Context, changelog.Entry) error { return stub.err }
 
 func TestTheLogOfPrograms(t *testing.T) {
 	t.Parallel()

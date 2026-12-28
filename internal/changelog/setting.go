@@ -1,0 +1,86 @@
+package changelog
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Kinds of settings, which an entry names.
+const (
+	Folder = "folder"
+	Rules  = "rules"
+)
+
+// SettingChange is a change of something about the gallery.
+type SettingChange struct {
+	Of string
+	// ID says which one if there are several.
+	ID   string
+	Name string
+	// Before and After are what it takes to put it back, or nil for something that is
+	// not there.
+	Before, After any
+}
+
+// SettingStep takes the change of a setting back.
+type SettingStep struct {
+	Of     string          `json:"of"`
+	ID     string          `json:"id,omitempty"`
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+}
+
+// LogSetting writes down that a program has changed a setting. For the session of a
+// browser it does nothing, and also if everything is as it was.
+func LogSetting(ctx context.Context, transaction pgx.Tx, userID, sessionID string, setting SettingChange) error {
+	before, err := json.Marshal(setting.Before)
+	if err != nil {
+		return fmt.Errorf("log a setting: %w", err)
+	}
+	after, err := json.Marshal(setting.After)
+	if err != nil {
+		return fmt.Errorf("log a setting: %w", err)
+	}
+	if bytes.Equal(before, after) || ctx.Value(quietly{}) != nil {
+		return nil
+	}
+	var program bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM carlina.programs WHERE session_id = NULLIF($1, '')::uuid)`, sessionID).Scan(&program); err != nil {
+		return fmt.Errorf("see who changes a setting: %w", err)
+	}
+	if !program {
+		return nil
+	}
+	if err := Hold(ctx, transaction, Actor{UserID: userID, ProgramID: sessionID}); err != nil {
+		return err
+	}
+	what := "changed"
+	switch {
+	case setting.Before == nil:
+		what = "created"
+	case setting.After == nil:
+		what = "deleted"
+	}
+	var changeID string
+	if err := transaction.QueryRow(ctx, `
+		INSERT INTO carlina.change_log (session_id, user_id, about, change, photos, sample)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 0, '{}') RETURNING change_id::text`, sessionID, userID, Setting,
+		map[string]string{"what": what, "of": setting.Of, "name": setting.Name}).Scan(&changeID); err != nil {
+		return fmt.Errorf("log a setting: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO carlina.change_log_undo (change_id, photos, change) VALUES ($1::uuid, '{}', $2)`,
+		changeID, SettingStep{Of: setting.Of, ID: setting.ID, Before: before, After: after}); err != nil {
+		return fmt.Errorf("log how to take a setting back: %w", err)
+	}
+	return nil
+}
+
+type quietly struct{}
+
+// Quietly keeps LogSetting from writing about what is part of another change, or takes
+// one back.
+func Quietly(ctx context.Context) context.Context { return context.WithValue(ctx, quietly{}, true) }

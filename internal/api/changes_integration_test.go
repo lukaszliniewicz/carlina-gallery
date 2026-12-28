@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -31,10 +31,10 @@ func (gallery *realGallery) send(key, method, address, body string) *httptest.Re
 	return response
 }
 
-func (gallery *realGallery) changes(t *testing.T, key string) (changes []changelog.Change) {
+func (gallery *realGallery) changes(t *testing.T, key string) (changes []changelist.Change) {
 	t.Helper()
 	response := gallery.send(key, http.MethodGet, "/api/v1/changes", "")
-	var page changelog.Page
+	var page changelist.Page
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
 		t.Fatalf("the log: %d %s", response.Code, response.Body)
 	}
