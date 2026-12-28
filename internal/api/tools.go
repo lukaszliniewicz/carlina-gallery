@@ -37,6 +37,7 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),
 	"queue_status":    offerTool(looks, "Shows the queue of photos that wait for descriptions, and how far each entry is.", queueStatus),
 	"queue_photos":    offerTool(changes, "Has photos described by an AI model. Without expected, it only counts them and shows some.", queuePhotos),
+	"change_tag_list": offerTool(changes, "Shows the list of tags of a library, or makes, renames, describes, moves, hides and merges tags in it. change_photos gives them to photos.", changeTagList),
 	"change_queue":    offerTool(changes, "Changes, pauses or removes an entry of the queue, shows its results, and decides about tags that models have proposed.", changeEntry),
 }
 

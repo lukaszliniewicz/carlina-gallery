@@ -110,7 +110,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, session
 	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
 	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
 	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelog.New(pool),
-		PhotoChanges: changes, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool)}), key
+		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool)}), key
 }
 
 // connect connects another program of the person, and returns its key.

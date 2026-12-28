@@ -201,7 +201,7 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 			SELECT 'photos', '', '', count(*)::integer, COALESCE(sum(revision.byte_length), 0)::bigint
 			FROM chosen JOIN carlina.asset_revisions AS revision USING (revision_id)
 			UNION ALL (
-				SELECT 'tag', (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
+				SELECT 'tag', (array_agg(tag_id::text ORDER BY tag.from_file, tag.deprecated, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag.deprecated, tag_id))[1],
 					count(DISTINCT asset_id)::integer AS photos, 0
 				FROM chosen JOIN carlina.photo_tags USING (asset_id) JOIN `+phototags.NamesSQL+` AS tag USING (tag_id)
 				GROUP BY tag.called ORDER BY photos DESC, tag.called LIMIT 100

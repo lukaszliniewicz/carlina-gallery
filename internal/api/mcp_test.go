@@ -89,7 +89,7 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	person := programStub(identity.SystemRoleUser, scopes...)
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
 	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
-		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
+		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com"}}
 }
 
@@ -148,7 +148,8 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		scopes []identity.Scope
 		tools  []string
 	}{
-		{[]identity.Scope{identity.ScopeTagList}, nil},
+		{[]identity.Scope{identity.ScopeAdmin}, nil},
+		{[]identity.Scope{identity.ScopeTagList}, []string{"change_tag_list", "undo_change"}},
 		{[]identity.Scope{identity.ScopeDescribe}, []string{"keep_photos", "next_photos", "queue_status", "submit_results"}},
 		{[]identity.Scope{identity.ScopeQueue}, []string{"change_queue", "queue_photos", "queue_status"}},
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
@@ -169,7 +170,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			names = append(names, tool.Name)
 			kind := changes
 			switch tool.Name {
-			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue":
+			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list":
 			case "next_photos": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
@@ -245,6 +246,12 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Photos: photo}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Delete: true}) },
 		},
+		"change_tag_list": {
+			func() ([]mcp.Content, error) { return changeTagList(visit, tagListInput{Library: "l"}) },
+			func() ([]mcp.Content, error) {
+				return changeTagList(visit, tagListInput{Library: "l", Changes: []tagChange{{Tag: "Żaba", Hidden: new(false)}}})
+			},
+		},
 		"next_photos":    {func() ([]mcp.Content, error) { return nextPhotos(visit, nextInput{Model: "m"}) }},
 		"submit_results": {func() ([]mcp.Content, error) { return submitResults(visit, submitInput{Claim: "c"}) }},
 		"keep_photos":    {func() ([]mcp.Content, error) { return keepPhotos(visit, keepInput{Claim: "c"}) }},
@@ -318,6 +325,7 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"the latest changes":              {"undo_change", map[string]any{}, `"about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"},"photos":3,"undo":"possible"}`, false},
 		"a change taken back":             {"undo_change", map[string]any{"change": authTestUUID(60)}, `{"changed":2}`, false},
 		"a change of an album taken back": {"undo_change", map[string]any{"change": authTestUUID(61)}, "This has been taken back.", false},
+		"a change of a tag taken back":    {"undo_change", map[string]any{"change": authTestUUID(63)}, "This has been taken back.", false},
 		"a change of somebody else":       {"undo_change", map[string]any{"change": authTestUUID(62)}, "this is gone, or you may not see it", true},
 		"a new album":                     {"change_album", map[string]any{"name": "Trees", "selection": map[string]any{"tag": "t"}}, `"name":"Holiday"`, false},
 		"a big picture":                   {"view_photos", map[string]any{"photos": []string{one, two, one}, "size": "large"}, "up to 2 large ones", true},

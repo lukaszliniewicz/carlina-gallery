@@ -234,7 +234,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		return err
 	}
 	rows, _ := transaction.Query(ctx, `
-		SELECT (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
+		SELECT (array_agg(tag_id::text ORDER BY tag.from_file, tag.deprecated, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag.deprecated, tag_id))[1],
 			CASE WHEN bool_or(given.origin = 'person') THEN 'person' WHEN bool_or(given.origin = 'ai') THEN 'ai' ELSE 'file' END
 		FROM carlina.photo_tags AS given JOIN `+phototags.NamesSQL+` AS tag USING (tag_id)
 		WHERE given.asset_id = $1::uuid GROUP BY tag.called ORDER BY tag.called`, details.Photo.ID)

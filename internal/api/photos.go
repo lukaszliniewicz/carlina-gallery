@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
 
 // PhotoLists says which photos and folders a person may see.
@@ -179,7 +180,7 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusForbidden, "scope_missing", missing.Error())
 	case isUnavailable:
 		writeError(writer, request, http.StatusServiceUnavailable, "search_unavailable", unavailable.Error())
-	case errors.Is(err, photolist.ErrNotFound), errors.Is(err, queue.ErrNotFound):
+	case errors.Is(err, photolist.ErrNotFound), errors.Is(err, queue.ErrNotFound), errors.Is(err, tags.ErrNotFound):
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 	case errors.Is(err, photochanges.ErrSignedOut), errors.Is(err, changelog.ErrEnded):
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
@@ -189,7 +190,7 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
 	case errors.Is(err, errOnlyPeople):
 		writeError(writer, request, http.StatusForbidden, "not_for_programs", errOnlyPeople.Error())
-	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks):
+	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks), errors.Is(err, tags.ErrAccessDenied):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:
 		dependencies.Logger.Error("photos", "request_id", requestID(request), "error", err)

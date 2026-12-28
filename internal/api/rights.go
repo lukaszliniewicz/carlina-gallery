@@ -56,13 +56,16 @@ var rights = map[string]right{
 	"POST /api/v1/photos/changes": by("change_photos", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
 
 	// Only what the program itself has changed.
-	"GET /api/v1/changes":                  by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
-	"POST /api/v1/changes/{changeID}/undo": by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
+	"GET /api/v1/changes":                  by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList),
+	"POST /api/v1/changes/{changeID}/undo": by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList),
 
 	"POST /api/v1/albums":                 by("change_album", identity.ScopeOrganise),
 	"PATCH /api/v1/albums/{albumID}":      by("change_album", identity.ScopeOrganise),
 	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
 	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
+
+	"GET /api/v1/libraries/{libraryID}/taxonomy":           by("change_tag_list", identity.ScopeTagList),
+	"POST /api/v1/libraries/{libraryID}/taxonomy/commands": by("change_tag_list", identity.ScopeTagList),
 
 	// Describing photos needs nothing else. A program that is only for that sees the
 	// photos of its claims, and how far the entries are for which it works.
@@ -81,14 +84,12 @@ var rights = map[string]right{
 
 	"GET /api/v1/photos/labels":                                                    {closed: notYet},
 	"GET /api/v1/places":                                                           {closed: notYet},
-	"GET /api/v1/libraries/{libraryID}/taxonomy":                                   {closed: notYet},
 	"GET /api/v1/albums/{albumID}":                                                 {closed: notYet},
 	"POST /api/v1/gallery/assets/{assetID}/deep-zoom/prepare":                      {closed: notYet},
 	"GET /api/v1/gallery/assets/{assetID}/deep-zoom/info.json":                     {closed: notYet},
 	"GET /api/v1/gallery/assets/{assetID}/deep-zoom/{region}/{size}/0/default.jpg": {closed: notYet},
 	"GET /api/v1/photos/trash/problems":                                            {closed: notYet},
 	"DELETE /api/v1/gallery/assets/{assetID}/deep-zoom/cache":                      {closed: notYet},
-	"POST /api/v1/libraries/{libraryID}/taxonomy/commands":                         {closed: notYet},
 	"GET /api/v1/uploads/destinations":                                             {closed: notYet},
 	"POST /api/v1/uploads":                                                         {closed: notYet},
 	"GET /api/v1/uploads/{uploadID}":                                               {closed: notYet},

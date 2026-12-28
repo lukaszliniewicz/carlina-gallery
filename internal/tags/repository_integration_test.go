@@ -20,6 +20,7 @@ import (
 
 type fixture struct {
 	pool       *pgxpool.Pool
+	gallery    *testsupport.Gallery
 	repository *Repository
 	actor      Actor
 	libraryID  string
@@ -40,7 +41,7 @@ func newFixture(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	gallery := testsupport.NewGallery(t, pool, "tags")
-	f := fixture{pool: pool, repository: repository, actor: Actor(gallery.SignIn(t, gallery.UserID)), libraryID: gallery.LibraryID,
+	f := fixture{pool: pool, gallery: gallery, repository: repository, actor: Actor(gallery.SignIn(t, gallery.UserID)), libraryID: gallery.LibraryID,
 		photo: gallery.AddPhoto(t, testsupport.Original{})}
 	if f.seed, err = repository.TaxonomyStatus(t.Context(), f.actor, f.libraryID); err != nil {
 		t.Fatal(err)

@@ -42,12 +42,12 @@ func (f *fixture) proposed(user string) string {
 }
 
 // apply changes the list of tags of the library.
-func (f *fixture) apply(repository *tags.Repository, operation tags.TaxonomyOperation, tag, label string) {
+func (f *fixture) apply(repository *tags.Repository, input tags.TaxonomyInput) {
 	f.Helper()
 	status, err := repository.TaxonomyStatus(f.Context(), tags.Actor(f.owner), f.LibraryID)
 	f.must(err)
-	_, err = repository.ApplyTaxonomy(f.Context(), tags.Actor(f.owner), tags.TaxonomyInput{LibraryID: f.LibraryID, ExpectedGeneration: status.Generation,
-		Operation: operation, NodeID: tag, Label: label, IdempotencyKey: string(operation) + tag})
+	input.LibraryID, input.ExpectedGeneration, input.IdempotencyKey = f.LibraryID, status.Generation, fmt.Sprint(status.Generation)
+	_, err = repository.ApplyTaxonomy(f.Context(), tags.Actor(f.owner), input)
 	f.must(err)
 }
 
@@ -104,8 +104,8 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	f.same("facts about a photo of which nobody knows anything", len(batch.Photos[number(1)-1].Facts), 0)
 
 	// The list changes before the answer comes.
-	f.apply(repository, tags.TaxonomyRename, dog, "Dog")
-	f.apply(repository, tags.TaxonomyDeprecate, sea, "")
+	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyRename, NodeID: dog, Label: "Dog"})
+	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyDeprecate, NodeID: sea})
 	answer := queue.Answer{Number: number(1), Landmarks: []string{" Old  lighthouse", "old lighthouse", ""},
 		Tags: []string{"dog ", "Hound", "SEA", "Kite", "kite", "orange (" + strings.ToLower(groups["scene"]) + ")", "Photograph", "Painting"}}
 	f.same("too many landmarks", f.handIn(worker, batch.Claim, queue.Answer{Number: number(1), Tags: []string{}, Landmarks: make([]string, 9)}),
@@ -154,6 +154,104 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 
 	f.must(f.queue.Remove(t.Context(), f.owner, id, true))
 	f.same("tags without the results", fmt.Sprintf("%s; %s", f.shown(photos[0]), f.shown(photos[1])), "Sea person; ")
+	testsupport.CheckPhotoTags(t, f.pool)
+}
+
+// People and models have used one tag for some photos, and another one for others.
+func TestPhotosOfATagThatBecomesAPartOfAnother(t *testing.T) {
+	f := open(t)
+	photos := f.photos(7)
+	repository, err := tags.NewRepository(f.pool)
+	f.must(err)
+	boat, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Boat")
+	f.must(err)
+	ship, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "scene", "Ship")
+	f.must(err)
+	change := func(photo int, change string) photochanges.Result {
+		t.Helper()
+		parsed, err := photochanges.Parse([]byte(change))
+		f.must(err)
+		result, err := f.changes.Apply(t.Context(), f.owner, photolist.Which{Photos: photos[photo : photo+1]}, parsed, func(photochanges.Progress) {})
+		f.must(err)
+		return result
+	}
+	shown := func() string {
+		t.Helper()
+		var all []string
+		for _, photo := range photos[:4] {
+			all = append(all, f.shown(photo))
+		}
+		return strings.Join(all, "; ")
+	}
+	id := f.add(order(func(order *queue.Order) { order.Details, order.Facts = []string{"tags"}, []string{"tags"} }))
+	worker := f.worker("model")
+	batch := f.next(worker, id, 8)
+	say := func(photo int, names ...string) {
+		t.Helper()
+		number := 1 + slices.IndexFunc(batch.Photos, func(task queue.Task) bool { return task.Photo.ID == photos[photo] })
+		f.same("an answer", f.handIn(worker, batch.Claim, queue.Answer{Number: number, Tags: names}), "[stored]")
+	}
+	change(0, `{"add_tags":["Boat"]}`)
+	say(0, "Boat")
+	say(1, "Boat", "Ship", "Dinghy")
+	say(2, "Boat")
+	change(2, `{"remove_tags":["Boat"]}`)
+	change(2, `{"add_tags":["Ship"]}`)
+	change(2, `{"remove_tags":["Ship"]}`)
+	say(3, "Boat", "Ship")
+	change(3, `{"remove_tags":["Ship"]}`)
+	f.must(f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "Dinghy", Tag: boat}))
+	const before = "Boat person; Boat ai, Ship ai; ; Boat ai"
+	f.same("before", shown(), before)
+
+	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyDescribe, NodeID: ship, Description: "anything that swims"})
+	status, err := repository.TaxonomyStatus(t.Context(), tags.Actor(f.owner), f.LibraryID)
+	f.must(err)
+	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyMerge, NodeID: boat, ParentNodeID: ship})
+	// Somebody has taken the other tag away from the fourth photo, and that counts now.
+	f.same("afterwards", shown(), "Ship person; Ship ai; ; ")
+	results, err := f.queue.Results(t.Context(), f.UserID, id, "done", "")
+	f.must(err)
+	for _, result := range results.Photos {
+		f.same("tags in the results", fmt.Sprint(result.Tags), fmt.Sprint([]photolist.Tag{{ID: ship, Name: "Ship"}}))
+	}
+	selection, err := photolist.ParseSelection(`{"tag":"` + ship + `"}`)
+	f.must(err)
+	found, err := photolist.New(f.pool).Page(t.Context(), f.UserID, photolist.Query{Selection: selection, Limit: 10})
+	f.must(err)
+	f.same("photos with the tag", len(found.Photos), 2)
+
+	// Models get the one that is left, and mean it with all earlier names.
+	for index, name := range []string{"boat", "dinghy", "ship = Anything that swims"} {
+		say(4+index, name)
+		f.same(name, f.shown(photos[4+index]), "Ship ai")
+	}
+	f.same("proposed names", f.proposed(f.UserID), "")
+	id = f.add(order(func(order *queue.Order) {
+		order.Details, order.Facts, order.Again = []string{"tags"}, []string{"tags"}, true
+	}))
+	change(0, `{"add_tags":["`+boat+`"]}`)
+	batch = f.next(worker, id, 8)
+	if !slices.Contains(batch.Tags, "Ship = anything that swims") || slices.ContainsFunc(batch.Tags, func(name string) bool { return strings.HasPrefix(name, "Boat") }) {
+		t.Errorf("a model gets the tags %q", batch.Tags)
+	}
+	if !strings.Contains(batch.Instructions, `What follows " = "`) {
+		t.Errorf("a model does not learn what the descriptions are: %s", batch.Instructions)
+	}
+	facts := batch.Photos[slices.IndexFunc(batch.Photos, func(task queue.Task) bool { return task.Photo.ID == photos[0] })].Facts
+	f.same("facts", facts, "[Tags from people: Ship]")
+
+	// Whoever takes the tag away takes both, and gets both back.
+	for photo, undo := range []photochanges.Result{change(0, `{"remove_tags":["Ship"]}`), change(1, `{"remove_tags":["`+ship+`"]}`)} {
+		f.same("without the tag", f.shown(photos[photo]), "")
+		for _, step := range undo.Undo {
+			change(photo, string(step.Change))
+		}
+	}
+	f.same("with the tag again", shown(), "Ship person; Ship ai; ; ")
+
+	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyRestore, RestoreVersionID: status.VersionID})
+	f.same("two tags again", shown(), before)
 	testsupport.CheckPhotoTags(t, f.pool)
 }
 

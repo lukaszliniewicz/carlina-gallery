@@ -24,6 +24,7 @@ const (
 	maximumTaxonomyDepth = 8
 	maximumHistory       = 50
 	maximumIdempotency   = 512
+	maximumDescription   = 200
 )
 
 func normalizeUUID(value string) (string, error) {
@@ -72,6 +73,14 @@ func normalizeLabel(value string) (string, error) {
 	return value, nil
 }
 
+func normalizeDescription(value string) (string, error) {
+	value = norm.NFC.String(strings.TrimSpace(value))
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > maximumDescription || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return "", Problem(fmt.Sprintf("a description is one line of up to %d letters", maximumDescription))
+	}
+	return value, nil
+}
+
 // slugFor returns a short name in ASCII that no other tag below the same parent
 // has. Two active tags there cannot have the same label. id is empty for a new tag.
 func slugFor(nodes []TaxonomyNode, parentID, id, label string) (string, error) {
@@ -81,7 +90,7 @@ func slugFor(nodes []TaxonomyNode, parentID, id, label string) (string, error) {
 			continue
 		}
 		if !node.Deprecated && strings.EqualFold(node.Label, label) {
-			return "", ErrInvalidInput
+			return "", Problem(fmt.Sprintf("there is a tag %q there already", node.Label))
 		}
 		taken[node.Slug] = true
 	}
@@ -108,14 +117,15 @@ func slugFor(nodes []TaxonomyNode, parentID, id, label string) (string, error) {
 }
 
 func taxonomyDigest(input TaxonomyInput) string {
-	value := fmt.Sprintf("library=%s\x00generation=%d\x00operation=%s\x00node=%s\x00parent=%s\x00label=%s\x00restore=%s", input.LibraryID, input.ExpectedGeneration, input.Operation, input.NodeID, input.ParentNodeID, input.Label, input.RestoreVersionID)
+	value := fmt.Sprintf("library=%s\x00generation=%d\x00operation=%s\x00node=%s\x00parent=%s\x00label=%s\x00description=%s\x00restore=%s",
+		input.LibraryID, input.ExpectedGeneration, input.Operation, input.NodeID, input.ParentNodeID, input.Label, input.Description, input.RestoreVersionID)
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 
 func validateTree(nodes []TaxonomyNode) error {
-	if len(nodes) < 5 || len(nodes) > maximumTaxonomyNodes {
-		return ErrInvalidInput
+	if len(nodes) > maximumTaxonomyNodes {
+		return Problem(fmt.Sprintf("a library has at most %d tags, also counting those that are hidden", maximumTaxonomyNodes))
 	}
 	byID := make(map[string]TaxonomyNode, len(nodes))
 	children := make(map[string][]string, len(nodes))
@@ -164,7 +174,7 @@ func validateTree(nodes []TaxonomyNode) error {
 			parent = byID[parent].ParentID
 			depth++
 			if depth > maximumTaxonomyDepth {
-				return ErrInvalidInput
+				return Problem(fmt.Sprintf("tags are at most %d levels deep", maximumTaxonomyDepth))
 			}
 		}
 	}

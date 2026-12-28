@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 )
 
 var (
@@ -15,6 +17,12 @@ var (
 	ErrGeneration     = errors.New("taxonomy generation does not match")
 	ErrReplayConflict = errors.New("taxonomy idempotency replay conflicts")
 )
+
+// Problem is an ErrInvalidInput that says what is wrong.
+type Problem string
+
+func (problem Problem) Error() string        { return string(problem) }
+func (problem Problem) Is(target error) bool { return target == ErrInvalidInput }
 
 // Actor carries only established browser authority. CSRFHash is the stored
 // hash, never a raw browser token, and is fenced again transactionally.
@@ -30,10 +38,15 @@ type TaxonomyOperation string
 const (
 	TaxonomyCreate     TaxonomyOperation = "create"
 	TaxonomyRename     TaxonomyOperation = "rename"
+	TaxonomyDescribe   TaxonomyOperation = "describe"
 	TaxonomyMove       TaxonomyOperation = "move"
+	TaxonomyMerge      TaxonomyOperation = "merge"
 	TaxonomyDeprecate  TaxonomyOperation = "deprecate"
 	TaxonomyReactivate TaxonomyOperation = "reactivate"
 	TaxonomyRestore    TaxonomyOperation = "restore"
+
+	// taxonomyUndo is only for TakeBack.
+	taxonomyUndo TaxonomyOperation = "undo"
 )
 
 type TaxonomyInput struct {
@@ -41,10 +54,15 @@ type TaxonomyInput struct {
 	ExpectedGeneration int64
 	Operation          TaxonomyOperation
 	NodeID             string
-	ParentNodeID       string
-	Label              string
-	RestoreVersionID   string
-	IdempotencyKey     string
+	// ParentNodeID is what a tag is below. For a merge, it is the tag that it becomes a
+	// part of.
+	ParentNodeID     string
+	Label            string
+	Description      string
+	RestoreVersionID string
+	IdempotencyKey   string
+
+	undo *wayBack
 }
 
 // TaxonomyNode is a browser-safe snapshot node. IDs are stable inside a
@@ -56,6 +74,10 @@ type TaxonomyNode struct {
 	Slug        string `json:"slug"`
 	Cardinality string `json:"cardinality"`
 	Deprecated  bool   `json:"deprecated,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Merged says that the tag is a part of the one above it. Photos that have it show
+	// the name of that one.
+	Merged bool `json:"merged,omitempty"`
 }
 
 type TaxonomyHistory struct {
@@ -79,4 +101,6 @@ type TaxonomyStatus struct {
 type Service interface {
 	TaxonomyStatus(context.Context, Actor, string) (TaxonomyStatus, error)
 	ApplyTaxonomy(context.Context, Actor, TaxonomyInput) (TaxonomyStatus, error)
+	// TakeBack undoes what a program has changed.
+	TakeBack(context.Context, Actor, changelog.Entry) error
 }

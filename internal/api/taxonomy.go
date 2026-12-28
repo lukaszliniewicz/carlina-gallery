@@ -122,7 +122,8 @@ func decodeTaxonomyInput(writer http.ResponseWriter, request *http.Request) (tag
 	// API and leaves authorization/concurrency decisions to the service.
 	switch input.Operation {
 	case tags.TaxonomyCreate:
-		if len(fields) != 4 {
+		description, described := fields["description"]
+		if len(fields) != 4 && (len(fields) != 5 || !described) {
 			writeTaxonomyInputError(writer, request)
 			return tags.TaxonomyInput{}, false
 		}
@@ -131,7 +132,9 @@ func decodeTaxonomyInput(writer http.ResponseWriter, request *http.Request) (tag
 			writeTaxonomyInputError(writer, request)
 			return tags.TaxonomyInput{}, false
 		}
-		input.Label, ok = readLabel()
+		if input.Label, ok = readLabel(); ok && described {
+			input.Description, ok = decodeExactJSONString(description)
+		}
 	case tags.TaxonomyRename:
 		if len(fields) != 4 {
 			writeTaxonomyInputError(writer, request)
@@ -140,6 +143,24 @@ func decodeTaxonomyInput(writer http.ResponseWriter, request *http.Request) (tag
 		input.NodeID, ok = readID("node_id")
 		if ok {
 			input.Label, ok = readLabel()
+		}
+	case tags.TaxonomyDescribe:
+		if len(fields) != 4 {
+			writeTaxonomyInputError(writer, request)
+			return tags.TaxonomyInput{}, false
+		}
+		input.NodeID, ok = readID("node_id")
+		if ok {
+			input.Description, ok = decodeExactJSONString(fields["description"])
+		}
+	case tags.TaxonomyMerge:
+		if len(fields) != 4 {
+			writeTaxonomyInputError(writer, request)
+			return tags.TaxonomyInput{}, false
+		}
+		input.NodeID, ok = readID("node_id")
+		if ok {
+			input.ParentNodeID, ok = readID("into_node_id")
 		}
 	case tags.TaxonomyMove:
 		if len(fields) != 4 {
@@ -197,7 +218,10 @@ func writeTaxonomyInputError(writer http.ResponseWriter, request *http.Request) 
 }
 
 func writeTaxonomyServiceError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, operation string, err error) {
+	problem, isProblem := errors.AsType[tags.Problem](err)
 	switch {
+	case isProblem:
+		writeError(writer, request, http.StatusBadRequest, "invalid_taxonomy_input", problem.Error())
 	case errors.Is(err, tags.ErrAccessDenied):
 		writeError(writer, request, http.StatusForbidden, "taxonomy_forbidden", "the taxonomy operation is not permitted")
 	case errors.Is(err, tags.ErrNotFound):

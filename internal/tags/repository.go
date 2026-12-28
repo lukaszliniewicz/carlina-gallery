@@ -152,7 +152,8 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 	if result.RowsAffected() != 1 {
 		return TaxonomyStatus{}, ErrGeneration
 	}
-	if input.Operation == TaxonomyMove || input.Operation == TaxonomyRestore {
+	switch input.Operation {
+	case TaxonomyMove, TaxonomyMerge, TaxonomyRestore, taxonomyUndo:
 		if err := refreshMovedTags(ctx, tx, input.LibraryID); err != nil {
 			return TaxonomyStatus{}, err
 		}
@@ -160,10 +161,13 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 	if err := insertAudit(ctx, tx, actor, input.LibraryID, taxonomyEvent(input.Operation), "library_taxonomy", input.LibraryID, map[string]any{"generation": state.generation + 1, "operation": input.Operation, "taxonomy_version_id": versionID, "node_id": newNodeID, "node_count": len(nodes), "command_sha256": digest}); err != nil {
 		return TaxonomyStatus{}, err
 	}
-	if input.Operation == TaxonomyCreate {
-		if err := changelog.Note(ctx, tx, actor.UserID, actor.SessionID, changelog.Tag, "created", input.Label); err != nil {
-			return TaxonomyStatus{}, err
-		}
+	if input.undo != nil {
+		err = changelog.Done(ctx, tx, input.undo.entry)
+	} else {
+		err = log(ctx, tx, actor, input, newNodeID, oldNodes, nodes)
+	}
+	if err != nil {
+		return TaxonomyStatus{}, err
 	}
 	status, err = readTaxonomyStatus(ctx, tx, input.LibraryID)
 	if err != nil {
@@ -175,12 +179,13 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 	return status, nil
 }
 
-// refreshMovedTags is for photos with tags of an AI service. Whether such a tag
-// counts depends on what is above it.
+// refreshMovedTags is for photos with tags of an AI service from which a person has
+// removed one. Whether another one counts there depends on what is above it.
 func refreshMovedTags(ctx context.Context, tx pgx.Tx, libraryID string) error {
 	rows, err := tx.Query(ctx, `
 		SELECT asset.asset_id::text
 		FROM carlina.assets AS asset
+		JOIN carlina.photo_corrections AS said ON said.asset_id = asset.asset_id AND said.hidden_tags <> '{}'
 		JOIN carlina.photo_descriptions AS seen
 		  ON seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id AND seen.detail = 'tags' AND seen.shown
 		WHERE asset.library_id = $1::uuid AND cardinality(seen.tag_ids) > 0`, libraryID)
@@ -195,12 +200,18 @@ func refreshMovedTags(ctx context.Context, tx pgx.Tx, libraryID string) error {
 }
 
 func normalizeTaxonomyInput(input *TaxonomyInput) error {
+	var err error
+	if input.Description != "" && input.Operation != TaxonomyCreate && input.Operation != TaxonomyDescribe {
+		return ErrInvalidInput
+	}
+	if input.Description, err = normalizeDescription(input.Description); err != nil {
+		return err
+	}
 	switch input.Operation {
 	case TaxonomyCreate:
 		if input.NodeID != "" || input.RestoreVersionID != "" {
 			return ErrInvalidInput
 		}
-		var err error
 		if input.ParentNodeID, err = normalizeUUID(input.ParentNodeID); err != nil {
 			return ErrInvalidInput
 		}
@@ -208,7 +219,6 @@ func normalizeTaxonomyInput(input *TaxonomyInput) error {
 			return ErrInvalidInput
 		}
 	case TaxonomyRename:
-		var err error
 		if input.NodeID, err = normalizeUUID(input.NodeID); err != nil {
 			return ErrInvalidInput
 		}
@@ -218,8 +228,7 @@ func normalizeTaxonomyInput(input *TaxonomyInput) error {
 		if input.ParentNodeID != "" || input.RestoreVersionID != "" {
 			return ErrInvalidInput
 		}
-	case TaxonomyMove:
-		var err error
+	case TaxonomyMove, TaxonomyMerge:
 		if input.NodeID, err = normalizeUUID(input.NodeID); err != nil {
 			return ErrInvalidInput
 		}
@@ -229,14 +238,16 @@ func normalizeTaxonomyInput(input *TaxonomyInput) error {
 		if input.Label != "" || input.RestoreVersionID != "" {
 			return ErrInvalidInput
 		}
-	case TaxonomyDeprecate, TaxonomyReactivate:
-		var err error
+	case TaxonomyDescribe, TaxonomyDeprecate, TaxonomyReactivate:
 		if input.NodeID, err = normalizeUUID(input.NodeID); err != nil || input.ParentNodeID != "" || input.Label != "" || input.RestoreVersionID != "" {
 			return ErrInvalidInput
 		}
 	case TaxonomyRestore:
-		var err error
 		if input.RestoreVersionID, err = normalizeUUID(input.RestoreVersionID); err != nil || input.NodeID != "" || input.ParentNodeID != "" || input.Label != "" {
+			return ErrInvalidInput
+		}
+	case taxonomyUndo:
+		if input.undo == nil {
 			return ErrInvalidInput
 		}
 	default:
@@ -292,10 +303,12 @@ func applyTaxonomyOperation(ctx context.Context, tx pgx.Tx, input TaxonomyInput,
 		}
 		return restored, "", nil
 	}
+	if input.Operation == taxonomyUndo {
+		return nodes, "", input.undo.undo(nodes)
+	}
 	if input.Operation == TaxonomyCreate {
-		parentIndex, exists := byID[input.ParentNodeID]
-		if !exists || nodes[parentIndex].Deprecated {
-			return nil, "", ErrInvalidInput
+		if _, err := visibleParent(nodes, input.ParentNodeID); err != nil {
+			return nil, "", err
 		}
 		slug, err := slugFor(nodes, input.ParentNodeID, "", input.Label)
 		if err != nil {
@@ -312,12 +325,15 @@ func applyTaxonomyOperation(ctx context.Context, tx pgx.Tx, input TaxonomyInput,
 		if root == nil {
 			return nil, "", ErrInvalidInput
 		}
-		nodes = append(nodes, TaxonomyNode{ID: nodeID, ParentID: input.ParentNodeID, Label: input.Label, Slug: slug, Cardinality: root.Cardinality})
+		nodes = append(nodes, TaxonomyNode{ID: nodeID, ParentID: input.ParentNodeID, Label: input.Label, Slug: slug, Cardinality: root.Cardinality, Description: input.Description})
 		return nodes, nodeID, nil
 	}
 	index, exists := byID[input.NodeID]
 	if !exists {
 		return nil, "", ErrInvalidInput
+	}
+	if nodes[index].Merged && (input.Operation == TaxonomyRename || input.Operation == TaxonomyDescribe || input.Operation == TaxonomyMove) {
+		return nil, "", Problem(fmt.Sprintf("this tag is a part of %q", nodes[byID[nodes[index].ParentID]].Label))
 	}
 	switch input.Operation {
 	case TaxonomyRename:
@@ -327,43 +343,107 @@ func applyTaxonomyOperation(ctx context.Context, tx pgx.Tx, input TaxonomyInput,
 			return nil, "", err
 		}
 		nodes[index].Label, nodes[index].Slug = input.Label, slug
+	case TaxonomyDescribe:
+		nodes[index].Description = input.Description
 	case TaxonomyMove:
-		if nodes[index].ParentID == "" || input.ParentNodeID == input.NodeID {
-			return nil, "", ErrInvalidInput
+		if err := mayGoBelow(nodes, nodes[index], input.ParentNodeID); err != nil {
+			return nil, "", err
 		}
-		parentIndex, exists := byID[input.ParentNodeID]
-		if !exists || nodes[parentIndex].Deprecated {
-			return nil, "", ErrInvalidInput
+		if err := nodes[index].goBelow(nodes, input.ParentNodeID); err != nil {
+			return nil, "", err
 		}
-		for parent := input.ParentNodeID; parent != ""; parent = nodes[byID[parent]].ParentID {
-			if parent == input.NodeID {
-				return nil, "", ErrInvalidInput
-			}
+	case TaxonomyMerge:
+		if err := merge(nodes, index, input.ParentNodeID); err != nil {
+			return nil, "", err
 		}
-		for otherIndex, node := range nodes {
-			if otherIndex != index && node.ParentID == input.ParentNodeID && !node.Deprecated && strings.EqualFold(node.Slug, nodes[index].Slug) {
-				return nil, "", ErrInvalidInput
-			}
-		}
-		root := rootNode(nodes, input.ParentNodeID)
-		if root == nil || root.Cardinality != nodes[index].Cardinality {
-			return nil, "", ErrInvalidInput
-		}
-		nodes[index].ParentID = input.ParentNodeID
 	case TaxonomyDeprecate:
 		if nodes[index].ParentID == "" {
-			return nil, "", ErrInvalidInput
+			return nil, "", errGroup
 		}
 		deprecateDescendants(nodes, input.NodeID)
 	case TaxonomyReactivate:
-		for parent := nodes[index].ParentID; parent != ""; parent = nodes[byID[parent]].ParentID {
-			if nodes[byID[parent]].Deprecated {
-				return nil, "", ErrInvalidInput
-			}
+		if nodes[index].ParentID == "" {
+			return nil, "", errGroup
 		}
-		nodes[index].Deprecated = false
+		if _, err := visibleParent(nodes, nodes[index].ParentID); err != nil {
+			return nil, "", err
+		}
+		if err := nodes[index].goBelow(nodes, nodes[index].ParentID); err != nil {
+			return nil, "", err
+		}
+		nodes[index].Deprecated, nodes[index].Merged = false, false
 	}
 	return nodes, input.NodeID, nil
+}
+
+const errGroup = Problem("this is a group of tags, which stays as it is")
+
+// visibleParent finds what a tag can be below.
+func visibleParent(nodes []TaxonomyNode, id string) (TaxonomyNode, error) {
+	for _, node := range nodes {
+		if node.ID != id {
+			continue
+		}
+		if node.Deprecated {
+			return node, Problem(fmt.Sprintf("%q is hidden", node.Label))
+		}
+		return node, nil
+	}
+	return TaxonomyNode{}, ErrInvalidInput
+}
+
+func mayGoBelow(nodes []TaxonomyNode, node TaxonomyNode, parentID string) error {
+	if node.ParentID == "" {
+		return errGroup
+	}
+	if _, err := visibleParent(nodes, parentID); err != nil {
+		return err
+	}
+	if root := rootNode(nodes, parentID); root == nil || root.Cardinality != node.Cardinality {
+		return Problem("photos can have only one tag of one of these groups, and any number of the other")
+	}
+	above := make(map[string]string, len(nodes))
+	for _, node := range nodes {
+		above[node.ID] = node.ParentID
+	}
+	for ; parentID != ""; parentID = above[parentID] {
+		if parentID == node.ID {
+			return Problem("a tag cannot be below itself")
+		}
+	}
+	return nil
+}
+
+// goBelow puts a tag below another one, if that has none of the same name yet.
+func (node *TaxonomyNode) goBelow(nodes []TaxonomyNode, parentID string) error {
+	slug, err := slugFor(nodes, parentID, node.ID, node.Label)
+	if err == nil {
+		node.ParentID, node.Slug = parentID, slug
+	}
+	return err
+}
+
+// merge makes a tag a part of another one, which also gets what is below it. Photos
+// and the results of models keep the tag, and carlina.active_tags gives it the name of
+// the other one.
+func merge(nodes []TaxonomyNode, index int, into string) error {
+	if err := mayGoBelow(nodes, nodes[index], into); err != nil {
+		return err
+	}
+	target, _ := visibleParent(nodes, into)
+	if target.ParentID == "" {
+		return Problem(fmt.Sprintf("%q is a group, and not a tag", target.Label))
+	}
+	for child := range nodes {
+		// One that is hidden stays where it is if there is another one of its name.
+		if nodes[child].ParentID == nodes[index].ID {
+			if err := nodes[child].goBelow(nodes, into); err != nil && !nodes[child].Deprecated {
+				return Problem(fmt.Sprintf("both have a tag %q below them, so merge those two first", nodes[child].Label))
+			}
+		}
+	}
+	nodes[index].ParentID, nodes[index].Deprecated, nodes[index].Merged = into, true, true
+	return nil
 }
 
 func rootNode(nodes []TaxonomyNode, id string) *TaxonomyNode {
@@ -416,7 +496,7 @@ func insertTaxonomyVersion(ctx context.Context, tx pgx.Tx, input TaxonomyInput, 
 		if node.ParentID != "" {
 			parent = node.ParentID
 		}
-		batch.Queue(`INSERT INTO carlina.taxonomy_version_nodes (taxonomy_version_id,library_id,node_id,parent_node_id,label,slug,cardinality,deprecated) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8)`, versionID, input.LibraryID, node.ID, parent, node.Label, node.Slug, node.Cardinality, node.Deprecated)
+		batch.Queue(`INSERT INTO carlina.taxonomy_version_nodes (taxonomy_version_id,library_id,node_id,parent_node_id,label,slug,cardinality,deprecated,description,merged) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10)`, versionID, input.LibraryID, node.ID, parent, node.Label, node.Slug, node.Cardinality, node.Deprecated, node.Description, node.Merged)
 	}
 	results := tx.SendBatch(ctx, batch)
 	for range nodes {
@@ -435,7 +515,7 @@ func insertTaxonomyVersion(ctx context.Context, tx pgx.Tx, input TaxonomyInput, 
 }
 
 func readTaxonomyNodes(ctx context.Context, tx pgx.Tx, versionID, libraryID string) ([]TaxonomyNode, error) {
-	rows, err := tx.Query(ctx, `SELECT node_id::text, COALESCE(parent_node_id::text,''), label, slug, cardinality, deprecated FROM carlina.taxonomy_version_nodes WHERE taxonomy_version_id=$1::uuid AND library_id=$2::uuid ORDER BY parent_node_id NULLS FIRST, slug, node_id`, versionID, libraryID)
+	rows, err := tx.Query(ctx, `SELECT node_id::text, COALESCE(parent_node_id::text,''), label, slug, cardinality, deprecated, description, merged FROM carlina.taxonomy_version_nodes WHERE taxonomy_version_id=$1::uuid AND library_id=$2::uuid ORDER BY parent_node_id NULLS FIRST, slug, node_id`, versionID, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("read taxonomy nodes: %w", err)
 	}
@@ -443,7 +523,7 @@ func readTaxonomyNodes(ctx context.Context, tx pgx.Tx, versionID, libraryID stri
 	nodes := make([]TaxonomyNode, 0)
 	for rows.Next() {
 		var node TaxonomyNode
-		if err := rows.Scan(&node.ID, &node.ParentID, &node.Label, &node.Slug, &node.Cardinality, &node.Deprecated); err != nil {
+		if err := rows.Scan(&node.ID, &node.ParentID, &node.Label, &node.Slug, &node.Cardinality, &node.Deprecated, &node.Description, &node.Merged); err != nil {
 			return nil, fmt.Errorf("scan taxonomy node: %w", err)
 		}
 		nodes = append(nodes, node)
@@ -593,24 +673,28 @@ func (repository *Repository) Create(ctx context.Context, actor Actor, libraryID
 		}
 		return ""
 	}
+	status, err := repository.applyToLatest(ctx, actor, libraryID, func(nodes []TaxonomyNode) (TaxonomyInput, bool) {
+		return TaxonomyInput{Operation: TaxonomyCreate, ParentNodeID: groupID, Label: label}, named(nodes) == ""
+	})
+	return named(status.Nodes), err
+}
+
+// applyToLatest changes the tags as they are now, and tries again if somebody else
+// changes them in between. next returns false if there is nothing to do.
+func (repository *Repository) applyToLatest(ctx context.Context, actor Actor, libraryID string, next func([]TaxonomyNode) (TaxonomyInput, bool)) (TaxonomyStatus, error) {
 	for attempt := 0; ; attempt++ {
 		status, err := repository.TaxonomyStatus(ctx, actor, libraryID)
 		if err != nil {
-			return "", err
+			return TaxonomyStatus{}, err
 		}
-		if id := named(status.Nodes); id != "" {
-			return id, nil
+		input, wanted := next(status.Nodes)
+		if !wanted {
+			return status, nil
 		}
-		status, err = repository.ApplyTaxonomy(ctx, actor, TaxonomyInput{
-			LibraryID: libraryID, ExpectedGeneration: status.Generation, Operation: TaxonomyCreate, ParentNodeID: groupID, Label: label,
-			IdempotencyKey: "tags.create." + rand.Text(),
-		})
-		if err == nil {
-			return named(status.Nodes), nil
-		}
-		// Somebody else has changed the tags in between.
+		input.LibraryID, input.ExpectedGeneration, input.IdempotencyKey = libraryID, status.Generation, "tags."+rand.Text()
+		status, err = repository.ApplyTaxonomy(ctx, actor, input)
 		if !errors.Is(err, ErrGeneration) || attempt == 5 {
-			return "", err
+			return status, err
 		}
 	}
 }

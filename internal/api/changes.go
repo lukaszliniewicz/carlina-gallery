@@ -7,6 +7,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
 
 // ChangeLog knows what programs have changed. A person sees what their own programs
@@ -33,8 +34,12 @@ func registerChangeRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		doInFull(writer, request, dependencies, session, func(ctx context.Context, who photochanges.Actor, report func(photochanges.Progress)) (photochanges.Result, error) {
-			if change.About == changelog.Album {
-				return photochanges.Result{Refused: []photochanges.Refusal{}}, dependencies.Albums.TakeBack(ctx, actor, change)
+			nothing := photochanges.Result{Refused: []photochanges.Refusal{}}
+			switch change.About {
+			case changelog.Album:
+				return nothing, dependencies.Albums.TakeBack(ctx, actor, change)
+			case changelog.Tag:
+				return nothing, dependencies.Tags.TakeBack(ctx, tags.Actor(who), change)
 			}
 			return dependencies.PhotoChanges.TakeBack(ctx, who, change, report)
 		})

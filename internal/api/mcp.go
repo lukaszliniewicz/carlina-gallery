@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -179,6 +180,7 @@ func (visit *visit) fetch(method, address string, body any) ([]byte, error) {
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Idempotency-Key", rand.Text())
 	}
 	answer := &kept{header: http.Header{}, status: http.StatusOK}
 	visit.gallery.ServeHTTP(answer, request)

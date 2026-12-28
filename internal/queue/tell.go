@@ -29,7 +29,7 @@ const (
 // asked is what a model is told about each detail.
 var asked = map[string]string{
 	descriptions.Caption:   `"caption": one to three plain sentences about what the photo shows. Begin with what matters most, not with "The photo shows".`,
-	descriptions.Tags:      `"tags": the names from the list of tags that fit, written exactly as in the list. If something important has no tag there, add a short name of your own, three at most.`,
+	descriptions.Tags:      `"tags": the names from the list of tags that fit, written exactly as in the list. What follows " = " there says what a tag is for and is no part of its name. If something important has no tag there, add a short name of your own, three at most.`,
 	descriptions.Text:      `"text": the text that can be read in the picture, line by line, as it is written there and without a translation. An empty text if there is none.`,
 	descriptions.Landmarks: `"landmarks": the names of buildings, monuments and natural sights that you recognise with certainty. An empty list if there are none.`,
 }
@@ -73,7 +73,7 @@ func (batch *Batch) explain(ctx context.Context, transaction pgx.Tx, userID stri
 	if slices.Contains(entry.Facts, "folder") || slices.Contains(entry.Facts, "tags") {
 		rows, _ := transaction.Query(ctx, `
 			SELECT photo.asset_id::text, COALESCE(btrim(substr(folder.path, length(top.path) + 1), '/'), ''), ARRAY(
-				SELECT tag.label FROM carlina.photo_tags AS given JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
+				SELECT DISTINCT tag.label FROM carlina.photo_tags AS given JOIN carlina.active_tags AS tag ON tag.node_id = given.tag_id
 				WHERE given.asset_id = photo.asset_id AND given.origin = 'person' ORDER BY tag.label)
 			FROM carlina.listed_photos AS photo
 			LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = photo.folder_id
@@ -127,7 +127,7 @@ func taken(photo photolist.Photo) string {
 // vocabulary are the tags of a library as a model knows them.
 type vocabulary struct {
 	// names are what the model gets. Where two tags have the same name, what is above
-	// them follows in brackets.
+	// them follows in brackets. If a tag has a description, that comes last.
 	names []string
 	// tags have the ID for each name in lower case, also for names of models that
 	// people have made a tag of. It is empty if a name is not wanted.
@@ -141,23 +141,27 @@ func called(name string) string { return strings.ToLower(norm.NFC.String(strings
 func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vocabulary, error) {
 	words := vocabulary{names: []string{}, tags: map[string]string{}, single: map[string]string{}}
 	rows, _ := transaction.Query(ctx, `
-		SELECT called, COALESCE(tag_id::text, ''), '', NULL::uuid[]::text[], FALSE, FALSE FROM carlina.tag_decisions WHERE library_id = $1::uuid
+		WITH tag AS MATERIALIZED (SELECT * FROM carlina.active_tags WHERE library_id = $1::uuid)
+		SELECT lower(normalize(own_name, NFC)), counts_as::text, '', '', NULL::uuid[]::text[], FALSE, FALSE FROM tag WHERE own_name IS NOT NULL
+		UNION ALL
+		SELECT decision.called, COALESCE(tag.counts_as::text, ''), '', '', NULL, FALSE, FALSE
+		FROM carlina.tag_decisions AS decision LEFT JOIN tag ON tag.node_id = decision.tag_id WHERE decision.library_id = $1::uuid
 		UNION ALL (
-			SELECT tag.label, tag.node_id::text, tag.facet, tag.ancestors::text[], tag.deprecated, facet.root_cardinality = 'single'
-			FROM carlina.active_tags AS tag
-			JOIN carlina.taxonomy_stable_nodes AS facet ON facet.library_id = tag.library_id AND facet.node_key = tag.facet
-			WHERE tag.library_id = $1::uuid ORDER BY tag.label, tag.node_id
+			SELECT tag.label, tag.node_id::text, tag.description, tag.facet, tag.ancestors::text[], tag.deprecated, facet.root_cardinality = 'single'
+			FROM tag JOIN carlina.taxonomy_stable_nodes AS facet ON facet.library_id = tag.library_id AND facet.node_key = tag.facet
+			WHERE tag.own_name IS NULL ORDER BY tag.label, tag.node_id
 		)`, library)
 	type tag struct {
-		label, id, group   string
+		label, id          string
+		description, group string
 		above              []string
 		deprecated, single bool
 	}
 	var one tag
 	var tags []tag
 	labels, times, retired := map[string]string{}, map[string]int{}, map[string]bool{}
-	if _, err := pgx.ForEachRow(rows, []any{&one.label, &one.id, &one.group, &one.above, &one.deprecated, &one.single}, func() error {
-		if one.above == nil { // a decision
+	if _, err := pgx.ForEachRow(rows, []any{&one.label, &one.id, &one.description, &one.group, &one.above, &one.deprecated, &one.single}, func() error {
+		if one.above == nil { // a decision, or a tag that is a part of another one
 			words.tags[one.label] = one.id
 			return nil
 		}
@@ -185,6 +189,10 @@ func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vo
 		words.tags[called(name)] = tag.id // of two tags with the same name, the first
 		if times[called(name)] > 1 {
 			name += " (" + labels[tag.above[len(tag.above)-1]] + ")"
+			words.tags[called(name)] = tag.id
+		}
+		if tag.description != "" {
+			name += " = " + tag.description
 			words.tags[called(name)] = tag.id
 		}
 		words.names = append(words.names, name)

@@ -16,7 +16,7 @@ import (
 
 // NamesSQL has the tags that people and AI services use, and the keywords of files.
 // For people, all tags that are "called" the same are one tag, wherever they come
-// from.
+// from. A tag that is a part of another one has its name.
 const NamesSQL = `(
 	SELECT library_id, node_id AS tag_id, label AS name, lower(normalize(label, NFC)) AS called, cardinality(ancestors) AS depth, deprecated, FALSE AS from_file
 	FROM carlina.active_tags

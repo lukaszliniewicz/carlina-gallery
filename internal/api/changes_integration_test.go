@@ -3,7 +3,9 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -23,6 +25,7 @@ func (gallery *realGallery) send(key, method, address, body string) *httptest.Re
 		request = programRequest(method, address, body)
 		request.Header.Set("Authorization", "Bearer "+key)
 	}
+	request.Header.Set("Idempotency-Key", rand.Text())
 	response := httptest.NewRecorder()
 	gallery.handler.ServeHTTP(response, request)
 	return response
@@ -52,7 +55,13 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	testsupport.Exec(t, gallery.pool, `
 		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, text, tag_ids, proposed, model, shown)
 		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,ship}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, photo)
+	subject := gallery.query(t, `SELECT node_id::text FROM carlina.active_tags WHERE facet = 'subject' AND ancestors = '{}'`)
+	newTag := func(generation int, name string) string {
+		return fmt.Sprintf(`{"expected_generation":%d,"operation":"create","parent_node_id":%q,"label":%q}`, generation, subject, name)
+	}
 	bodies := map[string][2]string{
+		"POST /api/v1/libraries/{libraryID}/taxonomy/commands": {newTag(1, "Pier"), newTag(2, "Whale")},
+
 		"POST /api/v1/photos/changes":          {`{"photos":["` + photo + `"],"change":{"rating":4}}`, `{"photos":["` + photo + `"],"change":{"rating":3}}`},
 		"POST /api/v1/albums":                  {`{"name":"New"}`, `{"name":"Another"}`},
 		"PATCH /api/v1/albums/{albumID}":       {`{"name":"Sea"}`, `{"name":"Beach"}`},
@@ -75,10 +84,10 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	}
 	gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`","`+gallery.inFolder.AssetID+`"],"change":{"add_to_album":"`+album[1]+`"}}`)
 	queued := gallery.describe(t, "Hel", nil, 2)
-	for _, pattern := range []string{"POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}",
+	for _, pattern := range []string{"POST /api/v1/libraries/{libraryID}/taxonomy/commands", "POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}",
 		"POST /api/v1/queue", "PATCH /api/v1/queue/{entryID}", "POST /api/v1/queue/{entryID}/retry", "DELETE /api/v1/queue/{entryID}", "POST /api/v1/queue/tags"} {
 		method, address, _ := strings.Cut(pattern, " ")
-		address = strings.Replace(address, "{albumID}", album[1], 1)
+		address = strings.NewReplacer("{albumID}", album[1], "{libraryID}", gallery.LibraryID).Replace(address)
 		if address = strings.Replace(address, "{entryID}", queued, 1); pattern == "DELETE /api/v1/queue/{entryID}" {
 			address += "?results=keep"
 		}
@@ -97,7 +106,7 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		said = append(said, change.About+" "+string(change.Change)+" "+change.Undo)
 	}
 	if want := []string{
-		`tag {"name":"ship","what":"created"} impossible`, `description {"name":"Hel","what":"deleted"} impossible`,
+		`tag {"name":"ship","what":"created"} possible`, `description {"name":"Hel","what":"deleted"} impossible`,
 		`description {"name":"Hel","what":"changed"} impossible`, `description {"name":"Hel","what":"changed"} impossible`,
 		`description {"name":"Its","what":"created"} impossible`,
 	}; !slices.Equal(said, want) {
@@ -273,4 +282,59 @@ func TestAProgramChangesPhotosAndAlbumsWithTools(t *testing.T) {
 		t.Errorf("a second time: %s", text)
 	}
 	check("find_photos", map[string]any{"selection": map[string]any{"rating": map[string]any{"min": 1}}}, `"photos":[]`)
+}
+
+func TestAProgramTidiesUpTheTagsWithTools(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeTagList)
+	session := connect(t, gallery.handler, gallery.key)
+	check := func(tool string, input map[string]any, want string) string {
+		t.Helper()
+		text, _, _ := use(t, session, tool, input)
+		if !strings.Contains(text, want) {
+			t.Errorf("%s of %v: want %s in %s", tool, input, want, text)
+		}
+		return text
+	}
+	change := func(want string, changes ...map[string]any) {
+		t.Helper()
+		check("change_tag_list", map[string]any{"changes": changes}, want)
+	}
+	const done = "This is done."
+	change(done, map[string]any{"name": "Boat", "below": "subject", "description": "swims"}, map[string]any{"name": "Sail", "below": "boat"}, map[string]any{"name": "Ship", "below": "scene"})
+	for photo, tag := range map[string]string{gallery.own.AssetID: "Boat", gallery.inFolder.AssetID: "Ship"} {
+		if response := gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`"],"change":{"add_tags":["`+tag+`"]}}`); response.Code != http.StatusOK {
+			t.Fatalf("a tag: %d %s", response.Code, response.Body)
+		}
+	}
+	with := func(tag string) map[string]any {
+		return map[string]any{"selection": map[string]any{"tag": gallery.query(t, `SELECT node_id::text FROM carlina.active_tags WHERE COALESCE(own_name, label) = '`+tag+`'`)}}
+	}
+	check("sum_up_photos", with("Ship"), `{"photos":1}`)
+	change("change 1: a tag cannot be below itself.", map[string]any{"tag": "boat", "merge_into": "sail"})
+	change(done, map[string]any{"tag": "boat", "merge_into": "ship"})
+	check("change_tag_list", map[string]any{}, `{"name":"Ship","tags":[{"name":"Boat","description":"swims","merged":true},{"name":"Sail"}]}`)
+	check("sum_up_photos", with("Ship"), `{"photos":2}`)
+	check("sum_up_photos", with("Boat"), `{"photos":2}`)
+
+	log := check("undo_change", map[string]any{}, `"about":"tag","change":{"to":"Ship","how":"merge","name":"Boat","what":"changed"},"undo":"possible"`)
+	merged := regexp.MustCompile(`"id":"([^"]+)"`).FindStringSubmatch(log)[1]
+	check("undo_change", map[string]any{"change": merged}, "This has been taken back.")
+	check("undo_change", map[string]any{"change": merged}, "changed or taken back since")
+	check("change_tag_list", map[string]any{}, `{"name":"Boat","description":"swims","tags":[{"name":"Sail"}]}`)
+	check("sum_up_photos", with("Ship"), `{"photos":1}`)
+
+	// The person takes something back in the browser, and must still be allowed to.
+	change(done, map[string]any{"tag": "ship", "hidden": true})
+	hidden := "/api/v1/changes/" + gallery.changes(t, "")[0].ID + "/undo"
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.library_memberships SET role = 'contributor' WHERE user_id = $1::uuid`, gallery.manager)
+	if response := gallery.send("", http.MethodPost, hidden, "{}"); response.Code != http.StatusForbidden {
+		t.Errorf("as a contributor: %d %s", response.Code, response.Body)
+	}
+	change("the taxonomy operation is not permitted", map[string]any{"tag": "boat", "name": "Raft"})
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.library_memberships SET role = 'manager' WHERE user_id = $1::uuid`, gallery.manager)
+	if response := gallery.send("", http.MethodPost, hidden, "{}"); response.Code != http.StatusOK {
+		t.Errorf("as a manager: %d %s", response.Code, response.Body)
+	}
+	check("change_tag_list", map[string]any{}, `{"name":"Ship"}`)
+	testsupport.CheckPhotoTags(t, gallery.pool)
 }
