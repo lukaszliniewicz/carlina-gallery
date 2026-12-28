@@ -1,5 +1,6 @@
 <!-- Belongs to every page of the gallery: takes files that somebody drops, and shows how far the uploads are. -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
@@ -12,7 +13,12 @@
   const share = $derived(all.length ? all.reduce((sum, { state, share }) => sum + (state === 'waiting' ? 0 : state === 'sending' ? share : 1), 0) / all.length : 0);
   let over = $state(false);
 
-  const holdsFiles = ({ dataTransfer }: DragEvent) => may && !asking && dataTransfer?.types.includes('Files');
+  $effect(() => {
+    const person = session.current?.user.id;
+    if (person) untrack(() => uploads.belongTo(person));
+  });
+
+  const holdsFiles = ({ dataTransfer }: DragEvent) => may && dataTransfer?.types.includes('Files');
 
   function take(event: Event, given?: DataTransfer | null) {
     over = false;
@@ -24,7 +30,7 @@
 </script>
 
 <svelte:window
-  ondragover={(event) => { if (holdsFiles(event)) { event.preventDefault(); over = true; } }}
+  ondragover={(event) => { if (holdsFiles(event)) { event.preventDefault(); over = !asking; } }}
   ondragleave={({ relatedTarget }) => { if (!relatedTarget) over = false; }}
   ondrop={(event) => take(event, event.dataTransfer)}
   onpaste={(event) => take(event, event.clipboardData)}
@@ -46,7 +52,7 @@
       <ul>
         {#each failed.slice(0, 50) as upload (upload.key)}<li><b>{upload.file.name}</b> {t.uploads.problems[upload.problem ?? 'unknown']}</li>{/each}
       </ul>
-      {#if !busy && failed.some(({ problem }) => problem === 'unknown')}<button type="button" onclick={() => uploads.again()}>{t.common.tryAgain}</button>{/if}
+      {#if !busy && uploads.unfinished.length}<button type="button" onclick={() => uploads.again()}>{t.common.tryAgain}</button>{/if}
     {/if}
   </section>
 {/if}

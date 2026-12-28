@@ -129,6 +129,36 @@ describe('uploads', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
+  it('take files that somebody drops while the window is open', async () => {
+    render(UploadPanel);
+    uploads.asking = { files: [], destination: { library, folder: 'f', name: 'Photos' } };
+    await screen.findByText('You can also drop them on any page of the gallery.');
+    const drag = (type: string) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer: { files: files('a.jpg'), types: ['Files'] } });
+    const over = drag('dragover');
+    window.dispatchEvent(over);
+    // Otherwise the browser would open the file in the place of the gallery.
+    expect(over.defaultPrevented).toBe(true);
+    window.dispatchEvent(drag('drop'));
+    expect(await screen.findByRole('heading', { name: 'Upload 1 file' })).toBeTruthy();
+    expect(uploads.asking.destination?.folder).toBe('f');
+  });
+
+  it('go on after somebody has signed in again, but not in the name of another person', async () => {
+    send.mockRejectedValue(new APIError('signed out', 401, 'authentication_required'));
+    render(UploadPanel);
+    uploads.add([...files('a.jpg'), new File(['x'.repeat(1001)], 'large.jpg')], { library }, limits);
+    await vi.advanceTimersByTimeAsync(100);
+    send.mockResolvedValue({ upload_id: 'ready', state: 'inspecting' });
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(await screen.findByRole('button', { name: 'Try again' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(uploads.done).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    session.signedIn({ ...signedIn(), user: { ...signedIn().user, id: 'somebody else' } });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(uploads.all).toEqual([]);
+  });
+
   it('are not offered to people who may only look', async () => {
     const other = signedIn();
     session.signedIn({ ...other, memberships: other.memberships.map((membership) => ({ ...membership, role: 'viewer' as const })) });

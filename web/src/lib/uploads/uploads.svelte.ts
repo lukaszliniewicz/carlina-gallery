@@ -18,6 +18,9 @@ export class Upload {
   constructor(readonly file: File, readonly destination: Destination) {}
 }
 
+/** What can go better when somebody tries again. */
+const mayPass: (Problem | undefined)[] = ['unknown', 'signed_out'];
+
 const problems: Record<number, Problem> = { 401: 'signed_out', 403: 'not_allowed', 404: 'not_allowed', 409: 'exists', 413: 'too_large', 422: 'no_photo' };
 
 /** What another try can help with: a connection that broke, too much to do, and trouble on the server. */
@@ -40,9 +43,12 @@ class Uploads {
   private sending = 0;
   private looking = false;
   private under = new AbortController();
+  private person?: string;
 
   readonly done = $derived(this.all.filter(({ state }) => state === 'done').length);
   readonly failed = $derived(this.all.filter(({ state }) => state === 'failed'));
+  /** Those of the failed ones for which another try makes sense */
+  readonly unfinished = $derived(this.failed.filter(({ problem }) => mayPass.includes(problem)));
   readonly busy = $derived(this.done + this.failed.length < this.all.length);
 
   add(files: File[], destination: Destination, limits: Destinations['limits']) {
@@ -54,11 +60,21 @@ class Uploads {
   }
 
   again(limit = 2) {
-    for (const upload of this.failed) {
+    for (const upload of this.unfinished) {
       upload.state = 'waiting';
       upload.problem = undefined;
     }
     this.next(limit);
+  }
+
+  /** Somebody has signed in. Files that another person has chosen do not go on in their name. */
+  belongTo(person: string) {
+    if (this.person && this.person !== person) {
+      this.stop();
+      this.clear();
+      this.asking = undefined;
+    }
+    this.person = person;
   }
 
   /** Nothing more is sent. What has arrived stays in the gallery. */

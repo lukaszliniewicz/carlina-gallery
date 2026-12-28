@@ -57,7 +57,7 @@
     <p class="form-message error" role="alert">{t.common.loadProblem}</p>
   {:else if known && !chosen}
     <p>{t.uploads.nowhere}</p>
-  {:else if chosen}
+  {:else if known && chosen}
     {#if destination || choices.length === 1}
       <p>{t.uploads.goesTo(nameOf(chosen))}</p>
     {:else}
