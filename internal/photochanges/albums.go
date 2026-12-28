@@ -1,6 +1,7 @@
 package photochanges
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -127,7 +128,7 @@ func (all *removed) with(more *removed) *removed {
 	}
 	all.photos = append(all.photos, more.photos...)
 	maps.Copy(all.positions, more.positions)
-	all.cover += more.cover
+	all.cover = cmp.Or(all.cover, more.cover)
 	return all
 }
 

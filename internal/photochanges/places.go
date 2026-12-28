@@ -20,6 +20,8 @@ type location struct {
 	none  bool
 }
 
+const errNoTown = photolist.InputError("this place is not on the list of towns")
+
 func (placing *location) rules() rules { return rules{photos: 1000, who: correctors} }
 
 func (placing *location) prepare(ctx context.Context, service *Service, _ Actor, _ []string) error {
@@ -31,7 +33,7 @@ func (placing *location) prepare(ctx context.Context, service *Service, _ Actor,
 		SELECT ST_Y(position::geometry), ST_X(position::geometry) FROM carlina.places WHERE place_id = $1 AND position IS NOT NULL`,
 		placing.place).Scan(&placing.point.latitude, &placing.point.longitude)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return photolist.InputError("this place is not on the list of towns")
+		return errNoTown
 	}
 	return err
 }
