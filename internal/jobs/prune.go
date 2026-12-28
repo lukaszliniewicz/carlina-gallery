@@ -28,15 +28,18 @@ var references = []string{
 	"source_selection_activation_work.job_id",
 }
 
-// deleteFinished takes the kind of the preview jobs, the age and the number of
-// jobs. A failed preview job with a key is the record of the failure: the photo
-// can be tried again while it is there.
+// retryable are the kinds whose failed jobs can be started again. Such a job with a
+// key is the record of the failure: the photo can be tried again while it is there.
+var retryable = []string{"media.preview"}
+
+// deleteFinished takes the kinds that can be started again, the age and the number
+// of jobs.
 var deleteFinished = func() string {
 	var query strings.Builder
 	query.WriteString(`DELETE FROM carlina.jobs WHERE job_id IN (
 		SELECT job.job_id FROM carlina.jobs AS job
 		WHERE job.state IN ('succeeded', 'cancelled', 'dead') AND job.updated_at < now() - $2::interval
-		  AND NOT (job.kind = $1 AND job.state = 'dead' AND job.idempotency_key IS NOT NULL)`)
+		  AND NOT (job.kind = ANY($1) AND job.state = 'dead' AND job.idempotency_key IS NOT NULL)`)
 	for _, reference := range references {
 		table, column, _ := strings.Cut(reference, ".")
 		fmt.Fprintf(&query, "\n\t\t  AND NOT EXISTS (SELECT FROM carlina.%s AS row WHERE row.%s = job.job_id)", table, column)
@@ -46,9 +49,8 @@ var deleteFinished = func() string {
 }()
 
 // DeleteFinished removes up to limit jobs that finished a week ago or earlier
-// and that nothing points to, together with their attempts. retryable is the
-// kind whose failed jobs can be started again.
-func (repository *Repository) DeleteFinished(ctx context.Context, retryable string, limit int) (int, error) {
+// and that nothing points to, together with their attempts.
+func (repository *Repository) DeleteFinished(ctx context.Context, limit int) (int, error) {
 	deleted, err := repository.pool.Exec(ctx, deleteFinished, retryable, keepFinished, limit)
 	if err != nil {
 		return 0, fmt.Errorf("delete finished jobs: %w", err)
