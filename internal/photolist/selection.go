@@ -47,6 +47,8 @@ func (err InputError) Error() string { return string(err) }
 //	{"favourite": "mine" or "library"}
 //	{"rating": {"min": 4, "of": "mine" or "library"}}, without "of" as the lists show it
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
+//	{"meaning": text, "best": 500}, the photos that a model finds nearest to a text
+//	{"like": ID of a photo, "best": 500}, those that are nearest to a photo, with itself
 //	{"photos": [IDs]}
 //	{"trashed": true} for the trash, which is in no selection without this condition
 type Selection struct {
@@ -154,9 +156,19 @@ func (parser *parser) selection(text json.RawMessage, depth int) (condition, err
 func (parser *parser) condition(name string, given fields, depth int) (condition, error) {
 	switch name {
 	case "all":
-		return parser.several(name, given, depth, " AND ", "TRUE")
+		return parser.several(name, given, depth, func(search *search, parts []string) string {
+			if len(parts) == 0 {
+				return "TRUE"
+			}
+			return search.all(parts...)
+		})
 	case "any":
-		return parser.several(name, given, depth, " OR ", "FALSE")
+		return parser.several(name, given, depth, func(_ *search, parts []string) string {
+			if len(parts) == 0 {
+				return "FALSE"
+			}
+			return "(" + strings.Join(parts, ") OR (") + ")"
+		})
 	case "not":
 		inner, err := parser.selection(given[name], depth+1)
 		delete(given, name)
@@ -210,6 +222,8 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		})
 	case "words":
 		return parser.withText(given, name, (*search).words)
+	case "meaning", "like":
+		return byMeaning(given, name)
 	case "trashed":
 		parser.trash = true
 		return yesOrNo(given, name, func(*search) string { return "photo.trashed_at IS NOT NULL" })
@@ -223,7 +237,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	return nil, nil
 }
 
-func (parser *parser) several(name string, given fields, depth int, operator, none string) (condition, error) {
+func (parser *parser) several(name string, given fields, depth int, join func(*search, []string) string) (condition, error) {
 	var texts []json.RawMessage
 	if err := given.take(name, &texts); err != nil {
 		return nil, err
@@ -236,18 +250,14 @@ func (parser *parser) several(name string, given fields, depth int, operator, no
 		}
 	}
 	return func(ctx context.Context, search *search) (string, error) {
-		if len(inner) == 0 {
-			return none, nil
-		}
 		parts := make([]string, len(inner))
 		for index, matches := range inner {
-			sql, err := matches(ctx, search)
-			if err != nil {
+			var err error
+			if parts[index], err = matches(ctx, search); err != nil {
 				return "", err
 			}
-			parts[index] = "(" + sql + ")"
 		}
-		return strings.Join(parts, operator), nil
+		return join(search, parts), nil
 	}, nil
 }
 

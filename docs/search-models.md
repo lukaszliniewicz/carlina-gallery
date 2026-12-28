@@ -17,7 +17,11 @@ model gets nothing until somebody has allowed it for the library: for the photos
 uploaded to the gallery, and for each folder. Folders on the server are up to the owner of
 the library, and a Nextcloud is up to the person whose account it is. An approval ends when
 the address or key of the provider changes, or when somebody changes the folder. The library
-then shows that it has to be given again. The text of a search also goes to this model.
+then shows that it has to be given again. The text of a search also goes to this model, and
+the text in a smart album does if the library of the album has allowed it.
+
+The gallery remembers what the model has made of a text until it is restarted, so the model
+is asked once for each. If it does not answer, the page says so instead of showing no photos.
 
 ## What can be connected
 

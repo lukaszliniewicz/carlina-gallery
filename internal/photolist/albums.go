@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -34,6 +35,9 @@ type Album struct {
 	Photos int     `json:"photos"`
 	From   *string `json:"from,omitempty"`
 	Until  *string `json:"until,omitempty"`
+	// Unavailable says that the photos of a smart album by meaning cannot be found
+	// now, for example because the model does not answer. They are not counted then.
+	Unavailable bool `json:"unavailable,omitempty"`
 	// Cover has up to three photos: the chosen one, and then the newest.
 	Cover []Photo      `json:"cover"`
 	May   MayWithAlbum `json:"may"`
@@ -83,7 +87,7 @@ func (repository *Repository) Album(ctx context.Context, userID, id string) (Alb
 func (repository *Repository) albums(ctx context.Context, userID string, id *string) ([]Album, error) {
 	albums := []Album{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
 		if err != nil {
 			return err
 		}
@@ -92,6 +96,9 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 		}
 		if err := search.describe(ctx, albums); err != nil {
 			return fmt.Errorf("read the photos of albums: %w", err)
+		}
+		if id != nil && len(albums) > 0 && albums[0].Unavailable && !albums[0].May.Change {
+			return ErrNoAnswer // nobody knows whether this person sees a photo in it
 		}
 		albums = slices.DeleteFunc(albums, func(album Album) bool { return album.Photos == 0 && !album.May.Change })
 		var covers []string
@@ -127,7 +134,13 @@ func (repository *Repository) albums(ctx context.Context, userID string, id *str
 			}
 			return *album.Until
 		}
-		return cmp.Or(min(a.Photos, 1)-min(b.Photos, 1), strings.Compare(until(b), until(a)),
+		empty := func(album Album) int {
+			if album.Photos == 0 && !album.Unavailable {
+				return 0
+			}
+			return 1
+		}
+		return cmp.Or(empty(a)-empty(b), strings.Compare(until(b), until(a)),
 			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
 	})
 	return albums, err
@@ -153,6 +166,7 @@ func (search *search) knownAlbums(ctx context.Context, id *string) ([]Album, err
 // sees in the albums. Each smart album is a question of its own.
 func (search *search) describe(ctx context.Context, albums []Album) error {
 	known := map[string]*Album{}
+	unasked := unaskedTexts{userID: search.userID}
 	for index := range albums {
 		album := &albums[index]
 		if !album.Smart {
@@ -160,6 +174,13 @@ func (search *search) describe(ctx context.Context, albums []Album) error {
 			continue
 		}
 		some, err := search.and(ctx, smartAlbum(album.ID, album.Library, string(album.Selection)))
+		if more, unknown := errors.AsType[unaskedTexts](err); unknown {
+			unasked.space, unasked.texts = more.space, append(unasked.texts, more.texts...)
+			continue
+		}
+		if _, album.Unavailable = errors.AsType[Unavailable](err); album.Unavailable {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -173,6 +194,9 @@ func (search *search) describe(ctx context.Context, albums []Album) error {
 		if _, err := pgx.ForEachRow(rows, []any{&album.Photos, &album.From, &album.Until, &album.covers}, func() error { return nil }); err != nil {
 			return err
 		}
+	}
+	if len(unasked.texts) > 0 {
+		return unasked // all of them at once
 	}
 	chosen := len(search.arguments) + 1
 	rows, _ := search.query(ctx, fmt.Sprintf(`
@@ -195,7 +219,7 @@ func (search *search) describe(ctx context.Context, albums []Album) error {
 // CheckSmartAlbum says what is wrong with the selection of a smart album. What is
 // shared has to mean the same for everybody, apart from the photos that they do
 // not see.
-func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, text string, private bool) error {
+func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, library, text string, private bool) error {
 	selection, err := ParseSelection(text)
 	if err != nil {
 		return err
@@ -206,15 +230,16 @@ func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, text strin
 	if selection.mine && !private {
 		return InputError("an album for the library cannot depend on your own favourites or stars")
 	}
-	search, err := newSearch(ctx, transaction, userID, selection)
+	search, err := newSearch(ctx, transaction, nil, userID, Selection{})
 	if err != nil {
+		return err
+	}
+	// The conditions become SQL, but nobody looks for the photos.
+	if _, err := smartAlbum("", library, text)(ctx, search); err != nil {
 		return err
 	}
 	if len(search.missing) > 0 {
 		return InputError("something that the selection names is gone")
-	}
-	if len(search.smart) == maximumSmart { // the album itself is one more
-		return errManySmart
 	}
 	if search.private && !private {
 		return InputError("an album for the library cannot be made from a private one")

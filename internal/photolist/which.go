@@ -68,7 +68,7 @@ func (repository *Repository) Choose(ctx context.Context, userID string, which W
 		return nil, err
 	}
 	err = repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
 		}
@@ -115,7 +115,7 @@ func (repository *Repository) Originals(ctx context.Context, userID string, whic
 	}
 	var originals []Original
 	err = repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
 		}
@@ -171,7 +171,7 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 	}
 	summary := Summary{Tags: []Given{}, Albums: []Given{}}
 	err = repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
 		}

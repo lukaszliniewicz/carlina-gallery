@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -25,7 +26,7 @@ type Suggestion struct {
 	Condition any    `json:"condition"`
 	// Photos counts those that the person sees, within the present selection. It is
 	// missing if there are more than a thousand, because counting them takes longer
-	// than typing the next letter.
+	// than typing the next letter, and for everything about meaning.
 	Photos int `json:"photos,omitempty"`
 }
 
@@ -90,15 +91,26 @@ type candidate struct {
 // Suggestions returns the best things for a text that somebody has typed, or the
 // most frequent ones without a text. wanted limits them to one kind.
 func (repository *Repository) Suggestions(ctx context.Context, userID, text, wanted string, selection Selection) ([]Suggestion, error) {
-	if wanted != "" && !slices.ContainsFunc(kinds, func(kind kind) bool { return kind.name == wanted }) {
+	if wanted != "" && wanted != "meaning" && !slices.ContainsFunc(kinds, func(kind kind) bool { return kind.name == wanted }) {
 		return nil, InputError(fmt.Sprintf("there are no suggestions of the kind %.40q", wanted))
 	}
+	sentence, canHaveMeaning := searchText(text)
 	text = placenames.Searchable(strings.Join(strings.Fields(text), " "))
 	suggestions := []Suggestion{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, selection)
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err
+		}
+		if canHaveMeaning && (wanted == "" || wanted == "meaning") {
+			if _, libraries, err := search.byMeaning(ctx); err != nil {
+				return err
+			} else if len(libraries) > 0 {
+				suggestions = []Suggestion{{Kind: "meaning", Label: sentence, Condition: map[string]any{"meaning": sentence}}}
+			}
+		}
+		if wanted == "meaning" {
+			return nil
 		}
 		candidates, err := search.candidates(ctx, text, wanted)
 		if err != nil {
@@ -116,7 +128,11 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 				}
 			}
 			if one.photos == 0 {
-				if one.photos, err = search.count(ctx, one.condition, maximumCount+1); err != nil {
+				one.photos, err = search.count(ctx, one.condition, maximumCount+1)
+				if _, unavailable := errors.AsType[Unavailable](err); unavailable {
+					continue // a smart album that nobody can open now
+				}
+				if err != nil {
 					return fmt.Errorf("count the photos of a suggestion: %w", err)
 				}
 			}
@@ -128,7 +144,9 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 			slices.SortStableFunc(best, func(a, b candidate) int { return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.photos, a.photos)) })
 		}
 		for _, one := range best {
-			if one.photos > maximumCount {
+			// The best 500 photos with a tag are others than those with the tag among
+			// the best 500, so their number would be wrong.
+			if one.photos > maximumCount || len(search.rankings) > 0 {
 				one.photos = 0
 			}
 			suggestions = append(suggestions, Suggestion{one.kind, one.label, one.condition, one.photos})
@@ -467,10 +485,11 @@ func (repository *Repository) Labels(ctx context.Context, userID, text string) (
 		parts = *outer.All
 	}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, userID, Selection{trash: true})
+		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{trash: true})
 		if err != nil {
 			return err
 		}
+		labels = []Label{}
 		for _, part := range parts {
 			label, err := search.label(ctx, part)
 			if err != nil {
@@ -490,7 +509,7 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	}
 	label := Label{Condition: condition}
 	for name := range given {
-		if !slices.Contains([]string{"subfolders", "below", "from"}, name) {
+		if !slices.Contains([]string{"subfolders", "below", "from", "best"}, name) {
 			label.Kind = name
 		}
 	}
@@ -500,6 +519,17 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	}
 	text, isText := value.(string)
 	number, isNumber := value.(float64)
+	switch label.Kind {
+	case "meaning":
+		label.Label = text
+		return label, nil
+	case "like":
+		photos, err := Load(ctx, search.transaction, search.userID, []string{text})
+		if label.Missing = len(photos) == 0; !label.Missing {
+			label.Label = photos[0].Name
+		}
+		return label, err
+	}
 	wanted, hasNames := kindOf[label.Kind]
 	if !hasNames {
 		return label, nil

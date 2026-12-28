@@ -48,7 +48,11 @@ func selection(t *testing.T, text string) photolist.Selection {
 // walk reads a whole list page by page, once forwards and once backwards.
 func walk(t *testing.T, pool *pgxpool.Pool, userID string, query photolist.Query) []photolist.Photo {
 	t.Helper()
-	repository := photolist.New(pool)
+	return walkIn(t, photolist.New(pool), userID, query)
+}
+
+func walkIn(t *testing.T, repository *photolist.Repository, userID string, query photolist.Query) []photolist.Photo {
+	t.Helper()
 	read := func() photolist.Page {
 		page, err := repository.Page(t.Context(), userID, query)
 		if err != nil {

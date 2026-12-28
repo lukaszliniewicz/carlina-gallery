@@ -296,6 +296,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		searchResultScopes = resultRepository
 		searchResultPool = pool
 		lists := photolist.New(pool)
+		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
 		photoLists = lists
 		photoChanges = photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }

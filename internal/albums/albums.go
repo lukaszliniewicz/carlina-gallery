@@ -78,7 +78,7 @@ func (repository *Repository) Create(ctx context.Context, userID string, album N
 			return ErrNotAllowed
 		}
 		if album.Selection != nil {
-			if err := photolist.CheckSmartAlbum(ctx, transaction, userID, string(album.Selection), album.Private); err != nil {
+			if err := photolist.CheckSmartAlbum(ctx, transaction, userID, album.Library, string(album.Selection), album.Private); err != nil {
 				return err
 			}
 		}
@@ -122,7 +122,7 @@ func (repository *Repository) Change(ctx context.Context, userID, id string, cha
 				return ErrNotAllowed
 			}
 			if album.Selection != nil {
-				if err := photolist.CheckSmartAlbum(ctx, transaction, userID, *album.Selection, *change.Private); err != nil {
+				if err := photolist.CheckSmartAlbum(ctx, transaction, userID, album.Library, *album.Selection, *change.Private); err != nil {
 					return err
 				}
 			}

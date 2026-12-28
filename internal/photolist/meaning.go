@@ -1,0 +1,259 @@
+package photolist
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
+)
+
+// Model compares photos with texts and with each other. The package search has it.
+type Model interface {
+	// Libraries returns which vectors to compare, and in which libraries of a
+	// person that is possible now.
+	Libraries(ctx context.Context, transaction pgx.Tx, userID string) (space string, libraries []string, err error)
+	// Vector returns the vector of a text as PostgreSQL writes it, or nothing if the
+	// model has to be asked first. The error can be Unavailable.
+	Vector(userID, space, text string) (string, error)
+	// Ask lets Vector know the vectors of texts. It can take seconds.
+	Ask(ctx context.Context, userID, space string, texts []string) error
+}
+
+// Unavailable says in a sentence for people why photos cannot be found by meaning
+// now. An empty list would say that there are none.
+type Unavailable string
+
+func (err Unavailable) Error() string { return string(err) }
+
+const (
+	ErrNoAnswer    = Unavailable("the model for search by meaning does not answer, please try again in a moment")
+	errNotSearched = Unavailable("search by meaning is switched off or not possible for these photos")
+	errNotPrepared = Unavailable("these photos are not prepared for search by meaning yet")
+)
+
+const (
+	maximumRankings   = 4
+	maximumTextLength = 256
+	// defaultBest is a page of a list.
+	defaultBest = 500
+	// maximumRounds is more than enough unless the model changes all the time.
+	maximumRounds = 4
+)
+
+// A ranking finds the photos that fit a text or another photo best. "The best 300"
+// are of those photos that meet the plain conditions around the ranking, and these
+// are only known when the whole selection has become SQL. Until then the SQL has a
+// mark in the place of the photos.
+type ranking struct {
+	text, like string
+	best       int
+	mark       string
+	// around are the plain conditions. For a ranking in a smart album they end with
+	// the album, which has the same photos wherever somebody names it.
+	around []string
+	// album is the library of that album.
+	album string
+
+	photos    []string
+	distances []float64
+}
+
+const startOfMark = "<ranking "
+
+// unaskedTexts are texts that the model has to be asked for. That happens without a
+// transaction, which would have to wait all the time.
+type unaskedTexts struct {
+	userID, space string
+	texts         []string
+}
+
+func (unaskedTexts) Error() string { return "the model does not know these texts yet" }
+
+func searchText(text string) (string, bool) {
+	text = strings.TrimSpace(norm.NFC.String(text))
+	return text, text != "" && utf8.RuneCountInString(text) <= maximumTextLength && !strings.ContainsFunc(text, unicode.IsControl)
+}
+
+func byMeaning(given fields, name string) (condition, error) {
+	best := defaultBest
+	if err := given.take("best", &best); err != nil {
+		return nil, err
+	}
+	if best < 1 || best > maximumPhotos {
+		return nil, wrongValue("best")
+	}
+	if name == "like" {
+		return withID(given, name, func(search *search, ctx context.Context, id string) (string, error) {
+			seen, err := See(ctx, search.transaction, search.userID, []string{id})
+			if err != nil || len(seen) == 0 {
+				return search.gone(name, id), err
+			}
+			return search.ranked(ranking{like: id, best: best})
+		})
+	}
+	var text string
+	if err := given.take(name, &text); err != nil {
+		return nil, err
+	}
+	text, ok := searchText(text)
+	if !ok {
+		return nil, wrongValue(name)
+	}
+	return func(_ context.Context, search *search) (string, error) {
+		return search.ranked(ranking{text: text, best: best})
+	}, nil
+}
+
+func (search *search) ranked(ranking ranking) (string, error) {
+	if len(search.rankings) == maximumRankings {
+		return "", InputError(fmt.Sprintf("the selection has more than %d conditions by meaning", maximumRankings))
+	}
+	ranking.mark = fmt.Sprintf("%s%d>", startOfMark, len(search.rankings))
+	ranking.photos = []string{} // NULL would also make {"not": …} match nothing
+	search.rankings = append(search.rankings, ranking)
+	return ranking.mark, nil
+}
+
+// all joins conditions of which each has to be met. The plain ones decide among
+// which photos the rankings in the others look for the best.
+func (search *search) all(parts ...string) string {
+	plain := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return strings.Contains(part, startOfMark) })
+	for index := range search.rankings {
+		ranking := &search.rankings[index]
+		if ranking.album == "" && slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, ranking.mark) }) {
+			ranking.around = append(ranking.around, plain...)
+		}
+	}
+	return "(" + strings.Join(parts, ") AND (") + ")"
+}
+
+// byMeaning returns which vectors to compare, and the libraries in which this
+// person can search by meaning.
+func (search *search) byMeaning(ctx context.Context) (space string, libraries []string, err error) {
+	if search.model == nil {
+		return "", nil, nil
+	}
+	return search.model.Libraries(ctx, search.transaction, search.userID)
+}
+
+// rank puts photos in the places of the marks. Each ranking is a statement of its
+// own, because PostgreSQL finds no good plan for all of it together.
+func (search *search) rank(ctx context.Context, sql string) (string, error) {
+	if len(search.rankings) == 0 {
+		return sql, nil
+	}
+	space, libraries, err := search.byMeaning(ctx)
+	if err != nil {
+		return "", err
+	}
+	vectors := make([]string, len(search.rankings))
+	unasked := unaskedTexts{userID: search.userID, space: space}
+	for index, ranking := range search.rankings {
+		if len(libraries) == 0 || ranking.album != "" && !slices.Contains(libraries, ranking.album) {
+			return "", errNotSearched
+		}
+		if ranking.like != "" {
+			vectors[index], err = search.vectorOf(ctx, ranking.like, space, libraries)
+		} else if vectors[index], err = search.model.Vector(search.userID, space, ranking.text); err == nil && vectors[index] == "" {
+			unasked.texts = append(unasked.texts, ranking.text)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(unasked.texts) > 0 {
+		return "", unasked
+	}
+	for index := range search.rankings {
+		ranking := &search.rankings[index]
+		if err := search.nearest(ctx, ranking, space, libraries, vectors[index]); err != nil {
+			return "", err
+		}
+		sql = strings.ReplaceAll(sql, ranking.mark, "photo.asset_id = ANY("+search.argument(ranking.photos)+"::uuid[])")
+	}
+	return sql, nil
+}
+
+func (search *search) vectorOf(ctx context.Context, photoID, space string, libraries []string) (string, error) {
+	var vector string
+	err := search.transaction.QueryRow(ctx, `
+		SELECT vector.embedding::text FROM carlina.listed_photos AS photo JOIN carlina.assets AS asset USING (asset_id)
+		JOIN carlina.photo_vectors AS vector ON vector.revision_id = photo.revision_id AND vector.space_id = $2::uuid AND vector.embedding IS NOT NULL
+		WHERE photo.asset_id = $1::uuid AND asset.library_id = ANY($3::uuid[])`, photoID, space, libraries).Scan(&vector)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotPrepared
+	}
+	return vector, err
+}
+
+// nearest finds the photos of a ranking, the nearest first.
+func (search *search) nearest(ctx context.Context, ranking *ranking, space string, libraries []string, vector string) error {
+	alone := *search
+	alone.arguments = slices.Clone(search.arguments)
+	around := "(" + strings.Join(append([]string{search.visible}, ranking.around...), ") AND (") + ")"
+	rows, _ := alone.queryWithSome(ctx, `
+		SELECT photo.asset_id::text, vector.embedding <=> `+alone.argument(vector)+`::halfvec AS distance
+		FROM carlina.listed_photos AS photo
+		JOIN carlina.photo_vectors AS vector
+		  ON vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space)+`::uuid AND vector.embedding IS NOT NULL
+		WHERE `+around+` AND `+alone.of(func(origin origin) bool { return slices.Contains(libraries, origin.LibraryID) })+`
+		ORDER BY distance, photo.asset_id LIMIT `+strconv.Itoa(ranking.best))
+	var id string
+	var distance float64
+	if _, err := pgx.ForEachRow(rows, []any{&id, &distance}, func() error {
+		ranking.photos, ranking.distances = append(ranking.photos, id), append(ranking.distances, distance)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("find photos by meaning: %w", err)
+	}
+	if len(ranking.photos) > 0 {
+		return nil
+	}
+	rows, _ = alone.queryWithSome(ctx, `SELECT EXISTS (SELECT FROM carlina.listed_photos AS photo WHERE `+around+`)`)
+	if waiting, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool]); err != nil {
+		return fmt.Errorf("find photos by meaning: %w", err)
+	} else if waiting {
+		return errNotPrepared
+	}
+	return nil
+}
+
+var argumentNumber = regexp.MustCompile(`\$\d+`)
+
+// queryWithSome is query for a statement that needs only some of the arguments.
+// PostgreSQL refuses one that it is given and does not find in the statement.
+func (search *search) queryWithSome(ctx context.Context, sql string) (pgx.Rows, error) {
+	some := *search
+	some.arguments = nil
+	numbers := map[string]string{}
+	sql = argumentNumber.ReplaceAllStringFunc(sql, func(old string) string {
+		if numbers[old] == "" {
+			number, _ := strconv.Atoi(old[1:])
+			numbers[old] = some.argument(search.arguments[number-1])
+		}
+		return numbers[old]
+	})
+	return some.query(ctx, sql)
+}
+
+// inOrder lets a list have the order of the ranking in its selection.
+func (search *search) inOrder() error {
+	var only ranking
+	switch {
+	case len(search.rankings) == 1:
+		only = search.rankings[0]
+	case len(search.missing) == 0:
+		return InputError(`only a selection with one condition by "meaning" or "like" has the order "meaning"`)
+	}
+	search.from += " LEFT JOIN unnest(" + search.argument(only.photos) + "::uuid[], " + search.argument(only.distances) + "::float8[])" +
+		" AS ranked (asset_id, distance) ON ranked.asset_id = photo.asset_id"
+	return nil
+}
