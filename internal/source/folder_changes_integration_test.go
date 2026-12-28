@@ -810,7 +810,7 @@ func TestWhoSeesWhichFolders(t *testing.T) {
 	lists := photolist.New(g.pool)
 	all, own := photolist.FolderRights{MayChange: true, MayReceive: true}, photolist.FolderRights{MayReceive: true}
 	owner, contributor, viewer := g.session, g.person(t, "helper", "user", "contributor"), g.person(t, "guest", "user", "viewer")
-	want := func(name string, session identity.Session, rights photolist.FolderRights, folders ...string) {
+	want := func(name string, session identity.Session, rights photolist.FolderRights, files bool, folders ...string) {
 		t.Helper()
 		tops, err := lists.Folders(t.Context(), session.User.ID)
 		if err != nil || len(tops) != 1 || tops[0].FolderRights != rights {
@@ -824,10 +824,14 @@ func TestWhoSeesWhichFolders(t *testing.T) {
 		if err != nil || folder.FolderRights != rights || !slices.Equal(names, folders) {
 			t.Errorf("%s sees %v, %+v, %v, want %v, %+v", name, names, folder.FolderRights, err, folders, rights)
 		}
+		details, err := lists.Details(t.Context(), session.User.ID, g.photo("in/a.jpg"))
+		if err != nil || details.May.Files != files {
+			t.Errorf("%s may move the photo: %+v, %v, want %t", name, details.May, err, files)
+		}
 	}
-	want("the owner", owner, all, "Empty", "in")
-	want("somebody who adds photos", contributor, own, "Empty", "in")
-	want("somebody who looks", viewer, photolist.FolderRights{}, "in")
+	want("the owner", owner, all, true, "Empty", "in")
+	want("somebody who adds photos", contributor, own, false, "Empty", "in")
+	want("somebody who looks", viewer, photolist.FolderRights{}, false, "in")
 	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
-	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, "in")
+	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, false, "in")
 }

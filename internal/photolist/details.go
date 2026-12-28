@@ -119,7 +119,9 @@ type May struct {
 	// Correct is about the date and the place.
 	Correct bool `json:"correct"`
 	// Trash is about moving it there, or out of it again.
-	Trash    bool `json:"trash"`
+	Trash bool `json:"trash"`
+	// Files is about giving the file another name or folder.
+	Files    bool `json:"files,omitempty"`
 	Download bool `json:"download"`
 	// NoDownload is why the original of this photo is not for this person.
 	NoDownload string `json:"no_download,omitempty"`
@@ -176,7 +178,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
 				(SELECT display_name FROM carlina.users WHERE user_id = source_binding.created_by), ''),
 			membership.role <> 'viewer', membership.role IN ('owner', 'manager') OR membership.role = 'contributor' AND `+ownSQL+`,
-			`+fixedSQL+` = '', `+access.PlaceWithheldSQL+`
+			`+fixedSQL+` = '', COALESCE(source_binding.may_change, FALSE) AND `+fixedSQL+` = '', `+access.PlaceWithheldSQL+`
 		FROM carlina.listed_photos AS photo
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = photo.revision_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = $2::uuid
@@ -193,7 +195,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
 		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption,
-		&details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &placeWithheld); err != nil {
+		&details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &details.May.Files, &placeWithheld); err != nil {
 		return err
 	}
 	if details.May.Download = !placeWithheld; placeWithheld {

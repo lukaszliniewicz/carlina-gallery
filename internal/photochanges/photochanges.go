@@ -3,7 +3,8 @@
 // It checks every photo at the moment of the change. Those that this person may
 // not change are refused, and the others go on. The result says how to take the
 // change back, with changes of the same kind. For a person nothing is stored for
-// that. What a program changes is in the changelog, with its way back.
+// that. What a program changes is in the changelog, with its way back, and so is
+// everything that gives files another place or name.
 package photochanges
 
 import (
@@ -22,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
@@ -59,13 +61,17 @@ type Refusal struct {
 }
 
 type Result struct {
-	// ID is what a program can take its change back with. It is in the changelog.
+	// ID is what a change of a program, or of files, can be taken back with. It is in
+	// the changelog.
 	ID        string `json:"id,omitempty"`
 	Changed   int    `json:"changed"`
 	Unchanged int    `json:"unchanged"`
 	// Refused has the first hundred, RefusedTotal the number of all.
 	Refused      []Refusal `json:"refused"`
 	RefusedTotal int       `json:"refused_total"`
+	// Along counts the files that went along with photos into another folder, or got the
+	// same name, and that nobody has chosen. Other changes have none.
+	Along *int `json:"along,omitempty"`
 	// Pending says that work on files goes on. The lists show the result already.
 	Pending bool `json:"pending"`
 	// Undo takes the change back, one after the other. It is missing if more than
@@ -94,10 +100,12 @@ type Service struct {
 	moves  *sourcemutation.Repository
 	tags   *tags.Repository
 	logger *slog.Logger
+	// Files moves the files of photos in folders on this server.
+	Files *source.Coordinator
 }
 
 func New(pool *pgxpool.Pool, lists *photolist.Repository, moves *sourcemutation.Repository, tags *tags.Repository, logger *slog.Logger) *Service {
-	return &Service{pool, lists, moves, tags, logger}
+	return &Service{pool: pool, lists: lists, moves: moves, tags: tags, logger: logger}
 }
 
 // Progress is how far a change has come.
@@ -124,7 +132,8 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 		return Result{}, err
 	}
 	entry := entryOf(actor, change)
-	if program {
+	_, files := change.kind.(*filing)
+	if program || files {
 		entry.logged = id
 	}
 	report(Progress{Of: len(ids)})
@@ -136,7 +145,10 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 		service.logger.Error("a change of photos stopped on its way", "request_id", actor.RequestID, "changed", all.changed, "error", err)
 	}
 	result := all.result()
-	if !program {
+	if files {
+		result.Along = &all.along
+	}
+	if entry.logged == "" {
 		return result, nil
 	}
 	if result.Undo = nil; result.Changed > 0 {
@@ -158,7 +170,7 @@ func (service *Service) TakeBack(ctx context.Context, actor Actor, change change
 	report(Progress{Of: number})
 	var all outcome
 	for index, step := range change.Undo {
-		back, err := Parse(step.Change)
+		back, err := parseStep(step.Change)
 		if err != nil {
 			return Result{}, err
 		}
@@ -219,7 +231,12 @@ func (service *Service) inBatches(ctx context.Context, entry entry, kind kind, i
 	for tries := 0; len(ids) > 0; tries++ {
 		var again []string
 		for some := range slices.Chunk(ids, kind.rules().photos) {
-			done, err := database.Retry(ctx, func() (outcome, error) { return service.applyOnce(ctx, entry, kind, some) })
+			done, err := database.Retry(ctx, func() (outcome, error) {
+				if filing, ok := kind.(*filing); ok {
+					return filing.move(ctx, service, entry, some)
+				}
+				return service.applyOnce(ctx, entry, kind, some)
+			})
 			if err != nil {
 				rest := ids[slices.Index(ids, some[0]):]
 				all.refuseAll(append(again, rest...), whyNot(err))
@@ -322,6 +339,7 @@ type outcome struct {
 	refusedTotal       int
 	again              []string
 	pending            bool
+	along              int
 	undo               []Undo
 	// leftAs says what has become of a photo, where the undo depends on that.
 	leftAs map[string]int64
@@ -377,6 +395,7 @@ func (outcome *outcome) add(done outcome) {
 	outcome.refusedTotal += done.refusedTotal
 	outcome.busy = outcome.busy || done.busy
 	outcome.pending = outcome.pending || done.pending
+	outcome.along += done.along
 	if outcome.changed > MaximumUndo {
 		outcome.undo, outcome.known, outcome.removed = nil, nil, nil
 		return

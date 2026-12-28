@@ -270,7 +270,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if sourceErr != nil {
 			return fmt.Errorf("prepare source coordinator: %w", sourceErr)
 		}
-		sourceService = sourceCoordinator
+		sourceService, changes.Files = sourceCoordinator, sourceCoordinator
 		if managedUploadIngestor != nil {
 			spoolRoot, absoluteErr := filepath.Abs(cfg.BrowserUploadSpoolDirectory)
 			if absoluteErr != nil {

@@ -94,11 +94,16 @@ func doInFull(writer http.ResponseWriter, request *http.Request, dependencies De
 	writeAboutPhotos(writer, request, dependencies, result, err)
 }
 
-// programMayChange looks at the kind of change. A program also never changes more
-// photos than somebody can take back, and only makes new tags if its key is for the
-// list of tags.
+// programMayChange looks at the kind of change. One without a scope is for people. A
+// program also never changes more photos than somebody can take back, and only makes new
+// tags if its key is for the list of tags.
 func programMayChange(writer http.ResponseWriter, request *http.Request, session identity.Session, which photolist.Which, change photochanges.Change) bool {
-	if !requireScope(writer, request, session, changeScopes[change.Name()]) {
+	scope, open := changeScopes[change.Name()]
+	if !open {
+		writeError(writer, request, http.StatusForbidden, "not_for_programs", arranging)
+		return false
+	}
+	if !requireScope(writer, request, session, scope) {
 		return false
 	}
 	if which.Expected != nil && *which.Expected > photochanges.MaximumUndo {

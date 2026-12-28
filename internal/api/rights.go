@@ -28,7 +28,7 @@ const (
 	secret     = "passwords, keys and accounts are for a person, in a browser"
 	forGood    = "a person decides what is gone for good"
 	touching   = "a person decides in which folders the gallery may change files"
-	arranging  = "a person arranges the folders, in a browser"
+	arranging  = "a person arranges folders and the photos in them, in a browser"
 	leaving    = "a person decides which photos may leave the house"
 	signingIn  = "signing in to Nextcloud needs a person, in a browser"
 	needsNoKey = "this needs no key"
