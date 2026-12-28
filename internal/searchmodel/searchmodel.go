@@ -23,6 +23,8 @@ const (
 	Program = "carlina-search"
 	// Dimension is how many numbers the model has for a picture or a text.
 	Dimension = 768
+	// PicturesMemory is what the model for pictures takes, with some room.
+	PicturesMemory = 800 << 20
 
 	// The model for texts keeps 0.5 GB until its program ends. The first search after that
 	// waits for one more second.
@@ -94,6 +96,12 @@ type Model struct {
 // New starts nothing yet.
 func New(directory string, threads int) *Model {
 	return &Model{Files: NewFiles(directory), Texts: NewTexts(Program, filepath.Join(directory, textsFile), threads)}
+}
+
+// PicturesIn returns the half that looks at pictures, for as long as the caller has
+// PicturesMemory for it.
+func PicturesIn(directory string, threads int) Pictures {
+	return NewPictures(Program, filepath.Join(directory, picturesFile), threads)
 }
 
 func ask(ctx context.Context, program *media.ModelProgram, question []byte) ([]float32, error) {

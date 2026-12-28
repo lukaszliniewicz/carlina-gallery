@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -316,5 +317,26 @@ func TestAStoppedWorkerBlamesNoPhoto(t *testing.T) {
 	}
 	if slices.ContainsFunc(stub.log, func(line string) bool { return strings.HasPrefix(line, "fail") }) {
 		t.Errorf("a stopped worker did %q", stub.log)
+	}
+}
+
+func TestABatchWaitsForMemoryAndMakesRoom(t *testing.T) {
+	t.Parallel()
+	worker, stub := newEmbeddingStub(t)
+	stub.photos = []search.Photo{{AssetID: "1"}, {AssetID: "2"}, {AssetID: "3"}}
+	var batch *EmbeddingBatch
+	var ended []int
+	worker.options.Begin = func(context.Context) (*EmbeddingBatch, error) { return batch, nil }
+	if summary, err := worker.RunOnce(t.Context()); err != nil || summary != (EmbeddingSummary{}) || len(stub.log) != 0 {
+		t.Fatalf("without memory: %+v, %v, %q", summary, err, stub.log)
+	}
+	batch = &EmbeddingBatch{
+		Provider: stub, AtOnce: 1,
+		Interrupted: func() bool { return stub.stored == 2 },
+		End:         func(embedded int, _ time.Duration) { ended = append(ended, embedded) },
+	}
+	summary, err := worker.RunOnce(t.Context())
+	if err != nil || summary.Embedded != 2 || summary.More || !slices.Equal(ended, []int{2}) {
+		t.Errorf("a photo waits after two: %+v, %v, ended with %v", summary, err, ended)
 	}
 }

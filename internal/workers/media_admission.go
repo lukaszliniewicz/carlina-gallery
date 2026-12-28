@@ -42,10 +42,25 @@ func (worker *MediaWorker) reserveMemory(ctx context.Context, job jobs.Job, byte
 		}
 		budget = worker.waitedMemory
 	}
+	if budget == worker.sharedMemory {
+		worker.waiting.Add(1)
+		defer worker.waiting.Add(-1)
+	}
 	if err := budget.Acquire(ctx, bytes); err != nil {
 		return nil, err
 	}
 	return func() { budget.Release(bytes) }, nil
+}
+
+// reserveForModel gets memory for something that every photo goes before. It returns
+// nothing if photos need the memory now. With more than there is, no photo is read
+// meanwhile, apart from those that somebody waits for.
+func (worker *MediaWorker) reserveForModel(bytes int64) (release func()) {
+	bytes = min(bytes, worker.options.Memory.Shared)
+	if !worker.sharedMemory.TryAcquire(bytes) {
+		return nil
+	}
+	return func() { worker.sharedMemory.Release(bytes) }
 }
 
 // sourceWithinActiveRuntimeLimits stops photos that were read under other limits

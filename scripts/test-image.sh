@@ -21,6 +21,7 @@ models=()
 
 # The image has no HEIF encoder to make a test file.
 docker run --rm --user 0:0 --workdir /tmp --volume "$folder:/test:ro" \
+  --volume "$PWD/internal/media:/media:ro" \
   --env CARLINA_PREVIEW_TEST_ENABLED=1 \
   --env CARLINA_DEEP_ZOOM_TEST_ENABLED=1 \
   --env CARLINA_DEEP_ZOOM_TEST_VIPS=/usr/local/bin/vips \

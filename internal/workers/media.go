@@ -95,6 +95,8 @@ type MediaWorker struct {
 	deepZoomRenderer DeepZoomRenderer
 	sharedMemory     *semaphore.Weighted
 	waitedMemory     *semaphore.Weighted
+	// waiting is how many photos wait for sharedMemory.
+	waiting atomic.Int32
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
