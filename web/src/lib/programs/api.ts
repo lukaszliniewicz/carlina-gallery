@@ -39,7 +39,7 @@ export type Deed = {
   undo: 'possible' | 'done' | 'impossible';
 } & (
   | { about: 'photos'; change: Change; /** Of the albums and tags in the change */ names: Record<string, string> }
-  | { about: 'album' | 'tag' | 'file' | 'setting' | 'description'; change: { what: 'created' | 'changed' | 'deleted'; name: string } }
+  | { about: 'album' | 'tag' | 'file' | 'setting' | 'description'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; name: string } }
 );
 
 export const deeds = (before?: string, signal?: AbortSignal) =>

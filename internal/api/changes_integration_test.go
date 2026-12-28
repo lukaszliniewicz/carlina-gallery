@@ -109,7 +109,7 @@ func TestTheLogKnowsNewTags(t *testing.T) {
 	gallery := newRealGallery(t, identity.ScopeOrganise, identity.ScopeQueue, identity.ScopeTagList)
 	testsupport.Exec(t, gallery.pool, `
 		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, text, tag_ids, proposed, model, shown)
-		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,Pier}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, gallery.own.AssetID)
+		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,Pier,blur}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, gallery.own.AssetID)
 	tagging := func(photo testsupport.Photo, name string) string {
 		return `{"photos":["` + photo.AssetID + `"],"change":{"add_tags":["` + name + `"]}}`
 	}
@@ -123,6 +123,7 @@ func TestTheLogKnowsNewTags(t *testing.T) {
 		{gallery.key, "/api/v1/photos/changes", tagging(gallery.inFolder, "Lighthouse"), []string{`photos {"add_tags":["Lighthouse"]}`}},
 		{gallery.key, "/api/v1/queue/tags", `{"name":"kite","as":"new"}`, []string{`tag {"name":"kite","what":"created"}`}},
 		{gallery.key, "/api/v1/queue/tags", `{"name":"Pier","as":"new"}`, []string{`tag {"name":"Pier","what":"changed"}`}},
+		{gallery.key, "/api/v1/queue/tags", `{"name":"blur","as":"ignore"}`, []string{`tag {"name":"blur","what":"ignored"}`}},
 	} {
 		before := len(gallery.changes(t, ""))
 		response := gallery.send(test.key, http.MethodPost, test.address, test.body)

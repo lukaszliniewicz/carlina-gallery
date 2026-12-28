@@ -350,7 +350,7 @@ export const pl: Text = {
     notUndone: 'Nie udało się tego cofnąć, bo od tamtej pory coś się znów zmieniło.',
     deed: (about, what, name) => {
       const thing = { album: 'Album', tag: 'Tag', file: 'Plik', setting: 'Ustawienie', description: 'Opisy' }[about];
-      return `${thing} „${name}”: ${{ created: 'utworzono', changed: 'zmieniono', deleted: 'usunięto' }[what]}`;
+      return `${thing} „${name}”: ${{ created: 'utworzono', changed: 'zmieniono', deleted: 'usunięto', ignored: 'pominięto' }[what]}`;
     }
   },
 

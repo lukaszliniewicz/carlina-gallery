@@ -39,8 +39,9 @@ func (service *Service) Decide(ctx context.Context, actor Actor, decision Decisi
 	}
 	// tags has the tag for each library, or nothing where the name is no tag.
 	tags := map[string]string{}
-	made := false
+	what, made := "changed", false
 	if decision.Ignore {
+		what = "ignored"
 		roles, err := service.lists.Libraries(ctx, actor.UserID, photos)
 		if err != nil {
 			return err
@@ -68,7 +69,7 @@ func (service *Service) Decide(ctx context.Context, actor Actor, decision Decisi
 	// First for later results, so that none slips through in between.
 	if err := service.write(ctx, actor, func(transaction pgx.Tx) error {
 		if !made { // the log knows about a new tag already
-			if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Tag, "changed", name); err != nil {
+			if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Tag, what, name); err != nil {
 				return err
 			}
 		}

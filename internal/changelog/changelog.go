@@ -116,8 +116,8 @@ func Write(ctx context.Context, transaction pgx.Tx, actor Actor, entry Entry) er
 	return nil
 }
 
-// Note writes down what a program has "created", "changed" or "deleted" where there is
-// no way back. For the session of a browser it does nothing.
+// Note writes down what a program has "created", "changed", "deleted" or "ignored" where
+// there is no way back. For the session of a browser it does nothing.
 func Note(ctx context.Context, transaction pgx.Tx, userID, sessionID, about, what, name string) error {
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.change_log (session_id, user_id, about, change, photos, sample)
