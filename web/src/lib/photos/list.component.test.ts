@@ -104,6 +104,21 @@ describe('list of photos', () => {
     expect(list.total).toBe(5);
   });
 
+  it('keeps the answer to the last question when an earlier one comes later', async () => {
+    const [photo] = monthOfPhotos('2026-07', 1);
+    const answers: ((favourite: boolean) => void)[] = [];
+    server.on('GET /api/v1/photos', () => new Promise((resolve) => answers.push((favourite) => resolve({ photos: [{ ...photo, favourite }], next: null }))));
+    const list = new PhotoList({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning' });
+    const both = [list.refresh(), list.refresh()];
+    answers[1](false);
+    await both[1];
+    answers[0](true);
+    await both[0];
+    expect(list.known(photo.id)?.favourite).toBe(false);
+    expect(list.problem).toBe('');
+    list.close();
+  });
+
   it('says when the photos cannot be loaded, and tries again', async () => {
     const list = await opened();
     server.on('GET /api/v1/photos', status(503));

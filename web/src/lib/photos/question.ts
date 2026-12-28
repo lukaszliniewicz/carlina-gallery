@@ -13,7 +13,8 @@ export function questionIn(search: string): Question {
   const conditions = conditionsIn(search);
   const all = [...(query.has('favourites') ? [{ favourite: 'mine' }] : []), ...selectionsOf(conditions)];
   if (!all.length) return {};
-  const best = conditions.some(([kind]) => kind === 'meaning' || kind === 'like');
+  // Among photos that show two things, nobody can say which fit best.
+  const best = conditions.filter(([kind]) => kind === 'meaning' || kind === 'like').length === 1;
   return { selection: all.length > 1 ? { all } : all[0], ...(best && { sort: 'meaning' }) };
 }
 

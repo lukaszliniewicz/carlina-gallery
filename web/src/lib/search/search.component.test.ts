@@ -169,6 +169,8 @@ describe('search', () => {
     expect(questionIn('?meaning=two+boats&tag=t')).toEqual({
       selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't' }] }, sort: 'meaning'
     });
+    // The server has no order for two of them.
+    expect(questionIn('?meaning=boats&meaning=sunset')).toEqual({ selection: { all: [{ meaning: 'boats', best: 500 }, { meaning: 'sunset', best: 500 }] } });
     expect(pageOf('?like=p')).toBe('/?like=p');
   });
 });
