@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -133,6 +134,25 @@ func TestAnEditIsUndone(t *testing.T) {
 			t.Errorf("%q has %d keywords, want %d", step.content, tags, step.keywords)
 		}
 	}
+}
+
+// The edit is fetched, and undone before anybody has read it.
+func TestAnEditIsUndoneBeforeItIsRead(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "first", 0)
+	g.work(t)
+	g.save(t, "photo.jpg", "edited", 1)
+	g.scan(t)
+	g.fetch(t)
+	g.save(t, "photo.jpg", "first", 2)
+	g.scan(t)
+	g.later(t)
+	g.fetch(t)
+	g.read(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "first"})
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "first"})
+	g.wantFailures(t, map[string]string{})
 }
 
 func TestTheSameContentMakesNoNewVersion(t *testing.T) {
@@ -272,6 +292,20 @@ func TestAFileThatCannotBeReadIsGivenUp(t *testing.T) {
 	}
 }
 
+// The gallery cannot ask for exactly this version of a file with a weak ETag.
+func TestAFileWithAWeakETagIsGivenUp(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:photo.jpg", "cloud", 0)
+	g.scan(t)
+	g.exec(t, `UPDATE carlina.source_objects SET etag = 'W/"one"' WHERE name = 'photo.jpg'`)
+	g.fetch(t)
+	g.wantFailures(t, map[string]string{"photo.jpg": "unreadable"})
+	g.later(t)
+	if added, err := g.sources.TopUpImports(t.Context()); err != nil || added {
+		t.Fatalf("the file is tried again: %t, %v", added, err)
+	}
+}
+
 // Nextcloud gives a file another ETag, and a scan notices while the file is
 // fetched with the old one.
 func TestAnotherETagWhileAFileIsFetched(t *testing.T) {
@@ -338,6 +372,29 @@ func TestAWorkerThatWasKilledUsesUpNoAttempts(t *testing.T) {
 	}
 	g.work(t)
 	g.wantPhotos(t, map[string]string{"photo.jpg": "server"})
+}
+
+// Five times, the worker was gone while it read a photo.
+func TestAPhotoThatStopsTheWorkerIsGivenUp(t *testing.T) {
+	g := newGallery(t)
+	photos, err := catalog.NewWithJobs(g.pool, g.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	g.fetch(t)
+	for range 5 {
+		g.later(t)
+		if _, found, err := g.queue.Claim(t.Context(), "media", "killed"); err != nil || !found {
+			t.Fatalf("claim the inspection: found=%t, %v", found, err)
+		}
+		g.exec(t, `UPDATE carlina.jobs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE state = 'running'`)
+		if _, err := photos.ReapExpiredInspections(t.Context(), 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.wantFailures(t, map[string]string{"photo.jpg": "interrupted"})
 }
 
 // Whether a photo may come in is decided when it does.
@@ -456,6 +513,61 @@ func TestNothingComesInWithoutPermission(t *testing.T) {
 				t.Fatalf("%d imports are left", jobs)
 			}
 		})
+	}
+}
+
+// Photos were fetched while their owner could still add some.
+func TestFetchedPhotosDoNotComeInWithoutPermission(t *testing.T) {
+	for _, name := range []string{"photo.jpg", "cloud:photo.jpg"} {
+		t.Run(strings.TrimSuffix(name, ":photo.jpg"), func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, name, "first", 0)
+			g.scan(t)
+			g.fetch(t)
+			g.exec(t, `UPDATE carlina.library_memberships SET role = 'viewer'`)
+			g.read(t)
+			g.wantPhotos(t, map[string]string{})
+			g.exec(t, `UPDATE carlina.library_memberships SET role = 'owner'`)
+			g.work(t)
+			g.wantPhotos(t, map[string]string{name: "first"})
+			g.wantFailures(t, map[string]string{})
+		})
+	}
+}
+
+// The owner loses the permission after a look at the sources, and before photos are
+// added to the queue.
+func TestNoImportsAreAddedForAViewer(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	change, err := g.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer change.Rollback(context.Background()) //nolint:errcheck
+	if _, err := change.Exec(t.Context(), `SELECT FROM carlina.source_bindings FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.sources.TopUpImports(t.Context())
+		done <- err
+	}()
+	for number(t, g, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := change.Exec(t.Context(), `UPDATE carlina.library_memberships SET role = 'viewer'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if photos := number(t, g, `SELECT count(*) FROM carlina.assets`); photos != 0 {
+		t.Fatalf("%d photos were added", photos)
 	}
 }
 

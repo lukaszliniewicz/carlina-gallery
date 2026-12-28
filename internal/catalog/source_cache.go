@@ -340,6 +340,28 @@ func showSourceVersion(ctx context.Context, transaction pgx.Tx, revisionID strin
 	return nil
 }
 
+// requireUnshownVersion returns ErrTargetStale if the photo shows the present version
+// of its file already, with another revision. Somebody can undo an edit while it is
+// inspected. The import of the old content then makes no new revision, and the edit
+// must not come after it.
+func requireUnshownVersion(ctx context.Context, transaction pgx.Tx, revisionID string) error {
+	var stale bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM carlina.source_materializations AS import
+			JOIN carlina.source_objects AS file ON file.source_object_id = import.source_object_id
+			JOIN carlina.assets AS photo ON photo.asset_id = import.asset_id
+			WHERE import.revision_id = $1::uuid AND photo.current_revision_id <> import.revision_id
+			  AND import.source_version <> file.version AND file.handled_version = file.version
+		)`, revisionID).Scan(&stale); err != nil {
+		return fmt.Errorf("compare with the shown source version: %w", err)
+	}
+	if stale {
+		return ErrTargetStale
+	}
+	return nil
+}
+
 func ensureSourceContentBlob(ctx context.Context, transaction pgx.Tx, cached CachedSource, storeID, purpose string) (string, error) {
 	var blobID string
 	err := transaction.QueryRow(ctx, `

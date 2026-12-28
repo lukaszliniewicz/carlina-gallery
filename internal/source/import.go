@@ -163,6 +163,13 @@ func (repository *Repository) topUpSource(ctx context.Context, sourceID string, 
 		if err := lockSource(ctx, transaction, sourceID); err != nil {
 			return err
 		}
+		// Its owner can have lost the right to add photos in the meantime.
+		var readable bool
+		if err := transaction.QueryRow(ctx, `
+			SELECT `+readableSource+` FROM carlina.source_bindings AS source WHERE source.source_binding_id = $1::uuid`,
+			sourceID).Scan(&readable); err != nil || !readable {
+			return err
+		}
 		rows, err := transaction.Query(ctx, newestToImport, sourceID, largest, importsAdded)
 		if err != nil {
 			return err

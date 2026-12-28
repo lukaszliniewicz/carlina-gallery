@@ -9,6 +9,10 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
 
+// codeLeaseExpired is the failure of an inspection whose worker was gone. A photo at
+// which this happens again and again is given up, because it can be the reason.
+const codeLeaseExpired = "media.lease_expired"
+
 // ReapExpiredInspections recovers expired media inspection leases using the
 // same retry policy as ordinary inspection failures. Each exact lease and its
 // terminal revision projection are committed in one transaction.
@@ -23,7 +27,7 @@ func (repository *Repository) ReapExpiredInspections(ctx context.Context, limit 
 	}
 
 	failure := jobs.Failure{
-		Code:      "media.lease_expired",
+		Code:      codeLeaseExpired,
 		Message:   "media inspection worker lease expired",
 		Retryable: true,
 	}

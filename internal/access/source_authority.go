@@ -130,9 +130,12 @@ func LockCurrentAssetSourceAuthority(ctx context.Context, transaction pgx.Tx, as
 
 // LockPermittedSource makes sure that a photo may come in from its source, and
 // that this stays so until the end of the transaction. It does not matter
-// whether the photo has a picture yet. The binding must already be locked.
+// whether the photo has a picture yet. The binding must already be locked. Photos
+// from Nextcloud stay when their owner may only look from now on, but no new ones
+// come in.
 func LockPermittedSource(ctx context.Context, transaction pgx.Tx, assetID, libraryID string) error {
-	return lockSource(ctx, transaction, assetID, libraryID, "")
+	return lockSource(ctx, transaction, assetID, libraryID, `
+		AND source_owner_membership.role IN ('owner', 'manager', 'contributor')`)
 }
 
 func lockSource(ctx context.Context, transaction pgx.Tx, assetID, libraryID, condition string) error {
