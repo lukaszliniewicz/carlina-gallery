@@ -173,7 +173,7 @@ func TestFolderExpressionBindsV7DigestAndFencesAfterSourceAuthorization(t *testi
 	base := folderFoldersVisibleSourceAssetsSQL(9, 13, 14, CatalogFilter{}, 15, 16, false)
 	sql := folderVisibleSourceAssetsSQLWithExpression(base, normalized.Expression, 15)
 	if !strings.Contains(sql, "expression_visible_source_assets") || !strings.Contains(sql, "FROM expression_visible_source_assets AS candidate") ||
-		!strings.Contains(sql, "expression_clause_tag_matches AS MATERIALIZED") || !strings.Contains(sql, "expression_tag_match.revision_id = candidate.revision_id::uuid") {
+		!strings.Contains(sql, "expression_clause_tag_matches AS MATERIALIZED") || !strings.Contains(sql, "expression_tag_match.asset_id = candidate.asset_id::uuid") {
 		t.Fatalf("folder expression SQL lost fenced source relation: %s", sql)
 	}
 	if strings.Count(sql, "WITH RECURSIVE") != 1 || strings.Contains(sql, "taxonomy.library_id = candidate.library_id") {

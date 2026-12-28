@@ -299,11 +299,11 @@ func TestCatalogTagProjectionEpochDirectSQLHeadLinkage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,revision_id,library_id,generation) VALUES($1::uuid,$2::uuid,$3::uuid,0)`, assetID, revisionID, status.LibraryID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,library_id,generation) VALUES($1::uuid,$2::uuid,0)`, assetID, status.LibraryID); err != nil {
 		t.Fatal(err)
 	}
 	first := publishDirectTagRevision(t, ctx, tx, actor, assetID, revisionID, status.LibraryID, 1, "set", taxonomy.VersionID, taxonomy.Generation, nil, nil, "epoch-link-missing")
-	if _, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$3::uuid,active_user_tag_revision_id=$3::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID, first); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$2::uuid,active_user_tag_revision_id=$2::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid`, assetID, first); err != nil {
 		t.Fatal(err)
 	}
 	assertPostgresCode(t, tx.Commit(ctx), "23514")
@@ -319,11 +319,11 @@ func TestCatalogTagProjectionEpochDirectSQLHeadLinkage(t *testing.T) {
 		{assetA, revisionA, "epoch-link-bulk-a"},
 		{assetB, revisionB, "epoch-link-bulk-b"},
 	} {
-		if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,revision_id,library_id,generation) VALUES($1::uuid,$2::uuid,$3::uuid,0)`, pair.assetID, pair.revisionID, status.LibraryID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,library_id,generation) VALUES($1::uuid,$2::uuid,0)`, pair.assetID, status.LibraryID); err != nil {
 			t.Fatal(err)
 		}
 		head := publishDirectTagRevision(t, ctx, tx, actor, pair.assetID, pair.revisionID, status.LibraryID, 1, "set", taxonomy.VersionID, taxonomy.Generation, nil, nil, pair.key)
-		if _, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$3::uuid,active_user_tag_revision_id=$3::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, pair.assetID, pair.revisionID, head); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$2::uuid,active_user_tag_revision_id=$2::uuid,updated_at=clock_timestamp() WHERE asset_id=$1::uuid`, pair.assetID, head); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -452,7 +452,7 @@ func TestUserTagRevokeWinsBeforeLockedAuthorityRecheck(t *testing.T) {
 				t.Fatalf("writer did not finish after %s revoke committed", test.name)
 			}
 			var states, audits int
-			if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid),(SELECT count(*) FROM carlina.audit_events WHERE subject_id=$1::text AND event_type LIKE 'user_tag.%')`, assetID, revisionID).Scan(&states, &audits); err != nil {
+			if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid),(SELECT count(*) FROM carlina.audit_events WHERE subject_id=$1::text AND event_type LIKE 'user_tag.%')`, assetID).Scan(&states, &audits); err != nil {
 				t.Fatal(err)
 			}
 			if states != 0 || audits != 0 {
@@ -546,8 +546,8 @@ func TestUserTagReplayRecoveryRevokeWins(t *testing.T) {
 			}
 			var heads, audits int
 			if err := pool.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND active_user_tag_revision_id IS NOT NULL),
-				(SELECT count(*) FROM carlina.audit_events WHERE subject_id=$1::text AND event_type='user_tag.set')`, assetID, revisionID).Scan(&heads, &audits); err != nil {
+				(SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND active_user_tag_revision_id IS NOT NULL),
+				(SELECT count(*) FROM carlina.audit_events WHERE subject_id=$1::text AND event_type='user_tag.set')`, assetID).Scan(&heads, &audits); err != nil {
 				t.Fatal(err)
 			}
 			if heads != 1 || audits != 1 {
@@ -575,7 +575,7 @@ func TestUserTagReplayRecoveryDoesNotCreateEmptyState(t *testing.T) {
 		t.Fatalf("recovery without prior command = found=%t err=%v", found, err)
 	}
 	var states int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID).Scan(&states); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, assetID).Scan(&states); err != nil {
 		t.Fatal(err)
 	}
 	if states != 0 {
@@ -700,14 +700,14 @@ func TestRepositoryTaxonomyAndExactRevisionTagSnapshots(t *testing.T) {
 		t.Fatalf("user tag audit count/details = %d %s", auditCount, details)
 	}
 	var publishedRevisionID string
-	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID).Scan(&publishedRevisionID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, assetID).Scan(&publishedRevisionID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO carlina.user_tag_revision_members(user_tag_revision_id,asset_id,revision_id,library_id,node_id) SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid`, publishedRevisionID, assetID, revisionID, before.LibraryID, animalID)
+	_, err = pool.Exec(ctx, `INSERT INTO carlina.user_tag_revision_members(user_tag_revision_id,asset_id,library_id,node_id) SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid`, publishedRevisionID, assetID, before.LibraryID, animalID)
 	assertPostgresCode(t, err, "55000")
 	_, err = pool.Exec(ctx, `DELETE FROM carlina.user_tag_revisions WHERE user_tag_revision_id=$1::uuid`, publishedRevisionID)
 	assertPostgresCode(t, err, "55000")
-	_, err = pool.Exec(ctx, `DELETE FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID)
+	_, err = pool.Exec(ctx, `DELETE FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, assetID)
 	assertPostgresCode(t, err, "55000")
 	if _, err := pool.Exec(ctx, `UPDATE carlina.sessions SET revoked_at=clock_timestamp(),revocation_reason='test-revoke' WHERE session_id=$1::uuid`, actor.SessionID); err != nil {
 		t.Fatal(err)
@@ -1137,7 +1137,7 @@ func TestSchema34DirectSQLRejectsFalseProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	directTagID := publishDirectTagRevision(t, ctx, tx, actor, assetID, revisionID, status.LibraryID, 1, "set", restoredTaxonomy.VersionID, restoredTaxonomy.Generation, nil, nil, "provenance-positive-initial-state")
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,revision_id,library_id,generation,head_user_tag_revision_id,active_user_tag_revision_id) VALUES($1::uuid,$2::uuid,$3::uuid,1,$4::uuid,$4::uuid)`, assetID, revisionID, status.LibraryID, directTagID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_states(asset_id,library_id,generation,head_user_tag_revision_id,active_user_tag_revision_id) VALUES($1::uuid,$2::uuid,1,$3::uuid,$3::uuid)`, assetID, status.LibraryID, directTagID); err != nil {
 		t.Fatal(err)
 	}
 	assertPostgresCode(t, tx.Commit(ctx), "23514")
@@ -1156,7 +1156,7 @@ func TestSchema34DirectSQLRejectsFalseProvenance(t *testing.T) {
 		t.Fatalf("ordinary empty user-tag restore = %+v, %v", emptyRestoredTags, err)
 	}
 	var tagHeadID string
-	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID).Scan(&tagHeadID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, assetID).Scan(&tagHeadID); err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range []struct {
@@ -1184,8 +1184,8 @@ func TestSchema34DirectSQLRejectsFalseProvenance(t *testing.T) {
 		query string
 		args  []any
 	}{
-		{`UPDATE carlina.user_tag_states SET generation=generation+1 WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, []any{assetID, revisionID}},
-		{`UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$3::uuid,active_user_tag_revision_id=$3::uuid WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, []any{assetID, revisionID, firstTags.History[0].RevisionID}},
+		{`UPDATE carlina.user_tag_states SET generation=generation+1 WHERE asset_id=$1::uuid`, []any{assetID}},
+		{`UPDATE carlina.user_tag_states SET generation=1,head_user_tag_revision_id=$2::uuid,active_user_tag_revision_id=$2::uuid WHERE asset_id=$1::uuid`, []any{assetID, firstTags.History[0].RevisionID}},
 	} {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -1242,7 +1242,7 @@ func TestSchema34RejectsUnlinkedPublishedSuccessors(t *testing.T) {
 		t.Fatalf("normal empty tag set = %+v, %v", empty, err)
 	}
 	var tagHeadID string
-	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, assetID, revisionID).Scan(&tagHeadID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT head_user_tag_revision_id::text FROM carlina.user_tag_states WHERE asset_id=$1::uuid`, assetID).Scan(&tagHeadID); err != nil {
 		t.Fatal(err)
 	}
 	tx, err = pool.Begin(ctx)
@@ -1510,7 +1510,7 @@ func publishDirectTagRevision(t *testing.T, ctx context.Context, tx pgx.Tx, acto
 	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&tagRevisionID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_revisions(user_tag_revision_id,asset_id,revision_id,library_id,generation,operation,taxonomy_version_id,taxonomy_generation,supersedes_revision_id,restores_revision_id,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8,$9::uuid,$10::uuid,$11::uuid,$12::uuid,$13,$14,repeat('b',64))`, tagRevisionID, assetID, revisionID, libraryID, generation, operation, taxonomyVersionID, taxonomyGeneration, supersedesID, restoresID, actor.UserID, actor.SessionID, "direct-user-tag-"+key, key); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.user_tag_revisions(user_tag_revision_id,asset_id,observed_revision_id,library_id,generation,operation,taxonomy_version_id,taxonomy_generation,supersedes_revision_id,restores_revision_id,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8,$9::uuid,$10::uuid,$11::uuid,$12::uuid,$13,$14,repeat('b',64))`, tagRevisionID, assetID, revisionID, libraryID, generation, operation, taxonomyVersionID, taxonomyGeneration, supersedesID, restoresID, actor.UserID, actor.SessionID, "direct-user-tag-"+key, key); err != nil {
 		t.Fatal(err)
 	}
 	return tagRevisionID

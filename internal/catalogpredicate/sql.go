@@ -92,9 +92,8 @@ func CompileExpression(expression *Expression, firstArgument int, references SQL
 				FROM expression_clause_tag_matches AS expression_tag_match
 				WHERE expression_tag_match.clause_ordinal = %d
 				  AND expression_tag_match.asset_id = %s
-				  AND expression_tag_match.revision_id = %s
 				  AND expression_tag_match.library_id = %s
-			)`, clauseIndex+1, references.Asset, references.Revision, references.Library))
+			)`, clauseIndex+1, references.Asset, references.Library))
 		}
 		clauses = append(clauses, "("+strings.Join(conditions, "\n\t\t  AND ")+")")
 	}
@@ -122,7 +121,7 @@ func validateExpressionSQLReferences(filters []Filter, firstArgument int, refere
 		}
 		if filter.HasTagPredicates() {
 			hasTags = true
-			if references.Asset == "" || references.Revision == "" || references.Library == "" || references.UserArgument <= 0 || references.LibraryArgument <= 0 || references.UserArgument == references.LibraryArgument {
+			if references.Asset == "" || references.Library == "" || references.UserArgument <= 0 || references.LibraryArgument <= 0 || references.UserArgument == references.LibraryArgument {
 				return fmt.Errorf("catalog expression SQL tag authority references")
 			}
 		}
@@ -216,7 +215,7 @@ expression_tag_branch_nodes(library_id, clause_ordinal, predicate_ordinal, node_
 	 AND child.parent_node_id = parent.node_id
 ),
 expression_tag_predicate_matches AS MATERIALIZED (
-	SELECT tag_state.asset_id, tag_state.revision_id, tag_state.library_id,
+	SELECT tag_state.asset_id, tag_state.library_id,
 		predicate.clause_ordinal, predicate.predicate_ordinal
 	FROM expression_tag_predicates AS predicate
 	JOIN carlina.user_tag_revision_members AS member
@@ -224,25 +223,23 @@ expression_tag_predicate_matches AS MATERIALIZED (
 	JOIN carlina.user_tag_states AS tag_state
 	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
 	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.revision_id = member.revision_id
 	 AND tag_state.library_id = member.library_id
 	JOIN expression_tag_scope AS scope ON scope.library_id = tag_state.library_id
 	UNION ALL
-	SELECT tag_state.asset_id, tag_state.revision_id, tag_state.library_id,
+	SELECT tag_state.asset_id, tag_state.library_id,
 		branch.clause_ordinal, branch.predicate_ordinal
 	FROM expression_tag_branch_nodes AS branch
 	JOIN carlina.user_tag_revision_members AS member ON member.node_id = branch.node_id
 	JOIN carlina.user_tag_states AS tag_state
 	  ON tag_state.active_user_tag_revision_id = member.user_tag_revision_id
 	 AND tag_state.asset_id = member.asset_id
-	 AND tag_state.revision_id = member.revision_id
 	 AND tag_state.library_id = member.library_id
 	JOIN expression_tag_scope AS scope ON scope.library_id = tag_state.library_id
 ),
 expression_clause_tag_matches AS MATERIALIZED (
-	SELECT matched.asset_id, matched.revision_id, matched.library_id, matched.clause_ordinal
+	SELECT matched.asset_id, matched.library_id, matched.clause_ordinal
 	FROM expression_tag_predicate_matches AS matched
-	GROUP BY matched.asset_id, matched.revision_id, matched.library_id, matched.clause_ordinal
+	GROUP BY matched.asset_id, matched.library_id, matched.clause_ordinal
 	HAVING count(DISTINCT matched.predicate_ordinal) = (
 		SELECT count(*)
 		FROM expression_tag_predicates AS required

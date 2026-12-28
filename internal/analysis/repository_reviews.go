@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"golang.org/x/text/unicode/norm"
 )
 
 func authorizeHuman(ctx context.Context, tx pgx.Tx, actor HumanActor, target ReviewTarget, write bool) (string, error) {
@@ -54,7 +55,7 @@ func authorizeHuman(ctx context.Context, tx pgx.Tx, actor HumanActor, target Rev
 func readReview(ctx context.Context, tx pgx.Tx, target ReviewTarget) (Review, error) {
 	out := Review{Input: ReviewInput{AssetID: target.AssetID, RevisionID: target.RevisionID, BlockedNodeIDs: []string{}, BlockedLandmarkNames: []string{}}}
 	var snapshot []byte
-	e := tx.QueryRow(ctx, `SELECT s.generation,r.snapshot FROM carlina.analysis_review_states s JOIN carlina.analysis_review_revisions r ON r.review_revision_id=s.head_id WHERE s.asset_id=$1::uuid AND s.revision_id=$2::uuid FOR SHARE OF s`, target.AssetID, target.RevisionID).Scan(&out.Generation, &snapshot)
+	e := tx.QueryRow(ctx, `SELECT s.generation,r.snapshot FROM carlina.analysis_review_states s JOIN carlina.analysis_review_revisions r ON r.review_revision_id=s.head_id WHERE s.asset_id=$1::uuid FOR SHARE OF s`, target.AssetID).Scan(&out.Generation, &snapshot)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return out, nil
 	}
@@ -64,6 +65,8 @@ func readReview(ctx context.Context, tx pgx.Tx, target ReviewTarget) (Review, er
 	if json.Unmarshal(snapshot, &out.Input) != nil {
 		return out, ErrConflict
 	}
+	// The snapshot names the version that the person looked at.
+	out.Input.RevisionID = target.RevisionID
 	return out, nil
 }
 func (r *Repository) ReadReview(ctx context.Context, actor HumanActor, target ReviewTarget) (Review, error) {
@@ -109,7 +112,7 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 	var generation int64
 	var oldDigest string
 	var snapshot []byte
-	e = tx.QueryRow(ctx, `SELECT generation,request_digest,snapshot FROM carlina.analysis_review_revisions WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND user_id=$3::uuid AND request_key=$4`, input.AssetID, input.RevisionID, actor.UserID, input.RequestKey).Scan(&generation, &oldDigest, &snapshot)
+	e = tx.QueryRow(ctx, `SELECT generation,request_digest,snapshot FROM carlina.analysis_review_revisions WHERE asset_id=$1::uuid AND user_id=$2::uuid AND request_key=$3`, input.AssetID, actor.UserID, input.RequestKey).Scan(&generation, &oldDigest, &snapshot)
 	if e == nil {
 		if digest != oldDigest {
 			return Review{}, ErrConflict
@@ -134,10 +137,10 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 	if count != len(input.BlockedNodeIDs) {
 		return Review{}, ErrInvalidInput
 	}
-	if _, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_states(asset_id,revision_id,library_id) VALUES($1::uuid,$2::uuid,$3::uuid) ON CONFLICT(asset_id,revision_id) DO NOTHING`, input.AssetID, input.RevisionID, library); e != nil {
+	if _, e = tx.Exec(ctx, `INSERT INTO carlina.analysis_review_states(asset_id,library_id) VALUES($1::uuid,$2::uuid) ON CONFLICT(asset_id) DO NOTHING`, input.AssetID, library); e != nil {
 		return Review{}, safeDB(e)
 	}
-	e = tx.QueryRow(ctx, `SELECT generation FROM carlina.analysis_review_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid FOR UPDATE`, input.AssetID, input.RevisionID).Scan(&generation)
+	e = tx.QueryRow(ctx, `SELECT generation FROM carlina.analysis_review_states WHERE asset_id=$1::uuid FOR UPDATE`, input.AssetID).Scan(&generation)
 	if e != nil {
 		return Review{}, safeDB(e)
 	}
@@ -153,7 +156,7 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 	if e != nil {
 		return Review{}, safeDB(e)
 	}
-	_, e = tx.Exec(ctx, `UPDATE carlina.analysis_review_states SET generation=$3,head_id=$4::uuid WHERE asset_id=$1::uuid AND revision_id=$2::uuid`, input.AssetID, input.RevisionID, generation, id)
+	_, e = tx.Exec(ctx, `UPDATE carlina.analysis_review_states SET generation=$2,head_id=$3::uuid,search_text=$4 WHERE asset_id=$1::uuid`, input.AssetID, generation, id, reviewText(input))
 	if e != nil {
 		return Review{}, safeDB(e)
 	}
@@ -165,13 +168,20 @@ func (r *Repository) WriteReview(ctx context.Context, actor HumanActor, input Re
 	}
 	return Review{Generation: generation, Input: input}, nil
 }
+
+// reviewText is what a person wrote, for the search. It is the same whether or
+// not the present version of the file has been analysed.
+func reviewText(input ReviewInput) string {
+	return norm.NFC.String(BuildSearchText(Manifest{}, ApplyReview(Manifest{}, nil, Review{Input: input}, nil), nil))
+}
+
 func readUserTags(ctx context.Context, tx pgx.Tx, library string, target ReviewTarget) ([]UserTag, string, error) {
 	// Asset/library locks already serialize absent tag/review heads against their
 	// writers, so the generation signature also captures a newly created head.
 	signature := "0"
 	var generation int64
 	var head string
-	e := tx.QueryRow(ctx, `SELECT generation,COALESCE(active_user_tag_revision_id::text,'') FROM carlina.user_tag_states WHERE asset_id=$1::uuid AND revision_id=$2::uuid FOR SHARE`, target.AssetID, target.RevisionID).Scan(&generation, &head)
+	e := tx.QueryRow(ctx, `SELECT generation,COALESCE(active_user_tag_revision_id::text,'') FROM carlina.user_tag_states WHERE asset_id=$1::uuid FOR SHARE`, target.AssetID).Scan(&generation, &head)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return []UserTag{}, signature, nil
 	}
