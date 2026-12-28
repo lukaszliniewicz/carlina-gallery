@@ -78,8 +78,7 @@ func (scopes missingScopes) Error() string {
 }
 
 // programKey returns the key that a program sends. A request with one never uses
-// cookies. Other kinds of Authorization belong to a proxy in front of the gallery,
-// or to the runs of analysis.
+// cookies. Other kinds of Authorization belong to a proxy in front of the gallery.
 func programKey(request *http.Request) string {
 	scheme, key, _ := strings.Cut(request.Header.Get("Authorization"), " ")
 	if key = strings.TrimSpace(key); !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(key, identity.KeyPrefix) {

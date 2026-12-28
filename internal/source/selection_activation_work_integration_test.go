@@ -327,18 +327,17 @@ func assertSelectionActivationIntentImmutable(t *testing.T, ctx context.Context,
 	}
 }
 
-// Exercise the exact row-lock protocols without analysis/provider payloads.
-// Analysis publication retains membership SHARE before binding SHARE, while
+// Other work retains membership SHARE before binding SHARE, while
 // credential replacement obtains connector UPDATE before credential UPDATE.
 func assertSelectionActivationAuthorityLocks(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture createGrantBindingLockFixture) {
 	t.Helper()
-	t.Run("activation permits analysis permission witnesses", func(t *testing.T) {
-		analysis, err := pool.Begin(ctx)
+	t.Run("activation permits the permission witnesses of other work", func(t *testing.T) {
+		other, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer analysis.Rollback(ctx) //nolint:errcheck
-		if _, err := analysis.Exec(ctx, `SELECT user_id FROM carlina.library_memberships WHERE library_id=$1::uuid AND user_id=$2::uuid FOR SHARE`, fixture.libraryID, fixture.targetUserID); err != nil {
+		defer other.Rollback(ctx) //nolint:errcheck
+		if _, err := other.Exec(ctx, `SELECT user_id FROM carlina.library_memberships WHERE library_id=$1::uuid AND user_id=$2::uuid FOR SHARE`, fixture.libraryID, fixture.targetUserID); err != nil {
 			t.Fatal(err)
 		}
 		activation, err := pool.Begin(ctx)
@@ -359,16 +358,16 @@ func assertSelectionActivationAuthorityLocks(t *testing.T, ctx context.Context, 
 				t.Fatal(err)
 			}
 		case <-time.After(2 * time.Second):
-			_ = analysis.Rollback(ctx)
+			_ = other.Rollback(ctx)
 			cancel()
 			<-done
-			t.Fatal("activation permission locks conflict with analysis membership SHARE")
+			t.Fatal("activation permission locks conflict with the membership SHARE of other work")
 		}
-		// The helper retains binding UPDATE until its caller commits, so an
-		// analysis binding SHARE finishes immediately after that release.
+		// The helper retains binding UPDATE until its caller commits, so the
+		// binding SHARE of the other work finishes immediately after that release.
 		queryDone := make(chan error, 1)
 		go func() {
-			_, err := analysis.Exec(bounded, `SELECT source_binding_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR SHARE`, fixture.bindingID)
+			_, err := other.Exec(bounded, `SELECT source_binding_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR SHARE`, fixture.bindingID)
 			queryDone <- err
 		}()
 		if err := activation.Commit(ctx); err != nil {
@@ -377,7 +376,7 @@ func assertSelectionActivationAuthorityLocks(t *testing.T, ctx context.Context, 
 		if err := <-queryDone; err != nil {
 			t.Fatal(err)
 		}
-		if err := analysis.Commit(ctx); err != nil {
+		if err := other.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 	})

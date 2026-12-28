@@ -10,8 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -149,6 +153,63 @@ func TestChangesAtTheSameTime(t *testing.T) {
 		}
 	}
 	group.Wait()
+	testsupport.CheckPhotoTags(t, f.pool)
+}
+
+// Somebody takes a tag away while a model gives the photo the same one. The change
+// has to wait for the photo before it reads the tags, or the tag would come back.
+func TestAModelTagsAPhotoThatSomebodyIsChanging(t *testing.T) {
+	f := open(t)
+	photo := f.AddPhoto(t, testsupport.Original{Name: "a.jpg"})
+	f.apply(f.owner, `{"add_tags":["Sea"]}`, photo.AssetID)
+	tag := func(label string) string {
+		return f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = $1`, label)
+	}
+	// The person has given the photo one of them already, so the other one makes sure
+	// that the table of tags is written.
+	seen := []descriptions.Result{{PhotoID: photo.AssetID, Version: photo.RevisionID, Model: "example", Detail: descriptions.Tags, Tags: []string{tag("Sea"), tag("animal")}}}
+	holder, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(t.Context()) //nolint:errcheck
+	if _, err := holder.Exec(t.Context(), `LOCK TABLE carlina.photo_tags IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(want string) {
+		t.Helper()
+		for range 250 {
+			if f.query(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("there are never %s writers waiting", want)
+	}
+	described, changed := make(chan error, 1), make(chan error, 1)
+	go func() {
+		described <- pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `SELECT FROM carlina.assets WHERE asset_id = $1::uuid FOR UPDATE`, photo.AssetID); err != nil {
+				return err
+			}
+			return descriptions.Store(t.Context(), tx, seen)
+		})
+	}()
+	waiting("1")
+	go func() {
+		_, err := f.try(f.owner, `{"remove_tags":["Sea"]}`, photo.AssetID)
+		changed <- err
+	}()
+	waiting("2")
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(<-described, <-changed); err != nil {
+		t.Fatal(err)
+	}
+	if left := f.query(`SELECT string_agg(label || ' ' || origin, ', ') FROM carlina.photo_tags JOIN carlina.active_tags ON node_id = tag_id`); left != "animal ai" {
+		t.Errorf("the photo has %s", left)
+	}
 	testsupport.CheckPhotoTags(t, f.pool)
 }
 

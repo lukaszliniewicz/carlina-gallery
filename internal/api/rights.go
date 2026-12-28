@@ -23,7 +23,6 @@ const (
 	forGood    = "a person decides what is gone for good"
 	leaving    = "a person decides which photos may leave the house"
 	signingIn  = "signing in to Nextcloud needs a person, in a browser"
-	ownKeys    = "this has keys of its own"
 	goesAway   = "the queue of descriptions replaces this"
 	needsNoKey = "this needs no key"
 )
@@ -183,16 +182,6 @@ var rights = map[string]right{
 	"POST /api/v1/gallery/assets/{assetID}/managed-purge/confirmations": {closed: forGood},
 	"POST /api/v1/gallery/assets/{assetID}/managed-purge/commands":      {closed: forGood},
 
-	"POST /api/v1/analysis/{operation}":                                       {closed: ownKeys},
-	"POST /api/v1/libraries/{libraryID}/analysis/eligible-assets":             {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/options":                      {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/runs":                         {closed: goesAway},
-	"POST /api/v1/libraries/{libraryID}/analysis/runs":                        {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/runs/{runID}":                 {closed: goesAway},
-	"POST /api/v1/libraries/{libraryID}/analysis/runs/{runID}/cancel":         {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/runs/{runID}/manifest":        {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/runs/{runID}/results":         {closed: goesAway},
-	"GET /api/v1/libraries/{libraryID}/analysis/runs/{runID}/search":          {closed: goesAway},
 	"GET /api/v1/sources/{sourceID}/processing/{purpose}/selection":           {closed: goesAway},
 	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection":          {closed: goesAway},
 	"POST /api/v1/sources/{sourceID}/processing/{purpose}/selection/preview":  {closed: goesAway},

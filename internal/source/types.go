@@ -104,35 +104,11 @@ type CreateBindingResult struct {
 	Created bool    `json:"created"`
 }
 
-// SelectionLimits exposes the bounded policy, preview, and synchronous
-// activation contract to callers. Large activations use durable bounded batches.
-type SelectionLimits struct {
-	MaxRules                  int  `json:"max_rules"`
-	MaxPreviewSamples         int  `json:"max_preview_samples"`
-	MaxPreviewObjects         int  `json:"max_preview_objects"`
-	MaxActivationBatchObjects int  `json:"max_activation_batch_objects"`
-	AsyncActivation           bool `json:"async_activation"`
-	MaxPathSamples            int  `json:"max_path_samples"`
-}
-
 const (
 	maximumPreviewSelectionSamples = 256
 	maximumPreviewSelectionObjects = 10000
 	maximumPreviewSelectionPaths   = 256
 )
-
-// CurrentSelectionLimits is stable for one server build and documents every
-// caller-visible selection bound, including synchronous activation work.
-func CurrentSelectionLimits() SelectionLimits {
-	return SelectionLimits{
-		MaxRules:                  maximumSelectionRules,
-		MaxPreviewSamples:         maximumPreviewSelectionSamples,
-		MaxPreviewObjects:         maximumPreviewSelectionObjects,
-		MaxActivationBatchObjects: selectionActivationPage,
-		AsyncActivation:           true,
-		MaxPathSamples:            maximumPreviewSelectionPaths,
-	}
-}
 
 // SelectionPolicyRule is one immutable persisted rule. Ordinal is its
 // zero-based evaluation order; the last matching rule wins.
