@@ -545,7 +545,7 @@ func TestChangeOverIntoASubfolderOfTheRoot(t *testing.T) {
 	}
 }
 
-func TestChangeOverChecksTheSessionInItsTransaction(t *testing.T) {
+func TestChangeOverChecksTheSessionAgain(t *testing.T) {
 	g := newChanging(t)
 	g.source = g.nextcloud
 	readyForChangeOver(t, g.gallery)
@@ -553,14 +553,14 @@ func TestChangeOverChecksTheSessionInItsTransaction(t *testing.T) {
 	putLocal(t, g.gallery, "a.jpg", "a", 0, 0)
 	g.work(t)
 	revoked := false
-	g.before("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", func() {
+	g.before("WITH files AS (", func() {
 		g.exec(t, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'test' WHERE session_id = $1::uuid`, g.session.ID)
 		revoked = true
 	})
 	look, binding, err := changeOverCall(t, g.gallery, false)
 	g.before("", nil)
 	if !revoked {
-		t.Fatal("the change-over did not begin its transaction")
+		t.Fatal("the change-over did not compare the folder")
 	}
 	if !errors.Is(err, source.ErrForbidden) || binding.ID != "" {
 		t.Fatalf("change-over with the session ended meanwhile = %+v, %+v, %v", look, binding, err)

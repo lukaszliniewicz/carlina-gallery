@@ -273,6 +273,12 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 		return look, noBinding, ErrNotTheSame
 	}
 	err = pgx.BeginFunc(ctx, coordinator.repository.pool, func(tx pgx.Tx) error {
+		if err := access.RequireSession(ctx, tx, session.User.ID, session.ID); err != nil {
+			if errors.Is(err, access.ErrSignedOut) {
+				return ErrForbidden
+			}
+			return fmt.Errorf("check the session of a change-over: %w", err)
+		}
 		if err := identity.LockNextcloudConnectorMutation(ctx, tx, authority.ConnectorID); err != nil {
 			return err
 		}
@@ -299,12 +305,6 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 			libraryID != authority.LibraryID || createdBy != authority.CreatedBy ||
 			oldRoot != authority.OldRoot {
 			return ErrConflict
-		}
-		if err := access.RequireSession(ctx, tx, session.User.ID, session.ID); err != nil {
-			if errors.Is(err, access.ErrSignedOut) {
-				return ErrForbidden
-			}
-			return fmt.Errorf("check the session of a change-over: %w", err)
 		}
 		var systemRole, membershipRole, membershipState string
 		if err := tx.QueryRow(ctx, `
