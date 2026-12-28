@@ -40,54 +40,74 @@ type changing struct {
 }
 
 // moment lets something happen once, just before the gallery sends a certain statement
-// to the database, or after one of its transactions.
+// to the database, or while a scan looks at the disk.
 type moment struct {
 	mutex     sync.Mutex
 	statement string
-	commits   int
 	happens   func()
+
+	// source is the one whose scan matters, scanner its connection, and pauses how often
+	// it still lets go of the database before something happens.
+	source  string
+	scanner *pgx.Conn
+	pauses  int
 }
 
 func (moment *moment) before(statement string, happens func()) {
 	moment.mutex.Lock()
 	defer moment.mutex.Unlock()
-	moment.statement, moment.commits, moment.happens = statement, 0, happens
+	moment.statement, moment.pauses, moment.happens = statement, 0, happens
 }
 
-// afterCommit counts the transactions from now on.
-func (moment *moment) afterCommit(number int, happens func()) {
+// duringScan counts the moments from now on in which a scan of a source has no transaction
+// open: after each statement, and before the next transaction, because in between it can
+// have looked at the disk.
+func (moment *moment) duringScan(source string, number int, happens func()) {
 	moment.mutex.Lock()
 	defer moment.mutex.Unlock()
-	moment.statement, moment.commits, moment.happens = "commit", number, happens
+	moment.source, moment.pauses, moment.happens = source, number, happens
 }
 
-type itsMoment struct{}
-
-func (moment *moment) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	moment.mutex.Lock()
-	happens, after := moment.happens, moment.commits > 0
-	if happens == nil || !strings.Contains(query.SQL, moment.statement) {
-		moment.mutex.Unlock()
-		return ctx
+func (moment *moment) TraceQueryStart(ctx context.Context, connection *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == "begin" {
+		moment.pause(connection)
 	}
-	if moment.commits > 1 {
-		moment.commits--
+	moment.mutex.Lock()
+	switch {
+	case strings.Contains(query.SQL, "pg_try_advisory_lock") && query.Args[0] == moment.source:
+		moment.scanner = connection
+	case strings.Contains(query.SQL, "pg_advisory_unlock") && moment.scanner == connection:
+		moment.scanner = nil
+	}
+	happens := moment.happens
+	if happens == nil || moment.pauses > 0 || !strings.Contains(query.SQL, moment.statement) {
 		moment.mutex.Unlock()
 		return ctx
 	}
 	moment.happens = nil
 	moment.mutex.Unlock()
-	if after {
-		return context.WithValue(ctx, itsMoment{}, happens)
-	}
 	happens()
 	return ctx
 }
 
-func (moment *moment) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if happens, ok := ctx.Value(itsMoment{}).(func()); ok {
-		happens()
+func (moment *moment) TraceQueryEnd(_ context.Context, connection *pgx.Conn, _ pgx.TraceQueryEndData) {
+	moment.pause(connection)
+}
+
+func (moment *moment) pause(connection *pgx.Conn) {
+	moment.mutex.Lock()
+	happens := moment.happens
+	if happens == nil || moment.pauses == 0 || connection != moment.scanner || connection.PgConn().TxStatus() != 'I' {
+		moment.mutex.Unlock()
+		return
 	}
+	if moment.pauses--; moment.pauses > 0 {
+		moment.mutex.Unlock()
+		return
+	}
+	moment.happens = nil
+	moment.mutex.Unlock()
+	happens()
 }
 
 func newChanging(t *testing.T) *changing {

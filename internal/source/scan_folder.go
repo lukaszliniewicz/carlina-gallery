@@ -206,7 +206,7 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 		}
 	}
 
-	var gone, goneFolders, thereFolders []string
+	var gone, goneFolders, gonePlaces, thereFolders []string
 	missed := false // for the first time
 	for _, id := range slices.Sorted(maps.Keys(known.files)) {
 		file := known.files[id]
@@ -235,7 +235,7 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			continue
 		}
 		if inside.AbsentSince == nil {
-			goneFolders = append(goneFolders, inside.ID)
+			goneFolders, gonePlaces = append(goneFolders, inside.ID), append(gonePlaces, inside.Path)
 		}
 		missed = missed || scan.newlyAbsent(inside.AbsentSince)
 	}
@@ -257,9 +257,12 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	if !known.listed || again || len(listing.unread) > 0 || !slices.EqualFunc(known.skipped, listing.skipped, sameSkipped) ||
 		scan.source.Kind != "local_readonly" {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
+			// The gallery can have moved one of them since the scan read what is known. In the
+			// trash no scan looks for it, so nothing would take this back.
 			if _, err := tx.Exec(ctx, `
 				UPDATE carlina.source_folders SET absent_since = clock_timestamp()
-				WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid AND absent_since IS NULL`, goneFolders, folder.ID); err != nil {
+				WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid AND path = ANY($3::text[]) AND absent_since IS NULL`,
+				goneFolders, folder.ID, gonePlaces); err != nil {
 				return err
 			}
 			if err := scan.keepUnread(ctx, tx, folder, listing, thereFolders); err != nil {

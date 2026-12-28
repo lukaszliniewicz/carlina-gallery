@@ -115,20 +115,38 @@ func (g *changing) filesOf(sourceID string) map[string]string {
 // once and then after a scan. None of them is imported again.
 func (g *changing) samePhotos(when string, before map[string]string, places map[string]string) {
 	g.Helper()
+	imports := g.imports()
+	g.wantPlaces(when+", at once", before, places)
+	g.work(g.T)
+	g.wantPlaces(when+", after a scan", before, places)
+	if left := number(g.T, g.gallery, `
+		SELECT count(*) FROM carlina.source_objects
+		WHERE source_binding_id = $1::uuid AND state = 'active' AND mutation_state = 'active' AND folder_id IS NULL`, g.server); left != 0 {
+		g.Errorf("%s: %d photos are in no folder", when, left)
+	}
+	if now := g.imports(); now != imports {
+		g.Errorf("%s: %d photos were imported again", when, now-imports)
+	}
+}
+
+// wantPlaces is the part of samePhotos that looks at this moment only.
+func (g *changing) wantPlaces(when string, before map[string]string, places map[string]string) {
+	g.Helper()
 	want := map[string]string{}
 	for old, now := range places {
 		want[now] = before[old]
 	}
-	imports := g.imports()
-	for _, moment := range []string{"at once", "after a scan"} {
-		got := g.filesOf(g.server)
-		if !maps.Equal(got, want) {
-			g.Fatalf("%s, %s: the photos are %v, want %v", when, moment, got, want)
-		}
-		g.work(g.T)
+	if got := g.filesOf(g.server); !maps.Equal(got, want) {
+		g.Fatalf("%s: the photos are %v, want %v", when, got, want)
 	}
-	if now := g.imports(); now != imports {
-		g.Errorf("%s: %d photos were imported again", when, now-imports)
+	// The page of a folder shows the photos that have its ID. A folder that no scan has seen
+	// yet has none.
+	if elsewhere := g.text(`
+		SELECT COALESCE(string_agg(file.path || ' in ' || folder.path, ', '), '')
+		FROM carlina.source_objects AS file JOIN carlina.source_folders AS folder USING (folder_id)
+		WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active'
+		  AND file.path <> rtrim(folder.path, '/') || '/' || file.name`, g.server); elsewhere != "" {
+		g.Fatalf("%s: a photo is %s", when, elsewhere)
 	}
 }
 
@@ -689,20 +707,29 @@ func TestAFolderMovesDuringAScan(t *testing.T) {
 }
 
 // moveDuringAScan moves something while a scan is at any moment. The move is over before
-// the scan goes on, or it takes until after the scan.
+// the scan goes on, or it takes until after the scan. Then the scan before that can also
+// have missed everything, as on a drive that was away for a moment. After all steps,
+// everything is where it was.
 func moveDuringAScan(t *testing.T, files map[string]string, steps []moveStep, find func(*changing) string, placesIn func(string) map[string]string) {
 	source.WriteLessPerTransaction(t, 1)
-	for _, slow := range []bool{false, true} {
-		t.Run(fmt.Sprintf("slow=%t", slow), func(t *testing.T) {
+	for _, name := range []string{"fast", "slow", "slow, and missed before"} {
+		slow, missed := name != "fast", name == "slow, and missed before"
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			onBothDisks(t, files, func(t *testing.T, g *changing) {
-				photos, id, reached := g.filesOf(g.server), find(g), true
+				photos, id, imports, reached := g.filesOf(g.server), find(g), g.imports(), true
 				for number := 1; reached; number++ {
 					for _, step := range steps {
-						// The scan looks at everything again.
+						// The scan looks at everything again, also into the trash.
 						g.exec(t, `UPDATE carlina.source_folders SET listed_etag = NULL`)
+						g.exec(t, `UPDATE carlina.source_bindings SET trash_checked_at = NULL`)
+						if missed {
+							g.exec(t, `UPDATE carlina.source_folders SET absent_since = 'epoch' WHERE parent_id IS NOT NULL AND NOT in_trash`)
+							g.exec(t, `UPDATE carlina.source_objects SET absent_since = 'epoch' WHERE state = 'active' AND mutation_state = 'active'`)
+						}
 						reached = false
 						recorded, scanned, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-						g.afterCommit(number, func() {
+						g.duringScan(g.server, number, func() {
 							reached = true
 							if !slow {
 								done <- step.do(t.Context(), g, id)
@@ -723,13 +750,20 @@ func moveDuringAScan(t *testing.T, files map[string]string, steps []moveStep, fi
 							done <- step.do(t.Context(), g, id)
 						}
 						if err := <-done; err != nil {
-							t.Fatalf("%s after transaction %d: %v", step.name, number, err)
+							t.Fatalf("%s at moment %d: %v", step.name, number, err)
 						}
-						g.samePhotos(fmt.Sprintf("%s after transaction %d", step.name, number), photos, placesIn(step.place))
+						g.wantPlaces(fmt.Sprintf("%s at moment %d", step.name, number), photos, placesIn(step.place))
+					}
+					if found := find(g); found != id {
+						t.Fatalf("after moment %d, it is another one", number)
 					}
 					if number == 1 && !reached {
 						t.Fatal("the scan has done nothing")
 					}
+				}
+				g.samePhotos("at the end", photos, placesIn(steps[len(steps)-1].place))
+				if now := g.imports(); now != imports {
+					t.Errorf("%d photos were imported again", now-imports)
 				}
 			})
 		})

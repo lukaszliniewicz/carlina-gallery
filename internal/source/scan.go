@@ -520,7 +520,8 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 // else since then, is gone only if a complete scan has missed it before: it can
 // have moved to a folder that had been looked at already. So a scan that misses
 // something is followed by another one at once, which lists the same folders
-// again. Nothing is concluded about a folder that could not be compared this time.
+// again. Nothing is concluded about a folder that could not be compared this time, or
+// about what the gallery is moving, because that is at another place on the disk already.
 func (scan *scan) finish(ctx context.Context) error {
 	const (
 		compared    = `(folder.listed_etag IS NOT DISTINCT FROM folder.etag)`
@@ -528,7 +529,7 @@ func (scan *scan) finish(ctx context.Context) error {
 		goneFolders = `
 			SELECT gone.folder_id FROM carlina.source_folders AS gone
 			JOIN carlina.source_folders AS folder ON folder.folder_id = gone.parent_id AND ` + compared + `
-			WHERE gone.source_binding_id = $1::uuid AND gone.absent_since < $2`
+			WHERE gone.source_binding_id = $1::uuid AND gone.absent_since < $2 AND NOT carlina.is_moving($1::uuid, gone.path)`
 	)
 	for more := true; more; {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
@@ -540,7 +541,7 @@ func (scan *scan) finish(ctx context.Context) error {
 					SELECT file.source_object_id FROM carlina.source_objects AS file
 					LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = file.folder_id
 					WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active'
-					  AND file.absent_since < $2
+					  AND file.absent_since < $2 AND NOT carlina.is_moving($1::uuid, file.path)
 					  AND CASE WHEN folder.folder_id IS NOT NULL THEN `+compared+` ELSE NOT EXISTS (
 						SELECT FROM carlina.source_folders AS folder
 						WHERE folder.source_binding_id = $1::uuid AND `+aboveFile+`

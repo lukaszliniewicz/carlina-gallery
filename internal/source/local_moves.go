@@ -202,7 +202,8 @@ func (scan *scan) checkLocalTrash(ctx context.Context, tree *localTree, askedAt 
 }
 
 // forgetEmptiedFolders is for folders that went to the trash as a whole and are not there
-// any more, because everything in them has come back or is gone for good.
+// any more, because everything in them has come back or is gone for good. One that is just
+// coming back has left the trash as well, but keeps its row.
 func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree) error {
 	rows, _ := scan.connection.Query(ctx, `SELECT path FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash`, scan.sourceID)
 	paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -218,7 +219,8 @@ func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree) err
 	}
 	return scan.write(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			DELETE FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash AND path = ANY($2::text[])`, scan.sourceID, gone)
+			DELETE FROM carlina.source_folders
+			WHERE source_binding_id = $1::uuid AND in_trash AND path = ANY($2::text[]) AND NOT carlina.is_moving($1::uuid, path)`, scan.sourceID, gone)
 		return err
 	})
 }
