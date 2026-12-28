@@ -1,11 +1,11 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeServer, type RecordedRequest } from '../../test/fake-server';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { library, session, uuid } from '../../test/fixtures';
 import { pageOf, questionIn } from '../photos/question';
 import { session as current } from '../session.svelte';
-import { addressOf, conditionOf, conditionsIn, nameOf, sentence } from './labels';
+import { addressOf, conditionOf, conditionsIn, nameOf, remember, sentence } from './labels';
 import Labels from './Labels.svelte';
 import Search from './Search.svelte';
 
@@ -34,6 +34,15 @@ describe('conditions in an address', () => {
 
   it('are only those that are known', () => {
     expect(conditionsIn('?is=nonsense&__proto__=x&for=a&country=Poland&tag=t')).toEqual([['tag', 't']]);
+    expect(conditionsIn('?tag=t&camera=X-T5&tag=t')).toEqual([['tag', 't'], ['camera', 'X-T5']]);
+  });
+
+  it('do not tell the next person what the last one could see', () => {
+    current.signedIn(session());
+    remember({ label: 'Anna', condition: { uploader: 'u' } });
+    expect(nameOf(['uploader', 'u'])).toBe('Added by Anna');
+    current.signedIn({ ...session(), user: { ...session().user, id: uuid(99) } });
+    expect(nameOf(['uploader', 'u'])).toBeUndefined();
   });
 
   it('come from suggestions, but an album is a page', () => {
@@ -73,6 +82,16 @@ describe('search', () => {
     await user.type(screen.getByRole('combobox'), 'he');
     await user.click(await screen.findByRole('option', { name: /Helsinki/ }));
     expect(goto).toHaveBeenLastCalledWith('/albums/a');
+  });
+
+  it('suggests only what is among the favourites on their page', async () => {
+    history.pushState({}, '', '/favourites?tag=t');
+    const server = fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [] } });
+    render(Search);
+    await userEvent.setup().click(screen.getByRole('combobox'));
+    await waitFor(() => expect(server.requests).toHaveLength(1));
+    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ favourite: 'mine' }, { tag: 't' }] });
+    history.pushState({}, '', '/');
   });
 
   it('offers the libraries when there are several', async () => {
@@ -125,6 +144,19 @@ describe('search', () => {
       .toEqual(['Remove Sea', 'Remove No longer there', 'Remove X-T5']));
     expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's' }, { tag: 'gone' }] });
     expect(addressOf('/', [])).toBe('/');
+  });
+
+  it('does not say that something is gone when nobody could ask', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = fakeServer({ 'GET /api/v1/photos/labels': status(503) });
+    render(Labels, { conditions: [['tag', 'later']] });
+    await vi.waitFor(() => expect(server.requests).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(screen.getByRole('link').textContent).toContain('…');
+    server.on('GET /api/v1/photos/labels', { labels: [{ kind: 'tag', label: 'Later', condition: { tag: 'later' } }] });
+    await vi.advanceTimersByTimeAsync(5100);
+    await waitFor(() => expect(screen.getByRole('link').textContent).toContain('Later'));
+    vi.useRealTimers();
   });
 
   it('finds photos by what they show', async () => {

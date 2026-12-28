@@ -54,7 +54,7 @@
   $effect(() => {
     if (!open) return;
     const words = wanted;
-    const { selection } = !present.length ? {} : questionIn(about ? addressOf('', present) : page.url.search);
+    const { selection } = questionIn(`${addressOf('', present) || '?'}${here === '/favourites' ? '&favourites' : ''}`);
     const under = new AbortController();
     const soon = setTimeout(async () => {
       try {
