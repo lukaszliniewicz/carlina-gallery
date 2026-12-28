@@ -1,6 +1,8 @@
 <!-- A small window above the page for one question. Closing it without an answer changes nothing. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { t } from '../text';
+  import Icon from './Icon.svelte';
   import Toast from './Toast.svelte';
 
   let { title, onclose, children }: { title: string; onclose: () => void; children: Snippet } = $props();
@@ -13,10 +15,14 @@
 
 <dialog bind:this={dialog} aria-labelledby={id} {onclose} onpointerdown={(event) => { if (event.target === dialog) dialog.close(); }}>
   <div>
-    <h2 {id}>{title}</h2>
+    <header>
+      <h2 {id}>{title}</h2>
+      <button type="button" aria-label={t.common.close} title={t.common.close} onclick={() => dialog?.close()}><Icon name="close" /></button>
+    </header>
     {@render children()}
   </div>
-  <Toast />
+  <!-- The answers are at the lower end, so nothing may lie on them. -->
+  <Toast above />
 </dialog>
 
 <style>
@@ -46,7 +52,29 @@
     padding: 20px;
   }
 
-  h2 {
+  header {
+    display: flex;
+    align-items: start;
+    justify-content: space-between;
     margin-bottom: 16px;
+    gap: 8px;
+  }
+
+  h2 {
+    overflow-wrap: anywhere;
+  }
+
+  button {
+    display: grid;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin: -9px -10px -9px 0;
+    border-radius: 8px;
+    place-items: center;
+  }
+
+  button:hover {
+    background: var(--panel);
   }
 </style>

@@ -3,6 +3,7 @@
   import { describeSource, moment, photos, whatIsSkipped, whyFailed, whyUnavailable } from './source-status';
   import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
   import { t } from './text';
+  import Dialog from './ui/Dialog.svelte';
   import Icon from './ui/Icon.svelte';
 
   let { source, permissions, csrfToken, severalLibraries, onchanged, onremoved }: {
@@ -19,6 +20,9 @@
   let problem = $state('');
   let failed = $state<FailedPhoto[] | null>(null);
   let choosing = $state(false);
+  let removing = $state(false);
+  /** Somebody has asked for a folder that was not available. */
+  let asked = $state(false);
 
   const id = $props.id();
   const status = $derived(source.status);
@@ -46,6 +50,7 @@
 
   const look = () => run('Carlina cannot look through the folder at the moment.', async () => {
     await scanSource(source.id, csrfToken);
+    asked = true;
     onchanged();
   });
 
@@ -66,7 +71,7 @@
   }
 
   function remove() {
-    if (!confirm(`Remove ${folder.name} from ${source.library_name}? Its photos disappear from the gallery. The files stay as they are.`)) return;
+    removing = false;
     void run('The folder could not be removed.', async () => {
       await removeSource(source.id, csrfToken);
       onremoved();
@@ -82,14 +87,14 @@
     </div>
     <div class="actions">
       {#if permissions.canScan}<button class="secondary-action" type="button" onclick={look} disabled={busy || status.checking !== undefined}>Look now</button>{/if}
-      {#if permissions.canRevoke}<button class="quiet-action" type="button" onclick={remove} disabled={busy}>Remove</button>{/if}
+      {#if permissions.canRevoke}<button class="quiet-action" type="button" onclick={() => (removing = true)} disabled={busy}>Remove</button>{/if}
     </div>
   </header>
 
   {#if status.unavailable}
     <div class="notice" role="status">
       <strong>Not available since {moment(status.unavailable.since).replace(/^on /, '')}</strong>
-      <p>{whyUnavailable(status.unavailable.reason)} The photos that are already here stay visible.</p>
+      <p>{whyUnavailable(status.unavailable.reason)} The photos that are already here stay visible.{#if asked} Carlina tries it again now.{/if}</p>
     </div>
   {/if}
 
@@ -131,10 +136,20 @@
   {#if source.state !== 'revoked' && permissions.canManageSelection}
     <details bind:open={choosing}>
       <summary><Icon name="right" />{t.folderChoice.title}</summary>
-      {#if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
+      {#if status.unavailable}<p>You can choose folders as soon as it is available again.</p>
+      {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
   {/if}
 </li>
+{#if removing}
+  <Dialog title="Remove {folder.name} from {source.library_name}?" onclose={() => (removing = false)}>
+    <p>Its photos disappear from the gallery, for everybody. The files stay as they are.</p>
+    <div class="actions">
+      <button class="danger-action" type="button" onclick={remove}>Remove</button>
+      <button class="secondary-action" type="button" onclick={() => (removing = false)}>{t.common.cancel}</button>
+    </div>
+  </Dialog>
+{/if}
 
 <style>
   li[aria-labelledby] {

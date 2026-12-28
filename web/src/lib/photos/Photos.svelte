@@ -67,6 +67,9 @@
     await list.refresh(list.months?.map(({ month }) => month));
   }
 
+  const mostCommon = (names: string[]) => Object.values(Object.groupBy(names, (name) => name))
+    .toSorted((a, b) => (b?.length ?? 0) - (a?.length ?? 0))[0]?.[0];
+
   const empty = $derived(list.months?.length === 0);
   const mayAdd = $derived(!question.selection && !collect && session.config?.source_management_enabled
     && session.current?.memberships.some(({ role }) => role !== 'viewer'));
@@ -110,7 +113,7 @@
 <Picked {list} {chosen} {album} {collect} bind:placing onend={() => place()} />
 <main>
   {#if conditions.length}
-    <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total ? () => (keeping = true) : undefined} />
+    <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />
   {/if}
   {@render above?.()}
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
@@ -122,11 +125,11 @@
     </div>
   {:else}
     {#if help}<p class="help">{help}</p>{/if}
-    <Timeline bind:this={timeline} {list} {chosen} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
+    <Timeline bind:this={timeline} {list} {chosen} choosing={!!collect} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
   {/if}
 </main>
 {#if keeping}
-  <AlbumForm selection={question.selection} onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (keeping = false)} />
+  <AlbumForm selection={question.selection} near={mostCommon(list.present.map(({ library }) => library))} onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (keeping = false)} />
 {/if}
 {#if !opened}<Toast />{/if}
 {#if opened}<Viewer {list} id={opened} bind:shown={seen} onstay={(photo) => open(photo, true)} onclose={() => history.back()} />{/if}

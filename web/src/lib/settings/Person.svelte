@@ -30,13 +30,14 @@
     libraries.map((library) => ({ library, member: library.members.find(({ user_id }) => user_id === person.id) }))
   );
 
-  async function change(act: () => Promise<unknown>, failure = t.people.accessProblem) {
+  async function change(act: () => Promise<unknown>, failure = t.people.accessProblem, done = '') {
     if (busy) return;
     busy = true;
     problem = message = '';
     try {
       await act();
       question = undefined;
+      if (done) message = done;
     } catch (error) {
       problem = error instanceof APIError && error.code === 'identity_conflict' ? t.people.lastOwner : failure;
       refused += 1;
@@ -47,7 +48,7 @@
   }
 
   function choose(library: LibraryDirectory, role: Membership['role'] | 'none', precision: Membership['location_precision']) {
-    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, auth.csrf_token));
+    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, auth.csrf_token), undefined, t.people.saved(person.display_name));
     question = {
       title: t.people.removeQuestion(person.display_name, library.name),
       help: t.people.removeHelp,

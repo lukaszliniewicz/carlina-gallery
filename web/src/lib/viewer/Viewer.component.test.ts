@@ -2,9 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
+import { library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import type { Details, Photo } from '../photos/api';
 import { PhotoList } from '../photos/list.svelte';
+import { session } from '../session.svelte';
 import Viewer from './Viewer.svelte';
 
 const july = monthOfPhotos('2024-07', 3);
@@ -105,6 +107,18 @@ describe('viewer', () => {
     expect(onclose).not.toHaveBeenCalled();
   });
 
+  it('offers another place only to people who see exact ones', async () => {
+    const here = { ...library, library_id: july[1].library };
+    session.signedIn(signedIn({ memberships: [here] }));
+    const { user } = await open(july[1]);
+    await user.keyboard('i');
+    const place = () => screen.queryByRole('button', { name: 'Change the place', hidden: true });
+    await waitFor(() => expect(place()).toBeTruthy());
+    session.signedIn(signedIn({ memberships: [{ ...here, location_precision: 'coarse' }] }));
+    await waitFor(() => expect(place()).toBeNull());
+    expect(screen.getByRole('button', { name: 'Change the date', hidden: true })).toBeTruthy();
+  });
+
   it('closes with Escape and says which photo was shown last', async () => {
     const { user, onclose, onstay } = await open(july[0]);
     await user.keyboard('{ArrowRight}');
@@ -144,6 +158,16 @@ describe('viewer', () => {
     server.on('GET /api/v1/photos/months', { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } });
     await list.refresh();
     expect(await screen.findByRole('button', { name: 'Next photo' })).toBeTruthy();
+  });
+
+  it('goes only one step back when the browser closes the window as well', async () => {
+    const { onclose } = await open(july[0]);
+    const window = document.querySelector('dialog')!;
+    window.dispatchEvent(new Event('cancel'));
+    expect(onclose).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('close'));
+    window.dispatchEvent(new Event('close'));
+    expect(onclose).toHaveBeenCalledOnce();
   });
 
   it('shows a photo that is not in the list without neighbours, and says when there is none', async () => {

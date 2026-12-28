@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { albums, createAlbum, type Album } from '../albums/api';
+  import { albums, createAlbum, deleteAlbum, type Album } from '../albums/api';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
@@ -31,9 +31,11 @@
     return () => under.abort();
   });
 
-  async function add(album: Album) {
+  async function add(album: Album, back?: () => void) {
     const open = { label: t.common.open, run: () => void goto(`/albums/${album.id}`) };
-    if (await act(list, target, [{ add_to_album: album.id }], (number) => t.done.album(number, album.name), open)) onclose(true);
+    // The target can be of a class, so a copy would not have its methods.
+    const those = { which: () => target.which(), has: (id: string) => target.has(id), back };
+    if (await act(list, those, [{ add_to_album: album.id }], (number) => t.done.album(number, album.name), open)) onclose(true);
   }
 
   async function run(work: () => Promise<void>) {
@@ -48,7 +50,10 @@
     busy = false;
   }
 
-  const create = () => run(async () => add(await createAlbum({ name, library: library.library_id, private: !shared })));
+  const create = () => run(async () => {
+    const album = await createAlbum({ name, library: library.library_id, private: !shared });
+    await add(album, () => void deleteAlbum(album.id).catch(() => {}));
+  });
 
   function enter(event: SubmitEvent) {
     event.preventDefault();
@@ -60,7 +65,7 @@
 <Dialog title={t.albumDialog.title(t.photos.count(count))} onclose={() => onclose(false)}>
   <form class="field" onsubmit={enter}>
     <label for="album">{t.albumDialog.name}</label>
-    <input id="album" bind:value={text} maxlength="200" autocomplete="off" />
+    <input id="album" bind:value={text} maxlength="160" autocomplete="off" />
   </form>
   {#if problem}<p class="form-message error" role="alert">{known ? t.common.saveProblem : t.common.loadProblem}</p>{/if}
   {#if isNew && library}

@@ -12,5 +12,5 @@
 </script>
 
 {#snippet end()}{#if !within}<UploadButton />{/if}{/snippet}
-{#if album}{#key album}<Collect id={album} />{/key}
+{#if album}{#key `${album} ${within}`}<Collect id={album} {within} />{/key}
 {:else}{#key within}<Photos question={questionIn(within)} {within} search {end} />{/key}{/if}

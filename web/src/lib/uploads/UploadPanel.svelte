@@ -5,6 +5,7 @@
   import Icon from '../ui/Icon.svelte';
   import UploadDialog from './UploadDialog.svelte';
   import { uploads } from './uploads.svelte';
+  import { addressOf } from '../search/labels';
 
   const { all, done, failed, busy, asking } = $derived(uploads);
   const may = $derived(session.config?.browser_upload_enabled && session.current?.memberships.some(({ role }) => role !== 'viewer'));
@@ -36,6 +37,7 @@
   <section aria-label={t.uploads.progress}>
     <div class="line">
       <b role="status">{busy ? t.uploads.under(done, all.length) : failed.length ? t.uploads.partly(done, all.length) : t.uploads.finished(done)}</b>
+      {#if !busy && done}<a href={addressOf('/', [['added', uploads.day]])}>{t.uploads.show}</a>{/if}
       {#if busy}<button type="button" onclick={() => uploads.stop()}>{t.uploads.stop}</button>
       {:else}<button class="close" type="button" aria-label={t.common.close} onclick={() => uploads.clear()}><Icon name="close" /></button>{/if}
     </div>

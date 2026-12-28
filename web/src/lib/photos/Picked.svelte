@@ -33,25 +33,27 @@
   const trashed = $derived(isTrash(list.question));
   const mine = $derived(album?.may.change && !album.smart ? album : undefined);
 
-  /** The photos stay chosen if nothing has come of it. */
-  async function run(action: () => Promise<boolean>) {
+  /** Often there is more to do with the same photos, so they stay chosen unless they are gone from here. */
+  async function run(action: () => Promise<boolean>, gone = false) {
     if (busy) return;
     busy = true;
-    if (await action()) chosen.clear();
+    if ((await action()) && gone) chosen.clear();
     busy = false;
   }
 
-  const favourite = () => run(() => {
-    const on = chosen.everything || !chosen.known().every((photo) => photo.favourite);
-    return act(list, chosen, [{ favourite: on }], (photos) => t.done.favourite(photos, on));
-  });
-  const trash = () => run(() => act(list, chosen, [{ trash: true }], t.done.trash));
-  const restore = () => run(() => act(list, chosen, [{ restore: true }], t.done.restore));
+  const onlyFavourites = $derived(JSON.stringify(list.question.selection ?? {}).includes('"favourite":"mine"'));
+  const loved = $derived(onlyFavourites || (chosen.count > 0 && chosen.known().every((photo) => photo.favourite)));
+  const favourite = () => {
+    const on = !loved;
+    return run(() => act(list, chosen, [{ favourite: on }], (photos) => t.done.favourite(photos, on)), onlyFavourites);
+  };
+  const trash = () => run(() => act(list, chosen, [{ trash: true }], t.done.trash), true);
+  const restore = () => run(() => act(list, chosen, [{ restore: true }], t.done.restore), true);
   const save = () => run(async () => {
     await download(chosen);
     return true;
   });
-  const takeOut = (from: Album) => run(() => act(list, chosen, [{ remove_from_album: from.id }], t.done.outOfAlbum));
+  const takeOut = (from: Album) => run(() => act(list, chosen, [{ remove_from_album: from.id }], t.done.outOfAlbum), true);
   const cover = (of: Album) => run(async () => {
     const done = await changeAlbum(of.id, { cover: chosen.known()[0].id }).then(() => true, () => false);
     message.say(done ? t.done.cover : t.done.problem);
@@ -73,12 +75,12 @@
   const buttons = $derived(([
     { icon: 'restore', name: t.actions.restore, title: t.actions.restoreLong, run: restore, when: trashed },
     ...(trashed ? [] : [
-      { icon: 'heart', name: t.actions.favourite, title: t.actions.favourite, run: favourite },
+      { icon: 'heart', name: t.actions.favourite, title: loved ? t.actions.noFavouriteLong : t.actions.favourite, run: favourite },
       { icon: 'album', name: t.actions.album, title: t.actions.albumLong, run: () => (asking = 'album') },
       { icon: 'tag', name: t.actions.tags, title: t.actions.tagsLong, run: () => (asking = 'tags'), when: mayChange },
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
       { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayCorrect, rare: Boolean(mine) },
-      { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: mayCorrect, rare: Boolean(mine) },
+      { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
       ...(mine ? [
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
         { icon: 'move', name: t.actions.move, title: t.actions.move, run: () => (placing = true), when: mine.order === 'hand' && !chosen.everything, rare: true },
@@ -131,7 +133,7 @@
             <button type="button" {title} aria-label={title} disabled={busy} onclick={action}><Icon name={icon} /><span>{name}</span></button>
           {/each}
           {#if buttons.some(({ rare }) => rare)}
-            <button type="button" title={t.actions.more} aria-label={t.actions.more} popovertarget="more-actions"><Icon name="more" /></button>
+            <button type="button" title={t.actions.more} aria-label={t.actions.more} popovertarget="more-actions"><Icon name="more" /><span class="small">{t.actions.more}</span></button>
           {/if}
         {/if}
       </div>
@@ -146,7 +148,7 @@
 {#if asking}
   <Asking
     question={asking} {list} target={chosen} count={chosen.count} photos={chosen.known()}
-    onclose={(done) => { asking = undefined; if (done) chosen.clear(); }}
+    onclose={() => (asking = undefined)}
   />
 {/if}
 
@@ -269,7 +271,18 @@
 
     .actions button {
       flex: 1;
+      min-width: 0;
       min-height: 62px;
+    }
+
+    .actions button:not(.wordy) {
+      flex-direction: column;
+      gap: 3px;
+      font-size: 12px;
+    }
+
+    .actions button:not(.wordy) span {
+      display: block;
     }
 
     .wordy span {

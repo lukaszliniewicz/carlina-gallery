@@ -51,6 +51,7 @@
 
   .end {
     display: flex;
+    flex: none;
     align-items: center;
     margin-left: auto;
     gap: 6px;
@@ -62,8 +63,11 @@
       gap: 6px;
     }
 
-    h1 {
+    h1,
+    .steady {
+      flex: 0 1 auto;
       min-width: 0;
+      max-width: none;
       font-size: 23px;
     }
 

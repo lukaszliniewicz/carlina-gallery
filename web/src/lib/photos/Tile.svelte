@@ -56,7 +56,7 @@
     onkeydown={(event) => { if (event.key === 'x') onpick(photo, false); }}
   ><Picture {photo} width={tile.width} {alt} /></a>
   <!-- With the keyboard, x does the same, so that Tab leads from photo to photo. -->
-  <button class="tick" type="button" tabindex="-1" aria-label={t.actions.choose} aria-pressed={chosen} onclick={({ shiftKey }) => onpick(photo, shiftKey)}>
+  <button class="tick" type="button" tabindex="-1" aria-label={t.actions.choose(alt)} aria-pressed={chosen} onclick={({ shiftKey }) => onpick(photo, shiftKey)}>
     <i><Icon name="tick" /></i>
   </button>
   {#if photo.favourite}<span class="heart"><Icon name="heart" /></span>{/if}

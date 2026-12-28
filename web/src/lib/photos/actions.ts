@@ -12,6 +12,8 @@ export type Target = {
   has: (id: string) => boolean;
   /** The photos are about to leave the list, so a page that shows one of them can go on to the next. */
   leave?: () => void;
+  /** They are there again. */
+  back?: () => void;
 };
 
 export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), has: (id) => id === photo.id });
@@ -69,7 +71,7 @@ export async function act(
   if (changed && said) words.push(said(t.photos.count(changed)));
   if (refusals) words.push(t.done.refused[mostFrequent([...refused.values()])](t.photos.count(refusals)));
   if (!changed && !refusals && said) words.push(t.done.nothing);
-  const back = undo.length ? [{ label: t.common.undo, run: () => void takeBack(undo, [...months]) }] : [];
+  const back = undo.length ? [{ label: t.common.undo, run: () => void takeBack(undo, [...months]).then(target.back) }] : [];
   if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back] : []));
   return true;
 }

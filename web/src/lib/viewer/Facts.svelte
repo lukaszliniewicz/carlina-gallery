@@ -6,6 +6,7 @@
   import { moment } from '../photos/dates';
   import { cameraName, cameraSettings, measures } from '../photos/facts';
   import { addressOf, type Condition } from '../search/labels';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import Seen from './Seen.svelte';
@@ -25,6 +26,7 @@
   /** All photos that have this in common with the one on the stage. */
   const alike = (...condition: Condition) => addressOf('/', [condition]);
   const may = $derived(readonly ? undefined : details?.may);
+  const mayPlace = $derived(may?.correct && session.mayPlace(photo.library));
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
 
   /** A caption while somebody writes it. It belongs to one photo, so it does not move on to the next. */
@@ -85,11 +87,11 @@
       {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changeDate} onclick={() => onask('date')}>{t.photo.change}</button></dd>{/if}
       {#if details?.taken_from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
     </div>
-    {#if photo.place || details?.location || may?.correct}
+    {#if photo.place || details?.location || mayPlace}
       <div>
         <dt><Icon name="place" /><span class="sr-only">{t.photo.place}</span></dt>
         {#if photo.place || !details?.location}<dd>{#if photo.place && details?.location?.place}<a href={alike('place', String(details.location.place))}>{photo.place}</a>{:else}{photo.place ?? t.photo.noPlace}{/if}</dd>{/if}
-        {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changePlace} onclick={() => onask('place')}>{t.photo.change}</button></dd>{/if}
+        {#if mayPlace}<dd class="fix"><button type="button" aria-label={t.photo.changePlace} onclick={() => onask('place')}>{t.photo.change}</button></dd>{/if}
         {#if details?.location}<dd>{details.location.latitude.toFixed(5)}, {details.location.longitude.toFixed(5)}</dd>{/if}
         {#if details?.location?.from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
       </div>

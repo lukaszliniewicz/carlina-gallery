@@ -8,7 +8,8 @@
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import { addressOf, conditionOf, conditionsIn, icons, names, remember, type Condition } from './labels';
 
-  type Choice = { icon: IconName; label: string; photos?: number; go: () => string };
+  /** Two folders or albums can have the same name, so each choice has a key of its own. */
+  type Choice = { key: string; icon: IconName; label: string; photos?: number; go: () => string };
 
   let text = $state('');
   let open = $state(false);
@@ -22,25 +23,25 @@
   // Labels are added to the photos that are on the page. From any other page, the search is in all photos.
   const here = $derived(['/', '/favourites'].includes(page.url.pathname) ? page.url.pathname : '/');
   const present = $derived(here === page.url.pathname ? conditionsIn(page.url.search) : []);
-  const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition]);
+  const collecting = $derived(page.url.searchParams.get('for'));
+  const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting);
 
   const folded = (words: string) => words.normalize('NFD').replace(/\p{Mn}/gu, '').toLowerCase();
   // Until the answer for these words has come, the last one helps as far as it fits.
   const fitting = $derived((answer?.suggestions ?? []).filter(({ kind, label }) => answer?.text === wanted || (kind !== 'meaning' && folded(label).includes(folded(wanted)))));
   const choices = $derived<Choice[]>([
-    ...(wanted ? [{ icon: 'search', label: t.search.words(wanted), go: more(['words', wanted]) } satisfies Choice] : []),
+    ...(wanted ? [{ key: 'words', icon: 'search', label: t.search.words(wanted), go: more(['words', wanted]) } satisfies Choice] : []),
     ...fitting.flatMap((suggestion): Choice[] => {
       const { kind, label, photos, condition } = suggestion;
-      if (kind === 'album') return [{ icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
+      if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ icon: icons[found[0]], label: kind === 'meaning' ? t.search.showing(label) : label, photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
+      return found ? [{ key: String(found), icon: icons[found[0]], label: kind === 'meaning' ? t.search.showing(label) : kind === 'person' ? t.search.addedBy(label) : label, photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
     }),
-    ...names.filter((name) => wanted && folded(t.search.named[name]).includes(folded(wanted)))
-      .map((name): Choice => ({ icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))
+    ...names.filter((name) => (wanted ? folded(t.search.named[name]).includes(folded(wanted)) : name === 'recent' && !present.length))
+      .map((name): Choice => ({ key: `is ${name}`, icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))
   ]);
 
-  const keyOf = ({ icon, label }: Choice) => `${icon} ${label}`;
-  const at = $derived(choices.findIndex((choice) => keyOf(choice) === reached));
+  const at = $derived(choices.findIndex(({ key }) => key === reached));
 
   $effect(() => {
     if (!open) return;
@@ -86,7 +87,7 @@
       const step = event.key === 'ArrowDown' ? 1 : -1;
       // Before the first one is the text itself.
       const next = choices[((at + 1 + step + choices.length + 1) % (choices.length + 1)) - 1];
-      reached = next && keyOf(next);
+      reached = next?.key;
     } else if (event.key === 'Escape') {
       event.stopPropagation();
       if (open && text) text = '';
@@ -120,7 +121,7 @@
   </label>
   {#if open && choices.length}
     <ul id="found" role="listbox" aria-label={t.search.found}>
-      {#each choices as choice, index (keyOf(choice))}
+      {#each choices as choice, index (choice.key)}
         <!-- The field keeps the keyboard, and says which one is chosen. -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <li

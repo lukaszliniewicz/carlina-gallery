@@ -5,6 +5,7 @@ import { fakeServer, status, type RecordedRequest } from '../../test/fake-server
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { session } from '../session.svelte';
+import Photos from '../photos/Photos.svelte';
 import AlbumPage from './AlbumPage.svelte';
 import Albums from './Albums.svelte';
 import type { Album } from './api';
@@ -69,6 +70,31 @@ describe('albums', () => {
     document.querySelector<HTMLElement>(`[data-photo="${june[0].id}"]`)!.click();
     await waitFor(() => expect(server.calls('POST /api/v1/albums/a/order').map(({ body }) => body))
       .toEqual([{ photos: [july[1].id, june[2].id], before: june[0].id }]));
+  });
+
+  describe('that are new', () => {
+    beforeEach(() => {
+      session.signedIn({ ...signedIn(), memberships: ['other', 'photos'].map((id) => ({ ...signedIn().memberships[0], library_id: id, library_name: id })) });
+    });
+    const library = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Library' }).value;
+
+    it('begin in the library in which there are albums with photos', async () => {
+      const user = userEvent.setup();
+      server.on('GET /api/v1/albums', { albums: [album({ photos: 0, library: 'other' }), album({ id: 'b' })] });
+      render(Albums);
+      await screen.findAllByRole('link', { name: /Hel/ });
+      await user.click(screen.getByRole('button', { name: 'New album' }));
+      expect(library()).toBe('photos');
+    });
+
+    it('begin in the library of the photos on the page', async () => {
+      const user = userEvent.setup();
+      server.on('GET /api/v1/photos/labels', { labels: [] });
+      render(Photos, { question: { selection: { place: 7 } }, within: '?place=7', search: true });
+      await waitFor(() => expect(ids().length).toBeGreaterThan(0));
+      await user.click(screen.getByRole('button', { name: 'Keep as an album' }));
+      expect(library()).toBe('photos');
+    });
   });
 
   it('are taken back only by the person who made them', async () => {

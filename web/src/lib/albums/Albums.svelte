@@ -51,7 +51,7 @@
   </ul>
 </main>
 <Toast />
-{#if creating}<AlbumForm onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (creating = false)} />{/if}
+{#if creating}<AlbumForm near={known?.find(({ photos }) => photos)?.library} onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (creating = false)} />{/if}
 
 <style>
   main {
