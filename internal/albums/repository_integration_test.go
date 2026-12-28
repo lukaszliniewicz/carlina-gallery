@@ -188,7 +188,7 @@ func TestStaticAlbumMoveDestinationAuthorityAndReplayPostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx) //nolint:errcheck
-		if _, err = access.LockDerivativeSourceBinding(ctx, tx, destinationAsset, libraryID); err != nil {
+		if _, err = access.LockAssetSourceBinding(ctx, tx, destinationAsset, libraryID); err != nil {
 			t.Fatal(err)
 		}
 		result := make(chan error, 1)

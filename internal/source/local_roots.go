@@ -257,7 +257,7 @@ func loadLocalRootEntries(entries []LocalRootManifestEntry, options LocalRootOpt
 			// Canonical namespace paths and directory identity ancestry cannot see
 			// a bind-mounted alias. Linux mountinfo maps each visible path back to
 			// its backing subtree so a source root cannot secretly name a managed
-			// derivative/original directory through a different mountpoint.
+			// preview/original directory through a different mountpoint.
 			backingOverlap, err := localMountBackedDirectoriesOverlap(root.canonicalPath, canonicalManaged, root.handle)
 			if err != nil {
 				return closeOnFailure(fmt.Errorf("validate managed directory backing overlap: %w", err))

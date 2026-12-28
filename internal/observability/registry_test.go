@@ -63,7 +63,7 @@ func TestConcurrentStagesFinishExactlyOnce(t *testing.T) {
 	ctx := WithRegistry(context.Background(), r)
 	var all sync.WaitGroup
 	for range 40 {
-		_, finish := Start(ctx, MediaDerivative)
+		_, finish := Start(ctx, MediaRender)
 		for range 3 {
 			all.Go(func() { finish(OK) })
 		}
@@ -95,7 +95,7 @@ func TestClosedLabelsAndNativeParentDoNotExposePrivateValues(t *testing.T) {
 	const canary = "private/path?secret=object-123"
 	r := testRegistry(t)
 	ctx := WithRegistry(context.Background(), r)
-	parent, finish := Start(ctx, MediaDerivative)
+	parent, finish := Start(ctx, MediaRender)
 	defer finish(OK)
 	ObserveNative(parent, time.Second, 2*time.Second, time.Second, errors.New(canary))
 	unknown, done := Start(ctx, Stage(canary))
@@ -110,7 +110,7 @@ func TestClosedLabelsAndNativeParentDoNotExposePrivateValues(t *testing.T) {
 	if strings.Contains(body, canary) {
 		t.Fatal("private value escaped closed labels")
 	}
-	for _, want := range []string{`stage="other"`, `kind="other"`, `outcome="other"`, `carlina_native_cpu_seconds_total{mode="user",role="media",stage="media_derivative"} 2`} {
+	for _, want := range []string{`stage="other"`, `kind="other"`, `outcome="other"`, `carlina_native_cpu_seconds_total{mode="user",role="media",stage="media_render"} 2`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing bounded observation %q", want)
 		}

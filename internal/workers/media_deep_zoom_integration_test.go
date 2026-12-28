@@ -14,7 +14,7 @@ import (
 )
 
 // BeginDeepZoom makes tiles that contain their own coordinates.
-func (f *previewFixture) BeginDeepZoom(ctx context.Context, source media.DerivativeSource, plan media.DeepZoomPlan) (media.DeepZoomPyramid, error) {
+func (f *previewFixture) BeginDeepZoom(ctx context.Context, source media.Original, plan media.DeepZoomPlan) (media.DeepZoomPyramid, error) {
 	if err := f.before(ctx); err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (f *previewFixture) BeginDeepZoom(ctx context.Context, source media.Derivat
 
 func (f *previewFixture) prepareDeepZoom(t *testing.T, photo testsupport.Photo) *catalog.BrowserCatalog {
 	t.Helper()
-	f.worker.deepZoomTransformer = f
+	f.worker.deepZoomRenderer = f
 	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +76,6 @@ func TestDeepZoomWorkerGivesUpAPhotoThatIsGone(t *testing.T) {
 			f.SetTrashed(t, photo.AssetID, true)
 			return nil
 		}
-		f.run(t, MediaSummary{Claimed: 1, Dead: 1, UnreferencedDerivativeArtifacts: 1})
+		f.run(t, MediaSummary{Claimed: 1, Dead: 1, UnreferencedFiles: 1})
 	})
 }

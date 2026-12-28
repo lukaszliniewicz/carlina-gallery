@@ -711,7 +711,7 @@ func (repository *Repository) revalidatePreparationAuthority(ctx context.Context
 	return nil
 }
 
-// revalidatePreparationStore fences the library's derivative destination for
+// revalidatePreparationStore fences the library's preview destination for
 // the whole batch. Without this up-front lock an offline or malformed store
 // could be observed as an ErrConflict while individual object facts happened
 // to be skippable, incorrectly closing the aggregate as enqueued.
@@ -724,7 +724,7 @@ func (repository *Repository) revalidatePreparationStore(ctx context.Context, tr
 // revalidatePreparationStoreForLibrary belongs before the per-object advisory
 // lock. Both direct and frontier requests take binding, authority, then store
 // locks, so neither can hold the advisory lock while waiting for the other's
-// derivative destination fence. These are read witnesses: shared locks keep
+// preview destination fence. These are read witnesses: shared locks keep
 // destination changes fenced while remaining compatible with publication's
 // library/store locks. An exclusive library lock here would invert the
 // library-before-connector order of concurrent source-backed publication.

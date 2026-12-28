@@ -113,7 +113,7 @@ func (r *Repository) applyOnce(ctx context.Context, actor Actor, in PreferenceIn
 	if pre.revisionID != in.ExpectedRevisionID {
 		return PreferenceStatus{}, ErrRevision
 	}
-	binding, err := access.LockDerivativeSourceBinding(ctx, tx, in.AssetID, pre.libraryID)
+	binding, err := access.LockAssetSourceBinding(ctx, tx, in.AssetID, pre.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return PreferenceStatus{}, ErrNotFound
 	}
@@ -254,7 +254,7 @@ func (r *Repository) recoverReplay(ctx context.Context, actor Actor, in Preferen
 	if pre.revisionID != in.ExpectedRevisionID {
 		return PreferenceStatus{}, false, ErrRevision
 	}
-	binding, err := access.LockDerivativeSourceBinding(ctx, tx, in.AssetID, pre.libraryID)
+	binding, err := access.LockAssetSourceBinding(ctx, tx, in.AssetID, pre.libraryID)
 	if errors.Is(err, access.ErrSourceAuthorityLost) {
 		return PreferenceStatus{}, false, ErrNotFound
 	}

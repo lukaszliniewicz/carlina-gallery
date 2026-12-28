@@ -306,7 +306,7 @@ const (
 )
 
 // IntakeActivity contains no source, binding, path, object, count, failure,
-// or derivative data. In particular, limited never tells a caller whether a
+// or preview data. In particular, limited never tells a caller whether a
 // collaborator has a DAV source which the caller cannot inspect.
 type IntakeActivity struct {
 	State IntakeActivityState `json:"state"`

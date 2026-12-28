@@ -87,5 +87,5 @@ function sourcePreparationStageDetail(
     return 'Current stage evidence is being recalculated; counts are withheld and do not indicate readiness.';
   }
   const { queued, cached, inspecting, catalogue_ready: catalogueReady, failed } = stageActivity.stages;
-  return `Current stage evidence: ${queued} queued, ${cached} cached, ${inspecting} being inspected, ${catalogueReady} Catalogue-ready, and ${failed} failed. These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not derivative readiness.`;
+  return `Current stage evidence: ${queued} queued, ${cached} cached, ${inspecting} being inspected, ${catalogueReady} Catalogue-ready, and ${failed} failed. These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not that its previews are ready.`;
 }

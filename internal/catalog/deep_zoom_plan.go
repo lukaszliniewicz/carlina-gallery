@@ -10,7 +10,7 @@ import (
 
 const (
 	// DeepZoomRepresentationContract identifies the small, fixed browser
-	// representation. It is deliberately not a configurable derivative policy.
+	// representation. It is deliberately not a configurable preview policy.
 	DeepZoomRepresentationContract = "iiif3-jpeg-v1"
 	// DeepZoomRenderContract is the fixed native rendering implementation.
 	DeepZoomRenderContract = "libvips-v1"

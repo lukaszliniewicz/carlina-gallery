@@ -283,9 +283,9 @@ func TestLockingTheSourceOfAPhotoHoldsUpItsWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = publication.Rollback(ctx) }()
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, publication, fixture.SourceAssetID, fixture.LibraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, publication, fixture.SourceAssetID, fixture.LibraryID)
 	if err != nil || bindingKind != "nextcloud_dav" {
-		t.Fatalf("access.LockDerivativeSourceBinding() = %q, %v", bindingKind, err)
+		t.Fatalf("access.LockAssetSourceBinding() = %q, %v", bindingKind, err)
 	}
 	if err := access.LockCurrentAssetSourceAuthority(ctx, publication, fixture.SourceAssetID, fixture.LibraryID, bindingKind); err != nil {
 		t.Fatalf("access.LockCurrentAssetSourceAuthority() error = %v", err)

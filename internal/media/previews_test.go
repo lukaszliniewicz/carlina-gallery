@@ -93,25 +93,25 @@ func (runner *previewRunner) Run(_ context.Context, _ string, arguments ...strin
 	return nil, os.WriteFile(path, picture.Bytes(), 0o600)
 }
 
-func previewTransformer(t *testing.T, runner commandRunner) (*VIPSDerivativeTransformer, string) {
+func previewRenderer(t *testing.T, runner commandRunner) (*Renderer, string) {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "srgb.icc")
 	if err := os.WriteFile(profile, testICCProfile(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	transformer, err := newVIPSDerivativeTransformer(DerivativeOptions{
+	renderer, err := newRenderer(RendererOptions{
 		VIPSCommand: "test-vips", ICCProfile: profile, TemporaryRoot: root, MaximumSourceBytes: 1024,
 	}, runner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return transformer, root
+	return renderer, root
 }
 
-func previewSource(contents []byte, width, height int, format imageformat.Format) DerivativeSource {
+func previewSource(contents []byte, width, height int, format imageformat.Format) Original {
 	digest := sha256.Sum256(contents)
-	return DerivativeSource{
+	return Original{
 		Reader: bytes.NewReader(contents), Bytes: int64(len(contents)), SHA256: hex.EncodeToString(digest[:]),
 		Width: width, Height: height, Format: format,
 	}
@@ -120,9 +120,9 @@ func previewSource(contents []byte, width, height int, format imageformat.Format
 func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 	t.Parallel()
 	runner := &previewRunner{}
-	transformer, root := previewTransformer(t, runner)
+	renderer, root := previewRenderer(t, runner)
 	var got []PreviewFile
-	err := transformer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF),
+	err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF),
 		[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, func(file PreviewFile) error {
 			got = append(got, PreviewFile{Size: file.Size, Width: file.Width, Height: file.Height})
 			return nil
@@ -157,24 +157,24 @@ func TestRenderPreviewsReportsFailuresWithoutDetails(t *testing.T) {
 	sizes := []PreviewSize{PreviewSmall}
 	ignore := func(PreviewFile) error { return nil }
 
-	transformer, root := previewTransformer(t, &previewRunner{fail: errors.New("exit status 1")})
-	err := transformer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes, ignore)
-	if code, message, retryable := ClassifyDerivativeError(err); code != "media.derivative_encode" || !retryable || strings.Contains(message, "secret") {
+	renderer, root := previewRenderer(t, &previewRunner{fail: errors.New("exit status 1")})
+	err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes, ignore)
+	if code, message, retryable := ClassifyRenderError(err); code != "media.preview_encode" || !retryable || strings.Contains(message, "secret") {
 		t.Errorf("a broken photo: %s, %q, retryable %t", code, message, retryable)
 	}
 	assertEmptyDirectory(t, root)
 
 	runner := &previewRunner{}
-	transformer, root = previewTransformer(t, runner)
+	renderer, root = previewRenderer(t, runner)
 	changed := previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG)
 	changed.Reader = strings.NewReader("other")
-	if err := transformer.RenderPreviews(t.Context(), changed, sizes, ignore); err == nil || len(runner.calls) != 0 {
+	if err := renderer.RenderPreviews(t.Context(), changed, sizes, ignore); err == nil || len(runner.calls) != 0 {
 		t.Errorf("a changed original was used: %v", err)
 	}
 	assertEmptyDirectory(t, root)
 
 	full := errors.New("the store is full")
-	err = transformer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes,
+	err = renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 60, 40, imageformat.FormatJPEG), sizes,
 		func(PreviewFile) error { return full })
 	if !errors.Is(err, full) {
 		t.Errorf("error = %v, want the error of the caller", err)

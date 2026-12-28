@@ -1394,7 +1394,7 @@
                           <div><dt>Catalogue-ready</dt><dd>{stageState.stages.catalogue_ready}</dd></div>
                           <div><dt>Failed</dt><dd>{stageState.stages.failed}</dd></div>
                         </dl>
-                        <p class="settings-note">These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not derivative readiness.</p>
+                        <p class="settings-note">These evidence counts can overlap; they are not a percentage, total, or final-readiness measure. Catalogue-ready means current metadata and source visibility for ordinary browsing, not that its previews are ready.</p>
                       {/if}
                     </section>
                     {#if preparationErrorBySourceID[source.id]}

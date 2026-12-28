@@ -210,7 +210,7 @@ func validateDeepZoomTargetShape(target DeepZoomPyramidTarget, lease jobs.Lease)
 }
 
 // deepZoomMediaPlanMatchesCatalogPlan compares the complete fixed plan. The
-// media transformer and catalog independently remove cross-level duplicate
+// media renderer and catalog independently remove cross-level duplicate
 // public requests, while retaining every truthful scale factor.
 func deepZoomMediaPlanMatchesCatalogPlan(plan DeepZoomPlan, workerPlan media.DeepZoomPlan) bool {
 	if workerPlan.Contract != DeepZoomRepresentationContract || workerPlan.RenderContract != DeepZoomRenderContract ||
@@ -253,7 +253,7 @@ func (repository *Repository) validateDeepZoomPyramidCurrentness(ctx context.Con
 	bindingKind := ""
 	if lock {
 		var err error
-		bindingKind, err = access.LockDerivativeSourceBinding(ctx, transaction, target.AssetID, target.LibraryID)
+		bindingKind, err = access.LockAssetSourceBinding(ctx, transaction, target.AssetID, target.LibraryID)
 		if err != nil {
 			return "", err
 		}
@@ -296,7 +296,7 @@ func (repository *Repository) validateDeepZoomPyramidCurrentness(ctx context.Con
 		target.DestinationBackendKey, lease.WorkerID, lease.Token,
 	).Scan(&destinationStoreID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrDerivativeTargetStale
+		return "", ErrTargetStale
 	}
 	if err != nil {
 		return "", fmt.Errorf("validate deep zoom pyramid currentness: %w", err)
@@ -368,7 +368,7 @@ func (repository *Repository) PublishDeepZoomTile(ctx context.Context, lease job
 		return DeepZoomTilePublication{}, fmt.Errorf("publish deep zoom tile artifact: %w", err)
 	}
 	if command.RowsAffected() == 0 {
-		return DeepZoomTilePublication{}, ErrDerivativeTargetStale
+		return DeepZoomTilePublication{}, ErrTargetStale
 	} else if command.RowsAffected() != 1 {
 		return DeepZoomTilePublication{}, ErrConfigurationConflict
 	}
@@ -417,7 +417,7 @@ func lockDeepZoomTileTarget(ctx context.Context, transaction pgx.Tx, target Deep
 		tile.OutputWidth, tile.OutputHeight,
 	).Scan(&blobID, &objectKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, "", ErrDerivativeTargetStale
+		return false, "", ErrTargetStale
 	}
 	if err != nil {
 		return false, "", fmt.Errorf("lock deep zoom tile target: %w", err)
@@ -426,7 +426,7 @@ func lockDeepZoomTileTarget(ctx context.Context, transaction pgx.Tx, target Deep
 		return true, objectKey, nil
 	}
 	if objectKey != tile.ObjectKey {
-		return false, "", ErrDerivativeTargetStale
+		return false, "", ErrTargetStale
 	}
 	return false, objectKey, nil
 }
@@ -481,7 +481,7 @@ func validateDeepZoomTilePublicationReplay(ctx context.Context, transaction pgx.
 		tile.RegionX, tile.RegionY, tile.RegionWidth, tile.RegionHeight, tile.OutputWidth, tile.OutputHeight,
 	).Scan(&objectKey, &digest, &bytes, &mediaType, &width, &height)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrDerivativeTargetStale
+		return "", ErrTargetStale
 	}
 	if err != nil {
 		return "", fmt.Errorf("read deep zoom tile publication replay: %w", err)
@@ -517,7 +517,7 @@ func (repository *Repository) CompleteDeepZoomPyramid(ctx context.Context, lease
 		FOR UPDATE OF pyramid
 	`, target.PyramidID, lease.JobID).Scan(&targetCount, &storedCount, &readyCount)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return jobs.Job{}, ErrDerivativeTargetStale
+		return jobs.Job{}, ErrTargetStale
 	}
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("check deep zoom pyramid completion: %w", err)

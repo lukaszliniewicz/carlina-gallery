@@ -61,7 +61,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 		failure := jobs.Failure{Code: "media.target_unavailable", Message: "media deep-zoom pyramid target is unavailable", Retryable: true}
 		if errors.Is(err, catalog.ErrNotFound) {
 			failure = jobs.Failure{Code: "media.target_invalid", Message: "media deep-zoom pyramid target is invalid", Retryable: false}
-		} else if errors.Is(err, catalog.ErrDerivativeTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
+		} else if errors.Is(err, catalog.ErrTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
 			failure = jobs.Failure{Code: "media.target_stale", Message: "media deep-zoom pyramid target is no longer current", Retryable: false}
 		}
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, failure, summary)
@@ -75,7 +75,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			Code: "media.target_invalid", Message: "media deep-zoom pyramid target is invalid", Retryable: false,
 		}, summary)
 	}
-	if target.MemoryEstimateBytes < 1 || target.MemoryEstimateBytes > worker.derivativeDecodeLimit() {
+	if target.MemoryEstimateBytes < 1 || target.MemoryEstimateBytes > worker.renderMemoryLimit() {
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
 			Code: "media.memory_budget", Message: "media deep-zoom pyramid exceeds the configured decode budget", Retryable: false,
 		}, summary)
@@ -91,9 +91,9 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 	if len(target.Tiles) == 0 {
 		return worker.completeDeepZoomPyramid(jobContext, lease, target, summary)
 	}
-	if worker.deepZoomTransformer == nil {
+	if worker.deepZoomRenderer == nil {
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-			Code: "media.transformer_unavailable", Message: "media deep-zoom transformer is unavailable", Retryable: true,
+			Code: "media.renderer_unavailable", Message: "media deep-zoom renderer is unavailable", Retryable: true,
 		}, summary)
 	}
 	sourceInput, err := worker.catalog.AcquireRevisionSourceInput(jobContext, lease, target.RevisionID)
@@ -123,7 +123,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			Code: "media.store_unavailable", Message: "media preview store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
-	releaseDecode, err := worker.reserveDerivativeDecodeBytes(jobContext, target.MemoryEstimateBytes)
+	releaseDecode, err := worker.reserveRenderMemory(jobContext, target.MemoryEstimateBytes)
 	if err != nil {
 		if jobContext.Err() != nil {
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
@@ -150,14 +150,14 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			_ = object.Reader.Close()
 		}
 	}()
-	pyramid, beginErr := worker.deepZoomTransformer.BeginDeepZoom(jobContext, media.DerivativeSource{
+	pyramid, beginErr := worker.deepZoomRenderer.BeginDeepZoom(jobContext, media.Original{
 		Reader: object.Reader, Bytes: target.SourceBytes, SHA256: target.SourceSHA256,
 		Width: target.SourceWidth, Height: target.SourceHeight, Format: target.SourceFormat,
 	}, plan)
 	sourceCloseErr := object.Reader.Close()
 	readerClosed = true
 	if beginErr == nil && sourceCloseErr != nil {
-		beginErr = &media.DerivativeError{Code: "media.object_read", Message: "media source object could not be read", Retryable: true}
+		beginErr = &media.RenderError{Code: "media.object_read", Message: "media source object could not be read", Retryable: true}
 	}
 	if beginErr != nil {
 		if pyramid != nil {
@@ -166,7 +166,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 		if jobContext.Err() != nil {
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
 		}
-		code, message, retryable := media.ClassifyDerivativeError(beginErr)
+		code, message, retryable := media.ClassifyRenderError(beginErr)
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{Code: code, Message: message, Retryable: retryable}, summary)
 	}
 	if !validDeepZoomWorkerPyramid(pyramid, plan) {
@@ -203,10 +203,10 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			if jobContext.Err() != nil {
 				return worker.recordDeepZoomPyramidInterruption(lease, summary)
 			}
-			code, message, retryable := media.ClassifyDerivativeError(openErr)
+			code, message, retryable := media.ClassifyRenderError(openErr)
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{Code: code, Message: message, Retryable: retryable}, summary)
 		}
-		staged, stageErr := destinationStore.Stage(jobContext, reader, worker.options.MaximumDerivativeBytes)
+		staged, stageErr := destinationStore.Stage(jobContext, reader, worker.options.MaximumTileBytes)
 		readerCloseErr := reader.Close()
 		if stageErr == nil && readerCloseErr != nil {
 			stageErr = readerCloseErr
@@ -230,13 +230,13 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			}, summary)
 		}
 		if committed.Key != targetTile.ObjectKey {
-			summary.UnreferencedDerivativeArtifacts++
+			summary.UnreferencedFiles++
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
 				Code: "media.preview_store", Message: "media deep-zoom tile could not be committed", Retryable: true,
 			}, summary)
 		}
 		if jobContext.Err() != nil {
-			summary.UnreferencedDerivativeArtifacts++
+			summary.UnreferencedFiles++
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
 		}
 		publication, publishErr := worker.catalog.PublishDeepZoomTile(jobContext, lease, target, targetTile, catalog.DeepZoomTileArtifact{
@@ -244,21 +244,21 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			MediaType: "image/jpeg", Width: mediaTile.Width, Height: mediaTile.Height,
 		})
 		if errors.Is(publishErr, jobs.ErrCancellationRequested) {
-			summary.UnreferencedDerivativeArtifacts++
+			summary.UnreferencedFiles++
 			return worker.acknowledgeDeepZoomPyramidCancellation(ctx, lease, summary)
 		}
 		if errors.Is(publishErr, catalog.ErrSourceAuthorityLost) {
-			summary.UnreferencedDerivativeArtifacts++
+			summary.UnreferencedFiles++
 			return worker.cancelDeepZoomForLostSourceAuthority(ctx, lease, summary)
 		}
-		if errors.Is(publishErr, catalog.ErrDerivativeTargetStale) || errors.Is(publishErr, catalog.ErrConfigurationConflict) {
-			summary.UnreferencedDerivativeArtifacts++
+		if errors.Is(publishErr, catalog.ErrTargetStale) || errors.Is(publishErr, catalog.ErrConfigurationConflict) {
+			summary.UnreferencedFiles++
 			return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
 				Code: "media.target_stale", Message: "media deep-zoom pyramid target is no longer current", Retryable: false,
 			}, summary)
 		}
 		if publishErr != nil {
-			summary.UnreferencedDerivativeArtifacts++
+			summary.UnreferencedFiles++
 			if jobContext.Err() != nil {
 				return worker.recordDeepZoomPyramidInterruption(lease, summary)
 			}
@@ -329,7 +329,7 @@ func (worker *MediaWorker) cleanupDeduplicatedDeepZoomObject(
 	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := store.Delete(cleanupContext, committedObjectKey); err != nil {
-		summary.UnreferencedDerivativeArtifacts++
+		summary.UnreferencedFiles++
 	}
 }
 
@@ -496,7 +496,7 @@ func (worker *MediaWorker) completeDeepZoomPyramid(ctx context.Context, lease jo
 	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
 		return worker.cancelDeepZoomForLostSourceAuthority(ctx, lease, summary)
 	}
-	if errors.Is(err, catalog.ErrDerivativeTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
+	if errors.Is(err, catalog.ErrTargetStale) || errors.Is(err, catalog.ErrConfigurationConflict) {
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
 			Code: "media.target_stale", Message: "media deep-zoom pyramid target is no longer current", Retryable: false,
 		}, summary)

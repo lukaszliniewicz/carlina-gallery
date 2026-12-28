@@ -26,7 +26,7 @@ var (
 	ErrIdempotencyConflict   = errors.New("catalog idempotency key was reused with different input")
 	ErrConfigurationConflict = errors.New("catalog configuration key was reused with different settings")
 	ErrStoreMismatch         = errors.New("library is bound to a different original store")
-	ErrDerivativeTargetStale = errors.New("media derivative target is no longer current")
+	ErrTargetStale           = errors.New("media target is no longer current")
 	// ErrSourceAuthorityLost means the current asset's external source is no
 	// longer authorized. Workers must cooperatively cancel rather than retry or
 	// dead-letter work which would otherwise retain derived representations.

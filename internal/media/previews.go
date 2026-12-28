@@ -63,14 +63,14 @@ func PreviewMemory(format imageformat.Format, width, height int) int64 {
 
 // RenderPreviews makes the given previews of one original and hands each of
 // them to use. The original is decoded once.
-func (transformer *VIPSDerivativeTransformer) RenderPreviews(
-	ctx context.Context, source DerivativeSource, sizes []PreviewSize, use func(PreviewFile) error,
+func (renderer *Renderer) RenderPreviews(
+	ctx context.Context, source Original, sizes []PreviewSize, use func(PreviewFile) error,
 ) error {
-	if err := validateDerivativeSource(source, transformer.options.MaximumSourceBytes); err != nil {
+	if err := validateOriginal(source, renderer.options.MaximumSourceBytes); err != nil {
 		return err
 	}
-	temporaryRoot, err := filepath.Abs(transformer.options.TemporaryRoot)
-	if transformer.options.TemporaryRoot == "" {
+	temporaryRoot, err := filepath.Abs(renderer.options.TemporaryRoot)
+	if renderer.options.TemporaryRoot == "" {
 		temporaryRoot, err = os.TempDir(), nil
 	}
 	if err != nil {
@@ -85,27 +85,27 @@ func (transformer *VIPSDerivativeTransformer) RenderPreviews(
 	original := stagedSourcePath(directory, descriptor)
 	if err := copyVerifiedSource(ctx, original, InspectionSource{
 		Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format,
-	}, transformer.options.MaximumSourceBytes); err != nil {
+	}, renderer.options.MaximumSourceBytes); err != nil {
 		return err
 	}
-	return transformer.renderPreviews(ctx, directory, original, descriptor, source.Width, source.Height, sizes, use)
+	return renderer.renderPreviews(ctx, directory, original, descriptor, source.Width, source.Height, sizes, use)
 }
 
 // renderPreviews works on an original that already lies in the private
 // directory. The width and height are those of the upright photo.
-func (transformer *VIPSDerivativeTransformer) renderPreviews(
+func (renderer *Renderer) renderPreviews(
 	ctx context.Context, directory, original string, format imageformat.Descriptor, width, height int,
 	sizes []PreviewSize, use func(PreviewFile) error,
 ) error {
 	profile := filepath.Join(directory, "preview-srgb.icc")
-	if err := writePrivateFile(profile, transformer.profile); err != nil {
+	if err := writePrivateFile(profile, renderer.profile); err != nil {
 		return previewStorageFailure()
 	}
 	thumbnail := func(input, output string, edge int, options ...string) error {
 		length := strconv.Itoa(edge)
 		arguments := append([]string{"thumbnail", input, output, length, "--height", length, "--size", "down"}, options...)
-		if _, err := transformer.runner.Run(ctx, transformer.options.VIPSCommand, arguments...); err != nil {
-			return classifyDerivativeCommandFailure(ctx, err)
+		if _, err := renderer.runner.Run(ctx, renderer.options.VIPSCommand, arguments...); err != nil {
+			return classifyRenderCommandFailure(ctx, err)
 		}
 		return nil
 	}
@@ -145,10 +145,10 @@ func usePreview(path string, size PreviewSize, edge int, use func(PreviewFile) e
 	defer file.Close()
 	config, err := jpeg.DecodeConfig(file)
 	if err != nil {
-		return derivativeFailure("media.preview_output", "the preview is not a JPEG", true)
+		return renderFailure("media.preview_output", "the preview is not a JPEG", true)
 	}
 	if max(config.Width, config.Height) != edge {
-		return derivativeFailure("media.source_dimensions", "media source dimensions changed after inspection", false)
+		return renderFailure("media.source_dimensions", "media source dimensions changed after inspection", false)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return previewStorageFailure()
@@ -157,5 +157,5 @@ func usePreview(path string, size PreviewSize, edge int, use func(PreviewFile) e
 }
 
 func previewStorageFailure() error {
-	return derivativeFailure("media.temporary_storage", "media derivative temporary storage is unavailable", true)
+	return renderFailure("media.temporary_storage", "preview temporary storage is unavailable", true)
 }

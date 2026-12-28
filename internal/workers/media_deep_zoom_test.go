@@ -172,17 +172,17 @@ func TestCleanupDeduplicatedDeepZoomObjectDeletesOnlyCommittedCoordinate(t *test
 	summary := MediaSummary{}
 	worker := &MediaWorker{}
 	worker.cleanupDeduplicatedDeepZoomObject(store, committedKey, retainedKey, &summary)
-	if len(store.deleted) != 1 || store.deleted[0] != committedKey || summary.UnreferencedDerivativeArtifacts != 0 {
+	if len(store.deleted) != 1 || store.deleted[0] != committedKey || summary.UnreferencedFiles != 0 {
 		t.Fatalf("cleanup delete=%#v summary=%+v", store.deleted, summary)
 	}
 	worker.cleanupDeduplicatedDeepZoomObject(store, retainedKey, retainedKey, &summary)
-	if len(store.deleted) != 1 || summary.UnreferencedDerivativeArtifacts != 0 {
+	if len(store.deleted) != 1 || summary.UnreferencedFiles != 0 {
 		t.Fatalf("retained cleanup delete=%#v summary=%+v", store.deleted, summary)
 	}
 
 	store.deleteErr = errors.New("private object cleanup failure")
 	worker.cleanupDeduplicatedDeepZoomObject(store, committedKey, retainedKey, &summary)
-	if len(store.deleted) != 2 || store.deleted[1] != committedKey || summary.UnreferencedDerivativeArtifacts != 1 {
+	if len(store.deleted) != 2 || store.deleted[1] != committedKey || summary.UnreferencedFiles != 1 {
 		t.Fatalf("failed cleanup delete=%#v summary=%+v", store.deleted, summary)
 	}
 }

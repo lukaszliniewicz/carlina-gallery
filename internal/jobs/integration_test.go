@@ -168,7 +168,7 @@ func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 		}
 
 		runningCancel, err := repository.Enqueue(ctx, EnqueueRequest{
-			Queue: queue("cancel-running"), Kind: "derivative.generate", IdempotencyKey: key("cancel-running"),
+			Queue: queue("cancel-running"), Kind: "preview.generate", IdempotencyKey: key("cancel-running"),
 		})
 		if err != nil {
 			t.Fatalf("enqueue running cancellation: %v", err)

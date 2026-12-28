@@ -66,7 +66,7 @@ func TestDecodeAdmissionPreservesInspectionHeadroom(t *testing.T) {
 			MaximumDecodeBytes:    4 << 30,
 		},
 	}
-	backgroundRelease, err := worker.reserveDerivativeDecodeBytes(context.Background(), 2560<<20)
+	backgroundRelease, err := worker.reserveRenderMemory(context.Background(), 2560<<20)
 	if err != nil {
 		t.Fatalf("reserve maximum background decode = %v", err)
 	}
@@ -80,7 +80,7 @@ func TestDecodeAdmissionPreservesInspectionHeadroom(t *testing.T) {
 	}
 	inspectionRelease()
 
-	if _, err := worker.reserveDerivativeDecodeBytes(context.Background(), (2560<<20)+1); err == nil {
+	if _, err := worker.reserveRenderMemory(context.Background(), (2560<<20)+1); err == nil {
 		t.Fatal("background decode consumed reserved inspection headroom")
 	}
 }
@@ -94,7 +94,7 @@ func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing
 			MaximumDecodeBytes:    4 << 30,
 		},
 	}
-	firstRelease, err := worker.reserveDerivativeDecodeBytes(context.Background(), 2560<<20)
+	firstRelease, err := worker.reserveRenderMemory(context.Background(), 2560<<20)
 	if err != nil {
 		t.Fatalf("reserve first background decode = %v", err)
 	}
@@ -105,7 +105,7 @@ func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing
 	blockedAttempted := make(chan struct{})
 	go func() {
 		close(blockedAttempted)
-		release, err := worker.reserveDerivativeDecodeBytes(blockedContext, 2560<<20)
+		release, err := worker.reserveRenderMemory(blockedContext, 2560<<20)
 		if err == nil {
 			release()
 		}
@@ -128,7 +128,7 @@ func TestDecodeAdmissionDoesNotQueueInspectionBehindBlockedBackground(t *testing
 	inspectionRelease()
 	cancelBlocked()
 	if err := <-blockedResult; err == nil {
-		t.Fatal("second background unexpectedly acquired the full derivative partition")
+		t.Fatal("second background unexpectedly acquired the full preview partition")
 	}
 }
 
@@ -302,7 +302,7 @@ func TestInspectionDecodeAdmissionCancelledContextTakesNoCapacity(t *testing.T) 
 
 func TestInspectionDecodeAdmissionSerializesConcurrencyOne(t *testing.T) {
 	worker := newMediaAdmissionTestWorker(4<<30, 1)
-	backgroundRelease, err := worker.reserveDerivativeDecodeBytes(context.Background(), 1<<30)
+	backgroundRelease, err := worker.reserveRenderMemory(context.Background(), 1<<30)
 	if err != nil {
 		t.Fatalf("reserve background decode on the shared concurrency-one budget = %v", err)
 	}

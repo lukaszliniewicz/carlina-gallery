@@ -90,7 +90,7 @@ func TestScheduledReconcileLocksBindingBeforeGrantAuthority(t *testing.T) {
 	}
 
 	// A reconcile waiting on the canonical binding must not already own the
-	// grant row. Derivative publication can then finish its binding-first source
+	// grant row. Preview publication can then finish its binding-first source
 	// authority graph instead of cycling with a grant-first reconcile query.
 	grantProbe, err := pool.Begin(ctx)
 	if err != nil {

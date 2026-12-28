@@ -963,7 +963,7 @@ func LockNextcloudConnectorMutation(ctx context.Context, transaction pgx.Tx, con
 }
 
 // lockNextcloudConnectorSourceBindings preserves the source publication lock
-// order. Derivative and cache publication lock the canonical binding before
+// order. Preview and cache publication lock the canonical binding before
 // connector/grant/credential witnesses; revocation must do the same before it
 // changes those witnesses or lets the source-grant trigger update the binding.
 // Grant creation holds the shared connector mutation lock before it can add a

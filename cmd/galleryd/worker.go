@@ -131,7 +131,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 }
 
 // openEmbeddingStores opens only pre-existing stores because embedding jobs
-// consume immutable originals and derivatives. Keeping this separate from the
+// consume immutable originals and previews. Keeping this separate from the
 // writable media and source worker setup makes the read-only sandbox contract
 // explicit and testable.
 func openEmbeddingStores(cfg config.Config) ([]storage.ObjectStore, error) {
@@ -172,7 +172,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
 	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
-	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one inspection or derivative operation")
+	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one inspection or preview operation")
 	var tools media.Tools
 	flags.StringVar(&tools.VIPS, "vips-command", "vips", "name or path of libvips")
 	flags.StringVar(&tools.VIPSHeader, "vipsheader-command", "carlina-vipsheader-fields", "name or path of the helper that describes images")
@@ -263,7 +263,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	transformer, err := media.NewVIPSDerivativeTransformer(media.DerivativeOptions{
+	renderer, err := media.NewRenderer(media.RendererOptions{
 		VIPSCommand: tools.VIPS, ICCProfile: tools.ICCProfile,
 		VIPSConcurrency:    imageToolThreads,
 		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
@@ -297,8 +297,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			MaximumConcurrentJobs: parallelImageJobs,
-			Previews:              previews.New(pool, jobRepository), PreviewRenderer: transformer,
-			DeepZoomTransformer: transformer, MaximumDerivativeBytes: maximumPreviewBytes,
+			Previews:              previews.New(pool, jobRepository), PreviewRenderer: renderer,
+			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,
 			MaximumDecodeBytes:         imageMemoryBytes,
 			MaximumSourcePixels:        maximumImagePixels,
 			MaximumSourceDimension:     maximumImageSide,

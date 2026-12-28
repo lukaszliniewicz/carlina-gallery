@@ -151,7 +151,7 @@ func (catalog *BrowserCatalog) Timeline(ctx context.Context, userID string, opti
 }
 
 // TimelineInTransaction executes the exact Timeline authorization, cursor,
-// query, and derivative-hydration projection inside a caller-owned
+// query, and preview-hydration projection inside a caller-owned
 // RepeatableRead transaction. The caller remains responsible for the
 // transaction lifecycle; this method never begins, commits, or rolls back it.
 // internalScope is an opaque in-process cursor-domain binding and is not part

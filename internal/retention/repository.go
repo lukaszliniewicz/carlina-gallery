@@ -145,7 +145,7 @@ func (r *Repository) applyHoldOnce(ctx context.Context, actor Actor, in HoldInpu
 	if err != nil {
 		return HoldStatus{}, err
 	}
-	if _, err := access.LockDerivativeSourceBinding(ctx, tx, in.AssetID, pre.LibraryID); err != nil {
+	if _, err := access.LockAssetSourceBinding(ctx, tx, in.AssetID, pre.LibraryID); err != nil {
 		if errors.Is(err, access.ErrSourceAuthorityLost) {
 			return HoldStatus{}, ErrNotFound
 		}

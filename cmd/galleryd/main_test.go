@@ -296,8 +296,8 @@ func TestOpenEmbeddingStoresUsesPreexistingReadOnlyStores(t *testing.T) {
 
 	root := t.TempDir()
 	originals := filepath.Join(root, "originals")
-	derivatives := filepath.Join(root, "derivatives")
-	for _, directory := range []string{originals, derivatives} {
+	previews := filepath.Join(root, "previews")
+	for _, directory := range []string{originals, previews} {
 		if err := os.MkdirAll(filepath.Join(directory, ".staging"), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -305,8 +305,8 @@ func TestOpenEmbeddingStoresUsesPreexistingReadOnlyStores(t *testing.T) {
 	stores, err := openEmbeddingStores(config.Config{
 		ManagedOriginalDirectory: originals,
 		ManagedOriginalStoreKey:  "originals.test",
-		PreviewDirectory:         derivatives,
-		PreviewStoreKey:          "derivatives.test",
+		PreviewDirectory:         previews,
+		PreviewStoreKey:          "previews.test",
 	})
 	if err != nil {
 		t.Fatalf("openEmbeddingStores() error = %v", err)

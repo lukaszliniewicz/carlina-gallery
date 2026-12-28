@@ -580,7 +580,7 @@ func TestStaticAlbumCoverSourceRevokeWinsAfterAuthorityLockPostgreSQL(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, lockTx, assetID, libraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, lockTx, assetID, libraryID)
 	if err != nil {
 		_ = lockTx.Rollback(ctx)
 		t.Fatal(err)

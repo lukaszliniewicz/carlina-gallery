@@ -25,9 +25,9 @@ func (worker *MediaWorker) reserveDecode(ctx context.Context, bytes int64) (rele
 	return func() { worker.decodeBudget.Release(bytes) }, nil
 }
 
-func (worker *MediaWorker) reserveDerivativeDecodeBytes(ctx context.Context, bytes int64) (func(), error) {
-	if bytes > worker.derivativeDecodeLimit() {
-		return nil, fmt.Errorf("media derivative decode reservation would consume inspection headroom")
+func (worker *MediaWorker) reserveRenderMemory(ctx context.Context, bytes int64) (func(), error) {
+	if bytes > worker.renderMemoryLimit() {
+		return nil, fmt.Errorf("preview decode reservation would consume inspection headroom")
 	}
 	return worker.reserveDecode(ctx, bytes)
 }
@@ -73,7 +73,7 @@ func (worker *MediaWorker) reserveInspectionDecode(ctx context.Context) (release
 	return func() { worker.inspectionBudget.Release(bytes) }, nil
 }
 
-func (worker *MediaWorker) derivativeDecodeLimit() int64 {
+func (worker *MediaWorker) renderMemoryLimit() int64 {
 	if worker.options.MaximumConcurrentJobs < 2 {
 		return worker.options.MaximumDecodeBytes
 	}

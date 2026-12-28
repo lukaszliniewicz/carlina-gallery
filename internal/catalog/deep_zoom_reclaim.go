@@ -95,7 +95,7 @@ func (catalog *BrowserCatalog) ReclaimDeepZoomCache(ctx context.Context, userID,
 	// The mutable source binding is the first locked catalog witness after the
 	// deep-zoom identity. The authorization/source facts are rechecked below,
 	// after the eviction/pyramid/job rows are locked in publication order.
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, transaction, assetID, libraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, transaction, assetID, libraryID)
 	if err != nil {
 		return DeepZoomReclaimResult{}, err
 	}

@@ -38,7 +38,7 @@ func TestInitialLibraryStoreConfigurationValidation(t *testing.T) {
 		want bool
 	}{
 		{name: "managed originals", key: "managed-originals", want: true},
-		{name: "derivatives with punctuation", key: "thumbs.v1", want: true},
+		{name: "previews with punctuation", key: "thumbs.v1", want: true},
 		{name: "empty", key: "", want: false},
 		{name: "uppercase", key: "Photos", want: false},
 		{name: "digit prefix", key: "1photos", want: false},
@@ -51,7 +51,7 @@ func TestInitialLibraryStoreConfigurationValidation(t *testing.T) {
 			}
 		})
 	}
-	if (&Repository{managedOriginalStoreKey: "managed-originals", previewStoreKey: "derivatives"}).initialLibraryStoresConfigured() != true {
+	if (&Repository{managedOriginalStoreKey: "managed-originals", previewStoreKey: "previews"}).initialLibraryStoresConfigured() != true {
 		t.Fatal("valid configured stores reported unavailable")
 	}
 	if (&Repository{managedOriginalStoreKey: "managed-originals"}).initialLibraryStoresConfigured() != false {

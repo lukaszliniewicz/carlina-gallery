@@ -201,7 +201,7 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 	}
 	// The source binding must be the first mutable catalog witness locked after
 	// the advisory identity, before pyramid/job/tile or revision/store rows.
-	bindingKind, err := access.LockDerivativeSourceBinding(ctx, transaction, assetID, libraryID)
+	bindingKind, err := access.LockAssetSourceBinding(ctx, transaction, assetID, libraryID)
 	if err != nil {
 		return DeepZoomInfo{}, err
 	}
@@ -352,7 +352,7 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 }
 
 func deepZoomMemoryEstimate(width, height int) (int64, int, error) {
-	estimate, err := media.EstimateDerivativeDecodeMemory(width, height)
+	estimate, err := media.EstimateDeepZoomMemory(width, height)
 	if err != nil || estimate < 1 || estimate > math.MaxInt64-(1<<20)+1 {
 		return 0, 0, ErrUnsupportedDeepZoom
 	}

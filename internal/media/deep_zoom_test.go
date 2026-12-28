@@ -219,19 +219,19 @@ func TestSupportsDeepZoomDimensionsUsesFixedPlanAndAggregateBudget(t *testing.T)
 	}
 }
 
-func TestVIPSDerivativeTransformerBuildsAndCleansDeepZoomPyramid(t *testing.T) {
+func TestRendererBuildsAndCleansDeepZoomPyramid(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	transformer := newDeepZoomTestTransformer(t, root)
+	renderer := newDeepZoomTestRenderer(t, root)
 	plan, err := DeepZoomPlanForDimensions(1025, 769)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runner := &fakeDeepZoomRunner{plan: plan}
-	transformer.deepZoomRunner = runner
+	renderer.deepZoomRunner = runner
 	source := deepZoomTestSource(1025, 769)
-	pyramid, err := transformer.BeginDeepZoom(context.Background(), source, plan)
+	pyramid, err := renderer.BeginDeepZoom(context.Background(), source, plan)
 	if err != nil {
 		t.Fatalf("BeginDeepZoom() error = %v", err)
 	}
@@ -283,18 +283,18 @@ func TestVIPSDerivativeTransformerBuildsAndCleansDeepZoomPyramid(t *testing.T) {
 	}
 }
 
-func TestVIPSDerivativeTransformerRejectsMalformedDeepZoomOutputAndCleansUp(t *testing.T) {
+func TestRendererRejectsMalformedDeepZoomOutputAndCleansUp(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	transformer := newDeepZoomTestTransformer(t, root)
+	renderer := newDeepZoomTestRenderer(t, root)
 	plan, err := DeepZoomPlanForDimensions(512, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
-	transformer.deepZoomRunner = &fakeDeepZoomRunner{plan: plan, malformed: "unexpected-file"}
-	_, err = transformer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
-	code, message, retryable := ClassifyDerivativeError(err)
+	renderer.deepZoomRunner = &fakeDeepZoomRunner{plan: plan, malformed: "unexpected-file"}
+	_, err = renderer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
+	code, message, retryable := ClassifyRenderError(err)
 	if code != "media.deep_zoom_output" || message != "media deep-zoom pyramid output is invalid" || retryable {
 		t.Fatalf("error=%v code=%q message=%q retryable=%t", err, code, message, retryable)
 	}
@@ -304,20 +304,20 @@ func TestVIPSDerivativeTransformerRejectsMalformedDeepZoomOutputAndCleansUp(t *t
 	}
 }
 
-func TestVIPSDerivativeTransformerDeepZoomBoundsAggregatePrivateOutput(t *testing.T) {
+func TestRendererDeepZoomBoundsAggregatePrivateOutput(t *testing.T) {
 	t.Parallel()
 
 	t.Run("preflight estimate", func(t *testing.T) {
 		root := t.TempDir()
-		transformer := newDeepZoomTestTransformer(t, root)
+		renderer := newDeepZoomTestRenderer(t, root)
 		plan, err := DeepZoomPlanForDimensions(16000, 16000)
 		if err != nil {
 			t.Fatal(err)
 		}
 		runner := &fakeDeepZoomRunner{plan: plan}
-		transformer.deepZoomRunner = runner
-		_, err = transformer.BeginDeepZoom(context.Background(), deepZoomTestSource(plan.Width, plan.Height), plan)
-		code, message, retryable := ClassifyDerivativeError(err)
+		renderer.deepZoomRunner = runner
+		_, err = renderer.BeginDeepZoom(context.Background(), deepZoomTestSource(plan.Width, plan.Height), plan)
+		code, message, retryable := ClassifyRenderError(err)
 		if code != "media.deep_zoom_output" || message != "media deep-zoom pyramid exceeds the output budget" || retryable {
 			t.Fatalf("error=%v code=%q message=%q retryable=%t", err, code, message, retryable)
 		}
@@ -329,15 +329,15 @@ func TestVIPSDerivativeTransformerDeepZoomBoundsAggregatePrivateOutput(t *testin
 
 	t.Run("final tree validation", func(t *testing.T) {
 		root := t.TempDir()
-		transformer := newDeepZoomTestTransformer(t, root)
-		transformer.options.MaximumOutputBytes = DeepZoomMaximumPyramidOutputBytes + 1
+		renderer := newDeepZoomTestRenderer(t, root)
+		renderer.options.MaximumOutputBytes = DeepZoomMaximumPyramidOutputBytes + 1
 		plan, err := DeepZoomPlanForDimensions(512, 512)
 		if err != nil {
 			t.Fatal(err)
 		}
-		transformer.deepZoomRunner = &fakeDeepZoomRunner{plan: plan, malformed: "aggregate-excess"}
-		_, err = transformer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
-		code, message, retryable := ClassifyDerivativeError(err)
+		renderer.deepZoomRunner = &fakeDeepZoomRunner{plan: plan, malformed: "aggregate-excess"}
+		_, err = renderer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
+		code, message, retryable := ClassifyRenderError(err)
 		if code != "media.deep_zoom_output" || message != "media deep-zoom pyramid exceeds the output budget" || retryable {
 			t.Fatalf("error=%v code=%q message=%q retryable=%t", err, code, message, retryable)
 		}
@@ -353,24 +353,24 @@ func assertDeepZoomTestScratchClean(t *testing.T, root string) {
 	}
 }
 
-func TestVIPSDerivativeTransformerDeepZoomRejectsCancellationAndUnqualifiedCommand(t *testing.T) {
+func TestRendererDeepZoomRejectsCancellationAndUnqualifiedCommand(t *testing.T) {
 	t.Parallel()
 
 	plan, err := DeepZoomPlanForDimensions(512, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
-	transformer := newDeepZoomTestTransformer(t, t.TempDir())
+	renderer := newDeepZoomTestRenderer(t, t.TempDir())
 	runner := &fakeDeepZoomRunner{plan: plan}
-	transformer.deepZoomRunner = runner
+	renderer.deepZoomRunner = runner
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := transformer.BeginDeepZoom(ctx, deepZoomTestSource(512, 512), plan); !errors.Is(err, context.Canceled) || len(runner.calls) != 0 {
+	if _, err := renderer.BeginDeepZoom(ctx, deepZoomTestSource(512, 512), plan); !errors.Is(err, context.Canceled) || len(runner.calls) != 0 {
 		t.Fatalf("cancelled BeginDeepZoom error=%v calls=%d", err, len(runner.calls))
 	}
-	transformer.options.VIPSCommand = "vips"
-	_, err = transformer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
-	code, _, retryable := ClassifyDerivativeError(err)
+	renderer.options.VIPSCommand = "vips"
+	_, err = renderer.BeginDeepZoom(context.Background(), deepZoomTestSource(512, 512), plan)
+	code, _, retryable := ClassifyRenderError(err)
 	if code != "media.deep_zoom_tool" || !retryable || len(runner.calls) != 0 {
 		t.Fatalf("unqualified command error=%v code=%q retryable=%t calls=%d", err, code, retryable, len(runner.calls))
 	}
@@ -392,26 +392,26 @@ func TestValidateDeepZoomJPEGMarkersRejectsPrivateApplicationSegments(t *testing
 	}
 }
 
-func newDeepZoomTestTransformer(t *testing.T, root string) *VIPSDerivativeTransformer {
+func newDeepZoomTestRenderer(t *testing.T, root string) *Renderer {
 	t.Helper()
 	profilePath := filepath.Join(root, "srgb.icc")
 	if err := os.WriteFile(profilePath, testICCProfile(), 0o600); err != nil {
 		t.Fatalf("write profile: %v", err)
 	}
-	transformer, err := newVIPSDerivativeTransformer(DerivativeOptions{
+	renderer, err := newRenderer(RendererOptions{
 		VIPSCommand: "/qualified/carlina-vips", ICCProfile: profilePath,
 		MaximumSourceBytes: 1 << 20, MaximumOutputBytes: 1 << 20, TemporaryRoot: root,
 	}, fixedCommandRunner{})
 	if err != nil {
-		t.Fatalf("newVIPSDerivativeTransformer() error = %v", err)
+		t.Fatalf("newRenderer() error = %v", err)
 	}
-	return transformer
+	return renderer
 }
 
-func deepZoomTestSource(width, height int) DerivativeSource {
+func deepZoomTestSource(width, height int) Original {
 	contents := []byte("bounded deep zoom source")
 	digest := sha256.Sum256(contents)
-	return DerivativeSource{Reader: bytes.NewReader(contents), Bytes: int64(len(contents)), SHA256: hex.EncodeToString(digest[:]),
+	return Original{Reader: bytes.NewReader(contents), Bytes: int64(len(contents)), SHA256: hex.EncodeToString(digest[:]),
 		Width: width, Height: height, Format: imageformat.FormatJPEG}
 }
 

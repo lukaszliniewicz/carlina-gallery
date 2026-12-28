@@ -173,7 +173,7 @@ func (materializer *SourceInputMaterializer) prepare(ctx context.Context, lease 
 
 // Reclaim deletes at most sixteen exact reservation namespaces. A failure
 // leaves its quota charged and is retried through the durable claim; it cannot
-// touch managed originals, derivatives or another acquisition's bytes.
+// touch managed originals, previews or another acquisition's bytes.
 // A failed filesystem batch falls back once over these same claims, so one
 // malformed input cannot pin healthy peers. Every acknowledgment still follows
 // its own successful durable cleanup and the existing completion fences.

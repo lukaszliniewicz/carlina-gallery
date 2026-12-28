@@ -173,7 +173,7 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 // SyncLocalRootRuntime records whether this process has the exact configured
 // local root identity for every persisted local binding.  It runs at API and
 // worker startup so a removed or replaced operator root fails closed before a
-// cached original, derivative, gallery row, search result, or queued scan can
+// cached original, preview, gallery row, search result, or queued scan can
 // be reused.
 func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *LocalRoots) error {
 	transaction, err := repository.pool.Begin(ctx)
@@ -231,7 +231,7 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 		if expected && !binding.available {
 			// A matching manifest proves only that the root descriptor is back,
 			// not that cached inventory still names the same bytes. Keep every
-			// prior local object (and therefore every derivative/cache) hidden
+			// prior local object (and therefore every preview/cache) hidden
 			// until one complete fresh reconciliation reactivates its current
 			// scan snapshot.
 			if _, err := transaction.Exec(ctx, `
@@ -1718,7 +1718,7 @@ type scanStep struct {
 
 // lockDAVScanBinding preserves the repository-wide source-binding-first lock
 // order before a DAV scan locks its grant, selection, connector, membership,
-// or job witnesses. Derivative publication takes the same binding first and
+// or job witnesses. Preview publication takes the same binding first and
 // only then locks those source-authority rows; relying on a joined FOR UPDATE
 // query to choose that order permits a reconcile/publication deadlock.
 func lockDAVScanBinding(ctx context.Context, transaction pgx.Tx, bindingID string) error {

@@ -61,13 +61,6 @@ type DeepZoomTile struct {
 	Height      int
 }
 
-// DeepZoomTransformer is deliberately a sibling of the ordinary derivative
-// interfaces. Existing one-output and batch derivative behavior remains
-// unchanged while a full static pyramid is built once from one shared source.
-type DeepZoomTransformer interface {
-	BeginDeepZoom(context.Context, DerivativeSource, DeepZoomPlan) (DeepZoomPyramid, error)
-}
-
 // DeepZoomPyramid exposes only its bounded, ordered inventory. OpenTile owns
 // a single tile reader; closing it promptly removes the private encoded tile.
 type DeepZoomPyramid interface {
@@ -255,8 +248,8 @@ func iiif3TilePath(plan DeepZoomPlan, tile DeepZoomTile) (string, error) {
 
 // BeginDeepZoom verifies/copies the original once, normalizes orientation and
 // colour once, then asks libvips to produce one complete private IIIF3 tree.
-func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context, source DerivativeSource, plan DeepZoomPlan) (DeepZoomPyramid, error) {
-	if err := validateDerivativeSource(source, transformer.options.MaximumSourceBytes); err != nil {
+func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, plan DeepZoomPlan) (DeepZoomPyramid, error) {
+	if err := validateOriginal(source, renderer.options.MaximumSourceBytes); err != nil {
 		return nil, err
 	}
 	if source.Width != plan.Width || source.Height != plan.Height {
@@ -275,11 +268,11 @@ func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context,
 		}
 		return nil, ctx.Err()
 	}
-	if transformer.deepZoomRunner == nil || !isQualifiedDeepZoomCommand(transformer.options.VIPSCommand) {
+	if renderer.deepZoomRunner == nil || !isQualifiedDeepZoomCommand(renderer.options.VIPSCommand) {
 		return nil, deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true)
 	}
 	descriptor, _ := sourceDescriptor(source.Format)
-	directory, err := os.MkdirTemp(transformer.options.TemporaryRoot, "carlina-deep-zoom-")
+	directory, err := os.MkdirTemp(renderer.options.TemporaryRoot, "carlina-deep-zoom-")
 	if err != nil {
 		return nil, deepZoomFailure("media.temporary_storage", "media deep-zoom temporary storage is unavailable", true)
 	}
@@ -295,10 +288,10 @@ func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context,
 	inputPath := stagedSourcePath(directory, descriptor)
 	if err := copyVerifiedSource(ctx, inputPath, InspectionSource{
 		Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format,
-	}, transformer.options.MaximumSourceBytes); err != nil {
+	}, renderer.options.MaximumSourceBytes); err != nil {
 		return nil, err
 	}
-	versionOutput, err := transformer.deepZoomRunner.RunDeepZoom(ctx, directory, transformer.options.VIPSCommand, "--version")
+	versionOutput, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand, "--version")
 	if err != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, err)
 	}
@@ -307,19 +300,19 @@ func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context,
 		return nil, deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool reported an invalid version", true)
 	}
 	orientedPath := filepath.Join(directory, "oriented.v")
-	if _, err := transformer.deepZoomRunner.RunDeepZoom(ctx, directory, transformer.options.VIPSCommand,
+	if _, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
 		"autorot", sourceLoadSpec(inputPath, descriptor.Raw), orientedPath); err != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, err)
 	}
 	profilePath := filepath.Join(directory, "srgb.icc")
-	if err := writePrivateFile(profilePath, transformer.profile); err != nil {
+	if err := writePrivateFile(profilePath, renderer.profile); err != nil {
 		return nil, deepZoomFailure("media.temporary_storage", "media deep-zoom temporary storage is unavailable", true)
 	}
 	// A thumbnail at full size converts from the embedded profile, as the
 	// previews do. A plain colourspace conversion ignores it, and photos from
 	// phones with a wide gamut turn pale when zoomed.
 	normalizedPath := filepath.Join(directory, "normalized-srgb.v")
-	if _, err := transformer.deepZoomRunner.RunDeepZoom(ctx, directory, transformer.options.VIPSCommand,
+	if _, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
 		"thumbnail", orientedPath, normalizedPath, strconv.Itoa(plan.Width), "--height", strconv.Itoa(plan.Height),
 		"--size", "down", "--output-profile", profilePath); err != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, err)
@@ -327,7 +320,7 @@ func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context,
 	pyramidDirectory := filepath.Join(directory, "pyramid")
 	dzContext, cancelDZSave := context.WithCancel(ctx)
 	monitor := startDeepZoomOutputMonitor(pyramidDirectory, DeepZoomMaximumPyramidOutputBytes, cancelDZSave)
-	_, dzErr := transformer.deepZoomRunner.RunDeepZoom(dzContext, directory, transformer.options.VIPSCommand,
+	_, dzErr := renderer.deepZoomRunner.RunDeepZoom(dzContext, directory, renderer.options.VIPSCommand,
 		"dzsave", normalizedPath, pyramidDirectory,
 		"--layout", "iiif3", "--tile-size", strconv.Itoa(DeepZoomTileSize),
 		"--overlap", strconv.Itoa(DeepZoomTileOverlap), "--depth", "onetile",
@@ -340,7 +333,7 @@ func (transformer *VIPSDerivativeTransformer) BeginDeepZoom(ctx context.Context,
 	if dzErr != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, dzErr)
 	}
-	files, err := validateDeepZoomPyramidTree(pyramidDirectory, plan, tiles, transformer.options.MaximumOutputBytes, DeepZoomMaximumPyramidOutputBytes)
+	files, err := validateDeepZoomPyramidTree(pyramidDirectory, plan, tiles, renderer.options.MaximumOutputBytes, DeepZoomMaximumPyramidOutputBytes)
 	if err != nil {
 		if errors.Is(err, errDeepZoomOutputBudget) {
 			return nil, deepZoomFailure("media.deep_zoom_output", "media deep-zoom pyramid exceeds the output budget", false)
@@ -808,7 +801,5 @@ func classifyDeepZoomCommandFailure(ctx context.Context, err error) error {
 }
 
 func deepZoomFailure(code, message string, retryable bool) error {
-	return &DerivativeError{Code: code, Message: message, Retryable: retryable}
+	return &RenderError{Code: code, Message: message, Retryable: retryable}
 }
-
-var _ DeepZoomTransformer = (*VIPSDerivativeTransformer)(nil)

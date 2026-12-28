@@ -42,7 +42,7 @@ type intakeActivityEvidence struct {
 //     there are no active bindings in any of them.
 //
 // Complete describes source discovery/materialization/inspection evidence, not
-// derivative readiness or a promise that every photograph is displayable.
+// preview readiness or a promise that every photograph is displayable.
 func (repository *Repository) getIntakeActivity(ctx context.Context, session identity.Session) (IntakeActivity, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

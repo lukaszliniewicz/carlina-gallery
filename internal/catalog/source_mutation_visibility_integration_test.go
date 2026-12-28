@@ -201,8 +201,8 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	if _, err = catalogRepository.CompleteInspection(ctx, claimedInspection.CurrentLease(), target, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 		Width: 32, Height: 24, Orientation: 1,
-	}); !errors.Is(err, ErrDerivativeTargetStale) {
-		t.Fatalf("stale preclaimed inspection completion = %v, want ErrDerivativeTargetStale", err)
+	}); !errors.Is(err, ErrTargetStale) {
+		t.Fatalf("stale preclaimed inspection completion = %v, want ErrTargetStale", err)
 	}
 	if _, err = jobRepository.Fail(ctx, claimedInspection.CurrentLease(), jobs.Failure{
 		Code: "media.inspect_stale", Message: "stale lifecycle acceptance target", Retryable: false,

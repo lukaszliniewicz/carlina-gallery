@@ -44,9 +44,9 @@ type captureDateCandidateBackfillProcessor interface {
 	FailCaptureDateCandidateBackfill(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
 }
 
-// DeepZoomTransformer makes all tiles of one photo.
-type DeepZoomTransformer interface {
-	BeginDeepZoom(context.Context, media.DerivativeSource, media.DeepZoomPlan) (media.DeepZoomPyramid, error)
+// DeepZoomRenderer makes all tiles of one photo.
+type DeepZoomRenderer interface {
+	BeginDeepZoom(context.Context, media.Original, media.DeepZoomPlan) (media.DeepZoomPyramid, error)
 }
 
 // MediaOptions bounds one explicit worker run. A service-mode polling loop can
@@ -55,10 +55,10 @@ type MediaOptions struct {
 	WorkerID                   string
 	JobTimeout                 time.Duration
 	MaximumConcurrentJobs      int
-	DeepZoomTransformer        DeepZoomTransformer
+	DeepZoomRenderer           DeepZoomRenderer
 	Previews                   *previews.Repository
 	PreviewRenderer            PreviewRenderer
-	MaximumDerivativeBytes     int64
+	MaximumTileBytes           int64
 	MaximumDecodeBytes         int64
 	MaximumSourcePixels        int64
 	MaximumSourceDimension     int
@@ -68,12 +68,12 @@ type MediaOptions struct {
 // MediaSummary reports only aggregate outcomes; it contains no media names,
 // paths, payloads, or coordinates.
 type MediaSummary struct {
-	Claimed                         int `json:"claimed"`
-	Succeeded                       int `json:"succeeded"`
-	Retried                         int `json:"retried"`
-	Dead                            int `json:"dead"`
-	Cancelled                       int `json:"cancelled"`
-	UnreferencedDerivativeArtifacts int `json:"unreferenced_derivative_artifacts"`
+	Claimed           int `json:"claimed"`
+	Succeeded         int `json:"succeeded"`
+	Retried           int `json:"retried"`
+	Dead              int `json:"dead"`
+	Cancelled         int `json:"cancelled"`
+	UnreferencedFiles int `json:"unreferenced_files"`
 }
 
 // MediaWorker consumes media.inspect jobs using configured opaque stores.
@@ -82,7 +82,7 @@ type MediaWorker struct {
 	jobs                         *jobs.Repository
 	stores                       map[string]storage.ObjectStore
 	inspector                    mediaInspector
-	deepZoomTransformer          DeepZoomTransformer
+	deepZoomRenderer             DeepZoomRenderer
 	decodeBudget                 *semaphore.Weighted
 	inspectionBudget             *semaphore.Weighted
 	captureTimezone              capturetime.MediaReprocessor
@@ -121,11 +121,11 @@ func NewMedia(
 	if options.MaximumConcurrentJobs < 1 || options.MaximumConcurrentJobs > 8 {
 		return nil, fmt.Errorf("maximum concurrent media jobs must be between 1 and 8")
 	}
-	if options.MaximumDerivativeBytes == 0 {
-		options.MaximumDerivativeBytes = 512 << 20
+	if options.MaximumTileBytes == 0 {
+		options.MaximumTileBytes = 512 << 20
 	}
-	if options.MaximumDerivativeBytes < 1 || options.MaximumDerivativeBytes > 2<<30 {
-		return nil, fmt.Errorf("maximum derivative bytes must be between 1 and 2147483648")
+	if options.MaximumTileBytes < 1 || options.MaximumTileBytes > 2<<30 {
+		return nil, fmt.Errorf("maximum tile bytes must be between 1 and 2147483648")
 	}
 	if options.MaximumDecodeBytes == 0 {
 		options.MaximumDecodeBytes = defaultMediaDecodeBudgetBytes
@@ -140,7 +140,7 @@ func NewMedia(
 	}
 	if options.MaximumConcurrentJobs >= 2 &&
 		options.MaximumDecodeBytes < inspectionDecodeReservationBytes+(512<<20) {
-		return nil, fmt.Errorf("concurrent media decode budget must leave inspection headroom plus one derivative reservation")
+		return nil, fmt.Errorf("concurrent media decode budget must leave memory for an inspection and a preview")
 	}
 	storeMap := make(map[string]storage.ObjectStore, len(stores))
 	for _, store := range stores {
@@ -163,7 +163,7 @@ func NewMedia(
 	}
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
-		inspector: inspector, deepZoomTransformer: options.DeepZoomTransformer,
+		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
 		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
 		captureTimezone:              options.CaptureTimezoneReprocessor,
 		captureDateCandidateBackfill: catalogRepository,
@@ -182,7 +182,7 @@ func mergeMediaSummary(destination *MediaSummary, source MediaSummary) {
 	destination.Retried += source.Retried
 	destination.Dead += source.Dead
 	destination.Cancelled += source.Cancelled
-	destination.UnreferencedDerivativeArtifacts += source.UnreferencedDerivativeArtifacts
+	destination.UnreferencedFiles += source.UnreferencedFiles
 }
 
 // RunOnce drains at most maximumJobs currently available jobs with explicitly

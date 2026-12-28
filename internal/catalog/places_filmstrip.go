@@ -10,7 +10,7 @@ import (
 // FilmstripItemsInTransaction hydrates a Places-proven current-revision
 // frontier through the ordinary catalog projection. Places owns selection and
 // ordering; catalog owns the final membership, revision, readiness, source,
-// and derivative checks. The API composes both services in one snapshot.
+// and preview checks. The API composes both services in one snapshot.
 func (catalog *BrowserCatalog) FilmstripItemsInTransaction(ctx context.Context, tx pgx.Tx, actorUserID string, members []places.FilmstripMember) ([]TimelineItem, error) {
 	sources := make([]AlbumItemSource, len(members))
 	for index, member := range members {

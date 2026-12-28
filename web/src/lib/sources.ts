@@ -236,7 +236,7 @@ export type SourcePreparationStages = {
 export type SourcePreparationStagesRequestOptions = Pick<RequestInit, 'signal'>;
 
 // This is a deliberately identifier-free Timeline projection. It says nothing
-// about a particular source, path, count, failure, or derivative; `limited`
+// about a particular source, path, count, failure, or preview; `limited`
 // is used when a collaborator's source cannot safely be represented here.
 export type SourceIntakeActivityState =
   | 'no_source'

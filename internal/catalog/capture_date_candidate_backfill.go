@@ -587,7 +587,7 @@ func (repository *Repository) publishCandidateBackfill(ctx context.Context, tx p
 	last := ""
 	for _, item := range items {
 		last = item.revision
-		binding, lockErr := access.LockDerivativeSourceBinding(ctx, tx, item.asset, payload.LibraryID)
+		binding, lockErr := access.LockAssetSourceBinding(ctx, tx, item.asset, payload.LibraryID)
 		if errors.Is(lockErr, ErrSourceAuthorityLost) {
 			stale++
 			continue

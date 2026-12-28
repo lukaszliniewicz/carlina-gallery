@@ -51,7 +51,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	f.request(t, complete, false, PriorityOpen)
 	f.make(t)
 	f.request(t, failed, false, PriorityOpen)
-	if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+	if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,7 +98,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 	first, second, trashed := f.photo(t), f.photo(t), f.photo(t)
 	for _, photo := range []testsupport.Photo{first, second, trashed} {
 		f.request(t, photo, false, PriorityOpen)
-		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,7 +175,7 @@ func TestCleanUpDeletesFinishedJobsAfterADay(t *testing.T) {
 	f.make(t)
 	for _, photo := range []testsupport.Photo{failed, forgotten} {
 		f.request(t, photo, false, PriorityOpen)
-		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.derivative_encode"}); err != nil {
+		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 			t.Fatal(err)
 		}
 	}

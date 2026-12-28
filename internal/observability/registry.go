@@ -30,7 +30,7 @@ const (
 	DAVRead            Stage = "dav_read"
 	MediaAdmission     Stage = "media_admission"
 	MediaInspect       Stage = "media_inspect"
-	MediaDerivative    Stage = "media_derivative"
+	MediaRender        Stage = "media_render"
 	MediaStage         Stage = "media_stage"
 	MediaCommit        Stage = "media_commit"
 	MediaPublish       Stage = "media_publish"
@@ -116,7 +116,7 @@ func FromContext(ctx context.Context) *Registry {
 }
 func stageLabel(stage Stage) string {
 	switch stage {
-	case StartupRuntime, StartupTools, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaDerivative, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
+	case StartupRuntime, StartupTools, JobClaim, InputHold, SourceStage, SourceCommit, InputReclaim, SourceFetchHeaders, DAVList, DAVRead, MediaAdmission, MediaInspect, MediaRender, MediaStage, MediaCommit, MediaPublish, NativeCommand, DatabaseQuery, DatabaseAcquire:
 		return string(stage)
 	}
 	return "other"
@@ -133,7 +133,7 @@ func kindLabel(kind string) string {
 	case "media.inspect":
 		return "inspect"
 	case "media.preview", "media.deep_zoom_pyramid", "media.deep_zoom_reclaim":
-		return "derivative"
+		return "preview"
 	case "source.materialize":
 		return "materialize"
 	case "source.input":
