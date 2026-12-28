@@ -64,18 +64,38 @@ type Binding struct {
 	MayChange bool `json:"may_change"`
 	// AlsoIn has the names of other libraries with this folder, a part of it or one
 	// around it. Only somebody who decides about MayChange sees them.
-	AlsoIn            []string  `json:"also_in,omitempty"`
-	Revision          int64     `json:"revision"`
-	AuthorityRevision int64     `json:"authority_revision"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
-	Status            Status    `json:"status"`
+	AlsoIn []string `json:"also_in,omitempty"`
+	// NextcloudFolder is there if Nextcloud shows the same folder and hears of changes.
+	// Only somebody who decides about MayChange sees it.
+	NextcloudFolder   *NextcloudFolder `json:"nextcloud_folder,omitempty"`
+	Revision          int64            `json:"revision"`
+	AuthorityRevision int64            `json:"authority_revision"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
+	Status            Status           `json:"status"`
 	// Yours is true for the person who added the source. Only they see names of
 	// files that were left out or failed.
 	Yours bool `json:"yours"`
 
 	createdBy string
 }
+
+// NextcloudFolder says which folder of a Nextcloud account shows the same files as
+// a folder on this server, and how telling it went the last time.
+type NextcloudFolder struct {
+	ConnectorAccountID string     `json:"connector_account_id"`
+	Account            string     `json:"account"`
+	Path               string     `json:"path"`
+	WorkedAt           *time.Time `json:"worked_at,omitempty"`
+	Problem            string     `json:"problem,omitempty"`
+}
+
+// Why a Nextcloud folder was not linked to a folder on this server.
+const (
+	NextcloudFolderNotTheSame       = "not_the_same"
+	NextcloudFolderNothingToCompare = "nothing_to_compare"
+	NextcloudFolderMayNotChange     = "may_not_change"
+)
 
 // Grant is kept as an alias for existing DAV callers. Its ID is also the
 // binding ID for DAV, while local callers should use Binding terminology.
@@ -431,6 +451,8 @@ type Service interface {
 	CreateLocalBinding(context.Context, identity.Session, CreateLocalBindingInput, string) (CreateBindingResult, error)
 	RevokeBinding(context.Context, identity.Session, string, string) error
 	SetMayChange(ctx context.Context, session identity.Session, bindingID string, mayChange bool, requestID string) (Binding, error)
+	SetNextcloudFolder(ctx context.Context, session identity.Session, bindingID, connectorAccountID, path, requestID string) (Binding, error)
+	ClearNextcloudFolder(ctx context.Context, session identity.Session, bindingID, requestID string) error
 	ManagesFiles(ctx context.Context) (bool, error)
 	MakeFolder(ctx context.Context, session identity.Session, aboveID, name, requestID string) (FolderChange, error)
 	ChangeFolder(ctx context.Context, session identity.Session, folderID, name, aboveID, requestID string) (FolderChange, error)

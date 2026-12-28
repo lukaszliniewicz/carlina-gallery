@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -480,6 +481,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	}
 	purgeProcessor.Folders = materializer
 	worker.SetManagedPurgeProcessor(purgeProcessor)
+	teller := announce.NewTeller(pool, credentialCipher, materializer, localRoots.Name)
 	finishStartup(observability.OK)
 	// Each step can find something to do for the next one.
 	steps := []func(context.Context) error{
@@ -489,6 +491,9 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		func(ctx context.Context) error { return materializer.RunScans(ctx, *pollInterval, !*watch, stderr) },
 		func(ctx context.Context) error {
 			return imports.Run(ctx, *pollInterval, jobRepository.Urgent(ctx, "source"), !*watch, stderr)
+		},
+		func(ctx context.Context) error {
+			return teller.Run(ctx, *pollInterval, !*watch, stderr)
 		},
 	}
 	if !*watch {

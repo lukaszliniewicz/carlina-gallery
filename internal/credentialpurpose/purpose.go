@@ -23,6 +23,10 @@ func AIProvider(providerKey, endpoint string) (string, error) {
 	return "ai-provider:" + providerKey + ":" + endpoint, nil
 }
 
+// ChangeHook returns the purpose for the secret of the address that hears of changes to
+// files. As with an AI provider, the address is part of it.
+func ChangeHook(address string) string { return "change-hook:" + address }
+
 // NextcloudFlow returns the purpose for one pending Nextcloud Login Flow poll
 // token.
 func NextcloudFlow(flowID string) (string, error) {

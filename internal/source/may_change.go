@@ -36,6 +36,14 @@ func (coordinator *Coordinator) SetMayChange(ctx context.Context, session identi
 		if err != nil {
 			return fmt.Errorf("record whether a folder may change: %w", err)
 		}
+		if !mayChange {
+			if _, err := transaction.Exec(ctx, `DELETE FROM carlina.change_listeners WHERE source_binding_id = $1::uuid`, bindingID); err != nil {
+				return fmt.Errorf("tell Nextcloud nothing more: %w", err)
+			}
+			if _, err := transaction.Exec(ctx, `DELETE FROM carlina.unheard_changes WHERE source_binding_id = $1::uuid`, bindingID); err != nil {
+				return fmt.Errorf("forget what was waiting for others: %w", err)
+			}
+		}
 		if changed.RowsAffected() == 0 {
 			return nil
 		}

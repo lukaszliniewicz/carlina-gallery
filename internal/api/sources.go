@@ -393,6 +393,7 @@ func writeSourceError(writer http.ResponseWriter, request *http.Request, depende
 	operation string, err error) {
 	switch {
 	case writeFolderProblem(writer, request, err):
+	case writeNextcloudFolderProblem(writer, request, err):
 	case errors.Is(err, source.ErrInvalidInput):
 		writeError(writer, request, http.StatusBadRequest, "invalid_source_input", err.Error())
 	case errors.Is(err, source.ErrForbidden):

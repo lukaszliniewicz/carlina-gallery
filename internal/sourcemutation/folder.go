@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
@@ -348,6 +349,9 @@ func (p *Processor) fileMoved(ctx context.Context, job jobs.Job, mutationID, ide
 				return fmt.Errorf("record a file in the trash: %w", err)
 			}
 		} else if err := fileReturned(ctx, tx, move, identity); err != nil {
+			return err
+		}
+		if err := announce.Write(ctx, tx, move.sourceID, announce.Change{From: move.from, To: move.to}); err != nil {
 			return err
 		}
 		// Only a file whose content the gallery shows can be moved.

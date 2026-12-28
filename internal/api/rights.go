@@ -120,6 +120,9 @@ var rights = map[string]right{
 	"POST /api/v1/sources/{sourceID}/selection/{policyID}/activate":         by("change_folder", identity.ScopeImport),
 	"POST /api/v1/sources/{sourceID}/selection/activations/{workID}/cancel": by("change_folder", identity.ScopeImport),
 
+	"PUT /api/v1/sources/{sourceID}/nextcloud-folder":    {closed: touching},
+	"DELETE /api/v1/sources/{sourceID}/nextcloud-folder": {closed: touching},
+
 	// Some of these answer only somebody who manages the library.
 	"GET /api/v1/admin/computer":                  by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/users":                     by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
@@ -129,6 +132,8 @@ var rights = map[string]right{
 	"GET /api/v1/admin/settings/ai/search/own":    by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/importing":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/nextcloud":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
+	"GET /api/v1/admin/settings/change-hook":      {closed: secret},
+	"PUT /api/v1/admin/settings/change-hook":      {closed: secret},
 	"GET /api/v1/admin/settings/previews":         by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/previews/choices": by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/faces":            by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),

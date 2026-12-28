@@ -338,6 +338,14 @@ func (roots *LocalRoots) Root(rootID string) (LocalRoot, bool) {
 	return root.LocalRoot, ok
 }
 
+// Name is what people call a root, or its ID if it has no name.
+func (roots *LocalRoots) Name(rootID string) string {
+	if root, ok := roots.Root(rootID); ok && root.Label != "" {
+		return root.Label
+	}
+	return rootID
+}
+
 func (roots *LocalRoots) ConfiguredRoots() []LocalRoot {
 	result := make([]LocalRoot, 0, len(roots.roots))
 	for _, root := range roots.roots {

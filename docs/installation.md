@@ -116,11 +116,79 @@ delete them in `.carlina-trash` by hand.
 Some network drives cannot rename a file without the risk of replacing another one. The
 gallery refuses to change those.
 
-You can also allow it for a folder in which Nextcloud keeps its files, but that has a
-price there. Nextcloud sees changes only after it has scanned the folder, with
-`occ files:scan`. A photo that was moved is a new file for it, without its shares and
-favourites. What you delete in the gallery is not in the trash of Nextcloud. If you
-connect your Nextcloud account to the gallery instead, you avoid all of this.
+### A folder that Nextcloud shows too
+
+You can also allow it for a folder that Nextcloud shows, as external storage or because
+it keeps its files there. That has a price: a photo that was moved is a new file for
+Nextcloud, without its shares and favourites, and what you delete in the gallery is not in
+the trash of Nextcloud. If you connect your Nextcloud account to the gallery instead, you
+avoid both.
+
+Nextcloud does not notice changes on the disk by itself. So connect your account and choose
+in the settings of the folder where it is in Nextcloud. After each change, the gallery
+then asks Nextcloud for the places concerned, and Nextcloud looks at them. Its apps get the
+change soon after that. The gallery waits until nothing has changed for three seconds, or
+half a minute if you change one photo after another. If Nextcloud does not answer, it tries
+again for a day.
+
+New files appear in any case. Whether old names go away depends on how Nextcloud has the
+folder:
+
+- **External storage:** open the options of the storage and set **Check for changes** to
+  **Once every direct access**.
+- **The data folder of Nextcloud:** Nextcloud goes on showing files that are gone until
+  somebody runs `occ files:scan` for the person.
+
+The settings of the folder say when this is so, and when Nextcloud last heard of a change.
+
+### Tell other programs about changes
+
+An administrator can enter an address under **Settings → Webhook**. After the gallery has
+changed files in a folder on this server, it sends their names there, for example to a
+backup or a media server. When you save the address, it gets a message with an empty list,
+so that you see whether it works. A message looks like this:
+
+```json
+{
+  "changes": [
+    {
+      "folder": "Pictures",
+      "from": "/2024/beach.jpg",
+      "to": "/2024/sea.jpg",
+      "is_folder": false,
+      "changed_at": "2026-12-28T15:36:12.5Z"
+    }
+  ]
+}
+```
+
+- `folder` is the name of the folder that you gave the gallery, such as `Pictures` in the
+  example above, and the paths begin there.
+- `from` is missing for something new, and `to` for something that is gone for good. What
+  is in the trash of the gallery has a path in `.carlina-trash`.
+- A folder that was moved is one change. The files in it are not listed.
+- There are at most 100 changes in a message, the oldest first. A message can come twice.
+
+The gallery signs each message with the secret from the settings, so that nobody else can
+send one. The header has the time in seconds since 1970 and the signature:
+
+```
+Carlina-Signature: t=1798472175,v1=SIGNATURE
+```
+
+The signature is the HMAC-SHA256 of the time, a dot and the message exactly as it arrived.
+In a shell you would check it like this:
+
+```sh
+printf '%s' "$time.$message" | openssl dgst -sha256 -hmac "$secret" -r
+```
+
+Refuse messages whose time is more than a few minutes away from yours.
+
+Any answer from 200 to 299 is a success. Otherwise the gallery tries again with growing
+pauses and gives up after a day. It does not follow redirects. An address that starts with
+`http://` has to be on the same computer or in your own network, because others could read
+the names of your files on the way.
 
 ### Photos in Nextcloud
 
@@ -280,8 +348,8 @@ docker compose exec gallery galleryd admin reset-password --username NAME
 
 ## If the encryption key is lost
 
-The gallery encrypts the app passwords of connected Nextcloud accounts and the keys of
-AI services. Its own key is the file `credential.key` in the gallery's data. It
+The gallery encrypts the app passwords of connected Nextcloud accounts, the keys of
+AI services and the secret of the webhook. Its own key is the file `credential.key` in the gallery's data. It
 is created at the first start and is part of every backup.
 
 Without this file, or with one from another gallery, the gallery does not start and
@@ -295,7 +363,8 @@ docker compose up --detach
 ```
 
 Photos, albums, tags, folders and accounts stay. Afterwards everybody connects their
-Nextcloud account again in the settings, and you enter the keys of AI services again. The old app
+Nextcloud account again in the settings, and you enter the keys of AI services and the
+webhook again. The old app
 passwords stay valid until you delete them in Nextcloud, under **Security** in the
 personal settings. Without `--yes` the command only tells you what it would do.
 

@@ -946,6 +946,10 @@ func (repository *Repository) revokeNextcloudConnectorOnce(ctx context.Context, 
 		return fmt.Errorf("revoke Nextcloud credentials: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
+		DELETE FROM carlina.change_listeners WHERE connector_account_id = $1::uuid`, connectorID); err != nil {
+		return fmt.Errorf("tell Nextcloud nothing more: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_grants
 		SET state = 'revoked', revoked_at = $2, updated_at = $2, grant_revision = grant_revision + 1
 		WHERE connector_account_id = $1::uuid AND state = 'active'`, connectorID, now); err != nil {
