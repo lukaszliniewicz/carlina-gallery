@@ -121,11 +121,14 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		}
 		if since := time.Since(counted); since > countAtRest || (since > pause && (changing || len(running) > 0)) {
 			started := time.Now()
-			if changing, err = coordinator.countPhotos(ctx); err != nil && ctx.Err() == nil {
-				return err
-			}
+			changing, err = coordinator.countPhotos(ctx)
 			counted = time.Now()
 			pause = max(countOften, countShare*counted.Sub(started))
+			if err != nil && ctx.Err() == nil {
+				// Nothing depends on the numbers, so everything else goes on.
+				fmt.Fprintf(errorOutput, "counting photos failed: %v\n", err) //nolint:errcheck
+				pause = countAtRest
+			}
 		}
 		select {
 		case finished := <-results:

@@ -2,12 +2,14 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
@@ -63,8 +65,15 @@ const failedFile = `file.state = 'active' AND file.mutation_state = 'active'
 // relativeToChosen makes a path in a source one below its chosen folder.
 const relativeToChosen = `ltrim(substr(%s, length(COALESCE(source.local_root_path, source.root_reference)) + 1), '/')`
 
-// countPhotos brings the numbers of all sources up to date. It reports whether
-// they will soon change again, because photos are coming in.
+// CountPhotos brings the numbers of all sources up to date. RunScans does that all
+// the time, but photos that come in after its end are not in them.
+func (coordinator *Coordinator) CountPhotos(ctx context.Context) error {
+	_, err := coordinator.countPhotos(ctx)
+	return err
+}
+
+// countPhotos reports whether the numbers will soon change again, because photos are
+// coming in. A source that cannot be counted does not hold up the others.
 func (coordinator *Coordinator) countPhotos(ctx context.Context) (changing bool, err error) {
 	largest, err := coordinator.largestFile(ctx)
 	if err != nil {
@@ -76,50 +85,61 @@ func (coordinator *Coordinator) countPhotos(ctx context.Context) (changing bool,
 	if err != nil {
 		return false, fmt.Errorf("find sources to count: %w", err)
 	}
-	type counted struct {
+	type countedSource struct {
 		ID        string
 		Available bool
 	}
-	sources, err := pgx.CollectRows(rows, pgx.RowToStructByPos[counted])
+	sources, err := pgx.CollectRows(rows, pgx.RowToStructByPos[countedSource])
 	if err != nil {
 		return false, fmt.Errorf("find sources to count: %w", err)
 	}
+	var failures []error
 	for _, source := range sources {
-		skipped, err := listSkipped(ctx, pool, source.ID)
-		if err != nil {
-			return false, err
-		}
-		var status Status
-		var large skippedEntry
-		if err := pool.QueryRow(ctx, `
-			SELECT count(*) FILTER (WHERE file.handled_version = file.version),
-				count(*) FILTER (WHERE `+fileToImport+` AND file.content_length <= $2),
-				count(*) FILTER (WHERE `+failedFile+`),
-				count(*) FILTER (WHERE `+fileToImport+` AND file.content_length > $2),
-				COALESCE((array_agg(`+fmt.Sprintf(relativeToChosen, "file.path")+` ORDER BY file.path)
-					FILTER (WHERE `+fileToImport+` AND file.content_length > $2))[:$3], '{}')
-			FROM carlina.source_objects AS file JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
-			WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active' AND NOT EXISTS (
-				SELECT FROM carlina.source_selection_decisions AS decision
-				WHERE decision.source_object_id = file.source_object_id AND decision.policy_id = source.active_policy_id
-				  AND decision.action = 'exclude')`, source.ID, largest, skippedExamples).Scan(
-			&status.Photos, &status.Waiting, &status.Failed, &large.Count, &large.Examples); err != nil {
-			return false, fmt.Errorf("count the photos of a source: %w", err)
-		}
-		if large.Count > 0 {
-			large.Reason = skippedTooLarge
-			index, _ := skipped.find(large.Reason)
-			skipped = slices.Insert(skipped, index, large)
-		}
-		if _, err := pool.Exec(ctx, `
-			UPDATE carlina.source_bindings SET photos = $2, waiting = $3, failed = $4, skipped = $5
-			WHERE source_binding_id = $1::uuid AND (photos, waiting, failed, skipped) IS DISTINCT FROM ($2::integer, $3::integer, $4::integer, $5::jsonb)`,
-			source.ID, status.Photos, status.Waiting, status.Failed, skipped); err != nil {
-			return false, fmt.Errorf("record the photos of a source: %w", err)
-		}
-		changing = changing || (source.Available && status.Waiting > 0)
+		waiting, err := countSource(ctx, pool, source.ID, largest)
+		failures = append(failures, err)
+		changing = changing || (source.Available && waiting > 0)
 	}
-	return changing, nil
+	return changing, errors.Join(failures...)
+}
+
+func countSource(ctx context.Context, pool *pgxpool.Pool, sourceID string, largest int64) (waiting int, err error) {
+	skipped, err := listSkipped(ctx, pool, sourceID)
+	if err != nil {
+		return 0, err
+	}
+	var status, before Status
+	var large skippedEntry
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE file.handled_version = file.version),
+			count(*) FILTER (WHERE `+fileToImport+` AND file.content_length <= $2),
+			count(*) FILTER (WHERE `+failedFile+`),
+			count(*) FILTER (WHERE `+fileToImport+` AND file.content_length > $2),
+			COALESCE((array_agg(`+fmt.Sprintf(relativeToChosen, "file.path")+` ORDER BY file.path)
+				FILTER (WHERE `+fileToImport+` AND file.content_length > $2))[:$3], '{}'),
+			(SELECT waiting FROM carlina.source_bindings WHERE source_binding_id = $1::uuid),
+			(SELECT failed FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)
+		FROM carlina.source_objects AS file JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
+		WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active' AND NOT EXISTS (
+			SELECT FROM carlina.source_selection_decisions AS decision
+			WHERE decision.source_object_id = file.source_object_id AND decision.policy_id = source.active_policy_id
+			  AND decision.action = 'exclude')`, sourceID, largest, skippedExamples).Scan(
+		&status.Photos, &status.Waiting, &status.Failed, &large.Count, &large.Examples, &before.Waiting, &before.Failed); err != nil {
+		return 0, fmt.Errorf("count the photos of a source: %w", err)
+	}
+	if large.Count > 0 {
+		large.Reason = skippedTooLarge
+		index, _ := skipped.find(large.Reason)
+		skipped = slices.Insert(skipped, index, large)
+	}
+	// If somebody has asked to try the failed photos again since then, this is too old.
+	if _, err := pool.Exec(ctx, `
+		UPDATE carlina.source_bindings SET photos = $2, waiting = $3, failed = $4, skipped = $5
+		WHERE source_binding_id = $1::uuid AND (waiting, failed) = ($6::integer, $7::integer)
+		  AND (photos, waiting, failed, skipped) IS DISTINCT FROM ($2::integer, $3::integer, $4::integer, $5::jsonb)`,
+		sourceID, status.Photos, status.Waiting, status.Failed, skipped, before.Waiting, before.Failed); err != nil {
+		return 0, fmt.Errorf("record the photos of a source: %w", err)
+	}
+	return status.Waiting, nil
 }
 
 // listSkipped adds up what is left out in all folders of a source.
@@ -196,7 +216,8 @@ func (coordinator *Coordinator) RetryFailed(ctx context.Context, session identit
 	return coordinator.changeSource(ctx, session, sourceID, `
 		WITH again AS (
 			UPDATE carlina.source_objects AS file SET failed_etag = NULL, failure = NULL, failed_at = NULL
-			WHERE file.source_binding_id = $1::uuid AND `+failedFile+`
+			FROM carlina.source_bindings AS source
+			WHERE source.source_binding_id = $1::uuid AND file.source_binding_id = $1::uuid AND `+failedFile+` AND `+selectedFile+`
 		)
 		UPDATE carlina.source_bindings SET waiting = waiting + failed, failed = 0 WHERE source_binding_id = $1::uuid`)
 }

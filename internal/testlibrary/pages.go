@@ -33,6 +33,7 @@ func (library *Library) Pages(t testing.TB, call func(ctx context.Context, pool 
 			SET auto_explain.log_min_duration = 0;
 			SET auto_explain.log_analyze = on;
 			SET auto_explain.log_buffers = on;
+			SET auto_explain.log_format = text;
 			SET auto_explain.log_timing = off;
 			SET client_min_messages = log`)
 		return err
@@ -44,6 +45,9 @@ func (library *Library) Pages(t testing.TB, call func(ctx context.Context, pool 
 	defer pool.Close()
 	if err := call(t.Context(), pool); err != nil {
 		t.Fatal(err)
+	}
+	if pages == 0 {
+		t.Fatalf("PostgreSQL did not say how many pages it read:\n%s", all.String())
 	}
 	return pages, all.String()
 }

@@ -445,7 +445,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 				return err
 			}
 		}
-		return nil
+		return materializer.CountPhotos(ctx)
 	}
 	// Here they do not wait for each other.
 	group, groupContext := errgroup.WithContext(ctx)

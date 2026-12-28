@@ -80,9 +80,7 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan source binding: %w", scanErr)
 		}
-		if binding.Yours = binding.createdBy == session.User.ID; !binding.Yours {
-			binding.Status.Skipped = nil
-		}
+		binding.seenBy(session.User.ID)
 		bindings = append(bindings, binding)
 	}
 	if err := rows.Err(); err != nil {
@@ -202,6 +200,7 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 	if err := transaction.Commit(ctx); err != nil {
 		return CreateBindingResult{}, fmt.Errorf("commit local source binding creation: %w", err)
 	}
+	binding.seenBy(session.User.ID)
 	binding.RootLabel = root.Label
 	return CreateBindingResult{Binding: binding, Created: created}, nil
 }
@@ -400,6 +399,7 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 	if err := transaction.Commit(ctx); err != nil {
 		return CreateGrantResult{}, fmt.Errorf("commit source grant creation: %w", err)
 	}
+	grant.seenBy(session.User.ID)
 	return CreateGrantResult{Grant: grant, Created: created}, nil
 }
 
@@ -1579,6 +1579,13 @@ func queryBinding(ctx context.Context, querier interface {
 		return Binding{}, fmt.Errorf("load source binding: %w", err)
 	}
 	return binding, nil
+}
+
+// seenBy leaves out what only the owner of a source may see.
+func (binding *Binding) seenBy(userID string) {
+	if binding.Yours = binding.createdBy == userID; !binding.Yours {
+		binding.Status.Skipped = nil
+	}
 }
 
 func scanBinding(row rowScanner) (Binding, error) {
