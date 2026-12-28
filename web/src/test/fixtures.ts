@@ -70,6 +70,7 @@ export function appRoutes(
     'POST /api/v1/previews/requests': { photos: [] },
     // Nothing is left to offer to whoever runs the gallery.
     [`GET /api/v1/libraries/${library.library_id}/search`]: { enabled: true, paused: false, models: [] },
+    'GET /api/v1/admin/settings/previews/choices': { photos: 5000, ready: 5000, measured: true, free_bytes: 1e12, choices: [] },
     'GET /api/v1/admin/settings/faces': { enabled: true },
     'GET /api/v1/admin/users': { users: [user(1, 'Ada'), user(2, 'Ben')] }
   };

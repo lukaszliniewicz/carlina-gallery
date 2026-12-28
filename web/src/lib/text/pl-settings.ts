@@ -224,8 +224,48 @@ export const polishSettingsTexts: typeof settingsTexts = {
   previewSettings: {
     question: 'Jak galeria ma przygotowywać zdjęcia?',
     help: 'Galeria pokazuje mniejsze kopie, dzięki czemu strony otwierają się szybko. Tworzy je sama i nie zmienia oryginałów.',
+    quality: 'Jak dobrze mają wyglądać',
+    qualities: {
+      compact: { name: 'Mniejsze pliki', help: 'Wyglądają dobrze. W pełnym rozmiarze drobna wełna albo trawa bywa trochę mniej ostra niż w oryginale.' },
+      balanced: { name: 'Złoty środek', help: 'Większość osób nie zauważy różnicy, nawet w pełnym rozmiarze.' },
+      fine: { name: 'Najlepsza jakość', help: 'Dla dużych ekranów i uważnego oka. Pliki są o jakieś 40% większe.' }
+    },
+    format: 'Jaki rodzaj plików',
+    formats: {
+      jpeg: { name: 'JPEG', help: 'Pokaże go każda przeglądarka i każdy program.' },
+      jxl: { name: 'JPEG XL', help: 'Mniejsze pliki tej samej jakości. Edge i przeglądarka w telefonach Samsung jeszcze ich nie pokazują, więc galeria przerabia dla nich każdy obraz, co trwa chwilę dłużej.' }
+    },
     inAdvance: 'Twórz duże podglądy z wyprzedzeniem',
     inAdvanceHelp: 'Każde zdjęcie otworzy się wtedy od razu, kosztem miejsca na dysku. W przeciwnym razie duży podgląd powstaje, gdy ktoś pierwszy raz otworzy zdjęcie.',
+    meaning: {
+      title: (count) => (count === 1 ? 'Dla Twojego zdjęcia' : `Dla Twoich zdjęć (${number(count)})`),
+      space: 'Miejsce na dysku',
+      about: (amount) => `około ${amount}`,
+      difference: (amount, less) => `, o ${amount} ${less ? 'mniej' : 'więcej'} niż teraz`,
+      time: 'Przygotowanie wszystkich',
+      duration: (time) => (time ? `mniej więcej ${time}` : 'niecałe dwie minuty'),
+      opens: 'Otwarcie zdjęcia',
+      opening: (time, first) => (first ? `${time}, za pierwszym razem ${first}` : time),
+      tooLarge: (free) => `Tam, gdzie są podglądy, jest wolne tylko ${free}.`,
+      measured: 'Na podstawie podglądów, które galeria już utworzyła. Czas otwarcia dotyczy łącza 20 Mbit/s.',
+      estimated: 'Szacunek, dopóki galeria nie utworzy trochę podglądów. Czas otwarcia dotyczy łącza 20 Mbit/s.'
+    },
+    compare: {
+      open: 'Porównaj je na zdjęciu',
+      title: 'To samo zdjęcie w każdej jakości',
+      help: 'Widzisz część dużego podglądu w pełnym rozmiarze. Przesuń ją tam, gdzie jest dużo szczegółów, i przełączaj między czterema wersjami.',
+      part: 'Część zdjęcia w pełnym rozmiarze',
+      show: 'Pokaż',
+      names: { original: 'Oryginał', compact: 'Mniejsze pliki', balanced: 'Złoty środek', fine: 'Najlepsza jakość' },
+      another: 'Weź inne zdjęcie',
+      making: 'Tworzenie obrazów…',
+      noPhotos: 'Nie ma tu jeszcze żadnego zdjęcia.',
+      busy: 'Ktoś inny właśnie porównuje. Spróbuj za chwilę.',
+      problem: 'Nie udało się utworzyć obrazów. Spróbuj ponownie.'
+    },
+    saved: 'Zapisano. Nowe podglądy powstają już w ten sposób.',
+    others: (count) => `Podglądy utworzone przy innym wyborze ma jeszcze: ${photos(count)}. Pozostaną bez zmian, dopóki nie zlecisz ich utworzenia od nowa.`,
+    againOthers: 'Utwórz je od nowa',
     waiting: (count) => `Na podgląd czeka jeszcze: ${photos(count)}.`,
     ready: 'Wszystkie podglądy są gotowe.',
     failed: (count) => `Nie udało się odczytać: ${photos(count)}.`,
@@ -259,6 +299,11 @@ export const polishSettingsTexts: typeof settingsTexts = {
 
   importSettings: {
     question: 'Jak mają trafiać tu nowe zdjęcia?',
+    pace: 'Ile z komputera może na to brać',
+    paces: {
+      full: { name: 'Tyle, ile jest', help: (count) => `Pierwszy import skończy się najszybciej. Na tym komputerze naraz: ${photos(count)}.` },
+      background: { name: 'Tylko część', help: (count) => `Dla komputera, który ma też inne zadania. Naraz: ${photos(count)}. Zdjęcia, które ktoś otwiera, i tak mają pierwszeństwo.` }
+    },
     look: 'Szukaj nowych zdjęć',
     lookHelp: 'W folderach z Nextcloud i z tego serwera. Zdjęcia przesłane w przeglądarce pojawiają się od razu.',
     everyMinutes: (minutes) => `co ${many('minutę', 'minuty', 'minut')(minutes)}`,

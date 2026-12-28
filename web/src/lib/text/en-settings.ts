@@ -223,8 +223,49 @@ export const settingsTexts = {
   previewSettings: {
     question: 'How should the gallery prepare your photos?',
     help: 'The gallery shows smaller copies, so that pages open quickly. It makes them by itself and leaves your original files as they are.',
+    quality: 'How good they look',
+    qualities: {
+      compact: { name: 'Smaller files', help: 'They look good. At full size, fine wool or grass can be a little softer than in the original.' },
+      balanced: { name: 'Balanced', help: 'Most people see no difference from the original, not even at full size.' },
+      fine: { name: 'Finest', help: 'For large screens and a close look. The files are about 40% larger.' }
+    } as Record<string, { name: string; help: string }>,
+    format: 'What kind of file',
+    formats: {
+      jpeg: { name: 'JPEG', help: 'Every browser and every program can show it.' },
+      jxl: { name: 'JPEG XL', help: 'Smaller files of the same quality. Edge and the browser on Samsung phones cannot show them yet, so the gallery converts each picture for these, which takes a moment longer.' }
+    } as Record<string, { name: string; help: string }>,
     inAdvance: 'Make the large previews in advance',
     inAdvanceHelp: 'Every photo then opens at once, for the price of more disk space. Without this, the large preview is made when somebody opens the photo for the first time.',
+    /** What a choice costs and brings. The sizes and times come with their units. */
+    meaning: {
+      title: (count: number) => (count === 1 ? 'For your photo' : `For your ${number(count)} photos`),
+      space: 'Disk space',
+      about: (amount: string) => `about ${amount}`,
+      difference: (amount: string, less: boolean) => `, ${amount} ${less ? 'less' : 'more'} than now`,
+      time: 'Making all of them',
+      duration: (time?: string) => (time ? `about ${time}` : 'less than two minutes'),
+      opens: 'Opening a photo',
+      opening: (time: string, first?: string) => (first ? `${time}, the first time ${first}` : time),
+      tooLarge: (free: string) => `Only ${free} are free where the previews are kept.`,
+      measured: 'From the previews that this gallery has made so far. Opening is for a line with 20 Mbit/s.',
+      estimated: 'An estimate, until the gallery has made some previews itself. Opening is for a line with 20 Mbit/s.'
+    },
+    compare: {
+      open: 'Compare them on a photo',
+      title: 'The same photo in every quality',
+      help: 'You see a part of a large preview at full size. Move it to a place with fine details, then switch between the four.',
+      part: 'Part of the photo at full size',
+      show: 'Show',
+      names: { original: 'Original', compact: 'Smaller files', balanced: 'Balanced', fine: 'Finest' } as Record<string, string>,
+      another: 'Take another photo',
+      making: 'Making the pictures…',
+      noPhotos: 'There is no photo here yet.',
+      busy: 'Somebody else is comparing at the moment. Try again shortly.',
+      problem: 'The pictures could not be made. Try again.'
+    },
+    saved: 'Saved. The gallery makes new previews in this way.',
+    others: (count: number) => `${many('One photo has', 'photos have')(count)} previews from another choice. They stay as they are until you have them made again.`,
+    againOthers: 'Make these again',
     waiting: (count: number) => `${many('One photo is', 'photos are')(count)} waiting for previews.`,
     ready: 'All previews are ready.',
     failed: (count: number) => `${many('One photo', 'photos')(count)} could not be read.`,
@@ -258,6 +299,11 @@ export const settingsTexts = {
 
   importSettings: {
     question: 'How should new photos come in?',
+    pace: 'How much of the computer it may take',
+    paces: {
+      full: { name: 'As much as it has', help: (photos: number) => `The first import is over soonest. ${number(photos)} photos at a time on this computer.` },
+      background: { name: 'Only a part of it', help: (photos: number) => `For a computer that has other things to do as well. ${photos === 1 ? 'One photo' : `${number(photos)} photos`} at a time, and photos that somebody opens still come first.` }
+    } as Record<string, { name: string; help: (photos: number) => string }>,
     look: 'Look for new photos',
     lookHelp: 'In the folders of Nextcloud and of this server. Uploads in the browser appear at once.',
     everyMinutes: (minutes: number) => `every ${minutes} minutes`,

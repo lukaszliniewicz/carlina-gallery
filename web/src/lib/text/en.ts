@@ -72,6 +72,13 @@ export const en = {
   /** What makes a new gallery better, offered above the photos one after the other */
   steps: {
     notNow: 'Not now',
+    previews: {
+      title: 'Choose how the previews look',
+      /** How much space and time all of them take, such as "61 GB" and "2 days" */
+      help: (space: string, time?: string) =>
+        `The gallery makes smaller copies of all photos. As it is set now, they take about ${space}${time ? ` and ${time}` : ''}. That can still be changed without making many of them twice.`,
+      go: 'Look at the choices'
+    },
     search: {
       title: 'Find photos by what they show',
       help: 'Write “boat in the evening”, and the gallery finds it without any tags. For that, a model looks at every photo once, on your own server or at a service that you choose.',

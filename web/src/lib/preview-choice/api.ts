@@ -1,0 +1,31 @@
+import { settingsRequest } from '../settings-api';
+
+export const qualities = ['compact', 'balanced', 'fine'] as const;
+export type Quality = (typeof qualities)[number];
+export const formats = ['jpeg', 'jxl'] as const;
+export type Format = (typeof formats)[number];
+
+export type Choice = { format: Format; quality: Quality; large_in_advance: boolean };
+
+/** What a choice means for this gallery on this computer. The first opening is the one for which the preview has to be made. */
+export type Meaning = Choice & { bytes: number; seconds: number; opens_ms: number; first_opens_ms: number };
+
+/** `photos` counts those on their way as well, `ready` those that have their previews. */
+export type Meanings = { photos: number; ready: number; measured: boolean; free_bytes: number; choices: Meaning[] };
+
+export type Samples = {
+  asset_id: string;
+  width: number;
+  height: number;
+  original: { address: string; bytes: number };
+  samples: { quality: Quality; address: string; bytes: number }[];
+};
+
+export const same = (one: Choice, other: Choice) =>
+  one.format === other.format && one.quality === other.quality && one.large_in_advance === other.large_in_advance;
+
+export const getMeanings = () => settingsRequest<Meanings>('previews/choices');
+
+/** The previews of one photo in every quality. `not` names photos that were shown already. */
+export const makeSamples = (csrfToken: string, format: Format, photo: { asset_id?: string; not?: string[] }) =>
+  settingsRequest<Samples>('previews/samples', { method: 'POST', csrfToken, body: { format, ...photo } });

@@ -66,6 +66,12 @@ export const pl: Text = {
 
   steps: {
     notNow: 'Nie teraz',
+    previews: {
+      title: 'Wybierz, jak mają wyglądać podglądy',
+      help: (space, time) =>
+        `Galeria tworzy mniejsze kopie wszystkich zdjęć. Przy obecnym ustawieniu zajmą około ${space}${time ? `, a potrwa to mniej więcej ${time}` : ''}. Teraz można to jeszcze zmienić, nie tworząc wielu z nich dwa razy.`,
+      go: 'Zobacz możliwości'
+    },
     search: {
       title: 'Szukaj po tym, co jest na zdjęciach',
       help: 'Napisz „łódka wieczorem”, a galeria znajdzie takie zdjęcia bez żadnych tagów. Model ogląda w tym celu każde zdjęcie jeden raz, na Twoim serwerze albo w usłudze, którą wybierzesz.',

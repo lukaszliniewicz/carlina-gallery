@@ -280,6 +280,40 @@ test('every page of the settings opens, and the way back leads to the photos', a
   await expect(tiles(page).first()).toBeVisible();
 });
 
+test('compare the qualities of previews on a photo, and choose one', async ({ page }, testInfo) => {
+  // The photos of the invented library have no files, so the gallery is asked for one that has.
+  const pattern = await idOf(tiles(page).first());
+  await page.route('**/previews/samples', (route) => route.continue({ postData: { ...route.request().postDataJSON(), asset_id: pattern } }));
+  await page.goto('/settings/previews');
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: /^For your [\d,]+ photos$/ })).toBeVisible();
+  const space = main.getByText(/^about .+ [KMGT]B/);
+  await main.getByRole('radio', { name: /^JPEG XL/ }).check();
+  await main.getByRole('radio', { name: /^Smaller files/ }).first().check();
+  await expect(space).toHaveText(/ less than now$/);
+
+  await button(page, 'Compare them on a photo').click();
+  const part = page.getByRole('group', { name: 'Part of the photo at full size', exact: true });
+  await expect(part).toBeVisible();
+  await picturesOf(part.locator('img'));
+  expect(await part.locator('img').evaluateAll((images) => new Set(images.map((image) => `${image.naturalWidth}x${image.naturalHeight}`)).size)).toBe(1);
+  await expect(part.locator('img.shown')).toHaveAttribute('alt', 'Original');
+  await main.getByRole('group', { name: 'Show', exact: true }).getByRole('radio', { name: /^Finest/ }).check();
+  await expect(part.locator('img.shown')).toHaveAttribute('alt', 'Finest');
+  await fits(page);
+  await page.screenshot({ path: testInfo.outputPath('compare.png'), fullPage: true });
+
+  await button(page, 'Save').click();
+  await says(page, 'Saved. The gallery makes new previews in this way.');
+  await expect(main.getByText('have previews from another choice.', { exact: false })).toBeVisible();
+  await expect(button(page, 'Make these again')).toBeEnabled();
+
+  await main.getByRole('radio', { name: /^JPEG(?! XL)/ }).check();
+  await main.getByRole('radio', { name: /^Balanced/ }).first().check();
+  await button(page, 'Save').click();
+  await expect(button(page, 'Make all previews again')).toBeEnabled();
+});
+
 test('put photos on a map, and open them there', async ({ page }, testInfo) => {
   // The map server is not a part of this, but the gallery has to let the browser ask it.
   const pieces = [];
