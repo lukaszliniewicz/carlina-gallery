@@ -84,7 +84,7 @@ type shownPhoto struct {
 }
 
 type findInput struct {
-	Selection selection `json:"selection,omitempty" jsonschema:"Which photos, as an object with one condition. Without it, all. {\"all\":[…]}, {\"any\":[…]} and {\"not\":…} combine others: {\"taken\":\"2024\"}, or \"2024-07\", \"2024-07-19\", \"2024-summer\"; {\"taken\":{\"from\":\"2024-07-19\",\"before\":\"2024-08-01\"}}; {\"tag\":\"ID\",\"below\":true}; {\"album\":\"ID\"}; {\"folder\":\"ID\",\"subfolders\":true}; {\"place\":7}; {\"country\":\"PL\"}; {\"located\":true}; {\"camera\":\"X100V\"}; {\"type\":\"raw\"}; {\"favourite\":\"mine\"}; {\"rating\":{\"min\":4}}; {\"words\":\"in names, captions, tags and descriptions\"}; {\"meaning\":\"a dog on a beach\",\"best\":100}; {\"like\":\"ID\",\"best\":50}; {\"photos\":[\"ID\"]}; {\"trashed\":true}. look_up has the IDs."`
+	Selection selection `json:"selection,omitempty" jsonschema:"Which photos, as an object with one condition. Without it, all. {\"all\":[…]}, {\"any\":[…]} and {\"not\":…} combine others: {\"taken\":\"2024\"}, or \"2024-07\", \"2024-07-19\", \"2024-summer\"; {\"taken\":{\"from\":\"2024-07-19\",\"before\":\"2024-08-01\"}}; {\"tag\":\"ID\",\"below\":true}; {\"album\":\"ID\"}; {\"folder\":\"ID\",\"subfolders\":true}; {\"person\":\"ID\"}, or null for faces without a name; {\"place\":7}; {\"country\":\"PL\"}; {\"located\":true}; {\"camera\":\"X100V\"}; {\"type\":\"raw\"}; {\"favourite\":\"mine\"}; {\"rating\":{\"min\":4}}; {\"words\":\"in names, captions, tags and descriptions\"}; {\"meaning\":\"a dog on a beach\",\"best\":100}; {\"like\":\"ID\",\"best\":50}; {\"photos\":[\"ID\"]}; {\"trashed\":true}. look_up has the IDs."`
 	Sort      string    `json:"sort,omitempty" jsonschema:"taken (the default), taken_oldest, added, added_oldest, name, album (by hand) or trashed"`
 	After     string    `json:"after,omitempty" jsonschema:"next, from the page before"`
 	Limit     int       `json:"limit,omitempty" jsonschema:"up to 200, otherwise 50"`
@@ -109,8 +109,8 @@ func findPhotos(visit *visit, input findInput) ([]mcp.Content, error) {
 }
 
 type lookUpInput struct {
-	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person or camera"`
-	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best eight. Without it: up to 200 albums, top folders or places, and the most frequent eight of the others"`
+	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, uploader or camera"`
+	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders or places, and the most frequent ones of the others"`
 	Folder string `json:"folder,omitempty" jsonschema:"ID of a folder, for the folders in it"`
 }
 

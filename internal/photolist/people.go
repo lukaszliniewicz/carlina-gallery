@@ -1,0 +1,144 @@
+package photolist
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
+)
+
+// Face is a face in a photo, with the address of a square cut-out.
+type Face struct {
+	ID      string `json:"id"`
+	Photo   string `json:"photo"`
+	Picture string `json:"picture"`
+}
+
+// Area is a part of a photo as it is shown, in shares of its width and height.
+type Area struct {
+	X      float32 `json:"x"`
+	Y      float32 `json:"y"`
+	Width  float32 `json:"width"`
+	Height float32 `json:"height"`
+}
+
+// FaceSQL are the columns of a Face, from "face" and the "member" that says whose it
+// is. The version in the address changes with the picture.
+const FaceSQL = `face.face_id::text, member.asset_id::text, '/api/v1/faces/' || face.face_id || '/picture?v=' || left(face.sha256, 16)`
+
+// VisiblePersonSQL is the rule for "person" as a member of its library ("membership").
+// Those who may only look see people with a name. Nobody sees a person without seeing a
+// photo of them, see internal/people.
+const VisiblePersonSQL = `(person.name <> '' OR membership.role <> 'viewer')`
+
+// PhotoFace is a face in the details of a photo.
+type PhotoFace struct {
+	Face   Face       `json:"face"`
+	Area   Area       `json:"area"`
+	Person FacePerson `json:"person"`
+}
+
+// FacePerson is whose a face is. The name is empty if nobody has given one.
+type FacePerson struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
+
+// readFaces adds the faces of a photo from left to right. In the trash it has none.
+func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userID string) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT `+FaceSQL+`, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden
+		FROM carlina.person_faces AS member
+		JOIN carlina.faces AS face USING (face_id)
+		JOIN carlina.people AS person USING (person_id)
+		JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
+		WHERE member.asset_id = $1::uuid AND member.origin_id IS NOT NULL AND `+VisiblePersonSQL+`
+		ORDER BY face.x, face.face_id`, details.Photo.ID, userID)
+	var err error
+	details.Faces, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (face PhotoFace, err error) {
+		err = row.Scan(&face.Face.ID, &face.Face.Photo, &face.Face.Picture, &face.Area.X, &face.Area.Y, &face.Area.Width, &face.Area.Height,
+			&face.Person.ID, &face.Person.Name, &face.Person.Hidden)
+		return face, err
+	})
+	return err
+}
+
+// withPerson reads {"person": ID}, or null for the faces that still need a name.
+func withPerson(given fields) (condition, error) {
+	if string(given["person"]) != "null" {
+		return withID(given, "person", (*search).person)
+	}
+	delete(given, "person")
+	return func(ctx context.Context, search *search) (string, error) {
+		libraries, err := search.ids(ctx, `
+			SELECT library_id::text FROM carlina.library_memberships WHERE user_id = $1::uuid AND library_id = ANY($2::uuid[]) AND role <> 'viewer'`,
+			search.userID, search.libraries())
+		return exists("person_faces AS member JOIN carlina.people AS person USING (person_id)",
+			"member.asset_id = photo.asset_id AND person.name = '' AND NOT person.hidden AND person.library_id = ANY("+
+				search.argument(libraries)+"::uuid[])"), err
+	}, nil
+}
+
+func (search *search) person(ctx context.Context, id string) (string, error) {
+	if _, err := search.personName(ctx, id); errors.Is(err, ErrNotFound) {
+		return search.gone("person", id), nil
+	} else if err != nil {
+		return "", err
+	}
+	return exists("person_faces AS member", "member.asset_id = photo.asset_id AND member.person_id = "+search.argument(id)+"::uuid"), nil
+}
+
+// seenFaceSQL is about "person", with the IDs of all origins of whoever asks.
+const seenFaceSQL = `EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.person_id = person.person_id AND member.origin_id = ANY(%s::uuid[]))`
+
+// personName returns the name of somebody, which can be empty, or ErrNotFound if this
+// person does not see them.
+func (search *search) personName(ctx context.Context, id string) (name string, err error) {
+	err = search.transaction.QueryRow(ctx, `
+		SELECT person.name FROM carlina.people AS person
+		JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
+		WHERE person.person_id = $1::uuid AND `+VisiblePersonSQL+` AND `+fmt.Sprintf(seenFaceSQL, "$3"),
+		id, search.userID, search.originIDs(anyOrigin)).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return name, err
+}
+
+// personLabel is the name as suggestions have it.
+func (search *search) personLabel(ctx context.Context, id string) (string, error) {
+	name, err := search.personName(ctx, id)
+	if err != nil || name == "" {
+		return "", err
+	}
+	people, err := search.people(ctx)
+	for _, person := range people {
+		if person.keys[0] == id {
+			name = person.label
+		}
+	}
+	return name, err
+}
+
+// people are those with a name of whom this person sees a photo. Their labels say in
+// which library they are if there are two of the same name.
+func (search *search) people(ctx context.Context) ([]thing, error) {
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT person.person_id::text, person.name, library.name FROM carlina.people AS person JOIN carlina.libraries AS library USING (library_id)
+		WHERE library_id = ANY($1::uuid[]) AND person.name <> '' AND NOT person.hidden AND `+fmt.Sprintf(seenFaceSQL, "$2")+`
+		ORDER BY 2, 1`, search.libraries(), search.originIDs(anyOrigin))
+	var things []thing
+	var libraries []string
+	var id, name, library string
+	_, err := pgx.ForEachRow(rows, []any{&id, &name, &library}, func() error {
+		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"person": id}, keys: []string{id}})
+		libraries = append(libraries, library)
+		return nil
+	})
+	distinguish(things, libraries)
+	return things, err
+}

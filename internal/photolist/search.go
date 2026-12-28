@@ -97,7 +97,7 @@ func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID stri
 		return nil, err
 	}
 	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo"}
-	search.where = search.of(func(origin) bool { return true })
+	search.where = search.of(anyOrigin)
 	if !selection.trash {
 		search.where += " AND photo.trashed_at IS NULL"
 	}
@@ -160,6 +160,8 @@ func (search *search) libraries() []string {
 func (search *search) sources() []string {
 	return search.originIDs(func(origin origin) bool { return origin.ID != origin.LibraryID })
 }
+
+func anyOrigin(origin) bool { return true }
 
 func (search *search) originIDs(wanted func(origin) bool) []string {
 	ids := []string{}

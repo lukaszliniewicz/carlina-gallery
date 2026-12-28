@@ -33,7 +33,8 @@ type Suggestion struct {
 }
 
 const (
-	maximumSuggestions = 8
+	// maximumSuggestions leaves room for one of each kind.
+	maximumSuggestions = 9
 	// maximumTried is how many names are tried of which nobody knows whether this
 	// person sees a photo.
 	maximumTried = 8
@@ -74,7 +75,8 @@ type thing struct {
 var kinds = []kind{
 	{"place", (*search).places, "location.library_id || ' ' || location.place_id", "JOIN carlina.asset_locations AS location USING (revision_id)"},
 	{"tag", (*search).tags, "given.tag_id::text", "JOIN carlina.photo_tags AS given USING (asset_id)"},
-	{"person", (*search).people, "COALESCE(upload.actor_user_id, source_binding.created_by)::text", `
+	{"person", (*search).people, "member.person_id::text", "JOIN carlina.person_faces AS member ON member.asset_id = photo.asset_id AND NOT member.again"},
+	{"uploader", (*search).uploaders, "COALESCE(upload.actor_user_id, source_binding.created_by)::text", `
 		LEFT JOIN carlina.upload_intents AS upload USING (asset_id)
 		LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = photo.origin_id`},
 	{"camera", (*search).cameras, "details.camera_model || E'\n' || COALESCE(details.camera_make, '')", "JOIN carlina.photo_details AS details USING (revision_id)"},
@@ -321,7 +323,7 @@ func (search *search) tags(ctx context.Context) ([]thing, error) {
 	return things, err
 }
 
-func (search *search) people(ctx context.Context) ([]thing, error) {
+func (search *search) uploaders(ctx context.Context) ([]thing, error) {
 	return search.things(ctx, "uploader", `
 		SELECT user_id::text, display_name, FALSE, FALSE FROM carlina.users
 		WHERE user_id IN (SELECT user_id FROM carlina.library_memberships WHERE library_id = ANY($1::uuid[])) ORDER BY 2, 1`, search.libraries())
@@ -364,15 +366,7 @@ func (search *search) folders(ctx context.Context) ([]thing, error) {
 		return nil, err
 	}
 	for _, distinctions := range [][]string{tops, owners, libraries} {
-		same := map[string]int{}
-		for _, thing := range things {
-			same[thing.label]++
-		}
-		for index := range things {
-			if thing := &things[index]; same[thing.label] > 1 && thing.label != distinctions[index] {
-				thing.label += " (" + distinctions[index] + ")"
-			}
-		}
+		distinguish(things, distinctions)
 	}
 	for id := range above {
 		for folder := above[id]; folder != ""; folder = above[folder] {
@@ -380,6 +374,19 @@ func (search *search) folders(ctx context.Context) ([]thing, error) {
 		}
 	}
 	return things, nil
+}
+
+// distinguish adds something to the labels that are there more than once.
+func distinguish(things []thing, by []string) {
+	same := map[string]int{}
+	for _, thing := range things {
+		same[thing.label]++
+	}
+	for index := range things {
+		if thing := &things[index]; same[thing.label] > 1 && thing.label != by[index] {
+			thing.label += " (" + by[index] + ")"
+		}
+	}
 }
 
 func (search *search) cameras(ctx context.Context) ([]thing, error) {
@@ -576,7 +583,7 @@ type Label struct {
 }
 
 // kindOf is the kind that has the names for a condition.
-var kindOf = map[string]string{"place": "place", "country": "place", "tag": "tag", "uploader": "person", "camera": "camera", "taken": "date", "folder": "folder", "album": "album"}
+var kindOf = map[string]string{"place": "place", "country": "place", "tag": "tag", "person": "person", "uploader": "uploader", "camera": "camera", "taken": "date", "folder": "folder", "album": "album"}
 
 // Labels names the conditions of a selection, one for each part of an outer "all",
 // and one for each of the alternatives in it.
@@ -654,6 +661,16 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	named := label.Kind
 	label.Kind = wanted
 	switch {
+	case named == "person":
+		if !isText {
+			return label, nil // no person, but the faces without a name
+		}
+		var err error
+		label.Label, err = search.personLabel(ctx, text)
+		if errors.Is(err, ErrNotFound) {
+			label.Missing, err = true, nil
+		}
+		return label, err
 	case named == "country":
 		country, found := countries()[strings.ToUpper(text)]
 		label.Label, label.Missing = country.name, !found

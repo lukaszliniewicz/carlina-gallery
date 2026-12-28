@@ -35,6 +35,8 @@ type Details struct {
 	Text      *SeenText      `json:"text,omitempty"`
 	Landmarks *SeenLandmarks `json:"landmarks,omitempty"`
 	Tags      []Tag          `json:"tags"`
+	// Faces are those that the gallery has found and that this person may know about.
+	Faces []PhotoFace `json:"faces,omitempty"`
 	// Albums has no smart ones. They come and go by themselves.
 	Albums  []AlbumName `json:"albums"`
 	AddedBy string      `json:"added_by,omitempty"`
@@ -231,6 +233,9 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		details.File.Source, details.File.Folder = folderName(source), &folder
 	}
 	if err := details.readSeen(ctx, transaction); err != nil {
+		return err
+	}
+	if err := details.readFaces(ctx, transaction, userID); err != nil {
 		return err
 	}
 	rows, _ := transaction.Query(ctx, `

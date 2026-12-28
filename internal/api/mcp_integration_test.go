@@ -99,6 +99,7 @@ func TestAProgramWorksWithAGallery(t *testing.T) {
 func TestConditionsFromToolsFindTheirPhotos(t *testing.T) {
 	library := testlibrary.New(t, 2000)
 	library.AddPlaces(t)
+	library.AddFaces(t)
 	handler, key, _ := connectToDatabase(t, library.Pool, t.TempDir(), t.TempDir(), testlibrary.ID("person", 1), testlibrary.ID("session", 1), []identity.Scope{identity.ScopeView})
 	session := connect(t, handler, key)
 	ask := func(tool string, input map[string]any, answer any) {
@@ -115,7 +116,7 @@ func TestConditionsFromToolsFindTheirPhotos(t *testing.T) {
 		ask("sum_up_photos", map[string]any{"selection": condition}, &answer)
 		return answer.Photos
 	}
-	for _, kind := range []string{"tag", "album", "folder", "place", "person", "camera"} {
+	for _, kind := range []string{"tag", "album", "folder", "place", "person", "uploader", "camera"} {
 		var things struct{ Found []thing }
 		ask("look_up", map[string]any{"kind": kind}, &things)
 		if len(things.Found) == 0 {
