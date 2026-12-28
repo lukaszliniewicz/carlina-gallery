@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -170,7 +171,7 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	if _, err = catalogRepository.CompleteInspection(ctx, claimedInspection.CurrentLease(), target, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 		Width: 32, Height: 24, Orientation: 1,
-	}, previews.Finished{}); !errors.Is(err, ErrTargetStale) {
+	}, previews.Finished{}, faces.Finished{}); !errors.Is(err, ErrTargetStale) {
 		t.Fatalf("stale preclaimed inspection completion = %v, want ErrTargetStale", err)
 	}
 	if _, err = jobRepository.Fail(ctx, claimedInspection.CurrentLease(), jobs.Failure{

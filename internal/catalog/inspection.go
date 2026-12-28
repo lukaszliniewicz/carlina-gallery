@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -105,15 +106,15 @@ func resolveTargetSourceFormat(filename, mediaType string) (imageformat.Format, 
 	return descriptor.Format, nil
 }
 
-// CompleteInspection shows a photo that was read: its facts, its place and the
-// pictures that were made on the way, all in one transaction that also ends the
-// job.
+// CompleteInspection shows a photo that was read: its facts, its place, and the
+// previews and faces from on the way, all in one transaction that also ends the job.
 func (repository *Repository) CompleteInspection(
 	ctx context.Context,
 	lease jobs.Lease,
 	target InspectionTarget,
 	inspection media.Inspection,
 	pictures previews.Finished,
+	found faces.Finished,
 ) (jobs.Job, error) {
 	if target.JobID != lease.JobID {
 		return jobs.Job{}, fmt.Errorf("media inspection target does not match the claimed job")
@@ -256,6 +257,9 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, err
 	}
 	if err := previews.PublishNew(ctx, transaction, target.AssetID, pictures); err != nil {
+		return jobs.Job{}, err
+	}
+	if err := faces.PublishNew(ctx, transaction, target.AssetID, found); err != nil {
 		return jobs.Job{}, err
 	}
 	job, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{Result: resultDocument})

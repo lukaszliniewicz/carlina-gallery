@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -130,7 +131,7 @@ func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
 		_, completeErr := repository.CompleteInspection(ctx, inspectionJob.CurrentLease(), target, media.Inspection{
 			Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 			Width: 32, Height: 24, Orientation: 1,
-		}, previews.Finished{})
+		}, previews.Finished{}, faces.Finished{})
 		completion <- completeErr
 	}()
 

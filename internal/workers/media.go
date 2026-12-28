@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -55,6 +56,8 @@ type MediaOptions struct {
 	DeepZoomRenderer       DeepZoomRenderer
 	Previews               *previews.Repository
 	PreviewRenderer        PreviewRenderer
+	Faces                  *faces.Repository
+	FaceFinder             FaceFinder
 	MaximumTileBytes       int64
 	MaximumDecodeBytes     int64
 	MaximumSourcePixels    int64
@@ -222,8 +225,10 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			// The general lanes prefer every non-inspection class. If none is
 			// available they borrow inspection work, keeping ingestion throughput
 			// work-conserving without letting a large priority-1000 inspection
-			// backlog starve the previews that somebody is waiting for.
-			job, found, err := worker.jobs.ClaimExcludingKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
+			// backlog starve the previews that somebody is waiting for. Faces come
+			// after everything else.
+			job, found, err := worker.jobs.ClaimChoice(claimContext, "media",
+				jobs.Choice{NotKinds: []string{mediaInspectionJobKind, faces.JobKind}}, worker.options.WorkerID)
 			if err != nil {
 				return jobs.Job{}, false, fmt.Errorf("claim media job: %w", err)
 			}
@@ -233,6 +238,13 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			job, found, err = worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
 			if err != nil {
 				return jobs.Job{}, false, fmt.Errorf("borrow media inspection job: %w", err)
+			}
+			if found {
+				return job, true, nil
+			}
+			job, found, err = worker.jobs.ClaimKind(claimContext, "media", faces.JobKind, worker.options.WorkerID)
+			if err != nil {
+				return jobs.Job{}, false, fmt.Errorf("claim face job: %w", err)
 			}
 			return job, found, nil
 		},
@@ -424,7 +436,9 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 	case mediaInspectionJobKind:
 		return worker.processInspection(jobContext, job, summary)
 	case previews.JobKind:
-		return worker.processPreview(jobContext, job, summary)
+		return worker.processPictures(jobContext, job, summary, worker.makePreviews)
+	case faces.JobKind:
+		return worker.processPictures(jobContext, job, summary, worker.searchPhoto)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:
@@ -512,10 +526,14 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 		}
 	}()
 	var pictures previews.Finished
+	var found faces.Finished
+	searchFaces := worker.searchesFaces(jobContext)
 	inspectContext, finishInspect := observability.Start(jobContext, observability.MediaInspect)
 	inspection, inspectErr := worker.inspector.Inspect(inspectContext, media.InspectionSource{
-		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat,
-		Then: func(original media.Original) { pictures = worker.makeNewPreviews(jobContext, target, original) },
+		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat, KeepPixels: searchFaces,
+		Then: func(original media.Original) {
+			pictures, found = worker.useNewPhoto(jobContext, target, original, searchFaces)
+		},
 	})
 	finishInspect(observability.OutcomeForError(inspectErr))
 	closeErr := object.Reader.Close()
@@ -540,7 +558,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	}
 
 	publishContext, finishPublish := observability.Start(jobContext, observability.MediaPublish)
-	completed, err := worker.catalog.CompleteInspection(publishContext, lease, target, inspection, pictures)
+	completed, err := worker.catalog.CompleteInspection(publishContext, lease, target, inspection, pictures, found)
 	finishPublish(observability.OutcomeForError(err))
 	if errors.Is(err, jobs.ErrCancellationRequested) {
 		cancelled, cancelErr := worker.jobs.AcknowledgeCancellation(ctx, lease)

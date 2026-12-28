@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -43,7 +45,11 @@ func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
 	if now.After(worker.upkeep.topUp) {
 		worker.upkeep.topUp = now.Add(30 * time.Second)
 		var complete bool
-		complete, topUpErr = worker.options.Previews.TopUp(ctx)
+		if complete, topUpErr = worker.options.Previews.TopUp(ctx); topUpErr == nil && worker.options.Faces != nil {
+			var searched bool
+			searched, topUpErr = worker.options.Faces.TopUp(ctx)
+			complete = complete && searched
+		}
 		if complete {
 			worker.upkeep.topUp = now.Add(10 * time.Minute)
 		}
@@ -89,11 +95,15 @@ func previewOutage(code, message string) error {
 	return &previewFailure{Failure: jobs.Failure{Code: code, Message: message, Retryable: true}, outage: true}
 }
 
-// processPreview makes the previews that one photo still needs.
-func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, summary *MediaSummary) error {
+// processPictures runs a job that needs the picture of one photo: for the previews
+// that are missing, or for its faces.
+func (worker *MediaWorker) processPictures(
+	ctx context.Context, job jobs.Job, summary *MediaSummary,
+	run func(context.Context, jobs.Job) (previews.Work, jobs.Job, error),
+) error {
 	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
 	defer cancel()
-	work, ended, err := worker.makePreviews(jobContext, job)
+	work, ended, err := run(jobContext, job)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = previewOutage(codeWorkerStopped, "media worker stopped before completion")
@@ -108,7 +118,7 @@ func (worker *MediaWorker) processPreview(ctx context.Context, job jobs.Job, sum
 		return nil // Another worker has the job now.
 	}
 	if err != nil {
-		return fmt.Errorf("end preview job: %w", err)
+		return fmt.Errorf("end %s job: %w", job.Kind, err)
 	}
 	if ended.State == jobs.StateSucceeded {
 		summary.Succeeded++
@@ -126,8 +136,14 @@ func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (work
 	}
 	var pictures []previews.Picture
 	if len(work.Sizes) > 0 {
-		var waiting *jobs.Job
-		pictures, waiting, err = worker.renderPreviews(ctx, job.CurrentLease(), work)
+		destination, err := worker.pictureStore(work)
+		if err != nil {
+			return work, ended, err
+		}
+		waiting, err := worker.withOriginal(ctx, job.CurrentLease(), work, func(original media.Original) error {
+			pictures, err = worker.makePictures(ctx, destination, work, original)
+			return err
+		})
 		if err != nil {
 			return work, ended, err
 		}
@@ -141,62 +157,76 @@ func (worker *MediaWorker) makePreviews(ctx context.Context, job jobs.Job) (work
 	return work, ended, err
 }
 
-// renderPreviews writes the files of the missing pictures. The original and the
-// memory are free again when it returns. If the original has to be fetched
-// first, the job is already back in the queue and comes as the second result.
-func (worker *MediaWorker) renderPreviews(
-	ctx context.Context, lease jobs.Lease, work previews.Work,
-) (pictures []previews.Picture, waiting *jobs.Job, err error) {
-	destination, exists := worker.stores[work.BackendKey]
+func (worker *MediaWorker) pictureStore(work previews.Work) (storage.ObjectStore, error) {
+	store, exists := worker.stores[work.BackendKey]
 	if !exists {
-		return nil, nil, previewOutage("media.store_unavailable", "the store for previews is not available on this worker")
+		return nil, previewOutage("media.store_unavailable", "the store for previews is not available on this worker")
 	}
+	return store, nil
+}
+
+// withOriginal hands the original of a photo to use. The original and the memory
+// are free again when it returns. If the original has to be fetched first, the job
+// is already back in the queue and comes as the result.
+func (worker *MediaWorker) withOriginal(
+	ctx context.Context, lease jobs.Lease, work previews.Work, use func(media.Original) error,
+) (waiting *jobs.Job, err error) {
 	if !worker.sourceWithinActiveRuntimeLimits(work.Source.Width, work.Source.Height) {
-		return nil, nil, &previewFailure{Failure: activeRuntimeSourceLimitFailure()}
+		return nil, &previewFailure{Failure: activeRuntimeSourceLimitFailure()}
 	}
 	holdContext, finishHold := observability.Start(ctx, observability.InputHold)
 	input, err := worker.catalog.AcquireRevisionSourceInput(holdContext, lease, work.RevisionID)
 	finishHold(observability.OutcomeForError(err))
 	if err != nil || input.DeferredJob != nil {
-		return nil, input.DeferredJob, err
+		return input.DeferredJob, err
 	}
 	defer releaseMediaSourceInput(&err, worker.catalog, input.Hold)
-	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(work.Source.Format, work.Source.Width, work.Source.Height))
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, &previewFailure{Failure: jobs.Failure{Code: "media.memory_budget", Message: "the photo needs more memory than this worker may use"}}
-	}
-	defer releaseMemory()
 	store, exists := worker.stores[input.BackendKey]
 	if !exists {
-		return nil, nil, previewOutage("media.store_unavailable", "the store of the original is not available on this worker")
+		return nil, previewOutage("media.store_unavailable", "the store of the original is not available on this worker")
 	}
-	original, err := store.Open(ctx, input.ObjectKey, 0, -1)
+	err = worker.withPicture(ctx, store, input.ObjectKey, work.Source, use)
 	if errors.Is(err, storage.ErrObjectNotFound) {
-		return nil, nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the original is missing in its store"}}
+		return nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the original is missing in its store"}}
 	}
-	if err != nil {
-		return nil, nil, previewOutage("media.object_read", "the original could not be read")
-	}
-	defer original.Reader.Close() //nolint:errcheck // Only read.
-
-	source := work.Source
-	source.Reader = original.Reader
-	pictures, err = worker.makePictures(ctx, destination, work, source)
-	return pictures, nil, err
+	return nil, err
 }
 
-// makeNewPreviews makes the previews of a photo while it is read. If that does
-// not work, the photo is shown all the same, and a job tries again. That is also
-// for photos so large that the previews need more memory than reading reserves.
-func (worker *MediaWorker) makeNewPreviews(
-	ctx context.Context, target catalog.InspectionTarget, original media.Original,
-) previews.Finished {
+// withPicture opens a file and hands it to use as soon as there is memory for it.
+func (worker *MediaWorker) withPicture(
+	ctx context.Context, store storage.ObjectStore, key string, picture media.Original, use func(media.Original) error,
+) error {
+	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(picture.Format, picture.Width, picture.Height))
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &previewFailure{Failure: jobs.Failure{Code: "media.memory_budget", Message: "the photo needs more memory than this worker may use"}}
+	}
+	defer releaseMemory()
+	opened, err := store.Open(ctx, key, 0, -1)
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		return err
+	}
+	if err != nil {
+		return previewOutage("media.object_read", "the original could not be read")
+	}
+	defer opened.Reader.Close() //nolint:errcheck // Only read.
+	picture.Reader = opened.Reader
+	return use(picture)
+}
+
+// useNewPhoto makes the previews of a photo while it is read, and searches it for
+// faces. If one of that does not work, the photo is shown all the same, and a job
+// tries again. That is also for photos so large that this needs more memory than
+// reading reserves. The search comes first and leaves a smaller picture for the
+// previews.
+func (worker *MediaWorker) useNewPhoto(
+	ctx context.Context, target catalog.InspectionTarget, original media.Original, searchFaces bool,
+) (made previews.Finished, found faces.Finished) {
 	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil ||
 		media.PreviewMemory(original.Format, original.Width, original.Height) > worker.inspectionMemory() {
-		return previews.Finished{}
+		return made, found
 	}
 	// What has been read still has to be written down, so not all the time is for this.
 	if deadline, limited := ctx.Deadline(); limited {
@@ -207,13 +237,17 @@ func (worker *MediaWorker) makeNewPreviews(
 	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
 	destination, exists := worker.stores[work.BackendKey]
 	if err != nil || !exists {
-		return previews.Finished{}
+		return made, found
 	}
-	pictures, err := worker.makePictures(ctx, destination, work, original)
-	if err != nil {
-		return previews.Finished{}
+	if searchFaces {
+		if seen, err := worker.findFaces(ctx, destination, work, original); err == nil {
+			found = faces.Finished{Searched: true, Work: work, Faces: seen}
+		}
 	}
-	return previews.Finished{Work: work, Pictures: pictures}
+	if pictures, err := worker.makePictures(ctx, destination, work, original); err == nil {
+		made = previews.Finished{Work: work, Pictures: pictures}
+	}
+	return made, found
 }
 
 // makePictures writes the files of the wanted pictures.
@@ -239,17 +273,9 @@ func storePreview(ctx context.Context, store storage.ObjectStore, id string, fil
 	if err != nil {
 		return previews.Picture{}, err
 	}
-	staged, err := store.Stage(ctx, file.Reader, maximumPreviewBytes)
-	if err == nil {
-		if _, err = store.Commit(ctx, staged, key); err != nil {
-			_ = store.Abort(context.WithoutCancel(ctx), staged)
-		}
-	}
-	if ctx.Err() != nil {
-		return previews.Picture{}, ctx.Err()
-	}
+	staged, err := storeFile(ctx, store, key, file.Reader)
 	if err != nil {
-		return previews.Picture{}, previewOutage("media.preview_store", "the preview could not be written to its store")
+		return previews.Picture{}, err
 	}
 	return previews.Picture{
 		ID: id, Size: file.Size, Width: file.Width, Height: file.Height, Bytes: staged.Bytes, SHA256: staged.SHA256,
@@ -257,8 +283,24 @@ func storePreview(ctx context.Context, store storage.ObjectStore, id string, fil
 	}, nil
 }
 
-// endPreviewJob decides what an error means for the job: the photo no longer
-// needs previews, the job waits for better times, or it uses up an attempt.
+func storeFile(ctx context.Context, store storage.ObjectStore, key string, contents io.Reader) (storage.StagedObject, error) {
+	staged, err := store.Stage(ctx, contents, maximumPreviewBytes)
+	if err == nil {
+		if _, err = store.Commit(ctx, staged, key); err != nil {
+			_ = store.Abort(context.WithoutCancel(ctx), staged)
+		}
+	}
+	if ctx.Err() != nil {
+		return storage.StagedObject{}, ctx.Err()
+	}
+	if err != nil {
+		return storage.StagedObject{}, previewOutage("media.preview_store", "the preview could not be written to its store")
+	}
+	return staged, nil
+}
+
+// endPreviewJob decides what an error means for the job: there is nothing to do
+// for the photo any more, the job waits for better times, or it uses up an attempt.
 func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, work previews.Work, cause error) (jobs.Job, error) {
 	if errors.Is(cause, previews.ErrGone) || errors.Is(cause, catalog.ErrSourceAuthorityLost) ||
 		errors.Is(cause, catalog.ErrNotFound) || errors.Is(cause, jobs.ErrCancellationRequested) {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -217,7 +218,7 @@ func TestManagedInspectionLeaseRecoveryPostgreSQL(t *testing.T) {
 			t.Fatalf("retry recovery=%d,%v", n, err)
 		}
 		f.assertStates(t, jobs.StateQueued, "pending_metadata", StateInspecting)
-		if _, err = f.catalog.CompleteInspection(f.ctx, f.claimed.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}); !errors.Is(err, jobs.ErrLeaseLost) {
+		if _, err = f.catalog.CompleteInspection(f.ctx, f.claimed.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}, faces.Finished{}); !errors.Is(err, jobs.ErrLeaseLost) {
 			t.Fatalf("stale completion error=%v", err)
 		}
 
@@ -228,11 +229,11 @@ func TestManagedInspectionLeaseRecoveryPostgreSQL(t *testing.T) {
 		if err != nil || !found || next.ID != f.claimed.ID || next.LeaseToken == f.claimed.LeaseToken {
 			t.Fatalf("fresh claim found=%t matches=%t error=%v", found, next.ID == f.claimed.ID, err)
 		}
-		if _, err = f.catalog.CompleteInspection(f.ctx, next.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}); err != nil {
+		if _, err = f.catalog.CompleteInspection(f.ctx, next.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}, faces.Finished{}); err != nil {
 			t.Fatal(err)
 		}
 		f.assertStates(t, jobs.StateSucceeded, "ready", StateReady)
-		if _, err = f.catalog.CompleteInspection(f.ctx, next.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}); !errors.Is(err, jobs.ErrLeaseLost) {
+		if _, err = f.catalog.CompleteInspection(f.ctx, next.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}, faces.Finished{}); !errors.Is(err, jobs.ErrLeaseLost) {
 			t.Fatalf("duplicate completion error=%v", err)
 		}
 	})
@@ -326,7 +327,7 @@ func TestManagedInspectionLeaseRecoveryPostgreSQL(t *testing.T) {
 		}
 		complete := make(chan error, 1)
 		go func() {
-			_, err := f.catalog.CompleteInspection(f.ctx, f.claimed.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{})
+			_, err := f.catalog.CompleteInspection(f.ctx, f.claimed.CurrentLease(), target, inspectionLeaseResult(), previews.Finished{}, faces.Finished{})
 			complete <- err
 		}()
 		deadline := time.Now().Add(5 * time.Second)

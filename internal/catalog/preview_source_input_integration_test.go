@@ -15,8 +15,8 @@ import (
 )
 
 // previewInputFixture is a photo from a source whose original is not here, with
-// a function that claims the preview job of a photo.
-func previewInputFixture(t *testing.T) (*Repository, *jobs.Repository, *pgxpool.Pool, revisionSourceInputFixture, func(assetID string) jobs.Lease) {
+// a function that claims the job of a photo that needs it.
+func previewInputFixture(t *testing.T, kind, key string) (*Repository, *jobs.Repository, *pgxpool.Pool, revisionSourceInputFixture, func(assetID string) jobs.Lease) {
 	t.Helper()
 	ctx := t.Context()
 	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 8, ConnectTimeout: 5 * time.Second})
@@ -35,7 +35,7 @@ func previewInputFixture(t *testing.T) (*Repository, *jobs.Repository, *pgxpool.
 	fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, "previews")
 	return repository, queue, pool, fixture, func(assetID string) jobs.Lease {
 		t.Helper()
-		queued, err := queue.Enqueue(ctx, jobs.EnqueueRequest{Queue: "media", Kind: "media.preview", IdempotencyKey: "preview:" + assetID})
+		queued, err := queue.Enqueue(ctx, jobs.EnqueueRequest{Queue: "media", Kind: kind, IdempotencyKey: key + assetID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,13 +43,19 @@ func previewInputFixture(t *testing.T) (*Repository, *jobs.Repository, *pgxpool.
 		if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET available_at = now() WHERE job_id = $1`, queued.Job.ID); err != nil {
 			t.Fatal(err)
 		}
-		return claimRevisionSourceInputJobByID(t, ctx, pool, queue, queued.Job.ID, "media", "media.preview", "previews")
+		return claimRevisionSourceInputJobByID(t, ctx, pool, queue, queued.Job.ID, "media", kind, "previews")
 	}
 }
 
-func TestPreviewJobSleepsUntilItsOriginalArrives(t *testing.T) {
+func TestAJobSleepsUntilItsOriginalArrives(t *testing.T) {
+	t.Run("previews", func(t *testing.T) { sleepUntilTheOriginalArrives(t, "media.preview", "preview:") })
+	t.Run("faces", func(t *testing.T) { sleepUntilTheOriginalArrives(t, "media.faces", "faces:") })
+}
+
+func sleepUntilTheOriginalArrives(t *testing.T, kind, key string) {
+	t.Helper()
 	ctx := t.Context()
-	repository, queue, pool, fixture, claim := previewInputFixture(t)
+	repository, queue, pool, fixture, claim := previewInputFixture(t, kind, key)
 
 	other := claim("00000000-0000-4000-8000-000000000000")
 	if _, err := repository.AcquireRevisionSourceInput(ctx, other, fixture.RevisionID); !errors.Is(err, ErrNotFound) {
@@ -81,7 +87,7 @@ func TestPreviewJobSleepsUntilItsOriginalArrives(t *testing.T) {
 
 func TestFailedFetchOfAnOriginalIsTriedAgainLater(t *testing.T) {
 	ctx := t.Context()
-	repository, queue, pool, fixture, claim := previewInputFixture(t)
+	repository, queue, pool, fixture, claim := previewInputFixture(t, "media.preview", "preview:")
 	input, err := repository.AcquireRevisionSourceInput(ctx, claim(fixture.AssetID), fixture.RevisionID)
 	if err != nil || input.DeferredJob == nil {
 		t.Fatalf("AcquireRevisionSourceInput = %+v, %v", input, err)
