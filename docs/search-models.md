@@ -5,8 +5,19 @@ every search text into a list of numbers, and close numbers mean a close match.
 
 An administrator connects one under **AI providers** in the settings. Carlina Gallery
 tests it with a fixed text and two generated pictures, and saves it if it works. It can
-be used at once, without a restart. Connecting a model sends no photos: in the library's
-**Search by meaning** section you choose the model and which photos to process.
+be used at once, without a restart. Connecting a model sends no photos. That begins when
+the owner or a manager of a library switches **Search by meaning** on for it.
+
+From then on, every photo can be found as soon as the model has seen it. New photos follow
+by themselves. The model gets the medium preview, never the original, its name or where it
+was taken.
+
+Only the gallery's own search service, in your own network, needs no more than that. Any other
+model gets nothing until somebody has allowed it for the library: for the photos that were
+uploaded to the gallery, and for each folder. Folders on the server are up to the owner of
+the library, and a Nextcloud is up to the person whose account it is. An approval ends when
+the address or key of the provider changes, or when somebody changes the folder. The library
+then shows that it has to be given again. The text of a search also goes to this model.
 
 ## What can be connected
 
@@ -32,20 +43,31 @@ accepts text only cannot index photos. A picture is sent like this:
 {"input": [{"content": [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}]}]}
 ```
 
+## Another model for search
+
+One model answers the searches of all libraries. The first one that is connected does so
+until an administrator chooses another under **AI providers**. The new model then gets all
+photos, while search goes on with the old one, and takes over when it knows them all. If the
+new model needs an approval, every library with search has to give it first.
+
+The numbers of the old model are kept for a week. Until then, going back takes a moment.
+
 ## What happens later
 
 - **Another name, time limit, key or address** keeps everything that was computed, as
   long as the same model answers. Work in progress for other providers is not affected.
-- **Another key or address** also stops the work in progress for this provider. If the
-  photos stay on this computer, it goes on with the new settings by itself. Otherwise the
-  approval was for the former address or key, so an owner of the library starts it again.
+- **Another key or address** ends the approvals for this provider. The gallery's own search
+  service needs none and goes on by itself, as long as it stays in your network.
 - **A key** is stored encrypted and only ever sent to the address it was entered for.
   With another address you have to enter it again.
 - **Another model behind the same name** gives other numbers. The gallery notices it at
   the next check and stops using the model. Save the provider again to accept the new
-  model, and process the photos again.
-- **Removing a provider** deletes its key. What it has computed stays, and counts again
-  when you connect the same model later.
+  model. It then gets all photos again.
+- **Removing a provider** deletes its key. What the model for search has computed stays,
+  and counts again when you connect the same model later.
+- **A photo that the model cannot process** is tried again later. After five attempts the
+  section of the library counts it as failed and offers to try it at once. If the model was
+  only switched off for a while, the photos follow by themselves within a few hours.
 
 The gallery cannot tell which model a server really runs, only whether it still gives
 the same answers as when it was connected.

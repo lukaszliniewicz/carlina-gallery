@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
@@ -24,6 +25,7 @@ import (
 // numbers, which the test prints with -v. When a query becomes fast, add it.
 func TestPagesThatRequestsRead(t *testing.T) {
 	library := testlibrary.New(t, 142_000)
+	library.AddVectors(t)
 	// Ben sees the first two libraries, with 129,500 photos.
 	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
 	page := make([]string, 60)
@@ -34,13 +36,6 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutations := func(pool *pgxpool.Pool) (*sourcemutation.Repository, error) {
-		queue, err := jobs.New(pool, jobs.Options{})
-		if err != nil {
-			return nil, err
-		}
-		return sourcemutation.NewRepository(pool, queue)
-	}
 	for _, request := range []struct {
 		name  string
 		limit int
@@ -49,7 +44,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		want int
 	}{
 		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			repository, err := mutations(pool)
+			repository, err := sourcemutation.NewRepository(pool, queue(t, pool))
 			if err != nil {
 				return 0, err
 			}
@@ -92,6 +87,42 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			})
 			return len(photos), err
 		}, 60},
+		// These read every vector, which takes 28,400 pages.
+		{"search by meaning", 75000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			results, err := search.NewResultScopeRepository(pool, subject{})
+			if err != nil {
+				return 0, err
+			}
+			result, err := results.CreateResultScope(ctx, search.ResultScopeCreateInput{
+				Actor: search.ResultScopeActor{UserID: user, SessionID: session}, Query: "a garden",
+			})
+			if err != nil {
+				return 0, err
+			}
+			var found int
+			err = library.Pool.QueryRow(ctx, `SELECT count(*) FROM carlina.search_result_scope_items WHERE result_id = $1::uuid`, result.ID).Scan(&found)
+			return found, err
+		}, search.MaximumResults},
+		{"search settings of a library", 70000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			repository, err := search.NewRepository(pool, queue(t, pool))
+			if err != nil {
+				return 0, err
+			}
+			status, err := repository.Library(ctx, user, testlibrary.ID("library", 1))
+			return len(status.Models), err
+		}, 1},
+		{"look for photos without a vector", 45000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			repository, err := search.NewRepository(pool, queue(t, pool))
+			if err != nil {
+				return 0, err
+			}
+			models, err := repository.WorkingModels(ctx)
+			if err != nil || len(models) != 1 {
+				return -1, err
+			}
+			missing, err := repository.Missing(ctx, models[0], 500)
+			return len(missing), err
+		}, 0},
 	} {
 		t.Run(request.name, func(t *testing.T) {
 			found := 0
@@ -108,6 +139,26 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func queue(t *testing.T, pool *pgxpool.Pool) *jobs.Repository {
+	t.Helper()
+	repository, err := jobs.New(pool, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repository
+}
+
+// subject is what the search looks for.
+type subject struct{}
+
+func (subject) EmbedText(_ context.Context, space search.Space, _ string) ([]float32, error) {
+	vector := make([]float32, space.Dimension)
+	for index := range vector {
+		vector[index] = float32(index%7) - 3
+	}
+	return vector, nil
 }
 
 // libraryOf follows the table of sources in library.sql.

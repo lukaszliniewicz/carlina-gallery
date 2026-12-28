@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
 
@@ -55,7 +54,7 @@ func runEmbeddingDoctor(args []string, stdout io.Writer, stderr io.Writer) error
 	defer stop()
 	ctx, cancel := context.WithTimeout(rootContext, *timeout)
 	defer cancel()
-	dependencies, err := openEmbeddingDependencies(ctx, cfg, jobs.Options{})
+	dependencies, err := openEmbeddingDependencies(ctx, cfg)
 	if err != nil {
 		return err
 	}

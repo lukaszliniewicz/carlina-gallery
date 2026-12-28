@@ -6,48 +6,45 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 )
 
 const (
 	defaultExpiredResultScopeCleanupSize = 256
 	maximumExpiredResultScopeCleanupSize = 1_024
-	maximumActiveResultScopesPerSession  = 32
-	resultScopeSerializationBudget       = 2 * time.Second
-	resultScopeCreationBudget            = 30 * time.Second
+	// maximumResultScopesPerSession is how many searches a session can go back to.
+	maximumResultScopesPerSession = 32
+	resultScopeCreationBudget     = 30 * time.Second
 )
 
 // ErrResultScopeUnavailable deliberately conflates unknown, foreign, expired,
-// revoked, and incomplete result scopes. It is safe to map to an ordinary
-// opaque empty/not-found HTTP response.
+// and revoked result scopes. It is safe to map to an ordinary opaque
+// empty/not-found HTTP response.
 var ErrResultScopeUnavailable = errors.New("search result scope is unavailable")
 
-// ResultScopeRepository publishes private frozen semantic frontiers.
+// ResultScopeRepository searches, and keeps the photos that were found. They
+// belong to the session and go with it.
 type ResultScopeRepository struct {
 	pool interface {
 		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	}
-	repository     *Repository
-	embedder       TextEmbedder
-	now            func() time.Time
-	creationBudget time.Duration
+	embedder TextEmbedder
+	now      func() time.Time
 }
 
 func NewResultScopeRepository(pool interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}, repository *Repository, embedder TextEmbedder) (*ResultScopeRepository, error) {
-	if pool == nil || repository == nil || embedder == nil {
+}, embedder TextEmbedder) (*ResultScopeRepository, error) {
+	if pool == nil || embedder == nil {
 		return nil, fmt.Errorf("search result scope repository dependencies are required")
 	}
-	return &ResultScopeRepository{pool: pool, repository: repository, embedder: embedder, now: time.Now, creationBudget: resultScopeCreationBudget}, nil
+	return &ResultScopeRepository{pool: pool, embedder: embedder, now: time.Now}, nil
 }
 
+// CreateResultScope finds the photos that fit a text best.
 func (r *ResultScopeRepository) CreateResultScope(ctx context.Context, input ResultScopeCreateInput) (ResultScope, error) {
 	actor, err := normalizeResultScopeActor(input.Actor)
 	if err != nil {
@@ -57,357 +54,200 @@ func (r *ResultScopeRepository) CreateResultScope(ctx context.Context, input Res
 	if err != nil {
 		return ResultScope{}, ErrInvalidInput
 	}
-	options, err := normalizeResultScopeOptions(input.Options)
-	if err != nil {
+	options, err := normalizeSearchOptions(input.Options)
+	if err != nil || len(options.LibraryIDs) > maximumResultScopeLibraries {
+		return ResultScope{}, ErrInvalidInput
+	}
+	creation, cancel := context.WithTimeout(ctx, resultScopeCreationBudget)
+	defer cancel()
+	for {
+		result, err := r.create(creation, actor, query, options)
+		switch {
+		case err == nil:
+			return result, nil
+		case ctx.Err() != nil:
+			return ResultScope{}, ctx.Err()
+		case creation.Err() != nil:
+			return ResultScope{}, ErrResultScopeUnavailable
+		case !errors.Is(err, ErrProviderConfigChanged):
+			return ResultScope{}, err
+		}
+		// The model changed while the text was on its way. Its vector only fits
+		// the vectors of its own model, so the new one is asked.
+	}
+}
+
+// create asks the model with no transaction open, and then searches.
+func (r *ResultScopeRepository) create(ctx context.Context, actor ResultScopeActor, query string, options SearchOptions) (ResultScope, error) {
+	var space Space
+	if err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		var err error
+		if space, err = searchSpace(ctx, transaction); err != nil {
+			return err
+		}
+		_, err = searchedLibraries(ctx, transaction, space, actor.UserID, options)
+		return err
+	}); err != nil {
 		return ResultScope{}, err
 	}
-	// This opaque nonce is intentionally unrelated to query text. A scope has
-	// no idempotency/replay contract, so a deterministic query hash would only
-	// create an unnecessary offline dictionary oracle in private storage.
+	vector, err := r.embedder.EmbedText(ctx, space, query)
+	if err != nil {
+		return ResultScope{}, fmt.Errorf("embed search result query: %w: %w", ErrEmbeddingUnavailable, err)
+	}
+	defer clearQueryVector(vector)
+
+	var result ResultScope
+	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(transaction pgx.Tx) error {
+		current, err := searchSpace(ctx, transaction)
+		if err != nil {
+			return err
+		}
+		if current.ID != space.ID || current.ProviderConfigDigest != space.ProviderConfigDigest {
+			return ErrProviderConfigChanged
+		}
+		libraries, err := searchedLibraries(ctx, transaction, space, actor.UserID, options)
+		if err != nil {
+			return err
+		}
+		found, err := nearestPhotos(ctx, transaction, space, libraries, vector, MaximumResults)
+		if err != nil {
+			return err
+		}
+		result, err = r.save(ctx, transaction, actor, found)
+		return err
+	})
+	return result, err
+}
+
+// searchedLibraries returns the libraries of the user that can be searched. An
+// external model gets the text of a search only if one of them has allowed it, at
+// the address and with the key that it has now.
+func searchedLibraries(ctx context.Context, transaction pgx.Tx, space Space, userID string, options SearchOptions) ([]string, error) {
+	rows, err := transaction.Query(ctx, `
+		SELECT setting.library_id::text
+		FROM carlina.library_search AS setting
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = setting.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
+		JOIN carlina.users AS actor ON actor.user_id = membership.user_id AND actor.state = 'active'
+		WHERE setting.enabled AND (cardinality($2::text[]) = 0 OR setting.library_id::text = ANY($2::text[]))
+		  AND (NOT $3 OR EXISTS (
+			SELECT FROM carlina.search_approvals AS approval
+			WHERE approval.library_id = setting.library_id AND approval.space_id = $4::uuid AND approval.provider_config_digest = $5))`,
+		userID, options.LibraryIDs, space.External, space.ID, space.ProviderConfigDigest)
+	if err != nil {
+		return nil, fmt.Errorf("list libraries to search: %w", err)
+	}
+	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list libraries to search: %w", err)
+	}
+	if len(libraries) == 0 {
+		return nil, ErrResultScopeUnavailable
+	}
+	return libraries, nil
+}
+
+// foundPhoto is one photo that a search found.
+type foundPhoto struct{ AssetID, RevisionID, LibraryID string }
+
+// nearestPhotos compares the text with all vectors, and then looks at the photos
+// behind the nearest ones only: whether they are in one of the libraries, and may
+// be seen. If too few are left, it goes on with more.
+func nearestPhotos(ctx context.Context, transaction pgx.Tx, space Space, libraries []string, vector []float32, limit int) ([]foundPhoto, error) {
+	normalized, err := normalizeVector(vector, space.Dimension)
+	if err != nil {
+		return nil, err
+	}
+	defer clearQueryVector(normalized)
+	for candidates := 20 * limit; ; candidates *= 30 {
+		var compared int
+		var found []foundPhoto
+		rows, err := transaction.Query(ctx, `
+			WITH nearest AS MATERIALIZED (
+				SELECT revision_id, embedding <=> $3::halfvec AS distance
+				FROM carlina.photo_vectors WHERE space_id = $1::uuid AND embedding IS NOT NULL
+				ORDER BY distance, revision_id LIMIT $4
+			), found AS (
+				SELECT asset.asset_id, asset.current_revision_id, asset.library_id, asset.distance
+				FROM (
+					SELECT asset.asset_id, asset.current_revision_id, asset.library_id, revision.blob_id, nearest.distance
+					FROM nearest
+					JOIN carlina.asset_revisions AS revision ON revision.revision_id = nearest.revision_id AND revision.state = 'ready'
+					JOIN carlina.assets AS asset ON asset.asset_id = revision.asset_id AND asset.current_revision_id = revision.revision_id
+					WHERE asset.state = 'active' AND asset.library_id = ANY($2::uuid[])
+					ORDER BY nearest.distance, asset.asset_id
+				) AS asset
+				WHERE `+visible+` ORDER BY asset.distance, asset.asset_id LIMIT $5
+			)
+			SELECT compared, COALESCE(asset_id::text, ''), COALESCE(current_revision_id::text, ''), COALESCE(library_id::text, '')
+			FROM (SELECT count(*) AS compared FROM nearest) AS size LEFT JOIN found ON true
+			ORDER BY distance, asset_id`, space.ID, libraries, vectorLiteral(normalized), candidates, limit)
+		if err != nil {
+			return nil, fmt.Errorf("search photos: %w", err)
+		}
+		var photo foundPhoto
+		if _, err := pgx.ForEachRow(rows, []any{&compared, &photo.AssetID, &photo.RevisionID, &photo.LibraryID}, func() error {
+			if photo.AssetID != "" {
+				found = append(found, photo)
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("search photos: %w", err)
+		}
+		if len(found) == limit || compared < candidates {
+			return found, nil
+		}
+	}
+}
+
+// save keeps the found photos until the session ends, and forgets the oldest
+// searches of a session that has too many.
+func (r *ResultScopeRepository) save(ctx context.Context, transaction pgx.Tx, actor ResultScopeActor, found []foundPhoto) (ResultScope, error) {
+	// The selector has nothing to do with the text of the search, which is never
+	// stored, not even as a hash that somebody could guess.
 	selector, err := randomResultScopeSelectorDigest()
 	if err != nil {
 		return ResultScope{}, fmt.Errorf("generate search result selector: %w", err)
 	}
-	creationBudget := r.creationBudget
-	if creationBudget <= 0 {
-		creationBudget = resultScopeCreationBudget
-	}
-	creationCtx, cancel := context.WithTimeout(ctx, creationBudget)
-	defer cancel()
-	for {
-		if err := creationCtx.Err(); err != nil {
-			return ResultScope{}, resultScopeCreationContextError(ctx, err)
-		}
-		// Embedding the query deliberately inherits the caller's request
-		// timeout. It is not database serialization contention and must not be
-		// preempted by the short publication retry budget.
-		prepared, prepareErr := r.prepareCandidates(creationCtx, actor.UserID, query, options)
-		if prepareErr != nil {
-			if creationCtx.Err() != nil {
-				return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
-			}
-			return ResultScope{}, prepareErr
-		}
-		result, createErr := r.publishPrepared(creationCtx, actor, selector, options, prepared)
-		prepared.clear()
-		if createErr == nil {
-			return result, nil
-		}
-		if errors.Is(createErr, ErrProviderConfigChanged) {
-			// A provider or binding changed since the query was embedded. Embed
-			// it again: a vector never outlives the provider it came from.
-			if creationCtx.Err() != nil {
-				return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
-			}
-			continue
-		}
-		if creationCtx.Err() != nil {
-			return ResultScope{}, resultScopeCreationContextError(ctx, creationCtx.Err())
-		}
-		return ResultScope{}, createErr
-	}
-}
-
-func resultScopeCreationContextError(caller context.Context, _ error) error {
-	if caller.Err() != nil {
-		return caller.Err()
-	}
-	return ErrResultScopeUnavailable
-}
-
-// publishPrepared confines the small retry budget to serializable PostgreSQL
-// publication. A 40001 repeats only the database work against the already
-// prepared immutable binding/vector set; it never calls an external provider.
-func (r *ResultScopeRepository) publishPrepared(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, prepared preparedSearchCandidates) (ResultScope, error) {
-	publicationCtx, cancel := context.WithTimeout(ctx, resultScopeSerializationBudget)
-	defer cancel()
-	for attempt := 0; ; attempt++ {
-		result, err := r.createOnce(publicationCtx, actor, selector, options, prepared)
-		if err == nil {
-			return result, nil
-		}
-		if errors.Is(err, ErrProviderConfigChanged) {
-			return ResultScope{}, ErrProviderConfigChanged
-		}
-		if !database.IsTransactionConflict(err) {
-			if publicationCtx.Err() != nil {
-				return ResultScope{}, ErrResultScopeUnavailable
-			}
-			return ResultScope{}, err
-		}
-		if err := waitSearchResultScopeRetry(publicationCtx, attempt, selector); err != nil {
-			return ResultScope{}, ErrResultScopeUnavailable
-		}
-	}
-}
-
-func normalizeResultScopeOptions(options SearchOptions) (SearchOptions, error) {
-	options, err := normalizeSearchOptions(options)
-	if err != nil {
-		return SearchOptions{}, err
-	}
-	if len(options.LibraryIDs) > MaximumResultScopeLibraries {
-		return SearchOptions{}, ErrInvalidInput
-	}
-	return options, nil
-}
-
-func (r *ResultScopeRepository) createOnce(ctx context.Context, actor ResultScopeActor, selector string, options SearchOptions, prepared preparedSearchCandidates) (ResultScope, error) {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return ResultScope{}, fmt.Errorf("begin search result scope: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
 	now := r.now().UTC()
-	if _, err := purgeExpiredResultScopes(ctx, tx, now, defaultExpiredResultScopeCleanupSize); err != nil {
-		return ResultScope{}, fmt.Errorf("purge expired search result scopes: %w", err)
-	}
-	var sessionID string
-	if err := tx.QueryRow(ctx, `SELECT session_id::text FROM carlina.sessions WHERE session_id=$1::uuid AND user_id=$2::uuid FOR UPDATE`, actor.SessionID, actor.UserID).Scan(&sessionID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ResultScope{}, ErrResultScopeUnavailable
-		}
-		return ResultScope{}, fmt.Errorf("lock search result session: %w", err)
-	}
-	var active int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM carlina.search_result_scopes WHERE session_id=$1::uuid AND expires_at>$2`, actor.SessionID, now).Scan(&active); err != nil {
-		return ResultScope{}, fmt.Errorf("count active search result scopes: %w", err)
-	}
-	if active >= maximumActiveResultScopesPerSession {
-		return ResultScope{}, ErrResultScopeUnavailable
-	}
-	scopes, err := activeScopesInTransaction(ctx, tx, actor.UserID, options)
-	if err != nil {
-		return ResultScope{}, err
-	}
-	if len(scopes) == 0 {
-		return ResultScope{}, ErrResultScopeUnavailable
-	}
-	libraries := make(map[string]struct{}, len(scopes))
-	for _, candidate := range scopes {
-		libraries[candidate.LibraryID] = struct{}{}
-	}
-	if len(libraries) > MaximumResultScopeLibraries {
-		// An omitted library filter is still bounded. Refuse rather than
-		// publishing a silently truncated authority set.
-		return ResultScope{}, ErrInvalidInput
-	}
-	if !sameActiveScopeSet(prepared.scopes, scopes) {
-		return ResultScope{}, ErrProviderConfigChanged
-	}
 	var scope ResultScope
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO carlina.search_result_scopes(selector_digest,user_id,session_id,created_at,expires_at)
-		SELECT $1,$2::uuid,$3::uuid,$4,LEAST($5, session.idle_expires_at, session.absolute_expires_at)
-		FROM carlina.sessions AS session JOIN carlina.users AS gallery_user ON gallery_user.user_id=session.user_id
-		WHERE session.session_id=$3::uuid AND session.user_id=$2::uuid AND session.revoked_at IS NULL
-		  AND session.idle_expires_at>$4 AND session.absolute_expires_at>$4
-		  AND session.auth_revision=gallery_user.auth_revision AND gallery_user.state='active'
-		RETURNING result_id::text`, selector, actor.UserID, actor.SessionID, now, now.Add(ResultScopeTTL)).Scan(&scope.ID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ResultScope{}, ErrResultScopeUnavailable
-		}
+	err = transaction.QueryRow(ctx, `
+		INSERT INTO carlina.search_result_scopes (selector_digest, user_id, session_id, created_at, expires_at)
+		SELECT $1, session.user_id, session.session_id, $4, session.absolute_expires_at
+		FROM carlina.sessions AS session
+		JOIN carlina.users AS gallery_user ON gallery_user.user_id = session.user_id
+		WHERE session.session_id = $3::uuid AND session.user_id = $2::uuid AND session.revoked_at IS NULL
+		  AND session.idle_expires_at > $4 AND session.absolute_expires_at > $4
+		  AND session.auth_revision = gallery_user.auth_revision AND gallery_user.state = 'active'
+		FOR UPDATE OF session
+		RETURNING result_id::text`, selector, actor.UserID, actor.SessionID, now).Scan(&scope.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ResultScope{}, ErrResultScopeUnavailable
+	}
+	if err != nil {
 		return ResultScope{}, fmt.Errorf("create search result scope: %w", err)
 	}
-
-	for _, binding := range scopes {
-		command, err := tx.Exec(ctx, `
-			INSERT INTO carlina.search_result_scope_bindings(result_id,library_id,run_id,space_id,provider_id,provider_config_digest,space_definition_digest)
-			SELECT $1::uuid, binding.library_id, binding.run_id, binding.space_id, provider.provider_id, provider.config_digest, space.definition_digest
-			FROM carlina.library_embedding_bindings AS binding
-			JOIN carlina.embedding_runs AS run ON run.run_id=binding.run_id AND run.library_id=binding.library_id AND run.space_id=binding.space_id AND run.state IN ('ready','ready_partial')
-			JOIN carlina.embedding_spaces AS space ON space.space_id=binding.space_id AND space.state='active'
-			JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id=space.provider_id AND provider.state='active'
-			JOIN carlina.library_memberships AS membership ON membership.library_id=binding.library_id AND membership.user_id=$2::uuid AND membership.state='active'
-			WHERE binding.library_id=$3::uuid AND binding.run_id=$4::uuid AND binding.space_id=$5::uuid`, scope.ID, actor.UserID, binding.LibraryID, binding.RunID, binding.Space.ID)
-		if err != nil {
-			return ResultScope{}, fmt.Errorf("store search result binding: %w", err)
-		}
-		if command.RowsAffected() != 1 {
-			return ResultScope{}, ErrResultScopeUnavailable
-		}
+	columns := [3][]string{}
+	for _, photo := range found {
+		columns[0] = append(columns[0], photo.AssetID)
+		columns[1] = append(columns[1], photo.RevisionID)
+		columns[2] = append(columns[2], photo.LibraryID)
 	}
-
-	candidates, err := collectPreparedCandidates(ctx, tx, actor.UserID, scopes, prepared.vectors)
-	if err != nil {
-		return ResultScope{}, err
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.search_result_scope_items (result_id, ordinal, asset_id, revision_id, library_id)
+		SELECT $1::uuid, ordinal, asset_id, revision_id, library_id
+		FROM unnest($2::uuid[], $3::uuid[], $4::uuid[]) WITH ORDINALITY AS found (asset_id, revision_id, library_id, ordinal)`,
+		scope.ID, columns[0], columns[1], columns[2]); err != nil {
+		return ResultScope{}, fmt.Errorf("store search result: %w", err)
 	}
-	for ordinal, candidate := range candidates {
-		if _, err := tx.Exec(ctx, `INSERT INTO carlina.search_result_scope_items(result_id,ordinal,asset_id,revision_id,library_id,run_id,space_id) VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid)`, scope.ID, ordinal+1, candidate.AssetID, candidate.RevisionID, candidate.LibraryID, candidate.RunID, candidate.SpaceID); err != nil {
-			return ResultScope{}, fmt.Errorf("store search result candidate: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return ResultScope{}, fmt.Errorf("commit search result scope: %w", err)
+	if _, err := transaction.Exec(ctx, `
+		DELETE FROM carlina.search_result_scopes WHERE result_id IN (
+			SELECT result_id FROM carlina.search_result_scopes WHERE session_id = $1::uuid
+			ORDER BY created_at DESC, result_id OFFSET $2
+			FOR UPDATE SKIP LOCKED)`, actor.SessionID, maximumResultScopesPerSession); err != nil {
+		return ResultScope{}, fmt.Errorf("forget old search results: %w", err)
 	}
 	return scope, nil
-}
-
-type preparedSearchCandidates struct {
-	scopes  []ActiveScope
-	vectors map[string][]float32
-}
-
-func (prepared preparedSearchCandidates) clear() {
-	for _, vector := range prepared.vectors {
-		clearQueryVector(vector)
-	}
-}
-
-// prepareCandidates closes its short read transaction before calling the
-// external provider. Result publication later re-reads and exactly compares
-// active binding identities under the session lock, so a provider
-// or binding change turns into a safe retry rather than holding DB locks while
-// an embedder performs network I/O.
-func (r *ResultScopeRepository) prepareCandidates(ctx context.Context, userID, query string, options SearchOptions) (preparedSearchCandidates, error) {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return preparedSearchCandidates{}, fmt.Errorf("begin search result preparation: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	scopes, err := activeScopesInTransaction(ctx, tx, userID, options)
-	if err != nil {
-		return preparedSearchCandidates{}, err
-	}
-	if len(scopes) == 0 {
-		return preparedSearchCandidates{}, ErrResultScopeUnavailable
-	}
-	libraries := make(map[string]struct{}, len(scopes))
-	for _, scope := range scopes {
-		libraries[scope.LibraryID] = struct{}{}
-	}
-	if len(libraries) > MaximumResultScopeLibraries {
-		return preparedSearchCandidates{}, ErrInvalidInput
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return preparedSearchCandidates{}, fmt.Errorf("commit search result preparation: %w", err)
-	}
-	vectors, err := prepareResultScopeVectors(ctx, scopes, query, r.embedder)
-	if err != nil {
-		return preparedSearchCandidates{}, err
-	}
-	prepared := preparedSearchCandidates{scopes: scopes, vectors: vectors}
-	return prepared, nil
-}
-
-// prepareResultScopeVectors intentionally groups only by the immutable
-// provider configuration and space definition—not by library/run binding—so
-// one request embeds once even when many libraries share the same space.
-func prepareResultScopeVectors(ctx context.Context, scopes []ActiveScope, query string, embedder TextEmbedder) (map[string][]float32, error) {
-	vectors := make(map[string][]float32, len(scopes))
-	for _, scope := range scopes {
-		identity := vectorScopeIdentity(scope)
-		if _, exists := vectors[identity]; exists {
-			continue
-		}
-		vector, err := embedder.EmbedText(ctx, scope.Space, query)
-		if err != nil {
-			for _, existing := range vectors {
-				clearQueryVector(existing)
-			}
-			return nil, fmt.Errorf("embed search result query: %w: %w", ErrEmbeddingUnavailable, err)
-		}
-		vectors[identity] = vector
-	}
-	return vectors, nil
-}
-
-type rankedCandidate struct {
-	result
-	rank int
-}
-
-func collectPreparedCandidates(ctx context.Context, tx pgx.Tx, userID string, scopes []ActiveScope, vectors map[string][]float32) ([]rankedCandidate, error) {
-	all := make([]rankedCandidate, 0, len(scopes)*MaximumResultScopeItems)
-	for _, scope := range scopes {
-		vector := vectors[vectorScopeIdentity(scope)]
-		if vector == nil {
-			return nil, ErrProviderConfigChanged
-		}
-		results, err := searchExactInTransaction(ctx, tx, userID, scope, vector, MaximumResultScopeItems)
-		if err != nil {
-			return nil, err
-		}
-		for rank, found := range results {
-			all = append(all, rankedCandidate{result: found, rank: rank + 1})
-		}
-	}
-	return fuseRankedCandidates(all), nil
-}
-
-func activeScopeIdentity(scope ActiveScope) string {
-	return strings.Join([]string{scope.LibraryID, scope.RunID, scope.Space.ID, scope.Space.ProviderID, scope.Space.ProviderConfigDigest, scope.Space.DefinitionDigest}, "\x00")
-}
-
-func vectorScopeIdentity(scope ActiveScope) string {
-	return scope.Space.ProviderConfigDigest + ":" + scope.Space.DefinitionDigest
-}
-
-func sameActiveScopeSet(prepared, current []ActiveScope) bool {
-	if len(prepared) != len(current) {
-		return false
-	}
-	for index := range prepared {
-		if activeScopeIdentity(prepared[index]) != activeScopeIdentity(current[index]) {
-			return false
-		}
-	}
-	return true
-}
-
-// fuseRankedCandidates implements the versioned rrf-60-v1 contract. A
-// logical asset's contribution is summed across its selected bindings; raw
-// similarity is deliberately never a cross-space tie breaker. A result row
-// still needs one binding FK, so a duplicate's representative is the
-// deterministic lowest (run_id, space_id) tuple. Every input is already
-// current-revision fenced by searchExactInTransaction, hence the chosen
-// representative preserves the exact revision rather than rebinding it.
-func fuseRankedCandidates(candidates []rankedCandidate) []rankedCandidate {
-	type aggregate struct {
-		candidate rankedCandidate
-		score     float64
-	}
-	byAsset := make(map[string]*aggregate, len(candidates))
-	for _, candidate := range candidates {
-		key := candidate.LibraryID + "\x00" + candidate.AssetID
-		entry, exists := byAsset[key]
-		if !exists {
-			entry = &aggregate{candidate: candidate}
-			byAsset[key] = entry
-		} else if candidate.RunID < entry.candidate.RunID ||
-			(candidate.RunID == entry.candidate.RunID && candidate.SpaceID < entry.candidate.SpaceID) {
-			entry.candidate = candidate
-		}
-		entry.score += 1.0 / float64(60+candidate.rank)
-	}
-	result := make([]*aggregate, 0, len(byAsset))
-	for _, entry := range byAsset {
-		result = append(result, entry)
-	}
-	sort.Slice(result, func(left, right int) bool {
-		first, second := result[left], result[right]
-		if first.score != second.score {
-			return first.score > second.score
-		}
-		if first.candidate.LibraryID != second.candidate.LibraryID {
-			return first.candidate.LibraryID < second.candidate.LibraryID
-		}
-		if first.candidate.RunID != second.candidate.RunID {
-			return first.candidate.RunID < second.candidate.RunID
-		}
-		if first.candidate.SpaceID != second.candidate.SpaceID {
-			return first.candidate.SpaceID < second.candidate.SpaceID
-		}
-		return first.candidate.AssetID < second.candidate.AssetID
-	})
-	if len(result) > MaximumResultScopeItems {
-		result = result[:MaximumResultScopeItems]
-	}
-	fused := make([]rankedCandidate, 0, len(result))
-	for _, entry := range result {
-		fused = append(fused, entry.candidate)
-	}
-	return fused
 }
 
 func randomResultScopeSelectorDigest() (string, error) {
@@ -418,6 +258,7 @@ func randomResultScopeSelectorDigest() (string, error) {
 	return hex.EncodeToString(nonce[:]), nil
 }
 
+// CleanupExpiredResultScopes removes the results of sessions that have ended.
 func (r *ResultScopeRepository) CleanupExpiredResultScopes(ctx context.Context, maximum int) (int, error) {
 	if maximum == 0 {
 		maximum = defaultExpiredResultScopeCleanupSize
@@ -427,17 +268,16 @@ func (r *ResultScopeRepository) CleanupExpiredResultScopes(ctx context.Context, 
 	}
 	total := 0
 	for {
-		tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
-		if err != nil {
-			return total, fmt.Errorf("begin search result cleanup: %w", err)
-		}
-		deleted, err := purgeExpiredResultScopes(ctx, tx, r.now().UTC(), maximum)
-		if err != nil {
-			tx.Rollback(ctx)
-			return total, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return total, fmt.Errorf("commit search result cleanup: %w", err)
+		var deleted int
+		if err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(transaction pgx.Tx) error {
+			command, err := transaction.Exec(ctx, `
+				DELETE FROM carlina.search_result_scopes WHERE result_id IN (
+					SELECT result_id FROM carlina.search_result_scopes WHERE expires_at <= $1
+					ORDER BY expires_at, result_id LIMIT $2 FOR UPDATE SKIP LOCKED)`, r.now().UTC(), maximum)
+			deleted = int(command.RowsAffected())
+			return err
+		}); err != nil {
+			return total, fmt.Errorf("clean up search results: %w", err)
 		}
 		total += deleted
 		if deleted < maximum {
@@ -447,14 +287,14 @@ func (r *ResultScopeRepository) CleanupExpiredResultScopes(ctx context.Context, 
 }
 
 // ResolveResultTimelineScopeInTransaction revalidates the opaque scope in the
-// caller's repeatable-read page transaction. Selector/rank/model details stay
-// private; the catalog reader receives only the opaque ID and a cursor digest.
+// caller's repeatable-read page transaction. The catalog reader receives only
+// the opaque ID and a cursor digest, and checks every photo itself.
 func (r *ResultScopeRepository) ResolveResultTimelineScopeInTransaction(ctx context.Context, tx pgx.Tx, actor ResultScopeActor, resultID string) (ResultTimelineScope, error) {
 	actor, err := normalizeResultScopeActor(actor)
-	if err != nil || !uuidPattern.MatchString(strings.ToLower(strings.TrimSpace(resultID))) {
+	resultID = strings.ToLower(strings.TrimSpace(resultID))
+	if err != nil || !uuidPattern.MatchString(resultID) {
 		return ResultTimelineScope{}, ErrResultScopeUnavailable
 	}
-	resultID = strings.ToLower(strings.TrimSpace(resultID))
 	var selector string
 	err = tx.QueryRow(ctx, `
 		SELECT scope.selector_digest
@@ -463,14 +303,8 @@ func (r *ResultScopeRepository) ResolveResultTimelineScopeInTransaction(ctx cont
 		JOIN carlina.users AS gallery_user ON gallery_user.user_id=scope.user_id
 		WHERE scope.result_id=$1::uuid AND scope.user_id=$2::uuid AND scope.session_id=$3::uuid AND scope.expires_at>$4
 		  AND session.revoked_at IS NULL AND session.idle_expires_at>$4 AND session.absolute_expires_at>$4
-		  AND session.auth_revision=gallery_user.auth_revision AND gallery_user.state='active'
-		  AND EXISTS (SELECT 1 FROM carlina.search_result_scope_bindings binding WHERE binding.result_id=scope.result_id)
-		  AND NOT EXISTS (
-			SELECT 1 FROM carlina.search_result_scope_bindings AS binding
-			LEFT JOIN carlina.library_memberships AS membership
-			  ON membership.library_id=binding.library_id AND membership.user_id=scope.user_id AND membership.state='active'
-			WHERE binding.result_id=scope.result_id AND membership.library_id IS NULL
-		  )`, resultID, actor.UserID, actor.SessionID, r.now().UTC()).Scan(&selector)
+		  AND session.auth_revision=gallery_user.auth_revision AND gallery_user.state='active'`,
+		resultID, actor.UserID, actor.SessionID, r.now().UTC()).Scan(&selector)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ResultTimelineScope{}, ErrResultScopeUnavailable
 	}
@@ -480,99 +314,6 @@ func (r *ResultScopeRepository) ResolveResultTimelineScopeInTransaction(ctx cont
 	return ResultTimelineScope{ResultID: resultID, UserID: actor.UserID, SessionID: actor.SessionID, SelectorDigest: selector}, nil
 }
 
-func purgeExpiredResultScopes(ctx context.Context, tx pgx.Tx, now time.Time, maximum int) (int, error) {
-	command, err := tx.Exec(ctx, `WITH expired AS (SELECT result_id FROM carlina.search_result_scopes WHERE expires_at <= $1 ORDER BY expires_at,result_id LIMIT $2 FOR UPDATE SKIP LOCKED) DELETE FROM carlina.search_result_scopes scope USING expired WHERE scope.result_id=expired.result_id`, now, maximum)
-	return int(command.RowsAffected()), err
-}
-
-func waitSearchResultScopeRetry(ctx context.Context, attempt int, digest string) error {
-	delay := 5 * time.Millisecond << min(attempt, 3)
-	if delay > 50*time.Millisecond {
-		delay = 50 * time.Millisecond
-	}
-	delay += time.Duration((int(digest[0])+attempt*17)%11) * time.Millisecond
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func activeScopesInTransaction(ctx context.Context, tx pgx.Tx, userID string, options SearchOptions) ([]ActiveScope, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT binding.library_id::text, binding.run_id::text, space.space_id::text, provider.provider_id::text,
-			provider.provider_key, provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
-			space.model_id, space.model_revision, space.dimension, space.native_dimension, space.normalization, space.distance,
-			space.adapter_contract, space.preprocessing_digest, space.input_recipe_key, space.input_format_key,
-			space.query_instruction, space.document_instruction, space.definition_digest, space.state, provider.state, space.created_at
-		FROM carlina.library_embedding_bindings AS binding
-		JOIN carlina.embedding_runs AS run ON run.run_id=binding.run_id AND run.library_id=binding.library_id AND run.space_id=binding.space_id AND run.state IN ('ready','ready_partial')
-		JOIN carlina.embedding_spaces AS space ON space.space_id=binding.space_id
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id=space.provider_id
-		JOIN carlina.library_memberships AS membership ON membership.library_id=binding.library_id AND membership.user_id=$1::uuid AND membership.state='active'
-		JOIN carlina.users AS actor ON actor.user_id=$1::uuid AND actor.state='active'
-		WHERE (cardinality($2::text[])=0 OR binding.library_id::text=ANY($2::text[]))
-		ORDER BY binding.library_id,binding.run_id,binding.space_id`, userID, options.LibraryIDs)
-	if err != nil {
-		return nil, fmt.Errorf("list active search scope bindings: %w", err)
-	}
-	defer rows.Close()
-	result := make([]ActiveScope, 0)
-	for rows.Next() {
-		var scope ActiveScope
-		if err := rows.Scan(&scope.LibraryID, &scope.RunID, &scope.Space.ID, &scope.Space.ProviderID, &scope.Space.ProviderKey, &scope.Space.ProviderKind, &scope.Space.ProviderConfigDigest, &scope.Space.Key, &scope.Space.Version, &scope.Space.DisplayName, &scope.Space.ModelID, &scope.Space.ModelRevision, &scope.Space.Dimension, &scope.Space.NativeDimension, &scope.Space.Normalization, &scope.Space.Distance, &scope.Space.AdapterContract, &scope.Space.PreprocessingDigest, &scope.Space.InputRecipeKey, &scope.Space.InputFormatKey, &scope.Space.QueryInstruction, &scope.Space.DocumentInstruction, &scope.Space.DefinitionDigest, &scope.Space.State, &scope.ProviderState, &scope.Space.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan active search scope binding: %w", err)
-		}
-		if scope.Space.State != "active" || scope.ProviderState != "active" {
-			return nil, ErrEmbeddingUnavailable
-		}
-		result = append(result, scope)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate active search scope bindings: %w", err)
-	}
-	return result, nil
-}
-
-func searchExactInTransaction(ctx context.Context, tx pgx.Tx, userID string, scope ActiveScope, vector []float32, limit int) ([]result, error) {
-	normalized, err := normalizeVector(vector, scope.Space.Dimension)
-	if err != nil {
-		return nil, err
-	}
-	defer clearQueryVector(normalized)
-	rows, err := tx.Query(ctx, `
-		SELECT embedding.asset_id::text, embedding.revision_id::text
-		FROM carlina.asset_embeddings AS embedding
-		JOIN carlina.embedding_facts AS fact ON fact.fact_id=embedding.fact_id
-		JOIN carlina.library_embedding_bindings AS binding ON binding.library_id=embedding.library_id AND binding.run_id=embedding.run_id AND binding.space_id=embedding.space_id
-		JOIN carlina.embedding_runs AS run ON run.run_id=embedding.run_id AND run.state IN ('ready','ready_partial')
-		JOIN carlina.assets AS asset ON asset.asset_id=embedding.asset_id AND asset.library_id=embedding.library_id AND asset.current_revision_id=embedding.revision_id AND asset.state='active'
-		`+embeddingRevisionJoinSQL+`
-		JOIN carlina.blobs AS current_revision_blob ON current_revision_blob.blob_id=revision.blob_id AND current_revision_blob.library_id=revision.library_id AND current_revision_blob.state='available'
-		JOIN carlina.library_memberships AS membership ON membership.library_id=embedding.library_id AND membership.user_id=$1::uuid AND membership.state='active'
-		JOIN carlina.users AS actor ON actor.user_id=$1::uuid AND actor.state='active'
-		WHERE embedding.library_id=$2::uuid AND embedding.run_id=$3::uuid AND embedding.space_id=$4::uuid
-		  AND `+access.CurrentAssetSourceVisibilitySQL+`
-		ORDER BY fact.embedding <=> $5::vector, embedding.asset_id LIMIT $6`, userID, scope.LibraryID, scope.RunID, scope.Space.ID, vectorLiteral(normalized), limit)
-	if err != nil {
-		return nil, fmt.Errorf("query search result candidate: %w", err)
-	}
-	results := make([]result, 0, limit)
-	row := result{LibraryID: scope.LibraryID, RunID: scope.RunID, SpaceID: scope.Space.ID}
-	if _, err := pgx.ForEachRow(rows, []any{&row.AssetID, &row.RevisionID}, func() error {
-		results = append(results, row)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read search result candidates: %w", err)
-	}
-	return results, nil
-}
-
 func clearQueryVector(vector []float32) {
-	for index := range vector {
-		vector[index] = 0
-	}
+	clear(vector)
 }

@@ -485,3 +485,33 @@ func TestChecksAreSavedAndStartAgainWithTheServer(t *testing.T) {
 		t.Fatalf("a check of an unknown provider: %v", err)
 	}
 }
+
+func TestTheModelForSearchIsAnAdministratorsChoice(t *testing.T) {
+	g := openGallery(t)
+	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model"})
+	first := g.connect(t, server, "model", "").Models[0].SpaceID
+	server.Load(testsupport.EmbeddingModel{Name: "another"})
+	second := g.connect(t, server, "another", "").Models[0].SpaceID
+
+	// The first model that is connected needs no choice.
+	if models, err := g.server.SearchModels(g.ctx); err != nil || models.SpaceID != first || models.NextSpaceID != "" {
+		t.Fatalf("models = %+v, %v", models, err)
+	}
+	if models, err := g.server.ChooseSearchModel(g.ctx, g.admin, second); err != nil || models.SpaceID != first || models.NextSpaceID != second {
+		t.Fatalf("models after a choice = %+v, %v", models, err)
+	}
+	for spaceID, want := range map[string]error{"model": ErrInvalid, "00000000-0000-4000-8000-000000000001": ErrNotFound} {
+		if _, err := g.server.ChooseSearchModel(g.ctx, g.admin, spaceID); !errors.Is(err, want) {
+			t.Errorf("choosing %q: %v, want %v", spaceID, err, want)
+		}
+	}
+	if len(g.providers(t)) != 2 {
+		t.Fatal("the choice changed the providers")
+	}
+	if _, err := g.pool.Exec(g.ctx, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'signed_out'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.server.ChooseSearchModel(g.ctx, g.admin, first); !errors.Is(err, settings.ErrForbidden) {
+		t.Fatalf("choosing after signing out: %v", err)
+	}
+}

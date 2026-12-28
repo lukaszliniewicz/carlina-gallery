@@ -16,6 +16,9 @@
     models: { space_id: string; name: string; dimension: number; state: 'ready' | 'checking' | 'unavailable'; problem: string }[];
   };
 
+  /** The next model takes over from the first one when it knows all photos. The numbers are those of the next one. */
+  type SearchModels = { space_id: string; next_space_id: string; ready: number; waiting: number; failed: number; libraries_to_allow: number };
+
   let { auth, onopenlibraries }: { auth: AuthenticatedSession; onopenlibraries?: () => void } = $props();
 
   let providers = $state<Provider[] | null>(null);
@@ -30,6 +33,8 @@
   let success = $state('');
   let problem = $state('');
   let changes = $state(0);
+  let search = $state<SearchModels | null>(null);
+  let searchModel = $state('');
 
   const problems: Record<string, string> = {
     invalid_provider: 'Check the address: it has to start with https:// or http:// and end after the name or the port.',
@@ -47,14 +52,45 @@
   };
   const states = { ready: 'Ready', checking: 'Being checked', unavailable: 'Not available' };
 
-  onMount(async () => {
+  const models = $derived(
+    (providers ?? []).flatMap((provider) => provider.models.map((entry) => ({ id: entry.space_id, name: provider.name, model: entry.name })))
+  );
+  const nameOfModel = (id: string) => models.find((entry) => entry.id === id)?.name ?? 'The former model';
+
+  onMount(() => {
+    void load();
+    const timer = setInterval(() => {
+      if (search?.next_space_id && !busy && document.visibilityState !== 'hidden') void loadSearch();
+    }, 10_000);
+    return () => clearInterval(timer);
+  });
+
+  async function load() {
     try {
       ({ providers } = await settingsRequest<{ providers: Provider[] }>('ai'));
       adding = providers.length === 0;
     } catch {
       problem = 'The AI providers could not be loaded. Reload the page to try again.';
+      return;
     }
-  });
+    await loadSearch();
+  }
+
+  async function loadSearch() {
+    const before = changes;
+    try {
+      const current = await settingsRequest<SearchModels>('ai/search');
+      if (before === changes) showSearch(current);
+    } catch {
+      // The providers can be changed without it. The next look may succeed.
+    }
+  }
+
+  function showSearch(current: SearchModels) {
+    // A choice that was not saved yet stays.
+    if (!search || searchModel === (search.next_space_id || search.space_id)) searchModel = current.next_space_id || current.space_id;
+    search = current;
+  }
 
   /** Runs one change and shows how it went. */
   async function change(name: string, failure: string, action: () => Promise<string>) {
@@ -65,6 +101,7 @@
     try {
       success = await action();
       changes += 1;
+      void loadSearch();
     } catch (error) {
       problem = settingsProblem(error, problems, failure);
     } finally {
@@ -120,12 +157,22 @@
   }
 
   function remove(provider: Provider) {
-    if (!confirm(`Remove ${provider.name}? What it has computed so far is kept, so you can connect it again later.`)) return;
+    const searches = provider.models.some((entry) => entry.space_id === search?.space_id);
+    if (!confirm(`Remove ${provider.name}? ${searches ? 'Nobody can search by meaning until you connect it again or choose another model.' : 'You can connect it again later.'}`)) return;
     void change('remove', 'The provider could not be removed. Try again.', async () => {
       await send(`/${provider.key}`, 'DELETE');
       providers = (providers ?? []).filter((known) => known.key !== provider.key);
       adding = providers.length === 0;
       return `${provider.name} has been removed.`;
+    });
+  }
+
+  function chooseModel(id: string) {
+    void change('choose', 'The model could not be changed. Try again.', async () => {
+      const current = await settingsRequest<SearchModels>('ai/search', { method: 'PUT', csrfToken: auth.csrf_token, body: { space_id: id } });
+      search = current;
+      searchModel = current.next_space_id || current.space_id;
+      return '';
     });
   }
 
@@ -197,9 +244,41 @@
     </article>
   {/each}
 
+  {#if search && (models.length > 1 || search.next_space_id)}
+    <form class="settings-card settings-form" onsubmit={(event) => { event.preventDefault(); chooseModel(searchModel); }}>
+      <fieldset disabled={busy !== ''}>
+        <legend>Which model should search use?</legend>
+        {#each models as entry (entry.id)}
+          <label class="choice">
+            <input type="radio" name="search-model" value={entry.id} bind:group={searchModel} />
+            <span><strong>{entry.name}</strong><small>{entry.model}{entry.id === search.space_id ? ', in use now' : ''}</small></span>
+          </label>
+        {/each}
+        {#if search.next_space_id}
+          <div class="progress" role="status">
+            <p>
+              {nameOfModel(search.next_space_id)} is looking at the photos: {search.ready.toLocaleString('en-GB')} done, {search.waiting.toLocaleString('en-GB')} to go{search.failed ? `, ${search.failed.toLocaleString('en-GB')} failed` : ''}.
+              Until it knows them all, {nameOfModel(search.space_id)} answers searches.
+            </p>
+            {#if search.libraries_to_allow}
+              <p>
+                {search.libraries_to_allow === 1 ? 'One library has' : `${search.libraries_to_allow.toLocaleString('en-GB')} libraries have`}
+                not allowed it to have photos yet. Until that is done, or search is switched off there, the model does not change.
+              </p>
+            {/if}
+          </div>
+        {/if}
+        <div class="actions">
+          <button class="primary-action" type="submit" disabled={!searchModel || searchModel === (search.next_space_id || search.space_id)}>Change the model</button>
+          {#if search.next_space_id}<button class="secondary-action" type="button" onclick={() => chooseModel(search!.space_id)}>Stay with {nameOfModel(search.space_id)}</button>{/if}
+        </div>
+      </fieldset>
+    </form>
+  {/if}
+
   {#if providers?.length && !adding}
     <div class="settings-form"><div class="actions">
-      {#if onopenlibraries}<button class="primary-action" type="button" onclick={onopenlibraries}>Prepare a library for search</button>{/if}
+      {#if onopenlibraries}<button class="primary-action" type="button" onclick={onopenlibraries}>Switch search on for a library</button>{/if}
       <button class="secondary-action" type="button" onclick={() => (adding = true)}>Connect another provider</button>
     </div></div>
   {/if}
@@ -296,6 +375,20 @@
     list-style: none;
     font-size: 14px;
     line-height: 1.7;
+  }
+
+  .progress {
+    display: grid;
+    gap: 4px;
+    padding: 14px 16px;
+    border-radius: 8px;
+    background: var(--paper-deep);
+  }
+
+  .progress p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
   }
 
   .state {

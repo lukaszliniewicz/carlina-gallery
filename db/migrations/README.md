@@ -39,7 +39,8 @@ Early milestone overview (1–28; migration files are the authoritative full set
     history; a singleton monotonic whole-manifest generation/digest fence;
     non-secret embedding provider profiles; immutable coordinate spaces;
     replaceable revision-pinned library runs; fenced work items; pgvector
-    values; and one atomic active-run binding per library.
+    values; and one atomic active-run binding per library (the runs, their items
+    and bindings were replaced by `carlina.photo_vectors` in 127).
 12. immutable source-selection definitions, binding-scoped activation history,
     and DAV compatibility bindings whose IDs equal their source grants.
 13. generic source-binding authority, scheduling, immutable provenance, and

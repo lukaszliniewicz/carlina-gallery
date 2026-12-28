@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
 
@@ -27,13 +25,16 @@ func NewRepository(pool *pgxpool.Pool, jobRepository *jobs.Repository) (*Reposit
 }
 
 // SaveProviderTx makes a provider that has just passed its test, and the given
-// spaces of it, available for new work. Other spaces of this provider retire
-// and keep their vectors. Other providers are left alone, so their work goes on.
+// spaces of it, available for work. Other spaces of this provider retire. If no
+// connected model answers searches, the first space does from now on.
 func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pgx.Tx,
 	provider ProviderDefinition, spaces []SpaceDefinition,
 ) error {
 	provider, err := normalizeProviderDefinition(provider)
 	if err != nil {
+		return err
+	}
+	if err := lockModelsTx(ctx, transaction); err != nil {
 		return err
 	}
 	// Everything that touches a provider and its spaces locks the provider first.
@@ -98,17 +99,19 @@ func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pg
 	`, providerID, spaceIDs); err != nil {
 		return fmt.Errorf("retire former spaces of embedding provider %q: %w", provider.Key, err)
 	}
-	for _, spaceID := range spaceIDs {
-		if err := retryAutomaticActivationsTx(ctx, transaction, spaceID); err != nil {
-			return err
-		}
+	fallback := ""
+	if len(spaceIDs) != 0 {
+		fallback = spaceIDs[0]
 	}
-	return nil
+	return settleModelsTx(ctx, transaction, providerID, fallback)
 }
 
 // RetireProviderTx stops the use of a provider. Its spaces and vectors stay, so
 // that they count again when somebody connects the same model later.
 func (repository *Repository) RetireProviderTx(ctx context.Context, transaction pgx.Tx, providerKey string) error {
+	if err := lockModelsTx(ctx, transaction); err != nil {
+		return err
+	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.embedding_provider_profiles
 		SET state = 'disabled', updated_at = clock_timestamp()
@@ -124,7 +127,7 @@ func (repository *Repository) RetireProviderTx(ctx context.Context, transaction 
 	`, providerKey); err != nil {
 		return fmt.Errorf("retire spaces of embedding provider %q: %w", providerKey, err)
 	}
-	return nil
+	return settleModelsTx(ctx, transaction, "", "")
 }
 
 // RememberedSpaces lists the spaces that a provider has or ever had, the latest
@@ -256,406 +259,53 @@ func (repository *Repository) RecordSpaceProbe(ctx context.Context,
 	`, providerID, status); err != nil {
 		return fmt.Errorf("aggregate embedding provider probe: %w", err)
 	}
-	if problem == "" {
-		if err := retryAutomaticActivationsTx(ctx, transaction, spaceID); err != nil {
-			return err
-		}
-	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit embedding space probe: %w", err)
 	}
 	return nil
 }
 
-// retryAutomaticActivationsTx closes the startup/provider-outage race where a
-// run becomes ready while its space is fail-closed. It activates only the
-// newest still-authorized auto-activation candidate per library, and never
-// replaces a binding that already points at a newer generation.
-func retryAutomaticActivationsTx(ctx context.Context, transaction pgx.Tx, spaceID string) error {
-	if _, err := transaction.Exec(ctx, `
-		WITH candidate_rows AS MATERIALIZED (
-			SELECT run.library_id, run.run_id, run.space_id, run.created_by, run.generation, run.created_at, run.finished_at
-			FROM carlina.embedding_runs AS run
-			JOIN carlina.users AS actor
-			  ON actor.user_id = run.created_by AND actor.state = 'active'
-			LEFT JOIN carlina.library_memberships AS membership
-			  ON membership.library_id = run.library_id
-			 AND membership.user_id = actor.user_id AND membership.state = 'active'
-			JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-			JOIN carlina.embedding_provider_profiles AS provider
-			  ON provider.provider_id = space.provider_id
-			WHERE run.space_id = $1::uuid
-			  AND run.activate_when_ready AND run.activated_at IS NULL
- AND (run.maintenance_generation IS NULL OR EXISTS (SELECT 1 FROM carlina.embedding_cpu_maintenance maintenance WHERE maintenance.library_id=run.library_id AND maintenance.enabled AND maintenance.generation=run.maintenance_generation AND maintenance.current_run_id=run.run_id))
-			  AND run.state IN ('ready', 'ready_partial')
-			  AND (run.total_items = 0 OR run.succeeded_items > 0)
-			  AND (actor.system_role = 'admin' OR membership.role IN ('owner', 'manager'))
-			  AND space.state = 'active' AND provider.state = 'active'
-			FOR UPDATE OF run
-		), candidates AS (
-			SELECT DISTINCT ON (candidate_rows.library_id)
-				candidate_rows.library_id, candidate_rows.run_id, candidate_rows.space_id,
-				candidate_rows.created_by, candidate_rows.generation, candidate_rows.created_at, candidate_rows.finished_at
-			FROM candidate_rows
-			ORDER BY candidate_rows.library_id, candidate_rows.generation DESC, candidate_rows.run_id
-		), activated AS (
-			INSERT INTO carlina.library_embedding_bindings (
-				library_id, run_id, space_id, activated_by, activation_source
-			)
-			SELECT library_id, run_id, space_id, created_by, 'automatic' FROM candidates
-			ON CONFLICT (library_id) DO UPDATE
-			SET run_id = EXCLUDED.run_id, space_id = EXCLUDED.space_id,
-				activated_by = EXCLUDED.activated_by, activation_source = 'automatic', activated_at = clock_timestamp()
-			WHERE EXISTS (
-				SELECT 1 FROM carlina.embedding_runs AS active_run
-				WHERE active_run.run_id = carlina.library_embedding_bindings.run_id
-				  AND active_run.generation < (
-					SELECT candidate.generation FROM candidates AS candidate
-					WHERE candidate.run_id = EXCLUDED.run_id
-				  )
-			)
-			AND (
-				carlina.library_embedding_bindings.activation_source = 'automatic'
-				OR carlina.library_embedding_bindings.activated_at < (
-					SELECT candidate.created_at FROM candidates AS candidate
-					WHERE candidate.run_id = EXCLUDED.run_id
-				)
-			)
-			RETURNING run_id
-		)
-		UPDATE carlina.embedding_runs AS run
-		SET activated_at = CASE WHEN activated.run_id IS NOT NULL THEN clock_timestamp() ELSE run.activated_at END,
-			activate_when_ready = CASE WHEN activated.run_id IS NULL THEN false ELSE run.activate_when_ready END,
-			updated_at = clock_timestamp()
-		FROM candidate_rows
-		LEFT JOIN activated ON activated.run_id = candidate_rows.run_id
-		WHERE run.run_id = candidate_rows.run_id
-	`, spaceID); err != nil {
-		return fmt.Errorf("retry automatic embedding activation: %w", err)
-	}
-	return nil
-}
-
-func (repository *Repository) ListProviders(ctx context.Context) ([]ProviderProfile, error) {
-	rows, err := repository.pool.Query(ctx, `
-		SELECT provider_id::text, provider_key, kind, display_name, capabilities,
-			state, last_seen_at, last_probe_at, COALESCE(last_probe_status, ''), requires_disclosure
-		FROM carlina.embedding_provider_profiles
-		ORDER BY display_name, provider_key
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("list embedding providers: %w", err)
-	}
-	defer rows.Close()
-	result := make([]ProviderProfile, 0)
-	for rows.Next() {
-		var profile ProviderProfile
-		var lastProbe sql.NullTime
-		if err := rows.Scan(&profile.ID, &profile.Key, &profile.Kind, &profile.DisplayName,
-			&profile.Capabilities, &profile.State, &profile.LastSeenAt, &lastProbe,
-			&profile.LastProbeStatus, &profile.RequiresDisclosure); err != nil {
-			return nil, fmt.Errorf("scan embedding provider: %w", err)
-		}
-		if lastProbe.Valid {
-			value := lastProbe.Time
-			profile.LastProbeAt = &value
-		}
-		result = append(result, profile)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate embedding providers: %w", err)
-	}
-	return result, nil
-}
-
-func (repository *Repository) ListSpaces(ctx context.Context) ([]Space, error) {
-	rows, err := repository.pool.Query(ctx, `
-		SELECT space.space_id::text, provider.provider_id::text, provider.provider_key,
-			provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
-			space.model_id, space.model_revision, space.dimension, space.native_dimension,
-			space.normalization, space.distance, space.adapter_contract,
-			space.preprocessing_digest, space.input_recipe_key, space.input_format_key,
-			space.query_instruction, space.document_instruction, space.definition_digest,
-			space.state, space.created_at
-		FROM carlina.embedding_spaces AS space
-		JOIN carlina.embedding_provider_profiles AS provider
-		  ON provider.provider_id = space.provider_id
-		WHERE provider.state <> 'disabled' AND space.state <> 'retired'
-		ORDER BY space.display_name, space.version DESC, space.space_id
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("list embedding spaces: %w", err)
-	}
-	defer rows.Close()
-	result := make([]Space, 0)
-	for rows.Next() {
-		space, err := scanSpace(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan embedding space: %w", err)
-		}
-		result = append(result, space)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate embedding spaces: %w", err)
-	}
-	return result, nil
-}
-
-func (repository *Repository) CreateRun(ctx context.Context, request CreateRunRequest) (Run, error) {
-	request, err := normalizeCreateRun(request)
-	if err != nil {
-		return Run{}, err
-	}
-	runID, err := database.Retry(ctx, func() (string, error) {
-		return repository.createRunOnce(ctx, request)
-	})
-	if err != nil {
-		return Run{}, err
-	}
-	return repository.GetRun(ctx, request.CreatedBy, runID)
-}
-
-func (repository *Repository) createRunOnce(ctx context.Context, request CreateRunRequest) (string, error) {
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return "", fmt.Errorf("begin embedding run creation: %w", err)
-	}
-	defer rollback(transaction)
-	if err := lockSearchLibraryTx(ctx, transaction, request.LibraryID); err != nil {
-		return "", err
-	}
-	runID, err := repository.createRunTx(ctx, transaction, request, nil)
-	if err != nil {
-		return "", err
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		return "", fmt.Errorf("commit embedding run creation: %w", err)
-	}
-	return runID, nil
-}
-
-// createRunTx is shared by explicit builds and current-generation maintenance.
-// The caller holds installation and library locks before entering this path.
-func (repository *Repository) createRunTx(ctx context.Context, transaction pgx.Tx, request CreateRunRequest, maintenanceGeneration *int64) (string, error) {
-	if err := authorizeLibraryManagement(ctx, transaction, request.CreatedBy, request.LibraryID); err != nil {
-		return "", err
-	}
-	if maintenanceGeneration == nil {
-		if _, err := transaction.Exec(ctx, `SELECT 1 FROM carlina.embedding_cpu_maintenance WHERE library_id=$1::uuid FOR UPDATE`, request.LibraryID); err != nil {
-			return "", err
-		}
-	}
-	var dimension int
-	var requiresDisclosure bool
-	var providerConfigDigest string
-	var providerState, spaceState string
-	if err := transaction.QueryRow(ctx, `
-		SELECT space.dimension, provider.state, space.state, provider.requires_disclosure, provider.config_digest
-		FROM carlina.embedding_spaces AS space
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-		WHERE space.space_id = $1::uuid
-		  AND provider.state <> 'disabled' AND space.state <> 'retired'
-	`, request.SpaceID).Scan(&dimension, &providerState, &spaceState, &requiresDisclosure, &providerConfigDigest); errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	} else if err != nil {
-		return "", fmt.Errorf("read embedding space for run: %w", err)
-	}
-	if providerState != "active" || spaceState != "active" {
-		return "", ErrEmbeddingUnavailable
-	}
-	sourceScopes, err := captureEmbeddingSourcesTx(ctx, transaction, request, requiresDisclosure)
-	if err != nil {
-		return "", err
-	}
-	// Source locks precede the destination lock. Recheck the exact config read
-	// above so a concurrent change of the provider cannot change the approval envelope.
-	var lockedDigest string
-	if err := transaction.QueryRow(ctx, `SELECT provider.config_digest FROM carlina.embedding_spaces space
- JOIN carlina.embedding_provider_profiles provider ON provider.provider_id=space.provider_id
- WHERE space.space_id=$1::uuid FOR SHARE OF provider,space`, request.SpaceID).Scan(&lockedDigest); err != nil {
-		return "", err
-	}
-	if lockedDigest != providerConfigDigest {
-		return "", ErrConflict
-	}
-	var previewsPossible bool
-	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT FROM carlina.libraries AS library
-			JOIN carlina.stores AS store ON store.store_id = library.preview_store_id AND store.state = 'active'
-			WHERE library.library_id = $1::uuid
-		)`, request.LibraryID).Scan(&previewsPossible); err != nil {
-		return "", fmt.Errorf("check the store for previews: %w", err)
-	}
-	if !previewsPossible {
-		return "", ErrConflict
-	}
-	var runID, generationToken string
-	var generation int64
-	if err := transaction.QueryRow(ctx, `
-		INSERT INTO carlina.embedding_runs (
-			library_id, space_id, dimension, generation,
-			activate_when_ready, created_by, processing_scope_version, allow_managed, disclosure_approved, processing_provider_config_digest, maintenance_generation
-		) SELECT $1::uuid, $2::uuid, $3,
-			COALESCE(max(existing.generation), 0) + 1, $4, $5::uuid, 1, $6, $7, $8::character(64), $9
-		FROM carlina.embedding_runs AS existing
-		WHERE existing.library_id = $1::uuid
-		RETURNING run_id::text, generation_token::text, generation
-	`, request.LibraryID, request.SpaceID, dimension, request.ActivateWhenReady, request.CreatedBy, request.AllowManaged, requiresDisclosure && request.ApproveExternalProcessing, providerConfigDigest, maintenanceGeneration).Scan(&runID, &generationToken, &generation); err != nil {
-		return "", fmt.Errorf("create embedding run: %w", err)
-	}
-	if err := insertEmbeddingSourcesTx(ctx, transaction, runID, request.LibraryID, sourceScopes); err != nil {
-		return "", err
-	}
-	payload, _ := json.Marshal(RunPayload{RunID: runID, GenerationToken: generationToken})
-	enqueued, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
-		Queue: Queue, Kind: JobKindBuildRun, Payload: payload, Priority: 10,
-		IdempotencyKey: "embedding.run_build:" + runID + ":" + generationToken + ":start",
-		MaxAttempts:    5,
-	})
-	if err != nil {
-		return "", fmt.Errorf("enqueue embedding run build: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.embedding_runs SET root_job_id = $2::uuid, updated_at = clock_timestamp()
-		WHERE run_id = $1::uuid
-	`, runID, enqueued.Job.ID); err != nil {
-		return "", fmt.Errorf("attach embedding root job: %w", err)
-	}
-	if err := insertAudit(ctx, transaction, request.CreatedBy, request.LibraryID,
-		"embedding.run_created", "embedding_run", runID, request.RequestID,
-		map[string]any{"space_id": request.SpaceID, "generation": generation,
-			"activate_when_ready": request.ActivateWhenReady}); err != nil {
-		return "", err
-	}
-	if maintenanceGeneration == nil {
-		if err := pauseCPUMaintenanceTx(ctx, transaction, request.LibraryID, "manual_control", ""); err != nil {
-			return "", err
-		}
-	}
-	return runID, nil
-}
-
-func (repository *Repository) GetRun(ctx context.Context, userID, runID string) (Run, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(runID) {
-		return Run{}, ErrNotFound
-	}
-	run, err := scanRun(repository.pool.QueryRow(ctx, runSelectSQL+`
-		WHERE run.run_id = $1::uuid AND `+runAccessSQL("$2")+`
-	`, runID, userID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, ErrNotFound
-	}
-	if err != nil {
-		return Run{}, fmt.Errorf("read embedding run: %w", err)
-	}
-	return run, nil
-}
-
-func (repository *Repository) ListRuns(ctx context.Context, userID, libraryID string) ([]Run, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(libraryID) {
-		return nil, ErrInvalidInput
-	}
-	rows, err := repository.pool.Query(ctx, runSelectSQL+`
-		WHERE run.library_id = $1::uuid AND `+runAccessSQL("$2")+`
-		ORDER BY (binding.run_id IS NOT NULL) DESC, run.generation DESC, run.run_id
-		LIMIT 100
-	`, libraryID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list embedding runs: %w", err)
-	}
-	defer rows.Close()
-	result := make([]Run, 0)
-	for rows.Next() {
-		run, err := scanRun(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan embedding run: %w", err)
-		}
-		result = append(result, run)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate embedding runs: %w", err)
-	}
-	return result, nil
-}
-
-const runSelectSQL = `
-SELECT run.run_id::text, run.library_id::text,
-		space.space_id::text, provider.provider_id::text, provider.provider_key,
-		provider.kind, provider.config_digest, space.space_key, space.version, space.display_name,
+// selectSpaces is for scanSpace.
+const selectSpaces = `
+	SELECT space.space_id::text, provider.provider_id::text, provider.provider_key,
+		provider.kind, provider.display_name, provider.config_digest, provider.requires_disclosure, space.space_key, space.version, space.display_name,
 		space.model_id, space.model_revision, space.dimension, space.native_dimension,
 		space.normalization, space.distance, space.adapter_contract,
 		space.preprocessing_digest, space.input_recipe_key, space.input_format_key,
-		space.query_instruction, space.document_instruction,
-		space.definition_digest, space.state, space.created_at,
-		run.generation, run.state, run.activate_when_ready,
-		run.enumeration_complete, run.targets_snapshotted_at,
-		run.total_items, run.succeeded_items, run.reused_items,
-		run.failed_items, run.skipped_items,
-		binding.run_id IS NOT NULL AS active, run.created_by::text,
-		run.created_at, run.updated_at, run.finished_at, run.activated_at,
-		run.purge_requested_at, run.purged_at, run.processing_scope_version, run.allow_managed, run.disclosure_approved
-	FROM carlina.embedding_runs AS run
-	JOIN carlina.embedding_spaces AS space ON space.space_id = run.space_id
-	JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-	LEFT JOIN carlina.library_embedding_bindings AS binding
-	  ON binding.library_id = run.library_id AND binding.run_id = run.run_id
-`
+		space.query_instruction, space.document_instruction, space.definition_digest,
+		CASE WHEN provider.state = 'active' THEN space.state ELSE provider.state END, space.created_at
+	FROM carlina.embedding_spaces AS space
+	JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id`
 
-func runAccessSQL(userArgument string) string {
-	return `EXISTS (
-		SELECT 1 FROM carlina.users AS actor
-		LEFT JOIN carlina.library_memberships AS membership
-		  ON membership.library_id = run.library_id
-		 AND membership.user_id = actor.user_id AND membership.state = 'active'
-		WHERE actor.user_id = ` + userArgument + `::uuid AND actor.state = 'active'
-		  AND (actor.system_role = 'admin' OR membership.user_id IS NOT NULL)
-	)`
+// ListSpaces lists the connected spaces.
+func (repository *Repository) ListSpaces(ctx context.Context) ([]Space, error) {
+	return readSpaces(ctx, repository.pool, `
+		WHERE provider.state <> 'disabled' AND space.state <> 'retired'
+		ORDER BY space.display_name, space.version DESC, space.space_id`)
 }
 
-func scanRun(scanner rowScanner) (Run, error) {
-	var run Run
-	var snapshottedAt, finishedAt, activatedAt, purgeRequestedAt, purgedAt sql.NullTime
-	err := scanner.Scan(
-		&run.ID, &run.LibraryID,
-		&run.Space.ID, &run.Space.ProviderID, &run.Space.ProviderKey,
-		&run.Space.ProviderKind, &run.Space.ProviderConfigDigest,
-		&run.Space.Key, &run.Space.Version,
-		&run.Space.DisplayName, &run.Space.ModelID, &run.Space.ModelRevision,
-		&run.Space.Dimension, &run.Space.NativeDimension, &run.Space.Normalization,
-		&run.Space.Distance, &run.Space.AdapterContract, &run.Space.PreprocessingDigest,
-		&run.Space.InputRecipeKey, &run.Space.InputFormatKey,
-		&run.Space.QueryInstruction, &run.Space.DocumentInstruction,
-		&run.Space.DefinitionDigest, &run.Space.State, &run.Space.CreatedAt,
-		&run.Generation, &run.State, &run.ActivateWhenReady,
-		&run.EnumerationComplete, &snapshottedAt, &run.TotalItems, &run.SucceededItems, &run.ReusedItems,
-		&run.FailedItems, &run.SkippedItems, &run.Active, &run.CreatedBy,
-		&run.CreatedAt, &run.UpdatedAt, &finishedAt, &activatedAt,
-		&purgeRequestedAt, &purgedAt, &run.ProcessingScopeVersion, &run.AllowManaged, &run.DisclosureApproved,
-	)
-	if snapshottedAt.Valid {
-		run.TargetsSnapshottedAt = &snapshottedAt.Time
-	}
-	if finishedAt.Valid {
-		run.FinishedAt = &finishedAt.Time
-	}
-	if activatedAt.Valid {
-		run.ActivatedAt = &activatedAt.Time
-	}
-	if purgeRequestedAt.Valid {
-		run.PurgeRequestedAt = &purgeRequestedAt.Time
-	}
-	if purgedAt.Valid {
-		run.PurgedAt = &purgedAt.Time
-	}
-	return run, err
+type querier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func scanSpace(scanner rowScanner) (Space, error) {
+func readSpaces(ctx context.Context, database querier, condition string, arguments ...any) ([]Space, error) {
+	rows, err := database.Query(ctx, selectSpaces+condition, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("list embedding spaces: %w", err)
+	}
+	spaces, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Space, error) { return scanSpace(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read embedding spaces: %w", err)
+	}
+	return spaces, nil
+}
+
+func scanSpace(row pgx.Row) (Space, error) {
 	var space Space
-	err := scanner.Scan(
+	err := row.Scan(
 		&space.ID, &space.ProviderID, &space.ProviderKey, &space.ProviderKind,
-		&space.ProviderConfigDigest,
+		&space.ProviderName, &space.ProviderConfigDigest, &space.External,
 		&space.Key, &space.Version, &space.DisplayName, &space.ModelID,
 		&space.ModelRevision, &space.Dimension, &space.NativeDimension,
 		&space.Normalization, &space.Distance, &space.AdapterContract,
@@ -708,10 +358,6 @@ func insertAudit(ctx context.Context, transaction pgx.Tx, actorID, libraryID, ev
 		return fmt.Errorf("record embedding audit event: %w", err)
 	}
 	return nil
-}
-
-type rowScanner interface {
-	Scan(...any) error
 }
 
 func rollback(transaction pgx.Tx) {

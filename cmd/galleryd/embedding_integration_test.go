@@ -20,7 +20,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/app"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -49,7 +48,7 @@ func TestARunningGalleryUsesAProviderThatAnotherProcessConnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dependencies, err := openEmbeddingDependencies(ctx, cfg, jobs.Options{})
+	dependencies, err := openEmbeddingDependencies(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +116,7 @@ func TestARunningGalleryUsesAProviderThatAnotherProcessConnects(t *testing.T) {
 	}
 	var summary workers.EmbeddingSummary
 	if err := json.Unmarshal(output.Bytes(), &summary); err != nil || summary != (workers.EmbeddingSummary{}) {
-		t.Fatalf("worker without jobs = %s, %v", output.String(), err)
+		t.Fatalf("worker without photos = %s, %v", output.String(), err)
 	}
 }
 

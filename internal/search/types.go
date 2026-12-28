@@ -7,48 +7,33 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
-
-	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 const (
-	Queue                       = "embedding"
-	JobKindBuildRun             = "embedding.run_build"
-	JobKindEmbedAsset           = "embedding.asset"
-	JobKindPurgeRun             = "embedding.purge"
-	DefaultExpansionLimit       = 250
-	ResultScopeTTL              = 5 * time.Minute
-	MaximumResultScopeItems     = 200
-	MaximumResultScopeLibraries = 64
+	// MaximumResults is how many photos one search returns.
+	MaximumResults              = 200
+	maximumResultScopeLibraries = 64
 )
 
 var (
-	ErrInvalidInput       = errors.New("semantic-search input is invalid")
-	ErrNotFound           = errors.New("semantic-search record was not found")
-	ErrForbidden          = errors.New("semantic-search operation is forbidden")
-	ErrConflict           = errors.New("semantic-search state conflicts with the request")
-	ErrRunNotReady        = errors.New("embedding run is not ready")
-	ErrRunFenced          = errors.New("embedding run generation is no longer current")
-	ErrEmbeddingTargetOld = errors.New("embedding target revision is no longer current")
-	// ErrSourceAuthorityLost means the asset's current source-backed authority
-	// is no longer live. It is a neutral work fence, rather than a provider or
-	// input failure: callers must discard any bytes/vector and skip the item.
-	ErrSourceAuthorityLost = errors.New("embedding asset source authority is no longer live")
-	// ErrPictureMissing means that the photo has no medium preview yet. It has
-	// been asked for, and the job waits until it is there.
-	ErrPictureMissing = errors.New("the preview of the photo is not ready")
-	// ErrPictureFailed means that the preview of the photo cannot be made.
-	ErrPictureFailed         = errors.New("the preview of the photo could not be made")
-	ErrEmbeddingUnavailable  = errors.New("one or more selected embedding spaces are unavailable")
-	ErrEmbeddingRetired      = errors.New("embedding provider or space is no longer configured")
-	ErrProviderConfigChanged = errors.New("embedding provider configuration changed during work")
+	ErrInvalidInput = errors.New("semantic-search input is invalid")
+	ErrNotFound     = errors.New("semantic-search record was not found")
+	ErrForbidden    = errors.New("semantic-search operation is forbidden")
+	ErrConflict     = errors.New("semantic-search state conflicts with the request")
+	// ErrNotPermitted means that the model may not get the photo, or not any
+	// more. That is nobody's failure: the picture or the vector is dropped.
+	ErrNotPermitted = errors.New("the model may not get this photo")
+	// ErrProviderConfigChanged means that the model is no longer in use, or that
+	// its provider has another address or key than when the work began.
+	ErrProviderConfigChanged = errors.New("the model or its provider has changed")
+	ErrEmbeddingUnavailable  = errors.New("the search model is unavailable")
 
 	identifierPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -96,45 +81,36 @@ type SpaceDefinition struct {
 	DefinitionDigest    string
 }
 
-type ProviderProfile struct {
-	RequiresDisclosure bool            `json:"requires_disclosure"`
-	ID                 string          `json:"id"`
-	Key                string          `json:"key"`
-	Kind               ProviderKind    `json:"kind"`
-	DisplayName        string          `json:"display_name"`
-	Capabilities       json.RawMessage `json:"capabilities"`
-	State              string          `json:"state"`
-	LastSeenAt         time.Time       `json:"last_seen_at"`
-	LastProbeAt        *time.Time      `json:"last_probe_at,omitempty"`
-	LastProbeStatus    string          `json:"last_probe_status,omitempty"`
-}
-
+// Space is a model of a connected provider. Vectors of one space can be
+// compared with each other.
 type Space struct {
-	ID           string       `json:"id"`
-	ProviderID   string       `json:"provider_id"`
-	ProviderKey  string       `json:"provider_key"`
-	ProviderKind ProviderKind `json:"provider_kind"`
-	// ProviderConfigDigest is an internal generation fence. It is never exposed
-	// through API, doctor, or durable job payloads.
-	ProviderConfigDigest string    `json:"-"`
-	Key                  string    `json:"key"`
-	Version              int       `json:"version"`
-	DisplayName          string    `json:"display_name"`
-	ModelID              string    `json:"model_id"`
-	ModelRevision        string    `json:"model_revision"`
-	Dimension            int       `json:"dimension"`
-	NativeDimension      int       `json:"native_dimension"`
-	Normalization        string    `json:"normalization"`
-	Distance             string    `json:"distance"`
-	AdapterContract      string    `json:"adapter_contract"`
-	PreprocessingDigest  string    `json:"preprocessing_digest"`
-	InputRecipeKey       string    `json:"input_recipe_key"`
-	InputFormatKey       string    `json:"input_format_key"`
-	QueryInstruction     string    `json:"query_instruction,omitempty"`
-	DocumentInstruction  string    `json:"document_instruction,omitempty"`
-	DefinitionDigest     string    `json:"definition_digest"`
-	State                string    `json:"state"`
-	CreatedAt            time.Time `json:"created_at"`
+	ID           string
+	ProviderID   string
+	ProviderKey  string
+	ProviderKind ProviderKind
+	ProviderName string
+	// ProviderConfigDigest changes with the address and the key of the provider.
+	ProviderConfigDigest string
+	// External means that pictures may leave the house. A library has to allow it.
+	External            bool
+	Key                 string
+	Version             int
+	DisplayName         string
+	ModelID             string
+	ModelRevision       string
+	Dimension           int
+	NativeDimension     int
+	Normalization       string
+	Distance            string
+	AdapterContract     string
+	PreprocessingDigest string
+	InputRecipeKey      string
+	InputFormatKey      string
+	QueryInstruction    string
+	DocumentInstruction string
+	DefinitionDigest    string
+	State               string
+	CreatedAt           time.Time
 }
 
 // RememberedSpace is a space that is or was connected.
@@ -154,94 +130,6 @@ type CheckedSpace struct {
 	Works       bool
 	Checked     bool // false until the first check after a start
 	Problem     string
-}
-
-type RunState string
-
-const (
-	RunBuilding     RunState = "building"
-	RunReady        RunState = "ready"
-	RunReadyPartial RunState = "ready_partial"
-	RunFailed       RunState = "failed"
-	RunCancelled    RunState = "cancelled"
-	RunPurging      RunState = "purging"
-	RunPurged       RunState = "purged"
-)
-
-type Run struct {
-	ProcessingScopeVersion int        `json:"processing_scope_version"`
-	AllowManaged           bool       `json:"allow_managed"`
-	DisclosureApproved     bool       `json:"disclosure_approved"`
-	ID                     string     `json:"id"`
-	LibraryID              string     `json:"library_id"`
-	Space                  Space      `json:"space"`
-	Generation             int64      `json:"generation"`
-	State                  RunState   `json:"state"`
-	ActivateWhenReady      bool       `json:"activate_when_ready"`
-	EnumerationComplete    bool       `json:"enumeration_complete"`
-	TargetsSnapshottedAt   *time.Time `json:"targets_snapshotted_at,omitempty"`
-	TotalItems             int        `json:"total_items"`
-	SucceededItems         int        `json:"succeeded_items"`
-	ReusedItems            int        `json:"reused_items"`
-	FailedItems            int        `json:"failed_items"`
-	SkippedItems           int        `json:"skipped_items"`
-	Active                 bool       `json:"active"`
-	CreatedBy              string     `json:"created_by"`
-	CreatedAt              time.Time  `json:"created_at"`
-	UpdatedAt              time.Time  `json:"updated_at"`
-	FinishedAt             *time.Time `json:"finished_at,omitempty"`
-	ActivatedAt            *time.Time `json:"activated_at,omitempty"`
-	PurgeRequestedAt       *time.Time `json:"purge_requested_at,omitempty"`
-	PurgedAt               *time.Time `json:"purged_at,omitempty"`
-}
-
-type CreateRunRequest struct {
-	AllowManaged              bool
-	SourceBindingIDs          []string
-	ApproveExternalProcessing bool
-	LibraryID                 string
-	SpaceID                   string
-	CreatedBy                 string
-	ActivateWhenReady         bool
-	RequestID                 string
-}
-
-type RunPayload struct {
-	RunID           string `json:"run_id"`
-	GenerationToken string `json:"generation_token"`
-}
-
-type AssetPayload struct {
-	RunID           string `json:"run_id"`
-	GenerationToken string `json:"generation_token"`
-	AssetID         string `json:"asset_id"`
-	RevisionID      string `json:"revision_id"`
-}
-
-func (payload AssetPayload) run() RunPayload {
-	return RunPayload{RunID: payload.RunID, GenerationToken: payload.GenerationToken}
-}
-
-// EmbeddingInput is the medium preview of a photo and the model that turns it
-// into a vector.
-type EmbeddingInput struct {
-	Picture previews.File
-	Space   Space
-}
-
-type ExpansionResult struct {
-	RunID               string `json:"run_id"`
-	CreatedItems        int    `json:"created_items"`
-	ReusedItems         int    `json:"reused_items"`
-	EnumerationComplete bool   `json:"enumeration_complete"`
-	ContinuationJobID   string `json:"continuation_job_id,omitempty"`
-}
-
-type ActiveScope struct {
-	LibraryID     string `json:"library_id"`
-	RunID         string `json:"run_id"`
-	Space         Space  `json:"space"`
-	ProviderState string `json:"-"`
 }
 
 // SearchOptions restricts a search. Without library IDs it covers every library
@@ -284,6 +172,12 @@ type ResultScopeService interface {
 	CleanupExpiredResultScopes(context.Context, int) (int, error)
 }
 
+// TextEmbedder turns a query into a vector of the given space. It refuses when
+// the provider of the space has changed since the space was read.
+type TextEmbedder interface {
+	EmbedText(context.Context, Space, string) ([]float32, error)
+}
+
 func normalizeResultScopeActor(actor ResultScopeActor) (ResultScopeActor, error) {
 	actor.UserID = strings.ToLower(strings.TrimSpace(actor.UserID))
 	actor.SessionID = strings.ToLower(strings.TrimSpace(actor.SessionID))
@@ -302,15 +196,6 @@ func normalizeResultScopeQuery(query string) (string, error) {
 		return "", ErrInvalidInput
 	}
 	return query, nil
-}
-
-// result is one photo that a search found in one index.
-type result struct {
-	AssetID    string
-	RevisionID string
-	LibraryID  string
-	RunID      string
-	SpaceID    string
 }
 
 func normalizeProviderDefinition(value ProviderDefinition) (ProviderDefinition, error) {
@@ -363,35 +248,6 @@ func normalizeSpaceDefinition(value SpaceDefinition) (SpaceDefinition, error) {
 	return value, nil
 }
 
-func normalizeCreateRun(value CreateRunRequest) (CreateRunRequest, error) {
-	value.LibraryID = strings.ToLower(strings.TrimSpace(value.LibraryID))
-	value.SpaceID = strings.ToLower(strings.TrimSpace(value.SpaceID))
-	value.CreatedBy = strings.ToLower(strings.TrimSpace(value.CreatedBy))
-	value.RequestID = strings.TrimSpace(value.RequestID)
-	if !uuidPattern.MatchString(value.LibraryID) || !uuidPattern.MatchString(value.SpaceID) || !uuidPattern.MatchString(value.CreatedBy) || len(value.RequestID) > 128 {
-		return CreateRunRequest{}, ErrInvalidInput
-	}
-
-	if len(value.SourceBindingIDs) > 256 {
-		return CreateRunRequest{}, ErrInvalidInput
-	}
-	if value.SourceBindingIDs != nil {
-		ids := make([]string, len(value.SourceBindingIDs))
-		seen := make(map[string]bool, len(ids))
-		for i, id := range value.SourceBindingIDs {
-			id = strings.ToLower(strings.TrimSpace(id))
-			if !uuidPattern.MatchString(id) || seen[id] {
-				return CreateRunRequest{}, ErrInvalidInput
-			}
-			seen[id] = true
-			ids[i] = id
-		}
-		sort.Strings(ids)
-		value.SourceBindingIDs = ids
-	}
-	return value, nil
-}
-
 func normalizeVector(values []float32, dimension int) ([]float32, error) {
 	if dimension < 1 || len(values) != dimension {
 		return nil, fmt.Errorf("%w: embedding dimension mismatch", ErrInvalidInput)
@@ -433,4 +289,17 @@ func normalizeSearchOptions(options SearchOptions) (SearchOptions, error) {
 	}
 	options.LibraryIDs = result
 	return options, nil
+}
+
+func vectorLiteral(vector []float32) string {
+	buffer := make([]byte, 0, len(vector)*12)
+	buffer = append(buffer, '[')
+	for index, value := range vector {
+		if index > 0 {
+			buffer = append(buffer, ',')
+		}
+		buffer = strconv.AppendFloat(buffer, float64(value), 'g', -1, 32)
+	}
+	buffer = append(buffer, ']')
+	return string(buffer)
 }

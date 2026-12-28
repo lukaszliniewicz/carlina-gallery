@@ -26,7 +26,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -54,13 +53,9 @@ func runWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	flags := flag.NewFlagSet("galleryd worker embedding", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
-	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
-	jobTimeout := flags.Duration("job-timeout", 5*time.Minute, "maximum time for one embedding operation")
-	expansionSize := flags.Int("expansion-size", search.DefaultExpansionLimit, "assets enumerated by each run-expansion job")
-	purgeSize := flags.Int("purge-size", 1000, "vectors deleted by each purge job")
-	watch := flags.Bool("watch", false, "continue polling for newly queued work")
-	pollInterval := flags.Duration("poll-interval", 2*time.Second, "idle poll interval in watch mode")
+	timeout := flags.Duration("job-timeout", 5*time.Minute, "maximum time for one photo")
+	watch := flags.Bool("watch", false, "keep looking for photos without a vector")
+	pollInterval := flags.Duration("poll-interval", 2*time.Second, "shortest pause between two looks in watch mode")
 	jsonOutput := flags.Bool("json", false, "write the summary as JSON")
 	observabilityAddress := flags.String("observability-address", "", "private metrics host:port; overrides CARLINA_OBSERVABILITY_ADDRESS")
 	if err := flags.Parse(args); err != nil {
@@ -69,20 +64,8 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected embedding worker argument %q", flags.Arg(0))
 	}
-	if *maximumJobs < 1 || *maximumJobs > 10_000 {
-		return fmt.Errorf("--max-jobs must be between 1 and 10000")
-	}
-	if strings.TrimSpace(*workerID) == "" || len(strings.TrimSpace(*workerID)) > 200 {
-		return fmt.Errorf("--worker-id must contain between 1 and 200 bytes")
-	}
-	if *jobTimeout < time.Second || *jobTimeout > 23*time.Hour {
+	if *timeout < time.Second || *timeout > 23*time.Hour {
 		return fmt.Errorf("--job-timeout must be between 1s and 23h")
-	}
-	if *expansionSize < 1 || *expansionSize > 1000 {
-		return fmt.Errorf("--expansion-size must be between 1 and 1000")
-	}
-	if *purgeSize < 1 || *purgeSize > 10_000 {
-		return fmt.Errorf("--purge-size must be between 1 and 10000")
 	}
 	if *pollInterval < 100*time.Millisecond || *pollInterval > 5*time.Minute {
 		return fmt.Errorf("--poll-interval must be between 100ms and 5m")
@@ -105,7 +88,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	defer closeObservability()
 	startupContext, finishStartup := observability.Start(ctx, observability.StartupRuntime)
 	defer finishStartup(observability.Failed)
-	dependencies, err := openEmbeddingDependencies(startupContext, cfg, jobs.Options{LeaseDuration: *jobTimeout + time.Minute})
+	dependencies, err := openEmbeddingDependencies(startupContext, cfg)
 	if err != nil {
 		return err
 	}
@@ -119,16 +102,13 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	worker, err := workers.NewEmbedding(dependencies.search, dependencies.jobs,
-		dependencies.ai, stores, workers.EmbeddingOptions{
-			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
-			ExpansionSize: *expansionSize, PurgeSize: *purgeSize, MaximumBytes: cfg.EmbeddingMaxImageBytes,
-		})
+	worker, err := workers.NewEmbedding(dependencies.search, dependencies.ai, stores,
+		workers.EmbeddingOptions{Timeout: *timeout, MaximumBytes: cfg.EmbeddingMaxImageBytes})
 	if err != nil {
 		return err
 	}
 	finishStartup(observability.OK)
-	return runEmbeddingWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+	return runEmbeddingPasses(ctx, worker, *watch, *pollInterval, *jsonOutput, stdout)
 }
 
 // openEmbeddingStores opens only pre-existing stores because embedding jobs
@@ -522,35 +502,41 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 	}
 }
 
-func runEmbeddingWorkerBatches(ctx context.Context, worker *workers.EmbeddingWorker, maximumJobs int,
-	watch bool, pollInterval time.Duration, jsonOutput bool, stdout io.Writer,
+type embeddingPasses interface {
+	RunOnce(context.Context) (workers.EmbeddingSummary, error)
+}
+
+func runEmbeddingPasses(ctx context.Context, worker embeddingPasses, watch bool, pollInterval time.Duration,
+	jsonOutput bool, stdout io.Writer,
 ) error {
 	for {
-		summary, err := worker.RunOnce(ctx, maximumJobs)
+		started := time.Now()
+		summary, err := worker.RunOnce(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return nil
 			}
 			return err
 		}
-		if !watch || summary.Claimed > 0 {
-			if jsonOutput {
-				if err := writeJSON(stdout, summary); err != nil {
-					return fmt.Errorf("write embedding worker JSON: %w", err)
-				}
-			} else if _, err := fmt.Fprintf(stdout,
-				"Embedding worker: claimed %d, succeeded %d, retried %d, dead %d, cancelled %d\n",
-				summary.Claimed, summary.Succeeded, summary.Retried, summary.Dead, summary.Cancelled); err != nil {
-				return err
-			}
+		if jsonOutput {
+			err = writeJSON(stdout, summary)
+		} else if !watch || summary.Embedded+summary.Failed > 0 {
+			_, err = fmt.Fprintf(stdout, "Embedding worker: embedded %d, failed %d, skipped %d\n",
+				summary.Embedded, summary.Failed, summary.Skipped)
+		}
+		if err != nil {
+			return fmt.Errorf("write what the embedding worker did: %w", err)
 		}
 		if !watch {
 			return nil
 		}
-		if summary.Claimed >= maximumJobs {
+		if summary.More {
 			continue
 		}
-		if !waitForWorkerPoll(ctx, pollInterval) {
+		// In a large gallery, a look without a result takes half a second. It must
+		// not keep the database busy all day.
+		pause := max(pollInterval, min(50*time.Since(started), time.Minute))
+		if !waitForWorkerPoll(ctx, pause) {
 			return nil
 		}
 	}

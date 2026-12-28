@@ -170,9 +170,3 @@ jobs:
       - name: Requests in a gallery of 142,000 photos
         if: matrix.part == 2
         run: ./scripts/test-db.sh -tags=scale -timeout 15m -v ./internal/testlibrary
-
-      - name: Query plan of a search through 10,000 photos
-        if: matrix.part == 1
-        env:
-          CARLINA_SEARCH_QUERY_PLAN_10K: "1"
-        run: ./scripts/test-db.sh -tags=integration,scale -run '^TestSharedExactQueryPlan10k$' ./internal/search

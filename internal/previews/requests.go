@@ -18,7 +18,7 @@ const (
 	PriorityOpen int16 = 900 // somebody looks at the picture
 	PriorityNext int16 = 850 // the neighbours of an open photo
 	PriorityNew  int16 = 300 // a photo that was just imported
-	PriorityAI   int16 = 150 // search by meaning or an analysis waits for it
+	PriorityAI   int16 = 150 // an analysis waits for it
 	priorityRest int16 = 100
 )
 
@@ -43,6 +43,12 @@ type jobPayload struct {
 	// Again asks for new pictures even if there are some of the current round.
 	Again bool `json:"again,omitempty"`
 }
+
+// FailedSQL is true for a photo whose previews could not be made. The query
+// around it calls the photo asset and its current revision revision.
+const FailedSQL = `EXISTS (
+	SELECT FROM carlina.jobs AS job
+	WHERE job.idempotency_key = 'preview:' || asset.asset_id AND job.state = 'dead' AND job.finished_at > revision.created_at)`
 
 // Request asks for the previews of up to 200 photos and says what the queue
 // does for each of them. A photo that is missing in the answer has no previews,

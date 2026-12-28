@@ -11,8 +11,14 @@ const local = {
   models: [{ space_id: uuid(1), name: 'SigLIP2', dimension: 768, state: 'ready', problem: '' }]
 };
 
+const google = {
+  key: 'google', kind: 'vertex', name: 'Google Cloud', endpoint: '', has_credential: true, timeout_seconds: 60, can_describe: false,
+  models: [{ space_id: uuid(2), name: 'Gemini Embedding 2', dimension: 768, state: 'ready', problem: '' }]
+};
+const search = { space_id: uuid(1), next_space_id: '', ready: 0, waiting: 0, failed: 0, libraries_to_allow: 0 };
+
 function show(providers: unknown[], routes: Record<string, unknown> = {}) {
-  const server = fakeServer({ [`GET ${path}`]: { providers }, ...routes });
+  const server = fakeServer({ [`GET ${path}`]: { providers }, [`GET ${path}/search`]: search, ...routes });
   render(AISettings, { auth: session() });
   return { server, user: userEvent.setup() };
 }
@@ -62,5 +68,33 @@ describe('AI providers', () => {
     await user.click(screen.getByRole('button', { name: 'Remove' }));
     expect((await screen.findByRole('status')).textContent).toBe('Search service has been removed.');
     expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+  });
+
+  it('changes the model for search and shows how far it is', async () => {
+    const changing = { ...search, next_space_id: uuid(2), ready: 1200, waiting: 300, libraries_to_allow: 1 };
+    const { server, user } = show([local, google], { [`PUT ${path}/search`]: changing });
+    const present = await screen.findByRole<HTMLInputElement>('radio', { name: /Search service.*in use now/ });
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Change the model' });
+    expect([present.checked, button.disabled]).toEqual([true, true]);
+
+    server.on(`GET ${path}/search`, changing);
+    await user.click(screen.getByRole('radio', { name: /Google Cloud/ }));
+    await user.click(button);
+    expect(await screen.findByText(/Google Cloud is looking at the photos: 1,200 done, 300 to go\./)).toBeTruthy();
+    expect(screen.getByText(/One library has\s+not allowed it/)).toBeTruthy();
+    expect(server.calls(`PUT ${path}/search`)[0].body).toEqual({ space_id: uuid(2) });
+
+    server.on(`PUT ${path}/search`, search);
+    server.on(`GET ${path}/search`, search);
+    await user.click(screen.getByRole('button', { name: 'Stay with Search service' }));
+    await waitFor(() => expect(screen.queryByText(/is looking at the photos/)).toBeNull());
+    expect(server.calls(`PUT ${path}/search`)[1].body).toEqual({ space_id: uuid(1) });
+    expect(present.checked).toBe(true);
+  });
+
+  it('offers no choice between one model', async () => {
+    show([local]);
+    expect(await screen.findByRole('heading', { name: 'Search service' })).toBeTruthy();
+    expect(screen.queryByText('Which model should search use?')).toBeNull();
   });
 });

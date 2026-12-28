@@ -20,6 +20,7 @@ import (
 
 type stubAISettings struct {
 	provider  aisettings.Provider
+	models    search.SearchModels
 	err       error
 	calls     []string
 	actor     settings.Actor
@@ -52,6 +53,16 @@ func (stub *stubAISettings) Check(_ context.Context, key string) (aisettings.Pro
 	return stub.provider, stub.err
 }
 
+func (stub *stubAISettings) SearchModels(context.Context) (search.SearchModels, error) {
+	stub.calls = append(stub.calls, "models")
+	return stub.models, stub.err
+}
+
+func (stub *stubAISettings) ChooseSearchModel(_ context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error) {
+	stub.calls, stub.actor = append(stub.calls, "choose "+spaceID), actor
+	return stub.models, stub.err
+}
+
 const (
 	aiSettingsPath  = "/api/v1/admin/settings/ai"
 	aiProviderPath  = aiSettingsPath + "/providers/model-1"
@@ -79,6 +90,8 @@ func TestAIProvidersBelongToAdministrators(t *testing.T) {
 		{http.MethodPut, aiProviderPath, `{"name":"Model","endpoint":"","timeout_seconds":60}`},
 		{http.MethodDelete, aiProviderPath, ""},
 		{http.MethodPost, aiProviderPath + "/check", ""},
+		{http.MethodGet, aiSettingsPath + "/search", ""},
+		{http.MethodPut, aiSettingsPath + "/search", `{"space_id":"space"}`},
 	} {
 		attempts := map[string]struct {
 			handler http.Handler
@@ -114,6 +127,8 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 	if err := json.Unmarshal([]byte(aiProviderShape), &service.provider); err != nil {
 		t.Fatal(err)
 	}
+	service.models = search.SearchModels{SpaceID: "space", NextSpaceID: "next", Progress: search.Progress{Ready: 5, Waiting: 7, Failed: 1}, Libraries: 2}
+	const searchModels = `{"space_id":"space","next_space_id":"next","ready":5,"waiting":7,"failed":1,"libraries_to_allow":2}`
 	var log bytes.Buffer
 	handler := aiSettingsHandler(t, identity.SystemRoleAdmin, &service, &log)
 	for _, step := range []struct {
@@ -126,6 +141,8 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 		{http.MethodPut, aiProviderPath, `{"name":"Other","endpoint":"https://other.example.com","timeout_seconds":90}`, "change model-1", http.StatusOK, aiProviderShape},
 		{http.MethodPost, aiProviderPath + "/check", "", "check model-1", http.StatusOK, aiProviderShape},
 		{http.MethodDelete, aiProviderPath, "", "remove model-1", http.StatusNoContent, ""},
+		{http.MethodGet, aiSettingsPath + "/search", "", "models", http.StatusOK, searchModels},
+		{http.MethodPut, aiSettingsPath + "/search", `{"space_id":"next"}`, "choose next", http.StatusOK, searchModels},
 	} {
 		service.calls = nil
 		response := httptest.NewRecorder()
