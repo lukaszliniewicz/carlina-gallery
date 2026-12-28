@@ -132,6 +132,7 @@ export const en = {
     change: 'Change',
     changeDate: 'Change the date',
     changePlace: 'Change the place',
+    changeName: 'Rename the file',
     changeTags: 'Change the tags',
     addTags: 'Add tags',
     noPlace: 'No place',
@@ -323,7 +324,7 @@ export const en = {
       originals: 'Download the originals',
       organise: 'Change favourites, stars, captions, tags and albums',
       correct: 'Change dates and places',
-      files: 'Upload photos, move them to the trash and restore them',
+      files: 'Upload, move and rename photos, move them to the trash and restore them',
       taglist: 'Create, rename and merge tags',
       describe: 'Describe the photos that are waiting for it',
       queue: 'Choose photos to be described',
@@ -577,6 +578,55 @@ export const en = {
     leavesSoon: (folder: string) => `The photos in “${folder}” leave the gallery in a moment`
   },
 
+  /** Managing the files themselves, where the gallery may do that */
+  files: {
+    newFolder: 'New folder',
+    newFolderIn: (folder: string) => `New folder in “${folder}”`,
+    create: 'Create',
+    name: 'Name',
+    noSlash: 'A name cannot have a slash in it.',
+    badName: 'This name is not possible. Try another one.',
+    rename: 'Rename',
+    renameTitle: (name: string) => `Rename “${name}”`,
+    move: 'Move',
+    moveTitle: (folder: string) => `Move “${folder}”`,
+    movePhotos: (photos: string) => `Move ${photos}`,
+    moveTo: (folder: string) => `Move to “${folder}”`,
+    onDisk: 'This changes the folder itself, so every other program sees it like this too.',
+    belongs: 'RAW files, the videos of live photos and files with edits stay with their photo.',
+    number: 'Add a number if a name is taken',
+    numberHelp: 'Otherwise such a photo stays where it is.',
+    created: (folder: string) => `Folder “${folder}” created`,
+    renamed: (old: string, now: string) => `“${old}” is now called “${now}”`,
+    movedFolder: (folder: string, to: string) => `“${folder}” is now in “${to}”`,
+    trashed: (folder: string) => `“${folder}” is in the trash`,
+    trashTitle: (folder: string) => `Move “${folder}” to the trash?`,
+    trashHelp: (photos: number, folders: number) =>
+      photos || folders
+        ? `With it go ${[photos && count(photos), folders && (folders === 1 ? '1 folder' : `${folders.toLocaleString('en-GB')} folders`)].filter(Boolean).join(' and ')}, for everybody. Photos can be restored from the trash.`
+        : 'There are no photos in it.',
+    trashOthers: (files: number) =>
+      `${files === 1 ? '1 other file goes' : `${files.toLocaleString('en-GB')} other files go`} along. The gallery does not show them, so they only come back if you undo this. That stays possible under “What has been changed”.`,
+    looking: 'Looking at what is in it…',
+    otherContents: 'Something in the folder has changed in the meantime. Look at the numbers again.',
+    empty: 'There is no photo here yet',
+    emptyHelp: 'Upload some into this folder, or move photos here from another one.',
+    history: 'What has been changed',
+    nothing: 'No file or folder has been changed yet.',
+    problems: {
+      name_taken: 'There is already something with this name.',
+      chosen_folder: 'This folder was chosen for the gallery, so its name and place stay.',
+      used_elsewhere: 'Another library shows this folder, or one in it. It would lose the photos.',
+      inside_itself: 'A folder cannot go into itself.',
+      left_out: 'The rules of the folder would then show other photos than before. Change them first, in the settings under “Folders with photos”.',
+      busy: 'Files in it are being moved at the moment. Try again when that is done.',
+      too_many_photos: 'There are too many photos in it. Move the folders in it to the trash one by one.',
+      other_drive: 'The gallery only moves files within one chosen folder.',
+      changed_since: 'Something has changed since then, so this cannot be undone.',
+      not_allowed: 'Only owners and managers of the library can do this.'
+    } as Record<string, string>
+  },
+
   folderChoice: {
     title: 'Choose folders',
     what: 'What the folders are chosen for',
@@ -806,6 +856,8 @@ export const en = {
     dateLong: 'Change the date',
     place: 'Place',
     placeLong: 'Change the place',
+    folder: 'Folder',
+    folderLong: 'Move to another folder',
     describe: 'Describe',
     describeLong: 'Let a model describe them',
     trash: 'Trash',
@@ -834,6 +886,10 @@ export const en = {
     landmarks: (photos: string) => `Landmarks of ${photos} changed`,
     date: (photos: string) => `Date of ${photos} changed`,
     place: (photos: string) => `Place of ${photos} changed`,
+    /** `along` counts the files that belong to the photos, such as their edits. */
+    move: (photos: string, folder: string, along: number) =>
+      `${photos} moved to “${folder}”${along ? `, with ${along === 1 ? '1 file that belongs' : `${along.toLocaleString('en-GB')} files that belong`} to them` : ''}`,
+    rename: (name: string) => `The file is now called “${name}”`,
     trash: (photos: string) => `${photos} moved to the trash`,
     restore: (photos: string) => `${photos} restored`,
     cover: 'The album has a new cover.',
@@ -863,7 +919,14 @@ export const en = {
       read_only: (photos: string) => `${photos} could not be moved, because the gallery may only read that folder.`,
       not_in_trash: (photos: string) => `${photos} could not be restored, because the files are not in the trash of their folder any more.`,
       busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`,
-      changed_since: (photos: string) => `Somebody has changed ${photos} again since then, and that stays.`
+      changed_since: (photos: string) => `Somebody has changed ${photos} again since then, and that stays.`,
+      taken: (photos: string) => `${photos} stayed as before, because there is already a file with the same name.`,
+      other_drive: (photos: string) => `${photos} stayed in place, because the gallery only moves files within one chosen folder.`,
+      left_out: (photos: string) => `${photos} stayed as before. The rules of the folder would leave the files out with their new name or place.`,
+      changed: (photos: string) => `${photos} stayed as before, because somebody has just changed or moved the files.`,
+      away: (photos: string) => `The folder is not there at the moment, so ${photos} stayed as before. Perhaps its drive is not connected.`,
+      disk_full: (photos: string) => `The disk is full, so ${photos} stayed in place.`,
+      not_permitted: (photos: string) => `${photos} stayed as before, because the gallery runs as a user who may not change these files.`
     }
   },
 

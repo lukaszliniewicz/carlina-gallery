@@ -59,7 +59,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     chooseLater: 'Foldery będzie można wybrać, gdy ten znów będzie dostępny.',
     remove: 'Usuń',
     removeQuestion: (folder, library) => `Usunąć folder „${folder}” z biblioteki „${library}”?`,
-    removeHelp: 'Jego zdjęcia znikną z galerii, u wszystkich. Pliki pozostaną bez zmian.',
+    removeHelp: 'Jego zdjęcia znikną z galerii, u wszystkich. Pliki pozostaną bez zmian. Jeśli dodasz folder ponownie, zdjęcia wrócą ze swoimi albumami i tagami.',
     removeProblem: 'Nie udało się usunąć folderu.',
 
     unavailable: {
@@ -67,7 +67,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
       not_found: 'Ten folder już nie istnieje.',
       not_permitted: 'Galeria nie ma prawa czytać tego folderu.',
       folder_empty: 'Folder jest pusty. Może dysk nie jest podłączony.',
-      other_folder: 'W tym miejscu jest coś innego. Może podłączono inny dysk.',
+      other_folder: 'W tym miejscu jest coś innego. Może podłączono inny dysk. Jeśli to właściwy dysk, usuń tu folder i dodaj go ponownie.',
       password_refused: 'Nextcloud nie przyjmuje już hasła. Połącz konto ponownie.',
       nextcloud_off: 'Administrator wyłączył Nextcloud.',
       not_offered: 'Ten folder nie jest już dostępny dla galerii na tym serwerze.'
@@ -78,7 +78,10 @@ export const polishSettingsTexts: typeof settingsTexts = {
       not_permitted: 'Galeria nie ma prawa czytać tego pliku.',
       changed: 'Plik wciąż się zmieniał.',
       unreadable: 'Nie udało się odczytać pliku.',
-      broken: 'Plik jest uszkodzony albo nietypowy.'
+      broken: 'Plik jest uszkodzony albo nietypowy.',
+      unsupported: 'Jest w nim kilka obrazów, na przykład animacja. Galeria jeszcze tego nie pokazuje.',
+      too_many_pixels: 'Ma więcej pikseli, niż galeria potrafi odczytać.',
+      interrupted: 'Podczas odczytywania tego pliku praca galerii została kilka razy przerwana.'
     },
     failureOther: 'Nie udało się odczytać pliku.',
     skipped: {
@@ -106,11 +109,11 @@ export const polishSettingsTexts: typeof settingsTexts = {
     look: 'Tylko oglądać',
     lookHelp: 'Galeria pokazuje zdjęcia i niczego w folderze nie zmienia.',
     change: 'Także zmieniać pliki',
-    changeHelp: 'Możesz przesyłać zdjęcia do tego folderu, przenosić je do kosza i przywracać.',
+    changeHelp: 'Możesz przesyłać zdjęcia do tego folderu, porządkować je w innych folderach, zmieniać ich nazwy i przenosić je do kosza.',
     question: (folder) => `Pozwolić galerii zmieniać pliki w folderze „${folder}”?`,
     means: (library, others) => [
       `Każdy, kto może zmieniać zdjęcia w bibliotece ${library}, może przesyłać je do tego folderu, także z telefonu.`,
-      `Kto zarządza biblioteką ${library}, może przenieść do kosza każde zdjęcie z tego folderu, także takie, które umieścił w nim ktoś inny.`,
+      `Kto zarządza biblioteką ${library}, może zmieniać nazwy zdjęć i folderów, przenosić je i usuwać, także te, które umieścił tu ktoś inny.`,
       'Zdjęcia w koszu trafiają do ukrytego folderu „.carlina-trash” w tym folderze. Można je przywrócić, a miejsce zajmują, dopóki właściciel biblioteki nie usunie ich na dobre.',
       ...(others ? [`Ten folder widać też tutaj: ${others}. Co trafi do kosza, zniknie i tam.`] : [])
     ],

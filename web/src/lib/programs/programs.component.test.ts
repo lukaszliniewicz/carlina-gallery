@@ -6,6 +6,7 @@ import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos } from '../../test/photos';
 import { session } from '../session.svelte';
 import type { Deed, Program } from './api';
+import Deeds from './Deeds.svelte';
 import { choiceOf, choices, instructions, offered } from './choices';
 import Programs from './Programs.svelte';
 
@@ -130,5 +131,28 @@ describe('what programs have done', () => {
     await user.click(second);
     expect(await screen.findByText(/still being moved, so 1 photo could not/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Undo/ })).toHaveLength(1);
+  });
+});
+
+describe('what has happened to files', () => {
+  const folder = (id: string, change: object, more: object = {}) =>
+    deed({ id, about: 'folder', photos: 0, change, names: undefined, program: undefined, ...more } as unknown as Partial<Deed>);
+
+  it('is told also without a program', async () => {
+    server.on('GET /api/v1/changes', { changes: [
+      folder('1', { what: 'created', name: 'Evening' }), folder('2', { what: 'renamed', name: 'Hel', to: 'Hel 2026' }),
+      folder('3', { what: 'moved', name: 'Hel', to: 'Older' }), folder('4', { what: 'trashed', name: 'Blurred' }, { undo: 'done' }),
+      deed({ id: '5', photos: 2, change: { move: { to: 'o', number: true } }, names: { o: 'Older' } } as Partial<Deed>)
+    ] });
+    render(Deeds, { files: true });
+    expect(await screen.findByText('Folder “Evening” created')).toBeTruthy();
+    for (const words of ['“Hel” is now called “Hel 2026”', '“Hel” is now in “Older”', '“Blurred” is in the trash', '2 photos moved to “Older”'])
+      expect(screen.getByText(words)).toBeTruthy();
+    expect(screen.getAllByText(/Claude on my laptop/)).toHaveLength(1);
+    expect(server.calls('GET /api/v1/changes')[0].query.get('files')).toBe('true');
+
+    server.on('POST /api/v1/changes/2/undo', status(409, { error: { code: 'name_taken', message: '' } }));
+    await userEvent.click(screen.getAllByRole('button', { name: /^Undo/ })[1]);
+    expect((await screen.findByRole('alert')).textContent).toBe('There is already something with this name.');
   });
 });

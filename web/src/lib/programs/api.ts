@@ -1,5 +1,5 @@
 import type { Photo } from '../photos/api';
-import type { Change, Outcome } from '../photos/changes';
+import type { Change } from '../photos/changes';
 import { ask } from '../request';
 
 /** What a program may do. The server checks each of them with every request. */
@@ -31,11 +31,12 @@ export const disconnect = (id: string) => ask<void>(`/api/v1/account/programs/${
 type SettingKind =
   | 'folder' | 'rules' | 'importing' | 'previews' | 'faces' | 'map' | 'nextcloud' | 'search_model' | 'library' | 'time_zone' | 'search' | 'member';
 
-/** Something that a program has changed. */
+/** An entry of the log. */
 export type Deed = {
   id: string;
   at: string;
-  program: { id: string; name: string };
+  /** The one that did it in the name of the person */
+  program?: { id: string; name: string };
   photos: number;
   refused: number;
   sample: Photo[];
@@ -43,10 +44,13 @@ export type Deed = {
 } & (
   | { about: 'photos'; change: Change; /** Of the albums and tags in the change */ names: Record<string, string> }
   | { about: 'album' | 'tag' | 'file' | 'description' | 'person'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; /** Empty for people who have none */ name: string } }
+  /** `to` is the new name, or for a folder that has moved the name of the one above. */
+  | { about: 'folder'; change: { what: 'created' | 'renamed' | 'moved' | 'trashed'; name: string; to?: string } }
   | { about: 'setting'; change: { of: SettingKind; what: 'created' | 'changed' | 'deleted'; name: string } }
 );
 
-export const deeds = (before?: string, signal?: AbortSignal) =>
-  ask<{ changes: Deed[]; next?: string }>(`/api/v1/changes${before ? `?before=${encodeURIComponent(before)}` : ''}`, { signal });
-
-export const takeBack = (id: string) => ask<Outcome>(`/api/v1/changes/${encodeURIComponent(id)}/undo`, { method: 'POST', body: {} });
+/** What programs have done in the name of the person, or with `files` what has happened to files and folders. */
+export function deeds({ files, before }: { files: boolean; before?: string }) {
+  const query = new URLSearchParams({ ...(files && { files: 'true' }), ...(before && { before }) });
+  return ask<{ changes: Deed[]; next?: string }>(`/api/v1/changes${query.size ? `?${query}` : ''}`);
+}

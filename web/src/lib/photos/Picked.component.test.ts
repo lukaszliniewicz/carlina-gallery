@@ -22,7 +22,6 @@ beforeEach(() => {
   favourite = true;
   session.signedIn(signedIn());
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  HTMLElement.prototype.hidePopover = () => {};
   server = fakeServer({
     'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
     'GET /api/v1/photos': () => ({ photos: photos.map((photo) => ({ ...photo, favourite })), next: null }),

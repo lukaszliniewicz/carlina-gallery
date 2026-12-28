@@ -31,7 +31,6 @@ beforeEach(() => {
   message.close();
   // The test environment does not know how to show dialogs and menus.
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  HTMLElement.prototype.hidePopover = () => {};
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1100 });
   server = fakeServer({
     'GET /api/v1/people': answer(),

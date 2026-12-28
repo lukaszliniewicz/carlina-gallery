@@ -33,6 +33,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () {
     this.open = false;
   };
+  HTMLElement.prototype.hidePopover = () => {};
   window.history.replaceState({}, '', '/');
 });
 

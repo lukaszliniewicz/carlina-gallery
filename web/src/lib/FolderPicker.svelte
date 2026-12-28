@@ -1,10 +1,10 @@
 <!-- A walk through the folders of an account or of the server. The folder that is open is the chosen one. -->
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { APIError } from './auth';
   import { listFolders, type FolderList, type FolderOrigin } from './sources';
   import { t } from './text';
-  import Icon from './ui/Icon.svelte';
+  import Walk from './ui/Walk.svelte';
 
   let { origin, start = '/', csrfToken, path = $bindable('') }: {
     origin: FolderOrigin;
@@ -25,9 +25,10 @@
   let latest = 0;
 
   const key = $derived(JSON.stringify(origin));
-  const steps = $derived(
-    path.split('/').filter(Boolean).map((name, index, names) => ({ name, path: `/${names.slice(0, index + 1).join('/')}` }))
-  );
+  const way = $derived([
+    { key: '/', name: t.picker.all },
+    ...path.split('/').filter(Boolean).map((name, index, names) => ({ name, key: `/${names.slice(0, index + 1).join('/')}` }))
+  ]);
 
   $effect(() => {
     void key;
@@ -67,14 +68,6 @@
     }
   }
 
-  /** The button of the folder is gone, so the keyboard goes on from the name of the folder. */
-  async function enter(event: MouseEvent & { currentTarget: HTMLElement }, wanted: string) {
-    const picker = event.currentTarget.closest('.picker');
-    await open(wanted);
-    await tick();
-    if (document.activeElement === document.body) picker?.querySelector<HTMLElement>('[aria-current]')?.focus();
-  }
-
   async function more() {
     const turn = ++latest;
     busy = true;
@@ -92,86 +85,8 @@
   }
 </script>
 
-<div class="picker" role="group" aria-label={t.picker.folder} aria-busy={busy}>
-  <nav aria-label={t.picker.above}>
-    <button type="button" onclick={() => open('/')} aria-current={path === '/' ? 'location' : undefined}>{t.picker.all}</button>
-    {#each steps as step (step.path)}
-      <Icon name="right" />
-      <button type="button" onclick={() => open(step.path)} aria-current={path === step.path ? 'location' : undefined}>{step.name}</button>
-    {/each}
-  </nav>
-  {#if problem}
-    <p role="alert">{problem} <button class="text-action" type="button" onclick={() => open(asked)}>{t.common.tryAgain}</button></p>
-  {:else if tooMany}
-    <p>{t.picker.tooMany}</p>
-  {:else if path && folders.length === 0 && !busy}
-    <p>{t.picker.none}</p>
-  {/if}
-  <ul>
-    {#each folders as folder (folder.path)}
-      <li><button type="button" onclick={(event) => enter(event, folder.path)}><Icon name="folder" />{folder.name}</button></li>
-    {/each}
-    {#if next}<li><button type="button" disabled={busy} onclick={more}>{t.picker.more}</button></li>{/if}
-  </ul>
-</div>
-
-<style>
-  .picker {
-    border: 1px solid var(--edge);
-    border-radius: 10px;
-    background: var(--ground);
-  }
-
-  [aria-busy='true'] ul {
-    opacity: 0.5;
-  }
-
-  nav {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    padding: 4px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  nav :global(svg) {
-    width: 16px;
-    color: var(--quiet);
-  }
-
-  button:not(.text-action) {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    padding: 0 10px;
-    gap: 10px;
-    border-radius: 8px;
-    text-align: start;
-    overflow-wrap: anywhere;
-  }
-
-  button:not(.text-action):hover {
-    background: var(--panel);
-  }
-
-  [aria-current] {
-    font-weight: 600;
-  }
-
-  p {
-    padding: 12px 14px;
-    color: var(--quiet);
-  }
-
-  ul {
-    height: 264px;
-    margin: 0;
-    padding: 4px;
-    overflow-y: auto;
-    list-style: none;
-  }
-
-  li button {
-    width: 100%;
-  }
-</style>
+<Walk
+  {way} here={path} folders={folders.map(({ path, name }) => ({ key: path, name }))} {busy} {problem}
+  note={tooMany ? t.picker.tooMany : path && folders.length === 0 && !busy ? t.picker.none : undefined}
+  onopen={open} onagain={() => open(asked)} onmore={next ? more : undefined}
+/>

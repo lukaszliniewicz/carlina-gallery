@@ -9,3 +9,6 @@ export const photos = many('zdjęcie', 'zdjęcia', 'zdjęć');
 
 /** 1 twarz, 2 twarze, 5 twarzy */
 export const faces = many('twarz', 'twarze', 'twarzy');
+
+/** 1 plik, 2 pliki, 5 plików */
+export const files = many('plik', 'pliki', 'plików');
