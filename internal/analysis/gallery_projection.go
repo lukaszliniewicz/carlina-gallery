@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"golang.org/x/text/unicode/norm"
 )
@@ -48,6 +49,8 @@ type GalleryAssetAnalysis struct {
 	Review      Review                            `json:"review"`
 	CanReview   bool                              `json:"can_review"`
 	BlockedTags []BlockedAnalysisTag              `json:"blocked_tags"`
+	// Details are what the file itself says about the photo.
+	Details catalog.PhotoDetails `json:"details"`
 }
 
 // GalleryAnalysisReader is optional on the existing analysis service. Embedding
@@ -194,6 +197,9 @@ func (r *Repository) AssetAnalysis(ctx context.Context, actor HumanActor, target
 		return out, e
 	}
 	out.LibraryID = library
+	if out.Details, e = catalog.ReadPhotoDetails(ctx, tx, actor.UserID, target.RevisionID); e != nil {
+		return out, safeDB(e)
+	}
 	out.Review, e = readReview(ctx, tx, target)
 	if e != nil {
 		return out, e

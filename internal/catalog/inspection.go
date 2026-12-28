@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"time"
 
@@ -240,11 +239,14 @@ func (repository *Repository) CompleteInspection(
 	}
 
 	var locationPoint *locationauthority.Point
-	if inspection.Location != nil {
-		locationPoint = &locationauthority.Point{Latitude: inspection.Location.Latitude, Longitude: inspection.Location.Longitude}
+	if place := inspection.Details.Location; place != nil {
+		locationPoint = &locationauthority.Point{Latitude: place.Latitude, Longitude: place.Longitude}
 	}
 	if err := locationauthority.PublishEXIFFact(ctx, transaction, target.AssetID, target.LibraryID,
 		target.RevisionID, inspection.Version, locationPoint); err != nil {
+		return jobs.Job{}, err
+	}
+	if err := insertPhotoDetails(ctx, transaction, target.RevisionID, target.LibraryID, inspection.Details); err != nil {
 		return jobs.Job{}, err
 	}
 	if err := previews.PublishNew(ctx, transaction, target.AssetID, pictures); err != nil {
@@ -448,15 +450,6 @@ func validateInspection(target InspectionTarget, inspection media.Inspection) er
 	if err := validateInspectionCaptureWarnings(captureDate, seen); err != nil {
 		return err
 	}
-	if inspection.Location != nil {
-		location := inspection.Location
-		if !finiteBetween(location.Latitude, -90, 90) || !finiteBetween(location.Longitude, -180, 180) ||
-			!optionalFiniteBetween(location.AltitudeMeters, -20_000, 100_000) ||
-			!optionalFiniteBetween(location.DirectionDeg, 0, math.Nextafter(360, 0)) ||
-			!optionalFiniteBetween(location.AccuracyMeters, 0, 10_000_000) {
-			return fmt.Errorf("media location facts are invalid")
-		}
-	}
 	return nil
 }
 
@@ -570,12 +563,4 @@ func equalInspectionOffset(left, right *int16) bool {
 		return left == nil && right == nil
 	}
 	return *left == *right
-}
-
-func finiteBetween(value, minimum, maximum float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= minimum && value <= maximum
-}
-
-func optionalFiniteBetween(value *float64, minimum, maximum float64) bool {
-	return value == nil || finiteBetween(*value, minimum, maximum)
 }

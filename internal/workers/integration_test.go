@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testmedia"
@@ -96,16 +97,12 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	capturedLocal := time.Date(2026, 8, 4, 12, 34, 56, 125_000_000, time.UTC)
 	capturedAt := time.Date(2026, 8, 4, 10, 34, 56, 125_000_000, time.UTC)
 	offset := int16(120)
-	altitude, direction, accuracy := 250.3, 123.4, 3.5
 	inspector := fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{
 		Version:     media.InspectionVersion,
 		SourceWidth: 24, SourceHeight: 16, Width: 16, Height: 24, Orientation: 6,
 		CapturedAt: &capturedAt, CapturedLocal: &capturedLocal, CapturedOffsetMinutes: &offset,
 		Warnings: []string{"test_warning"},
-		Location: &media.Location{
-			Latitude: 50.05833333333333, Longitude: 19.9375,
-			AltitudeMeters: &altitude, DirectionDeg: &direction, AccuracyMeters: &accuracy,
-		},
+		Details:  photodetails.Details{Location: &photodetails.Location{Latitude: 50.05833333333333, Longitude: 19.9375, AltitudeM: new(250.3)}},
 	}}
 	worker, err := NewMedia(catalogRepository, jobRepository, []storage.ObjectStore{localStore, previewStore}, inspector,
 		MediaOptions{WorkerID: "worker-integration-" + suffix, JobTimeout: 30 * time.Second})

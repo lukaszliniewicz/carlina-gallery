@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
 )
 
 var inspectionDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -56,8 +57,8 @@ type InspectionSource struct {
 	Then func(Original)
 }
 
-// Inspection is the normalized, persistence-safe result. It deliberately has
-// no raw EXIF strings or arbitrary metadata map.
+// Inspection is what a photo turned out to be. Its text comes from the file and
+// has been cleaned and shortened by photodetails.
 type Inspection struct {
 	Version      string
 	SourceWidth  int
@@ -76,7 +77,7 @@ type Inspection struct {
 	CapturedLocal         *time.Time
 	CapturedOffsetMinutes *int16
 	Warnings              []string
-	Location              *Location
+	Details               photodetails.Details
 }
 
 const (
@@ -101,15 +102,6 @@ type CaptureDateCandidate struct {
 	ResolvedAt    *time.Time
 	OffsetMinutes *int16
 	RejectionCode string
-}
-
-// Location is a validated WGS84 point and optional normalized camera facts.
-type Location struct {
-	Latitude       float64
-	Longitude      float64
-	AltitudeMeters *float64
-	DirectionDeg   *float64
-	AccuracyMeters *float64
 }
 
 // InspectionError is safe to persist in a durable job. Message never includes
@@ -230,7 +222,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		return Inspection{}, err
 	}
 
-	headerFields, err := inspector.inspectionHeaderFields(ctx, inputPath, descriptor.Raw)
+	headerFields, blocks, err := inspector.inspectionHeaderFields(ctx, inputPath, descriptor.Raw)
 	if err != nil {
 		return Inspection{}, err
 	}
@@ -270,10 +262,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 	orientation := 1
 	if value, found, err := positiveInspectionHeader(headerFields, "orientation"); err != nil {
 		return Inspection{}, err
-	} else if found {
-		if value < 1 || value > 8 {
-			return Inspection{}, inspectFailure("media.orientation_invalid", "media orientation is invalid", false)
-		}
+	} else if found && value <= 8 {
 		orientation = value
 	}
 
@@ -297,7 +286,10 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		}
 	}
 	captureDate, captureWarnings := parseCaptureMetadata(values)
-	location, locationWarnings := parseLocationMetadata(values)
+	details, err := readDetails(inputPath, source, descriptor.Raw, headerFields, blocks)
+	if err != nil {
+		return Inspection{}, err
+	}
 	displayWidth, displayHeight := width, height
 	if orientation >= 5 {
 		displayWidth, displayHeight = height, width
@@ -311,8 +303,8 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		Height:       displayHeight,
 		Orientation:  orientation,
 		CaptureDate:  captureDate,
-		Warnings:     normalizeInspectionWarnings(append(captureWarnings, locationWarnings...)),
-		Location:     location,
+		Warnings:     normalizeInspectionWarnings(captureWarnings),
+		Details:      details,
 	}
 	if captureDate != nil {
 		inspection.CapturedAt = captureDate.ResolvedAt
@@ -331,6 +323,25 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		})
 	}
 	return inspection, nil
+}
+
+// readDetails takes the metadata that libvips found. It finds none in files from
+// cameras, and no EXIF in a TIFF.
+func readDetails(path string, source InspectionSource, raw bool, fields metadataValues, blocks photodetails.Blocks) (photodetails.Details, error) {
+	if !raw && source.Format != imageformat.FormatTIFF {
+		return photodetails.Read(blocks), nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return photodetails.Details{}, inspectFailure("media.temporary_storage", "media inspection temporary storage is unavailable", true)
+	}
+	defer file.Close()
+	details := photodetails.ReadFile(file, source.Bytes)
+	if details.Lens == "" {
+		// LibRaw knows the numbers that some cameras write instead of a name.
+		details.Lens = photodetails.Name(fields[fieldRawLens])
+	}
+	return details, nil
 }
 
 func copyVerifiedSource(ctx context.Context, path string, source InspectionSource, maximumBytes int64) error {

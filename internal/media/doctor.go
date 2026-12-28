@@ -214,8 +214,11 @@ func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (
 	command.Dir = "/"
 	command.Env = nativeRuntimeEnvironment()
 	outputLimit := maxDoctorCommandOutput
-	if len(args) > 0 && args[0] == "--capture-metadata" {
+	switch {
+	case len(args) > 0 && args[0] == "--capture-metadata":
 		outputLimit = maximumRawCaptureOutput
+	case len(args) > 0 && args[0] == "--inspection-json-v1":
+		outputLimit = maximumInspectionHeaderOutput
 	}
 	output := newBoundedOutput(outputLimit)
 	command.Stdout = output

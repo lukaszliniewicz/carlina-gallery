@@ -27,7 +27,8 @@ func inspectionHeaderJSON(values map[string]string) []byte {
 			fields[name] = nil
 		}
 	}
-	output, _ := json.Marshal(map[string]any{"contract": vipsInspectionHeaderContract, "fields": fields})
+	output, _ := json.Marshal(map[string]any{"contract": vipsInspectionHeaderContract, "fields": fields,
+		"blocks": map[string]any{"exif": nil, "xmp": nil, "iptc": nil}})
 	return append(output, '\n')
 }
 
@@ -51,8 +52,8 @@ func TestInspectionHeaderBoundaryAgainstConfiguredCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s mode: %v", mode, err)
 		}
-		fields, err := parseVIPSInspectionHeaderJSON(output)
-		if err != nil || fields["width"] != "24" || fields[fieldGPSLatitude] == "" {
+		fields, _, err := parseVIPSInspectionHeaderJSON(output)
+		if err != nil || fields["width"] != "24" || fields["interpretation"] == "" {
 			t.Fatalf("%s header contract: %v", mode, err)
 		}
 		for _, name := range []string{fieldDateTimeOriginal, fieldOffsetTimeOriginal, fieldSubSecTimeOriginal} {
@@ -91,17 +92,17 @@ func TestInspectionHeaderBoundaryAgainstConfiguredCommands(t *testing.T) {
 
 func TestParseVIPSInspectionHeaderJSONDistinguishesNullAndEmpty(t *testing.T) {
 	values := inspectionFieldFixture()
-	delete(values, fieldGPSLatitude)
-	values[fieldGPSLatitudeRef] = ""
+	delete(values, fieldOffsetTimeOriginal)
+	values[fieldRawLens] = ""
 
-	fields, err := parseVIPSInspectionHeaderJSON(inspectionHeaderJSON(values))
+	fields, _, err := parseVIPSInspectionHeaderJSON(inspectionHeaderJSON(values))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, present := fields[fieldGPSLatitude]; present {
+	if _, present := fields[fieldOffsetTimeOriginal]; present {
 		t.Fatal("null optional field was reported as present")
 	}
-	if value, present := fields[fieldGPSLatitudeRef]; !present || value != "" {
+	if value, present := fields[fieldRawLens]; !present || value != "" {
 		t.Fatalf("empty field = %q present = %t", value, present)
 	}
 }
@@ -120,7 +121,7 @@ func TestVIPSInspectorAllowsAbsentOptionalHeaderFields(t *testing.T) {
 	result, err := inspector.Inspect(context.Background(), InspectionSource{
 		Reader: bytes.NewReader(source), Bytes: int64(len(source)), SHA256: hex.EncodeToString(digest[:]), Format: imageformat.FormatJPEG,
 	})
-	if err != nil || result.Orientation != 1 || result.CaptureDate != nil || result.Location != nil {
+	if err != nil || result.Orientation != 1 || result.CaptureDate != nil || result.Details.Location != nil {
 		t.Fatalf("result = %+v error = %v", result, err)
 	}
 }
@@ -134,20 +135,22 @@ func TestParseVIPSInspectionHeaderJSONRejectsMalformedClosedPayload(t *testing.T
 		"invalid UTF-8":      invalidUTF8,
 		"root is not object": []byte("null"),
 		"wrong contract":     []byte(strings.Replace(valid, vipsInspectionHeaderContract, "unknown-contract", 1)),
-		"duplicate root":     []byte(strings.Replace(valid, `{"contract":`, `{"contract":"libvips-inspection-header-v1","contract":`, 1)),
-		"unknown root":       []byte(strings.Replace(valid, `{"contract":`, `{"unexpected":true,"contract":`, 1)),
-		"null contract":      []byte(strings.Replace(valid, `"contract":"libvips-inspection-header-v1"`, `"contract":null`, 1)),
-		"null fields":        []byte(`{"contract":"libvips-inspection-header-v1","fields":null}`),
+		"duplicate root":     []byte(strings.Replace(valid, `{"blocks":`, `{"contract":"libvips-inspection-header-v2","blocks":`, 1)),
+		"unknown root":       []byte(strings.Replace(valid, `{"blocks":`, `{"unexpected":true,"blocks":`, 1)),
+		"null contract":      []byte(strings.Replace(valid, `"contract":"libvips-inspection-header-v2"`, `"contract":null`, 1)),
+		"null fields":        []byte(`{"contract":"libvips-inspection-header-v2","fields":null}`),
 		"missing field":      []byte(strings.Replace(valid, `,"width":"24"`, "", 1)),
 		"unknown field":      []byte(strings.Replace(valid, `"fields":{`, `"fields":{"unexpected":"x",`, 1)),
 		"duplicate field":    []byte(strings.Replace(valid, `"width":"24"`, `"width":"24","width":"24"`, 1)),
 		"wrong field type":   []byte(strings.Replace(valid, `"width":"24"`, `"width":24`, 1)),
+		"unknown block":      []byte(strings.Replace(valid, `"exif":null`, `"exif":null,"other":null`, 1)),
+		"block of text":      []byte(strings.Replace(valid, `"exif":null`, `"exif":"%"`, 1)),
 		"trailing data":      []byte(valid + `{}`),
 		"truncated object":   []byte(valid[:len(valid)-4]),
 	}
 	for name, input := range invalidInputs {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseVIPSInspectionHeaderJSON(input); err == nil {
+			if _, _, err := parseVIPSInspectionHeaderJSON(input); err == nil {
 				t.Fatal("malformed header payload accepted")
 			}
 		})
