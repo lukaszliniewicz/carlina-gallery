@@ -1,0 +1,72 @@
+import type { Previews } from '../previews.svelte';
+import { ask } from '../request';
+
+/** What every list says about a photo. */
+export type Photo = {
+  id: string;
+  /** Another one after the file has changed. */
+  version: string;
+  library: string;
+  name: string;
+  kind: string;
+  /** As shown, after turning. */
+  width: number;
+  height: number;
+  /** What a clock showed where the photo was taken, without a time zone. */
+  taken: string | null;
+  /** Minutes of that clock ahead of UTC. */
+  offset: number | null;
+  day_only: boolean;
+  added: string;
+  place?: string;
+  favourite: boolean;
+  rating?: number;
+  previews: Previews;
+};
+
+/** How many photos there are in a month, and how much room they need. */
+export type Month = {
+  month: string;
+  photos: number;
+  days: number;
+  /** The sum of width divided by height. */
+  width: number;
+};
+
+/** Which photos are wanted. Nothing means all of them. The server explains the conditions. */
+export type Selection = { [condition: string]: unknown };
+
+export type Sort = 'taken' | 'added';
+
+export type Question = { selection?: Selection; sort?: Sort };
+
+/** Stands for the photos without a date. */
+export const undated = 'none';
+
+function address(path: string, { selection, sort }: Question, more: Record<string, string> = {}) {
+  const query = new URLSearchParams(more);
+  if (selection) query.set('selection', JSON.stringify(selection));
+  if (sort) query.set('sort', sort);
+  return query.size ? `${path}?${query}` : path;
+}
+
+/** The months with photos, in the order of the list. Photos without a date come last. */
+export async function months(question: Question, signal?: AbortSignal): Promise<Month[]> {
+  const found = await ask<{ months: Month[]; undated: { photos: number; width: number } }>(
+    address('/api/v1/photos/months', question), { signal }
+  );
+  return found.undated.photos ? [...found.months, { month: undated, days: 1, ...found.undated }] : found.months;
+}
+
+export async function photosOfMonth(question: Question, month: string, signal?: AbortSignal): Promise<Photo[]> {
+  const photos: Photo[] = [];
+  let after = '';
+  do {
+    const page = await ask<{ photos: Photo[]; next: string | null }>(
+      address('/api/v1/photos', question, { month, limit: '500', ...(after ? { after } : {}) }), { signal }
+    );
+    photos.push(...page.photos);
+    after = page.next ?? '';
+  } while (after);
+  return photos;
+}

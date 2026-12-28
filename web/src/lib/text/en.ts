@@ -24,6 +24,21 @@ export const en = {
     trash: 'Trash'
   },
 
+  photos: {
+    /** Of the photos without a date */
+    undated: 'Without a date',
+    undatedShort: 'No date',
+    alt: (when: string, place?: string) => (place ? `Photo, ${when}, ${place}` : `Photo, ${when}`),
+    timeline: 'Place in the timeline',
+    count: (photos: number) => (photos === 1 ? '1 photo' : `${photos.toLocaleString('en-GB')} photos`),
+    none: 'There are no photos yet',
+    noneHelp: 'Photos appear here as soon as the gallery knows a folder with some.',
+    addFolder: 'Add a folder with photos',
+    noFavourites: 'No favourites yet',
+    noFavouritesHelp: 'Mark a photo with the heart, and it appears here.',
+    problem: 'The photos could not be loaded. The gallery tries again by itself.'
+  },
+
   account: {
     menu: 'Your account',
     settings: 'Settings',

@@ -1,0 +1,55 @@
+import { render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fakeServer, status } from '../../test/fake-server';
+import { appRoutes, session as signedIn } from '../../test/fixtures';
+import { monthOfPhotos, summary } from '../../test/photos';
+import type { PublicConfig } from '../auth';
+import { session } from '../session.svelte';
+import Photos from './Photos.svelte';
+
+const nothing = { months: [], undated: { photos: 0, width: 0 } };
+
+beforeEach(() => {
+  session.config = { ...(appRoutes()['GET /api/v1/config/public'] as PublicConfig), source_management_enabled: true };
+  session.signedIn(signedIn());
+  // There is no layout here, so the wall gets its width from this.
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1100 });
+  return () => delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+});
+
+describe('page with photos', () => {
+  it('shows the photos of the newest month under their days', async () => {
+    const photos = monthOfPhotos('2024-07', 10);
+    photos[0] = { ...photos[0], place: 'Hel', favourite: true, previews: { failed: true } };
+    fakeServer({
+      'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
+      'GET /api/v1/photos': { photos, next: null, previous: null },
+      'POST /api/v1/previews/requests': { photos: [] }
+    });
+    render(Photos);
+    const first = await screen.findByRole('link', { name: 'Photo, 28 July 2024 at 12:00, Hel' });
+    expect(first.getAttribute('href')).toBe('/photo/2024-07/0');
+    expect(first.textContent).toBe('2024-07-0.jpg');
+    expect(screen.getAllByRole('link', { name: /^Photo/ })).toHaveLength(10);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('July 2024');
+    expect(screen.getByRole('heading', { level: 2, name: /^Sunday,? 28 July 2024/ }).textContent).toContain('Hel');
+  });
+
+  it('leads from an empty gallery to the folders', async () => {
+    fakeServer({ 'GET /api/v1/photos/months': nothing });
+    render(Photos);
+    expect(await screen.findByRole('heading', { name: 'There are no photos yet' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Add a folder with photos' }).getAttribute('href')).toBe('/settings/folders');
+  });
+
+  it('explains an empty page of favourites, and a server that does not answer', async () => {
+    const server = fakeServer({ 'GET /api/v1/photos/months': nothing });
+    const page = render(Photos, { question: { selection: { favourite: 'mine' } }, title: 'Favourites', none: 'No favourites yet' });
+    expect(await screen.findByRole('heading', { name: 'No favourites yet' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Add a folder with photos' })).toBeNull();
+    page.unmount();
+    server.on('GET /api/v1/photos/months', status(503));
+    render(Photos);
+    expect((await screen.findByRole('alert')).textContent).toBe('The photos could not be loaded. The gallery tries again by itself.');
+  });
+});
