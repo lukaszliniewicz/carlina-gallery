@@ -601,7 +601,7 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 	canonical, err := NormalizeDAVPath(relative)
 	if errors.Is(err, errDAVName) {
 		parent := relative[:strings.LastIndex(strings.TrimSuffix(relative, "/"), "/")+1]
-		if parent == strings.TrimSuffix(requestedPath, "/")+"/" {
+		if requestedPath == "" || parent == strings.TrimSuffix(requestedPath, "/")+"/" {
 			return "", err
 		}
 	}
