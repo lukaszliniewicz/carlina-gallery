@@ -25,6 +25,7 @@ web/node_modules
 !dev/postgres.Dockerfile
 !dev/init-db.sql
 !scripts/
+!scripts/faces.c
 !scripts/libraw-capabilities.cpp
 !scripts/pictures.c
 !scripts/vipsheader-fields.c
