@@ -32,6 +32,7 @@ type createUserRequest struct {
 }
 
 func registerIdentityRoutes(mux *routes, dependencies Dependencies) {
+	signIns := newSignIns(dependencies.Now)
 	mux.HandleFunc("POST /api/v1/auth/login", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if dependencies.Identity == nil {
@@ -48,7 +49,16 @@ func registerIdentityRoutes(mux *routes, dependencies Dependencies) {
 		}
 		password := []byte(body.Password)
 		defer clearSecret(password)
+		from := signInFrom(request)
+		if wait := signIns.try(from); wait > 0 {
+			writer.Header().Set("Retry-After", strconv.Itoa(seconds(wait)))
+			writeError(writer, request, http.StatusTooManyRequests, "too_many_sign_ins", "too many wrong passwords have come from this address")
+			return
+		}
 		issued, err := dependencies.Identity.AuthenticateLocal(request.Context(), body.Username, password, clientLabel(request), requestID(request))
+		if !errors.Is(err, identity.ErrInvalidCredentials) {
+			signIns.giveBack(from)
+		}
 		if err != nil {
 			if errors.Is(err, identity.ErrInvalidCredentials) || errors.Is(err, identity.ErrInvalidInput) {
 				writeError(writer, request, http.StatusUnauthorized, "invalid_credentials", "the username or password is incorrect")

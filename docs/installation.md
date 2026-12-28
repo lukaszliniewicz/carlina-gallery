@@ -87,6 +87,10 @@ photos.example.com {
 
 Run `docker compose up --detach` after a change to `.env`.
 
+After many wrong passwords from one address, the gallery makes this address wait. Caddy
+says by itself where a visitor comes from. Any other proxy has to do so in the header
+`X-Forwarded-For`; otherwise all visitors count as one.
+
 ## Update
 
 ```sh

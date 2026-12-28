@@ -138,6 +138,7 @@ export const en = {
     username: 'Username',
     password: 'Password',
     wrongPassword: 'The username or the password is wrong. After several wrong ones, wait a minute before you try again.',
+    tooMany: 'Too many wrong passwords have come from your connection. Wait a minute before you try again.',
     signInProblem: 'Signing in did not work. Try again in a moment.',
     withNextcloud: 'Sign in with Nextcloud',
 
