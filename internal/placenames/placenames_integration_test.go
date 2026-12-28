@@ -5,6 +5,8 @@ package placenames
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -193,6 +195,48 @@ func TestANewListFindsThePlacesOfAllPhotosAgain(t *testing.T) {
 		if got[index] != want[index] {
 			t.Errorf("place %q, want %q", got[index], want[index])
 		}
+	}
+}
+
+// A photo can be imported while the new list is on its way.
+func TestANewListFindsPhotosThatArriveMeanwhile(t *testing.T) {
+	pool := open(t)
+	ctx := t.Context()
+	photo := testsupport.NewGallery(t, pool, "photos").AddPhoto(t, testsupport.Original{})
+	if err := fill(ctx, pool, pack(t, villages)); err != nil {
+		t.Fatal(err)
+	}
+	arriving, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer arriving.Rollback(context.Background()) //nolint:errcheck
+	if _, err := arriving.Exec(ctx, `
+		INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point, release_policy, place_id)
+		SELECT revision_id, asset_id, library_id, 'exif', 'exif.v1', location.point, location.release_policy, `+PhotoPlaceSQL+`
+		FROM carlina.asset_revisions, (SELECT ST_SetSRID(ST_MakePoint(-179.99, -16.8), 4326) AS point, 'exact' AS release_policy) AS location`); err != nil {
+		t.Fatal(err)
+	}
+	filled := make(chan error, 1)
+	go func() {
+		filled <- fill(ctx, pool, pack(t, "1\tNorth\t\tFJ\n12\tNew Western\t\tFJ\t1\t900\t-16.800\t179.900\n"))
+	}()
+	for waiting := false; !waiting; time.Sleep(5 * time.Millisecond) {
+		if len(filled) > 0 {
+			t.Fatalf("the list did not wait for a photo that arrives, %v", <-filled)
+		}
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(arriving.Commit(ctx), <-filled); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(ctx, `
+		SELECT place.name FROM carlina.asset_locations JOIN carlina.places AS place USING (place_id) WHERE asset_id = $1::uuid`, photo.AssetID).Scan(&name); err != nil || name != "New Western" {
+		t.Errorf("the photo is in %q, %v", name, err)
 	}
 }
 
