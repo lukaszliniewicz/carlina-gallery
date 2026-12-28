@@ -41,7 +41,8 @@ export class PhotoList {
   private loading = new Map<string, AbortController>();
   private joined = new Map<string, { parts: Photo[][]; photos: Photo[] }>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
-  private wanted: string[] = [];
+  /** The months that the timeline needs, and those that an opened photo needs. */
+  private wanted = { page: [] as string[], photo: [] as string[] };
   private again?: ReturnType<typeof setTimeout>;
 
   constructor(question: Question) {
@@ -80,14 +81,49 @@ export class PhotoList {
 
   /** Loads these blocks, the first ones first, and gives up what is not wanted any more. */
   want(blocks: Block[]) {
-    this.wanted = blocks.flatMap(({ months }) => months.map(({ month }) => month));
-    for (const [month, under] of this.loading) if (!this.wanted.includes(month)) under.abort();
-    for (const month of this.wanted) if (!this.loaded.has(month) && !this.loading.has(month)) void this.load(month);
+    this.wanted.page = blocks.flatMap(({ months }) => months.map(({ month }) => month));
+    this.loadWanted();
+  }
+
+  /** The same for months around an opened photo, which lies above the timeline. */
+  wantMonths(months: string[]) {
+    this.wanted.photo = months.filter((month) => this.months?.some((known) => known.month === month));
+    this.loadWanted();
+  }
+
+  /** A photo with its neighbours, as far as they are loaded, and the next months to load on both sides. */
+  around(id: string, most: number): { photo: Photo; before: Photo[]; after: Photo[]; needs: string[] } | undefined {
+    const months = (this.months ?? []).map(({ month }) => month);
+    const at = months.findIndex((month) => this.loaded.get(month)?.some((photo) => photo.id === id));
+    if (at < 0) return undefined;
+    const photos = this.loaded.get(months[at])!;
+    const index = photos.findIndex((photo) => photo.id === id);
+    const before = photos.slice(Math.max(0, index - most), index);
+    const after = photos.slice(index + 1, index + 1 + most);
+    const needs: string[] = [];
+    for (let earlier = at - 1; earlier >= 0 && before.length < most; earlier -= 1) {
+      const more = this.loaded.get(months[earlier]);
+      if (!more) {
+        needs.push(months[earlier]);
+        break;
+      }
+      before.unshift(...more.slice(before.length - most));
+    }
+    for (let later = at + 1; later < months.length && after.length < most; later += 1) {
+      const more = this.loaded.get(months[later]);
+      if (!more) {
+        needs.push(months[later]);
+        break;
+      }
+      after.push(...more.slice(0, most - after.length));
+    }
+    return { photo: photos[index], before, after, needs };
   }
 
   /** Stops everything. The list is not needed any more. */
   close() {
-    this.want([]);
+    this.wanted = { page: [], photo: [] };
+    this.loadWanted();
     clearTimeout(this.again);
   }
 
@@ -102,13 +138,15 @@ export class PhotoList {
       if (under.signal.aborted) return;
       this.problem = true;
       clearTimeout(this.again);
-      this.again = setTimeout(() => this.wantAgain(), 5000);
+      this.again = setTimeout(() => this.loadWanted(), 5000);
     } finally {
       if (this.loading.get(month) === under) this.loading.delete(month);
     }
   }
 
-  private wantAgain() {
-    for (const month of this.wanted) if (!this.loaded.has(month) && !this.loading.has(month)) void this.load(month);
+  private loadWanted() {
+    const wanted = [...this.wanted.photo, ...this.wanted.page];
+    for (const [month, under] of this.loading) if (!wanted.includes(month)) under.abort();
+    for (const month of wanted) if (!this.loaded.has(month) && !this.loading.has(month)) void this.load(month);
   }
 }

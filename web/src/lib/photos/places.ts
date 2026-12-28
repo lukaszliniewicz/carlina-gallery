@@ -52,6 +52,9 @@ export function spans({ block, top, height, wall }: Place): { month: string; top
   return starts.map((start, index) => ({ ...start, height: Math.max(0, (starts[index + 1]?.top ?? top + height) - start.top) }));
 }
 
+export const isLoaded = (places: Place[], month: string) =>
+  places.every(({ block, wall }) => wall || block.months.every((known) => known.month !== month));
+
 export function monthAt(places: Place[], at: number): string | undefined {
   const place = last(places, (candidate) => candidate.top <= at);
   return place && last(spans(place), (span) => span.top <= at)?.month;

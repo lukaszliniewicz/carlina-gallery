@@ -70,3 +70,37 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
   } while (after);
   return photos;
 }
+
+/** What the gallery knows about one photo. Parts that are not known are left out. */
+export type Details = {
+  photo: Photo;
+  /** Where the date comes from. */
+  taken_from?: string;
+  location?: { latitude: number; longitude: number; from: string };
+  camera?: {
+    make?: string;
+    model?: string;
+    lens?: string;
+    /** In millimetres */
+    focal_length?: number;
+    focal_length_35mm?: number;
+    aperture?: number;
+    /** In seconds */
+    exposure?: number;
+    iso?: number;
+  };
+  file: { type: string; size: number; source?: string; folder?: { id: string; path: string } };
+  caption?: string;
+  description?: { text: string };
+  tags: { id: string; name: string }[];
+  albums: { id: string; name: string }[];
+  added_by?: string;
+  may: { change: boolean; trash: boolean; download: boolean };
+};
+
+export const detailsOf = (id: string, signal?: AbortSignal) =>
+  ask<Details>(`/api/v1/photos/${encodeURIComponent(id)}`, { signal });
+
+/** The month in which a list has a photo. */
+export const monthOf = (photo: Photo, { sort }: Question) =>
+  (sort === 'added' ? photo.added : photo.taken)?.slice(0, 7) ?? undated;

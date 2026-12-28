@@ -1,16 +1,21 @@
 <!-- A page with a timeline: all photos, or those that belong to a question. -->
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import { onMount, tick, untrack } from 'svelte';
   import Bar from '../frame/Bar.svelte';
   import { session } from '../session.svelte';
   import { t } from '../text';
-  import type { Question } from './api';
+  import Viewer from '../viewer/Viewer.svelte';
+  import type { Photo, Question } from './api';
   import { monthName } from './dates';
   import { PhotoList } from './list.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, title, none = t.photos.none, noneHelp = t.photos.noneHelp }: {
+  let { question = {}, within = '', title, none = t.photos.none, noneHelp = t.photos.noneHelp }: {
     question?: Question;
+    /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
+    within?: string;
     /** Without a title, the bar shows the month that is on the screen. */
     title?: string;
     none?: string;
@@ -23,6 +28,24 @@
   const empty = $derived(list.months?.length === 0);
   const mayAdd = $derived(!question.selection && session.config?.source_management_enabled
     && session.current?.memberships.some(({ role }) => role !== 'viewer'));
+
+  let timeline = $state<ReturnType<typeof Timeline>>();
+  const hrefOf = ({ id }: Photo) => `/photo/${id}${within}`;
+  // An opened photo has an address of its own, but this page stays where it is underneath.
+  const opened = $derived(page.shallow?.url.pathname.startsWith('/photo/') ? page.shallow.params?.id : undefined);
+
+  function open(photo: Photo, replace = false) {
+    void goto(hrefOf(photo), { shallow: true, replace });
+  }
+
+  // The viewer may have been closed with the browser's own way back, so this does not wait for its button.
+  let seen = $state<string>();
+  $effect(() => {
+    if (opened || !seen) return;
+    const last = seen;
+    seen = undefined;
+    void tick().then(() => timeline?.reveal(last));
+  });
 
   onMount(() => {
     void list.refresh();
@@ -48,9 +71,10 @@
       {#if mayAdd}<a class="primary-action" href="/settings/folders">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
-    <Timeline {list} bind:month />
+    <Timeline bind:this={timeline} {list} {hrefOf} onopen={open} bind:month />
   {/if}
 </main>
+{#if opened}<Viewer {list} id={opened} bind:shown={seen} onstay={(photo) => open(photo, true)} onclose={() => history.back()} />{/if}
 
 <style>
   .problem {

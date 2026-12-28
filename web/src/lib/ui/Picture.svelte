@@ -2,6 +2,7 @@
 <script lang="ts">
   import type { Photo } from '../photos/api';
   import { pictureChoices, previewStore, previewURL } from '../previews.svelte';
+  import { previewed, reportBroken, sourceSet } from './picture';
 
   let { photo, width, alt }: {
     photo: Photo;
@@ -10,26 +11,20 @@
     alt: string;
   } = $props();
 
-  const previewed = $derived({ asset_id: photo.id, revision_id: photo.version, previews: photo.previews });
-  const previews = $derived(previewStore.of(previewed));
+  const known = $derived(previewed(photo));
+  const previews = $derived(previewStore.of(known));
   const choices = $derived(pictureChoices(previews, 'card'));
   const waits = $derived(!choices.length && !previews.failed);
 
   $effect(() => {
-    if (waits) return previewStore.want(previewed, 'card');
+    if (waits) return previewStore.want(known, 'card');
   });
-
-  function broken({ currentTarget }: Event) {
-    const address = (currentTarget as HTMLImageElement).currentSrc;
-    const preview = choices.find((choice) => address.endsWith(previewURL(choice)));
-    if (preview) previewStore.broken(previewed, preview);
-  }
 </script>
 
 {#if choices.length}
   <img
-    sizes="{Math.round(width)}px" srcset={choices.map((choice) => `${previewURL(choice)} ${choice.width}w`).join(', ')}
-    src={previewURL(choices[0])} {alt} decoding="async" draggable="false" onerror={broken}
+    sizes="{Math.round(width)}px" srcset={sourceSet(choices)}
+    src={previewURL(choices[0])} {alt} decoding="async" draggable="false" onerror={(event) => reportBroken(known, choices, event)}
   />
 {:else}
   <span role="img" aria-label={alt} class={{ waits }}>{waits ? '' : photo.name}</span>
