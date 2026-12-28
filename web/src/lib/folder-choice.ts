@@ -106,6 +106,13 @@ export function takesAway(before: Choice, after: Choice): boolean {
   return after.names.some((name) => !before.names.includes(name)) || ['', ...before.folders.keys(), ...after.folders.keys()].some((path) => comesIn(before, path) && !comesIn(after, path));
 }
 
+/** The same rules, except that a folder stays out with everything in it. */
+export function without(rules: Rules, path: string): Rules {
+  const choice = choiceFrom(rules);
+  if (choice) return rulesFrom(choose(choice, path, false));
+  return { ...rules, rules: [...rules.rules, { action: 'exclude', matcher: 'prefix', pattern: path }] };
+}
+
 /** What to tell somebody whose rules the server does not accept. */
 export function ruleProblem(error: unknown): string | undefined {
   if (!(error instanceof APIError) || error.code !== 'invalid_source_input' || !/selection|glob|regex/.test(error.message)) return undefined;

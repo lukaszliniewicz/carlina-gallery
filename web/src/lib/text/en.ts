@@ -526,7 +526,15 @@ export const en = {
     backTo: (folder: string) => `Back to ${folder}`,
     all: (photos: number) => `All in this folder and below it: ${count(photos)}`,
     gone: 'This folder is not here',
-    goneHelp: 'It may have been moved or renamed, or there is no photo in it any more.'
+    goneHelp: 'It may have been moved or renamed, or there is no photo in it any more.',
+    leaveOut: 'Leave this folder out',
+    leaveOutQuestion: (folder: string) => `Leave out “${folder}”?`,
+    leaveOutHelp: (photos: number) =>
+      `${count(photos)} will leave the gallery, for everybody. The files stay as they are. You can let the folder in again in the settings, under “Folders with photos”.`,
+    counting: 'Counting the photos…',
+    leaveItOut: 'Leave it out',
+    leftOut: (folder: string) => `“${folder}” is left out`,
+    leavesSoon: (folder: string) => `The photos in “${folder}” leave the gallery in a moment`
   },
 
   folderChoice: {

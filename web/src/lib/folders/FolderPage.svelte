@@ -6,12 +6,14 @@
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { t } from '../text';
+  import Icon from '../ui/Icon.svelte';
   import Toast from '../ui/Toast.svelte';
   import { session } from '../session.svelte';
   import { destinations } from '../uploads/api';
   import UploadButton from '../uploads/UploadButton.svelte';
-  import { folderOf, sourceFolders, type Folder } from './api';
+  import { allIn, folderOf, sourceFolders, type Folder } from './api';
   import FolderList from './FolderList.svelte';
+  import LeaveThisOut from './LeaveThisOut.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -21,6 +23,7 @@
   let own = $state(false);
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
+  let leaving = $state(false);
 
   $effect(() => keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why)));
   $effect(() => {
@@ -35,7 +38,7 @@
   });
 
   const within = $derived(`?inside=${id}`);
-  const all = $derived((folder?.photos ?? 0) + (folder?.folders.reduce((sum, { photos }) => sum + photos, 0) ?? 0));
+  const all = $derived(folder ? allIn(folder) : 0);
   const above = $derived(folder?.path.at(-1));
 </script>
 
@@ -44,6 +47,9 @@
   {:else if several || failed}<Back href="/folders" label={t.folders.back} />{/if}
 {/snippet}
 {#snippet end()}
+  {#if folder?.source && folder.path.length && session.config?.source_management_enabled}
+    <button class="quiet-action" type="button" aria-label={t.folders.leaveOut} title={t.folders.leaveOut} onclick={() => (leaving = true)}><Icon name="remove" /></button>
+  {/if}
   {#if folder && own}<UploadButton destination={{ library: folder.library, folder: folder.id, name: folder.name }} />{/if}
 {/snippet}
 {#snippet inside()}
@@ -70,9 +76,10 @@
   <Toast />
 {:else}
   <Bar title={t.pages.folders} before={back} />
-  {#if failed === 'gone'}<main class="gone"><h2>{t.folders.gone}</h2><p>{t.folders.goneHelp}</p></main>
+  {#if failed === 'gone'}<main class="gone"><h2>{t.folders.gone}</h2><p>{t.folders.goneHelp}</p></main><Toast />
   {:else if failed}<main class="gone"><p role="alert">{t.common.tryingAgain}</p></main>{/if}
 {/if}
+{#if leaving && folder?.source}<LeaveThisOut {folder} source={folder.source} onclose={() => (leaving = false)} />{/if}
 
 <style>
   .inside {

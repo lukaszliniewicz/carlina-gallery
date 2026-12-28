@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceFrom, choose, comesIn, everything, hasName, isMixed, isSame, leaveOut, rulesFrom, takesAway, type Choice } from './folder-choice';
+import { choiceFrom, choose, comesIn, everything, hasName, isMixed, isSame, leaveOut, rulesFrom, takesAway, without, type Choice } from './folder-choice';
 import type { SourceSelectionRule } from './sources';
 
 const rule = (action: 'include' | 'exclude', pattern: string): SourceSelectionRule => ({ action, matcher: 'prefix', pattern });
@@ -74,6 +74,13 @@ describe('the choice of folders', () => {
     expect(takesAway(choice, choose(everything, '/Work', false))).toBe(false);
     // A tick on another folder does not change them.
     expect(choose(choice, '', true).names).toEqual(choice.names);
+  });
+
+  it('leaves one more folder out, whatever the rules are', () => {
+    const plain = rulesFrom(choose(everything, '/2024/Hel', false));
+    expect(without(plain, '/2024').rules).toEqual([rule('exclude', '/2024')]);
+    const finer = { ...plain, rules: [regex('.*\\.png')] };
+    expect(without(finer, '/2024').rules).toEqual([regex('.*\\.png'), rule('exclude', '/2024')]);
   });
 
   it('leaves rules alone that say more than ticks can', () => {

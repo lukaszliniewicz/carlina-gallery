@@ -310,6 +310,40 @@ func TestASelectionNamesWhatIsMissing(t *testing.T) {
 	}
 }
 
+func TestOnlySomebodyWhoMayLeaveAFolderOutLearnsItsSource(t *testing.T) {
+	library := testlibrary.New(t, 2000)
+	repository := photolist.New(library.Pool)
+	if _, err := library.Pool.Exec(t.Context(), `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, testlibrary.ID("person", 1)); err != nil {
+		t.Fatal(err)
+	}
+	// An administrator decides about folders on the server, and everybody about their own Nextcloud.
+	for person, sources := range map[int][]int{1: {1, 5}, 2: {2, 4}, 3: nil, 4: nil, 5: nil} {
+		userID := testlibrary.ID("person", person)
+		folders, err := repository.Folders(t.Context(), userID)
+		if err != nil || len(folders) == 0 {
+			t.Fatalf("person %d: %+v, %v", person, folders, err)
+		}
+		var got, want []string
+		for _, top := range folders {
+			folder, err := repository.Folder(t.Context(), userID, top.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if folder.Source != "" {
+				got = append(got, folder.Source)
+			}
+		}
+		for _, source := range sources {
+			want = append(want, testlibrary.ID("source", source))
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("person %d may leave out folders of %v, want %v", person, got, want)
+		}
+	}
+}
+
 func TestFoldersCountWhatAPersonSees(t *testing.T) {
 	library := testlibrary.New(t, 2000)
 	repository := photolist.New(library.Pool)
