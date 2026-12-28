@@ -23,6 +23,7 @@
   const memberships = $derived(session.current?.memberships ?? []);
   let library = $derived(album?.library ?? near ?? memberships[0]?.library_id);
   const chosen = $derived(memberships.find(({ library_id }) => library_id === library));
+  const mayShare = $derived(chosen && chosen.role !== 'viewer' && !personal && (!album || album.private || album.may.hide));
   let name = $derived(album?.name ?? '');
   let description = $derived(album?.description ?? '');
   let order = $derived(album?.order ?? 'date');
@@ -30,6 +31,10 @@
   let sure = $state(false);
   let busy = $state(false);
   let problem = $state('');
+
+  // Somebody who has closed this is doing something else by now, so the page does not change under them.
+  let open = true;
+  $effect(() => () => void (open = false));
 
   async function run(work: () => Promise<void>) {
     if (busy) return;
@@ -44,14 +49,18 @@
   function save(event: SubmitEvent) {
     event.preventDefault();
     void run(async () => {
-      const common = { name: name.trim(), private: !shared };
-      onsaved(await (album ? changeAlbum(album.id, { ...common, description: description.trim(), order }) : createAlbum({ ...common, library, selection })));
+      const common = { name: name.trim(), private: !(shared && mayShare) };
+      const saved = await (album
+        // Who may not share an album can still change the rest of it.
+        ? changeAlbum(album.id, { name: common.name, description: description.trim(), order, ...(mayShare && { private: common.private }) })
+        : createAlbum({ ...common, library, selection }));
+      if (open) onsaved(saved);
     });
   }
 
   const remove = (gone: Album) => run(async () => {
     await deleteAlbum(gone.id);
-    ondeleted?.();
+    if (open) ondeleted?.();
   });
 </script>
 
@@ -74,7 +83,7 @@
         <select id="library" bind:value={library}>{#each memberships as { library_id, library_name } (library_id)}<option value={library_id}>{library_name}</option>{/each}</select>
       </div>
     {/if}
-    {#if chosen && chosen.role !== 'viewer' && !personal && (!album || album.private || album.may.hide)}
+    {#if chosen && mayShare}
       <label class="choice"><input type="checkbox" bind:checked={shared} /><span>{t.albumDialog.shared(chosen.library_name)}</span></label>
     {/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
