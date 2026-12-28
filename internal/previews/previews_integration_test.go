@@ -339,6 +339,25 @@ func TestLargePreviewAddedWhileTheJobRuns(t *testing.T) {
 	}
 }
 
+// The new version may be too large to make its previews while it is read.
+func TestANewVersionWithoutPicturesKeepsTheLargePreview(t *testing.T) {
+	for large, want := range map[bool][]media.PreviewSize{true: allSizes, false: smallAndMedium} {
+		f := newFixture(t)
+		photo := f.photo(t)
+		f.request(t, photo, large, PriorityOpen)
+		f.make(t)
+		f.ReplaceOriginal(t, photo.AssetID, f.original())
+		if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			return PublishNew(t.Context(), tx, photo.AssetID, Finished{})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, work := f.load(t); !slices.Equal(slices.Sorted(slices.Values(work.Sizes)), want) {
+			t.Errorf("after a large preview (%v), the job makes %v", large, work.Sizes)
+		}
+	}
+}
+
 func TestMakeAgainWhileTheJobRuns(t *testing.T) {
 	f := newFixture(t)
 	photo := f.photo(t)

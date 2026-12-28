@@ -50,7 +50,7 @@ func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
 	}
 	if now.After(worker.upkeep.cleanUp) {
 		var complete bool
-		complete, cleanUpErr = worker.options.Previews.CleanUp(ctx, now.Add(cleanUpTime), worker.deletePreviewFile)
+		complete, cleanUpErr = worker.options.Previews.CleanUp(ctx, time.Now().Add(cleanUpTime), worker.deletePreviewFile)
 		worker.upkeep.cleanUp = now.Add(10 * time.Second)
 		if complete {
 			worker.upkeep.cleanUp = now.Add(time.Hour)

@@ -112,7 +112,13 @@ func (repository *Repository) LoadNew(ctx context.Context, assetID, libraryID, r
 // there are none, a job makes them.
 func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, made Finished) error {
 	if len(made.Pictures) == 0 {
-		_, err := Request(ctx, transaction, []string{assetID}, false, PriorityNew)
+		// As in LoadNew.
+		var large bool
+		if err := transaction.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM carlina.previews WHERE asset_id = $1::uuid AND size = 'large')`, assetID).Scan(&large); err != nil {
+			return fmt.Errorf("look for a large preview: %w", err)
+		}
+		_, err := Request(ctx, transaction, []string{assetID}, large, PriorityNew)
 		return err
 	}
 	return replace(ctx, transaction, made.Work, made.Pictures)

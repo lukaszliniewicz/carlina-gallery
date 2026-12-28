@@ -557,23 +557,40 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 			return Status{}, ErrFailed
 		}
 	}
-	var status Status
+	if err := repository.requireCurrentSession(ctx, transaction, session, true); err != nil {
+		return Status{}, err
+	}
 	var libraryID string
+	err = transaction.QueryRow(ctx, `
+		SELECT library_id::text FROM carlina.upload_intents WHERE upload_id = $1::uuid AND actor_user_id = $2::uuid`,
+		uploadID, session.User.ID).Scan(&libraryID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Status{}, ErrConflict
+	}
+	if err != nil {
+		return Status{}, fmt.Errorf("read the library of an upload: %w", err)
+	}
+	if _, err := requireWriteMembership(ctx, transaction, session.User.ID, libraryID); err != nil {
+		return Status{}, err
+	}
+	var status Status
 	err = transaction.QueryRow(ctx, `
 		UPDATE carlina.upload_intents
 		SET state = $2, failure_code = NULLIF($3, ''), completed_at = clock_timestamp(),
 			remote_outcome = CASE WHEN $2 = 'conflict' THEN 'conflict' ELSE remote_outcome END,
 			remote_etag = CASE WHEN $2 = 'conflict' THEN NULL ELSE remote_etag END,
 			remote_file_id = CASE WHEN $2 = 'conflict' THEN NULL ELSE remote_file_id END,
+			source_object_id = CASE WHEN $2 = 'conflict' THEN NULL ELSE source_object_id END,
+			materialization_id = CASE WHEN $2 = 'conflict' THEN NULL ELSE materialization_id END,
 			updated_at = clock_timestamp()
 		WHERE upload_id = $1::uuid AND actor_user_id = $4::uuid
 		  AND destination_kind = 'nextcloud_dav' AND state IN ('receiving', 'publishing', 'reconciling')
 		RETURNING upload_id::text, state, COALESCE(job_id::text, ''), COALESCE(asset_id::text, ''),
 			COALESCE(revision_id::text, ''), COALESCE(byte_length, 0),
-			COALESCE(detected_media_type, ''), filename, created_at, updated_at, library_id::text`,
+			COALESCE(detected_media_type, ''), filename, created_at, updated_at`,
 		uploadID, state, storedFailure, session.User.ID).Scan(&status.UploadID, &status.State, &status.JobID,
 		&status.AssetID, &status.RevisionID, &status.Bytes, &status.MediaType, &status.Filename,
-		&status.CreatedAt, &status.UpdatedAt, &libraryID)
+		&status.CreatedAt, &status.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, ErrConflict
 	}

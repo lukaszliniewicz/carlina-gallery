@@ -371,3 +371,47 @@ func TestAnOperationOutlivesAnAccountThatComesBack(t *testing.T) {
 	}
 	operations.assertOutcome(mutation, outcome{state: Trashed, remote: "verified"})
 }
+
+// A change of the address locks the folders and then the accounts, also those that are
+// disconnected.
+func TestGivingUpLocksTheFolderBeforeTheAccount(t *testing.T) {
+	operations, accounts, mutation := lookedUp(t, "give-up-locks")
+	ctx, photo := operations.ctx, operations.photo
+	session := identity.Session{ID: photo.Actor.SessionID, User: identity.User{ID: photo.UserID}}
+	if _, err := operations.pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state = 'reauthorization_required'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.RevokeNextcloudConnector(ctx, session, photo.ConnectorID, "give-up-locks"); err != nil {
+		t.Fatal(err)
+	}
+	processor, err := NewProcessor(operations.repository, accountAdapter{accounts: accounts, trace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := claimNextcloudMutationJob(t, ctx, operations.pool, operations.jobs, mutation, "give-up-locks")
+	move, err := operations.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer move.Rollback(ctx) //nolint:errcheck
+	if _, err := move.Exec(ctx, `SELECT FROM carlina.source_bindings FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	gaveUp := make(chan error, 1)
+	go func() { gaveUp <- processor.giveUpNextcloudMutation(ctx, job, mutation, NextcloudMutationExecution{}) }()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := operations.pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := move.Exec(ctx, `SELECT FROM carlina.connector_accounts FOR UPDATE NOWAIT`); err != nil {
+		t.Errorf("the change of the address: %v", err)
+	}
+	if err := move.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-gaveUp; err != nil {
+		t.Errorf("giving up: %v", err)
+	}
+}

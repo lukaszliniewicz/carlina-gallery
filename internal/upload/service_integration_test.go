@@ -431,6 +431,40 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	before := files()
 	remoteAuthority.publication, remoteAuthority.publishErr = publication, nil
 	remoteAuthority.reconcileErr = source.ErrChanged
+	// By then, the gallery had begun to import it.
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.upload_intents SET source_object_id = gen_random_uuid(), materialization_id = gen_random_uuid()
+			WHERE upload_id = $1::uuid`, pending.UploadID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Whoever may not upload any more changes nothing, also if that ends in the meantime.
+	for _, right := range [][2]string{
+		{`UPDATE carlina.users SET auth_revision = auth_revision + 1 WHERE user_id = $1::uuid`,
+			`UPDATE carlina.users SET auth_revision = auth_revision - 1 WHERE user_id = $1::uuid`},
+		{`UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = $1::uuid`,
+			`UPDATE carlina.library_memberships SET role = 'owner' WHERE user_id = $1::uuid`},
+	} {
+		remoteAuthority.beforeReconcile = func() {
+			if _, err := pool.Exec(ctx, right[0], owner.User.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		_, err := remoteService.Create(ctx, owner, remoteRequest, bytes.NewReader(firstBytes))
+		if _, back := pool.Exec(ctx, right[1], owner.User.ID); back != nil {
+			t.Fatal(back)
+		}
+		still, getErr := remoteService.Get(ctx, owner, pending.UploadID)
+		if !errors.Is(err, ErrForbidden) || getErr != nil || still.State != StateReconciling || files() != before {
+			t.Fatalf("without %q: %v, and the upload is %+v, %v", right[0], err, still, getErr)
+		}
+	}
+	remoteAuthority.beforeReconcile = nil
 	gone, err := remoteService.Create(ctx, owner, remoteRequest, bytes.NewReader(firstBytes))
 	if !errors.Is(err, ErrConflict) || gone.UploadID != pending.UploadID || gone.State != StateConflict {
 		t.Fatalf("Create(remote gone) = %+v, %v", gone, err)
@@ -448,14 +482,16 @@ type integrationNextcloudPublicationState struct {
 }
 
 type nextcloudUploadAuthorityFake struct {
-	destinations   []source.NextcloudUploadDestination
-	target         source.NextcloudUploadTarget
-	publishErr     error
-	reconcileErr   error
-	publication    source.NextcloudPublication
-	lastPublish    source.NextcloudUploadPublishRequest
-	publishCalls   int
-	reconcileCalls int
+	destinations []source.NextcloudUploadDestination
+	target       source.NextcloudUploadTarget
+	publishErr   error
+	reconcileErr error
+	// beforeReconcile is what happens while Nextcloud is asked.
+	beforeReconcile func()
+	publication     source.NextcloudPublication
+	lastPublish     source.NextcloudUploadPublishRequest
+	publishCalls    int
+	reconcileCalls  int
 }
 
 func (fake *nextcloudUploadAuthorityFake) ListNextcloudUploadDestinations(context.Context,
@@ -495,6 +531,9 @@ func (fake *nextcloudUploadAuthorityFake) ReconcileUploadedNextcloudObject(_ con
 	_ source.NextcloudUploadTarget, _ source.VerifiedNextcloudUploadObject, _ string,
 ) (source.NextcloudUploadReconcileResult, error) {
 	fake.reconcileCalls++
+	if fake.beforeReconcile != nil {
+		fake.beforeReconcile()
+	}
 	if errors.Is(fake.reconcileErr, source.ErrChanged) {
 		return source.NextcloudUploadReconcileResult{Publication: fake.publication}, fake.reconcileErr
 	}

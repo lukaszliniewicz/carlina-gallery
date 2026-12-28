@@ -79,7 +79,11 @@ export class PreviewStore {
     const known = this.made.get(photo.revision_id);
     // A list that was loaded after a failure can have pictures that were made since then.
     const isNew = (size: Size) => photo.previews[size] && photo.previews[size].id !== known?.[size]?.id && !this.lost.has(photo.previews[size].id);
-    return !known || (known.failed && SIZES.some(isNew)) ? photo.previews : known;
+    if (!known) return photo.previews;
+    if (!known.failed || !SIZES.some(isNew)) return known;
+    const found: Previews = { ...photo.previews };
+    for (const size of SIZES) if (found[size] && this.lost.has(found[size].id)) delete found[size];
+    return found;
   }
 
   /** Asks for a photo until its picture is there. The returned function ends the interest. */

@@ -589,7 +589,10 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 	}
 	canonical, err := NormalizeDAVPath(relative)
 	if errors.Is(err, errDAVName) {
-		return "", err
+		parent := relative[:strings.LastIndex(strings.TrimSuffix(relative, "/"), "/")+1]
+		if parent == strings.TrimSuffix(requestedPath, "/")+"/" {
+			return "", err
+		}
 	}
 	if err != nil {
 		return "", ErrInvalidResponse
