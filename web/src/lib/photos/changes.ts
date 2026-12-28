@@ -19,6 +19,9 @@ export type Change =
   /** Nothing means the place from the file, which is not the same as no place. */
   | { location: { latitude: number; longitude: number } | { place: number } | { none: true } | null }
   | { caption: string }
+  /** Both take the place of what a model has seen. */
+  | { text: string }
+  | { landmarks: string[] }
   | { trash: true }
   | { restore: true };
 
