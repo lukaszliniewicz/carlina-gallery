@@ -1,7 +1,6 @@
 package media
 
 import (
-	"bytes"
 	"errors"
 	"os/exec"
 	"regexp"
@@ -28,6 +27,10 @@ func IsOutage(code string) bool {
 var diskFull = regexp.MustCompile(`(?i)no space left|disk quota exceeded`)
 var resourceMessage = regexp.MustCompile(`(?i)out of memory|cannot allocate|unable to allocate|memory allocation|resource temporarily unavailable`)
 
+// ownLimit is what libheif and libtiff say about their own limits for a photo. They call
+// that a problem with memory too, but it is the same on every computer.
+var ownLimit = regexp.MustCompile(`(?i)security limit|limit defined in open options`)
+
 // outOfResources tells a tool that the system has stopped from one that gives up
 // on a photo. A crash is not among them: a damaged photo can cause it every time.
 func outOfResources(err error, output []byte) bool {
@@ -37,6 +40,5 @@ func outOfResources(err error, output []byte) bool {
 			return status.Signal() == syscall.SIGKILL
 		}
 	}
-	// libheif calls its own limits for the size of a photo a memory error too.
-	return resourceMessage.Match(output) && !bytes.Contains(bytes.ToLower(output), []byte("security limit"))
+	return resourceMessage.Match(output) && !ownLimit.Match(output)
 }

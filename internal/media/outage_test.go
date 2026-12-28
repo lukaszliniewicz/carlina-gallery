@@ -15,6 +15,7 @@ func TestAnExhaustedMachineIsNotABrokenPhoto(t *testing.T) {
 		"fork: Resource temporarily unavailable":                           true,
 		"VipsJpeg: premature end of JPEG image":                            false,
 		"heif: Memory allocation error: Security limit exceeded: 40000 MB": false,
+		"tiff2vips: Cumulated memory allocation of 11536090 + 104857600 bytes is beyond the 52428800 cumulated byte limit defined in open options": false,
 		"": false,
 	} {
 		code, _, retryable := ClassifyInspectionError(classifyCommandFailure(t.Context(), failed, []byte(message), "media.decode_failed", "broken", false))
