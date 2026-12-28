@@ -33,6 +33,26 @@ type limits struct {
 //     has distances instead, 0.72 and 0.95).
 //   - Other points for the eyes, nose and mouth move the likeness of the same two
 //     pictures by up to 0.08.
+//
+// Before a release, a test with about 300 real photos has to replace the guesses. The
+// photos are of one family over many years, and somebody has said whose each face is.
+// It measures the likeness of all pairs of faces, apart for these:
+//
+//   - two pictures of one person, by the years between them (the same day, up to 1, 5,
+//     10 and 20 years, and more), and by the age of a child in the younger picture. This
+//     says how low near can be, and how many exemplars somebody needs to be found again
+//     after years.
+//   - two different people. start and twins have to be above all of these pairs, or above
+//     all but one in a million, because a large library has so many of them.
+//   - brothers and sisters, parents and children, and children of about the same age.
+//     These are the pairs that are too much alike, and they say how large ahead has to be.
+//   - both kinds by the size of the smaller face (50, 80, 112 and 200 pixels) and for
+//     faces from the side, which says whether smallestFace and exemplarPixels are right.
+//
+// Then it sorts the photos in the order in which they were taken, and again in a random
+// one, and counts: groups with two people in them, of which there should be none, groups
+// for each person, faces that stay alone, and questions whose answer is no. ask is as low
+// as it can be with about half of the answers yes.
 var ofModel = map[string]limits{
 	media.SFace: {near: 0.55, start: 0.65, twins: 0.75, ahead: 0.08, ask: 0.45},
 }
