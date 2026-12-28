@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,8 +18,8 @@ type Accounts interface {
 	ChangePassword(ctx context.Context, session Session, present, next []byte, requestID string) error
 	// SetPassword is for an administrator when somebody has forgotten theirs. It
 	// signs that person out everywhere.
-	SetPassword(ctx context.Context, actorUserID, userID string, next []byte, requestID string) error
-	EnableUser(ctx context.Context, actorUserID, userID, requestID string) error
+	SetPassword(ctx context.Context, session Session, userID string, next []byte, requestID string) error
+	EnableUser(ctx context.Context, session Session, userID, requestID string) error
 	Devices(ctx context.Context, session Session) ([]Device, error)
 	// SignOut ends one session of the same person, or all others without an ID.
 	SignOut(ctx context.Context, session Session, deviceID, requestID string) error
@@ -33,6 +35,55 @@ type Device struct {
 	Current  bool      `json:"current"`
 }
 
+// guess is how often somebody who is signed in has got the present password wrong,
+// and until when they wait for the next try.
+type guess struct {
+	failed int
+	last   time.Time
+	until  time.Time
+}
+
+// guesses counts wrong passwords by session, apart from those on the sign-in page.
+// Otherwise somebody who tries passwords there could keep a person from choosing
+// another one.
+type guesses struct {
+	mutex sync.Mutex
+	of    map[string]guess
+}
+
+func (guesses *guesses) wait(sessionID string, now time.Time) bool {
+	guesses.mutex.Lock()
+	defer guesses.mutex.Unlock()
+	return now.Before(guesses.of[sessionID].until)
+}
+
+func (guesses *guesses) wrong(sessionID string, now time.Time, policy SessionPolicy) {
+	guesses.mutex.Lock()
+	defer guesses.mutex.Unlock()
+	maps.DeleteFunc(guesses.of, func(_ string, old guess) bool { return now.Sub(old.last) > 24*time.Hour })
+	if guesses.of == nil {
+		guesses.of = map[string]guess{}
+	}
+	made := guesses.of[sessionID]
+	made.failed, made.last = made.failed+1, now
+	if until := policy.lockedAfter(made.failed, now); until != nil {
+		made.until = *until
+	}
+	guesses.of[sessionID] = made
+}
+
+// lockedAfter says until when nobody can try again after so many wrong passwords.
+// After the first few, each further one makes everybody wait longer, up to a limit
+// that is short enough so that nobody can lock somebody else out.
+func (policy SessionPolicy) lockedAfter(failed int, now time.Time) *time.Time {
+	more := failed - policy.LoginFailureLimit
+	if more < 0 {
+		return nil
+	}
+	until := now.Add(min(time.Second<<min(more, 30), policy.LoginLockDuration))
+	return &until
+}
+
 // localCredential is what is needed to check a password. Its row is locked.
 type localCredential struct {
 	userID         string
@@ -41,11 +92,10 @@ type localCredential struct {
 	lockedUntil    *time.Time
 }
 
-// checkPassword counts wrong passwords, and commits the transaction after one.
-// After the first few, each further one makes everybody wait longer, up to a
-// limit that is short enough so that nobody can lock somebody else out.
+// checkPassword is for the sign-in page. It counts wrong passwords, and commits the
+// transaction after one.
 func (repository *Repository) checkPassword(ctx context.Context, transaction pgx.Tx, credential localCredential,
-	password []byte, event, requestID string) error {
+	password []byte, requestID string) error {
 	matched, err := repository.passwords.Verify(password, credential.passwordHash)
 	if err != nil {
 		return fmt.Errorf("verify stored local credential: %w", err)
@@ -57,18 +107,18 @@ func (repository *Repository) checkPassword(ctx context.Context, transaction pgx
 	if matched {
 		return nil
 	}
-	failed := min(credential.failedAttempts+1, 100)
-	var lockedUntil *time.Time
-	if more := failed - repository.policy.LoginFailureLimit; more >= 0 {
-		until := now.Add(min(time.Second<<min(more, 30), repository.policy.LoginLockDuration))
-		lockedUntil = &until
-	}
+	failed := min(credential.failedAttempts+1, mostFailures)
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.local_credentials SET failed_attempts = $2, locked_until = $3
-		WHERE user_id = $1::uuid`, credential.userID, failed, lockedUntil); err != nil {
+		WHERE user_id = $1::uuid`, credential.userID, failed, repository.policy.lockedAfter(failed, now)); err != nil {
 		return fmt.Errorf("record a wrong password: %w", err)
 	}
-	if err := insertAudit(ctx, transaction, credential.userID, "", event, "user", credential.userID,
+	return denyPassword(ctx, transaction, credential.userID, "identity.login", requestID)
+}
+
+// denyPassword writes down that a password was wrong.
+func denyPassword(ctx context.Context, transaction pgx.Tx, userID, event, requestID string) error {
+	if err := insertAudit(ctx, transaction, userID, "", event, "user", userID,
 		"denied", requestID, map[string]any{"method": "local"}); err != nil {
 		return err
 	}
@@ -88,31 +138,71 @@ func (repository *Repository) ChangePassword(ctx context.Context, session Sessio
 	}
 	defer release()
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		credential := localCredential{userID: session.User.ID}
+		var hash string
 		err := transaction.QueryRow(ctx, `
-			SELECT c.password_hash, c.failed_attempts, c.locked_until
+			SELECT c.password_hash
 			FROM carlina.users AS u
 			JOIN carlina.local_credentials AS c ON c.user_id = u.user_id
 			WHERE u.user_id = $1::uuid AND u.state = 'active'
-			FOR UPDATE OF u, c`, session.User.ID).Scan(&credential.passwordHash, &credential.failedAttempts, &credential.lockedUntil)
+			FOR UPDATE OF u, c`, session.User.ID).Scan(&hash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUnauthenticated
 		}
 		if err != nil {
 			return fmt.Errorf("load the password to change: %w", err)
 		}
-		if err := repository.checkPassword(ctx, transaction, credential, present, "identity.password_changed", requestID); err != nil {
+		if err := repository.holdSession(ctx, transaction, session); err != nil {
 			return err
+		}
+		now := repository.now().UTC()
+		if repository.guesses.wait(session.ID, now) {
+			return ErrInvalidCredentials
+		}
+		matched, err := repository.passwords.Verify(present, hash)
+		if err != nil {
+			return fmt.Errorf("verify stored local credential: %w", err)
+		}
+		if !matched {
+			repository.guesses.wrong(session.ID, now, repository.policy)
+			return denyPassword(ctx, transaction, session.User.ID, "identity.password_changed", requestID)
 		}
 		return repository.replacePassword(ctx, transaction, session.User.ID, next, session, requestID)
 	})
 }
 
-func (repository *Repository) SetPassword(ctx context.Context, actorUserID, userID string, next []byte, requestID string) error {
-	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(userID) {
+// holdSession checks that a session is still there, and keeps it so until the end
+// of the transaction. Its request may have waited since the gallery let it in. The
+// account of the person is locked before that, as it is when somebody signs in.
+func (repository *Repository) holdSession(ctx context.Context, transaction pgx.Tx, session Session) error {
+	var live bool
+	err := transaction.QueryRow(ctx, `
+		SELECT TRUE FROM carlina.sessions AS s
+		JOIN carlina.users AS u ON u.user_id = s.user_id AND u.auth_revision = s.auth_revision
+		WHERE s.session_id = NULLIF($1, '')::uuid AND s.user_id = $2::uuid AND u.state = 'active'
+		  AND s.revoked_at IS NULL AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
+		FOR SHARE OF s`, session.ID, session.User.ID, repository.now().UTC()).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthenticated
+	}
+	if err != nil {
+		return fmt.Errorf("check the session: %w", err)
+	}
+	return nil
+}
+
+// requireAdminSession is for what an administrator does in the browser.
+func (repository *Repository) requireAdminSession(ctx context.Context, transaction pgx.Tx, session Session) error {
+	if err := repository.requireAdminLocked(ctx, transaction, session.User.ID); err != nil {
+		return err
+	}
+	return repository.holdSession(ctx, transaction, session)
+}
+
+func (repository *Repository) SetPassword(ctx context.Context, session Session, userID string, next []byte, requestID string) error {
+	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(userID) {
 		return ErrInvalidInput
 	}
-	if actorUserID == userID {
+	if session.User.ID == userID {
 		return fmt.Errorf("%w: your own password needs the present one", ErrForbidden)
 	}
 	if err := ValidatePassword(next); err != nil {
@@ -124,10 +214,15 @@ func (repository *Repository) SetPassword(ctx context.Context, actorUserID, user
 	}
 	defer release()
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+		// Two administrators can do this for each other at the same moment.
+		if _, err := transaction.Exec(ctx, `
+			SELECT FROM carlina.users WHERE user_id IN ($1::uuid, $2::uuid) ORDER BY user_id FOR UPDATE`, session.User.ID, userID); err != nil {
+			return fmt.Errorf("lock both accounts: %w", err)
+		}
+		if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
 			return err
 		}
-		return repository.replacePassword(ctx, transaction, userID, next, Session{User: User{ID: actorUserID}}, requestID)
+		return repository.replacePassword(ctx, transaction, userID, next, session, requestID)
 	})
 }
 
@@ -181,12 +276,12 @@ func (repository *Repository) replacePassword(ctx context.Context, transaction p
 
 // EnableUser lets somebody sign in again. Access to libraries and connected
 // accounts ended with the account, and have to be given and made anew.
-func (repository *Repository) EnableUser(ctx context.Context, actorUserID, userID, requestID string) error {
-	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(userID) {
+func (repository *Repository) EnableUser(ctx context.Context, session Session, userID, requestID string) error {
+	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(userID) {
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+		if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
 			return err
 		}
 		result, err := transaction.Exec(ctx, `
@@ -199,7 +294,7 @@ func (repository *Repository) EnableUser(ctx context.Context, actorUserID, userI
 		if result.RowsAffected() == 0 {
 			return ErrConflict
 		}
-		return insertAudit(ctx, transaction, actorUserID, "", "identity.user_enabled", "user", userID,
+		return insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.user_enabled", "user", userID,
 			"success", requestID, map[string]any{})
 	})
 }
@@ -227,6 +322,13 @@ func (repository *Repository) SignOut(ctx context.Context, session Session, devi
 		kept = ""
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		// Two devices can sign each other out at the same moment.
+		if _, err := transaction.Exec(ctx, `SELECT FROM carlina.users WHERE user_id = $1::uuid FOR UPDATE`, session.User.ID); err != nil {
+			return fmt.Errorf("lock the account: %w", err)
+		}
+		if err := repository.holdSession(ctx, transaction, session); err != nil {
+			return err
+		}
 		ended, err := endSessions(ctx, transaction, session.User.ID, deviceID, kept, "signed_out_elsewhere")
 		if err != nil || ended == 0 {
 			return err // a device that is signed out already is what the person wants

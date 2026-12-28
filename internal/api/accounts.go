@@ -45,11 +45,11 @@ func registerAccountRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		}) error {
 			next := []byte(body.Next)
 			defer clearSecret(next)
-			return dependencies.Identity.SetPassword(ctx, session.User.ID, request.PathValue("userID"), next, requestID(request))
+			return dependencies.Identity.SetPassword(ctx, session, request.PathValue("userID"), next, requestID(request))
 		}))
 	mux.HandleFunc("POST /api/v1/admin/users/{userID}/enable", changeAccount(dependencies, true, "enable a user",
 		func(ctx context.Context, session identity.Session, request *http.Request, _ struct{}) error {
-			return dependencies.Identity.EnableUser(ctx, session.User.ID, request.PathValue("userID"), requestID(request))
+			return dependencies.Identity.EnableUser(ctx, session, request.PathValue("userID"), requestID(request))
 		}))
 }
 

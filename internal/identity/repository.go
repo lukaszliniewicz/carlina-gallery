@@ -38,6 +38,7 @@ type Repository struct {
 	policy                  SessionPolicy
 	now                     func() time.Time
 	passwordSlots           chan struct{}
+	guesses                 guesses
 	credentialCipher        *CredentialCipher
 	managedOriginalStoreKey string
 	previewStoreKey         string
@@ -82,6 +83,10 @@ func NewWithOptions(pool *pgxpool.Pool, passwords PasswordHasher, policy Session
 	}, nil
 }
 
+// mostFailures is where the count of wrong passwords stops. The limit from which
+// people wait is at most half of that, so that each wait can be longer than the last.
+const mostFailures = 100
+
 func validateSessionPolicy(policy SessionPolicy) error {
 	if policy.IdleTimeout < time.Minute || policy.IdleTimeout > 365*24*time.Hour {
 		return fmt.Errorf("session idle timeout must be between one minute and one year")
@@ -95,8 +100,8 @@ func validateSessionPolicy(policy SessionPolicy) error {
 	if policy.PasswordConcurrency < 1 || policy.PasswordConcurrency > 16 {
 		return fmt.Errorf("password concurrency must be between 1 and 16")
 	}
-	if policy.LoginFailureLimit < 2 || policy.LoginFailureLimit > 100 {
-		return fmt.Errorf("login failure limit must be between 2 and 100")
+	if policy.LoginFailureLimit < 2 || policy.LoginFailureLimit > mostFailures/2 {
+		return fmt.Errorf("login failure limit must be between 2 and %d", mostFailures/2)
 	}
 	if policy.LoginLockDuration < time.Minute || policy.LoginLockDuration > 24*time.Hour {
 		return fmt.Errorf("login lock duration must be between one minute and 24 hours")
@@ -146,7 +151,7 @@ func (repository *Repository) AuthenticateLocal(ctx context.Context, rawUsername
 	}
 	if err := repository.checkPassword(ctx, transaction, localCredential{
 		userID: user.ID, passwordHash: passwordHash, failedAttempts: failedAttempts, lockedUntil: lockedUntil,
-	}, password, "identity.login", requestID); err != nil {
+	}, password, requestID); err != nil {
 		return IssuedSession{}, err
 	}
 	if _, err := transaction.Exec(ctx, `

@@ -208,6 +208,7 @@ func TestLoadWithLookupRejectsInvalidValues(t *testing.T) {
 		{name: "session absolute", values: map[string]string{"CARLINA_AUTH_SESSION_IDLE_TIMEOUT": "2h", "CARLINA_AUTH_SESSION_ABSOLUTE_TIMEOUT": "1h"}, wantErr: "ABSOLUTE_TIMEOUT"},
 		{name: "map filter TTL", values: map[string]string{"CARLINA_AUTH_MAP_FILTER_TTL": "2h"}, wantErr: "MAP_FILTER_TTL"},
 		{name: "login failures", values: map[string]string{"CARLINA_AUTH_LOGIN_FAILURE_LIMIT": "1"}, wantErr: "FAILURE_LIMIT"},
+		{name: "too many login failures", values: map[string]string{"CARLINA_AUTH_LOGIN_FAILURE_LIMIT": "51"}, wantErr: "FAILURE_LIMIT"},
 		{name: "password concurrency", values: map[string]string{"CARLINA_AUTH_PASSWORD_CONCURRENCY": "0"}, wantErr: "PASSWORD_CONCURRENCY"},
 		{name: "login lock", values: map[string]string{"CARLINA_AUTH_LOGIN_LOCK_DURATION": "10s"}, wantErr: "LOCK_DURATION"},
 		{name: "production active credential key reference", values: map[string]string{"CARLINA_ENVIRONMENT": "production", "CARLINA_DATABASE_URL": "postgresql://example.invalid/carlina", "CARLINA_PUBLIC_URL": "https://gallery.example.com", "CARLINA_CREDENTIAL_KEY_FILE": "key"}, wantErr: "CREDENTIAL_KEY_FILE must be an absolute"},
