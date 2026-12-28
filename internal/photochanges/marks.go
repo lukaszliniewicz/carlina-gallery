@@ -22,10 +22,10 @@ func (mark *favourite) rules() rules {
 	if mark.library {
 		return rules{photos: 1000, who: contributors, arrived: true}
 	}
-	return rules{photos: 1000, arrived: true}
+	return rules{photos: 1000}
 }
 
-func (mark *rating) rules() rules { return rules{photos: 1000, arrived: true} }
+func (mark *rating) rules() rules { return rules{photos: 1000} }
 
 func (mark *favourite) apply(ctx context.Context, batch *batch) error {
 	if mark.library {

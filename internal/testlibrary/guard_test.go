@@ -98,6 +98,9 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			labels, err := photolist.New(pool).Labels(ctx, user, fmt.Sprintf(`{"all":[{"folder":"%s"},{"place":%s},{"tag":"%s"},{"camera":"X-T4"}]}`, camera, town, testlibrary.ID("tag of library 1", 1)))
 			return len(labels), err
 		}, 4},
+		{"map of the world", 7000, mapOf(2, "", 0), 43_356},
+		{"map of a region", 11000, mapOf(2, "15,50,19,54", 7), 14_923},
+		{"map of a region with rounded positions", 11000, mapOf(4, "15,50,19,54", 7), 12_893},
 		{"originals of 1,000 photos for an archive", 10000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			ids := make([]string, 1000)
 			for index := range ids {
@@ -246,6 +249,17 @@ func months(selection photolist.Selection) call {
 			total += month.Photos
 		}
 		return total, err
+	}
+}
+
+func mapOf(person int, area string, zoom int) call {
+	return func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+		box, err := photolist.ParseBox(area)
+		if err != nil {
+			return 0, err
+		}
+		found, err := photolist.New(pool).Map(ctx, testlibrary.ID("person", person), photolist.Selection{}, box, zoom)
+		return found.Photos, err
 	}
 }
 

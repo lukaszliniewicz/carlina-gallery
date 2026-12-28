@@ -178,6 +178,9 @@ func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
 			// A second photo without any names, so that the first one's names say something.
 			gallery.AddPhoto(t, testsupport.Original{Name: "other.jpg"})
 			repository := photolist.New(pool)
+			if shown := mapOf(t, pool, viewer, "", "", 5); shown.Photos != 1 || shown.Groups[0].Photo.ID != photo.AssetID {
+				t.Fatalf("the map before: %+v", shown)
+			}
 			before, err := repository.Suggestions(t.Context(), viewer, "", "", photolist.Selection{})
 			if err != nil || len(before) != 8 {
 				t.Fatalf("before: %+v, %v", before, err)
@@ -194,6 +197,9 @@ func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
 				gallery.SetTrashed(t, photo.AssetID, true)
 			} else if strings.Contains(change, "decisions") {
 				testsupport.Relist(t, pool, photo.AssetID)
+			}
+			if shown := mapOf(t, pool, viewer, "", "", 5); shown.Photos != 0 || len(shown.Groups) != 0 {
+				t.Errorf("the map after: %+v", shown)
 			}
 			after, err := repository.Suggestions(t.Context(), viewer, "", "", photolist.Selection{})
 			if err != nil || len(after) != 0 {

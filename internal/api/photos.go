@@ -29,6 +29,7 @@ type PhotoLists interface {
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
 	Suggestions(ctx context.Context, userID, text, kind string, selection photolist.Selection) ([]photolist.Suggestion, error)
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
+	Map(ctx context.Context, userID string, selection photolist.Selection, box photolist.Box, zoom int) (photolist.Map, error)
 	Originals(ctx context.Context, userID string, which photolist.Which) ([]photolist.Original, error)
 }
 
@@ -78,6 +79,22 @@ func registerPhotoRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		func(request *http.Request, userID string, values url.Values) (any, error) {
 			labels, err := lists.Labels(request.Context(), userID, values.Get("selection"))
 			return map[string]any{"labels": labels}, err
+		}))
+	mux.HandleFunc("GET /api/v1/photos/map", showList(dependencies, []string{"zoom", "box", "selection"},
+		func(request *http.Request, userID string, values url.Values) (any, error) {
+			selection, err := photolist.ParseSelection(values.Get("selection"))
+			if err != nil {
+				return nil, err
+			}
+			box, err := photolist.ParseBox(values.Get("box"))
+			if err != nil {
+				return nil, err
+			}
+			zoom, err := strconv.Atoi(values.Get("zoom"))
+			if err != nil {
+				return nil, photolist.InputError("a map needs its zoom, a whole number")
+			}
+			return lists.Map(request.Context(), userID, selection, box, zoom)
 		}))
 	mux.HandleFunc("POST /api/v1/photos/summary", askAboutPhotos(dependencies,
 		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {

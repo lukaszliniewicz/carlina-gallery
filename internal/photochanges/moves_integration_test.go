@@ -58,7 +58,7 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 	}
 	is("restore_pending")
 	// Nobody moves the file, and a change does not wait for ever.
-	if other := f.apply(f.owner, `{"rating":3}`, kept); other.RefusedTotal != 1 || other.Refused[0].Reason != photochanges.Busy {
+	if other := f.apply(f.owner, `{"caption":"Back"}`, kept); other.RefusedTotal != 1 || other.Refused[0].Reason != photochanges.Busy {
 		t.Errorf("a photo on its way back is changed: %+v", other)
 	}
 	if err := f.moves.ProcessSourceMutation(t.Context(), f.claimMove()); err != nil {
@@ -115,8 +115,11 @@ func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 	} {
 		change(now, ids...)
 	}
+	change(`{"favourite":true}`, ids[:2]...) // the third one has a heart already
+	change(`{"rating":2}`, ids...)
 	change(`{"remove_tags":["Wind"]}`, ids[0])
 	change(`{"remove_from_album":"`+album+`"}`, ids[0])
+	change(`{"favourite":false}`, ids[0])
 	if number := f.query(`SELECT count(*)::text FROM carlina.assets WHERE state = 'restore_pending'`); number != "4" {
 		t.Errorf("%s photos are on their way back", number)
 	}
@@ -126,7 +129,7 @@ func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 
 	// The database takes these only for a photo that has arrived, so they wait.
 	photo := ids[3]
-	for _, later := range []string{`{"favourite":true}`, `{"rating":2}`, `{"library_favourite":false}`, `{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
+	for _, later := range []string{`{"library_favourite":false}`, `{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
 		change(`{"trash":true}`, photo)
 		moveAll(ids[:1])
 		change(`{"restore":true}`, photo)

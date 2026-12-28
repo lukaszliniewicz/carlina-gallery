@@ -92,6 +92,12 @@ func (lists *stubPhotoLists) Labels(_ context.Context, userID, _ string) ([]phot
 	return []photolist.Label{}, lists.err
 }
 
+func (lists *stubPhotoLists) Map(_ context.Context, userID string, _ photolist.Selection, box photolist.Box, zoom int) (photolist.Map, error) {
+	lists.calls++
+	lists.userID = userID
+	return photolist.Map{Photos: zoom, Groups: []photolist.Group{{Box: [4]float64{box.West, box.South, box.East, box.North}}}}, lists.err
+}
+
 func (lists *stubPhotoLists) Originals(_ context.Context, userID string, which photolist.Which) ([]photolist.Original, error) {
 	lists.userID = userID
 	var originals []photolist.Original
@@ -167,6 +173,31 @@ func TestAFolderIsItsNameItsPathAndWhatIsInIt(t *testing.T) {
 	if response := photoRequest(t, &stubPhotoLists{err: photolist.ErrNotFound}, "/api/v1/folders/1", true); response.Code != http.StatusNotFound ||
 		!strings.Contains(response.Body.String(), "gone, or you may not see it") {
 		t.Errorf("%d %s", response.Code, response.Body)
+	}
+}
+
+func TestTheMapIsForThePersonWhoIsSignedIn(t *testing.T) {
+	t.Parallel()
+	lists := &stubPhotoLists{}
+	if response := photoRequest(t, lists, "/api/v1/photos/map?zoom=3", false); response.Code != http.StatusUnauthorized || lists.calls != 0 {
+		t.Errorf("without a session: %d, %d calls", response.Code, lists.calls)
+	}
+	for query, want := range map[string]string{
+		"zoom=3":                       `{"photos":3,"groups":[{"photos":0,"latitude":0,"longitude":0,"box":[-180,-90,180,90],"photo":`,
+		"zoom=3&box=170,-5.5,-170,5.5": `"box":[170,-5.5,-170,5.5]`,
+		"zoom=3&box=1,2,3":             `"invalid_query"`,
+		"zoom=3.5":                     `"invalid_query"`,
+		"":                             `"invalid_query"`,
+	} {
+		lists.userID = ""
+		person := authenticatedStub(identity.SystemRoleUser).session.User.ID
+		if strings.Contains(want, "invalid") {
+			person = ""
+		}
+		if response := photoRequest(t, lists, "/api/v1/photos/map?"+query, true); !strings.Contains(response.Body.String(), want) ||
+			(response.Code == http.StatusOK) == (person == "") || lists.userID != person {
+			t.Errorf("%s: %d %s for %q", query, response.Code, response.Body, lists.userID)
+		}
 	}
 }
 
