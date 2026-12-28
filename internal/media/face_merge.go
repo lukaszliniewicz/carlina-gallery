@@ -2,6 +2,7 @@ package media
 
 import (
 	"cmp"
+	"image"
 	"math"
 	"slices"
 )
@@ -18,6 +19,15 @@ func (found candidate) longerSide() float64 { return max(found[2], found[3]) }
 func (found candidate) scaled(factor float64) candidate {
 	for index := range len(found) - 1 {
 		found[index] *= factor
+	}
+	return found
+}
+
+// moved is a face from a part of a photo at its place in the photo.
+func (found candidate) moved(by image.Point) candidate {
+	found[0], found[1] = found[0]+float64(by.X), found[1]+float64(by.Y)
+	for index := 4; index < len(found)-1; index += 2 {
+		found[index], found[index+1] = found[index]+float64(by.X), found[index+1]+float64(by.Y)
 	}
 	return found
 }

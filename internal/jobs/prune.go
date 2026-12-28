@@ -27,7 +27,7 @@ var references = []string{
 
 // retryable are the kinds whose failed jobs can be started again. Such a job with a
 // key is the record of the failure: the photo can be tried again while it is there.
-var retryable = []string{"media.preview", "media.faces"}
+var retryable = []string{"media.preview", "media.faces", "media.face_mark"}
 
 // deleteFinished takes the kinds that can be started again, the age and the number
 // of jobs.

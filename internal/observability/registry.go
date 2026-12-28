@@ -136,7 +136,7 @@ func kindLabel(kind string) string {
 		return "inspect"
 	case "media.preview", "media.deep_zoom_pyramid", "media.deep_zoom_reclaim":
 		return "preview"
-	case "media.faces", "media.people":
+	case "media.faces", "media.people", "media.face_mark":
 		return "faces"
 	case "source.materialize":
 		return "materialize"

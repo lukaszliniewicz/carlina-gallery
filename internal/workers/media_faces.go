@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 type FaceFinder interface {
 	FindFaces(context.Context, media.Original, func([]media.Face) error) error
 	CutOutAgain(context.Context, media.Original, []media.Face, func([]media.Face) error) error
+	RefineMarked(context.Context, media.Original, media.Box, bool, func(media.MarkedFace) error) error
 	DescribeFaces(ctx context.Context, model string, cutOuts []media.CutOut) ([][]float32, error)
 }
 
@@ -106,6 +108,99 @@ func (worker *MediaWorker) searchPhoto(ctx context.Context, job jobs.Job, work f
 	err = worker.options.Faces.Publish(ctx, job.CurrentLease(), work.Work, found)
 	finish(observability.OutcomeForError(err))
 	return nil, err
+}
+
+// useMarkedFace makes the cut-out of a face that somebody marked, looks for its
+// points in that part of the photo and makes their vectors when it finds them.
+func (worker *MediaWorker) useMarkedFace(ctx context.Context, job jobs.Job) (previews.Work, jobs.Job, error) {
+	if worker.options.Faces == nil || worker.options.FaceFinder == nil {
+		return previews.Work{}, jobs.Job{}, previewOutage("media.renderer_unavailable", "the search for faces is not available on this worker")
+	}
+	mark, err := worker.options.Faces.LoadMark(ctx, job)
+	if err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	destination, err := worker.pictureStore(mark.Work)
+	if err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	var marked media.MarkedFace
+	var cutOut []byte
+	refine := func(picture media.Original) error {
+		return worker.options.FaceFinder.RefineMarked(ctx, picture, mark.Area, !mark.SkipPoints, func(found media.MarkedFace) error {
+			contents, err := os.ReadFile(found.Face.Path)
+			if err != nil {
+				return previewOutage("media.temporary_storage", "a cut-out could not be read")
+			}
+			marked, cutOut = found, contents
+			return nil
+		})
+	}
+	usedPreview := false
+	err = storage.ErrObjectNotFound
+	if mark.Preview.BackendKey != "" {
+		if store, exists := worker.stores[mark.Preview.BackendKey]; exists {
+			format := imageformat.FormatJPEG
+			if mark.Preview.Format == media.PreviewJXL {
+				format = imageformat.FormatJXL
+			}
+			err = worker.withPicture(ctx, job, store, mark.Preview.ObjectKey, media.Original{
+				SHA256: mark.Preview.SHA256, Bytes: mark.Preview.Bytes, Format: format,
+				Width: mark.Preview.Width, Height: mark.Preview.Height,
+			}, refine)
+			if err == nil {
+				usedPreview = true
+			}
+		}
+	}
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		var waiting *jobs.Job
+		waiting, err = worker.withOriginal(ctx, job, mark.Work, refine)
+		if err != nil {
+			return mark.Work, jobs.Job{}, err
+		}
+		if waiting != nil {
+			return mark.Work, *waiting, nil
+		}
+	} else if err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	if usedPreview && mark.Preview.Width > 0 && marked.Found {
+		marked.Face.Pixels = int(math.Round(float64(marked.Face.Pixels) * float64(mark.Source.Width) / float64(mark.Preview.Width)))
+	}
+	if err := worker.options.Faces.PrepareMarkCutout(ctx, job.CurrentLease(), mark.Work, mark.FaceID); err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	key, err := storage.FaceObjectKey(mark.FaceID)
+	if err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	if err := destination.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrObjectNotFound) {
+		return mark.Work, jobs.Job{}, previewOutage("media.object_delete", "a cut-out could not be replaced")
+	}
+	staged, err := storeFile(ctx, destination, key, bytes.NewReader(cutOut))
+	if err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	vectors := map[string][]float32{}
+	if marked.Found {
+		cut := media.CutOut{JPEG: cutOut, Area: marked.Face.CutOut, Landmarks: marked.Face.Landmarks}
+		for _, model := range mark.Models {
+			described, err := worker.options.FaceFinder.DescribeFaces(ctx, model, []media.CutOut{cut})
+			if err != nil {
+				return mark.Work, jobs.Job{}, err
+			}
+			if len(described) != 1 {
+				return mark.Work, jobs.Job{}, errors.New("a model has not described the marked face")
+			}
+			vectors[model] = described[0]
+		}
+	}
+	if err := worker.options.Faces.PublishMark(ctx, job.CurrentLease(), mark.Work, mark.FaceID, marked, staged.Bytes, staged.SHA256, vectors); err != nil {
+		return mark.Work, jobs.Job{}, err
+	}
+	ended, err := worker.options.Faces.Complete(ctx, job.CurrentLease(), mark.Work)
+	return mark.Work, ended, err
 }
 
 // describeFaces makes the vectors that a model lacks, from the cut-outs. If some of

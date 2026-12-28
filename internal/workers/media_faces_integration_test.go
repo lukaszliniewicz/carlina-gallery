@@ -44,6 +44,11 @@ type faceFixture struct {
 	unable string
 	// cutAgain has the faces that were cut out a second time.
 	cutAgain []media.Face
+	// markRefined has the places and flags with which marked faces were refined.
+	markRefined       []media.Box
+	markLookForPoints []bool
+	markNoPoints      bool
+	markBroken        error
 }
 
 func newFaceFixture(t *testing.T) *faceFixture {
@@ -85,6 +90,20 @@ func (f *faceFixture) CutOutAgain(_ context.Context, _ media.Original, lost []me
 		made[index].Path = f.sees[0].Path
 	}
 	return use(made)
+}
+
+func (f *faceFixture) RefineMarked(_ context.Context, _ media.Original, area media.Box, lookForPoints bool, use func(media.MarkedFace) error) error {
+	f.markRefined = append(f.markRefined, area)
+	f.markLookForPoints = append(f.markLookForPoints, lookForPoints)
+	if f.markBroken != nil {
+		return f.markBroken
+	}
+	face := media.Face{Box: area, CutOut: media.Box{Width: 1, Height: 1}, Path: f.sees[0].Path}
+	found := false
+	if lookForPoints && !f.markNoPoints {
+		face.Landmarks, face.Pixels, found = f.sees[0].Landmarks, f.sees[0].Pixels, true
+	}
+	return use(media.MarkedFace{Face: face, Found: found})
 }
 
 func (f *faceFixture) DescribeFaces(_ context.Context, model string, cutOuts []media.CutOut) ([][]float32, error) {

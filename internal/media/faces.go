@@ -3,7 +3,6 @@ package media
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -235,7 +234,7 @@ func (renderer *Renderer) cutOut(
 // sRGB, which it is.
 func cut(from, to string, area image.Rectangle, face float64) []string {
 	longest := max(1, int(math.Round(float64(max(area.Dx(), area.Dy()))*min(1, cutOutFace/face))))
-	return []string{from, to + cutOutOptions, fmt.Sprintf("%d,%d,%d,%d,%d", longest, area.Min.X, area.Min.Y, area.Dx(), area.Dy())}
+	return []string{from, to + cutOutOptions, pictureOf(area, longest)}
 }
 
 // describeFace also returns the pixels to cut out. The box of a face at the edge ends
