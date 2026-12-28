@@ -22,11 +22,12 @@ type Problem struct {
 	// Tried is "trash" or "restore".
 	Tried string `json:"tried"`
 	// Reason is "refused" or "busy" by Nextcloud, or "no_trash" if it keeps no deleted
-	// files at the moment. In a folder on this server it is one of the reasons of
-	// sourcemutation: "changed", "away", "read_only", "not_permitted", "disk_full" or
-	// "drive_unsuitable". Anywhere, it is "not_allowed" if the person has lost the
-	// right in between, "unknown" if nobody can tell what became of the file, or
-	// "failed".
+	// files at the moment. For a photo that comes back alone after its folder has gone to
+	// the trash there, it can also be "changed", "locked", "no_room", "unreachable" or
+	// "password_refused". In a folder on this server it is "changed", "away",
+	// "read_only", "not_permitted", "disk_full" or "drive_unsuitable". Anywhere, it is
+	// "not_allowed" if the person has lost the right in between, "unknown" if nobody can
+	// tell what became of the file, or "failed".
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
 }

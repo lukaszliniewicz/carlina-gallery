@@ -483,7 +483,7 @@ type normalizedVerifiedNextcloudUploadObject struct {
 }
 
 func nextcloudFileExternalID(fileID string) string {
-	return "fileid:" + fileID
+	return cloudIdentity + fileID
 }
 
 func normalizeVerifiedNextcloudUploadObject(target UploadTarget,

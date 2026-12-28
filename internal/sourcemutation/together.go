@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A folder on this server goes to the trash or back with everything in it at once. So
-// its photos change their state together, and no job moves their files one by one.
+// A folder goes to the trash or back with everything in it at once. So its photos change
+// their state together, and no job moves their files one by one.
 
 // Together are the files of the photos in such a folder.
 type Together struct {

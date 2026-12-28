@@ -151,7 +151,7 @@ func (client *Client) DeleteDAVObject(ctx context.Context, userID, loginName str
 	request.Header.Set("If-Match", etag)
 	// Deliberately do not send X-NC-Skip-Trashbin. The connector contract is
 	// the server's supported trashbin transition, not permanent deletion.
-	response, err := client.davMutationHTTPClient().Do(request)
+	response, err := withoutRedirects(client.httpClient).Do(request)
 	if err != nil {
 		return fmt.Errorf("delete Nextcloud DAV object: %w", err)
 	}
@@ -202,7 +202,8 @@ func (client *Client) ListDAVTrash(ctx context.Context, userID, loginName string
 
 // RestoreDAVTrashObject moves exactly one previously returned trash item to
 // the authenticated user's restore root. Nextcloud resolves the original
-// location from its trash metadata. The destination is the special virtual
+// location from its trash metadata. Something from inside a folder in the trash
+// has none, and goes to the root of the person's files. The destination is the special virtual
 // restore collection, whose Sabre implementation requires the default
 // overwrite behavior even though it never overwrites a caller-selected path.
 func (client *Client) RestoreDAVTrashObject(ctx context.Context, userID, loginName string, password []byte,
@@ -227,7 +228,7 @@ func (client *Client) RestoreDAVTrashObject(ctx context.Context, userID, loginNa
 	}
 	client.setAuthenticatedHeaders(request, loginName, password)
 	request.Header.Set("Destination", destination.String())
-	response, err := client.davMutationHTTPClient().Do(request)
+	response, err := withoutRedirects(client.httpClient).Do(request)
 	if err != nil {
 		return fmt.Errorf("restore Nextcloud DAV object: %w", err)
 	}
@@ -238,8 +239,8 @@ func (client *Client) RestoreDAVTrashObject(ctx context.Context, userID, loginNa
 	return nil
 }
 
-func (client *Client) davMutationHTTPClient() *http.Client {
-	copy := *client.httpClient
+func withoutRedirects(client *http.Client) *http.Client {
+	copy := *client
 	// DELETE and MOVE are exact-target destructive requests. A 307/308 would
 	// otherwise replay the authenticated method at a server-selected location.
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -514,8 +515,7 @@ func normalizeDAVTrashOriginalLocation(value string) (string, error) {
 
 func validateDAVTrashEntry(entry DAVTrashEntry) error {
 	canonicalHref, err := NormalizeDAVPath(entry.Href)
-	if err != nil || canonicalHref != entry.Href || entry.Href == "/" ||
-		strings.Count(strings.TrimPrefix(entry.Href, "/"), "/") != 0 || !validDAVTrashFilename(entry.Filename) {
+	if err != nil || canonicalHref != entry.Href || entry.Href == "/" || !validDAVTrashFilename(entry.Filename) {
 		return ErrInvalidResponse
 	}
 	if err := validateIdentifier(entry.FileID, 512); err != nil {

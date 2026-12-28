@@ -45,6 +45,11 @@ func (g *changing) purge(photo string) error {
 func (g *changing) trashed(photo string) {
 	g.Helper()
 	g.move(photo, sourcemutation.Trash)
+	g.longInTrash(photo)
+}
+
+func (g *changing) longInTrash(photo string) {
+	g.Helper()
 	g.force(`UPDATE carlina.assets SET trashed_at = clock_timestamp() - interval '31 days' WHERE asset_id = $1::uuid`, photo)
 	if err := pgx.BeginFunc(g.Context(), g.pool, func(tx pgx.Tx) error { return photos.Refresh(g.Context(), tx, []string{photo}) }); err != nil {
 		g.Fatal(err)

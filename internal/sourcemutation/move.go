@@ -14,16 +14,19 @@ import (
 // serializable transaction, and repeats that as a whole if somebody was faster.
 func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, operation Operation) error {
 	photo := asset{assetID: assetID}
-	var kept, folder bool
+	var kept, inFolder bool
 	var source string
 	if err := tx.QueryRow(ctx, `
 		SELECT asset.library_id::text, asset.current_revision_id::text, asset.lifecycle_generation, asset.state,
-			asset.source_attachment_generation = 0, COALESCE(source.kind, ''), COALESCE(source.may_change, FALSE)
+			asset.source_attachment_generation = 0, COALESCE(source.kind, ''),
+			-- In Nextcloud a photo has a place in the trash only if it went there with its folder.
+			COALESCE(source.may_change AND (source.kind = 'local_readonly' OR file.trash_path IS NOT NULL), FALSE)
 		FROM carlina.assets AS asset
 		LEFT JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id
+		LEFT JOIN carlina.source_objects AS file ON file.source_object_id = source_asset.source_object_id
 		LEFT JOIN carlina.source_bindings AS source ON source.source_binding_id = source_asset.source_binding_id
 		WHERE asset.asset_id = $1::uuid`, assetID).Scan(
-		&photo.libraryID, &photo.revisionID, &photo.generation, &photo.state, &kept, &source, &folder); err != nil {
+		&photo.libraryID, &photo.revisionID, &photo.generation, &photo.state, &kept, &source, &inFolder); err != nil {
 		return fmt.Errorf("read the photo that is to be moved: %w", err)
 	}
 	from, pending := Active, TrashPending
@@ -36,10 +39,10 @@ func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID 
 	var mutationID string
 	var err error
 	switch {
+	case inFolder:
+		mutationID, err = beginInFolder(ctx, tx, actor, photo, operation)
 	case source == "nextcloud_dav":
 		mutationID, err = beginInNextcloud(ctx, tx, actor, photo, operation)
-	case folder:
-		mutationID, err = beginInFolder(ctx, tx, actor, photo, operation)
 	case kept:
 		mutationID, err = insertIntent(ctx, tx, actor, photo, operation, "managed_original")
 	default:

@@ -476,6 +476,11 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 		input.Selection = cmp.Or(input.Selection, &everything)
 	}
 	if created {
+		// What the gallery may do there is for Nextcloud to say.
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.source_bindings SET may_change = TRUE WHERE source_binding_id = $1::uuid`, grantID); err != nil {
+			return CreateGrantResult{}, fmt.Errorf("let the gallery change files in Nextcloud: %w", err)
+		}
 		if err := insertAudit(ctx, transaction, session, input.LibraryID, "source.grant_created", "source_grant",
 			grantID, requestID, map[string]any{"root_path": input.RootPath, "connector_account_id": input.ConnectorAccountID}); err != nil {
 			return CreateGrantResult{}, err

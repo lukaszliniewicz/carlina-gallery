@@ -83,15 +83,6 @@ func (g *changing) takenBack(change string, changed int) {
 
 func to(folder string) string { return fmt.Sprintf(`{"move":{"to":%q}}`, folder) }
 
-// write saves a file that is no JPEG.
-func (g *changing) write(name, content string) {
-	g.Helper()
-	place := filepath.Join(g.folder, name)
-	if err := errors.Join(os.MkdirAll(filepath.Dir(place), 0o700), os.WriteFile(place, []byte(content), 0o600)); err != nil {
-		g.Fatal(err)
-	}
-}
-
 func same(places ...string) map[string]string {
 	all := map[string]string{}
 	for _, place := range places {
@@ -101,12 +92,12 @@ func same(places ...string) map[string]string {
 }
 
 func TestPhotosMoveWithWhatBelongsToThem(t *testing.T) {
-	onBothDisks(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "a.jpg.xmp", "in/a.xmp": "a.xmp", "in/a.mov": "a.mov", "in/a.json": "a.json",
+	inEveryFolder(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "a.jpg.xmp", "in/a.xmp": "a.xmp", "in/a.mov": "a.mov", "in/a.json": "a.json",
 		"in/b.jpg": "b", "to/B.JPG": "other", "in/c.jpg": "c"}, func(t *testing.T, g *changing) {
 		g.write("in/a.orf", rawHeader+"a")
 		g.inAnotherLibrary(t, "Other", "/")
 		g.work(t)
-		files, photos := source.ContentOf(t, g.folder), g.filesOf(g.server)
+		files, photos := g.content(), g.filesOf(g.source)
 		target, a := g.at("to"), photoOf(g, photos["in/a.jpg"])
 		b, c, raw := photoOf(g, photos["in/b.jpg"]), photoOf(g, photos["in/c.jpg"]), photoOf(g, photos["in/a.orf"])
 
@@ -121,7 +112,7 @@ func TestPhotosMoveWithWhatBelongsToThem(t *testing.T) {
 			want["to/"+name] = files["in/"+name]
 			delete(want, "in/"+name)
 		}
-		if got := source.ContentOf(t, g.folder); !maps.Equal(got, want) {
+		if got := g.content(); !maps.Equal(got, want) {
 			t.Fatalf("the folder has %v, want %v", got, want)
 		}
 		// Whoever chooses both has nothing that went along but the other files.
@@ -135,7 +126,7 @@ func TestPhotosMoveWithWhatBelongsToThem(t *testing.T) {
 		g.takenBack(numbered.ID, 1)
 		g.takenBack(moved.ID, 2)
 		g.samePhotos("back", photos, same("in/a.jpg", "in/a.orf", "in/b.jpg", "in/c.jpg", "to/B.JPG"))
-		if got := source.ContentOf(t, g.folder); !maps.Equal(got, files) {
+		if got := g.content(); !maps.Equal(got, files) {
 			t.Fatalf("the folder has %v, want %v", got, files)
 		}
 		if _, err := g.undoPhotos(moved.ID); !errors.Is(err, changelog.ErrChangedSince) {
@@ -146,8 +137,8 @@ func TestPhotosMoveWithWhatBelongsToThem(t *testing.T) {
 }
 
 func TestAPhotoGetsAnotherName(t *testing.T) {
-	onBothDisks(t, map[string]string{"a.jpg": "a", "a.jpg.xmp": "a.jpg.xmp", "a.xmp": "a.xmp", "b.jpg": "b", "Ce\u0301.jpg": "c"}, func(t *testing.T, g *changing) {
-		photos := g.filesOf(g.server)
+	inEveryFolder(t, map[string]string{"a.jpg": "a", "a.jpg.xmp": "a.jpg.xmp", "a.xmp": "a.xmp", "b.jpg": "b", "Ce\u0301.jpg": "c"}, func(t *testing.T, g *changing) {
+		photos := g.filesOf(g.source)
 		a, b, c := photoOf(g, photos["a.jpg"]), photoOf(g, photos["b.jpg"]), photoOf(g, photos["Ce\u0301.jpg"])
 		beach := g.filed(`{"rename":{"name":"beach"}}`, 1, 2, map[string]string{}, a)
 		g.wantFiles(map[string]string{"beach.jpg": "a", "beach.jpg.xmp": "a.jpg.xmp", "beach.xmp": "a.xmp", "b.jpg": "b", "Ce\u0301.jpg": "c"})
@@ -196,9 +187,9 @@ func TestPhotosThatStayWhereTheyAre(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.work(t)
-	files := g.filesOf(g.server)
+	files := g.filesOf(g.source)
 	photo := func(name string) string { return photoOf(g, files[name]) }
-	before := source.ContentOf(t, g.folder)
+	before := g.content()
 
 	g.save(t, "in/edited.jpg", "edited a moment ago", 99)
 	before["in/edited.jpg"] = jpegHeader + "edited a moment ago"
@@ -216,7 +207,7 @@ func TestPhotosThatStayWhereTheyAre(t *testing.T) {
 		t.Errorf("%d sources are looked at because a file is not as expected, want 1", soon)
 	}
 	g.filed(to(g.at("hidden")), 0, 0, map[string]string{photo("in/a.jpg"): "left_out"}, photo("in/a.jpg"))
-	g.filed(`{"rename":{"name":"new"}}`, 0, 0, map[string]string{cloud: "read_only"}, cloud)
+	g.filed(to(g.nextcloudFolder()), 0, 0, map[string]string{photo("in/a.jpg"): "other_drive"}, photo("in/a.jpg"))
 	for name, test := range map[string]struct {
 		session identity.Session
 		want    string
@@ -232,11 +223,10 @@ func TestPhotosThatStayWhereTheyAre(t *testing.T) {
 		session identity.Session
 		want    string
 	}{
-		"a folder that is gone":                   {g.library, g.session, "gone"},
-		"a folder that may only be read":          {theirs, g.session, "forbidden"},
-		"somebody who looks":                      {g.at("to"), g.person(t, "guest2", "user", "viewer"), "forbidden"},
-		"somebody else":                           {g.at("to"), g.person(t, "stranger2", "admin", ""), "gone"},
-		"a folder of another library for a photo": {g.nextcloudFolder(), g.session, "forbidden"},
+		"a folder that is gone":          {g.library, g.session, "gone"},
+		"a folder that may only be read": {theirs, g.session, "forbidden"},
+		"somebody who looks":             {g.at("to"), g.person(t, "guest2", "user", "viewer"), "forbidden"},
+		"somebody else":                  {g.at("to"), g.person(t, "stranger2", "admin", ""), "gone"},
 	} {
 		_, err := g.changePhotos(t.Context(), test.session, to(test.folder), photo("in/a.jpg"))
 		got := map[bool]string{errors.Is(err, photolist.ErrNotFound): "gone", errors.Is(err, albums.ErrNotAllowed): "forbidden"}[true]
@@ -244,7 +234,7 @@ func TestPhotosThatStayWhereTheyAre(t *testing.T) {
 			t.Errorf("%s: %v, want %s", name, err, test.want)
 		}
 	}
-	if got := source.ContentOf(t, g.folder); !maps.Equal(got, before) {
+	if got := g.content(); !maps.Equal(got, before) {
 		t.Fatalf("the folder has %v, want %v", got, before)
 	}
 }
@@ -259,7 +249,7 @@ func TestSomebodyMovesTheirOwnPhotos(t *testing.T) {
 	g.mustUpload("/in", "mine.jpg", "mine", "mine")
 	g.mustUpload("/in", "pair.jpg", "pair", "pair")
 	g.work(t)
-	before := g.filesOf(g.server)
+	before := g.filesOf(g.source)
 	for name, want := range map[string]string{"in/a.jpg": "not_yours", "in/pair.jpg": "not_yours", "in/mine.jpg": ""} {
 		photo := photoOf(g.changing, before[name])
 		if details, err := photolist.New(g.pool).Details(t.Context(), g.person.User.ID, photo); err != nil || details.May.Files != (name != "in/a.jpg") {
@@ -286,14 +276,14 @@ func (g *changing) nextcloudFolder() string {
 // Either everything that belongs to a photo has moved, or nothing. The new name of one
 // part is free at first, and then somebody takes it.
 func TestAPhotoMovesAsAWhole(t *testing.T) {
-	onBothDisks(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "written", "in/a.xmp": "also written", "in/b.jpg": "b", "to/c.jpg": "c"}, func(t *testing.T, g *changing) {
-		photos, files := g.filesOf(g.server), source.ContentOf(t, g.folder)
+	inEveryFolder(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "written", "in/a.xmp": "also written", "in/b.jpg": "b", "to/c.jpg": "c"}, func(t *testing.T, g *changing) {
+		photos, files := g.filesOf(g.source), g.content()
 		a, b := photoOf(g, photos["in/a.jpg"]), photoOf(g, photos["in/b.jpg"])
 		g.before("INSERT INTO carlina.file_moves", func() { g.write("to/a.xmp", "somebody else") })
 		g.filed(to(g.at("to")), 1, 0, map[string]string{a: "taken"}, a, b)
 		files["to/a.xmp"], files["to/b.jpg"] = "somebody else", files["in/b.jpg"]
 		delete(files, "in/b.jpg")
-		if got := source.ContentOf(t, g.folder); !maps.Equal(got, files) {
+		if got := g.content(); !maps.Equal(got, files) {
 			t.Fatalf("the folder has %v, want %v", got, files)
 		}
 		g.samePhotos("one has moved", photos, map[string]string{"in/a.jpg": "in/a.jpg", "in/b.jpg": "to/b.jpg", "to/c.jpg": "to/c.jpg"})
@@ -303,8 +293,8 @@ func TestAPhotoMovesAsAWhole(t *testing.T) {
 // Whoever moves a photo dies after any of its files. The next scan finds out, and all
 // files are in the new place or in the old one.
 func TestAPhotoMoveThatStopsInTheMiddle(t *testing.T) {
-	onBothDisks(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "written", "in/a.xmp": "also written", "to/c.jpg": "c"}, func(t *testing.T, g *changing) {
-		photos, files := g.filesOf(g.server), source.ContentOf(t, g.folder)
+	inEveryFolder(t, map[string]string{"in/a.jpg": "a", "in/a.jpg.xmp": "written", "in/a.xmp": "also written", "to/c.jpg": "c"}, func(t *testing.T, g *changing) {
+		photos, files := g.filesOf(g.source), g.content()
 		photo, target := photoOf(g, photos["in/a.jpg"]), g.at("to")
 		parts := []string{"a.jpg", "a.jpg.xmp", "a.xmp"}
 		for moved := range 4 {
@@ -321,7 +311,7 @@ func TestAPhotoMoveThatStopsInTheMiddle(t *testing.T) {
 			g.exec(t, `UPDATE carlina.file_moves SET until = clock_timestamp() - interval '1 second' WHERE done_at IS NULL`)
 			g.scan(t)
 			if moved < 3 {
-				if got := source.ContentOf(t, g.folder); !maps.Equal(got, files) {
+				if got := g.content(); !maps.Equal(got, files) {
 					t.Fatalf("after %d files the folder has %v, want %v", moved, got, files)
 				}
 				g.samePhotos(fmt.Sprintf("after %d files", moved), photos, same("in/a.jpg", "to/c.jpg"))
@@ -351,12 +341,12 @@ func TestAnotherFileTakesTheOldPlace(t *testing.T) {
 			g.save(t, "in/a.jpg", "a", 0)
 			g.onlyNames("in/a.jpg")
 			g.work(t)
-			before := g.filesOf(g.server)["in/a.jpg"]
+			before := g.filesOf(g.source)["in/a.jpg"]
 			move(g, photoOf(g, before))
 			g.save(t, "in/a.jpg", "another", 1)
 			g.onlyNames("in/a.jpg")
 			g.work(t)
-			if now := g.filesOf(g.server); len(now) != 2 || now["out/a.jpg"] != before {
+			if now := g.filesOf(g.source); len(now) != 2 || now["out/a.jpg"] != before {
 				t.Errorf("the photos are %v, and %s has moved", now, before)
 			}
 			g.wantPhotos(t, map[string]string{"out/a.jpg": "a", "in/a.jpg": "another"})
@@ -374,7 +364,7 @@ func TestManyPhotosMove(t *testing.T) {
 	}
 	g.save(t, "to/007.jpg", "in the way", 0)
 	g.work(t)
-	photos := g.filesOf(g.server)
+	photos := g.filesOf(g.source)
 	places := same("to/007.jpg")
 	for place, file := range photos {
 		if place == "to/007.jpg" {
@@ -430,7 +420,7 @@ func TestAPhotoMovesDuringAScan(t *testing.T) {
 		{"with a capital letter", "to/B.jpg", filing(`{"rename":{"name":"B"}}`)},
 		{"the old name", "to/a.jpg", filing(`{"rename":{"name":"a"}}`)},
 		{"move back", "in/a.jpg", filing("to in")},
-	}, func(g *changing) string { return photoOf(g, g.filesOf(g.server)["in/a.jpg"]) },
+	}, func(g *changing) string { return photoOf(g, g.filesOf(g.source)["in/a.jpg"]) },
 		func(place string) map[string]string {
 			return map[string]string{"to/c.jpg": "to/c.jpg", "in/a.jpg": place}
 		})

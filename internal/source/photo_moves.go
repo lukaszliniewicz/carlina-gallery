@@ -21,8 +21,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
-// Reasons why a photo stays where it is. Problems with the disk have the reason of a
-// CannotChange.
+// Reasons why a photo stays where it is. Problems with the disk or with Nextcloud have
+// the reason of a CannotChange.
 const (
 	PhotoGone         = "gone" // also for a photo that the person may not see
 	PhotoNameTaken    = "taken"
@@ -33,10 +33,14 @@ const (
 )
 
 // ReceivingFolder is a folder into which somebody may put photos.
-type ReceivingFolder struct{ folder storedFolder }
+type ReceivingFolder struct {
+	folder storedFolder
+	seen   *cloudMemory
+}
 
 // ReceivingFolder finds one for people who add photos to its library.
 func (coordinator *Coordinator) ReceivingFolder(ctx context.Context, session identity.Session, folderID string) (receiving ReceivingFolder, err error) {
+	receiving.seen = newCloudMemory()
 	err = coordinator.inTransaction(ctx, func(tx pgx.Tx) (err error) {
 		receiving.folder, err = coordinator.usableFolder(ctx, tx, session, folderID, true)
 		return err
@@ -47,6 +51,7 @@ func (coordinator *Coordinator) ReceivingFolder(ctx context.Context, session ide
 // ReceivingFolderAgain also makes the folder again if it is gone, at the place where it
 // was.
 func (coordinator *Coordinator) ReceivingFolderAgain(ctx context.Context, session identity.Session, before PhotoPlace) (receiving ReceivingFolder, err error) {
+	receiving.seen = newCloudMemory()
 	receiving.folder, err = coordinator.folderAgain(ctx, session, before.Source, before.Folder, before.Path, true)
 	return receiving, err
 }
@@ -154,7 +159,7 @@ func (group *photoGroup) moves() bool {
 // MovePhotos gives some photos another folder, another name, or both. They all come from
 // the source of that folder.
 func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMove) (PhotosMoved, error) {
-	files, err := coordinator.openChanging(ctx, wish.To.folder.SourceID)
+	files, err := coordinator.openWithMemory(ctx, wish.To.folder.SourceID, wish.To.seen)
 	if err != nil {
 		return wish.refuseAll(err)
 	}
@@ -173,8 +178,11 @@ func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMov
 		}
 		if problem := group.move.run(ctx, files); problem != nil {
 			group.stays = photoProblem(problem)
-			if err := group.move.settle(ctx, files); err != nil {
+			if err := group.move.settle(ctx, files, problem); err != nil {
 				continue // A scan finds out when the time of the move is over.
+			}
+			if group.move.arrived() {
+				group.stays = "" // Only the answer was lost.
 			}
 		}
 		moves = append(moves, group.move)
@@ -182,7 +190,10 @@ func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMov
 	if len(moves) == 0 {
 		return plan.result(), nil
 	}
-	err = coordinator.record(ctx, nil, moves...)
+	err = coordinator.record(ctx, files, nil, moves...)
+	if hasNoAnswer(err) {
+		return wish.refuseAll(err)
+	}
 	if errors.Is(err, errTakenOver) {
 		// It has taken so long that a scan has begun to find out about some of them.
 		err = nil
@@ -190,7 +201,7 @@ func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMov
 			if !group.moves() {
 				continue
 			}
-			if one := coordinator.record(ctx, nil, group.move); errors.Is(one, errTakenOver) {
+			if one := coordinator.record(ctx, files, nil, group.move); errors.Is(one, errTakenOver) {
 				group.stays = PhotoBusy
 			} else {
 				err = errors.Join(err, one)
@@ -311,7 +322,7 @@ type photoPlan struct {
 // planPhotos decides what goes where. Nothing is certain before begin.
 func (coordinator *Coordinator) planPhotos(ctx context.Context, wish PhotosToMove, files changingSource) (*photoPlan, error) {
 	to := wish.To.folder
-	names, err := files.Names(to.Path)
+	names, err := files.Names(ctx, to.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +340,7 @@ func (coordinator *Coordinator) planPhotos(ctx context.Context, wish PhotosToMov
 		folder := path.Dir(place)
 		if folders[folder] == nil {
 			folders[folder] = map[string][]string{}
-			if names, err = files.Names(folder); err != nil && !errors.Is(err, ErrNotFound) {
+			if names, err = files.Names(ctx, folder); err != nil && !errors.Is(err, ErrNotFound) {
 				return nil, err
 			}
 			for _, name := range names {
@@ -350,7 +361,7 @@ func (coordinator *Coordinator) planPhotos(ctx context.Context, wish PhotosToMov
 		}
 		group := &photoGroup{photos: []string{id}, chosen: []string{id}, reason: PhotoOtherDrive}
 		if place, inSource := places[id]; inSource {
-			if group, err = plan.group(id, path.Dir(place), stemOf(path.Base(place)), folders[path.Dir(place)]); err != nil {
+			if group, err = plan.group(ctx, id, path.Dir(place), stemOf(path.Base(place)), folders[path.Dir(place)]); err != nil {
 				return nil, err
 			}
 		}
@@ -363,7 +374,7 @@ func (coordinator *Coordinator) planPhotos(ctx context.Context, wish PhotosToMov
 }
 
 // group finds out what goes with a photo, and where to.
-func (plan *photoPlan) group(id, folder, stem string, byStem map[string][]string) (*photoGroup, error) {
+func (plan *photoPlan) group(ctx context.Context, id, folder, stem string, byStem map[string][]string) (*photoGroup, error) {
 	chosen := map[string]bool{}
 	for _, name := range byStem[stem] {
 		photo := plan.known[joinLocalPath(folder, name)].Photo
@@ -374,7 +385,7 @@ func (plan *photoPlan) group(id, folder, stem string, byStem map[string][]string
 	for _, name := range partsOf(stem, byStem, chosen) {
 		place := joinLocalPath(folder, name)
 		file, known := plan.known[place]
-		entry, err := plan.files.At(place)
+		entry, err := plan.files.At(ctx, place)
 		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrChanged) {
 			return nil, err
 		}
@@ -403,7 +414,7 @@ func (plan *photoPlan) group(id, folder, stem string, byStem map[string][]string
 		return group, nil
 	}
 	for number := 1; ; number++ {
-		err := plan.place(group.move.Parts, stem, numberedStem(wanted, number, longest))
+		err := plan.place(ctx, group.move.Parts, stem, numberedStem(wanted, number, longest))
 		if errors.Is(err, sourcemutation.ErrTaken) && plan.Number {
 			continue
 		}
@@ -421,7 +432,7 @@ func (plan *photoPlan) group(id, folder, stem string, byStem map[string][]string
 
 // place gives the parts of a photo their new places, all with the same name but for the
 // endings. ErrTaken means that one of them is not free.
-func (plan *photoPlan) place(parts []movedPart, stem, name string) error {
+func (plan *photoPlan) place(ctx context.Context, parts []movedPart, stem, name string) error {
 	for index := range parts {
 		part := &parts[index]
 		part.To, part.Via = joinLocalPath(plan.To.folder.Path, name+strings.TrimPrefix(path.Base(part.From), stem)), ""
@@ -435,7 +446,7 @@ func (plan *photoPlan) place(parts []movedPart, stem, name string) error {
 			continue
 		}
 		var err error
-		if part.Via, err = checkFree(plan.files, part.From, part.To); err != nil {
+		if part.Via, err = checkFree(ctx, plan.files, part.From, part.To); err != nil {
 			return err
 		}
 	}
@@ -504,7 +515,7 @@ func (coordinator *Coordinator) beginPhotos(ctx context.Context, plan *photoPlan
 				continue
 			}
 			group.move.Entry = group.entry(plan)
-			if err := group.move.writeDown(ctx, tx, begun); err != nil {
+			if err := group.move.writeDown(ctx, tx, begun, to.Kind); err != nil {
 				return err
 			}
 		}
@@ -584,9 +595,8 @@ func (coordinator *Coordinator) busyPlaces(ctx context.Context, tx pgx.Tx, sourc
 		busy[place] = moving.covers(place)
 	}
 	rows, _ := tx.Query(ctx, `
-		SELECT file.moving_to FROM carlina.source_objects AS file JOIN carlina.source_bindings AS source USING (source_binding_id)
-		WHERE (source.kind, source.root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)
-		  AND file.moving_to = ANY($2::text[])`, sourceID, places)
+		SELECT moving_to FROM carlina.source_objects
+		WHERE source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND moving_to = ANY($2::text[])`, sourceID, places)
 	var place string
 	if _, err := pgx.ForEachRow(rows, []any{&place}, func() error {
 		busy[place] = true

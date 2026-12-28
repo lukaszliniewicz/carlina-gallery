@@ -170,6 +170,24 @@ func TestDAVMutationsNeverFollowRedirects(t *testing.T) {
 				return client.RestoreDAVTrashObject(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), DAVTrashEntry{Href: "/photo.d1", FileID: "17", Filename: "photo.jpg", OriginalLocation: "/Photos/photo.jpg"})
 			},
 		},
+		{
+			name: "move 307", code: http.StatusTemporaryRedirect,
+			call: func(client *Client) error {
+				return client.MoveDAVEntry(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), DAVMoveRequest{From: "/photo.jpg", To: "/Photos/photo.jpg", ExpectedETag: `"photo-v1"`})
+			},
+		},
+		{
+			name: "make a folder 308", code: http.StatusPermanentRedirect,
+			call: func(client *Client) error {
+				return client.MakeDAVDirectory(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), "/Photos")
+			},
+		},
+		{
+			name: "delete a folder 307", code: http.StatusTemporaryRedirect,
+			call: func(client *Client) error {
+				return client.DeleteDAVDirectory(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), "/Photos")
+			},
+		},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {

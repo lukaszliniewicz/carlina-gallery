@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
@@ -152,7 +153,7 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 				retry[finished.sourceID] = time.Now().Add(scanRetry)
 			}
 			if finished.err != nil && !errors.Is(finished.err, errScannedElsewhere) {
-				fmt.Fprintf(errorOutput, "a scan failed: %v\n", finished.err) //nolint:errcheck
+				fmt.Fprintf(errorOutput, "a scan failed: %s\n", observability.Cause(finished.err)) //nolint:errcheck
 			}
 		case <-time.After(poll):
 		case <-ctx.Done():
@@ -183,8 +184,8 @@ func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []
 		SELECT source.source_binding_id::text FROM carlina.source_bindings AS source
 		CROSS JOIN LATERAL (
 			SELECT bool_or(move.until >= clock_timestamp()) AS moving
-			FROM carlina.file_moves AS move JOIN carlina.source_bindings AS its USING (source_binding_id)
-			WHERE move.done_at IS NULL AND its.kind = source.kind AND its.root_reference = source.root_reference
+			FROM carlina.file_moves AS move
+			WHERE move.done_at IS NULL AND move.source_binding_id IN (SELECT carlina.same_files(source.source_binding_id))
 		) AS open
 		WHERE `+ownedSource+` AND open.moving IS NOT TRUE AND (source.next_scan_at <= clock_timestamp()
 			OR (source.unavailable_since IS NULL AND source.scan_finished_at < clock_timestamp() - $1::interval)
@@ -313,10 +314,8 @@ func (scan *scan) walk(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if scan.source.Kind == "local_readonly" {
-		if err := scan.coordinator.settleMoves(ctx, scan.sourceID); err != nil {
-			return err
-		}
+	if err := scan.coordinator.settleMoves(ctx, scan.sourceID, scan.source.Kind); err != nil {
+		return err
 	}
 	if err := scan.enter(ctx, root); err != nil {
 		return err
@@ -395,7 +394,7 @@ func (scan *scan) enter(ctx context.Context, root found) error {
 const foldersToList = `FROM carlina.source_folders AS folder
 	LEFT JOIN carlina.source_folders AS parent ON parent.folder_id = folder.parent_id
 	WHERE folder.source_binding_id = $1::uuid AND folder.listed_etag IS DISTINCT FROM folder.etag
-	  AND folder.absent_since IS NULL AND (folder.tried_at IS NULL OR folder.tried_at < $2)`
+	  AND folder.absent_since IS NULL AND NOT folder.in_trash AND (folder.tried_at IS NULL OR folder.tried_at < $2)`
 
 func (scan *scan) next(ctx context.Context) (folder scanFolder, exists bool, err error) {
 	if scan.source.Kind == "local_readonly" {
@@ -495,7 +494,12 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 	if !ok {
 		return scan.checkLocalTrash(ctx, scan.tree.(*localTree), askedAt)
 	}
-	kept, certain, err := cloud.trash(ctx)
+	rows, _ := scan.connection.Query(ctx, `SELECT external_id FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash`, scan.sourceID)
+	folders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which folders are in the trash: %w", err)
+	}
+	kept, certain, err := cloud.trash(ctx, folders)
 	if errors.Is(err, nextcloud.ErrUnauthorized) {
 		return sourceUnavailable(err)
 	}
@@ -509,6 +513,13 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 			SET trash_emptied_at = CASE WHEN trash_emptied_at IS NULL THEN clock_timestamp() END
 			WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed' AND updated_at < $3
 			  AND (external_id = ANY($2::text[])) = (trash_emptied_at IS NOT NULL)`, scan.sourceID, kept, askedAt)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			DELETE FROM carlina.source_folders
+			WHERE source_binding_id = $1::uuid AND in_trash AND external_id = ANY($2::text[]) AND external_id <> ALL($3::text[])
+			  AND NOT carlina.is_moving($1::uuid, path)`, scan.sourceID, folders, kept)
 		return err
 	}); err != nil {
 		return fmt.Errorf("record what is no longer in the trash: %w", err)

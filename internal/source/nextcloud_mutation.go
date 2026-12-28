@@ -296,6 +296,7 @@ func sendNextcloudMutation(ctx context.Context, client davMutationClient, creden
 	// The preflight has just found this item. Constructing the same closed input
 	// avoids a second resolution step between the marker and MOVE.
 	entry := nextcloud.DAVTrashEntry{Href: request.TrashHref, FileID: request.FileID, Filename: request.Name, OriginalLocation: request.Path}
+	makeFolderAgain(ctx, client, credential, path.Dir(request.Path))
 	if err := client.RestoreDAVTrashObject(ctx, user, login, password, entry); err != nil {
 		return sourcemutation.NextcloudMutationEvidence{}, refusal(err)
 	}
@@ -304,6 +305,22 @@ func sendNextcloudMutation(ctx context.Context, client davMutationClient, creden
 		return sourcemutation.NextcloudMutationEvidence{}, uncertain(err)
 	}
 	return restoredEvidence(request, stat), nil
+}
+
+// makeFolderAgain is for a photo whose folder is gone or has another name by now. Without
+// it, Nextcloud would put the photo at the top of the account, where the gallery does not
+// look. If the folder cannot be made, that still happens.
+func makeFolderAgain(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, folder string) {
+	changing, able := client.(davChangingClient)
+	if !able || folder == "/" {
+		return
+	}
+	user, login, password := credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword
+	if _, err := changing.StatDAVEntry(ctx, user, login, password, folder); !errors.Is(err, nextcloud.ErrDAVNotFound) {
+		return
+	}
+	makeFolderAgain(ctx, client, credential, path.Dir(folder))
+	_ = changing.MakeDAVDirectory(ctx, user, login, password, folder)
 }
 
 // refusal sorts the error of a DELETE or MOVE. Only some answers say for certain

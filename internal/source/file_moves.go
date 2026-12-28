@@ -28,27 +28,40 @@ const (
 	moveRestore moveKind = "restore"
 )
 
-// moveTime is how long a move may take. Nobody else touches the files until then, and
-// after that a scan finds out what has become of them.
-const moveTime = 2 * time.Minute
+// timeToMove is how long somebody works on a move, and how long after that something can
+// still happen that they have asked for. Nobody else touches the files until both are
+// over. Then a scan finds out what has become of them. Nextcloud goes on with a request
+// also when nobody waits for the answer any more.
+func timeToMove(kind string) (work, late time.Duration) {
+	if kind == "nextcloud_dav" {
+		return 5 * time.Minute, 10 * time.Minute
+	}
+	return 2 * time.Minute, 0
+}
 
 // changingSource changes the files and folders of a source, named by their paths there.
-// A folder on this server is the only one so far.
 type changingSource interface {
 	// Names are those of everything in a folder, also of what the gallery leaves out.
-	Names(folder string) ([]string, error)
+	Names(ctx context.Context, folder string) ([]string, error)
 	// At describes a file or folder, or returns ErrNotFound. ErrChanged means that
 	// something else is there.
-	At(path string) (LocalEntry, error)
-	// Walk calls visit for everything below a folder.
+	At(ctx context.Context, path string) (LocalEntry, error)
+	// Walk calls visit for everything below a folder. In the trash of Nextcloud nothing
+	// has an ETag.
 	Walk(ctx context.Context, folder string, visit func(LocalEntry) error) error
-	MakeFolder(path string) (LocalEntry, error)
+	MakeFolder(ctx context.Context, path string) (LocalEntry, error)
 	// RemoveFolder returns ErrChanged if something is in the folder.
-	RemoveFolder(path string) error
+	RemoveFolder(ctx context.Context, path string) error
 	// Move gives what has this mark another place. It never replaces anything, and does
 	// not begin when ctx is over.
 	Move(ctx context.Context, from, to, mark string) error
-	FreeInTrash(path string, taken []string) (string, error)
+	// PlaceInTrash is where a folder goes in the trash, but none of the places that are
+	// taken although nothing is there.
+	PlaceInTrash(path, mark string, taken []string) (string, error)
+	// Elsewhere is where something is that has left the trash and not arrived, or empty.
+	Elsewhere(ctx context.Context, mark string) (string, error)
+	// Publish comes first in a transaction that stores what has become of the files.
+	Publish(ctx context.Context, tx pgx.Tx) error
 	Close()
 }
 
@@ -56,6 +69,17 @@ var _ changingSource = (*changingFolder)(nil)
 
 // openChanging opens a source for changes, and makes sure that it is there.
 func (coordinator *Coordinator) openChanging(ctx context.Context, sourceID string) (changingSource, error) {
+	return coordinator.openWithMemory(ctx, sourceID, newCloudMemory())
+}
+
+func (coordinator *Coordinator) openWithMemory(ctx context.Context, sourceID string, memory *cloudMemory) (changingSource, error) {
+	source, err := coordinator.accessTo(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if source.Kind == "nextcloud_dav" {
+		return coordinator.openChangingCloud(ctx, sourceID, source, memory)
+	}
 	folder, err := coordinator.openChangingFolder(ctx, sourceID)
 	if err != nil {
 		return nil, err
@@ -68,26 +92,41 @@ func (coordinator *Coordinator) openChanging(ctx context.Context, sourceID strin
 	return folder, nil
 }
 
-func (folder *changingFolder) Names(directory string) ([]string, error) {
+func (folder *changingFolder) Names(_ context.Context, directory string) ([]string, error) {
 	return folder.tree.folder.names(directory)
 }
 
-func (folder *changingFolder) At(path string) (LocalEntry, error) { return folder.tree.folder.at(path) }
+func (folder *changingFolder) At(_ context.Context, path string) (LocalEntry, error) {
+	return folder.tree.folder.at(path)
+}
 
 func (folder *changingFolder) Walk(ctx context.Context, directory string, visit func(LocalEntry) error) error {
 	return folder.tree.folder.walk(ctx, directory, visit)
 }
 
-func (folder *changingFolder) MakeFolder(path string) (LocalEntry, error) {
+func (folder *changingFolder) MakeFolder(_ context.Context, path string) (LocalEntry, error) {
 	return folder.tree.folder.makeFolder(path)
 }
 
-func (folder *changingFolder) RemoveFolder(path string) error {
+func (folder *changingFolder) RemoveFolder(_ context.Context, path string) error {
 	return folder.tree.folder.removeFolder(path)
 }
 
+func (folder *changingFolder) PlaceInTrash(path, _ string, taken []string) (string, error) {
+	return folder.FreeInTrash(path, taken)
+}
+
+// Elsewhere finds nothing, because here a folder leaves the trash in one step.
+func (*changingFolder) Elsewhere(context.Context, string) (string, error) { return "", nil }
+
+func (*changingFolder) Publish(context.Context, pgx.Tx) error { return nil }
+
 // fileMove is something that moves as a whole or not at all: a photo with the files that
-// belong to it, or a folder.
+// belong to it, or a folder. Each part has a step of its own. If one of them cannot be
+// done, the others go back, also when somebody dies in between. Going on instead would
+// need the reason to go away by itself: a name that is taken, or a file that has changed,
+// can stay like that. And the photos are where people have left them, so a change that
+// has not come to an end looks like one that has not begun.
 type fileMove struct {
 	ID       string
 	SourceID string
@@ -121,13 +160,12 @@ func below(place, from, to string) (string, bool) {
 	return to + rest, true
 }
 
-// lockFolder holds all sources with the same folder of the operator, in the order in
-// which everybody takes them. They are about the same files.
+// lockFolder holds all sources about the same files, in the order in which everybody
+// takes them.
 func lockFolder(ctx context.Context, tx pgx.Tx, sourceID string) error {
 	if _, err := tx.Exec(ctx, `
 		SELECT FROM carlina.source_bindings
-		WHERE (kind, root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)
-		ORDER BY source_binding_id FOR UPDATE`, sourceID); err != nil {
+		WHERE source_binding_id IN (SELECT carlina.same_files($1::uuid)) ORDER BY source_binding_id FOR UPDATE`, sourceID); err != nil {
 		return fmt.Errorf("lock the sources with a folder: %w", err)
 	}
 	return nil
@@ -142,7 +180,7 @@ func lockToMove(ctx context.Context, tx pgx.Tx, sourceID string) error {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE carlina.source_bindings SET updated_at = clock_timestamp()
-		WHERE (kind, root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)`, sourceID); err != nil {
+		WHERE source_binding_id IN (SELECT carlina.same_files($1::uuid))`, sourceID); err != nil {
 		return fmt.Errorf("touch the sources with a folder: %w", err)
 	}
 	return nil
@@ -161,14 +199,13 @@ func (moved movedPlaces) covers(place string) bool {
 	})
 }
 
-// movesSince finds what is moving in the folder of the operator, or has done so since a
+// movesSince finds what is moving among the files of a source, or has done so since a
 // moment. For a single place there is carlina.is_moving.
 func movesSince(ctx context.Context, tx pgx.Tx, sourceID string, since *time.Time) (movedPlaces, error) {
 	rows, _ := tx.Query(ctx, `
 		SELECT move.kind = 'files', array_remove(move.from_paths || move.via_paths || move.to_paths, '')
-		FROM carlina.file_moves AS move JOIN carlina.source_bindings AS source USING (source_binding_id)
-		WHERE (move.done_at IS NULL OR move.done_at >= $2)
-		  AND (source.kind, source.root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)`,
+		FROM carlina.file_moves AS move
+		WHERE (move.done_at IS NULL OR move.done_at >= $2) AND move.source_binding_id IN (SELECT carlina.same_files($1::uuid))`,
 		sourceID, since)
 	moved := movedPlaces{files: map[string]bool{}}
 	var isFile bool
@@ -190,7 +227,8 @@ func movesSince(ctx context.Context, tx pgx.Tx, sourceID string, since *time.Tim
 
 // writeDown stores a move before the first file moves. begun is from before the
 // transaction, so that this process stops in time.
-func (move *fileMove) writeDown(ctx context.Context, tx pgx.Tx, begun time.Time) error {
+func (move *fileMove) writeDown(ctx context.Context, tx pgx.Tx, begun time.Time, kind string) error {
+	work, late := timeToMove(kind)
 	var from, to, via, marks []string
 	for _, part := range move.Parts {
 		from, to, via, marks = append(from, part.From), append(to, part.To), append(via, part.Via), append(marks, part.Mark)
@@ -199,10 +237,10 @@ func (move *fileMove) writeDown(ctx context.Context, tx pgx.Tx, begun time.Time)
 		INSERT INTO carlina.file_moves (source_binding_id, kind, from_paths, to_paths, via_paths, marks, user_id, session_id, request_id, entry, until)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8::uuid, $9, $10, clock_timestamp() + $11::interval)
 		RETURNING move_id::text, until`, move.SourceID, move.Kind, from, to, via, marks, move.Actor.UserID, move.Actor.SessionID,
-		move.Actor.RequestID, move.Entry, moveTime).Scan(&move.ID, &move.until); err != nil {
+		move.Actor.RequestID, move.Entry, work+late).Scan(&move.ID, &move.until); err != nil {
 		return fmt.Errorf("write down a move: %w", err)
 	}
-	move.deadline = begun.Add(moveTime)
+	move.deadline = begun.Add(work)
 	return nil
 }
 
@@ -211,8 +249,10 @@ func (move *fileMove) run(ctx context.Context, files changingSource) error {
 	ctx, done := context.WithDeadline(ctx, move.deadline)
 	defer done()
 	for index := range move.Parts {
+		move.Parts[index].now = move.Parts[index].From
+	}
+	for index := range move.Parts {
 		part := &move.Parts[index]
-		part.now = part.From
 		for _, place := range []string{part.Via, part.To} {
 			if place == "" {
 				continue
@@ -232,10 +272,16 @@ func (move *fileMove) arrived() bool {
 }
 
 // find looks for every part, after something has gone wrong.
-func (move *fileMove) find(files changingSource) error {
+func (move *fileMove) find(ctx context.Context, files changingSource) (err error) {
 	for index := range move.Parts {
-		if err := move.Parts[index].find(files); err != nil {
+		part := &move.Parts[index]
+		if err := part.find(ctx, files); err != nil {
 			return err
+		}
+		if part.now == "" && move.Kind == moveRestore {
+			if part.now, err = files.Elsewhere(ctx, part.Mark); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -243,18 +289,18 @@ func (move *fileMove) find(files changingSource) error {
 
 // find looks at the new place first and at the end once more, because the rename of
 // somebody who hangs can take effect between two looks.
-func (part *movedPart) find(files changingSource) error {
+func (part *movedPart) find(ctx context.Context, files changingSource) error {
 	part.now = ""
 	others := map[string]string{}
 	for _, place := range []string{part.To, part.Via, part.From, part.To} {
 		if place == "" {
 			continue
 		}
-		entry, err := files.At(place)
+		entry, err := files.At(ctx, place)
 		if err == nil && part.Via != "" {
 			// Where "beach" and "Beach" are the same, only the folder says which it is.
 			var names []string
-			if names, err = files.Names(path.Dir(place)); err == nil && !slices.Contains(names, path.Base(place)) {
+			if names, err = files.Names(ctx, path.Dir(place)); err == nil && !slices.Contains(names, path.Base(place)) {
 				err = ErrNotFound
 			}
 		}
@@ -268,7 +314,9 @@ func (part *movedPart) find(files changingSource) error {
 			part.now = place
 			return nil
 		}
-		others[place] = entry.mark()
+		if !isAnother(entry.mark(), part.Mark) {
+			others[place] = entry.mark()
+		}
 	}
 	// Nothing had the new place before. So this is the part, and somebody has written to
 	// it since.
@@ -279,6 +327,14 @@ func (part *movedPart) find(files changingSource) error {
 		}
 	}
 	return nil
+}
+
+// isAnother says whether two marks are certainly not of the same file or folder. In
+// Nextcloud it keeps its ID when somebody writes to it.
+func isAnother(first, second string) bool {
+	first, _, _ = strings.Cut(first, " ")
+	second, _, _ = strings.Cut(second, " ")
+	return strings.HasPrefix(first, cloudIdentity) && first != second
 }
 
 // goBack returns every part to where it was. One that cannot go back stays where it is,
@@ -298,7 +354,7 @@ func (move *fileMove) goBack(ctx context.Context, files changingSource) error {
 			}
 			err := files.Move(ctx, part.now, place, part.Mark)
 			var stays *CannotChange
-			if errors.Is(err, sourcemutation.ErrTaken) || errors.As(err, &stays) {
+			if errors.Is(err, sourcemutation.ErrTaken) || errors.As(err, &stays) && !isSilent(err) {
 				break
 			}
 			if err != nil {
@@ -311,10 +367,19 @@ func (move *fileMove) goBack(ctx context.Context, files changingSource) error {
 }
 
 // settle finds out what has become of a move, and brings back what has moved if not
-// everything has.
-func (move *fileMove) settle(ctx context.Context, files changingSource) error {
-	if err := move.find(files); err != nil || move.arrived() {
+// everything has. problem is what has stopped it. After an error of settle, the move
+// stays open until a scan settles it.
+func (move *fileMove) settle(ctx context.Context, files changingSource, problem error) error {
+	if isSilent(problem) && !hasNoAnswer(problem) && !slices.ContainsFunc(move.Parts, func(part movedPart) bool { return part.now != part.From }) {
+		return nil // Nothing has gone out, and nobody would answer now.
+	}
+	if err := move.find(ctx, files); err != nil || move.arrived() {
 		return err
+	}
+	if hasNoAnswer(problem) {
+		// What was asked can still happen. Whoever brings something back now could do so
+		// a moment too early.
+		return problem
 	}
 	return move.goBack(ctx, files)
 }
@@ -324,8 +389,11 @@ var errTakenOver = errors.New("a move has taken too long")
 
 // record stores where everything is now, in all libraries with these files. All moves
 // are from the same source. problem is why they have not arrived, if they have not.
-func (coordinator *Coordinator) record(ctx context.Context, problem error, moves ...*fileMove) error {
+func (coordinator *Coordinator) record(ctx context.Context, files changingSource, problem error, moves ...*fileMove) error {
 	return coordinator.inTransaction(ctx, func(tx pgx.Tx) error {
+		if err := files.Publish(ctx, tx); err != nil {
+			return err
+		}
 		if err := lockFolder(ctx, tx, moves[0].SourceID); err != nil {
 			return err
 		}
@@ -429,11 +497,11 @@ func askForScan(ctx context.Context, tx pgx.Tx, sourceID string) error {
 	return nil
 }
 
-// relocate changes something in every library that has the folder.
+// relocate changes something in every library that has the files of a source.
 func (coordinator *Coordinator) relocate(ctx context.Context, tx pgx.Tx, sourceID string, change func(context.Context, *scan) error) error {
 	rows, _ := tx.Query(ctx, `
 		SELECT source_binding_id::text FROM carlina.source_bindings
-		WHERE (kind, root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid) AND state <> 'revoked'
+		WHERE source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND state <> 'revoked'
 		ORDER BY source_binding_id`, sourceID)
 	sources, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -471,7 +539,7 @@ func (scan *scan) relocateFolders(ctx context.Context, tx pgx.Tx, kind moveKind,
 	var parent string
 	above := path.Dir(to)
 	if kind == moveTrash {
-		above = scan.source.FolderPath // the folders of the trash itself are not known
+		above = scan.source.chosen() // the folders of the trash itself are not known
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT folder_id::text FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND path = $2 LIMIT 1`, scan.sourceID, above).Scan(&parent)
@@ -554,7 +622,7 @@ func (scan *scan) relocateFiles(ctx context.Context, tx pgx.Tx, from, to []strin
 	files = slices.DeleteFunc(files, func(file placedFile) bool {
 		place := to[slices.Index(from, file.Path)]
 		// Another library can have only the folder that the file has left.
-		_, inside := below(place, strings.TrimSuffix(scan.source.FolderPath, "/"), "")
+		_, inside := below(place, strings.TrimSuffix(scan.source.chosen(), "/"), "")
 		if inside {
 			places = append(places, place)
 		}
@@ -677,18 +745,17 @@ func (coordinator *Coordinator) recordTrash(ctx context.Context, tx pgx.Tx, move
 const leftIdentity = "trashed:"
 
 // settleMoves ends what somebody has begun and not brought to an end, also through
-// another source with the same folder of the operator, which can be gone by now.
-func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID string) error {
+// another source about the same files, which can be gone by now.
+func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID, kind string) error {
 	begun := time.Now()
+	work, late := timeToMove(kind)
 	rows, _ := coordinator.repository.pool.Query(ctx, `
 		UPDATE carlina.file_moves AS move SET until = clock_timestamp() + $2::interval
-		FROM carlina.source_bindings AS its
-		WHERE its.source_binding_id = move.source_binding_id AND move.done_at IS NULL AND move.until < clock_timestamp()
-		  AND (its.kind, its.root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)
+		WHERE move.source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND move.done_at IS NULL AND move.until < clock_timestamp()
 		RETURNING move.move_id::text, move.source_binding_id::text, move.kind, move.from_paths, move.to_paths, move.via_paths, move.marks,
-			move.user_id::text, move.session_id::text, move.request_id, move.entry, move.until`, sourceID, moveTime)
+			move.user_id::text, move.session_id::text, move.request_id, move.entry, move.until`, sourceID, work+late)
 	moves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*fileMove, error) {
-		move := &fileMove{deadline: begun.Add(moveTime)}
+		move := &fileMove{deadline: begun.Add(work)}
 		var from, to, via, marks []string
 		var entry []byte
 		if err := row.Scan(&move.ID, &move.SourceID, &move.Kind, &from, &to, &via, &marks, &move.Actor.UserID, &move.Actor.SessionID, &move.Actor.RequestID,
@@ -716,9 +783,9 @@ func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID string
 	defer files.Close()
 	var problems error
 	for _, move := range moves {
-		err := move.settle(ctx, files)
+		err := move.settle(ctx, files, nil)
 		if err == nil {
-			err = coordinator.record(ctx, nil, move)
+			err = coordinator.record(ctx, files, nil, move)
 		}
 		if err != nil {
 			problems = errors.Join(problems, fmt.Errorf("find out what has become of a move: %w", err))

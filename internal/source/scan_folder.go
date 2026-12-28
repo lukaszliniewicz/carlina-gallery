@@ -1,7 +1,6 @@
 package source
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -143,9 +142,11 @@ func (scan *scan) known(ctx context.Context, folder scanFolder) (contents, error
 // that the gallery is just moving to the trash or back.
 func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (held bool, err error) {
 	known, err := scan.known(ctx, folder)
-	if err != nil || known.moved {
-		scan.again = scan.again || known.moved
+	if err != nil {
 		return false, err
+	}
+	if known.moved {
+		return false, scan.passOver(ctx, folder)
 	}
 	listing, err := scan.tree.List(ctx, folder.Path)
 	if err == nil && folder.ExternalID != "" && folder.ExternalID != listing.folder.ExternalID {
@@ -344,8 +345,7 @@ func (scan *scan) skip(ctx context.Context, folder scanFolder, problem error) er
 		return fmt.Errorf("read whether a folder has moved: %w", err)
 	}
 	if moved {
-		scan.again = true
-		return nil
+		return scan.passOver(ctx, folder)
 	}
 	reason := skippedUnreadable
 	switch {
@@ -355,6 +355,16 @@ func (scan *scan) skip(ctx context.Context, folder scanFolder, problem error) er
 		reason = skippedMissing
 	}
 	return scan.leave(ctx, folder, reason)
+}
+
+// passOver leaves a folder that the gallery is moving, or has moved, to another scan.
+func (scan *scan) passOver(ctx context.Context, folder scanFolder) error {
+	scan.again = true
+	if _, err := scan.connection.Exec(ctx, `
+		UPDATE carlina.source_folders SET tried_at = clock_timestamp() WHERE folder_id = $1::uuid`, folder.ID); err != nil {
+		return fmt.Errorf("pass over a folder that has moved: %w", err)
+	}
+	return nil
 }
 
 // leave ends the look at a folder until the next scan. What is known of it stays.
@@ -655,7 +665,7 @@ func (scan *scan) withoutMoving(ctx context.Context, tx pgx.Tx, files []found, l
 // since the folder was listed. What it knows of them by now is newer than the listing,
 // and on some disks a file would seem to be a new one at its old place.
 func (scan *scan) withoutMoved(ctx context.Context, tx pgx.Tx, entries []found, listedAt time.Time) ([]found, error) {
-	if scan.source.Kind != "local_readonly" || len(entries) == 0 {
+	if len(entries) == 0 {
 		return entries, nil
 	}
 	moved, err := movesSince(ctx, tx, scan.sourceID, &listedAt)
@@ -686,7 +696,7 @@ func columnsOf(files []found) []any {
 
 // decide records whether the chosen folders of the source include some files.
 func (scan *scan) decide(ctx context.Context, tx pgx.Tx, ids, paths []string) error {
-	chosen := cmp.Or(scan.source.FolderPath, scan.source.RootReference)
+	chosen := scan.source.chosen()
 	var normalized, actions []string
 	var rules []*int
 	for _, path := range paths {

@@ -209,7 +209,16 @@ const davListingPropfindBody = `<?xml version="1.0" encoding="UTF-8"?>
 // StatDAVDirectory describes a folder without what is in it.
 func (client *Client) StatDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
 	directory string) (DAVEntry, error) {
-	entries, err := client.propfind(ctx, userID, loginName, password, directory, "0")
+	entry, err := client.StatDAVEntry(ctx, userID, loginName, password, directory)
+	if err == nil && !entry.IsCollection {
+		return DAVEntry{}, ErrInvalidResponse
+	}
+	return entry, err
+}
+
+// StatDAVEntry describes a file or folder.
+func (client *Client) StatDAVEntry(ctx context.Context, userID, loginName string, password []byte, path string) (DAVEntry, error) {
+	entries, err := client.propfind(ctx, client.endpoint("remote.php", "dav", "files", userID), userID, loginName, password, path, "0")
 	if err != nil {
 		return DAVEntry{}, err
 	}
@@ -221,10 +230,18 @@ func (client *Client) StatDAVDirectory(ctx context.Context, userID, loginName st
 // because what is missing in a listing would count as deleted.
 func (client *Client) ListDAVDirectory(ctx context.Context, userID, loginName string, password []byte,
 	directory string) ([]DAVEntry, error) {
-	return client.propfind(ctx, userID, loginName, password, directory, "1")
+	return client.listDAV(ctx, client.endpoint("remote.php", "dav", "files", userID), userID, loginName, password, directory)
 }
 
-func (client *Client) propfind(ctx context.Context, userID, loginName string, password []byte,
+func (client *Client) listDAV(ctx context.Context, davRoot *url.URL, userID, loginName string, password []byte, directory string) ([]DAVEntry, error) {
+	entries, err := client.propfind(ctx, davRoot, userID, loginName, password, directory, "1")
+	if err == nil && !entries[0].IsCollection {
+		return nil, ErrInvalidResponse
+	}
+	return entries, err
+}
+
+func (client *Client) propfind(ctx context.Context, davRoot *url.URL, userID, loginName string, password []byte,
 	directory, depth string) (entries []DAVEntry, resultErr error) {
 	ctx, finish := observability.Start(ctx, observability.DAVList)
 	defer func() { finish(observability.OutcomeForError(resultErr)) }()
@@ -237,7 +254,6 @@ func (client *Client) propfind(ctx context.Context, userID, loginName string, pa
 	if err != nil {
 		return nil, ErrInvalidResponse
 	}
-	davRoot := client.endpoint("remote.php", "dav", "files", userID)
 	request, err := http.NewRequestWithContext(ctx, "PROPFIND", davPathURL(davRoot, directory).String(),
 		strings.NewReader(davListingPropfindBody))
 	if err != nil {
@@ -519,7 +535,7 @@ func (client *Client) parseDAVListing(document io.Reader, davRoot *url.URL, dire
 				entries = append(entries, entry)
 			}
 		case xml.EndElement:
-			if !entries[0].IsCollection {
+			if entries[0].Path == "" {
 				return nil, ErrInvalidResponse
 			}
 			return entries, nil
@@ -555,6 +571,8 @@ func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory
 	return entry, nil
 }
 
+// resolveDAVHref gives the path of an entry in an answer about requestedPath. That is the
+// path itself or one directly in it, or any if requestedPath is empty.
 func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requestedPath string) (string, error) {
 	rawHref = strings.TrimSpace(rawHref)
 	if rawHref == "" {
@@ -590,7 +608,7 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 	if err != nil {
 		return "", ErrInvalidResponse
 	}
-	if canonical != requestedPath {
+	if requestedPath != "" && canonical != requestedPath {
 		prefix := requestedPath
 		if prefix != "/" {
 			prefix += "/"

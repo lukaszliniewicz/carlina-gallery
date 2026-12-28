@@ -1,6 +1,7 @@
 package photochanges
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,22 +74,18 @@ func (filing *filing) prepare(ctx context.Context, service *Service, actor Actor
 	case len(ids) != 1:
 		return photolist.InputError("only one photo at a time can get a name")
 	default:
-		seen, err := service.lists.Libraries(ctx, actor.UserID, ids)
-		if err != nil {
-			return err
-		}
 		filing.folder, err = service.Files.FolderOf(ctx, session, ids[0])
-		switch {
-		case !errors.Is(err, source.ErrNotFound) && !errors.Is(err, source.ErrForbidden):
+		if !errors.Is(err, source.ErrNotFound) && !errors.Is(err, source.ErrForbidden) {
 			return err
-		case len(seen) == 0:
-			filing.fixed = Gone
-		case errors.Is(err, source.ErrForbidden):
-			filing.fixed = NotAllowed
-		default:
-			filing.fixed = ReadOnly
 		}
-		return nil
+		filing.fixed = Gone
+		return pgx.BeginFunc(ctx, service.pool, func(tx pgx.Tx) error {
+			seen, err := photolist.See(ctx, tx, actor.UserID, ids)
+			if err == nil && len(seen) > 0 {
+				filing.fixed = cmp.Or(seen[0].FixedFile, ReadOnly)
+			}
+			return err
+		})
 	}
 	switch {
 	case errors.Is(err, source.ErrNotFound):
@@ -166,7 +163,7 @@ func (filing *filing) refuses(ctx context.Context, tx pgx.Tx, entry entry, ids [
 	for _, photo := range batch.photos {
 		switch {
 		case photo.State == "active":
-			reasons[photo.ID] = photo.Fixed
+			reasons[photo.ID] = photo.FixedFile
 		case photo.State == "restore_pending" || !filing.chosen[photo.ID]:
 			reasons[photo.ID] = Busy
 		}

@@ -8,13 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 // What follows is for the tests in package source_test, which use the workers.
+
+const addressForTest = "https://cloud.example.com"
 
 // NewCoordinatorForTest offers the folder on this server as "photos", and cloud
 // as the saved Nextcloud server.
@@ -25,7 +29,10 @@ func NewCoordinatorForTest(t *testing.T, pool *pgxpool.Pool, identities *identit
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := newCoordinatorWithBinder(repository, identities, testDAVBinder{client: cloud}, CoordinatorOptions{
+	saved := func(ctx context.Context, tx pgx.Tx) error {
+		return nextcloudsettings.RequireAddress(ctx, tx, addressForTest)
+	}
+	coordinator, err := newCoordinatorWithBinder(repository, identities, testDAVBinder{client: cloud, publish: saved}, CoordinatorOptions{
 		LocalRoots: localRootsForTest(t, folder), ImportLimits: importsettings.New(settings.NewRecords(pool)),
 		SourceInputAdmission: admission,
 	})
@@ -80,6 +87,14 @@ func (passwords anyPassword) LoadNextcloudCredentialForWorker(ctx context.Contex
 	return credential, err
 }
 
+func (passwords anyPassword) LoadNextcloudCredentialForPinnedMutation(ctx context.Context, accountID, _ string) (identity.ConnectorCredential, error) {
+	return passwords.LoadNextcloudCredentialForWorker(ctx, accountID)
+}
+
+func (anyPassword) RecordRejectedNextcloudPassword(context.Context, identity.Publication, string) error {
+	return nil
+}
+
 // ConnectAccountForTest saves the address of a Nextcloud server and connects an
 // account of it to the user of the session.
 func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Session) (*identity.Repository, string) {
@@ -112,10 +127,9 @@ func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Se
 // session.
 func SignInForTest(t *testing.T, pool *pgxpool.Pool, identities *identity.Repository, session identity.Session) (accountID string, err error) {
 	t.Helper()
-	const address = "https://cloud.example.com"
 	ctx := t.Context()
-	server := saveNextcloudServer(t, ctx, pool, identities, address)
-	flow, secret, err := identities.CreateNextcloudFlow(ctx, &session, server, address+"/login/v2/flow", address+"/login/v2/poll",
+	server := saveNextcloudServer(t, ctx, pool, identities, addressForTest)
+	flow, secret, err := identities.CreateNextcloudFlow(ctx, &session, server, addressForTest+"/login/v2/flow", addressForTest+"/login/v2/poll",
 		[]byte("a-poll-token-0123456789-0123456789"), "test")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +139,7 @@ func SignInForTest(t *testing.T, pool *pgxpool.Pool, identities *identity.Reposi
 		t.Fatal(err)
 	}
 	account, _, err := identities.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
-		ServerURL: address, UserID: "person", LoginName: "person",
+		ServerURL: addressForTest, UserID: "person", LoginName: "person",
 	}, []byte("an-app-password-0123456789"), "test", "test")
 	return account.ID, err
 }

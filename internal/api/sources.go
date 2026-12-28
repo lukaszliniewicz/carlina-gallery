@@ -361,7 +361,7 @@ func requireSourceService(writer http.ResponseWriter, request *http.Request, dep
 	return true
 }
 
-// folderProblems say why the gallery cannot change a folder on this server.
+// folderProblems say why the gallery cannot change a folder.
 var folderProblems = map[string]string{
 	sourcemutation.FolderAway:         "the folder is not there at the moment, maybe because its drive is not connected",
 	sourcemutation.FolderReadOnly:     "the gallery can only read this folder, because it is mounted that way",
@@ -369,6 +369,13 @@ var folderProblems = map[string]string{
 	sourcemutation.DiskFull:           "the disk is full",
 	sourcemutation.DriveUnsuitable:    "this drive cannot move a file without the risk of replacing another one",
 	sourcemutation.FileChanged:        "something in the folder has just changed",
+	sourcemutation.Refused:            "Nextcloud does not allow this",
+	sourcemutation.Locked:             "Nextcloud has locked something in the folder, because somebody else is working with it",
+	sourcemutation.NoRoom:             "there is no space left in this Nextcloud account",
+	sourcemutation.NoTrash:            "Nextcloud would not keep this folder so that it can come back",
+	sourcemutation.PasswordRefused:    "Nextcloud wants this account to be connected again",
+	sourcemutation.Unreachable:        "Nextcloud does not answer at the moment",
+	sourcemutation.NoAnswer:           "Nextcloud has not said whether it has done this; the gallery looks again in about a quarter of an hour",
 }
 
 // writeFolderProblem answers for a folder that cannot be changed, and reports false for

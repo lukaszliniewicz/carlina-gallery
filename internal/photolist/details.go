@@ -171,14 +171,15 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			(SELECT `+placenames.ShownPlaceSQL+` FROM carlina.places AS place WHERE place.place_id = location.place_id),
 			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
 			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
-			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(replace(folder.path, '/.carlina-trash/', '/'), ''),
+			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(CASE WHEN folder.in_trash AND source_binding.kind = 'nextcloud_dav' THEN rtrim(left(source_object.path, -length(source_object.name)), '/')
+				ELSE replace(folder.path, '/.carlina-trash/', '/') END, ''),
 			COALESCE(said.caption, taken_with.description, taken_with.title, ''),
 			COALESCE((
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
 				(SELECT display_name FROM carlina.users WHERE user_id = source_binding.created_by), ''),
 			membership.role <> 'viewer', membership.role IN ('owner', 'manager') OR membership.role = 'contributor' AND `+ownSQL+`,
-			`+fixedSQL+` = '', COALESCE(source_binding.may_change, FALSE) AND `+fixedSQL+` = '', `+access.PlaceWithheldSQL+`
+			`+fixedSQL+` = '', `+fixedFileSQL+` = '', `+access.PlaceWithheldSQL+`
 		FROM carlina.listed_photos AS photo
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = photo.revision_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = $2::uuid
@@ -318,17 +319,27 @@ const PlaceWithheld = "place_withheld"
 
 // fixedSQL is why a person cannot move a photo to the trash or back, or nothing.
 const fixedSQL = `CASE
-	WHEN membership.role = 'viewer' THEN '` + NotAllowed + `'
-	WHEN (source_asset.asset_id IS NULL OR source_binding.may_change) AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'
+	` + notTheirsSQL + `
 	WHEN source_object.trash_emptied_at IS NOT NULL THEN '` + NotInTrash + `'
 	WHEN source_asset.asset_id IS NULL OR ` + trashableSQL + ` THEN ''
-	WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN '` + OtherNextcloud + `'
 	ELSE '` + ReadOnly + `' END`
+
+// fixedFileSQL is why a person cannot give the file of a photo another name or folder,
+// or nothing. In Nextcloud, the server says whether they may.
+const fixedFileSQL = `CASE
+	` + notTheirsSQL + `
+	WHEN source_binding.may_change AND source_binding.state = 'active'
+		AND (source_binding.kind = 'local_readonly' OR strpos(upper(source_object.permissions), 'V') > 0) THEN ''
+	ELSE '` + ReadOnly + `' END`
+
+const notTheirsSQL = `WHEN membership.role = 'viewer' THEN '` + NotAllowed + `'
+	WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN '` + OtherNextcloud + `'
+	WHEN (source_asset.asset_id IS NULL OR source_binding.may_change) AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'`
 
 // trashableSQL says whether the file of a photo can go to the trash and back: in
 // Nextcloud if it is the account of this person, and the server lets them do it and
 // undo it; in a folder on this server if the gallery may change it.
-const trashableSQL = `(source_binding.may_change AND source_binding.state = 'active' OR source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
+const trashableSQL = `(source_binding.kind = 'local_readonly' AND source_binding.may_change AND source_binding.state = 'active' OR source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
 	AND EXISTS (
 		SELECT FROM carlina.connector_accounts AS account
 		WHERE account.connector_account_id = source_asset.connector_account_id AND account.user_id = membership.user_id

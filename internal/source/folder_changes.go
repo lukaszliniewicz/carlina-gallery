@@ -22,8 +22,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
-// FolderRefused says why a folder stays as it is. Problems with the disk are a
-// CannotChange.
+// FolderRefused says why a folder stays as it is. Problems with the disk or with
+// Nextcloud are a CannotChange.
 type FolderRefused struct {
 	Reason string
 	// Contents are what is in the folder, for FolderNotConfirmed.
@@ -111,14 +111,17 @@ type folderUndo struct {
 const maximumTrashedFiles = 10_000
 
 // storedFolder is a folder that somebody may change.
-type storedFolder struct{ ID, SourceID, RootID, AboveID, Path string }
+type storedFolder struct{ ID, SourceID, Kind, RootID, AboveID, Path string }
 
 // name is what people call the folder.
 func (folder storedFolder) name() string {
-	if folder.Path == "/" {
-		return folder.RootID
+	switch {
+	case folder.Path != "/":
+		return path.Base(folder.Path)
+	case folder.Kind == "nextcloud_dav":
+		return "Nextcloud"
 	}
-	return path.Base(folder.Path)
+	return folder.RootID
 }
 
 // actorOf is a person with their session, as a move remembers them.
@@ -142,6 +145,7 @@ func (coordinator *Coordinator) changeableFolder(ctx context.Context, tx pgx.Tx,
 }
 
 // usableFolder is changeableFolder, or with onlyPhotos for somebody who puts photos there.
+// What is in Nextcloud belongs to one person, and only they change it from here.
 func (coordinator *Coordinator) usableFolder(ctx context.Context, tx pgx.Tx, session identity.Session, folderID string, onlyPhotos bool) (storedFolder, error) {
 	folder := storedFolder{ID: folderID}
 	if !uuidPattern.MatchString(folderID) {
@@ -152,13 +156,16 @@ func (coordinator *Coordinator) usableFolder(ctx context.Context, tx pgx.Tx, ses
 	}
 	var allowed bool
 	err := tx.QueryRow(ctx, `
-		SELECT folder.source_binding_id::text, source.root_reference, COALESCE(folder.parent_id::text, ''), folder.path, source.may_change AND (member.role IN ('owner', 'manager') OR $3 AND member.role = 'contributor')
+		SELECT folder.source_binding_id::text, source.kind, source.root_reference, COALESCE(folder.parent_id::text, ''), folder.path,
+			source.may_change AND (source.kind = 'local_readonly' OR source.created_by = member.user_id)
+				AND (member.role IN ('owner', 'manager') OR $3 AND member.role = 'contributor')
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_bindings AS source USING (source_binding_id)
 		JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid AND member.state = 'active'
 		JOIN carlina.users AS person ON person.user_id = member.user_id AND person.state = 'active'
 		WHERE folder.folder_id = $1::uuid AND source.state = 'active' AND NOT folder.in_trash
-		FOR SHARE OF member`, folderID, session.User.ID, onlyPhotos).Scan(&folder.SourceID, &folder.RootID, &folder.AboveID, &folder.Path, &allowed)
+		FOR SHARE OF member`, folderID, session.User.ID, onlyPhotos).Scan(
+		&folder.SourceID, &folder.Kind, &folder.RootID, &folder.AboveID, &folder.Path, &allowed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return folder, ErrNotFound
 	}
@@ -203,8 +210,8 @@ func foldName(name string) string { return foldSelectionString(norm.NFC.String(n
 // checkFree says whether a place is free for what is at from. The name can be the same
 // but for capital letters or the form of its accents. On a drive that takes both for the
 // same name, via is a free one in between.
-func checkFree(files changingSource, from, to string) (via string, err error) {
-	names, err := files.Names(path.Dir(to))
+func checkFree(ctx context.Context, files changingSource, from, to string) (via string, err error) {
+	names, err := files.Names(ctx, path.Dir(to))
 	if err != nil {
 		return "", err
 	}
@@ -213,7 +220,7 @@ func checkFree(files changingSource, from, to string) (via string, err error) {
 			return "", sourcemutation.ErrTaken
 		}
 	}
-	there, err := files.At(to)
+	there, err := files.At(ctx, to)
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -260,7 +267,7 @@ func folderProblem(err error) error {
 		return refuse(FolderNameTaken)
 	case errors.Is(err, unix.EXDEV):
 		return refuse(FolderOtherDrive)
-	case errors.Is(err, errTakenOver), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, errTakenOver), errors.Is(err, context.DeadlineExceeded) && !isSilent(err):
 		return refuse(FolderBusy)
 	}
 	return cannotChange(err)
@@ -309,19 +316,25 @@ func (coordinator *Coordinator) MakeFolder(ctx context.Context, session identity
 		return FolderChange{}, err
 	}
 	defer files.Close()
-	if _, err := checkFree(files, "", place); err != nil {
+	if _, err := checkFree(ctx, files, "", place); err != nil {
 		return FolderChange{}, folderProblem(err)
 	}
 	changeID, err := coordinator.newID(ctx)
 	if err != nil {
 		return FolderChange{}, err
 	}
-	made, err := files.MakeFolder(place)
+	made, err := files.MakeFolder(ctx, place)
+	if hasNoAnswer(err) {
+		return FolderChange{}, coordinator.surprised(ctx, above.SourceID, err)
+	}
 	if err != nil {
 		return FolderChange{}, folderProblem(err)
 	}
 	change := FolderChange{Change: changeID}
 	err = coordinator.inTransaction(ctx, func(tx pgx.Tx) (err error) {
+		if err := files.Publish(ctx, tx); err != nil {
+			return err
+		}
 		if err := lockFolder(ctx, tx, above.SourceID); err != nil {
 			return err
 		}
@@ -339,7 +352,7 @@ func (coordinator *Coordinator) MakeFolder(ctx context.Context, session identity
 	})
 	if err != nil {
 		// A folder that nobody has asked for would be there without an entry in the log.
-		return FolderChange{}, errors.Join(err, ignoreGone(files.RemoveFolder(place)))
+		return FolderChange{}, errors.Join(err, ignoreGone(files.RemoveFolder(ctx, place)))
 	}
 	return change, nil
 }
@@ -435,14 +448,14 @@ func (coordinator *Coordinator) placeFolder(ctx context.Context, session identit
 		return false, err
 	}
 	defer files.Close()
-	there, err := files.At(folder.Path)
+	there, err := files.At(ctx, folder.Path)
 	if err != nil {
 		return false, coordinator.surprised(ctx, folder.SourceID, err)
 	}
 	if !there.IsCollection {
 		return false, coordinator.surprised(ctx, folder.SourceID, ErrChanged)
 	}
-	via, err := checkFree(files, folder.Path, to)
+	via, err := checkFree(ctx, files, folder.Path, to)
 	if err != nil {
 		return false, folderProblem(err)
 	}
@@ -464,7 +477,8 @@ func (coordinator *Coordinator) surprised(ctx context.Context, sourceID string, 
 	return cmp.Or(coordinator.inTransaction(ctx, func(tx pgx.Tx) error { return askForScan(ctx, tx, sourceID) }), folderProblem(problem))
 }
 
-// beginFolder writes down the move of a folder, if nothing speaks against it.
+// beginFolder writes down the move of a folder, if nothing speaks against it. For one
+// that comes out of the trash, folder is the one above.
 func (coordinator *Coordinator) beginFolder(ctx context.Context, session identity.Session, folder storedFolder, move *fileMove, also func(pgx.Tx) error) error {
 	return coordinator.inTransaction(ctx, func(tx pgx.Tx) error {
 		begun := time.Now()
@@ -479,11 +493,11 @@ func (coordinator *Coordinator) beginFolder(ctx context.Context, session identit
 		var elsewhere, busy bool
 		if err := tx.QueryRow(ctx, `
 			WITH source AS (
-				SELECT other.source_binding_id, other.local_root_path, other.state FROM carlina.source_bindings AS other
-				WHERE (other.kind, other.root_reference) = (SELECT kind, root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid)
+				SELECT source_binding_id, COALESCE(local_root_path, root_reference) AS chosen, state FROM carlina.source_bindings
+				WHERE source_binding_id IN (SELECT carlina.same_files($1::uuid))
 			)
 			SELECT
-				EXISTS (SELECT FROM source WHERE (local_root_path = $2 OR starts_with(local_root_path, $2 || '/')) AND (state = 'active' OR EXISTS (
+				EXISTS (SELECT FROM source WHERE (chosen = $2 OR starts_with(chosen, $2 || '/')) AND (state = 'active' OR EXISTS (
 					SELECT FROM carlina.source_objects AS file WHERE file.source_binding_id = source.source_binding_id AND file.trash_path IS NOT NULL))),
 				EXISTS (SELECT FROM source JOIN carlina.source_objects AS file USING (source_binding_id)
 					CROSS JOIN LATERAL unnest(ARRAY[file.path, file.trash_path, file.moving_to]) AS known (place)
@@ -506,7 +520,7 @@ func (coordinator *Coordinator) beginFolder(ctx context.Context, session identit
 		if err := also(tx); err != nil {
 			return err
 		}
-		return move.writeDown(ctx, tx, begun)
+		return move.writeDown(ctx, tx, begun, folder.Kind)
 	})
 }
 
@@ -546,7 +560,7 @@ func (coordinator *Coordinator) checkRules(ctx context.Context, tx pgx.Tx, move 
 
 // shows says whether the rules of a source leave a file in.
 func (scan *scan) shows(place string) (bool, error) {
-	relative, err := RootRelativeSelectionPath(scan.source.FolderPath, place)
+	relative, err := RootRelativeSelectionPath(scan.source.chosen(), place)
 	if err != nil {
 		return false, err
 	}
@@ -565,11 +579,11 @@ func (coordinator *Coordinator) carryFolder(ctx context.Context, files changingS
 			}
 		}
 	} else if problem != nil {
-		if err := move.settle(ctx, files); err != nil {
+		if err := move.settle(ctx, files, problem); err != nil {
 			return errors.Join(folderProblem(problem), err)
 		}
 	}
-	if err := coordinator.record(ctx, cannotChange(problem), move); err != nil {
+	if err := coordinator.record(ctx, files, cannotChange(problem), move); err != nil {
 		return folderProblem(err)
 	}
 	if !move.arrived() {
@@ -586,7 +600,21 @@ type TrashedFolder struct {
 }
 
 // photosOf are the files of the photos in a folder, by their paths.
-type photosOf map[string]struct{ ID, ETag string }
+type photosOf map[string]photoInFolder
+
+type photoInFolder struct {
+	ID, Identity, ETag string
+	Size               int64
+}
+
+// is says whether an entry is the file that the gallery knows. In the trash of Nextcloud
+// it has no ETag, but there nobody can write to it.
+func (photo photoInFolder) is(entry LocalEntry) bool {
+	if entry.ETag == "" {
+		return photo.Identity == entry.ExternalID && photo.Size == entry.Size
+	}
+	return photo.ETag == entry.ETag
+}
 
 // TrashFolder moves a folder to the trash with everything in it. Whoever wants that has
 // to know how many photos and other files these are. Otherwise nothing happens, and the
@@ -615,7 +643,7 @@ func (coordinator *Coordinator) TrashFolder(ctx context.Context, session identit
 			return TrashedFolder{}, err
 		}
 		defer files.Close()
-		there, err := files.At(folder.Path)
+		there, err := files.At(ctx, folder.Path)
 		if err != nil {
 			return TrashedFolder{}, coordinator.surprised(ctx, folder.SourceID, err)
 		}
@@ -634,7 +662,7 @@ func (coordinator *Coordinator) TrashFolder(ctx context.Context, session identit
 		undo := folderUndo{What: folderTrashed, Source: folder.SourceID, Folder: folder.ID, OldAbove: folder.AboveID, OldPath: folder.Path, Photos: contents.Photos}
 		var taken []string
 		for {
-			place, err := files.FreeInTrash(folder.Path, taken)
+			place, err := files.PlaceInTrash(folder.Path, there.mark(), taken)
 			if err != nil {
 				return TrashedFolder{}, folderProblem(err)
 			}
@@ -667,15 +695,15 @@ func (coordinator *Coordinator) TrashFolder(ctx context.Context, session identit
 // readPhotosOf finds the photos that people see in a folder and below it.
 func readPhotosOf(ctx context.Context, tx pgx.Tx, folder storedFolder) (photosOf, error) {
 	rows, _ := tx.Query(ctx, `
-		SELECT file.source_object_id::text, file.path, COALESCE(file.etag, '') FROM carlina.source_objects AS file
+		SELECT file.source_object_id::text, file.external_id, COALESCE(file.etag, ''), COALESCE(file.content_length, 0), file.path FROM carlina.source_objects AS file
 		JOIN carlina.source_assets AS shown USING (source_object_id)
 		JOIN carlina.listed_photos AS photo ON photo.asset_id = shown.asset_id AND photo.trashed_at IS NULL
 		WHERE file.source_binding_id = $1::uuid AND file.state = 'active' AND file.mutation_state = 'active' AND starts_with(file.path, $2 || '/')
 		LIMIT $3`, folder.SourceID, folder.Path, maximumTrashedFiles+1)
 	photos := photosOf{}
 	var place string
-	var file struct{ ID, ETag string }
-	if _, err := pgx.ForEachRow(rows, []any{&file.ID, &place, &file.ETag}, func() error {
+	var file photoInFolder
+	if _, err := pgx.ForEachRow(rows, []any{&file.ID, &file.Identity, &file.ETag, &file.Size, &place}, func() error {
 		photos[place] = file
 		return nil
 	}); err != nil {
@@ -695,9 +723,11 @@ func (photos photosOf) count(ctx context.Context, files changingSource, folder, 
 		place, _ := below(entry.Path, now, folder)
 		photo, known := photos[place]
 		switch {
+		case entry.Foreign:
+			return cloudRefuses(sourcemutation.NoTrash, nil)
 		case entry.IsCollection:
 			contents.Folders++
-		case known && photo.ETag != entry.ETag:
+		case known && !photo.is(entry):
 			return ErrChanged
 		case known:
 			contents.Photos++
@@ -722,9 +752,9 @@ func (photos photosOf) begin(ctx context.Context, tx pgx.Tx, move *fileMove) err
 	var taken bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT FROM carlina.source_objects AS file JOIN carlina.source_bindings AS source USING (source_binding_id)
-			WHERE file.trash_path IS NOT NULL AND starts_with(lower(normalize(file.trash_path)) || '/', lower(normalize($2)) || '/')
-			  AND source.root_reference = (SELECT root_reference FROM carlina.source_bindings WHERE source_binding_id = $1::uuid))`,
+			SELECT FROM carlina.source_objects
+			WHERE trash_path IS NOT NULL AND starts_with(lower(normalize(trash_path)) || '/', lower(normalize($2)) || '/')
+			  AND source_binding_id IN (SELECT carlina.same_files($1::uuid)))`,
 		move.SourceID, part.To).Scan(&taken); err != nil {
 		return fmt.Errorf("look for a photo that has a place already: %w", err)
 	}
@@ -794,12 +824,17 @@ func (coordinator *Coordinator) removeMadeFolder(ctx context.Context, session id
 		return err
 	}
 	defer files.Close()
-	if err := files.RemoveFolder(folder.Path); errors.Is(err, ErrChanged) {
+	if err := files.RemoveFolder(ctx, folder.Path); errors.Is(err, ErrChanged) {
 		return changelog.ErrChangedSince
+	} else if hasNoAnswer(err) {
+		return coordinator.surprised(ctx, folder.SourceID, err)
 	} else if err != nil {
 		return folderProblem(ignoreGone(err))
 	}
 	return coordinator.inTransaction(ctx, func(tx pgx.Tx) error {
+		if err := files.Publish(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM carlina.source_folders WHERE folder_id = $1::uuid AND path = $2`, folder.ID, folder.Path); err != nil {
 			return fmt.Errorf("forget a folder: %w", err)
 		}
@@ -831,7 +866,7 @@ func (coordinator *Coordinator) returnFolder(ctx context.Context, session identi
 		return err
 	}
 	defer files.Close()
-	there, err := files.At(undo.InTrash)
+	there, err := files.At(ctx, undo.InTrash)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrChanged) {
 		return changelog.ErrChangedSince
 	}
@@ -839,7 +874,7 @@ func (coordinator *Coordinator) returnFolder(ctx context.Context, session identi
 		return folderProblem(err)
 	}
 	to := joinLocalPath(above.Path, path.Base(undo.OldPath))
-	if _, err := checkFree(files, "", to); err != nil {
+	if _, err := checkFree(ctx, files, "", to); err != nil {
 		return folderProblem(err)
 	}
 	move := &fileMove{SourceID: undo.Source, Kind: moveRestore, Actor: actorOf(session, requestID),
@@ -904,14 +939,17 @@ func (coordinator *Coordinator) folderAgain(ctx context.Context, session identit
 	defer files.Close()
 	for _, name := range strings.FieldsFunc(missing, func(letter rune) bool { return letter == '/' }) {
 		next := joinLocalPath(folder.Path, name)
-		made, err := files.MakeFolder(next)
+		made, err := files.MakeFolder(ctx, next)
 		if errors.Is(err, sourcemutation.ErrTaken) {
-			made, err = files.At(next)
+			made, err = files.At(ctx, next)
 		}
 		if err != nil {
 			return storedFolder{}, folderProblem(err)
 		}
 		if err := coordinator.inTransaction(ctx, func(tx pgx.Tx) error {
+			if err := files.Publish(ctx, tx); err != nil {
+				return err
+			}
 			if err := lockFolder(ctx, tx, sourceID); err != nil {
 				return err
 			}

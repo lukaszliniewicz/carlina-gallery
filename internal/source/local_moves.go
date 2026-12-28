@@ -33,22 +33,44 @@ var (
 
 // OpenFolder also opens the folder of a source that somebody has removed or closed for
 // changes, because an earlier move can still have to be settled.
-func (coordinator *Coordinator) OpenFolder(ctx context.Context, sourceID string) (sourcemutation.Folder, error) {
-	return coordinator.openChangingFolder(ctx, sourceID)
+func (coordinator *Coordinator) OpenFolder(ctx context.Context, sourceID, identity string) (sourcemutation.Folder, error) {
+	source, err := coordinator.accessTo(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if source.Kind != "nextcloud_dav" {
+		return coordinator.openChangingFolder(ctx, sourceID)
+	}
+	cloud, err := coordinator.openChangingCloud(ctx, sourceID, source, newCloudMemory())
+	if err != nil {
+		return nil, err
+	}
+	return &photoInCloudTrash{changingCloud: cloud, identity: identity}, nil
+}
+
+func (coordinator *Coordinator) accessTo(ctx context.Context, sourceID string) (source sourceAccess, err error) {
+	err = coordinator.repository.pool.QueryRow(ctx, `
+		SELECT `+sourceAccessColumns+` FROM carlina.source_bindings AS source`+sourceAccessJoins+`
+		WHERE source.source_binding_id = $1::uuid`, sourceID).Scan(source.columns()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return source, ErrNotFound
+	}
+	if err != nil {
+		return source, fmt.Errorf("read where a source is: %w", err)
+	}
+	return source, nil
 }
 
 func (coordinator *Coordinator) openChangingFolder(ctx context.Context, sourceID string) (*changingFolder, error) {
-	folder := &changingFolder{coordinator: coordinator, sourceID: sourceID}
-	err := coordinator.repository.pool.QueryRow(ctx, `
-		SELECT `+sourceAccessColumns+` FROM carlina.source_bindings AS source`+sourceAccessJoins+`
-		WHERE source.source_binding_id = $1::uuid AND source.kind = 'local_readonly'`, sourceID).Scan(folder.source.columns()...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+	source, err := coordinator.accessTo(ctx, sourceID)
+	if err == nil && source.Kind != "local_readonly" {
+		err = ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read a source on this server: %w", err)
+		return nil, err
 	}
-	folder.tree = &localTree{roots: coordinator.localRoots, rootID: folder.source.RootReference, chosen: folder.source.FolderPath}
+	folder := &changingFolder{coordinator: coordinator, sourceID: sourceID, source: source}
+	folder.tree = &localTree{roots: coordinator.localRoots, rootID: source.RootReference, chosen: source.FolderPath}
 	_, identity, err := folder.tree.Root(ctx)
 	if err != nil {
 		return nil, &CannotChange{Reason: sourcemutation.FolderAway, Cause: err}
@@ -75,10 +97,10 @@ func (folder *changingFolder) confirm(ctx context.Context) error {
 }
 
 func (folder *changingFolder) FreeInTrash(path string, taken []string) (string, error) {
-	return folder.Free(trashPlace(folder.source.FolderPath, path), taken)
+	return folder.Free(context.Background(), trashPlace(folder.source.FolderPath, path), taken)
 }
 
-func (folder *changingFolder) Free(path string, taken []string) (string, error) {
+func (folder *changingFolder) Free(_ context.Context, path string, taken []string) (string, error) {
 	place, err := folder.tree.folder.free(path, taken)
 	return place, cannotChange(err)
 }
@@ -263,8 +285,7 @@ func (coordinator *Coordinator) photosReturned(ctx context.Context, tx pgx.Tx, r
 	return nil
 }
 
-// rulesOf is as much of a scan as it takes to decide about a file of a source on this
-// server.
+// rulesOf is as much of a scan as it takes to decide about a file.
 func (coordinator *Coordinator) rulesOf(ctx context.Context, tx pgx.Tx, sourceID string) (*scan, error) {
 	rules := &scan{coordinator: coordinator, sourceID: sourceID}
 	if err := tx.QueryRow(ctx, `
