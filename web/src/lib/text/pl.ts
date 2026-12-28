@@ -898,6 +898,7 @@ export const pl: Text = {
     working: (done, all) => `Gotowe: ${number(done)} z ${number(all)}`,
     brokenOff: 'Połączenie się zerwało. Galeria pracuje dalej, więc zajrzyj za chwilę.',
     stopped: 'To przerwało się przed końcem, więc niektóre zdjęcia mogą już być zmienione.',
+    partly: 'Udała się tylko część zmian. Cofnij ją albo spróbuj ponownie z resztą.',
     stillDownloading: 'Trwa jeszcze jedno pobieranie. Zacznij następne, gdy się skończy.',
     incomplete: (missing, all) =>
       `Folder części tych zdjęć jest teraz niedostępny (${number(missing)} z ${number(all)}). Pobrany plik ich nie zawiera i podaje, których brakuje.`,

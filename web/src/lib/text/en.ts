@@ -926,6 +926,7 @@ export const en = {
     working: (done: number, all: number) => `${done.toLocaleString('en-GB')} of ${count(all)} done`,
     brokenOff: 'The connection broke. The gallery goes on with it, so look again in a moment.',
     stopped: 'This stopped before the end, so some photos may already be changed.',
+    partly: 'Only a part of this has worked. Undo it, or try the rest again.',
     stillDownloading: 'One download is still running. Start this one when it has finished.',
     incomplete: (missing: number, all: number) =>
       `The folder of ${missing.toLocaleString('en-GB')} of these ${count(all)} is not available now. The download is without them, and says which ones are missing.`,

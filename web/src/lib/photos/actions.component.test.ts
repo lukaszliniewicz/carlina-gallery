@@ -162,6 +162,19 @@ describe('doing something with photos', () => {
     expect(message.text).toBe(t.done.otherNumber);
   });
 
+  it('leads back from what has worked before something failed', async () => {
+    const step = { photos: ['a'], change: { remove_tags: ['new'] } };
+    let sent = 0;
+    server.on(changes, () => (sent++ ? status(500) : outcome({ changed: 3, undo: [step] })));
+    expect(await act(list, three, [{ add_tags: ['new'] }, { remove_tags: ['old'] }], t.done.tags)).toBe(false);
+    expect(message.text).toBe(t.done.partly);
+
+    server.on(changes, outcome({}));
+    message.actions.find(({ label }) => label === 'Undo')!.run();
+    await vi.waitFor(() => expect(message.text).toBe('Everything is as it was before.'));
+    expect(server.calls(changes).at(-1)?.body).toEqual(step);
+  });
+
   it('does not send more photos than the server takes', async () => {
     const many = { which: () => ({ photos: Array.from({ length: most + 1 }, String) }), has: () => true };
     expect(await act(list, many, [{ favourite: true }])).toBe(false);

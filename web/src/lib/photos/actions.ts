@@ -26,9 +26,11 @@ function tooMany(which: Which) {
   return true;
 }
 
+/** Nobody knows how much of the change has been made. */
+const isHalf = (error: unknown) => error instanceof BrokenOff || error instanceof Stopped;
+
 function explain(error: unknown) {
-  const half = error instanceof BrokenOff || error instanceof Stopped;
-  if (half || isOtherNumber(error)) void refreshLists();
+  if (isHalf(error) || isOtherNumber(error)) void refreshLists();
   message.say(isOtherNumber(error) ? t.done.otherNumber
     : error instanceof BrokenOff ? t.done.brokenOff
     : error instanceof Stopped ? t.done.stopped
@@ -53,6 +55,7 @@ export async function act(
   let along = 0;
   const refused = new Map<string, Refusal>();
   let refusals = 0;
+  const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : []);
   try {
     for (const change of changes) {
       const outcome: Outcome = await send({ ...which, change }, working);
@@ -66,7 +69,9 @@ export async function act(
       for (const month of list.show(change, (id) => target.has(id) && !refused.has(id))) months.add(month);
     }
   } catch (error) {
-    explain(error);
+    // The changes before this one stay, so there has to be a way back from them.
+    if (undo.length && !isHalf(error)) message.say(t.done.partly, ...back());
+    else explain(error);
     void refreshLists([...months]);
     return false;
   }
@@ -76,8 +81,7 @@ export async function act(
   if (changed && said) words.push(said(t.photos.count(changed), along));
   if (refusals) words.push(refusalWords([...refused.values()], refusals));
   if (!changed && !refusals && said) words.push(t.done.nothing);
-  const back = undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : [];
-  if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back] : []));
+  if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back()] : []));
   return true;
 }
 
