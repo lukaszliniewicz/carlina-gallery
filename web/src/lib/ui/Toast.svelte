@@ -6,6 +6,12 @@
 
   let { above = false }: { above?: boolean } = $props();
 
+  /** Not while the pointer or the keyboard is still there. */
+  function wait({ currentTarget, relatedTarget }: MouseEvent | FocusEvent) {
+    const said = currentTarget as HTMLElement;
+    if (!said.matches(':hover') && !said.contains(document.activeElement) && !said.contains(relatedTarget as Node | null)) message.wait();
+  }
+
   function run(action: Action) {
     message.close();
     action.run();
@@ -18,7 +24,7 @@
 <div class={['message', { above }]} role="status">
   {#if message.text && message.share === undefined}
     <!-- svelte-ignore a11y_no_static_element_interactions (only waits longer) -->
-    <div class="said" onpointerenter={() => message.hold()} onpointerleave={() => message.wait()} onfocusin={() => message.hold()} onfocusout={() => message.wait()}>
+    <div class="said" onpointerenter={() => message.hold()} onpointerleave={wait} onfocusin={() => message.hold()} onfocusout={wait}>
       <span>{message.text}</span>
       {#each message.actions as action (action.label)}<button type="button" onclick={() => run(action)}>{action.label}</button>{/each}
       <button class="close" type="button" aria-label={t.common.close} onclick={() => message.close()}><Icon name="close" /></button>
