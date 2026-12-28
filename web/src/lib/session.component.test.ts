@@ -48,6 +48,55 @@ describe('the session', () => {
     expect(session.phase).toBe('signed out');
   });
 
+  it('ends a newer session too, and only the one that was meant', async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const answers = [() => promise, () => status(204)];
+    const server = fakeServer({ 'POST /api/v1/auth/logout': () => answers.shift()!() });
+    const first = session.signOut();
+    session.expire();
+    session.signedIn(another());
+    resolve(refused);
+    await first;
+    expect(session.current?.csrf_token).toBe('the-next-one');
+    await session.signOut();
+    expect(server.calls('POST /api/v1/auth/logout')).toHaveLength(2);
+    expect(session.phase).toBe('signed out');
+  });
+
+  it('ends the newer session while the end of the older one is still on its way', async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const answers = [() => promise, () => status(204)];
+    const server = fakeServer({ 'POST /api/v1/auth/logout': () => answers.shift()!() });
+    const first = session.signOut();
+    session.signedIn(another());
+    await session.signOut();
+    expect(server.calls('POST /api/v1/auth/logout')).toHaveLength(2);
+    expect(session.phase).toBe('signed out');
+    resolve(status(204));
+    await first;
+  });
+
+  it('gives up when the server does not answer at all, so that the next try is a new one', async () => {
+    vi.useFakeTimers();
+    try {
+      let asked = 0;
+      vi.stubGlobal('fetch', (_: string, init: RequestInit) => {
+        asked += 1;
+        return new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('given up'))));
+      });
+      const opening = session.open();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await opening;
+      expect(session.phase).toBe('unreachable');
+      const next = session.open();
+      expect(asked).toBe(4);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await next;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens once, also when somebody tries again meanwhile', async () => {
     const { promise, resolve } = Promise.withResolvers<Response>();
     const server = fakeServer({ 'GET /api/v1/config/public': () => promise, 'GET /api/v1/auth/session': signedIn() });

@@ -12,6 +12,9 @@ import { previewStore } from './previews.svelte';
 
 export type Phase = 'opening' | 'unreachable' | 'setup' | 'signed out' | 'signed in';
 
+/** How long the gallery has for its first answers. After that the page tries again. */
+const patience = 30_000;
+
 /** Who is using the gallery, and what this gallery can do. There is one for the whole page. */
 class Session {
   phase = $state<Phase>('opening');
@@ -20,7 +23,8 @@ class Session {
   /** The gallery has signed the person out, so they should learn why they see the sign-in page. */
   expired = $state(false);
   private opening?: Promise<void>;
-  private leaving?: Promise<void>;
+  /** The session that is being ended. Somebody can have signed in again before that is done. */
+  private leaving?: { token: string; done: Promise<void> };
 
   /** The page tries again by itself, and somebody can ask for that as well. */
   open() {
@@ -30,15 +34,18 @@ class Session {
   private async find() {
     const under = new AbortController();
     const fetcher: typeof fetch = (input, init) => fetch(input, { ...init, signal: under.signal });
+    const late = setTimeout(() => under.abort(), patience);
     try {
       const [config, found] = await Promise.all([getPublicConfig(fetcher), getSession(fetcher)]);
       this.config = config;
       if (found.authenticated) this.signedIn(found);
-      else this.phase = (await administratorNeeded()) ? 'setup' : 'signed out';
+      else this.phase = (await administratorNeeded(fetcher)) ? 'setup' : 'signed out';
     } catch {
       // An answer to this attempt that comes late would take away the cookies of somebody who has signed in since then.
       under.abort();
       this.phase = 'unreachable';
+    } finally {
+      clearTimeout(late);
     }
   }
 
@@ -57,16 +64,23 @@ class Session {
   }
 
   signOut() {
-    return (this.leaving ??= this.end().finally(() => (this.leaving = undefined)));
+    const token = this.current?.csrf_token;
+    if (!token) return this.leaving?.done ?? Promise.resolve();
+    if (this.leaving?.token === token) return this.leaving.done;
+    const leaving = { token, done: this.end(token).finally(() => {
+      if (this.leaving === leaving) this.leaving = undefined;
+    }) };
+    this.leaving = leaving;
+    return leaving.done;
   }
 
-  private async end() {
-    if (!this.current) return;
+  private async end(token: string) {
     try {
-      await logout(this.current.csrf_token);
+      await logout(token);
     } catch (error) {
       if (!(error instanceof APIError && error.status === 401)) throw error;
     }
+    if (this.current?.csrf_token !== token) return;
     this.leave();
     this.expired = false;
   }
