@@ -31,11 +31,16 @@
 
   async function open(path: string, cursor = '') {
     const before = opened.get(path);
-    opened.set(path, { folders: before?.folders ?? [], next: before?.next ?? '', busy: true, problem: '' });
+    const asked: Opened = { folders: before?.folders ?? [], next: before?.next ?? '', busy: true, problem: '' };
+    opened.set(path, asked);
+    /** Somebody has closed the folder in the meantime, and perhaps opened it again. */
+    const over = () => opened.get(path) !== asked;
     try {
       const list = await listFolders(origin, cursor ? { cursor } : { path }, csrfToken);
+      if (over()) return;
       opened.set(path, { folders: [...(cursor && before ? before.folders : []), ...list.directories], next: list.next_cursor ?? '', busy: false, problem: '' });
     } catch (error) {
+      if (over()) return;
       // The place in a long list is forgotten after a while, so it starts from the top again.
       if (cursor) return void open(path);
       const tooMany = error instanceof APIError && error.status === 413;

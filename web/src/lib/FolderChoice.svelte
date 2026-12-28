@@ -83,7 +83,12 @@
     follows = purpose !== undefined && !present.active_policy;
   }
 
+  let looking = false;
+
   async function look() {
+    // One after the other, so that no late answer can take the place of what somebody has changed since.
+    if (looking) return;
+    looking = true;
     const turn = latest;
     try {
       const present = await getSourceSelectionState(source.id);
@@ -94,6 +99,8 @@
       if (state === 'completed') done();
     } catch {
       // The next look may get an answer.
+    } finally {
+      looking = false;
     }
   }
 
@@ -105,6 +112,7 @@
   async function run(action: () => Promise<void>) {
     if (busy) return;
     busy = true;
+    latest += 1;
     problem = '';
     outcome = '';
     try {

@@ -503,4 +503,19 @@ describe('what the gallery may do in a folder', () => {
     await userEvent.click(await card.findByText('What the gallery may do here'));
     expect(card.queryByRole('button', { name: 'Read it from the disk' })).toBeNull();
   });
+
+  it('do not say for ever that one is tried again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    fakeServer({
+      'GET /api/v1/sources': { sources: [{ ...source, status: { ...source.status, unavailable: { since: now, reason: 'folder_empty' } } }] },
+      'GET /api/v1/sources/local-roots': { roots: [] },
+      [`POST /api/v1/sources/${source.id}/scan`]: {}
+    });
+    show('admin');
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(await screen.findByRole('button', { name: 'Look now' }));
+    expect(await screen.findByText(/The gallery tries it again now/)).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(screen.queryByText(/The gallery tries it again now/)).toBeNull();
+  });
 });
