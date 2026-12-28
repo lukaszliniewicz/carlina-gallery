@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,11 @@ import (
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -80,6 +85,11 @@ func (stub *stubPreviews) RetryFailed(_ context.Context, actor settings.Actor) e
 func (stub *stubPreviews) TopUp(context.Context) (bool, error) {
 	stub.calls = append(stub.calls, "top up")
 	return false, nil
+}
+
+func (stub *stubPreviews) Choices(_ context.Context, atOnce int, searchFaces bool) (previews.Choices, error) {
+	stub.calls = append(stub.calls, fmt.Sprintf("choices with %d at once, faces %t", atOnce, searchFaces))
+	return previews.Choices{Photos: 9, Ready: 7, Choices: []previews.Choice{{PreviewEncoding: stub.status.PreviewEncoding, LargeInAdvance: true, Bytes: 6, Seconds: 5, OpensMS: 4, FirstOpensMS: 3}}}, stub.err
 }
 
 func previewHandler(role string, stub *stubPreviews, log io.Writer) http.Handler {
@@ -290,6 +300,41 @@ func TestAnAdministratorChangesPreviews(t *testing.T) {
 	}
 	if response := serve(previewHandler(identity.SystemRoleUser, stub, io.Discard), authenticatedRequest(http.MethodGet, path, "", false)); response.Code != http.StatusForbidden {
 		t.Errorf("read by a member: status=%d", response.Code)
+	}
+}
+
+func TestWhatTheChoicesForPreviewsMean(t *testing.T) {
+	t.Parallel()
+	stub := &stubPreviews{status: previews.Status{PreviewEncoding: media.PreviewEncoding{Format: media.PreviewJXL, Quality: media.QualityFine}}}
+	ask := func(role string) *httptest.ResponseRecorder {
+		return serve(New(Dependencies{
+			Identity: authenticatedStub(role), Gallery: stub, PreviewSettings: stub, FaceSettings: &stubFaces{status: faces.Status{Enabled: true}},
+			ImportSettings: &stubImportSettings{limits: importsettings.Limits{Pace: importsettings.PaceBackground}},
+			Config:         config.Config{PreviewDirectory: t.TempDir()}, Logger: slog.New(slog.DiscardHandler),
+		}), authenticatedRequest(http.MethodGet, "/api/v1/admin/settings/previews/choices", "", false))
+	}
+	if response := ask(identity.SystemRoleUser); response.Code != http.StatusForbidden || len(stub.calls) != 0 {
+		t.Errorf("for a member: status=%d calls=%v", response.Code, stub.calls)
+	}
+	here, err := computer.Look(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := ask(identity.SystemRoleAdmin)
+	var answer struct {
+		Free int64 `json:"free_bytes"`
+	}
+	const want = `"choices":[{"format":"jxl","quality":"fine","large_in_advance":true,"bytes":6,"seconds":5,"opens_ms":4,"first_opens_ms":3}]}`
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || answer.Free <= 0 ||
+		!strings.HasPrefix(response.Body.String(), `{"photos":9,"ready":7,"measured":false,"free_bytes":`) || !strings.HasSuffix(strings.TrimSpace(response.Body.String()), want) {
+		t.Errorf("status=%d body=%s, %v", response.Code, response.Body, err)
+	}
+	if want := fmt.Sprintf("choices with %d at once, faces true", importsettings.PaceBackground.AtOnce(here)); !slices.Equal(stub.calls, []string{want}) {
+		t.Errorf("calls = %v, want %s", stub.calls, want)
+	}
+	stub.err = errors.New("no database")
+	if response := ask(identity.SystemRoleAdmin); response.Code != http.StatusServiceUnavailable {
+		t.Errorf("without a database: status=%d", response.Code)
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
@@ -28,7 +30,7 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 	page := func(name string) string { return "PAGE/" + name }
 	// done is a gallery that lacks nothing.
 	done := func() setup {
-		return setup{Photos: 1000, Computer: shownComputer{FreeDiskGB: 100}, seesFolders: true, signedIn: true, Folders: []shownFolder{{ID: "f"}},
+		return setup{Photos: 1000, Computer: shownComputer{FreeDiskGB: 100}, small: 155_000, large: 720_000, seesFolders: true, signedIn: true, Folders: []shownFolder{{ID: "f"}},
 			Settings:  shownSettings{LargeInAdvance: true, Faces: true, MapStyle: "/map.json", Nextcloud: "https://cloud.example.com", SearchModel: "s", TemporaryMB: 4096},
 			Models:    []shownModel{{SearchModel: "s", Describes: true}},
 			Libraries: []shownLibrary{{ID: "l", Search: &shownSearch{On: true}, Members: []shownMember{{Person: "a"}, {Person: "b"}}}},
@@ -40,7 +42,7 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 	}{
 		"nothing": {func(*setup) {}, []string{"Nothing."}},
 		"everything": {func(found *setup) {
-			*found = setup{Computer: shownComputer{FreeDiskGB: 1}, seesFolders: true, People: []shownPerson{{ID: "a"}}}
+			*found = setup{Computer: shownComputer{FreeDiskGB: 1}, small: 155_000, large: 720_000, seesFolders: true, People: []shownPerson{{ID: "a"}}}
 		}, []string{"There is no library.", "No folder with photos", "No Nextcloud is set.", "room for the previews of about 6927 photos, or of 1227 with", "There is no map.",
 			"connects it at PAGE/ai", "No AI service describes photos. The person connects one at PAGE/ai", "Nobody is found by their face.", "makes accounts at PAGE/accounts", "People with an account and no library: 1."}},
 		"folders with a key that is not for them": {func(found *setup) { found.seesFolders, found.signedIn, found.Folders = false, false, nil }, []string{"Nothing."}},
@@ -74,6 +76,28 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 				t.Errorf("%s: %q, want %q", name, advice[index], want)
 			}
 		}
+	}
+}
+
+func TestTheSetUpShowsWhatPreviewsWouldTake(t *testing.T) {
+	t.Parallel()
+	jxl := media.PreviewEncoding{Format: media.PreviewJXL, Quality: media.QualityFine}
+	choices := previews.Choices{Photos: 1024, Measured: true, Choices: []previews.Choice{
+		{PreviewEncoding: media.PreviewEncoding{Format: media.PreviewJPEG, Quality: media.QualityFine}, Bytes: 1},
+		{PreviewEncoding: jxl, Bytes: 100 * gigabyte, Seconds: 5400, OpensMS: 300, FirstOpensMS: 1300},
+		{PreviewEncoding: jxl, LargeInAdvance: true, Bytes: 400 * gigabyte, Seconds: 9000, OpensMS: 300, FirstOpensMS: 300},
+	}}
+	found := setup{Settings: shownSettings{PreviewFormat: jxl.Format, PreviewQuality: jxl.Quality}}
+	found.weigh(choices)
+	if want := (shownChoice{media.PreviewJXL, media.QualityFine, false, 100, 1.5, 300, 1300}); len(found.Choices.Choices) != 3 || found.Choices.Choices[1] != want || !found.Choices.Measured {
+		t.Errorf("choices = %+v, want %+v", found.Choices, want)
+	}
+	if found.small != 100*megabyte || found.large != 300*megabyte {
+		t.Errorf("a photo takes %.0f and %.0f", found.small, found.large)
+	}
+	found.weigh(previews.Choices{Choices: choices.Choices})
+	if found.small != smallPreviewBytes || found.large != largePreviewBytes {
+		t.Errorf("without photos, one takes %.0f and %.0f", found.small, found.large)
 	}
 }
 

@@ -200,6 +200,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return 1, err
 		}, 1},
 		// These read every vector, which takes 28,400 pages.
+		{"what the choices for previews mean", 15000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			choices, err := previews.New(pool, nil).Choices(ctx, 4, true)
+			return choices.Ready, err
+		}, 141_432},
 		{"photos by meaning", 55000, byMeaning(`{"meaning":"a garden"}`), 200},
 		{"photos by meaning in a folder", 55000, byMeaning(`{"all":[{"meaning":"a garden"},{"folder":"` + top + `","subfolders":true}]}`), 200},
 		{"photos like another", 55000, byMeaning(`{"like":"` + page[0] + `"}`), 200},
