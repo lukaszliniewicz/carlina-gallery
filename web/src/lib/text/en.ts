@@ -361,8 +361,23 @@ export const en = {
     undone: 'Undone',
     notUndone: 'This could not be undone, because something has changed again since then.',
     /** What happened to something that is not a photo. Only the name of a tag that a model has proposed can be ignored. */
-    deed: (about: 'album' | 'tag' | 'file' | 'setting' | 'description', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
-      ({ album: 'Album', tag: 'Tag', file: 'File', setting: 'Setting', description: 'Descriptions' })[about] + ` “${name}” ${what}`
+    deed: (about: 'album' | 'tag' | 'file' | 'description', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
+      ({ album: 'Album', tag: 'Tag', file: 'File', description: 'Descriptions' })[about] + ` “${name}” ${what}`,
+    /** What happened to a setting. The name is that of the folder, the library or the model, and for a member "Library: Person". */
+    setting: {
+      folder: (name: string, what: 'created' | 'changed' | 'deleted') => `Folder “${name}” ${what === 'created' ? 'added' : 'removed'}`,
+      rules: (name: string) => `What is left out of the folder “${name}” changed`,
+      importing: () => 'Settings for importing changed',
+      previews: () => 'Settings for previews changed',
+      faces: () => 'Setting for faces changed',
+      map: () => 'Map changed',
+      nextcloud: () => 'Address of Nextcloud changed',
+      search_model: (name: string) => `Model “${name}” chosen for search by meaning`,
+      library: (name: string, what: 'created' | 'changed' | 'deleted') => (what === 'created' ? `Library “${name}” created` : `Library renamed to “${name}”`),
+      time_zone: (name: string) => `Time zone of the library “${name}” changed`,
+      search: (name: string) => `Search by meaning in the library “${name}” switched on or off`,
+      member: (name: string, what: 'created' | 'changed' | 'deleted') => `Access “${name}” ${{ created: 'given', changed: 'changed', deleted: 'taken away' }[what]}`
+    }
   },
 
   /** What models write about photos */
