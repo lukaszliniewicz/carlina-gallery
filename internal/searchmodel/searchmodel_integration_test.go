@@ -3,7 +3,6 @@
 package searchmodel
 
 import (
-	"embed"
 	"image/color"
 	"math"
 	"os"
@@ -13,9 +12,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
-
-//go:embed testdata/*.onnx
-var smallModels embed.FS
 
 // These run in the image of the gallery, see scripts/test-image.sh.
 func program(t *testing.T) string {
@@ -30,7 +26,7 @@ func program(t *testing.T) string {
 func TestTheProgramWithSmallModels(t *testing.T) {
 	command, folder := program(t), t.TempDir()
 	file := func(name string) string {
-		contents, err := smallModels.ReadFile("testdata/" + name)
+		contents, err := tinyModels.ReadFile("tiny/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}

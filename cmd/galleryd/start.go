@@ -109,7 +109,7 @@ func workerProcesses(metrics string) ([]workerProcess, error) {
 
 func prepareDataDirectories(cfg config.Config) error {
 	for _, directory := range []string{
-		cfg.PreviewDirectory, cfg.ManagedOriginalDirectory, cfg.BrowserUploadSpoolDirectory,
+		cfg.PreviewDirectory, cfg.ModelDirectory, cfg.ManagedOriginalDirectory, cfg.BrowserUploadSpoolDirectory,
 		filepath.Dir(cfg.CredentialKeyFile),
 	} {
 		if directory == "" {
