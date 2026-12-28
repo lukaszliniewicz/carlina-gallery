@@ -50,12 +50,12 @@ test('a new gallery takes an account, a library and a first photo', async ({ pag
   await expect(page.getByRole('heading', { name: 'Set up your gallery' })).toBeVisible();
   await page.getByLabel('Your name').fill(account.name);
   await page.getByLabel('Username').fill(account.username);
-  await page.getByLabel('Password, at least 12 characters').fill(account.password);
+  await page.getByLabel('Password', { exact: true }).fill(account.password);
   await page.getByLabel('Repeat the password').fill(account.password);
   await page.getByRole('button', { name: 'Create account' }).click();
 
-  await expect(page.getByRole('heading', { name: 'Your photo library' })).toBeVisible();
-  await page.getByLabel('Library name').fill('Family photos');
+  await expect(page.getByRole('heading', { name: 'Name your library' })).toBeVisible();
+  await page.getByLabel('Name of the library').fill('Family photos');
   await page.getByRole('button', { name: 'Create library' }).click();
 
   await page.getByRole('button', { name: 'Upload photos', exact: true }).click();

@@ -1,9 +1,9 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import Page from './+page.svelte';
-import { fakeServer, status } from '../test/fake-server';
-import { appRoutes, library, photo, viewerRoutes, session, timeline, uuid } from '../test/fixtures';
+import App from '../test/App.svelte';
+import { fakeServer } from '../test/fake-server';
+import { appRoutes, photo, timeline, uuid, viewerRoutes } from '../test/fixtures';
 
 const first = photo(1, 'meadow.jpg');
 const second = photo(2, 'harbour.jpg');
@@ -12,7 +12,7 @@ const photos = [first, second];
 function open(options: Parameters<typeof appRoutes>[0] = {}, extra: Record<string, unknown> = {}) {
   const server = fakeServer({ ...appRoutes({ photos, ...options }), ...viewerRoutes(first), ...extra });
   const user = userEvent.setup();
-  render(Page);
+  render(App);
   return { server, user };
 }
 
@@ -26,118 +26,6 @@ async function openDetails(user: ReturnType<typeof userEvent.setup>) {
   await user.click(viewer.getByRole('button', { name: 'Photo details' }));
   return viewer;
 }
-
-describe('signing in', () => {
-  it('explains a wrong password, then signs in without keeping the password', async () => {
-    let attempts = 0;
-    const { server, user } = open(
-      {},
-      {
-        'GET /api/v1/auth/session': { authenticated: false },
-        'POST /api/v1/auth/login': () =>
-          ++attempts === 1
-            ? status(401, { error: { code: 'invalid_credentials', message: 'No.' } })
-            : session()
-      }
-    );
-
-    await user.type(await screen.findByLabelText('Username'), 'ada');
-    await user.type(screen.getByLabelText('Password'), 'wrong-test-password');
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('That username or password was not accepted.');
-    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');
-
-    await user.type(screen.getByLabelText('Password'), 'right-test-password');
-    await user.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(await card('meadow.jpg')).toBeTruthy();
-    expect(server.calls('POST /api/v1/auth/login')[1].body).toEqual({
-      username: 'ada',
-      password: 'right-test-password'
-    });
-    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
-  });
-
-  it('lets the first visitor of a new gallery create the administrator', async () => {
-    let attempts = 0;
-    const { server, user } = open(
-      {},
-      {
-        'GET /api/v1/auth/session': { authenticated: false },
-        'GET /api/v1/setup': { administrator_needed: true },
-        'POST /api/v1/setup/administrator': () =>
-          ++attempts === 1
-            ? status(400, { error: { code: 'invalid_identity_input', message: 'No.' } })
-            : session()
-      }
-    );
-
-    await user.type(await screen.findByLabelText('Your name'), 'Ada');
-    await user.type(screen.getByLabelText('Username'), 'Ada');
-    await user.type(screen.getByLabelText('Password, at least 12 characters'), 'long-test-password');
-    await user.type(screen.getByLabelText('Repeat the password'), 'another-password');
-    await user.click(screen.getByRole('button', { name: 'Create account' }));
-    expect(screen.getByRole('alert').textContent).toBe('The two passwords are different.');
-    expect(server.calls('POST /api/v1/setup/administrator')).toHaveLength(0);
-
-    await user.clear(screen.getByLabelText('Repeat the password'));
-    await user.type(screen.getByLabelText('Repeat the password'), 'long-test-password');
-    await user.click(screen.getByRole('button', { name: 'Create account' }));
-    await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toBe('Please check the name, the username and the password.')
-    );
-    await user.click(screen.getByRole('button', { name: 'Create account' }));
-
-    expect(await card('meadow.jpg')).toBeTruthy();
-    expect(server.calls('POST /api/v1/setup/administrator')[1].body).toEqual({
-      username: 'ada',
-      display_name: 'Ada',
-      password: 'long-test-password'
-    });
-    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
-  });
-
-  it('shows the sign-in screen when somebody else has just set up the gallery', async () => {
-    const { user } = open(
-      {},
-      {
-        'GET /api/v1/auth/session': { authenticated: false },
-        'GET /api/v1/setup': { administrator_needed: true },
-        'POST /api/v1/setup/administrator': status(409, { error: { code: 'setup_complete', message: 'No.' } })
-      }
-    );
-
-    await user.type(await screen.findByLabelText('Your name'), 'Eve');
-    await user.type(screen.getByLabelText('Username'), 'eve');
-    await user.type(screen.getByLabelText('Password, at least 12 characters'), 'long-test-password');
-    await user.type(screen.getByLabelText('Repeat the password'), 'long-test-password');
-    await user.click(screen.getByRole('button', { name: 'Create account' }));
-
-    expect(await screen.findByRole('heading', { name: 'Welcome to Carlina' })).toBeTruthy();
-  });
-
-  it('returns to the sign-in screen when the timeline finds the session expired', async () => {
-    open({}, { 'GET /api/v1/gallery/timeline': status(401, { error: { code: 'session_expired', message: 'Expired.' } }) });
-
-    expect(await screen.findByRole('heading', { name: 'Welcome to Carlina' })).toBeTruthy();
-  });
-
-  it('returns to the sign-in screen when the session has expired', async () => {
-    const { user } = open(
-      { config: { albums_enabled: true } },
-      {
-        [`GET /api/v1/libraries/${library.library_id}/albums`]: status(401, {
-          error: { code: 'session_expired', message: 'Expired.' }
-        })
-      }
-    );
-    await card('meadow.jpg');
-
-    await user.click(nav().getByRole('button', { name: 'Albums' }));
-
-    expect(await screen.findByRole('heading', { name: 'Welcome to Carlina' })).toBeTruthy();
-    expect(screen.queryByRole('navigation')).toBeNull();
-  });
-});
 
 describe('looking at photos', () => {
   it('opens a photo and closes it with Escape, returning to its card', async () => {
@@ -269,20 +157,5 @@ describe('moving between sections', () => {
     expect(server.calls('GET /api/v1/gallery/timeline').length).toBeGreaterThan(1);
     expect(screen.queryByRole('button', { name: 'Open harbour.jpg' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Open meadow.jpg' })).toBeTruthy();
-  });
-});
-
-describe('administration', () => {
-  it.each([
-    ['admin', true],
-    ['user', false]
-  ] as const)('offers People and access to a %s: %s', async (role, offered) => {
-    const { user } = open({ session: session({ user: { system_role: role } }) });
-    await card('meadow.jpg');
-
-    await user.click(screen.getByRole('button', { name: 'Open account menu' }));
-
-    expect(screen.getByRole('button', { name: 'Account and libraries' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'People and access' }) !== null).toBe(offered);
   });
 });

@@ -1,13 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  canContinueInitialLibraryAIOnboarding,
   canCreateInitialLibrary,
   cancelNextcloudFlow,
   createInitialLibrary,
   createUser,
   disconnectNextcloud,
-  getOnboardingStatus,
   getPublicConfig,
   getSession,
   issueMapFilter,
@@ -16,7 +14,6 @@ import {
   pollNextcloudFlow,
   revokeMembership,
   setMembership,
-  skipOptionalAIOnboarding,
   startNextcloudFlow,
   type Fetcher
 } from './auth';
@@ -352,32 +349,6 @@ describe('identity API client', () => {
     expect(canCreateInitialLibrary({ ...session, user: { ...session.user, system_role: 'user' } })).toBe(false);
   });
 
-  it('only pre-gates optional AI continuation for an administrator who owns the active fixed Photos library', () => {
-    const session = authenticatedSession();
-    const photosOwner = { ...membership(), library_key: 'photos', role: 'owner' as const };
-    expect(canContinueInitialLibraryAIOnboarding({ ...session, memberships: [photosOwner] })).toBe(true);
-    expect(canContinueInitialLibraryAIOnboarding(session)).toBe(false);
-    expect(
-      canContinueInitialLibraryAIOnboarding({
-        ...session,
-        memberships: [{ ...photosOwner, library_key: 'some-other-library' }]
-      })
-    ).toBe(false);
-    expect(
-      canContinueInitialLibraryAIOnboarding({
-        ...session,
-        memberships: [{ ...photosOwner, role: 'manager' }]
-      })
-    ).toBe(false);
-    expect(
-      canContinueInitialLibraryAIOnboarding({
-        ...session,
-        user: { ...session.user, system_role: 'user' },
-        memberships: [photosOwner]
-      })
-    ).toBe(false);
-  });
-
   it('creates the initial library with its name and the CSRF token', async () => {
     const fetcher: Fetcher = vi.fn(async () =>
       new Response(JSON.stringify({ membership: membership(), created: true }), {
@@ -396,39 +367,6 @@ describe('identity API client', () => {
     expect(init?.body).toBe(JSON.stringify({ name: 'My photos' }));
     expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-library');
     expect(String(url)).not.toContain('csrf-library');
-  });
-
-  it('lets an authoritative active response win if optional-AI activation races an empty skip request', async () => {
-    const fetcher: Fetcher = vi.fn(async (input) => {
-      if (String(input) === '/api/v1/onboarding/status') {
-        return new Response(
-          JSON.stringify({ ai_active: false, ai_skipped: false }),
-          { headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      return new Response(JSON.stringify({ ai_active: true, ai_skipped: false }), {
-        headers: { 'Content-Type': 'application/json' }
-      });
-    });
-
-    await expect(getOnboardingStatus(fetcher)).resolves.toEqual({
-      ai_active: false,
-      ai_skipped: false
-    });
-    let [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(url).toBe('/api/v1/onboarding/status');
-    expect(init?.method).toBeUndefined();
-
-    await expect(skipOptionalAIOnboarding('csrf-ai-skip', fetcher)).resolves.toEqual({
-      ai_active: true,
-      ai_skipped: false
-    });
-    [url, init] = vi.mocked(fetcher).mock.calls[1];
-    expect(url).toBe('/api/v1/onboarding/ai/skip');
-    expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(JSON.stringify({}));
-    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-ai-skip');
-    expect(String(url)).not.toContain('csrf-ai-skip');
   });
 
   it('creates users through the administrator contract', async () => {

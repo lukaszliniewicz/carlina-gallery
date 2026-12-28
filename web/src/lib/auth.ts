@@ -29,11 +29,6 @@ export type CreateInitialLibraryResult = {
   created: boolean;
 };
 
-export type OnboardingStatus = {
-  ai_active: boolean;
-  ai_skipped: boolean;
-};
-
 export type BrowserSession = {
   id: string;
   user: User;
@@ -236,18 +231,6 @@ export async function createFirstAdministrator(
   });
 }
 
-// Session memberships are already restricted to active records by the server.
-// This is only a quiet client pre-gate; the status endpoint still verifies that
-// the owner was the creating owner of the fixed initial library.
-export function canContinueInitialLibraryAIOnboarding(session: AuthenticatedSession): boolean {
-  return (
-    session.user.system_role === 'admin' &&
-    session.memberships.some(
-      (membership) => membership.library_key === 'photos' && membership.role === 'owner'
-    )
-  );
-}
-
 export function canCreateInitialLibrary(session: AuthenticatedSession): boolean {
   return session.user.system_role === 'admin' && session.memberships.length === 0;
 }
@@ -261,44 +244,6 @@ export async function createInitialLibrary(
     ...mutation('POST', csrfToken),
     body: JSON.stringify({ name })
   });
-}
-
-export async function getOnboardingStatus(fetcher: Fetcher = fetch): Promise<OnboardingStatus> {
-  return requestJSON<OnboardingStatus>(fetcher, '/api/v1/onboarding/status');
-}
-
-export async function skipOptionalAIOnboarding(
-  csrfToken: string,
-  fetcher: Fetcher = fetch
-): Promise<OnboardingStatus> {
-  return requestJSON<OnboardingStatus>(fetcher, '/api/v1/onboarding/ai/skip', {
-    ...mutation('POST', csrfToken),
-    body: JSON.stringify({})
-  });
-}
-
-export function optionalAIOnboardingErrorMessage(error: unknown): string {
-  if (!(error instanceof APIError)) {
-    return 'Optional AI setup could not be updated. Please try again.';
-  }
-  if (error.status === 401) return 'Your session has expired. Sign in again, then continue AI setup.';
-  if (error.status === 403) return 'Your account cannot manage optional AI setup.';
-  if (error.status === 503) return 'Optional AI setup is temporarily unavailable. Please try again shortly.';
-  return 'Optional AI setup could not be updated. Please try again.';
-}
-
-export function initialLibraryErrorMessage(error: unknown): string {
-  if (!(error instanceof APIError)) {
-    return 'The library could not be created. Please try again.';
-  }
-  if (error.status === 400) return error.message || 'Enter a library name between 1 and 200 characters.';
-  if (error.status === 401) return 'Your session has expired. Sign in again, then create your library.';
-  if (error.status === 403) return 'Your account cannot create the first library. Ask an administrator for access.';
-  if (error.status === 409) {
-    return 'Another administrator may have created the first library. Refresh this session to check your access.';
-  }
-  if (error.status === 503) return 'Library setup is temporarily unavailable. Please try again shortly.';
-  return 'The library could not be created. Please try again.';
 }
 
 export async function login(
@@ -475,6 +420,13 @@ function mutation(method: string, csrfToken: string): RequestInit {
   };
 }
 
+let refused = () => {};
+
+/** Says what happens when the server does not know the session of a request any more. */
+export function whenRefused(action: () => void) {
+  refused = action;
+}
+
 export async function requestJSON<T = unknown>(
   fetcher: Fetcher,
   input: RequestInfo | URL,
@@ -497,6 +449,7 @@ export async function requestJSON<T = unknown>(
     } catch {
       // Keep the bounded generic error for a non-JSON proxy response.
     }
+    if (response.status === 401) refused();
     throw new APIError(message, response.status, code);
   }
   if (response.status === 204) return undefined as T;

@@ -81,9 +81,7 @@
   }
 </script>
 
-<section class="settings-view" aria-labelledby="nextcloud-settings-title">
-  <header class="settings-heading"><h1 id="nextcloud-settings-title">Nextcloud</h1></header>
-
+<div class="settings-view">
   <form class="settings-card settings-form" onsubmit={save} oninput={forgetResult}>
     <fieldset disabled={!saved || busy !== ''}>
       <legend>Where is your Nextcloud?</legend>
@@ -135,4 +133,4 @@
     {#if success}<p class="form-message success" role="status">{success}</p>{/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </form>
-</section>
+</div>

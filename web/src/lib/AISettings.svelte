@@ -19,7 +19,7 @@
   /** The next model takes over from the first one when it knows all photos. The numbers are those of the next one. */
   type SearchModels = { space_id: string; next_space_id: string; ready: number; waiting: number; failed: number; libraries_to_allow: number };
 
-  let { auth, onopenlibraries }: { auth: AuthenticatedSession; onopenlibraries?: () => void } = $props();
+  let { auth }: { auth: AuthenticatedSession } = $props();
 
   let providers = $state<Provider[] | null>(null);
   let choice = $state<'local' | 'google' | 'own'>('local');
@@ -185,15 +185,8 @@
   }
 </script>
 
-<section class="settings-view" aria-labelledby="ai-settings-title">
-  <header class="settings-heading">
-    <div>
-      <h1 id="ai-settings-title">AI providers</h1>
-      <p>
-        With a model you can search for what photos show, and have them described and tagged. The gallery works without one.
-      </p>
-    </div>
-  </header>
+<div class="settings-view">
+  <p>With a model you can search for what photos show, and have them described and tagged. The gallery works without one.</p>
 
   {#if success}<p class="form-message success" role="status">{success}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
@@ -278,7 +271,7 @@
 
   {#if providers?.length && !adding}
     <div class="settings-form"><div class="actions">
-      {#if onopenlibraries}<button class="primary-action" type="button" onclick={onopenlibraries}>Switch search on for a library</button>{/if}
+      <a class="primary-action" href="/settings/library">Switch search on for a library</a>
       <button class="secondary-action" type="button" onclick={() => (adding = true)}>Connect another provider</button>
     </div></div>
   {/if}
@@ -354,54 +347,26 @@
   {#if providers?.some((provider) => provider.can_describe)}
     <VisualAnalysisView {auth} refreshKey={changes} />
   {/if}
-</section>
+</div>
 
 <style>
-  header p {
-    max-width: 60ch;
-    margin: 0;
-    color: var(--ink-soft);
-    font-size: 14px;
-    line-height: 1.6;
-  }
-
-  h2 {
-    margin: 0 0 12px;
-  }
-
   ul {
-    margin: 0 0 18px;
+    margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 14px;
-    line-height: 1.7;
-  }
-
-  .progress {
-    display: grid;
-    gap: 4px;
-    padding: 14px 16px;
-    border-radius: 8px;
-    background: var(--paper-deep);
-  }
-
-  .progress p {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.5;
   }
 
   .state {
     margin-right: 8px;
-    color: var(--ink-soft);
+    color: var(--quiet);
     font-weight: 600;
   }
 
   .state.ready {
-    color: var(--green);
+    color: var(--good);
   }
 
   .state.unavailable {
-    color: var(--danger);
+    color: var(--bad);
   }
 </style>

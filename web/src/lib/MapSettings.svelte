@@ -3,7 +3,7 @@
   import { APIError, type AuthenticatedSession } from './auth';
   import { getMap, OPEN_FREE_MAP_STYLE, saveMap } from './maps';
 
-  let { auth, onsaved }: { auth: AuthenticatedSession; onsaved?: () => void } = $props();
+  let { auth }: { auth: AuthenticatedSession } = $props();
 
   let choice = $state<'free' | 'own' | 'none'>();
   let address = $state('');
@@ -34,7 +34,6 @@
     try {
       await saveMap(style, auth.csrf_token);
       saved = true;
-      onsaved?.();
     } catch (error) {
       problem = error instanceof APIError && error.code === 'invalid_map_style'
         ? 'This address cannot be used. Enter it in full, starting with https://'
@@ -47,9 +46,7 @@
   }
 </script>
 
-<section class="settings-view" aria-labelledby="map-settings-title">
-  <header class="settings-heading"><h1 id="map-settings-title">Map</h1></header>
-
+<div class="settings-view">
   <form class="settings-card settings-form" onsubmit={save} oninput={() => (saved = false)}>
     <fieldset disabled={!loaded || saving}>
       <legend>Which map does Places show?</legend>
@@ -107,4 +104,4 @@
     {/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </form>
-</section>
+</div>

@@ -1,18 +1,14 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
-  import { APIError, type AuthenticatedSession, type ConnectorAccount } from './auth';
-  import ConfiguredLocalDirectoryPicker from './ConfiguredLocalDirectoryPicker.svelte';
-  import NextcloudDirectoryPicker from './NextcloudDirectoryPicker.svelte';
+  import { onMount } from 'svelte';
+  import { APIError, listConnectors, type AuthenticatedSession, type ConnectorAccount } from './auth';
+  import FolderPicker from './FolderPicker.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
 
-  let { auth, connectors, nextcloudEnabled }: {
-    auth: AuthenticatedSession;
-    connectors: ConnectorAccount[];
-    nextcloudEnabled: boolean;
-  } = $props();
+  let { auth, nextcloudEnabled }: { auth: AuthenticatedSession; nextcloudEnabled: boolean } = $props();
 
   let sources = $state<SourceBinding[] | null>(null);
+  let connectors = $state<ConnectorAccount[]>([]);
   let roots = $state<LocalSourceRoot[]>([]);
   let problem = $state('');
   let adding = $state(false);
@@ -22,8 +18,8 @@
   /** Where the new folder is: "account" or "server", and which one. */
   let origin = $state('');
   let libraryID = $state('');
-  let nextcloudPath = $state('/Photos');
-  let serverPath = $state('/');
+  /** The folder that is open in the list, once it is there. */
+  let path = $state('');
 
   const id = $props.id();
   const administrator = $derived(auth.user.system_role === 'admin');
@@ -34,7 +30,6 @@
   const chosen = $derived(origins.some(({ key }) => key === origin) ? origin : (origins[0]?.key ?? ''));
   const onServer = $derived(chosen.startsWith('server '));
   const chosenID = $derived(chosen.slice(chosen.indexOf(' ') + 1));
-  const chosenName = $derived(origins.find(({ key }) => key === chosen)?.name ?? '');
   const libraries = $derived(auth.memberships.filter(({ role }) => role === 'owner' || role === 'manager' || (role === 'contributor' && !onServer)));
   const chosenLibrary = $derived(libraries.some(({ library_id }) => library_id === libraryID) ? libraryID : (libraries[0]?.library_id ?? ''));
   const mayAdd = $derived(auth.memberships.some(({ role }) => role !== 'viewer'));
@@ -44,13 +39,9 @@
   // An answer that was under way when something changed is out of date.
   let changes = 0;
 
-  // An account brings its folders, and takes them along.
-  $effect(() => {
-    void connectors.length;
-    untrack(changed);
-  });
-
   onMount(() => {
+    void refresh();
+    if (nextcloudEnabled) listConnectors().then((answer) => { connectors = answer.connectors; }, () => {});
     if (administrator) {
       listConfiguredLocalRoots().then((answer) => { roots = answer.roots; }, () => {});
     }
@@ -93,14 +84,14 @@
 
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || !chosen || !chosenLibrary) return;
+    if (saving || !path || !chosenLibrary) return;
     saving = true;
     saveProblem = '';
     try {
       const result = await createSource(
         onServer
-          ? { kind: 'local_readonly', library_id: chosenLibrary, root_id: chosenID, root_path: serverPath }
-          : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: nextcloudPath },
+          ? { kind: 'local_readonly', library_id: chosenLibrary, root_id: chosenID, root_path: path }
+          : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: path },
         auth.csrf_token
       );
       const source = { ...(result.grant ?? result.binding), yours: true };
@@ -121,18 +112,15 @@
   }
 </script>
 
-<article id="source-settings" class="settings-card" tabindex="-1" aria-labelledby={`${id}-title`}>
+<div class="settings-card">
   <header>
-    <div>
-      <h2 id={`${id}-title`}>Folders with photos</h2>
-      <p>Carlina shows the photos in these folders and looks for new ones by itself.</p>
-    </div>
+    <p>Carlina shows the photos in these folders and looks for new ones by itself.</p>
     {#if mayAdd && origins.length > 0 && !adding}<button class="primary-action" type="button" onclick={() => { adding = true; }}>Add a folder</button>{/if}
   </header>
 
   {#if mayAdd && origins.length === 0 && sources}
     <p class="hint">
-      {#if nextcloudEnabled}To add a folder, connect your Nextcloud account first.{/if}
+      {#if nextcloudEnabled}To add a folder, connect your Nextcloud account first, under <a href="/settings/account">My account</a>.{/if}
       {#if administrator}Folders on this server have to be entered in compose.yaml before you can choose them here.{/if}
       {#if !nextcloudEnabled && !administrator}An administrator can add folders.{/if}
     </p>
@@ -149,11 +137,7 @@
             </select>
           </div>
         {/if}
-        {#if onServer}
-          <ConfiguredLocalDirectoryPicker rootID={chosenID} rootLabel={chosenName} csrfToken={auth.csrf_token} bind:path={serverPath} disabled={saving} />
-        {:else}
-          <NextcloudDirectoryPicker connectorID={chosenID} connectorLabel={chosenName} csrfToken={auth.csrf_token} bind:path={nextcloudPath} disabled={saving} />
-        {/if}
+        <FolderPicker origin={onServer ? { server: chosenID } : { account: chosenID }} start={onServer ? '/' : '/Photos'} csrfToken={auth.csrf_token} bind:path />
         {#if libraries.length > 1}
           <div class="field">
             <label for={`${id}-library`}>Which library do they belong to?</label>
@@ -163,7 +147,7 @@
           </div>
         {/if}
         <div class="actions">
-          <button class="primary-action" type="submit" disabled={!chosenLibrary}>Add</button>
+          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary}>{path && path !== '/' ? `Add “${path.slice(path.lastIndexOf('/') + 1)}”` : 'Add all of it'}</button>
           <button class="quiet-action" type="button" onclick={() => { adding = false; saveProblem = ''; }}>Cancel</button>
         </div>
       </fieldset>
@@ -191,40 +175,29 @@
       {/each}
     </ul>
   {/if}
-</article>
+</div>
 
 <style>
   header {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px 24px;
-    align-items: start;
+    align-items: center;
     justify-content: space-between;
-    margin-bottom: 20px;
+    gap: 14px 24px;
   }
 
-  h2 {
-    margin: 0 0 6px;
-  }
-
-  header p,
-  .hint {
-    max-width: 60ch;
-    margin: 0;
-    color: var(--ink-soft);
-    font-size: 14px;
-    line-height: 1.5;
+  header p {
+    flex: 1 1 280px;
   }
 
   .hint {
-    padding-top: 4px;
+    color: var(--quiet);
   }
 
   form {
-    margin-bottom: 24px;
-    padding: 18px;
-    border-radius: 8px;
-    background: var(--paper-deep);
+    padding: 20px;
+    border-radius: 10px;
+    background: var(--panel);
   }
 
   ul {

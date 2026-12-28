@@ -1,7 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
 import { compilerOptions } from './vite.config';
+
+/** Component tests run without SvelteKit, so its modules have stand-ins. */
+const standIn = (name: string) => fileURLToPath(new URL(`./src/test/${name}.ts`, import.meta.url));
 
 export default defineConfig({
   test: {
@@ -16,6 +20,7 @@ export default defineConfig({
       },
       {
         plugins: [svelte({ compilerOptions }), svelteTesting()],
+        resolve: { alias: { '$app/state': standIn('app-state'), '$app/navigation': standIn('app-navigation') } },
         test: {
           name: 'components',
           environment: 'jsdom',

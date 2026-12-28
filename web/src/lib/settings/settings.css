@@ -1,0 +1,74 @@
+/* What the settings pages share: plain sections with a line between them. */
+/* The order again, because this file can arrive before app.css. */
+@layer base, parts;
+
+@layer parts {
+  .settings-view {
+    display: grid;
+    gap: 36px;
+  }
+
+  .settings-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .settings-card {
+    display: grid;
+    gap: 16px;
+  }
+
+  .settings-card + .settings-card,
+  .settings-view + .settings-view {
+    padding-top: 32px;
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-form,
+  .settings-form fieldset {
+    display: grid;
+    gap: 20px;
+  }
+
+  .settings-form legend {
+    margin-bottom: 14px;
+    padding: 0;
+    font: 600 18px/1.3 var(--title);
+  }
+
+  .field.nested {
+    padding-left: 32px;
+  }
+
+  .settings-note {
+    color: var(--quiet);
+  }
+
+  .facts {
+    display: grid;
+    margin: 0;
+    gap: 14px;
+  }
+
+  .facts dt {
+    color: var(--quiet);
+    font-size: 15px;
+  }
+
+  .facts dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* What is going on, such as how many photos still wait */
+  .progress {
+    display: grid;
+    padding: 14px 16px;
+    gap: 4px;
+    border-radius: 10px;
+    background: var(--panel);
+  }
+}

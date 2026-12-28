@@ -34,8 +34,8 @@ const account: ConnectorAccount = {
   verified_at: now
 } as ConnectorAccount;
 
-const show = (options: { role?: 'admin' | 'user'; connectors?: ConnectorAccount[] } = {}) =>
-  render(PhotoFolders, { auth: session({ user: { system_role: options.role ?? 'user' } }), connectors: options.connectors ?? [], nextcloudEnabled: true });
+const show = (role: 'admin' | 'user' = 'user', nextcloudEnabled = false) =>
+  render(PhotoFolders, { auth: session({ user: { system_role: role } }), nextcloudEnabled });
 
 describe('folders with photos', () => {
   it('says what is there, what is on the way and what is left out', async () => {
@@ -97,9 +97,20 @@ describe('folders with photos', () => {
   });
 
   it('adds a folder from Nextcloud or from the server', async () => {
+    const inNextcloud: Record<string, unknown> = {
+      '/Photos': status(404),
+      '/': { path: '/', directories: [{ name: 'Pictures', path: '/Pictures' }], next_cursor: 'more' },
+      '/Pictures': { path: '/Pictures', directories: [{ name: 'Summer', path: '/Pictures/Summer' }] }
+    };
     const server = fakeServer({
       'GET /api/v1/sources': { sources: [] },
       'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
+      'GET /api/v1/connectors': { connectors: [account] },
+      [`POST /api/v1/connectors/nextcloud/${account.id}/directories`]: ({ body }: { body: unknown }) => {
+        const from = body as { path?: string; cursor?: string };
+        return from.cursor ? { path: '/', directories: [{ name: 'Scans', path: '/Scans' }] } : inNextcloud[from.path ?? ''];
+      },
+      'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
       'POST /api/v1/sources': ({ body }: { body: unknown }) => {
         if ((body as { kind: string }).kind === 'nextcloud_dav') return status(409, { error: { code: 'source_conflict', message: 'overlap' } });
         server.on('GET /api/v1/sources', { sources: [{ ...source, root_path: '/' }] });
@@ -107,20 +118,28 @@ describe('folders with photos', () => {
       }
     });
     const person = userEvent.setup();
-    show({ role: 'admin', connectors: [account] });
+    show('admin', true);
     expect(await screen.findByText('There are no folders yet.')).toBeTruthy();
-    await person.click(screen.getByRole('button', { name: 'Add a folder' }));
-    await person.click(screen.getByRole('button', { name: 'Add' }));
+    await person.click(await screen.findByRole('button', { name: 'Add a folder' }));
+
+    // This account has no folder with the usual name, so the list starts at the top.
+    const picker = within(screen.getByRole('group', { name: 'Folder' }));
+    await person.click(await picker.findByRole('button', { name: 'Show more folders' }));
+    expect(await picker.findByRole('button', { name: 'Scans' })).toBeTruthy();
+    await person.click(picker.getByRole('button', { name: 'Pictures' }));
+    expect(await picker.findByRole('button', { name: 'Summer' })).toBeTruthy();
+    await person.click(screen.getByRole('button', { name: 'Add “Pictures”' }));
     expect((await screen.findByRole('alert')).textContent).toBe('This folder, or one above or below it, is already in the gallery.');
 
     await person.selectOptions(screen.getByLabelText('Where are the photos?'), 'This server, Family archive');
-    await person.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await picker.findByText('There are no other folders in it.')).toBeTruthy();
+    await person.click(screen.getByRole('button', { name: 'Add all of it' }));
     expect(await screen.findByRole('listitem', { name: 'Family archive' })).toBeTruthy();
     expect(server.calls('POST /api/v1/sources').map(({ body }) => body)).toEqual([
-      { kind: 'nextcloud_dav', library_id: library.library_id, connector_account_id: account.id, root_path: '/Photos' },
+      { kind: 'nextcloud_dav', library_id: library.library_id, connector_account_id: account.id, root_path: '/Pictures' },
       { kind: 'local_readonly', library_id: library.library_id, root_id: 'family', root_path: '/' }
     ]);
-    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Folder' })).toBeNull();
   });
 
   it('removes a folder only after a question', async () => {
@@ -134,7 +153,7 @@ describe('folders with photos', () => {
     });
     const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
     const person = userEvent.setup();
-    show({ role: 'admin' });
+    show('admin');
     const remove = await screen.findByRole('button', { name: 'Remove' });
     await person.click(remove);
     expect(server.calls(`DELETE /api/v1/sources/${source.id}`)).toHaveLength(0);
