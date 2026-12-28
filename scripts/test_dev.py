@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from dev_seed import link_pictures
+from dev_seed import link_pictures, write_fixture
 
 from dev import (
     Client,
@@ -37,6 +37,21 @@ class DevelopmentScopeTests(unittest.TestCase):
     def initialize(self) -> None:
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
             self.scope.initialize(create=True)
+
+    def test_fixtures_do_not_follow_links(self) -> None:
+        self.initialize()
+        photos = self.scope.directory / "photos"
+        write_fixture(self.scope, "photos/Family/Holidays/Hel/beach.png", b"new")
+        self.assertEqual((photos / "Family/Holidays/Hel/beach.png").read_bytes(), b"new")
+        mine = self.root / "mine"
+        mine.mkdir()
+        (mine / "beach.png").write_bytes(b"mine")
+        (photos / "Family/Linked").symlink_to(mine)
+        (photos / "Family/linked.png").symlink_to(mine / "beach.png")
+        for place in ("photos/Family/Linked/beach.png", "photos/Family/linked.png"):
+            with self.assertRaises(DevError):
+                write_fixture(self.scope, place, b"new")
+        self.assertEqual((mine / "beach.png").read_bytes(), b"mine")
 
     @contextmanager
     def mocked_owned_volume(

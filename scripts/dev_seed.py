@@ -19,6 +19,7 @@ import tarfile
 import time
 import zlib
 from collections.abc import Iterable
+from pathlib import Path
 from typing import IO, Any
 from urllib.parse import urlencode
 
@@ -62,6 +63,21 @@ def fixture_png(index: int) -> bytes:
     )
 
 
+def write_fixture(scope: Scope, place: str, image: bytes) -> None:
+    """Never follows a link, because it could lead to somebody's own files."""
+    path = scope.directory
+    *folders, name = Path(place).parts
+    for folder in folders:
+        path /= folder
+        if path.is_symlink():
+            raise DevError("Fixture path must not be a symlink.")
+        path.mkdir(mode=0o700, exist_ok=True)
+    path /= name
+    if path.is_symlink():
+        raise DevError("Fixture path must not be a symlink.")
+    path.write_bytes(image)
+
+
 def seed(scope: Scope) -> None:
     scope.verify_resources()
     client = Client(scope)
@@ -77,14 +93,11 @@ def seed(scope: Scope) -> None:
         else:
             library = session["memberships"][0]["library_id"]
         for index, name in enumerate(FAMILY):
-            photo = scope.directory / "photos" / "Family" / name
-            photo.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            photo.write_bytes(fixture_png(FIXTURE_COUNT + index))
+            write_fixture(scope, f"photos/Family/{name}", fixture_png(FIXTURE_COUNT + index))
         # The gallery can change the garden, so the browser checks begin with a new one.
         rose = fixture_png(FIXTURE_COUNT + len(FAMILY))
         for place in ("photos/Garden/Flowers", "fixtures"):
-            (scope.directory / place).mkdir(mode=0o700, parents=True, exist_ok=True)
-            (scope.directory / place / "rose.png").write_bytes(rose)
+            write_fixture(scope, f"{place}/rose.png", rose)
         destinations = client.request("/api/v1/uploads/destinations")["destinations"]
         if not any(d["library"] == library and "folder" not in d for d in destinations):
             raise DevError("No authorized managed-original destination is available.")
@@ -92,10 +105,7 @@ def seed(scope: Scope) -> None:
         for index in range(FIXTURE_COUNT):
             filename = f"dev-pattern-{index + 1:02d}.png"
             image = fixture_png(index)
-            path = scope.directory / "fixtures" / filename
-            if path.is_symlink():
-                raise DevError("Fixture path must not be a symlink.")
-            path.write_bytes(image)
+            write_fixture(scope, f"fixtures/{filename}", image)
             response = client.request(
                 "/api/v1/uploads?" + urlencode({"library": library, "filename": filename}),
                 image,
