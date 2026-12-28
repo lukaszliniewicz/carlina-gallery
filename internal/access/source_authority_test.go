@@ -52,18 +52,18 @@ func TestLockCurrentSourceAuthority(t *testing.T) {
 		wantErr   error
 		wantSQL   string
 	}{
-		{name: "inspection DAV succeeds", lock: LockCurrentInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
+		{name: "inspection DAV succeeds", lock: LockInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
 		{name: "asset DAV succeeds", lock: LockCurrentAssetSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
-		{name: "inspection local succeeds", lock: LockCurrentInspectionSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
+		{name: "inspection local succeeds", lock: LockInspectionSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
 		{name: "asset local succeeds", lock: LockCurrentAssetSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
-		{name: "inspection missing DAV witness", lock: LockCurrentInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{err: pgx.ErrNoRows}, wantLost: true, wantQuery: 1},
+		{name: "inspection missing DAV witness", lock: LockInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{err: pgx.ErrNoRows}, wantLost: true, wantQuery: 1},
 		{name: "asset missing local witness", lock: LockCurrentAssetSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{err: pgx.ErrNoRows}, wantLost: true, wantQuery: 1},
-		{name: "inspection false lock result", lock: LockCurrentInspectionSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{locked: false}, wantLost: true, wantQuery: 1},
+		{name: "inspection false lock result", lock: LockInspectionSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{locked: false}, wantLost: true, wantQuery: 1},
 		{name: "asset false lock result", lock: LockCurrentAssetSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{locked: false}, wantLost: true, wantQuery: 1},
-		{name: "inspection preserves deadlock", lock: LockCurrentInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{err: deadlockErr}, wantQuery: 1, wantErr: deadlockErr, wantSQL: "40P01"},
+		{name: "inspection preserves deadlock", lock: LockInspectionSourceAuthority, binding: "nextcloud_dav", row: sourceAuthorityTestRow{err: deadlockErr}, wantQuery: 1, wantErr: deadlockErr, wantSQL: "40P01"},
 		{name: "asset preserves deadline", lock: LockCurrentAssetSourceAuthority, binding: "local_readonly", row: sourceAuthorityTestRow{err: context.DeadlineExceeded}, wantQuery: 1, wantErr: context.DeadlineExceeded},
 		{name: "ready managed source remains bypassed", lock: LockCurrentAssetSourceAuthority, binding: "", wantQuery: 0},
-		{name: "pending managed source checks asset", lock: LockCurrentInspectionSourceAuthority, binding: "", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
+		{name: "pending managed source checks asset", lock: LockInspectionSourceAuthority, binding: "", row: sourceAuthorityTestRow{locked: true}, wantQuery: 1},
 	}
 
 	for _, test := range tests {

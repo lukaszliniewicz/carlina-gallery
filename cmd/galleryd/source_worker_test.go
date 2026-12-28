@@ -46,44 +46,6 @@ func (ctx *sourceWorkerPollObservedContext) Done() <-chan struct{} {
 	return ctx.Context.Done()
 }
 
-func TestRunSourceWorkerBatchesPollsAfterCapacityDeferredFullBatch(t *testing.T) {
-	baseContext, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx := &sourceWorkerPollObservedContext{Context: baseContext, waitEntered: make(chan struct{})}
-	scheduler := &sourceWorkerTestScheduler{}
-	calls := 0
-	runner := sourceWorkerBatchRunnerFunc(func(context.Context, int) (workers.SourceSummary, error) {
-		calls++
-		return workers.SourceSummary{Claimed: 2, Retried: 1, InputCapacityDeferred: 1}, nil
-	})
-	result := make(chan error, 1)
-	go func() {
-		result <- runSourceWorkerBatches(ctx, runner, scheduler, 2, true,
-			time.Hour, time.Hour, defaultImportLimits{}, 10, false, io.Discard)
-	}()
-
-	select {
-	case <-ctx.waitEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("source worker did not enter the cancellable poll after capacity deferral")
-	}
-	if calls != 1 {
-		t.Fatalf("RunOnce calls before poll cancellation = %d, want 1", calls)
-	}
-	cancel()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("runSourceWorkerBatches() error = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("source worker did not return after poll cancellation")
-	}
-	if calls != 1 || scheduler.calls != 1 {
-		t.Fatalf("RunOnce calls=%d scheduler calls=%d after cancellation", calls, scheduler.calls)
-	}
-}
-
 func TestRunSourceWorkerBatchesContinuesSuccessfulFullBatchImmediately(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -113,31 +75,6 @@ func TestRunSourceWorkerBatchesContinuesSuccessfulFullBatchImmediately(t *testin
 	select {
 	case <-observed.waitEntered:
 		t.Fatal("successful full batch entered the poll before continuing")
-	default:
-	}
-}
-
-func TestRunSourceWorkerBatchesNonWatchReturnsAfterCapacitySummary(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	observed := &sourceWorkerPollObservedContext{Context: ctx, waitEntered: make(chan struct{})}
-	scheduler := &sourceWorkerTestScheduler{}
-	calls := 0
-	runner := sourceWorkerBatchRunnerFunc(func(context.Context, int) (workers.SourceSummary, error) {
-		calls++
-		return workers.SourceSummary{Claimed: 1, InputCapacityDeferred: 1}, nil
-	})
-
-	if err := runSourceWorkerBatches(observed, runner, scheduler, 1, false,
-		time.Hour, time.Hour, defaultImportLimits{}, 10, false, io.Discard); err != nil {
-		t.Fatalf("runSourceWorkerBatches() error = %v", err)
-	}
-	if calls != 1 || scheduler.calls != 0 {
-		t.Fatalf("RunOnce calls=%d scheduler calls=%d, want 1 and 0", calls, scheduler.calls)
-	}
-	select {
-	case <-observed.waitEntered:
-		t.Fatal("non-watch source worker entered the poll")
 	default:
 	}
 }

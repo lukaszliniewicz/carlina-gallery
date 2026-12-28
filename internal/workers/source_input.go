@@ -80,7 +80,7 @@ func mediaSourceInputAcquireFailure(err error) jobs.Failure {
 	case errors.Is(err, catalog.ErrSourceAuthorityLost), errors.Is(err, catalog.ErrNotFound),
 		errors.Is(err, catalog.ErrInvalidSourceInput), errors.Is(err, catalog.ErrSourceVersionChanged),
 		errors.Is(err, catalog.ErrTargetStale), errors.Is(err, catalog.ErrConfigurationConflict):
-		return jobs.Failure{Code: "media.target_invalid", Message: "media source target is invalid", Retryable: false}
+		return jobs.Failure{Code: catalog.InspectionTargetInvalid, Message: "media source target is invalid", Retryable: false}
 	default:
 		return jobs.Failure{Code: "media.source_input_unavailable", Message: "temporary source input is unavailable", Retryable: true}
 	}

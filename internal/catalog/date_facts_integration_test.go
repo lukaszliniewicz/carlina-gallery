@@ -118,12 +118,6 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		UPDATE carlina.source_objects SET handled_version=version WHERE source_object_id=$1::uuid`, fixture.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_materializations
-		SET source_name='private-marker_2024-02-29_23-59-59.jpg', source_modified_at=$2
-		WHERE materialization_id=$1::uuid`, fixture.SourceMaterializationID, snapshot); err != nil {
-		t.Fatal(err)
-	}
 	claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, queued.Job.ID, "media", "media.inspect", "capture-candidate-inspection", time.Minute)
 	if err != nil {
 		t.Fatalf("claim exact media.inspect fixture: %v", err)
@@ -133,8 +127,8 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Candidate extraction uses the frozen revision, even if a later source
-	// observation changes. Actual inspection publication must reject that drift.
+	// Candidate extraction uses the frozen revision, even if a scan finds a
+	// later version of the file meanwhile.
 	mutated := snapshot.Add(72 * time.Hour)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects SET modified_at = $2, updated_at = clock_timestamp()
@@ -158,23 +152,6 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 	}
 	inspection := media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 1, SourceHeight: 1, Width: 1, Height: 1, Orientation: 1,
-	}
-	if _, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection, previews.Finished{}); !errors.Is(err, ErrSourceAuthorityLost) {
-		t.Fatalf("CompleteInspection(changed source) error = %v, want ErrSourceAuthorityLost", err)
-	}
-	var state, jobState string
-	if err := pool.QueryRow(ctx, `SELECT revision.state, job.state
-		FROM carlina.asset_revisions AS revision
-		JOIN carlina.jobs AS job ON job.job_id=$2::uuid
-		WHERE revision.revision_id=$1::uuid`, fixture.SourceRevisionID, queued.Job.ID).Scan(&state, &jobState); err != nil ||
-		state != "pending_metadata" || jobState != string(jobs.StateRunning) {
-		t.Fatalf("rejected inspection state=%q job=%q error=%v", state, jobState, err)
-	}
-	// Restore the matching observation so the successful provenance assertion
-	// goes through current source authority.
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=$2
-		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, snapshot); err != nil {
-		t.Fatal(err)
 	}
 	completed, err := repository.CompleteInspection(ctx, claimed.CurrentLease(), target, inspection, previews.Finished{})
 	if err != nil || completed.State != jobs.StateSucceeded {

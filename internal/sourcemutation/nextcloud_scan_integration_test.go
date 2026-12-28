@@ -80,11 +80,6 @@ func (photo scannedPhoto) scan(t *testing.T, files ...nextcloud.DAVEntry) {
 	if err != nil || scan.State != "completed" {
 		t.Fatalf("scan the folder = %+v, %v", scan, err)
 	}
-	// The next scan waits for the photos of this one.
-	if _, err := photo.Pool.Exec(t.Context(), `
-		UPDATE carlina.source_preparations SET state = 'cancelled', completed_at = clock_timestamp() WHERE state = 'queued'`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (photo scannedPhoto) assert(t *testing.T, when, want string) {

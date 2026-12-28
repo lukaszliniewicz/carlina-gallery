@@ -2,7 +2,6 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { APIError } from './auth';
   import ActionIcon from './ActionIcon.svelte';
-  import SourceIntakeActivity from './SourceIntakeActivity.svelte';
   import {
     getTimeline,
     type TimelineItem,
@@ -45,13 +44,6 @@
     type SourceMutationBatchItemStatus,
     type SourceMutationBatchStatus
   } from './source-mutation-batches';
-  import { getSourceIntakeActivity, type SourceIntakeActivityState } from './sources';
-  import {
-    isSourceIntakeActivity,
-    sourceIntakeActivityDelay,
-    sourceIntakeActivityIsTransient,
-    sourceIntakeMessage
-  } from './source-intake-activity';
   import { getSearchResultTimeline, groupSearchResultItems } from './search-results';
   import { groupTimelineItems } from './timeline-grouping';
   import {
@@ -206,12 +198,6 @@
   let placeResultUnavailable = $state(false);
   let placeResultSort = $state<CatalogSort | undefined>(undefined);
   let searchResultUnavailable = $state(false);
-  let sourceIntakeActivityState = $state<SourceIntakeActivityState | 'loading' | 'unavailable'>('loading');
-  let sourceIntakeActivityController = $state<AbortController | null>(null);
-  let sourceIntakeActivityTimer = $state<ReturnType<typeof setTimeout> | null>(null);
-  let sourceIntakeActivityAttempt = 0;
-  let sourceIntakeActivityGeneration = 0;
-  let observedSourceIntakeLibraryScope = '';
   const groups = $derived(searchResultID
     ? groupSearchResultItems(items)
     : groupTimelineItems(items, placeResultID ? placeResultSort : query.sort));
@@ -278,9 +264,6 @@
   );
   const selectedBatchCount = $derived(selectedBatchItems.length);
   const batchItemsRemaining = $derived(Math.max(0, MAX_SOURCE_MUTATION_BATCH_ITEMS - selectedBatchCount));
-  const sourceIntakeActivityActive = $derived(
-    enabled && !albumID && !placeResultID && !searchResultID
-  );
 
   onMount(() => {
     mounted = true;
@@ -292,9 +275,7 @@
     observedExternalAlbum = albumID;
     observedExternalPlaceResult = placeResultID;
     observedExternalSearchResult = searchResultID;
-    observedSourceIntakeLibraryScope = sourceIntakeLibraryScope();
     if (enabled) void loadTimeline(true);
-    synchronizeSourceIntakeActivity();
   });
 
   $effect(() => {
@@ -316,31 +297,16 @@
     resetTimelineForQuery(searchResultChanged, searchResultChanged);
   });
 
+  // The first photos of a new gallery appear without a click.
   $effect(() => {
-    if (!mounted) return;
-    const nextScope = sourceIntakeLibraryScope();
-    const active = sourceIntakeActivityActive;
-    untrack(() => {
-      if (nextScope !== observedSourceIntakeLibraryScope) {
-        observedSourceIntakeLibraryScope = nextScope;
-        stopSourceIntakeActivityPolling();
-        sourceIntakeActivityState = 'loading';
-      }
-      if (!active) {
-        stopSourceIntakeActivityPolling();
-        sourceIntakeActivityState = 'loading';
-        return;
-      }
-      synchronizeSourceIntakeActivity();
-    });
+    if (loadState !== 'ready' || items.length > 0 || filterActive || albumID || placeResultID || searchResultID) return;
+    const timer = setTimeout(() => void loadTimeline(true), 10_000);
+    return () => clearTimeout(timer);
   });
 
   onDestroy(() => {
     requestGeneration += 1;
     requestController?.abort();
-    sourceIntakeActivityGeneration += 1;
-    sourceIntakeActivityController?.abort();
-    if (sourceIntakeActivityTimer) clearTimeout(sourceIntakeActivityTimer);
     batchGeneration += 1;
     batchController?.abort();
   });
@@ -462,79 +428,6 @@
       if (newPhotoCount > 0 && nothingToLose) resetTimelineForQuery();
     });
   });
-
-  function stopSourceIntakeActivityPolling() {
-    sourceIntakeActivityGeneration += 1;
-    sourceIntakeActivityController?.abort();
-    sourceIntakeActivityController = null;
-    if (sourceIntakeActivityTimer) clearTimeout(sourceIntakeActivityTimer);
-    sourceIntakeActivityTimer = null;
-    sourceIntakeActivityAttempt = 0;
-  }
-
-  function sourceIntakeLibraryScope() {
-    return [...libraryIDs].sort().join(',');
-  }
-
-  function synchronizeSourceIntakeActivity() {
-    if (!sourceIntakeActivityActive) {
-      stopSourceIntakeActivityPolling();
-      sourceIntakeActivityState = 'loading';
-      return;
-    }
-    if (sourceIntakeActivityState !== 'loading' &&
-      (sourceIntakeActivityState === 'unavailable' || !sourceIntakeActivityIsTransient(sourceIntakeActivityState))) return;
-    if (sourceIntakeActivityController || sourceIntakeActivityTimer) return;
-    void refreshSourceIntakeActivity();
-  }
-
-  function sourceIntakeActivityRequestIsCurrent(controller: AbortController, generation: number) {
-    return mounted && sourceIntakeActivityActive && !controller.signal.aborted &&
-      sourceIntakeActivityController === controller && sourceIntakeActivityGeneration === generation;
-  }
-
-  function scheduleSourceIntakeActivityPoll(generation: number) {
-    if (!sourceIntakeActivityActive || sourceIntakeActivityTimer ||
-      !sourceIntakeActivityState || sourceIntakeActivityState === 'loading' ||
-      sourceIntakeActivityState === 'unavailable' ||
-      !sourceIntakeActivityIsTransient(sourceIntakeActivityState)) return;
-    const delay = sourceIntakeActivityDelay(sourceIntakeActivityAttempt);
-    sourceIntakeActivityAttempt += 1;
-    sourceIntakeActivityTimer = setTimeout(() => {
-      sourceIntakeActivityTimer = null;
-      if (sourceIntakeActivityGeneration === generation) void refreshSourceIntakeActivity();
-    }, delay);
-  }
-
-  async function refreshSourceIntakeActivity() {
-    if (!sourceIntakeActivityActive || sourceIntakeActivityController) return;
-    const controller = new AbortController();
-    const generation = sourceIntakeActivityGeneration;
-    sourceIntakeActivityController = controller;
-    try {
-      const activity = await getSourceIntakeActivity(fetch, controller.signal);
-      if (!sourceIntakeActivityRequestIsCurrent(controller, generation)) return;
-      if (!isSourceIntakeActivity(activity)) throw new Error('invalid source intake activity response');
-      sourceIntakeActivityState = activity.state;
-      // An empty catalogue has no loaded pagination/selection to disturb.
-      // Recheck it while intake advances so the first photos arrive unaided.
-      if (items.length === 0 && loadState === 'ready' &&
-        ['caching', 'inspecting', 'partial_ready', 'complete'].includes(activity.state)) {
-        void loadTimeline(true);
-      }
-      if (sourceIntakeActivityIsTransient(activity.state)) {
-        scheduleSourceIntakeActivityPoll(generation);
-      } else {
-        sourceIntakeActivityAttempt = 0;
-      }
-    } catch {
-      if (!sourceIntakeActivityRequestIsCurrent(controller, generation)) return;
-      sourceIntakeActivityState = 'unavailable';
-      sourceIntakeActivityAttempt = 0;
-    } finally {
-      if (sourceIntakeActivityController === controller) sourceIntakeActivityController = null;
-    }
-  }
 
   async function loadTimeline(reset: boolean) {
     if (!enabled || (!reset && (!nextCursor || loadState === 'loading'))) return;
@@ -1277,15 +1170,6 @@
     <p>The authenticated gallery service is not configured on this installation.</p>
   </section>
 {:else}
-  {#if sourceIntakeActivityActive && sourceIntakeActivityState !== 'loading'}
-    <SourceIntakeActivity
-      state={sourceIntakeActivityState}
-      hasPhotographs={items.length > 0}
-      onrefresh={() => resetTimelineForQuery(true)}
-      refreshDisabled={!enabled || loadState === 'loading' || batchFlowState === 'starting'}
-      clearsSelection={selectedBatchCount > 0 || selectedAssetID !== null}
-    />
-  {/if}
   {#if newPhotoCount > 0 && items.length > 0}
     <section class="new-photos" role="status">
       <p>
@@ -1329,7 +1213,7 @@
         ? 'This search result contains no currently authorized photographs.'
         : albumID || filterActive
         ? 'Try changing the filename terms, capture range, or sort selection.'
-        : sourceIntakeMessage(sourceIntakeActivityState === 'loading' ? 'unavailable' : sourceIntakeActivityState)}
+        : 'Add a folder or upload photographs. They appear here as soon as they are ready.'}
     </p>
   </section>
   {:else}

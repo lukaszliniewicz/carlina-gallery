@@ -207,19 +207,15 @@ func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO carlina.source_materializations (
-				source_object_id, asset_id, library_id, requested_by, materialization_job_id, source_etag,
-				source_byte_length, source_media_type, state, cache_blob_id, revision_id, inspection_job_id,
-				source_binding_id, selection_policy_id, selection_generation, selection_digest,
-				source_name, source_modified_at, completed_at
+				source_object_id, source_binding_id, source_version, asset_id, library_id, materialization_job_id,
+				state, cache_blob_id, revision_id, inspection_job_id, completed_at
 			)
-			SELECT $1::uuid, revision.asset_id, revision.library_id, $2::uuid, $3::uuid, '"1"',
-				revision.byte_length, revision.media_type, 'cached', revision.blob_id, revision.revision_id,
-				revision.inspection_job_id, binding.source_binding_id, binding.active_policy_id, 1, repeat('a', 64),
-				revision.source_filename, revision.source_modified_at, clock_timestamp()
-			FROM carlina.asset_revisions AS revision, carlina.source_bindings AS binding
-			WHERE revision.revision_id = $4::uuid AND binding.source_binding_id = $5::uuid
+			SELECT object.source_object_id, object.source_binding_id, object.version, revision.asset_id, revision.library_id, $2::uuid,
+				'cached', revision.blob_id, revision.revision_id, revision.inspection_job_id, clock_timestamp()
+			FROM carlina.source_objects AS object, carlina.asset_revisions AS revision
+			WHERE object.source_object_id = $1::uuid AND revision.revision_id = $3::uuid
 			RETURNING materialization_id::text`,
-			objectID, gallery.UserID, jobID, photo.RevisionID, gallery.bindingID).Scan(&materializationID); err != nil {
+			objectID, jobID, photo.RevisionID).Scan(&materializationID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `

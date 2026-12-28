@@ -117,9 +117,6 @@ func (repository *Repository) acquireLocalStep(ctx context.Context, session iden
 		return localScanStep{}, err
 	}
 	step.ActorUserID, step.ActorSessionID, step.RequestID = session.User.ID, session.ID, requestID
-	if err := repository.requireNoActivePreparation(ctx, transaction, step.SourceBindingID); err != nil {
-		return localScanStep{}, err
-	}
 	return repository.acquireLocalLease(ctx, transaction, step, "")
 }
 
@@ -168,9 +165,6 @@ func (repository *Repository) acquireScheduledLocalStep(ctx context.Context, lea
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return localScanStep{}, fmt.Errorf("load scheduled local source scan: %w", err)
-	}
-	if err := repository.requireNoActivePreparation(ctx, transaction, step.SourceBindingID); err != nil {
-		return localScanStep{}, err
 	}
 	return repository.acquireLocalLease(ctx, transaction, step, lease.JobID)
 }
@@ -546,15 +540,6 @@ func (repository *Repository) applyLocalStep(ctx context.Context, step localScan
 	if command.RowsAffected() != 1 {
 		return Scan{}, ErrConflict
 	}
-	if state == "completed" {
-		if _, err := repository.startPreparationTx(ctx, transaction, step.ScanID, preparationSnapshot{
-			BindingID: step.SourceBindingID, LibraryID: step.LibraryID, Kind: "local_readonly",
-			PolicyID: step.SelectionPolicyID, SelectionGeneration: step.SelectionGeneration,
-			SelectionDigest: step.SelectionDigest, AuthorityRevision: step.AuthorityRevision,
-		}, identity.Session{ID: step.ActorSessionID, User: identity.User{ID: step.ActorUserID}}, step.RequestID); err != nil {
-			return Scan{}, fmt.Errorf("start automatic local source preparation: %w", err)
-		}
-	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Scan{}, fmt.Errorf("commit local source reconciliation: %w", err)
 	}
@@ -647,71 +632,6 @@ func cancelSourceJob(ctx context.Context, transaction pgx.Tx, jobID string, now 
 		SET cancel_requested_at = COALESCE(cancel_requested_at, $2), updated_at = $2
 		WHERE job_id = $1::uuid AND state = 'running'
 	`, jobID, now)
-	return err
-}
-
-func cancelSourceMaterializationJobs(ctx context.Context, transaction pgx.Tx, bindingID string, now time.Time) error {
-	if _, err := transaction.Exec(ctx, `
-		WITH cancelled AS (
-			UPDATE carlina.jobs AS job
-			SET state = 'cancelled', cancel_requested_at = $2,
-				finished_at = $2, updated_at = $2
-			FROM carlina.source_materializations AS materialization
-			WHERE materialization.source_binding_id = $1::uuid
-			  AND materialization.state = 'requested'
-			  AND job.job_id = materialization.materialization_job_id
-			  AND job.state IN ('queued', 'waiting')
-			RETURNING job.job_id
-		)
-		UPDATE carlina.source_materializations AS materialization
-		SET state = 'failed', failure_code = 'source.cancelled',
-			completed_at = $2, updated_at = $2
-		FROM cancelled
-		WHERE materialization.materialization_job_id = cancelled.job_id
-		  AND materialization.state = 'requested'
-	`, bindingID, now); err != nil {
-		return err
-	}
-	_, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET cancel_requested_at = COALESCE(job.cancel_requested_at, $2), updated_at = $2
-		FROM carlina.source_materializations AS materialization
-		WHERE materialization.source_binding_id = $1::uuid
-		  AND materialization.state = 'requested'
-		  AND job.job_id = materialization.materialization_job_id
-		  AND job.state = 'running'
-	`, bindingID, now)
-	return err
-}
-
-// A preparation has one active continuation job rather than a row per object.
-// Cancelling it at the same authority/selection boundary as materializations
-// prevents an older scan snapshot from creating new requests after revocation
-// or policy activation. Running work observes the cooperative job request;
-// the aggregate is terminal immediately and the worker cannot advance it.
-func cancelSourcePreparationJobs(ctx context.Context, transaction pgx.Tx, bindingID string, now time.Time) error {
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET state = 'cancelled', cancel_requested_at = $2, finished_at = $2, updated_at = $2
-		FROM carlina.source_preparations AS preparation
-		WHERE preparation.source_binding_id = $1::uuid AND preparation.state IN ('queued', 'running')
-		  AND job.job_id = preparation.prepare_job_id AND job.queue = 'source' AND job.kind = 'source.prepare'
-		  AND job.state IN ('queued', 'waiting')`, bindingID, now); err != nil {
-		return err
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET cancel_requested_at = COALESCE(job.cancel_requested_at, $2), updated_at = $2
-		FROM carlina.source_preparations AS preparation
-		WHERE preparation.source_binding_id = $1::uuid AND preparation.state IN ('queued', 'running')
-		  AND job.job_id = preparation.prepare_job_id AND job.queue = 'source' AND job.kind = 'source.prepare'
-		  AND job.state = 'running'`, bindingID, now); err != nil {
-		return err
-	}
-	_, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_preparations
-		SET state = 'cancelled', completed_at = $2, updated_at = $2
-		WHERE source_binding_id = $1::uuid AND state IN ('queued', 'running')`, bindingID, now)
 	return err
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -83,17 +84,16 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		}
 	}
 	var storeID, backendKey, storeKind, storeState string
-	var selection sourceCacheSelectionSnapshot
-	var bindingID, currentVersion, filename string
+	var bindingID, bindingKind, currentVersion, filename string
+	var current currentContent
 	var modifiedAt *time.Time
 	// Lock the canonical binding before the materialization graph. Revocation
-	// and local-runtime fences take this same lock before they update source
-	// objects or materialization work, so taking a materialization lock first
-	// would invert the order and permit a deadlock. Do not require the binding
-	// to still be active here: the later authority fence must preserve its
-	// ErrSourceAuthorityLost contract for a revoked or unavailable source.
+	// takes this same lock before it updates source objects or materialization
+	// work, so taking a materialization lock first would invert the order and
+	// permit a deadlock. Do not require the binding to still be active here: the
+	// later authority fence must preserve its ErrSourceAuthorityLost contract.
 	err = transaction.QueryRow(ctx, `
-		SELECT binding.source_binding_id::text
+		SELECT binding.source_binding_id::text, binding.kind
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_objects AS o
 		  ON o.source_object_id = sm.source_object_id
@@ -105,7 +105,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		WHERE sm.materialization_id = $1::uuid AND sm.source_object_id = $2::uuid
 		  AND sm.asset_id = $3::uuid AND sm.library_id = $4::uuid
 		FOR UPDATE OF binding
-	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID).Scan(&bindingID)
+	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID).Scan(&bindingID, &bindingKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SourceCacheResult{}, ErrNotFound
 	}
@@ -129,22 +129,20 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	}
 	err = transaction.QueryRow(ctx, `
 		SELECT d.store_id::text, d.backend_key, d.kind, d.state,
-			sm.source_binding_id::text, sm.selection_policy_id::text,
-			sm.selection_generation, sm.selection_digest, o.version, o.name, o.modified_at
+			o.version, o.name, o.modified_at,
+			COALESCE(shown.revision_id::text, ''), COALESCE(shown.blob_id::text, ''),
+			COALESCE(shown.inspection_job_id::text, ''), COALESCE(shown.sha256, '')
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_assets AS sa
 		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
 		 AND sa.library_id = sm.library_id AND sa.source_binding_id = sm.source_binding_id
 		JOIN carlina.source_objects AS o
 		  ON o.source_object_id = sm.source_object_id AND o.source_binding_id = sa.source_binding_id
-		JOIN carlina.source_bindings AS binding
-		  ON binding.source_binding_id = o.source_binding_id AND binding.library_id = o.library_id
-		JOIN carlina.users AS u ON u.user_id = binding.created_by
-		JOIN carlina.library_memberships AS m
-		  ON m.library_id = binding.library_id AND m.user_id = binding.created_by
 		JOIN carlina.libraries AS l ON l.library_id = sm.library_id
 		JOIN carlina.stores AS d ON d.store_id = l.preview_store_id
 		JOIN carlina.assets AS a ON a.asset_id = sm.asset_id AND a.library_id = sm.library_id
+		LEFT JOIN carlina.asset_revisions AS shown
+		  ON shown.revision_id = a.current_revision_id AND shown.state = 'ready'
 		JOIN carlina.jobs AS j ON j.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.source_object_id = $2::uuid
 		  AND sm.asset_id = $3::uuid AND sm.library_id = $4::uuid
@@ -153,23 +151,28 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		  AND a.state = 'active'
 		  AND j.queue = 'source' AND j.kind = 'source.materialize' AND j.state = 'running'
 		  AND j.lease_owner = $7 AND j.lease_token = $8::uuid
-		  AND binding.source_binding_id = $9::uuid
-		-- These rows are authority/store witnesses only in this statement. Keep
-		-- library before membership, matching the writers that update this graph.
+		  AND o.source_binding_id = $9::uuid
 		FOR UPDATE OF sm, sa, o, a, j
-		FOR SHARE OF l, d, u, m
+		FOR SHARE OF l, d
 	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID,
 		lease.JobID, cached.Version, lease.WorkerID, lease.Token, bindingID).Scan(
 		&storeID, &backendKey, &storeKind, &storeState,
-		&selection.BindingID, &selection.PolicyID, &selection.Generation, &selection.Digest,
-		&currentVersion, &filename, &modifiedAt)
+		&currentVersion, &filename, &modifiedAt,
+		&current.RevisionID, &current.BlobID, &current.InspectionJobID, &current.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SourceCacheResult{}, ErrNotFound
 	}
 	if err != nil {
 		return SourceCacheResult{}, fmt.Errorf("validate source cache attachment: %w", err)
 	}
-	if err := requireCurrentSourceCacheAuthority(ctx, transaction, cached, selection, cached.Publication); err != nil {
+	// What comes from Nextcloud always brings its publication along. Without this
+	// check a forgotten one would pass as a local file.
+	if bindingKind == "nextcloud_dav" && cached.Publication == nil {
+		return SourceCacheResult{}, ErrSourceAuthorityLost
+	}
+	if err := access.LockPermittedSource(ctx, transaction, cached.AssetID, cached.LibraryID); errors.Is(err, access.ErrSourceAuthorityLost) {
+		return SourceCacheResult{}, ErrSourceAuthorityLost
+	} else if err != nil {
 		return SourceCacheResult{}, err
 	}
 	if currentVersion != cached.Version {
@@ -177,6 +180,9 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	}
 	if backendKey != cached.BackendKey || storeKind != "local" || storeState != "active" {
 		return SourceCacheResult{}, ErrStoreMismatch
+	}
+	if current.SHA256 == cached.SHA256 {
+		return repository.keepCurrentContent(ctx, transaction, lease, cached, current)
 	}
 	if reservation != nil {
 		if err := repository.PublishSourceInputTx(ctx, transaction, lease, *reservation, cached.SHA256, cached.Bytes); err != nil {
@@ -204,7 +210,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	}
 	inspection, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
 		Queue: "media", Kind: "media.inspect", Payload: payload, Priority: mediaInspectionPriority,
-		IdempotencyKey: "source.inspect:" + cached.MaterializationID, MaxAttempts: 5,
+		IdempotencyKey: "source.inspect:" + revisionID, MaxAttempts: 5,
 	})
 	if err != nil {
 		return SourceCacheResult{}, fmt.Errorf("enqueue source media inspection: %w", err)
@@ -235,32 +241,16 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		filename, modifiedAt, cached.MediaType, cached.Bytes, cached.SHA256, result.InspectionJobID); err != nil {
 		return SourceCacheResult{}, fmt.Errorf("create source asset revision: %w", err)
 	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_objects SET handled_version = $2 WHERE source_object_id = $1::uuid`,
-		cached.SourceObjectID, cached.Version); err != nil {
-		return SourceCacheResult{}, fmt.Errorf("mark source version as imported: %w", err)
+	// An older picture stays until this one is inspected.
+	if current.RevisionID == "" {
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.assets SET current_revision_id = $2::uuid, updated_at = clock_timestamp()
+			WHERE asset_id = $1::uuid`, result.AssetID, result.RevisionID); err != nil {
+			return SourceCacheResult{}, fmt.Errorf("select current source revision: %w", err)
+		}
 	}
-	if command, err := transaction.Exec(ctx, `
-		UPDATE carlina.assets
-		SET current_revision_id = $2::uuid, updated_at = clock_timestamp()
-		WHERE asset_id = $1::uuid AND library_id = $3::uuid AND state = 'active'
-	`, result.AssetID, result.RevisionID, result.LibraryID); err != nil {
-		return SourceCacheResult{}, fmt.Errorf("select current source revision: %w", err)
-	} else if command.RowsAffected() != 1 {
-		return SourceCacheResult{}, fmt.Errorf("select current source revision: expected one asset, updated %d", command.RowsAffected())
-	}
-	if command, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_materializations
-		SET state = 'cached', cache_blob_id = $2::uuid, revision_id = $3::uuid,
-			inspection_job_id = $4::uuid, completed_at = clock_timestamp(),
-			updated_at = clock_timestamp()
-		WHERE materialization_id = $1::uuid AND materialization_job_id = $5::uuid
-		  AND state = 'requested'
-	`, result.MaterializationID, result.BlobID, result.RevisionID,
-		result.InspectionJobID, lease.JobID); err != nil {
-		return SourceCacheResult{}, fmt.Errorf("complete source materialization record: %w", err)
-	} else if command.RowsAffected() != 1 {
-		return SourceCacheResult{}, fmt.Errorf("complete source materialization record: expected one row, updated %d", command.RowsAffected())
+	if err := finishSourceMaterialization(ctx, transaction, lease, result); err != nil {
+		return SourceCacheResult{}, err
 	}
 	if reservation != nil {
 		if _, err := transaction.Exec(ctx, `
@@ -277,117 +267,71 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 	return result, nil
 }
 
-type sourceCacheSelectionSnapshot struct {
-	BindingID  string
-	PolicyID   string
-	Generation int64
-	Digest     string
+// currentContent is what a photo shows now. It is empty if there is nothing yet.
+type currentContent struct {
+	RevisionID, BlobID, InspectionJobID, SHA256 string
 }
 
-// requireCurrentSourceCacheAuthority is the publication fence after the cache
-// transaction has locked its catalog target. The source worker opened bytes
-// against an earlier snapshot; publication is allowed only if that exact
-// selection snapshot still matches the live binding and the full source
-// authority chain remains active. Binding, decision, and credential locks
-// serialize a concurrent activation, selection update, or credential revoke
-// with the rest of this transaction.
-func requireCurrentSourceCacheAuthority(ctx context.Context, transaction pgx.Tx, cached CachedSource,
-	selection sourceCacheSelectionSnapshot, publication SourceCachePublication,
-) error {
-	var found bool
-	var bindingKind string
-	err := transaction.QueryRow(ctx, `
-	SELECT TRUE, binding.kind
-		FROM carlina.source_materializations AS sm
-		JOIN carlina.source_assets AS sa
-		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
-		 AND sa.library_id = sm.library_id AND sa.source_binding_id = sm.source_binding_id
-		JOIN carlina.source_objects AS o ON o.source_object_id = sm.source_object_id
-		JOIN carlina.source_bindings AS binding
-		  ON binding.source_binding_id = o.source_binding_id
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		JOIN carlina.source_selection_decisions AS decision
-		  ON decision.source_object_id = o.source_object_id
-		 AND decision.policy_id = policy.policy_id
-		 AND decision.source_binding_id = binding.source_binding_id
-		JOIN carlina.users AS u ON u.user_id = binding.created_by
-		JOIN carlina.library_memberships AS m
-		  ON m.library_id = binding.library_id AND m.user_id = binding.created_by
-		LEFT JOIN carlina.source_grants AS g ON g.source_grant_id = binding.nextcloud_source_grant_id
-		LEFT JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		WHERE sm.materialization_id = $1::uuid AND sm.source_object_id = $2::uuid
-		  AND sm.asset_id = $3::uuid AND sm.library_id = $4::uuid
-		  AND sm.source_binding_id = $5::uuid AND sm.selection_policy_id = $6::uuid
-		  AND sm.selection_generation = $7 AND sm.selection_digest = $8
-		  AND sm.source_version = $9
-		  AND binding.source_binding_id = sm.source_binding_id
-		  AND policy.policy_id = sm.selection_policy_id
-		  AND binding.selection_generation = sm.selection_generation
-		  AND policy.definition_digest = sm.selection_digest
-		  AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection
-		  AND binding.state = 'active'
-		  AND (binding.kind = 'nextcloud_dav' OR binding.runtime_available)
-		  AND decision.action = 'include'
-		  AND u.state = 'active'
-		  AND m.state = 'active' AND m.role IN ('owner', 'manager', 'contributor')
-		  AND (binding.kind = 'local_readonly' OR (
-			binding.kind = 'nextcloud_dav' AND g.state = 'active' AND c.state = 'active'
-			AND c.user_id = binding.created_by
-			AND EXISTS (
-				SELECT 1 FROM carlina.connector_credentials AS credential
-				WHERE credential.connector_account_id = c.connector_account_id
-				  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-			)
-		  ))
-		FOR UPDATE OF sm, o, binding, decision
-	`, cached.MaterializationID, cached.SourceObjectID, cached.AssetID, cached.LibraryID,
-		selection.BindingID, selection.PolicyID, selection.Generation, selection.Digest,
-		cached.Version).Scan(&found, &bindingKind)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrSourceAuthorityLost
+// keepCurrentContent ends an import that found the content which the photo has
+// already. Somebody has only touched the file, or saved it as it was.
+func (repository *Repository) keepCurrentContent(ctx context.Context, transaction pgx.Tx, lease jobs.Lease,
+	cached CachedSource, current currentContent) (SourceCacheResult, error) {
+	result := SourceCacheResult{
+		MaterializationID: cached.MaterializationID, SourceObjectID: cached.SourceObjectID,
+		AssetID: cached.AssetID, LibraryID: cached.LibraryID, BlobID: current.BlobID,
+		RevisionID: current.RevisionID, InspectionJobID: current.InspectionJobID,
+		ObjectKey: cached.ObjectKey, SHA256: cached.SHA256, Bytes: cached.Bytes, MediaType: cached.MediaType,
 	}
+	if _, err := repository.jobs.CompleteTx(ctx, transaction, lease, jobs.Completion{}); err != nil {
+		return SourceCacheResult{}, err
+	}
+	if err := finishSourceMaterialization(ctx, transaction, lease, result); err != nil {
+		return SourceCacheResult{}, err
+	}
+	if err := showSourceVersion(ctx, transaction, result.RevisionID); err != nil {
+		return SourceCacheResult{}, err
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return SourceCacheResult{}, fmt.Errorf("commit unchanged source content: %w", err)
+	}
+	return result, nil
+}
+
+func finishSourceMaterialization(ctx context.Context, transaction pgx.Tx, lease jobs.Lease, result SourceCacheResult) error {
+	command, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_materializations
+		SET state = 'cached', cache_blob_id = $2::uuid, revision_id = $3::uuid,
+			inspection_job_id = $4::uuid, completed_at = clock_timestamp(),
+			updated_at = clock_timestamp()
+		WHERE materialization_id = $1::uuid AND materialization_job_id = $5::uuid
+		  AND state = 'requested'
+	`, result.MaterializationID, result.BlobID, result.RevisionID, result.InspectionJobID, lease.JobID)
 	if err != nil {
-		return fmt.Errorf("fence source cache publication against current authority: %w", err)
+		return fmt.Errorf("complete source materialization record: %w", err)
 	}
-	if bindingKind == "nextcloud_dav" {
-		// A Nextcloud materialization has consumed remote bytes. It must carry
-		// the opaque publication witness returned by that exact read; accepting
-		// a zero value would silently turn an origin-gated remote publication
-		// into a local one. This check happens after the durable kind fence
-		// identifies the source, but before any catalog write.
-		if publication == nil {
-			return ErrSourceAuthorityLost
-		}
-		// The provider-neutral lock above cannot lock a nullable DAV join. Lock
-		// the exact grant/account/active credential after the binding fence so a
-		// concurrent credential revoke cannot publish a stale DAV cache result.
-		var locked bool
-		err := transaction.QueryRow(ctx, `
-			SELECT TRUE
-			FROM carlina.source_bindings AS binding
-			JOIN carlina.source_grants AS source_grant
-			  ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
-			JOIN carlina.connector_accounts AS connector
-			  ON connector.connector_account_id = source_grant.connector_account_id
-			JOIN carlina.connector_credentials AS credential
-			  ON credential.connector_account_id = connector.connector_account_id
-			WHERE binding.source_binding_id = $1::uuid AND binding.kind = 'nextcloud_dav'
-			  AND binding.state = 'active' AND source_grant.state = 'active'
-			  AND connector.state = 'active' AND connector.user_id = binding.created_by
-			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-			FOR UPDATE OF source_grant, connector, credential
-		`, selection.BindingID).Scan(&locked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrSourceAuthorityLost
-		}
-		if err != nil {
-			return fmt.Errorf("lock DAV source cache credential authority: %w", err)
-		}
-		if !locked {
-			return ErrSourceAuthorityLost
-		}
+	if command.RowsAffected() != 1 {
+		return fmt.Errorf("complete source materialization record: expected one row, updated %d", command.RowsAffected())
+	}
+	return nil
+}
+
+// showSourceVersion notes that a photo now shows the version of its file that the
+// last import of this revision was for. The file may have got another name in the
+// meantime.
+func showSourceVersion(ctx context.Context, transaction pgx.Tx, revisionID string) error {
+	if _, err := transaction.Exec(ctx, `
+		WITH import AS (
+			SELECT source_object_id, source_version FROM carlina.source_materializations
+			WHERE revision_id = $1::uuid ORDER BY completed_at DESC LIMIT 1
+		), file AS (
+			UPDATE carlina.source_objects AS object
+			SET handled_version = import.source_version, failed_etag = NULL, failure = NULL, failed_at = NULL
+			FROM import WHERE object.source_object_id = import.source_object_id
+			RETURNING object.name
+		)
+		UPDATE carlina.asset_revisions AS revision SET source_filename = file.name
+		FROM file WHERE revision.revision_id = $1::uuid AND revision.source_filename <> file.name`, revisionID); err != nil {
+		return fmt.Errorf("mark source version as imported: %w", err)
 	}
 	return nil
 }

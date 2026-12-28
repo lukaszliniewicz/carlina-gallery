@@ -1,0 +1,455 @@
+//go:build integration
+
+package source_test
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+func TestPhotosComeInNewestFirst(t *testing.T) {
+	g := newGallery(t)
+	want := make(map[string]string)
+	for age := range 100 {
+		name := fmt.Sprintf("%d/photo%02d.jpg", age%3, age)
+		g.save(t, name, name, age)
+		want[name] = name
+	}
+	g.scan(t)
+	if _, err := g.sources.TopUpImports(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() []string {
+		rows, err := g.pool.Query(t.Context(), `
+			SELECT file.name FROM carlina.jobs AS job
+			JOIN carlina.source_materializations AS import ON import.materialization_job_id = job.job_id
+			JOIN carlina.source_objects AS file ON file.source_object_id = import.source_object_id
+			ORDER BY job.priority DESC, job.available_at, job.created_at`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	names := queued()
+	if len(names) != 60 || names[0] != "photo99.jpg" || !slices.IsSortedFunc(names, func(a, b string) int { return strings.Compare(b, a) }) {
+		t.Fatalf("%d photos are queued, in the order %v", len(names), names)
+	}
+	if _, err := g.sources.TopUpImports(t.Context()); err != nil || len(queued()) != 60 {
+		t.Fatalf("%d photos are queued after another look, %v", len(queued()), err)
+	}
+	g.work(t)
+	g.wantPhotos(t, want)
+	if left := number(t, g, `SELECT count(*) FROM carlina.jobs WHERE state NOT IN ('succeeded', 'cancelled')`); left != 0 {
+		t.Fatalf("%d jobs are left", left)
+	}
+}
+
+func TestAnEditedPhotoKeepsItsPictureUntilTheNewOneIsReady(t *testing.T) {
+	for _, name := range []string{"photo.jpg", "cloud:photo.jpg"} {
+		t.Run(strings.TrimSuffix(name, ":photo.jpg"), func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, name, "first", 0)
+			g.work(t)
+			g.wantPhotos(t, map[string]string{name: "first"})
+
+			g.save(t, name, "second", 1)
+			g.scan(t)
+			g.wantPhotos(t, map[string]string{name: "first"})
+			g.fetch(t)
+			g.wantPhotos(t, map[string]string{name: "first"})
+			g.read(t)
+			g.wantPhotos(t, map[string]string{name: "second"})
+
+			// The new content is broken, so the old picture stays.
+			g.inspect = func(string) error { return &media.InspectionError{Code: "media.decode_failed"} }
+			g.save(t, name, "third", 2)
+			g.work(t)
+			g.wantPhotos(t, map[string]string{name: "second"})
+			g.wantFailures(t, map[string]string{"photo.jpg": "broken"})
+			if photos := number(t, g, `SELECT count(*) FROM carlina.assets`); photos != 1 {
+				t.Fatalf("one file made %d photos", photos)
+			}
+		})
+	}
+}
+
+// Somebody edits a photo and undoes that. It keeps the place that a person gave
+// it all the time, and has the keywords that are in the file at the moment.
+func TestAnEditIsUndone(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "lake #Lake", 0)
+	g.work(t)
+	places, err := locationauthority.NewRepository(g.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := locationauthority.Actor{UserID: g.session.User.ID, SessionID: g.session.ID, RequestID: "place"}
+	latitude, longitude := 48.5, 9.25
+	input := locationauthority.Input{Operation: locationauthority.OperationSet,
+		Latitude: &latitude, Longitude: &longitude, ReleasePolicy: "exact", IdempotencyKey: "place"}
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT csrf_hash, asset_id::text, current_revision_id::text FROM carlina.sessions, carlina.assets WHERE session_id = $1::uuid`,
+		person.SessionID).Scan(&person.CSRFHash, &input.AssetID, &input.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := places.Apply(t.Context(), person, input); err != nil {
+		t.Fatal(err)
+	}
+	for age, step := range []struct {
+		content  string
+		keywords int
+	}{{"lake #Lake", 1}, {"lake in black and white", 0}, {"lake #Lake", 1}} {
+		g.save(t, "photo.jpg", step.content, age)
+		g.work(t)
+		g.wantPhotos(t, map[string]string{"photo.jpg": step.content})
+		if shown := number(t, g, `
+			SELECT count(*) FROM carlina.assets AS photo
+			JOIN carlina.asset_locations AS place ON place.revision_id = photo.current_revision_id
+			WHERE ST_Y(place.point) = $1`, latitude); shown != 1 {
+			t.Errorf("%q has lost its place", step.content)
+		}
+		if tags := number(t, g, `SELECT count(*) FROM carlina.photo_tags`); tags != step.keywords {
+			t.Errorf("%q has %d keywords, want %d", step.content, tags, step.keywords)
+		}
+	}
+}
+
+func TestTheSameContentMakesNoNewVersion(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "content", 0)
+	g.save(t, "cloud:photo.jpg", "content", 0)
+	g.work(t)
+	reads := number(t, g, `SELECT count(*) FROM carlina.jobs WHERE queue = 'media'`)
+	g.save(t, "photo.jpg", "content", 5)
+	g.save(t, "cloud:photo.jpg", "content", 5)
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "content", "cloud:photo.jpg": "content"})
+	if versions := number(t, g, `SELECT count(*) FROM carlina.asset_revisions`); versions != 2 {
+		t.Fatalf("there are %d versions of two photos", versions)
+	}
+	if after := number(t, g, `SELECT count(*) FROM carlina.jobs WHERE queue = 'media'`); after != reads {
+		t.Fatalf("photos with the same content were read again: %d jobs instead of %d", after, reads)
+	}
+	if waiting := number(t, g, `SELECT count(*) FROM carlina.source_objects WHERE NOT is_collection AND handled_version IS DISTINCT FROM version`); waiting != 0 {
+		t.Fatalf("%d photos still wait", waiting)
+	}
+}
+
+// A photo that cannot be read is given up after some attempts, without holding
+// up the others. It gets another chance when it changes or somebody asks.
+func TestABrokenPhotoIsGivenUp(t *testing.T) {
+	g := newGallery(t)
+	attempts := 0
+	g.inspect = func(content string) error {
+		if content == "broken" {
+			attempts++
+			return errors.New("the program that reads photos crashed")
+		}
+		return nil
+	}
+	g.save(t, "broken.jpg", "broken", 10)
+	g.save(t, "good.jpg", "good", 0)
+	if err := os.WriteFile(filepath.Join(g.folder, "text.jpg"), []byte("this is no photo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"good.jpg": "good"})
+	g.wantFailures(t, map[string]string{"broken.jpg": "broken", "text.jpg": "broken"})
+	if attempts != 5 {
+		t.Fatalf("tried %d times, want 5", attempts)
+	}
+	g.work(t)
+	if attempts != 5 {
+		t.Fatalf("tried again %d times without a reason", attempts-5)
+	}
+
+	var objectID string
+	if err := g.pool.QueryRow(t.Context(), `SELECT source_object_id::text FROM carlina.source_objects WHERE name = 'broken.jpg'`).Scan(&objectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.sources.RequestMaterialization(t.Context(), g.session, g.server, objectID); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	if attempts != 10 {
+		t.Fatalf("tried %d times after somebody asked, want 5", attempts-5)
+	}
+	g.save(t, "broken.jpg", "repaired", 11)
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"good.jpg": "good", "broken.jpg": "repaired"})
+	g.wantFailures(t, map[string]string{"text.jpg": "broken"})
+}
+
+// Nextcloud restarts while photos come in. The other source goes on.
+func TestAnOutageUsesUpNoAttempts(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:photo.jpg", "cloud", 0)
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	unreachable := errors.New("503 Service Unavailable")
+	g.cloud.Fault = func(string, string) error { return unreachable }
+	for range 20 {
+		g.later(t)
+		g.fetch(t)
+	}
+	g.read(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "server"})
+	g.wantFailures(t, map[string]string{})
+	if failures := number(t, g, `SELECT sum(failure_count) FROM carlina.jobs`); failures != 0 {
+		t.Fatalf("the outage used up %d attempts", failures)
+	}
+	g.cloud.Fault = nil
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "server", "cloud:photo.jpg": "cloud"})
+}
+
+func TestASourceThatDoesNotAnswerIsLeftAlone(t *testing.T) {
+	g := newGallery(t)
+	for number := range 20 {
+		g.save(t, fmt.Sprintf("cloud:photo%02d.jpg", number), "cloud", number)
+	}
+	g.scan(t)
+	g.cloud.Fault = func(string, string) error { return errors.New("no route to host") }
+	g.cloud.Requests()
+	g.fetch(t)
+	if requests := g.cloud.Requests(); len(requests) > 4 {
+		t.Fatalf("a server that is away was asked %d times: %v", len(requests), requests)
+	}
+}
+
+// Nextcloud answers, but not for this file.
+func TestAFileThatCannotBeReadIsGivenUp(t *testing.T) {
+	for _, test := range []struct {
+		fault  error
+		reason string
+		tries  int
+	}{
+		{errors.New("500 Internal Server Error"), "unreadable", 5},
+		{nextcloud.ErrDAVForbidden, "not_permitted", 1},
+		{nextcloud.ErrDAVNotFound, "not_found", 1},
+		{nextcloud.ErrDAVPrecondition, "changed", 1},
+	} {
+		t.Run(test.reason, func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:bad.jpg", "bad", 1)
+			g.save(t, "cloud:good.jpg", "good", 0)
+			tries := 0
+			g.cloud.Fault = func(request, path string) error {
+				if request == "open" && strings.HasSuffix(path, "/bad.jpg") {
+					tries++
+					return test.fault
+				}
+				return nil
+			}
+			g.work(t)
+			g.wantPhotos(t, map[string]string{"cloud:good.jpg": "good"})
+			g.wantFailures(t, map[string]string{"bad.jpg": test.reason})
+			if tries != test.tries {
+				t.Fatalf("asked for the file %d times, want %d", tries, test.tries)
+			}
+		})
+	}
+}
+
+// Nextcloud gives a file another ETag, and a scan notices while the file is
+// fetched with the old one.
+func TestAnotherETagWhileAFileIsFetched(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:photo.jpg", "cloud", 0)
+	g.scan(t)
+	tries := 0
+	g.cloud.Fault = func(request, _ string) error {
+		if request != "open" {
+			return nil
+		}
+		if tries++; tries > 1 {
+			return nil
+		}
+		g.exec(t, `UPDATE carlina.source_objects SET etag = '"another"' WHERE name = 'photo.jpg'`)
+		return nextcloud.ErrDAVPrecondition
+	}
+	g.fetch(t)
+	g.wantFailures(t, map[string]string{})
+	g.save(t, "cloud:photo.jpg", "cloud", 0)
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"cloud:photo.jpg": "cloud"})
+}
+
+// A drive is unplugged between the scan and the import.
+func TestAFolderThatIsAwayGivesUpNoPhoto(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	away := g.folder + "-away"
+	if err := os.Rename(g.folder, away); err != nil {
+		t.Fatal(err)
+	}
+	g.fetch(t)
+	if err := os.Mkdir(g.folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g.later(t)
+	g.fetch(t)
+	g.wantFailures(t, map[string]string{})
+	if err := os.Remove(g.folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, g.folder); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "server"})
+}
+
+// The computer loses its power while a photo is fetched.
+func TestAWorkerThatWasKilledUsesUpNoAttempts(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	if _, err := g.sources.TopUpImports(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if _, found, err := g.queue.Claim(t.Context(), "source", "killed"); err != nil || !found {
+			t.Fatalf("claim the import: found=%t, %v", found, err)
+		}
+		g.exec(t, `UPDATE carlina.jobs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE state = 'running'`)
+	}
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"photo.jpg": "server"})
+}
+
+// Whether a photo may come in is decided when it does.
+func TestAPhotoThatIsNoLongerWantedDoesNotComeIn(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "holiday/photo.jpg", "holiday", 0)
+	g.save(t, "private/photo.jpg", "private", 0)
+	g.scan(t)
+	if _, err := g.sources.TopUpImports(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	choose := func(rules ...source.SelectionRule) {
+		t.Helper()
+		policy, err := g.sources.CreateSelectionPolicy(t.Context(), g.session, g.server, source.CreateSelectionPolicyInput{
+			Definition: source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude,
+				CaseMode: source.SelectionCaseSensitive, Rules: rules}}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choose(source.SelectionRule{Action: source.SelectionExclude, Matcher: source.SelectionMatchPrefix, Pattern: "/private"})
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"holiday/photo.jpg": "holiday"})
+	g.wantFailures(t, map[string]string{})
+	choose()
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"holiday/photo.jpg": "holiday", "private/photo.jpg": "private"})
+}
+
+func TestAPhotoThatIsTooLargeIsNotFetched(t *testing.T) {
+	g := newGallery(t)
+	limit := func(largest int64) {
+		t.Helper()
+		if err := testsupport.SaveImportLimits(t.Context(), g.pool, largest, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.save(t, "cloud:large.jpg", strings.Repeat("x", 100), 1)
+	g.save(t, "cloud:small.jpg", "small", 0)
+	limit(20)
+	g.cloud.Requests()
+	g.work(t)
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"cloud:small.jpg": "small"})
+	g.wantFailures(t, map[string]string{})
+	if slices.Contains(g.cloud.Requests(), "open "+cloudFolder+"/large.jpg") {
+		t.Fatal("a photo over the limit was fetched")
+	}
+	limit(1 << 20)
+	g.fetch(t)
+	g.read(t)
+	g.wantPhotos(t, map[string]string{"cloud:small.jpg": "small", "cloud:large.jpg": strings.Repeat("x", 100)})
+}
+
+// Previews that are wanted later need the original again, whose temporary copy
+// is gone by then.
+func TestAnOriginalIsFetchedAgainForPreviews(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "photo.jpg", "server", 0)
+	g.save(t, "cloud:photo.jpg", "cloud", 0)
+	g.scan(t)
+	g.fetch(t)
+	want := map[string]string{"photo.jpg": "server", "cloud:photo.jpg": "cloud"}
+	for _, state := range []string{"before it was read", "afterwards"} {
+		// The database forgets the copies when it is restored from a backup.
+		g.exec(t, `DELETE FROM carlina.source_input_holds`)
+		g.exec(t, `DELETE FROM carlina.source_input_reservations`)
+		g.exec(t, `DELETE FROM carlina.previews`)
+		g.exec(t, `UPDATE carlina.jobs SET idempotency_key = NULL WHERE kind = 'media.preview'`)
+		if _, err := previewsOf(g).TopUp(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			g.read(t)
+			g.later(t)
+			g.fetch(t)
+			g.later(t)
+		}
+		if got := g.photos(t); len(got) != len(want) {
+			t.Fatalf("%s: the gallery shows %v", state, got)
+		}
+		g.wantPhotos(t, want)
+	}
+}
+
+// A photo of somebody who may no longer add photos stays, but nothing new comes.
+func TestNothingComesInWithoutPermission(t *testing.T) {
+	for name, change := range map[string]string{
+		"disconnected": `UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp()`,
+		"no password":  `UPDATE carlina.connector_accounts SET state = 'reauthorization_required'`,
+		"other server": `UPDATE carlina.settings SET value = value || '{"url": "https://other.example.com"}' WHERE topic = 'nextcloud'`,
+		"only looks":   `UPDATE carlina.library_memberships SET role = 'viewer'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGallery(t)
+			g.save(t, "cloud:photo.jpg", "cloud", 0)
+			g.scan(t)
+			if _, err := g.sources.TopUpImports(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			g.exec(t, change)
+			g.cloud.Requests()
+			for range 3 {
+				g.later(t)
+				g.fetch(t)
+			}
+			g.read(t)
+			g.wantPhotos(t, map[string]string{})
+			if requests := g.cloud.Requests(); len(requests) != 0 {
+				t.Fatalf("the server was still asked: %v", requests)
+			}
+			if jobs := number(t, g, `SELECT count(*) FROM carlina.jobs WHERE kind = 'source.materialize' AND state <> 'cancelled'`); jobs != 0 {
+				t.Fatalf("%d imports are left", jobs)
+			}
+		})
+	}
+}

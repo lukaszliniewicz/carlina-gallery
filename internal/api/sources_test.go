@@ -71,68 +71,6 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 	}
 }
 
-func TestSourcePreparationStagesRouteIsStrictNoStoreAndAggregateOnly(t *testing.T) {
-	t.Parallel()
-	sourceID, preparationID := authTestUUID(70), authTestUUID(71)
-	service := &stubSourceService{preparationStages: source.PreparationStages{
-		Preparation:     source.Preparation{ID: preparationID, ScanID: authTestUUID(72), State: "enqueued", EligibleCount: 3, ProcessedCount: 3},
-		ProjectionState: "clean", Queued: 1, Cached: 2, Inspecting: 1, CatalogueReady: 1, Failed: 1,
-	}}
-	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
-	endpoint := "/api/v1/sources/" + sourceID + "/preparations/" + preparationID + "/stages"
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, endpoint, "", false))
-	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" || service.getPreparationStagesCalls != 1 ||
-		!strings.Contains(response.Body.String(), `"projection_state":"clean"`) || strings.Contains(response.Body.String(), "cursor") || strings.Contains(response.Body.String(), "job_id") {
-		t.Fatalf("status=%d headers=%v calls=%d body=%s", response.Code, response.Header(), service.getPreparationStagesCalls, response.Body.String())
-	}
-	for _, request := range []*http.Request{
-		authenticatedRequest(http.MethodGet, endpoint+"?x=1", "", false),
-		authenticatedRequest(http.MethodGet, endpoint, `{}`, false),
-	} {
-		invalid := httptest.NewRecorder()
-		handler.ServeHTTP(invalid, request)
-		if invalid.Code != http.StatusBadRequest || service.getPreparationStagesCalls != 1 {
-			t.Fatalf("invalid stages request status=%d calls=%d body=%s", invalid.Code, service.getPreparationStagesCalls, invalid.Body.String())
-		}
-	}
-	service.preparationErr = source.ErrNotFound
-	notFound := httptest.NewRecorder()
-	handler.ServeHTTP(notFound, authenticatedRequest(http.MethodGet, endpoint, "", false))
-	if notFound.Code != http.StatusNotFound || strings.Contains(notFound.Body.String(), preparationID) {
-		t.Fatalf("not-found status=%d body=%s", notFound.Code, notFound.Body.String())
-	}
-}
-
-func TestSourceIntakeActivityRouteIsStrictNoStoreAndIdentifierFree(t *testing.T) {
-	t.Parallel()
-	service := &stubSourceService{intakeActivity: source.IntakeActivity{State: source.IntakeActivityPartialReady}}
-	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
-	endpoint := "/api/v1/source-intake-activity"
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, endpoint, "", false))
-	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" || service.getIntakeActivityCalls != 1 ||
-		response.Body.String() != `{"state":"partial_ready"}`+"\n" || strings.Contains(response.Body.String(), "source_") || strings.Contains(response.Body.String(), "failure") {
-		t.Fatalf("status=%d headers=%v calls=%d body=%s", response.Code, response.Header(), service.getIntakeActivityCalls, response.Body.String())
-	}
-	for _, request := range []*http.Request{
-		authenticatedRequest(http.MethodGet, endpoint+"?x=1", "", false),
-		authenticatedRequest(http.MethodGet, endpoint, `{}`, false),
-	} {
-		invalid := httptest.NewRecorder()
-		handler.ServeHTTP(invalid, request)
-		if invalid.Code != http.StatusBadRequest || service.getIntakeActivityCalls != 1 {
-			t.Fatalf("invalid status=%d calls=%d body=%s", invalid.Code, service.getIntakeActivityCalls, invalid.Body.String())
-		}
-	}
-	service.intakeActivityErr = source.ErrForbidden
-	forbidden := httptest.NewRecorder()
-	handler.ServeHTTP(forbidden, authenticatedRequest(http.MethodGet, endpoint, "", false))
-	if forbidden.Code != http.StatusForbidden || strings.Contains(forbidden.Body.String(), "source_id") || strings.Contains(forbidden.Body.String(), "binding") {
-		t.Fatalf("forbidden status=%d body=%s", forbidden.Code, forbidden.Body.String())
-	}
-}
-
 func TestNextcloudDirectoryBrowseRouteRequiresCurrentSessionCSRFAndReturnsSafeProjection(t *testing.T) {
 	t.Parallel()
 	connectorID := authTestUUID(61)
@@ -433,16 +371,13 @@ func TestSourceOriginalRouteClassifiesRangeAndChangedState(t *testing.T) {
 	}
 }
 
-func TestSourceMaterializationRoutesRequireCSRFAndReturnState(t *testing.T) {
+func TestSourceMaterializationRouteRequiresCSRFAndReturnsState(t *testing.T) {
 	t.Parallel()
 	service := &stubSourceService{
-		materializations: []source.Materialization{{
-			ID: authTestUUID(12), SourceObjectID: authTestUUID(10), State: "requested", RequestRevision: 1,
-		}},
 		materializationResult: source.MaterializationResult{
 			Created: true,
 			Materialization: source.Materialization{
-				ID: authTestUUID(12), SourceObjectID: authTestUUID(10), State: "requested", RequestRevision: 1,
+				ID: authTestUUID(12), SourceObjectID: authTestUUID(10), State: "requested",
 			},
 		},
 	}
@@ -457,14 +392,8 @@ func TestSourceMaterializationRoutesRequireCSRFAndReturnState(t *testing.T) {
 	created := httptest.NewRecorder()
 	handler.ServeHTTP(created, authenticatedRequest(http.MethodPost, path, "", true))
 	if created.Code != http.StatusAccepted || service.materializationCalls != 1 ||
-		!strings.Contains(created.Body.String(), `"request_revision":1`) {
+		!strings.Contains(created.Body.String(), `"state":"requested"`) {
 		t.Fatalf("create status=%d calls=%d body=%s", created.Code, service.materializationCalls, created.Body.String())
-	}
-	listed := httptest.NewRecorder()
-	handler.ServeHTTP(listed, authenticatedRequest(http.MethodGet, path+"?limit=7", "", false))
-	if listed.Code != http.StatusOK || service.materializationLimit != 7 ||
-		!strings.Contains(listed.Body.String(), authTestUUID(12)) {
-		t.Fatalf("list status=%d limit=%d body=%s", listed.Code, service.materializationLimit, listed.Body.String())
 	}
 }
 
@@ -616,62 +545,6 @@ func TestSourceSelectionRoutesRejectMalformedBodiesAndMapSourceErrors(t *testing
 	}
 }
 
-func TestSourcePreparationRoutesRequireCSRFAndExposeOnlyAggregateStatus(t *testing.T) {
-	t.Parallel()
-	sourceID, scanID, preparationID := authTestUUID(81), authTestUUID(82), authTestUUID(83)
-	service := &stubSourceService{preparationResult: source.PreparationResult{
-		Created:     true,
-		Preparation: source.Preparation{ID: preparationID, ScanID: scanID, State: "queued", EligibleCount: 250},
-	}, preparation: source.Preparation{ID: preparationID, ScanID: scanID, State: "enqueued", EligibleCount: 250,
-		ProcessedCount: 250, EnqueuedCount: 248, ReplayedCount: 1, SkippedCount: 1}}
-	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
-	root := "/api/v1/sources/" + sourceID + "/preparations"
-
-	withoutCSRF := httptest.NewRecorder()
-	handler.ServeHTTP(withoutCSRF, authenticatedRequest(http.MethodPost, root, `{"scan_id":"`+scanID+`"}`, false))
-	if withoutCSRF.Code != http.StatusForbidden || service.startPreparationCalls != 0 {
-		t.Fatalf("start without CSRF status=%d calls=%d", withoutCSRF.Code, service.startPreparationCalls)
-	}
-	started := httptest.NewRecorder()
-	handler.ServeHTTP(started, authenticatedRequest(http.MethodPost, root, `{"scan_id":"`+scanID+`"}`, true))
-	if started.Code != http.StatusAccepted || service.startPreparationCalls != 1 ||
-		service.startPreparationSourceID != sourceID || service.startPreparationInput.ScanID != scanID ||
-		strings.Contains(started.Body.String(), "cursor") || strings.Contains(started.Body.String(), "object_id") {
-		t.Fatalf("start status=%d source=%q input=%+v body=%s", started.Code, service.startPreparationSourceID,
-			service.startPreparationInput, started.Body.String())
-	}
-
-	status := httptest.NewRecorder()
-	handler.ServeHTTP(status, authenticatedRequest(http.MethodGet, root+"/"+preparationID, "", false))
-	if status.Code != http.StatusOK || service.getPreparationCalls != 1 ||
-		!strings.Contains(status.Body.String(), `"replayed_count":1`) {
-		t.Fatalf("status=%d calls=%d body=%s", status.Code, service.getPreparationCalls, status.Body.String())
-	}
-	latest := httptest.NewRecorder()
-	handler.ServeHTTP(latest, authenticatedRequest(http.MethodGet, root+"/latest", "", false))
-	if latest.Code != http.StatusOK || service.getLatestPreparationCalls != 1 ||
-		!strings.Contains(latest.Body.String(), `"replayed_count":1`) {
-		t.Fatalf("latest status=%d calls=%d body=%s", latest.Code, service.getLatestPreparationCalls,
-			latest.Body.String())
-	}
-
-	for _, action := range []string{"cancel", "retry"} {
-		bad := httptest.NewRecorder()
-		handler.ServeHTTP(bad, authenticatedRequest(http.MethodPost, root+"/"+preparationID+"/"+action, `{}`, true))
-		if bad.Code != http.StatusBadRequest {
-			t.Fatalf("%s with body status=%d body=%s", action, bad.Code, bad.Body.String())
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, root+"/"+preparationID+"/"+action, "", true))
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s status=%d body=%s", action, response.Code, response.Body.String())
-		}
-	}
-	if service.cancelPreparationCalls != 1 || service.retryPreparationCalls != 1 {
-		t.Fatalf("action calls cancel=%d retry=%d", service.cancelPreparationCalls, service.retryPreparationCalls)
-	}
-}
-
 func TestSafeSourceOriginalMediaTypeUsesCanonicalResponseTypes(t *testing.T) {
 	t.Parallel()
 	for _, pair := range [][2]string{{"photo.jpg", "image/jpeg"}, {"photo.jxl", "image/jxl"}, {"photo.avif", "image/avif"}, {"photo.webp", "IMAGE/WEBP"}, {"scan.tif", "image/tiff"}} {
@@ -722,10 +595,8 @@ type stubSourceService struct {
 	originalErr                error
 	originalRequest            source.OriginalRequest
 	originalCalls              int
-	materializations           []source.Materialization
 	materializationResult      source.MaterializationResult
 	materializationCalls       int
-	materializationLimit       int
 	selectionState             source.SelectionState
 	selectionErr               error
 	getSelectionCalls          int
@@ -744,21 +615,6 @@ type stubSourceService struct {
 	activateSelectionGrantID   string
 	activateSelectionPolicyID  string
 	activateSelectionRequestID string
-	preparationResult          source.PreparationResult
-	preparation                source.Preparation
-	preparationStages          source.PreparationStages
-	intakeActivity             source.IntakeActivity
-	preparationErr             error
-	intakeActivityErr          error
-	startPreparationCalls      int
-	startPreparationSourceID   string
-	startPreparationInput      source.StartPreparationInput
-	getPreparationCalls        int
-	getPreparationStagesCalls  int
-	getIntakeActivityCalls     int
-	getLatestPreparationCalls  int
-	cancelPreparationCalls     int
-	retryPreparationCalls      int
 }
 
 func (service *stubSourceService) ListGrants(context.Context, identity.Session) ([]source.Grant, error) {
@@ -902,59 +758,9 @@ func (service *stubSourceService) OpenOriginal(_ context.Context, _ identity.Ses
 	}, nil
 }
 
-func (service *stubSourceService) RequestMaterialization(context.Context, identity.Session, string, string,
-	string) (source.MaterializationResult, error) {
+func (service *stubSourceService) RequestMaterialization(context.Context, identity.Session, string, string) (source.MaterializationResult, error) {
 	service.materializationCalls++
 	return service.materializationResult, nil
-}
-
-func (service *stubSourceService) ListMaterializations(_ context.Context, _ identity.Session, _, _ string,
-	limit int) ([]source.Materialization, error) {
-	service.materializationLimit = limit
-	return service.materializations, nil
-}
-
-func (service *stubSourceService) StartPreparation(_ context.Context, _ identity.Session, sourceID string,
-	input source.StartPreparationInput, _ string,
-) (source.PreparationResult, error) {
-	service.startPreparationCalls++
-	service.startPreparationSourceID = sourceID
-	service.startPreparationInput = input
-	return service.preparationResult, service.preparationErr
-}
-
-func (service *stubSourceService) GetPreparation(context.Context, identity.Session, string, string) (source.Preparation, error) {
-	service.getPreparationCalls++
-	return service.preparation, service.preparationErr
-}
-
-func (service *stubSourceService) GetPreparationStages(context.Context, identity.Session, string, string) (source.PreparationStages, error) {
-	service.getPreparationStagesCalls++
-	return service.preparationStages, service.preparationErr
-}
-
-func (service *stubSourceService) GetIntakeActivity(context.Context, identity.Session) (source.IntakeActivity, error) {
-	service.getIntakeActivityCalls++
-	return service.intakeActivity, service.intakeActivityErr
-}
-
-func (service *stubSourceService) GetLatestPreparation(context.Context, identity.Session, string) (source.Preparation, error) {
-	service.getLatestPreparationCalls++
-	return service.preparation, service.preparationErr
-}
-
-func (service *stubSourceService) CancelPreparation(context.Context, identity.Session, string, string,
-	string,
-) (source.Preparation, error) {
-	service.cancelPreparationCalls++
-	return service.preparation, service.preparationErr
-}
-
-func (service *stubSourceService) RetryPreparation(context.Context, identity.Session, string, string,
-	string,
-) (source.Preparation, error) {
-	service.retryPreparationCalls++
-	return service.preparation, service.preparationErr
 }
 
 func sourceTestHandler(identityService identity.Service, sourceService source.Service) http.Handler {

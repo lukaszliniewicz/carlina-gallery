@@ -101,15 +101,16 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 
 	// A second request cannot reserve its input slot, so its stream must be
 	// closed without being read and no revision/head publication may occur.
+	var modifiedAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$1::uuid`, fixture.SourceObjectID).Scan(&modifiedAt); err != nil {
+		t.Fatal(err)
+	}
 	secondPublication := &sourceCachePublicationTestDouble{}
 	secondRequest, secondJob, secondMaterializationID := enqueueSourceInputMaterializerRequest(
 		t, ctx, pool, jobRepository, fixture, backendKey, suffix, "capacity", int64(len(jpegBytes)), secondPublication,
 	)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET modified_at=(SELECT source_modified_at FROM carlina.source_materializations WHERE materialization_id=$2::uuid)
-		WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, materializationID); err != nil {
-		t.Fatalf("restore current source observation after capacity fixture: %v", err)
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=$2 WHERE source_object_id=$1::uuid`, fixture.SourceObjectID, modifiedAt); err != nil {
+		t.Fatal(err)
 	}
 	revisionsBefore, err := sourceInputMaterializerRevisionCount(ctx, pool, fixture.SourceAssetID)
 	if err != nil {
@@ -367,19 +368,9 @@ func TestSourceInputMaterializerReacquireRejectsChangedBytesPostgreSQL(t *testin
 			if err != nil {
 				t.Fatalf("Cache(reacquire base) = %+v, %v", published, err)
 			}
-			var policyID, policyDigest string
-			var policyGeneration int64
-			if err := pool.QueryRow(ctx, `
-				SELECT selection_policy_id::text, selection_generation, selection_digest
-				FROM carlina.source_materializations WHERE materialization_id=$1::uuid`, materializationID).Scan(
-				&policyID, &policyGeneration, &policyDigest,
-			); err != nil {
-				t.Fatal(err)
-			}
 			revisionRequest := SourceInputRequest{
 				SourceCacheRequest: request, RevisionID: published.RevisionID,
-				SHA256: published.SHA256, SelectionPolicyID: policyID,
-				SelectionGeneration: policyGeneration, SelectionDigest: policyDigest,
+				SHA256: published.SHA256,
 			}
 			producer, err := enqueueSourceInputMaterializerJob(t, ctx, pool, jobRepository,
 				"reacquire-"+suffix, "source.input", "source-input-reacquire-"+suffix)
@@ -480,25 +471,11 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.source_materializations (
-			materialization_id, source_object_id, asset_id, library_id, requested_by,
-			materialization_job_id, source_etag, source_byte_length, source_media_type,
-			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest, source_version
+			materialization_id, source_object_id, source_binding_id, asset_id, library_id, materialization_job_id, source_version
 		)
-		SELECT $1::uuid, object.source_object_id, $2::uuid, $3::uuid, $4::uuid,
-			$5::uuid, object.etag, object.content_length, object.media_type,
-			object.name, object.modified_at, binding.source_binding_id,
-			binding.active_policy_id, binding.selection_generation, policy.definition_digest, object.version
-		FROM carlina.source_objects AS object
-		JOIN carlina.source_bindings AS binding
-		  ON binding.source_binding_id=object.source_binding_id
-		 AND binding.library_id=object.library_id
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id=binding.active_policy_id
-		 AND policy.source_binding_id=binding.source_binding_id
-		WHERE object.source_object_id=$6::uuid`,
-		materializationID, fixture.SourceAssetID, fixture.LibraryID, fixture.SourceOwnerID,
-		queued.Job.ID, fixture.SourceObjectID); err != nil {
+		SELECT $1::uuid, source_object_id, source_binding_id, $3::uuid, $4::uuid, $5::uuid, version
+		FROM carlina.source_objects WHERE source_object_id = $2::uuid
+	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID, queued.Job.ID); err != nil {
 		t.Fatalf("insert requested source materialization fixture: %v", err)
 	}
 	claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, queued.Job.ID,
@@ -510,9 +487,9 @@ func enqueueSourceInputMaterializerRequest(t *testing.T, ctx context.Context, po
 	if err := pool.QueryRow(ctx, `
 		SELECT materialization.materialization_id::text, materialization.source_object_id::text,
 			materialization.asset_id::text, materialization.library_id::text, store.backend_key,
-			materialization.source_version, materialization.source_byte_length,
-			materialization.source_media_type, materialization.source_name
+			materialization.source_version, object.content_length, object.media_type, object.name
 		FROM carlina.source_materializations AS materialization
+		JOIN carlina.source_objects AS object ON object.source_object_id=materialization.source_object_id
 		JOIN carlina.libraries AS library ON library.library_id=materialization.library_id
 		JOIN carlina.stores AS store ON store.store_id=library.preview_store_id
 		WHERE materialization.materialization_id=$1::uuid`, materializationID).Scan(

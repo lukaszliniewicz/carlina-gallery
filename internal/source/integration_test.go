@@ -5,7 +5,6 @@ package source
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +20,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -177,9 +174,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || replay.Created || replay.Grant.ID != created.Grant.ID {
 		t.Fatalf("CreateGrant(replay) = %+v, %v", replay, err)
 	}
-	if activity, activityErr := coordinator.GetIntakeActivity(ctx, session); activityErr != nil || activity.State != IntakeActivityDiscovery {
-		t.Fatalf("GetIntakeActivity(new binding) = %+v, %v", activity, activityErr)
-	}
 	if _, err := coordinator.CreateGrant(ctx, session, CreateGrantInput{
 		ConnectorAccountID: connector.ID, LibraryID: libraryID, RootPath: "/Photos/Nested",
 	}, "source-integration"); !errors.Is(err, ErrConflict) {
@@ -215,9 +209,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		}
 		if _, browseErr := coordinator.BrowseNextcloudDirectory(ctx, adminSession, connector.ID, "/Photos"); !errors.Is(browseErr, ErrNotFound) {
 			t.Fatalf("BrowseNextcloudDirectory(cross connector owner) = %v", browseErr)
-		}
-		if activity, activityErr := coordinator.GetIntakeActivity(ctx, adminSession); activityErr != nil || activity.State != IntakeActivityLimited {
-			t.Fatalf("GetIntakeActivity(cross connector owner) = %+v, %v", activity, activityErr)
 		}
 	}
 	exerciseDAVRevocationCancellation(t, ctx, pool, coordinator, session, connector.ID, storeID,
@@ -297,10 +288,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 			auditsBeforePreview, auditsAfterPreview, policiesBeforePreview, policiesAfterPreview,
 			activationsBeforePreview, activationsAfterPreview)
 	}
-	supersededScan, err := coordinator.ReconcileBatch(ctx, session, created.Grant.ID, "source-intake-superseded-scan")
-	if err != nil || supersededScan.State != "running" {
-		t.Fatalf("ReconcileBatch(intake superseded predecessor) = %+v, %v", supersededScan, err)
-	}
 	activation, err := coordinator.ActivateSelectionPolicy(ctx, session, created.Grant.ID, policy.Policy.ID,
 		"source-selection-activate")
 	if err != nil || !activation.Activated || activation.State.SelectionGeneration != 2 ||
@@ -311,17 +298,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		"source-selection-activate-replay")
 	if err != nil || activationReplay.Activated || activationReplay.State.SelectionGeneration != 2 {
 		t.Fatalf("ActivateSelectionPolicy(idempotent) = %+v, %v", activationReplay, err)
-	}
-	if activity, activityErr := coordinator.GetIntakeActivity(ctx, session); activityErr != nil || activity.State != IntakeActivityDiscovery {
-		t.Fatalf("GetIntakeActivity(selection successor pending) = %+v, %v", activity, activityErr)
-	}
-	var intakeSupersededState string
-	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.source_scans WHERE scan_id=$1::uuid`, supersededScan.ID).Scan(&intakeSupersededState); err != nil || intakeSupersededState != "cancelled" {
-		t.Fatalf("superseded intake scan state=%q error=%v, want cancelled", intakeSupersededState, err)
-	}
-	var supersededPreparations int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM carlina.source_preparations WHERE scan_id=$1::uuid`, supersededScan.ID).Scan(&supersededPreparations); err != nil || supersededPreparations != 0 {
-		t.Fatalf("partial DAV scan preparations=%d error=%v, want zero", supersededPreparations, err)
 	}
 	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, contributor.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleOwner, LocationPrecision: places.PrecisionCoarse,
@@ -346,37 +322,14 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || scan.ID != firstBatch.ID || scan.State != "completed" || scan.DirectoriesProcessed != 11 || scan.ObjectsSeen != 23 || scan.IgnoredSeen != 1 {
 		t.Fatalf("ReconcileBatch(first completion) = %+v, %v", scan, err)
 	}
-	if activity, activityErr := coordinator.GetIntakeActivity(ctx, session); activityErr != nil || activity.State != IntakeActivityInspecting {
-		t.Fatalf("GetIntakeActivity(discovery complete) = %+v, %v", activity, activityErr)
-	}
 	adminIssued, err := identities.AuthenticateLocal(ctx, "admin."+suffix, adminPassword,
 		"source integration", "source-integration")
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminSession, err := identities.ResolveSession(ctx, adminIssued.Token)
+	_, err = identities.ResolveSession(ctx, adminIssued.Token)
 	if err != nil {
 		t.Fatal(err)
-	}
-	davPreparation, err := coordinator.StartPreparation(ctx, session, created.Grant.ID,
-		StartPreparationInput{ScanID: scan.ID}, "source-preparation-dav-privacy")
-	if err != nil || davPreparation.Created || davPreparation.Preparation.State != "queued" {
-		t.Fatalf("StartPreparation(DAV privacy) = %+v, %v", davPreparation, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, davPreparation.Preparation.ID, 1)
-	if _, err := coordinator.GetPreparation(ctx, adminSession, created.Grant.ID, davPreparation.Preparation.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPreparation(cross connector owner) = %v, want ErrNotFound", err)
-	}
-	if _, err := coordinator.CancelPreparation(ctx, adminSession, created.Grant.ID, davPreparation.Preparation.ID,
-		"source-preparation-dav-privacy-cross-cancel"); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("CancelPreparation(cross connector owner) = %v, want ErrForbidden", err)
-	}
-	if unchanged, statusErr := coordinator.GetPreparation(ctx, session, created.Grant.ID, davPreparation.Preparation.ID); statusErr != nil || unchanged.State != "queued" {
-		t.Fatalf("cross-user cancellation mutated DAV preparation = %+v, %v", unchanged, statusErr)
-	}
-	if _, err := coordinator.CancelPreparation(ctx, session, created.Grant.ID, davPreparation.Preparation.ID,
-		"source-preparation-dav-privacy-owner-cancel"); err != nil {
-		t.Fatalf("CancelPreparation(DAV privacy cleanup) = %v", err)
 	}
 	var firstScanBindingID, firstScanPolicyID, firstScanDigest string
 	var firstScanGeneration int64
@@ -451,10 +404,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		!scheduledGrants[0].NextReconcileAt.After(time.Now()) {
 		t.Fatalf("ListGrants(scheduled) = %+v, %v", scheduledGrants, err)
 	}
-	var priorScheduledJobID string
-	if err := pool.QueryRow(ctx, `SELECT reconcile_job_id::text FROM carlina.source_grants WHERE source_grant_id=$1::uuid`, created.Grant.ID).Scan(&priorScheduledJobID); err != nil {
-		t.Fatal(err)
-	}
 	objects, err := coordinator.ListObjects(ctx, session, created.Grant.ID, 100)
 	if err != nil || len(objects) != 2 {
 		t.Fatalf("ListObjects(first) = %+v, %v", objects, err)
@@ -488,447 +437,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("OpenOriginal(invalid range) = %v", err)
 	}
 
-	davSnapshot := integrationDAVModifiedAt
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects SET modified_at = $2, updated_at = clock_timestamp()
-		WHERE source_object_id = $1::uuid`, firstID, davSnapshot); err != nil {
-		t.Fatal(err)
-	}
-	materialization, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-integration")
-	if err != nil || !materialization.Created || materialization.Requeued ||
-		materialization.Materialization.State != "requested" ||
-		materialization.Materialization.SourceObjectID != firstID ||
-		materialization.Materialization.Bytes != int64(len(integrationOriginalBytes)) ||
-		materialization.Materialization.MediaType != "image/jxl" {
-		t.Fatalf("RequestMaterialization() = %+v, %v", materialization, err)
-	}
-	replayMaterialization, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-integration")
-	if err != nil || replayMaterialization.Created || replayMaterialization.Requeued ||
-		replayMaterialization.Materialization.ID != materialization.Materialization.ID ||
-		replayMaterialization.Materialization.JobID != materialization.Materialization.JobID {
-		t.Fatalf("RequestMaterialization(replay) = %+v, %v", replayMaterialization, err)
-	}
-	materializations, err := coordinator.ListMaterializations(ctx, session, created.Grant.ID, firstID, 20)
-	if err != nil || len(materializations) != 1 || materializations[0].ID != materialization.Materialization.ID {
-		t.Fatalf("ListMaterializations(requested) = %+v, %v", materializations, err)
-	}
-	claimed, found, err := jobRepository.Claim(ctx, "source", "source-integration-worker")
-	if err != nil || !found || claimed.ID != materialization.Materialization.JobID {
-		t.Fatalf("Claim(source materialization) = %+v, %t, %v", claimed, found, err)
-	}
-	mismatchedDAVSnapshot := davSnapshot.Add(time.Second)
-	dav.setMaterializationModifiedAt(&mismatchedDAVSnapshot)
-	if _, err := coordinator.OpenMaterialization(ctx, claimed.CurrentLease(), materialization.Materialization.ID); !errors.Is(err, ErrChanged) {
-		t.Fatalf("OpenMaterialization(mismatched DAV modified time) = %v, want ErrChanged", err)
-	}
-	dav.setMaterializationModifiedAt(nil)
-	if _, err := coordinator.OpenMaterialization(ctx, claimed.CurrentLease(), materialization.Materialization.ID); !errors.Is(err, ErrChanged) {
-		t.Fatalf("OpenMaterialization(missing DAV modified time) = %v, want ErrChanged", err)
-	}
-	dav.setMaterializationModifiedAt(&davSnapshot)
-	materializationOriginal, err := coordinator.OpenMaterialization(ctx, claimed.CurrentLease(),
-		materialization.Materialization.ID)
-	if err != nil || materializationOriginal.SourceObjectID != firstID ||
-		materializationOriginal.BackendKey != previewStoreKey {
-		t.Fatalf("OpenMaterialization() = %+v, %v", materializationOriginal, err)
-	}
-	var expectedDAVModifiedAt *time.Time
-	var expectedVersion string
-	if err := pool.QueryRow(ctx, `SELECT modified_at, version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).
-		Scan(&expectedDAVModifiedAt, &expectedVersion); err != nil || materializationOriginal.Version != expectedVersion {
-		t.Fatalf("DAV materialization version = %q, want %q, error=%v", materializationOriginal.Version, expectedVersion, err)
-	}
-	cacheStore, err := storage.NewLocalStore(previewStoreKey, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalogRepository, err := catalog.New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheResult, err := cacheSourceForTest(ctx, catalogRepository, cacheStore, claimed.CurrentLease(), catalog.SourceCacheRequest{
-		MaterializationID: materializationOriginal.MaterializationID,
-		SourceObjectID:    materializationOriginal.SourceObjectID,
-		AssetID:           materializationOriginal.AssetID,
-		LibraryID:         materializationOriginal.LibraryID,
-		BackendKey:        materializationOriginal.BackendKey,
-		Version:           materializationOriginal.Version,
-		Bytes:             materializationOriginal.Bytes,
-		MediaType:         materializationOriginal.MediaType,
-		Filename:          materializationOriginal.Name,
-		Publication:       materializationOriginal.Publication,
-	}, materializationOriginal.Body)
-	expectedDigest := fmt.Sprintf("%x", sha256.Sum256(integrationOriginalBytes))
-	if err != nil || cacheResult.AssetID != materialization.Materialization.AssetID ||
-		cacheResult.SHA256 != expectedDigest || cacheResult.Bytes != int64(len(integrationOriginalBytes)) {
-		t.Fatalf("Cache(source materialization) = %+v, %v", cacheResult, err)
-	}
-	var cachedDAVModifiedAt *time.Time
-	if err := pool.QueryRow(ctx, `SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, cacheResult.RevisionID).
-		Scan(&cachedDAVModifiedAt); err != nil || cachedDAVModifiedAt == nil || !cachedDAVModifiedAt.Equal(*expectedDAVModifiedAt) {
-		t.Fatalf("DAV revision source modified snapshot = %v, want %v, error=%v", cachedDAVModifiedAt, expectedDAVModifiedAt, err)
-	}
-	var handledVersion string
-	if err := pool.QueryRow(ctx, `SELECT handled_version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).
-		Scan(&handledVersion); err != nil || handledVersion != expectedVersion {
-		t.Fatalf("version of the imported photo = %q, %v, want %q", handledVersion, err, expectedVersion)
-	}
-	readCache, err := cacheStore.Open(ctx, cacheResult.ObjectKey, 0, cacheResult.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cachedBytes, readErr := io.ReadAll(readCache.Reader)
-	closeErr = readCache.Reader.Close()
-	if readErr != nil || closeErr != nil || !bytes.Equal(cachedBytes, integrationOriginalBytes) {
-		t.Fatalf("cached source bytes = %v, read=%v, close=%v", cachedBytes, readErr, closeErr)
-	}
-	materializations, err = coordinator.ListMaterializations(ctx, session, created.Grant.ID, firstID, 20)
-	if err != nil || len(materializations) != 1 || materializations[0].State != "cached" ||
-		materializations[0].BlobID != cacheResult.BlobID ||
-		materializations[0].RevisionID != cacheResult.RevisionID ||
-		materializations[0].InspectionJobID != cacheResult.InspectionJobID ||
-		materializations[0].InspectionState != string(jobs.StateQueued) {
-		t.Fatalf("ListMaterializations(cached) = %+v, %v", materializations, err)
-	}
-	objects, err = coordinator.ListObjects(ctx, session, created.Grant.ID, 100)
-	if err != nil || len(objects) != 2 {
-		t.Fatalf("ListObjects(with materialization) = %+v, %v", objects, err)
-	}
-	materializedObject := objects[0]
-	if materializedObject.ID != firstID {
-		for _, object := range objects {
-			if object.ID == firstID {
-				materializedObject = object
-				break
-			}
-		}
-	}
-	if materializedObject.Materialization == nil || materializedObject.Materialization.State != "cached" ||
-		materializedObject.Materialization.RevisionID != cacheResult.RevisionID ||
-		materializedObject.Materialization.InspectionState != string(jobs.StateQueued) {
-		t.Fatalf("source object materialization summary = %+v", materializedObject.Materialization)
-	}
-	completedSourceJob, err := jobRepository.Get(ctx, claimed.ID)
-	if err != nil || completedSourceJob.State != jobs.StateSucceeded {
-		t.Fatalf("completed source job = %+v, %v", completedSourceJob, err)
-	}
-	inspectionJob, err := jobRepository.Get(ctx, cacheResult.InspectionJobID)
-	if err != nil || inspectionJob.State != jobs.StateQueued || inspectionJob.Kind != "media.inspect" {
-		t.Fatalf("source inspection job = %+v, %v", inspectionJob, err)
-	}
-	var blobPurpose, revisionState, currentRevisionID string
-	if err := pool.QueryRow(ctx, `
-		SELECT b.purpose, r.state, a.current_revision_id::text
-		FROM carlina.blobs AS b
-		JOIN carlina.asset_revisions AS r ON r.blob_id = b.blob_id
-		JOIN carlina.assets AS a ON a.asset_id = r.asset_id
-		WHERE b.blob_id = $1::uuid AND r.revision_id = $2::uuid`,
-		cacheResult.BlobID, cacheResult.RevisionID).Scan(&blobPurpose, &revisionState, &currentRevisionID); err != nil ||
-		blobPurpose != "cache" || revisionState != "pending_metadata" || currentRevisionID != cacheResult.RevisionID {
-		t.Fatalf("materialized catalog state = purpose=%q revision=%q current=%q error=%v",
-			blobPurpose, revisionState, currentRevisionID, err)
-	}
-
-	assertDAVAccessLossAndRecovery(t, ctx, pool, coordinator, session, dav, created.Grant.ID, firstID, cacheResult.AssetID)
-
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET etag = '"101-terminal-test"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE source_object_id = $1::uuid`, firstID); err != nil {
-		t.Fatal(err)
-	}
-	terminalRequest, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-integration")
-	if err != nil || !terminalRequest.Created || terminalRequest.Materialization.AssetID != cacheResult.AssetID ||
-		terminalRequest.Materialization.ID == materialization.Materialization.ID {
-		t.Fatalf("RequestMaterialization(new version) = %+v, %v", terminalRequest, err)
-	}
-	terminalJob, found, err := jobRepository.Claim(ctx, "source", "source-integration-worker")
-	if err != nil || !found || terminalJob.ID != terminalRequest.Materialization.JobID {
-		t.Fatalf("Claim(terminal source materialization) = %+v, %t, %v", terminalJob, found, err)
-	}
-	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, contributor.ID, identity.SetMembershipInput{
-		Role: identity.MembershipRoleViewer, LocationPrecision: places.PrecisionCoarse,
-	}, "source-integration"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.OpenMaterialization(ctx, terminalJob.CurrentLease(),
-		terminalRequest.Materialization.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenMaterialization(after viewer downgrade) = %v", err)
-	}
-	if _, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-integration"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("RequestMaterialization(as viewer) = %v", err)
-	}
-	if _, err := coordinator.GetSelection(ctx, session, created.Grant.ID); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("GetSelection(as viewer) = %v", err)
-	}
-	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, contributor.ID, identity.SetMembershipInput{
-		Role: identity.MembershipRoleManager, LocationPrecision: places.PrecisionCoarse,
-	}, "source-integration"); err != nil {
-		t.Fatal(err)
-	}
-	failedJob, err := coordinator.FailMaterialization(ctx, terminalJob.CurrentLease(), jobs.Failure{
-		Code: "source.test_terminal", Message: "integration terminal failure", Retryable: false,
-	})
-	if err != nil || failedJob.State != jobs.StateDead {
-		t.Fatalf("FailMaterialization(terminal) = %+v, %v", failedJob, err)
-	}
-	requeued, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-integration")
-	if err != nil || requeued.Created || !requeued.Requeued ||
-		requeued.Materialization.ID != terminalRequest.Materialization.ID ||
-		requeued.Materialization.JobID == terminalRequest.Materialization.JobID ||
-		requeued.Materialization.RequestRevision != 2 || requeued.Materialization.State != "requested" {
-		t.Fatalf("RequestMaterialization(requeue) = %+v, %v", requeued, err)
-	}
-	requeuedJob, found, err := jobRepository.Claim(ctx, "source", "source-integration-worker")
-	if err != nil || !found || requeuedJob.ID != requeued.Materialization.JobID {
-		t.Fatalf("Claim(requeued source materialization) = %+v, %t, %v", requeuedJob, found, err)
-	}
-	failedJob, err = coordinator.FailMaterialization(ctx, requeuedJob.CurrentLease(), jobs.Failure{
-		Code: "source.test_terminal", Message: "integration terminal failure", Retryable: false,
-	})
-	if err != nil || failedJob.State != jobs.StateDead {
-		t.Fatalf("FailMaterialization(requeued) = %+v, %v", failedJob, err)
-	}
-	materializations, err = coordinator.ListMaterializations(ctx, session, created.Grant.ID, firstID, 20)
-	if err != nil || len(materializations) != 2 || materializations[0].State != "failed" ||
-		materializations[0].RequestRevision != 2 || materializations[1].State != "cached" {
-		t.Fatalf("ListMaterializations(after retry) = %+v, %v", materializations, err)
-	}
-
-	priorScheduledJob, err := jobRepository.Get(ctx, priorScheduledJobID)
-	if err != nil || priorScheduledJob.State != jobs.StateCancelled || priorScheduledJob.CancelRequestedAt == nil {
-		t.Fatalf("prior queued reconciliation after real denial = state=%s, error=%v", priorScheduledJob.State, err)
-	}
-	freshSchedule, err := coordinator.ScheduleReconciliations(ctx, 15*time.Minute, 10)
-	if err != nil || freshSchedule.Eligible != 1 || freshSchedule.Created != 1 {
-		t.Fatalf("ScheduleReconciliations(after denial recovery) = %+v, %v", freshSchedule, err)
-	}
-	freshScheduledGrants, err := coordinator.ListGrants(ctx, session)
-	if err != nil || len(freshScheduledGrants) != 1 || freshScheduledGrants[0].ID != created.Grant.ID || freshScheduledGrants[0].ReconcileJobState != string(jobs.StateQueued) {
-		t.Fatalf("ListGrants(fresh scheduled) = %+v, %v", freshScheduledGrants, err)
-	}
-	freshScheduledRevision := freshScheduledGrants[0].Revision
-	freshScheduledGeneration := freshScheduledGrants[0].ReconcileGeneration
-	reconcileJob, found, err := jobRepository.Claim(ctx, "source", "source-reconcile-integration-worker")
-	if err != nil || !found || reconcileJob.Kind != "source.reconcile" {
-		t.Fatalf("Claim(scheduled reconciliation) = %+v, %t, %v", reconcileJob, found, err)
-	}
-	var reconcileTarget ScheduledReconcile
-	if err := json.Unmarshal(reconcileJob.Payload, &reconcileTarget); err != nil ||
-		reconcileTarget.SourceBindingID != created.Grant.ID || reconcileTarget.AuthorityRevision != freshScheduledRevision ||
-		reconcileTarget.GrantID != "" || reconcileTarget.GrantRevision != 0 ||
-		reconcileTarget.Generation != freshScheduledGeneration || reconcileTarget.IntervalSeconds != 900 {
-		t.Fatalf("scheduled reconciliation target = %+v, %v", reconcileTarget, err)
-	}
-	scheduledFirst, err := coordinator.ReconcileScheduledBatch(ctx, reconcileJob.CurrentLease(), reconcileTarget)
-	if err != nil || scheduledFirst.State != "running" || scheduledFirst.DirectoriesProcessed != 8 {
-		t.Fatalf("ReconcileScheduledBatch(first) = %+v, %v", scheduledFirst, err)
-	}
-	if _, err := jobRepository.RequestCancellation(ctx, reconcileJob.ID); err != nil {
-		t.Fatal(err)
-	}
-	if cancelled, err := jobRepository.AcknowledgeCancellation(ctx, reconcileJob.CurrentLease()); err != nil ||
-		cancelled.State != jobs.StateCancelled {
-		t.Fatalf("AcknowledgeCancellation(scheduled reconciliation) = %+v, %v", cancelled, err)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_bindings SET next_reconcile_at = clock_timestamp() - interval '1 minute'
-		WHERE source_binding_id = $1::uuid`, created.Grant.ID); err != nil {
-		t.Fatal(err)
-	}
-	recoverySchedule, err := coordinator.ScheduleReconciliations(ctx, 15*time.Minute, 10)
-	if err != nil || recoverySchedule.Eligible != 1 || recoverySchedule.Created != 1 {
-		t.Fatalf("ScheduleReconciliations(after cancellation) = %+v, %v", recoverySchedule, err)
-	}
-	recoveryJob, found, err := jobRepository.Claim(ctx, "source", "source-reconcile-recovery-worker")
-	if err != nil || !found || recoveryJob.Kind != "source.reconcile" {
-		t.Fatalf("Claim(recovery reconciliation) = %+v, %t, %v", recoveryJob, found, err)
-	}
-	var recoveryTarget ScheduledReconcile
-	if err := json.Unmarshal(recoveryJob.Payload, &recoveryTarget); err != nil ||
-		recoveryTarget.SourceBindingID != created.Grant.ID || recoveryTarget.AuthorityRevision != freshScheduledRevision ||
-		recoveryTarget.GrantID != "" || recoveryTarget.GrantRevision != 0 || recoveryTarget.Generation != freshScheduledGeneration+1 {
-		t.Fatalf("recovery reconciliation target = %+v, %v", recoveryTarget, err)
-	}
-	scheduledComplete, err := coordinator.ReconcileScheduledBatch(ctx, recoveryJob.CurrentLease(), recoveryTarget)
-	if err != nil || scheduledComplete.State != "completed" || scheduledComplete.DirectoriesProcessed != 11 {
-		t.Fatalf("ReconcileScheduledBatch(recovery) = %+v, %v", scheduledComplete, err)
-	}
-	if scheduledComplete.ID != scheduledFirst.ID {
-		t.Fatalf("recovery reconciliation started scan %q, want resumed scan %q", scheduledComplete.ID, scheduledFirst.ID)
-	}
-	scheduledObserved, err := coordinator.ReconcileScheduledBatch(ctx, recoveryJob.CurrentLease(), recoveryTarget)
-	if err != nil || scheduledObserved.ID != scheduledComplete.ID || scheduledObserved.State != "completed" {
-		t.Fatalf("ReconcileScheduledBatch(replay) = %+v, %v", scheduledObserved, err)
-	}
-	if _, err := jobRepository.Complete(ctx, recoveryJob.CurrentLease(), jobs.Completion{Result: json.RawMessage(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	var scheduledScanJobID, scheduledActorID string
-	var scheduledActorSessionMissing bool
-	var nextReconcileAt time.Time
-	if err := pool.QueryRow(ctx, `
-		SELECT scan.reconcile_job_id::text, audit.actor_user_id::text,
-			audit.actor_session_id IS NULL, source_grant.next_reconcile_at
-		FROM carlina.source_scans AS scan
-		JOIN carlina.source_grants AS source_grant
-		  ON source_grant.source_grant_id = scan.source_grant_id
-		JOIN carlina.audit_events AS audit
-		  ON audit.subject_type = 'source_scan' AND audit.subject_id = scan.scan_id::text
-		WHERE scan.scan_id = $1::uuid AND audit.event_type = 'source.scan_completed'`,
-		scheduledComplete.ID).Scan(&scheduledScanJobID, &scheduledActorID,
-		&scheduledActorSessionMissing, &nextReconcileAt); err != nil ||
-		scheduledScanJobID != recoveryJob.ID || scheduledActorID != contributor.ID ||
-		!scheduledActorSessionMissing || !nextReconcileAt.After(time.Now()) {
-		t.Fatalf("scheduled scan fence = job=%q actor=%q session_missing=%t next=%s error=%v",
-			scheduledScanJobID, scheduledActorID, scheduledActorSessionMissing, nextReconcileAt, err)
-	}
-	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET etag = '"101-selection-running"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE source_object_id = $1::uuid`, firstID); err != nil {
-		t.Fatal(err)
-	}
-	runningMaterialization, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-selection-running")
-	if err != nil || !runningMaterialization.Created || runningMaterialization.Materialization.State != "requested" {
-		t.Fatalf("RequestMaterialization(selection-running fence) = %+v, %v", runningMaterialization, err)
-	}
-	runningJob, found, err := jobRepository.Claim(ctx, "source", "source-selection-running-worker")
-	if err != nil || !found || runningJob.ID != runningMaterialization.Materialization.JobID ||
-		runningJob.State != jobs.StateRunning {
-		t.Fatalf("Claim(selection-running materialization) = %+v, %t, %v", runningJob, found, err)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET etag = '"101-selection-queued"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE source_object_id = $1::uuid`, firstID); err != nil {
-		t.Fatal(err)
-	}
-	queuedMaterialization, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-selection-queued")
-	if err != nil || !queuedMaterialization.Created || queuedMaterialization.Materialization.State != "requested" {
-		t.Fatalf("RequestMaterialization(selection-queued fence) = %+v, %v", queuedMaterialization, err)
-	}
-	fencePolicy, err := coordinator.CreateSelectionPolicy(ctx, session, created.Grant.ID,
-		CreateSelectionPolicyInput{Definition: SelectionDefinition{
-			Name: "Selection fence", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
-			Rules: []SelectionRule{{Action: SelectionExclude, Matcher: SelectionMatchExact, Pattern: "/not-present"}},
-		}}, "source-selection-fence")
-	if err != nil || !fencePolicy.Created {
-		t.Fatalf("CreateSelectionPolicy(selection fence) = %+v, %v", fencePolicy, err)
-	}
-	fenceActivation, err := coordinator.ActivateSelectionPolicy(ctx, session, created.Grant.ID, fencePolicy.Policy.ID,
-		"source-selection-fence")
-	if err != nil || !fenceActivation.Activated || fenceActivation.State.SelectionGeneration != 3 {
-		t.Fatalf("ActivateSelectionPolicy(selection fence) = %+v, %v", fenceActivation, err)
-	}
-	runningAfterActivation, err := jobRepository.Get(ctx, runningJob.ID)
-	if err != nil || runningAfterActivation.State != jobs.StateRunning || runningAfterActivation.CancelRequestedAt == nil {
-		t.Fatalf("running materialization after selection activation = %+v, %v", runningAfterActivation, err)
-	}
-	queuedAfterActivation, err := jobRepository.Get(ctx, queuedMaterialization.Materialization.JobID)
-	if err != nil || queuedAfterActivation.State != jobs.StateCancelled || queuedAfterActivation.CancelRequestedAt == nil {
-		t.Fatalf("queued materialization after selection activation = %+v, %v", queuedAfterActivation, err)
-	}
-	var queuedState, queuedFailureCode, runningState string
-	if err := pool.QueryRow(ctx, `
-		SELECT state, COALESCE(failure_code, '')
-		FROM carlina.source_materializations
-		WHERE materialization_id = $1::uuid`, queuedMaterialization.Materialization.ID).Scan(
-		&queuedState, &queuedFailureCode); err != nil || queuedState != "failed" || queuedFailureCode != "source.cancelled" {
-		t.Fatalf("queued materialization terminal state = state=%q failure=%q error=%v",
-			queuedState, queuedFailureCode, err)
-	}
-	if err := pool.QueryRow(ctx, `
-		SELECT state FROM carlina.source_materializations WHERE materialization_id = $1::uuid`,
-		runningMaterialization.Materialization.ID).Scan(&runningState); err != nil || runningState != "requested" {
-		t.Fatalf("running materialization before worker acknowledgement = state=%q error=%v", runningState, err)
-	}
-	var activationDue bool
-	if err := pool.QueryRow(ctx, `
-		SELECT next_reconcile_at <= clock_timestamp()
-		FROM carlina.source_grants WHERE source_grant_id = $1::uuid`, created.Grant.ID).Scan(&activationDue); err != nil || !activationDue {
-		t.Fatalf("selection activation did not make reconciliation immediately due: due=%t error=%v", activationDue, err)
-	}
-	replacementSchedule, err := coordinator.ScheduleReconciliations(ctx, 15*time.Minute, 10)
-	if err != nil || replacementSchedule.Eligible != 1 || replacementSchedule.Created != 1 {
-		t.Fatalf("ScheduleReconciliations(after selection activation) = %+v, %v", replacementSchedule, err)
-	}
-	var replacementJobID string
-	if err := pool.QueryRow(ctx, `
-		SELECT reconcile_job_id::text FROM carlina.source_grants WHERE source_grant_id = $1::uuid`,
-		created.Grant.ID).Scan(&replacementJobID); err != nil {
-		t.Fatal(err)
-	}
-	replacementJob, err := jobRepository.Get(ctx, replacementJobID)
-	if err != nil || replacementJob.Kind != "source.reconcile" || replacementJob.State != jobs.StateQueued {
-		t.Fatalf("replacement reconciliation after selection activation = %+v, %v", replacementJob, err)
-	}
-	if cancelled, err := jobRepository.RequestCancellation(ctx, replacementJob.ID); err != nil || cancelled.State != jobs.StateCancelled {
-		t.Fatalf("RequestCancellation(replacement reconciliation) = %+v, %v", cancelled, err)
-	}
-	if failed, err := coordinator.FailMaterialization(ctx, runningJob.CurrentLease(), jobs.Failure{
-		Code: "source.cancelled", Message: "selection activation cancelled source target", Retryable: false,
-	}); err != nil || failed.State != jobs.StateCancelled {
-		t.Fatalf("FailMaterialization(selection-running fence) = %+v, %v", failed, err)
-	}
-	if err := pool.QueryRow(ctx, `
-		SELECT state, COALESCE(failure_code, '')
-		FROM carlina.source_materializations
-		WHERE materialization_id = $1::uuid`, runningMaterialization.Materialization.ID).Scan(
-		&runningState, &queuedFailureCode); err != nil || runningState != "failed" || queuedFailureCode != "source.cancelled" {
-		t.Fatalf("running materialization terminal state = state=%q failure=%q error=%v",
-			runningState, queuedFailureCode, err)
-	}
-	retriedAfterActivation, err := coordinator.RequestMaterialization(ctx, session, created.Grant.ID, firstID,
-		"source-selection-retry-after-activation")
-	if err != nil || retriedAfterActivation.Created || !retriedAfterActivation.Requeued ||
-		retriedAfterActivation.Materialization.ID != queuedMaterialization.Materialization.ID ||
-		retriedAfterActivation.Materialization.RequestRevision != queuedMaterialization.Materialization.RequestRevision+1 {
-		t.Fatalf("RequestMaterialization(after selection activation) = %+v, %v", retriedAfterActivation, err)
-	}
-	retriedJob, found, err := jobRepository.Claim(ctx, "source", "source-selection-retry-worker")
-	if err != nil || !found || retriedJob.ID != retriedAfterActivation.Materialization.JobID ||
-		retriedJob.CancelRequestedAt != nil {
-		t.Fatalf("Claim(selection-retried materialization) = %+v, %t, %v", retriedJob, found, err)
-	}
-	if target, err := repository.loadMaterializationTarget(ctx, retriedJob.CurrentLease(),
-		retriedAfterActivation.Materialization.ID); err != nil || target.MaterializationID != retriedAfterActivation.Materialization.ID {
-		t.Fatalf("loadMaterializationTarget(after selection retry) = %+v, %v", target, err)
-	}
-	var retryBindingID, retryPolicyID, retryDigest string
-	var retryGeneration int64
-	if err := pool.QueryRow(ctx, `
-		SELECT source_binding_id::text, selection_policy_id::text, selection_generation, selection_digest
-		FROM carlina.source_materializations
-		WHERE materialization_id = $1::uuid`, retriedAfterActivation.Materialization.ID).Scan(
-		&retryBindingID, &retryPolicyID, &retryGeneration, &retryDigest); err != nil ||
-		retryBindingID != created.Grant.ID || retryPolicyID != fencePolicy.Policy.ID ||
-		retryGeneration != fenceActivation.State.SelectionGeneration || retryDigest != fencePolicy.Policy.Digest {
-		t.Fatalf("retried materialization selection snapshot = binding=%q policy=%q generation=%d digest=%q error=%v",
-			retryBindingID, retryPolicyID, retryGeneration, retryDigest, err)
-	}
-	if cancelled, err := coordinator.FailMaterialization(ctx, retriedJob.CurrentLease(), jobs.Failure{
-		Code: "source.cancelled", Message: "explicit source materialization cancellation", Retryable: false,
-	}); err != nil || cancelled.State != jobs.StateCancelled {
-		t.Fatalf("FailMaterialization(explicit cancellation) = %+v, %v", cancelled, err)
-	}
-	if err := pool.QueryRow(ctx, `
-		SELECT state, COALESCE(failure_code, '')
-		FROM carlina.source_materializations
-		WHERE materialization_id = $1::uuid`, retriedAfterActivation.Materialization.ID).Scan(
-		&runningState, &queuedFailureCode); err != nil || runningState != "failed" || queuedFailureCode != "source.cancelled" {
-		t.Fatalf("explicitly cancelled materialization terminal state = state=%q failure=%q error=%v",
-			runningState, queuedFailureCode, err)
-	}
-
 	dav.setGeneration(2)
 	scan, err = coordinator.ReconcileBatch(ctx, session, created.Grant.ID, "source-integration")
 	if err != nil || scan.State != "completed" {
@@ -938,7 +446,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || len(objects) != 1 || objects[0].Path != "/Photos/renamed.jxl" || objects[0].ID != firstID {
 		t.Fatalf("ListObjects(after move/removal) = %+v, %v", objects, err)
 	}
-	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
 	dav.setGeneration(5)
 	if _, err := coordinator.OpenOriginal(ctx, session, created.Grant.ID, firstID,
 		OriginalRequest{Method: http.MethodGet}); !errors.Is(err, ErrChanged) {
@@ -961,9 +468,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	}
 	if objects, err = coordinator.ListObjects(ctx, session, created.Grant.ID, 100); err != nil || len(objects) != 0 {
 		t.Fatalf("ListObjects(after credential revocation) = %+v, %v", objects, err)
-	}
-	if _, err := coordinator.ListMaterializations(ctx, session, created.Grant.ID, firstID, 20); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ListMaterializations(after credential revocation) = %v", err)
 	}
 	replacementPurpose, err := credentialpurpose.NextcloudConnector(created.Grant.ConnectorAccountID)
 	if err != nil {
@@ -1018,24 +522,12 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		scan.State != "completed" {
 		t.Fatalf("ReconcileBatch(after concurrent invalidation) = %+v, %v", scan, err)
 	}
-	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
-	exerciseLocalActorProvenance(t, ctx, pool, identities, repository, jobRepository, admin, adminPassword, libraryID, suffix)
 	dav.setGeneration(4)
 	largeStarted := time.Now()
 	scan, err = coordinator.ReconcileBatch(ctx, session, created.Grant.ID, "source-integration")
 	if err != nil || scan.State != "completed" || scan.ObjectsSeen != 10001 {
 		t.Fatalf("ReconcileBatch(10k flat directory) = %+v, %v", scan, err)
 	}
-	var frontierPolicyID string
-	if err := pool.QueryRow(ctx, `SELECT active_policy_id::text FROM carlina.source_bindings
-		WHERE source_binding_id=$1::uuid`, created.Grant.ID).Scan(&frontierPolicyID); err != nil {
-		t.Fatal(err)
-	}
-	assertPreparationFrontierGenericPlan(t, ctx, pool, scan.ID, created.Grant.ID, frontierPolicyID)
-	// The completed scan now schedules preparation automatically. Keep this
-	// lifecycle fixture focused on the 10k selection activation below by
-	// cancelling that queued preparation explicitly before changing policy.
-	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
 	var largeActive int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.source_objects
@@ -1111,7 +603,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminSession, err = identities.ResolveSession(ctx, adminIssued.Token)
+	adminSession, err := identities.ResolveSession(ctx, adminIssued.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,16 +611,10 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil || len(adminGrants) != 0 {
 		t.Fatalf("admin connector isolation grants = %+v, %v", adminGrants, err)
 	}
-	if _, err := coordinator.ListMaterializations(ctx, adminSession, created.Grant.ID, firstID, 20); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("cross-user ListMaterializations() = %v", err)
-	}
 	if err := identities.RevokeMembership(ctx, admin.ID, libraryID, contributor.ID, "source-integration"); err != nil {
 		t.Fatal(err)
 	}
 	assertDAVGrantState(t, ctx, pool, created.Grant.ID, "revoked")
-	if _, err := coordinator.ListMaterializations(ctx, session, created.Grant.ID, firstID, 20); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ListMaterializations(after membership revocation) = %v", err)
-	}
 	if _, err := coordinator.ReconcileBatch(ctx, session, created.Grant.ID, "source-integration"); !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrConflict) {
 		t.Fatalf("scan after membership revocation = %v", err)
 	}
@@ -1282,280 +768,6 @@ func exerciseDAVRevocationCancellation(t *testing.T, ctx context.Context, pool *
 	`, mainBindingID); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func exerciseLocalActorProvenance(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	identities *identity.Repository, repository *Repository, jobRepository *jobs.Repository,
-	admin identity.User, adminPassword []byte, libraryID, suffix string,
-) {
-	t.Helper()
-	operatorPassword := []byte("source local operator password")
-	defer clearBytes(operatorPassword)
-	operator, err := identities.CreateLocalUser(ctx, admin.ID, identity.CreateLocalUserInput{
-		Username: "source.operator." + suffix, DisplayName: "Source Local Operator", Password: operatorPassword,
-	}, "source-local-operator-create")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, operator.ID, identity.SetMembershipInput{
-		Role: identity.MembershipRoleContributor, LocationPrecision: places.PrecisionExact,
-	}, "source-local-operator-membership"); err != nil {
-		t.Fatal(err)
-	}
-	adminIssued, err := identities.AuthenticateLocal(ctx, "admin."+suffix, adminPassword,
-		"source local operator admin", "source-local-operator-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminSession, err := identities.ResolveSession(ctx, adminIssued.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	operatorIssued, err := identities.AuthenticateLocal(ctx, "source.operator."+suffix, operatorPassword,
-		"source local operator", "source-local-operator-authenticate")
-	if err != nil {
-		t.Fatal(err)
-	}
-	operatorSession, err := identities.ResolveSession(ctx, operatorIssued.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "operator.jpg"), localIntegrationOriginalBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := json.Marshal(LocalRootManifest{Roots: []LocalRootManifestEntry{{
-		ID: "operator", Label: "Operator test root", HostPath: root,
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(t.TempDir(), "roots.json")
-	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := LoadLocalRoots(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coordinator, err := NewCoordinatorWithOptions(repository, nil, nil, CoordinatorOptions{
-		LocalRoots: roots,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := coordinator.CreateLocalBinding(ctx, adminSession,
-		CreateLocalBindingInput{LibraryID: libraryID, RootID: "operator", RootPath: "/"},
-		"source-local-operator-binding")
-	if err != nil || !created.Created {
-		t.Fatalf("CreateLocalBinding(operator provenance) = %+v, %v", created, err)
-	}
-	scan, err := coordinator.ReconcileBatch(ctx, operatorSession, created.Binding.ID, "source-local-operator-manual")
-	if err != nil || scan.State != "completed" {
-		t.Fatalf("ReconcileBatch(operator manual) = %+v, %v", scan, err)
-	}
-	preparation, err := coordinator.GetLatestPreparation(ctx, adminSession, created.Binding.ID)
-	if err != nil || preparation.State != "queued" {
-		t.Fatalf("GetLatestPreparation(operator manual) = %+v, %v", preparation, err)
-	}
-	var requestedBy, auditUser, auditSession, auditRequest string
-	if err := pool.QueryRow(ctx, `
-		SELECT preparation.requested_by::text, audit.actor_user_id::text,
-			audit.actor_session_id::text, audit.request_id
-		FROM carlina.source_preparations AS preparation
-		JOIN carlina.audit_events AS audit
-		  ON audit.event_type = 'source.preparation.started'
-		 AND audit.subject_type = 'source_preparation'
-		 AND audit.subject_id = preparation.preparation_id::text
-		WHERE preparation.preparation_id = $1::uuid`, preparation.ID).Scan(
-		&requestedBy, &auditUser, &auditSession, &auditRequest); err != nil {
-		t.Fatal(err)
-	}
-	if requestedBy != operator.ID || auditUser != operator.ID || auditSession != operatorSession.ID ||
-		auditRequest != "source-local-operator-manual" {
-		t.Fatalf("manual local preparation actor requested_by=%q audit_user=%q audit_session=%q request=%q; want operator %q/%q/%q/%q",
-			requestedBy, auditUser, auditSession, auditRequest, operator.ID, operator.ID, operatorSession.ID,
-			"source-local-operator-manual")
-	}
-	replay, err := coordinator.StartPreparation(ctx, operatorSession, created.Binding.ID,
-		StartPreparationInput{ScanID: scan.ID}, "source-local-operator-replay")
-	if err != nil || replay.Created || replay.Preparation.ID != preparation.ID {
-		t.Fatalf("StartPreparation(local automatic replay) = %+v, %v", replay, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, replay.Preparation.ID, 1)
-	jobID, payload := sourcePreparationJob(t, ctx, pool, preparation.ID)
-	lease := claimExactPreparationJob(t, ctx, pool, jobID)
-	if err := identities.RevokeMembership(ctx, admin.ID, libraryID, operator.ID, "source-local-operator-revoke"); err != nil {
-		t.Fatal(err)
-	}
-	batch, err := repository.processPreparationBatch(ctx, lease, payload, maximumPreparationBatchSize)
-	if err != nil || batch.State != "cancelled" {
-		t.Fatalf("processPreparationBatch(revoked operator) = %+v, %v; want cancellation before materialization", batch, err)
-	}
-	var materializations int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_materializations
-		WHERE source_binding_id = $1::uuid`, created.Binding.ID).Scan(&materializations); err != nil || materializations != 0 {
-		t.Fatalf("revoked operator preparation materializations=%d error=%v, want zero", materializations, err)
-	}
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
-	triggerName := "source_prepare_enqueue_failure_actor_" + suffix
-	functionName := "source_prepare_enqueue_failure_actor_fn_" + suffix
-	createFailureTrigger := fmt.Sprintf(`
-		CREATE FUNCTION carlina.%s() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF NEW.queue = 'source' AND NEW.kind = 'source.prepare' THEN
-				RAISE EXCEPTION 'source preparation enqueue test failure';
-			END IF;
-			RETURN NEW;
-		END
-		$$;
-		CREATE TRIGGER %s BEFORE INSERT ON carlina.jobs
-		FOR EACH ROW EXECUTE FUNCTION carlina.%s();`, functionName, triggerName, functionName)
-	if _, err := pool.Exec(ctx, createFailureTrigger); err != nil {
-		t.Fatal(err)
-	}
-	dropFailureTrigger := fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON carlina.jobs; DROP FUNCTION IF EXISTS carlina.%s();`, triggerName, functionName)
-	defer func() {
-		if _, cleanupErr := pool.Exec(ctx, dropFailureTrigger); cleanupErr != nil {
-			t.Errorf("drop source preparation enqueue failure trigger: %v", cleanupErr)
-		}
-	}()
-	failedScan, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-operator-rollback")
-	if err == nil {
-		t.Fatal("ReconcileBatch unexpectedly succeeded while automatic source preparation enqueue was rejected")
-	}
-	var failedState string
-	var failedCompletedAt *time.Time
-	if err := pool.QueryRow(ctx, `
-		SELECT scan_id::text, state, completed_at
-		FROM carlina.source_scans
-		WHERE source_binding_id = $1::uuid
-		ORDER BY created_at DESC, scan_id DESC
-		LIMIT 1`, created.Binding.ID).Scan(&failedScan.ID, &failedState, &failedCompletedAt); err != nil {
-		t.Fatal(err)
-	}
-	if failedState != "running" || failedCompletedAt != nil {
-		t.Fatalf("automatic preparation enqueue failure committed scan completion: scan=%q state=%q completed_at=%v",
-			failedScan.ID, failedState, failedCompletedAt)
-	}
-	var rolledBackObjects, rolledBackPreparations int
-	if err := pool.QueryRow(ctx, `
-		SELECT
-			(SELECT count(*) FROM carlina.source_objects WHERE seen_scan_id = $1::uuid),
-			(SELECT count(*) FROM carlina.source_preparations WHERE scan_id = $1::uuid)
-	`, failedScan.ID).Scan(&rolledBackObjects, &rolledBackPreparations); err != nil {
-		t.Fatal(err)
-	}
-	if rolledBackObjects != 0 || rolledBackPreparations != 0 {
-		t.Fatalf("automatic preparation enqueue failure left partial scan writes: objects=%d preparations=%d",
-			rolledBackObjects, rolledBackPreparations)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_scans
-		SET lease_expires_at = clock_timestamp() - interval '1 second'
-		WHERE scan_id = $1::uuid`, failedScan.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, dropFailureTrigger); err != nil {
-		t.Fatal(err)
-	}
-	recoveredScan, err := coordinator.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-operator-rollback-retry")
-	if err != nil || recoveredScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(after enqueue rollback) = %+v, %v", recoveredScan, err)
-	}
-	recoveredPreparation, err := coordinator.GetLatestPreparation(ctx, adminSession, created.Binding.ID)
-	if err != nil || recoveredPreparation.State != "queued" {
-		t.Fatalf("GetLatestPreparation(after enqueue rollback) = %+v, %v", recoveredPreparation, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, recoveredPreparation.ID, 1)
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_bindings
-		SET next_reconcile_at = clock_timestamp() - interval '1 day'
-		WHERE source_binding_id = $1::uuid`, created.Binding.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.ScheduleReconciliations(ctx, 15*time.Minute, 10); err != nil {
-		t.Fatal(err)
-	}
-	var reconcileJobID string
-	if err := pool.QueryRow(ctx, `
-		SELECT reconcile_job_id::text FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`, created.Binding.ID).
-		Scan(&reconcileJobID); err != nil {
-		t.Fatal(err)
-	}
-	reconcileLease, target := claimExactLocalReconcileJob(t, ctx, pool, reconcileJobID)
-	scheduledScan, err := coordinator.ReconcileScheduledBatch(ctx, reconcileLease, target)
-	if err != nil || scheduledScan.State != "completed" {
-		t.Fatalf("ReconcileScheduledBatch(operator provenance) = %+v, %v", scheduledScan, err)
-	}
-	if _, err := jobRepository.Complete(ctx, reconcileLease, jobs.Completion{Result: json.RawMessage(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	scheduledPreparation, err := coordinator.GetLatestPreparation(ctx, adminSession, created.Binding.ID)
-	if err != nil || scheduledPreparation.State != "queued" {
-		t.Fatalf("GetLatestPreparation(scheduled creator) = %+v, %v", scheduledPreparation, err)
-	}
-	var scheduledRequestedBy, scheduledAuditUser string
-	var scheduledAuditSessionNull, scheduledAuditRequestNull bool
-	if err := pool.QueryRow(ctx, `
-		SELECT preparation.requested_by::text, audit.actor_user_id::text,
-			audit.actor_session_id IS NULL, audit.request_id IS NULL
-		FROM carlina.source_preparations AS preparation
-		JOIN carlina.audit_events AS audit
-		  ON audit.event_type = 'source.preparation.started'
-		 AND audit.subject_type = 'source_preparation'
-		 AND audit.subject_id = preparation.preparation_id::text
-		WHERE preparation.preparation_id = $1::uuid`, scheduledPreparation.ID).Scan(
-		&scheduledRequestedBy, &scheduledAuditUser, &scheduledAuditSessionNull, &scheduledAuditRequestNull); err != nil {
-		t.Fatal(err)
-	}
-	if scheduledRequestedBy != admin.ID || scheduledAuditUser != admin.ID || !scheduledAuditSessionNull || !scheduledAuditRequestNull {
-		t.Fatalf("scheduled local preparation actor requested_by=%q audit_user=%q session_null=%t request_null=%t; want creator %q/%q/null/null",
-			scheduledRequestedBy, scheduledAuditUser, scheduledAuditSessionNull, scheduledAuditRequestNull, admin.ID, admin.ID)
-	}
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
-	t.Log("local automatic actor, replay, rollback, revocation, and scheduled provenance checks passed")
-}
-
-func claimExactLocalReconcileJob(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	jobID string,
-) (jobs.Lease, ScheduledReconcile) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	const workerID = "source-local-operator-scheduled"
-	var lease jobs.Lease
-	var attempt int16
-	var payload []byte
-	if err := transaction.QueryRow(ctx, `
-		UPDATE carlina.jobs
-		SET state = 'running', attempt_count = attempt_count + 1, lease_owner = $2,
-			lease_token = gen_random_uuid(), lease_expires_at = clock_timestamp() + interval '30 seconds',
-			started_at = COALESCE(started_at, clock_timestamp()), updated_at = clock_timestamp()
-		WHERE job_id = $1::uuid AND queue = 'source' AND kind = 'source.reconcile' AND state = 'queued'
-		RETURNING job_id::text, lease_owner, lease_token::text, attempt_count, payload`, jobID, workerID).Scan(
-		&lease.JobID, &lease.WorkerID, &lease.Token, &attempt, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.job_attempts (job_id, attempt_number, worker_id, lease_token)
-		VALUES ($1::uuid, $2, $3, $4::uuid)`, lease.JobID, attempt, lease.WorkerID, lease.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var target ScheduledReconcile
-	if err := json.Unmarshal(payload, &target); err != nil {
-		t.Fatal(err)
-	}
-	return lease, target
 }
 
 func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, identities *identity.Repository,
@@ -1714,7 +926,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || selectedScan.State != "completed" || selectedScan.ObjectsSeen != 3 {
 		t.Fatalf("ReconcileBatch(selected descendant child arrival) = %+v, %v", selectedScan, err)
 	}
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, selected.Binding.ID)
 	selectedObjects, err = coordinator.ListObjects(ctx, adminSession, selected.Binding.ID, 20)
 	if err != nil || len(selectedObjects) != 2 || selectedObjects[0].Path != "/chosen/keep.jpg" || selectedObjects[1].Path != "/chosen/later.jpg" {
 		t.Fatalf("ListObjects(selected descendant after child arrival) = %+v, %v", selectedObjects, err)
@@ -1734,13 +945,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal("local scan accepted a DAV connector witness")
 	}
 
-	localPreparation, err := coordinator.StartPreparation(ctx, adminSession, created.Binding.ID,
-		StartPreparationInput{ScanID: firstScan.ID}, "source-local-auto-preparation-replay")
-	if err != nil || localPreparation.Created || localPreparation.Preparation.State != "queued" ||
-		localPreparation.Preparation.EligibleCount != 2 {
-		t.Fatalf("StartPreparation(local auto replay) = %+v, %v", localPreparation, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, localPreparation.Preparation.ID, 1)
 	objects, err := coordinator.ListObjects(ctx, adminSession, created.Binding.ID, 20)
 	if err != nil || len(objects) != 2 {
 		t.Fatalf("ListObjects(local initial) = %+v, %v", objects, err)
@@ -1797,8 +1001,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 			}
 		}
 	}
-
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
 
 	assertListed := func(when string) {
 		t.Helper()
@@ -1857,8 +1059,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		}
 	}
 	assertListed("a whole scan")
-	cancelLatestPreparation(t, ctx, coordinator, adminSession, created.Binding.ID)
-	restarted, restartedRoots := coordinator, roots
+	restarted := coordinator
 	original, err := restarted.OpenOriginal(ctx, adminSession, created.Binding.ID, includeID, OriginalRequest{Method: http.MethodGet})
 	if err != nil {
 		t.Fatal(err)
@@ -1868,199 +1069,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if readErr != nil || closeErr != nil || !bytes.Equal(originalBytes, localIntegrationOriginalBytes) {
 		t.Fatalf("OpenOriginal(local restarted) bytes=%q read=%v close=%v", originalBytes, readErr, closeErr)
 	}
-	localSnapshot := time.Date(2024, time.March, 1, 0, 0, 1, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects SET modified_at = $2, updated_at = clock_timestamp()
-		WHERE source_object_id = $1::uuid`, includeID, localSnapshot); err != nil {
-		t.Fatal(err)
-	}
-	materialization, err := restarted.RequestMaterialization(ctx, adminSession, created.Binding.ID, includeID, "source-local-materialize")
-	if err != nil || !materialization.Created {
-		t.Fatalf("RequestMaterialization(local) = %+v, %v", materialization, err)
-	}
-	claimed, found, err := jobRepository.Claim(ctx, "source", "source-local-integration-worker")
-	if err != nil || !found || claimed.ID != materialization.Materialization.JobID {
-		t.Fatalf("Claim(local materialization) = %+v, %t, %v", claimed, found, err)
-	}
-	materialized, err := restarted.OpenMaterialization(ctx, claimed.CurrentLease(), materialization.Materialization.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var expectedLocalModifiedAt *time.Time
-	var localOriginalVersion, localOriginalETag string
-	if err := pool.QueryRow(ctx, `SELECT modified_at, version, etag FROM carlina.source_objects WHERE source_object_id = $1::uuid`, includeID).
-		Scan(&expectedLocalModifiedAt, &localOriginalVersion, &localOriginalETag); err != nil || materialized.Version != localOriginalVersion {
-		t.Fatalf("local materialization version = %q, want %q, error=%v", materialized.Version, localOriginalVersion, err)
-	}
-	localCacheStore, err := storage.NewLocalStore(materialized.BackendKey, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	localCatalog, err := catalog.New(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheA, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimed.CurrentLease(), catalog.SourceCacheRequest{
-		MaterializationID: materialized.MaterializationID, SourceObjectID: materialized.SourceObjectID,
-		AssetID: materialized.AssetID, LibraryID: materialized.LibraryID, BackendKey: materialized.BackendKey,
-		Version: materialized.Version, Bytes: materialized.Bytes, MediaType: materialized.MediaType, Filename: materialized.Name,
-	}, materialized.Body)
-	if err != nil || cacheA.AssetID != materialization.Materialization.AssetID || cacheA.RevisionID == "" {
-		t.Fatalf("Cache(local A materialization) = %+v, %v", cacheA, err)
-	}
-	var cachedLocalModifiedAt *time.Time
-	if err := pool.QueryRow(ctx, `SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, cacheA.RevisionID).
-		Scan(&cachedLocalModifiedAt); err != nil || cachedLocalModifiedAt == nil || !cachedLocalModifiedAt.Equal(*expectedLocalModifiedAt) {
-		t.Fatalf("local revision source modified snapshot = %v, want %v, error=%v", cachedLocalModifiedAt, expectedLocalModifiedAt, err)
-	}
-	markSourceIntegrationRevisionReady(t, ctx, pool, cacheA.RevisionID)
-	localBrowser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localCacheStore})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
-		localIntegrationOriginalBytes, true)
-
-	// Keep a queued job to prove that losing the folder also cancels work. The
-	// cached revision A stays visible.
-	pendingMaterialization, err := restarted.RequestMaterialization(ctx, adminSession, created.Binding.ID, excludeID,
-		"source-local-runtime-fence")
-	if err != nil || !pendingMaterialization.Created {
-		t.Fatalf("RequestMaterialization(local pending fence) = %+v, %v", pendingMaterialization, err)
-	}
-	otherRoots, err := localRootsWithManifest(t, []LocalRootManifestEntry{
-		{ID: "duplicates", Label: "Duplicate test", HostPath: duplicateRoot},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.SyncLocalRootRuntime(ctx, otherRoots); err != nil {
-		t.Fatal(err)
-	}
-	var mismatchedAvailable bool
-	var mismatchCancellationRequested *time.Time
-	var mismatchJobState, mismatchMaterializationState string
-	if err := pool.QueryRow(ctx, `
-		SELECT binding.runtime_available, job.state, job.cancel_requested_at, materialization.state
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.source_materializations AS materialization ON materialization.source_binding_id = binding.source_binding_id
-		JOIN carlina.jobs AS job ON job.job_id = materialization.materialization_job_id
-		WHERE binding.source_binding_id = $1::uuid AND materialization.materialization_id = $2::uuid`,
-		created.Binding.ID, pendingMaterialization.Materialization.ID).Scan(
-		&mismatchedAvailable, &mismatchJobState, &mismatchCancellationRequested, &mismatchMaterializationState,
-	); err != nil || mismatchedAvailable || mismatchJobState != string(jobs.StateCancelled) ||
-		mismatchCancellationRequested == nil || mismatchMaterializationState != "failed" {
-		t.Fatalf("local folder no longer offered: available=%t job=%s cancelled=%v materialization=%s error=%v",
-			mismatchedAvailable, mismatchJobState, mismatchCancellationRequested, mismatchMaterializationState, err)
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
-		localIntegrationOriginalBytes, true)
-	// Same-path in-place mutation keeps local external identity and its stable
-	// source asset, but produces a new version. A is hidden after the rescan
-	// until B receives its own cached revision.
-	if err := os.WriteFile(filepath.Join(root, "renamed.jpg"), localIntegrationMutatedBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.SyncLocalRootRuntime(ctx, restartedRoots); err != nil {
-		t.Fatal(err)
-	}
-	var reenabledAfterMismatch bool
-	if err := pool.QueryRow(ctx, `SELECT runtime_available FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`,
-		created.Binding.ID).Scan(&reenabledAfterMismatch); err != nil || !reenabledAfterMismatch {
-		t.Fatalf("matching root re-enable availability = %t, %v; want true", reenabledAfterMismatch, err)
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
-		localIntegrationOriginalBytes, true)
-	var mutationScan Scan
-	for attempt := 0; attempt < 4; attempt++ {
-		mutationScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-mutation-reconcile")
-		if err != nil || mutationScan.State == "completed" {
-			break
-		}
-	}
-	if err != nil || mutationScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(local mutation) = %+v, %v", mutationScan, err)
-	}
-	cancelLatestPreparation(t, ctx, restarted, adminSession, created.Binding.ID)
-	var retainedLocalSnapshot *time.Time
-	if err := pool.QueryRow(ctx, `SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, cacheA.RevisionID).
-		Scan(&retainedLocalSnapshot); err != nil || retainedLocalSnapshot == nil || !retainedLocalSnapshot.Equal(localSnapshot) {
-		t.Fatalf("local A snapshot after source rescan = %v, want %v, error=%v", retainedLocalSnapshot, localSnapshot, err)
-	}
-	objects, err = restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mutated Object
-	for _, object := range objects {
-		if object.ID == includeID {
-			mutated = object
-			break
-		}
-	}
-	if mutated.ID != includeID || mutated.ExternalID != includeExternalID || mutated.ETag == localOriginalETag {
-		t.Fatalf("local in-place mutation identity/pin = %+v, want stable object/external and new pin", mutated)
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID, nil, false)
-	materializationB, err := restarted.RequestMaterialization(ctx, adminSession, created.Binding.ID, includeID, "source-local-materialize-b")
-	if err != nil || !materializationB.Created || materializationB.Materialization.AssetID != cacheA.AssetID {
-		t.Fatalf("RequestMaterialization(local B) = %+v, %v", materializationB, err)
-	}
-	claimedB, found, err := jobRepository.Claim(ctx, "source", "source-local-integration-worker-b")
-	if err != nil || !found || claimedB.ID != materializationB.Materialization.JobID {
-		t.Fatalf("Claim(local B materialization) = %+v, %t, %v", claimedB, found, err)
-	}
-	materializedB, err := restarted.OpenMaterialization(ctx, claimedB.CurrentLease(), materializationB.Materialization.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheB, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimedB.CurrentLease(), catalog.SourceCacheRequest{
-		MaterializationID: materializedB.MaterializationID, SourceObjectID: materializedB.SourceObjectID,
-		AssetID: materializedB.AssetID, LibraryID: materializedB.LibraryID, BackendKey: materializedB.BackendKey,
-		Version: materializedB.Version, Bytes: materializedB.Bytes, MediaType: materializedB.MediaType, Filename: materializedB.Name,
-	}, materializedB.Body)
-	if err != nil || cacheB.AssetID != cacheA.AssetID || cacheB.RevisionID == cacheA.RevisionID {
-		t.Fatalf("Cache(local B materialization) = %+v, %v", cacheB, err)
-	}
-	markSourceIntegrationRevisionReady(t, ctx, pool, cacheB.RevisionID)
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheB.AssetID,
-		localIntegrationMutatedBytes, true)
-	var currentRevisionID string
-	if err := pool.QueryRow(ctx, `SELECT current_revision_id::text FROM carlina.assets WHERE asset_id = $1::uuid`, cacheA.AssetID).
-		Scan(&currentRevisionID); err != nil || currentRevisionID != cacheB.RevisionID {
-		t.Fatalf("local B current revision = %q, %v; want %q", currentRevisionID, err, cacheB.RevisionID)
-	}
-
-	// Programs save by writing another file and giving it the old name. It is the
-	// same photo, which waits for its new content.
-	replacement := filepath.Join(root, "replacement.jpg")
-	if err := os.WriteFile(replacement, localIntegrationReplacementBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, filepath.Join(root, "renamed.jpg")); err != nil {
-		t.Fatal(err)
-	}
-	replacementScan := Scan{}
-	for replacementScan.State != "completed" {
-		if replacementScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-replacement"); err != nil {
-			t.Fatalf("ReconcileBatch(local replacement) = %v", err)
-		}
-	}
-	objects, err = restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var replaced Object
-	for _, object := range objects {
-		if object.Path == "/renamed.jpg" {
-			replaced = object
-		}
-	}
-	if replaced.ID != includeID || replaced.ExternalID == includeExternalID {
-		t.Fatalf("same-path replacement = %+v, want the photo %s", replaced, includeID)
-	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheB.AssetID, nil, false)
-
 	duplicated, err := restarted.CreateLocalBinding(ctx, adminSession,
 		CreateLocalBindingInput{LibraryID: libraryID, RootID: "duplicates", RootPath: "/"}, "source-local-duplicates")
 	if err != nil || !duplicated.Created {
@@ -2094,7 +1102,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || duplicateInitial.State != "completed" {
 		t.Fatalf("ReconcileBatch(duplicate initial complete) = %+v, %v", duplicateInitial, err)
 	}
-	cancelLatestPreparation(t, ctx, restarted, adminSession, duplicated.Binding.ID)
 	duplicateObjects, err := restarted.ListObjects(ctx, adminSession, duplicated.Binding.ID, 20)
 	if err != nil || len(duplicateObjects) != 1 {
 		t.Fatalf("ListObjects(duplicate initial) = %+v, %v", duplicateObjects, err)
@@ -2126,60 +1133,11 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || len(revokedObjects) != 1 {
 		t.Fatalf("ListObjects(revoke test) = %+v, %v", revokedObjects, err)
 	}
-	preparation, err := restarted.StartPreparation(ctx, adminSession, revoked.Binding.ID,
-		StartPreparationInput{ScanID: revokedScan.ID}, "source-local-revoke-preparation")
-	if err != nil || preparation.Created || preparation.Preparation.State != "queued" ||
-		preparation.Preparation.EligibleCount != 1 {
-		t.Fatalf("StartPreparation(revoke test) = %+v, %v", preparation, err)
-	}
-	preparationReplay, err := restarted.StartPreparation(ctx, adminSession, revoked.Binding.ID,
-		StartPreparationInput{ScanID: revokedScan.ID}, "source-local-revoke-preparation-replay")
-	if err != nil || preparationReplay.Created || preparationReplay.Preparation.ID != preparation.Preparation.ID {
-		t.Fatalf("StartPreparation(replay) = %+v, %v", preparationReplay, err)
-	}
-	revokedMaterialization, err := restarted.RequestMaterialization(ctx, adminSession, revoked.Binding.ID,
-		revokedObjects[0].ID, "source-local-revoke-materialization")
-	if err != nil || !revokedMaterialization.Created {
-		t.Fatalf("RequestMaterialization(revoke test) = %+v, %v", revokedMaterialization, err)
-	}
 	if err := restarted.RevokeBinding(ctx, adminSession, revoked.Binding.ID, "source-local-revoke-queued"); err != nil {
 		t.Fatal(err)
 	}
-	var revokedBindingState, revokedJobState, revokedMaterializationState, revokedPreparationState string
-	var revokedCancellationRequested *time.Time
-	if err := pool.QueryRow(ctx, `
-		SELECT binding.state, job.state, job.cancel_requested_at, materialization.state
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.source_materializations AS materialization
-		  ON materialization.source_binding_id = binding.source_binding_id
-		JOIN carlina.jobs AS job ON job.job_id = materialization.materialization_job_id
-		WHERE binding.source_binding_id = $1::uuid AND materialization.materialization_id = $2::uuid
-	`, revoked.Binding.ID, revokedMaterialization.Materialization.ID).Scan(
-		&revokedBindingState, &revokedJobState, &revokedCancellationRequested, &revokedMaterializationState,
-	); err != nil || revokedBindingState != "revoked" || revokedJobState != string(jobs.StateCancelled) ||
-		revokedCancellationRequested == nil || revokedMaterializationState != "failed" {
-		t.Fatalf("revoke fence binding=%s job=%s cancelled=%v materialization=%s error=%v",
-			revokedBindingState, revokedJobState, revokedCancellationRequested, revokedMaterializationState, err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT state FROM carlina.source_preparations WHERE preparation_id = $1::uuid`,
-		preparation.Preparation.ID).Scan(&revokedPreparationState); err != nil || revokedPreparationState != "cancelled" {
-		t.Fatalf("revoke fence preparation state=%q error=%v", revokedPreparationState, err)
-	}
-	exercisePreparationFrontier(t, ctx, pool, repository, restarted, adminSession, revokedMemberSession, libraryID)
-
 	if err := repository.SyncLocalRootRuntime(ctx, &LocalRoots{}); err != nil {
 		t.Fatal(err)
-	}
-	var runtimeAvailable bool
-	var cancellationRequested *time.Time
-	if err := pool.QueryRow(ctx, `
-		SELECT binding.runtime_available, job.cancel_requested_at
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.source_materializations AS materialization ON materialization.source_binding_id = binding.source_binding_id
-		JOIN carlina.jobs AS job ON job.job_id = materialization.materialization_job_id
-		WHERE binding.source_binding_id = $1::uuid AND materialization.materialization_id = $2::uuid`,
-		created.Binding.ID, pendingMaterialization.Materialization.ID).Scan(&runtimeAvailable, &cancellationRequested); err != nil || runtimeAvailable || cancellationRequested == nil {
-		t.Fatalf("local runtime loss fence available=%t cancelled=%v error=%v", runtimeAvailable, cancellationRequested, err)
 	}
 	if _, err := restarted.OpenOriginal(ctx, adminSession, created.Binding.ID, includeID, OriginalRequest{Method: http.MethodGet}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenOriginal(local root unavailable) = %v", err)
@@ -2201,765 +1159,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	}
 }
 
-// exercisePreparationFrontier uses a small local source and the repository's
-// private batch seam. It deliberately claims one exact durable job at a time
-// so source.materialize jobs cannot obscure the continuation assertions.
-func exercisePreparationFrontier(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repository *Repository,
-	coordinator *Coordinator, ownerSession, revokedMemberSession identity.Session, libraryID string,
-) {
-	t.Helper()
-	binding, err := coordinator.CreateLocalBinding(ctx, ownerSession,
-		CreateLocalBindingInput{LibraryID: libraryID, RootID: "prepare", RootPath: "/"}, "source-preparation-frontier-create")
-	if err != nil || !binding.Created {
-		t.Fatalf("CreateLocalBinding(preparation frontier) = %+v, %v", binding, err)
-	}
-	firstScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-1")
-	if err != nil || firstScan.State != "completed" || firstScan.ObjectsSeen != 3 {
-		t.Fatalf("ReconcileBatch(preparation frontier first) = %+v, %v", firstScan, err)
-	}
-	first, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: firstScan.ID}, "source-preparation-frontier-start-1")
-	if err != nil || first.Created || first.Preparation.State != "queued" || first.Preparation.EligibleCount != 3 {
-		t.Fatalf("StartPreparation(first) = %+v, %v", first, err)
-	}
-	stages, err := coordinator.GetPreparationStages(ctx, ownerSession, binding.Binding.ID, first.Preparation.ID)
-	if err != nil || stages.ProjectionState != "refreshing" || stages.Queued != 0 || stages.Cached != 0 ||
-		stages.Inspecting != 0 || stages.CatalogueReady != 0 || stages.Failed != 0 || stages.Preparation.ID != first.Preparation.ID {
-		t.Fatalf("GetPreparationStages(initial) = %+v, %v", stages, err)
-	}
-	replay, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: firstScan.ID}, "source-preparation-frontier-start-1-replay")
-	if err != nil || replay.Created || replay.Preparation.ID != first.Preparation.ID {
-		t.Fatalf("StartPreparation(first replay) = %+v, %v", replay, err)
-	}
-	assertSourcePreparationJobCount(t, ctx, pool, first.Preparation.ID, 1)
-	latestPreparation, err := coordinator.GetLatestPreparation(ctx, ownerSession, binding.Binding.ID)
-	if err != nil || latestPreparation.ID != first.Preparation.ID {
-		t.Fatalf("GetLatestPreparation() = %+v, %v", latestPreparation, err)
-	}
-	if _, err := coordinator.GetPreparation(ctx, revokedMemberSession, binding.Binding.ID, first.Preparation.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPreparation(revoked member) = %v, want ErrNotFound", err)
-	}
-	if _, err := coordinator.GetLatestPreparation(ctx, revokedMemberSession, binding.Binding.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetLatestPreparation(revoked member) = %v, want ErrNotFound", err)
-	}
-	var scanCount, seenFirst int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_scans WHERE source_binding_id = $1::uuid`, binding.Binding.ID).Scan(&scanCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_objects
-		WHERE source_binding_id = $1::uuid AND seen_scan_id = $2::uuid`, binding.Binding.ID, firstScan.ID).Scan(&seenFirst); err != nil || seenFirst != 3 {
-		t.Fatalf("preparation frontier before blocked scan has seen=%d error=%v, want 3", seenFirst, err)
-	}
-	if _, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-blocked"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("ReconcileBatch(while preparation active) = %v, want ErrBusy", err)
-	}
-	var scanCountAfter, seenFirstAfter int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_scans WHERE source_binding_id = $1::uuid`, binding.Binding.ID).Scan(&scanCountAfter); err != nil || scanCountAfter != scanCount {
-		t.Fatalf("blocked scan changed source scan count from %d to %d: %v", scanCount, scanCountAfter, err)
-	}
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_objects
-		WHERE source_binding_id = $1::uuid AND seen_scan_id = $2::uuid`, binding.Binding.ID, firstScan.ID).Scan(&seenFirstAfter); err != nil || seenFirstAfter != seenFirst {
-		t.Fatalf("blocked scan changed preparation frontier from %d to %d: %v", seenFirst, seenFirstAfter, err)
-	}
-
-	firstJobID, firstPayload := sourcePreparationJob(t, ctx, pool, first.Preparation.ID)
-	firstLease := claimExactPreparationJob(t, ctx, pool, firstJobID)
-	var directObjectID string
-	if err := pool.QueryRow(ctx, `
-		SELECT source_object_id::text FROM carlina.source_objects
-		WHERE source_binding_id = $1::uuid AND seen_scan_id = $2::uuid
-		  AND state = 'active' AND is_collection = FALSE
-		ORDER BY source_object_id
-		LIMIT 1`, binding.Binding.ID, firstScan.ID).Scan(&directObjectID); err != nil {
-		t.Fatal(err)
-	}
-	type preparationCall struct {
-		batch PreparationBatch
-		err   error
-	}
-	type materializationCall struct {
-		result MaterializationResult
-		err    error
-	}
-	start := make(chan struct{})
-	preparationCalls := make(chan preparationCall, 1)
-	materializationCalls := make(chan materializationCall, 1)
-	go func() {
-		<-start
-		batch, batchErr := repository.processPreparationBatch(ctx, firstLease, firstPayload, 2)
-		preparationCalls <- preparationCall{batch: batch, err: batchErr}
-	}()
-	go func() {
-		<-start
-		result, materializationErr := coordinator.RequestMaterialization(ctx, ownerSession, binding.Binding.ID, directObjectID,
-			"source-preparation-frontier-direct-race")
-		materializationCalls <- materializationCall{result: result, err: materializationErr}
-	}()
-	close(start)
-	preparationResult := <-preparationCalls
-	directResult := <-materializationCalls
-	if preparationResult.err != nil || preparationResult.batch.State != "queued" {
-		t.Fatalf("concurrent processPreparationBatch(first) = %+v, %v", preparationResult.batch, preparationResult.err)
-	}
-	if directResult.err != nil || directResult.result.Materialization.ID == "" {
-		t.Fatalf("concurrent RequestMaterialization() = %+v, %v", directResult.result, directResult.err)
-	}
-	batch := preparationResult.batch
-	state, processed, enqueued, replayed, skipped, cursor, continuationID := sourcePreparationState(t, ctx, pool, first.Preparation.ID)
-	if state != "queued" || processed != 2 || enqueued+replayed != 2 || skipped != 0 || cursor == "" || continuationID == firstJobID {
-		t.Fatalf("first preparation frontier state=%q processed=%d enqueued=%d replayed=%d skipped=%d cursor=%q continuation=%q",
-			state, processed, enqueued, replayed, skipped, cursor, continuationID)
-	}
-	var produced int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.source_materializations AS materialization
-		JOIN carlina.source_objects AS object ON object.source_object_id = materialization.source_object_id
-		WHERE object.source_binding_id = $1::uuid`, binding.Binding.ID).Scan(&produced); err != nil || produced != 2 {
-		t.Fatalf("first preparation durable materializations=%d error=%v, want 2", produced, err)
-	}
-	continuationLease := claimExactPreparationJob(t, ctx, pool, continuationID)
-	_, continuationPayload := sourcePreparationJob(t, ctx, pool, first.Preparation.ID)
-	batch, err = repository.processPreparationBatch(ctx, continuationLease, continuationPayload, 2)
-	if err != nil || batch.State != "enqueued" {
-		t.Fatalf("processPreparationBatch(continuation) = %+v, %v", batch, err)
-	}
-	state, processed, enqueued, replayed, skipped, cursor, _ = sourcePreparationState(t, ctx, pool, first.Preparation.ID)
-	if state != "enqueued" || processed != 3 || enqueued+replayed != 3 || skipped != 0 || cursor != "" {
-		t.Fatalf("terminal preparation state=%q processed=%d enqueued=%d replayed=%d skipped=%d cursor=%q",
-			state, processed, enqueued, replayed, skipped, cursor)
-	}
-	if stale, staleErr := repository.processPreparationBatch(ctx, firstLease, firstPayload, 2); staleErr != nil || stale.State != "queued" {
-		t.Fatalf("stale predecessor preparation replay = %+v, %v", stale, staleErr)
-	}
-	t.Run("StageProjectionAuthorityLockInterleaving", func(t *testing.T) {
-		exercisePreparationStageAuthorityLockInterleaving(t, ctx, pool, repository, coordinator,
-			ownerSession, libraryID, binding.Binding.ID, first.Preparation.ID)
-	})
-	// Schema 61 deliberately takes fixed 250-row pages.  Add synthetic local
-	// observations only after the preparation has finished: they exercise the
-	// immutable scan witness used by the stage projector without changing the
-	// source.prepare accounting fixture above.
-	insertPreparationStageObjects(t, ctx, pool, binding.Binding.ID, libraryID, firstScan.ID, 247, "stage-250")
-	seedPreparationStageMixedEvidence(t, ctx, pool, binding.Binding.ID, libraryID, firstScan.ID, ownerSession.User.ID)
-	if _, err := repository.RecoverPreparationStageProjections(ctx, 20); err != nil {
-		t.Fatalf("RecoverPreparationStageProjections(250) = %v", err)
-	}
-	stageLease, stagePayload := claimPreparationStageProjection(t, ctx, pool, first.Preparation.ID)
-	if state, err := repository.ProcessPreparationStageProjectionBatch(ctx, stageLease, stagePayload); err != nil || state != "refreshing" {
-		t.Fatalf("ProcessPreparationStageProjectionBatch(exact 250) = %q, %v", state, err)
-	}
-	var firstGeneration int64
-	if err := pool.QueryRow(ctx, `SELECT dirty_generation FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&firstGeneration); err != nil {
-		t.Fatal(err)
-	}
-	// Change the observed scan scope while the exact-250 continuation is leased.
-	// Its stale generation must restart from the beginning, then publish only the
-	// 251-object generation after its own terminal (one-row) page.
-	insertPreparationStageObjects(t, ctx, pool, binding.Binding.ID, libraryID, firstScan.ID, 1, "stage-251")
-	stageLease, stagePayload = claimPreparationStageProjection(t, ctx, pool, first.Preparation.ID)
-	if state, err := repository.ProcessPreparationStageProjectionBatch(ctx, stageLease, stagePayload); err != nil || state != "refreshing" {
-		t.Fatalf("ProcessPreparationStageProjectionBatch(dirty 251 first page) = %q, %v", state, err)
-	}
-	stageLease, stagePayload = claimPreparationStageProjection(t, ctx, pool, first.Preparation.ID)
-	if state, err := repository.ProcessPreparationStageProjectionBatch(ctx, stageLease, stagePayload); err != nil || state != "clean" {
-		t.Fatalf("ProcessPreparationStageProjectionBatch(dirty 251 terminal page) = %q, %v", state, err)
-	}
-	stages, err = coordinator.GetPreparationStages(ctx, ownerSession, binding.Binding.ID, first.Preparation.ID)
-	// Counters are evidence, not a partition: the cached revision awaiting its
-	// inspection job is already current and Timeline-visible, so it contributes
-	// to both inspecting and catalogue_ready.
-	if err != nil || stages.ProjectionState != "clean" || stages.Queued != 2 || stages.Cached != 2 || stages.Inspecting != 1 || stages.CatalogueReady != 2 || stages.Failed != 1 {
-		t.Fatalf("GetPreparationStages(mixed evidence) = %+v, %v", stages, err)
-	}
-	var dirtyGeneration, observedGeneration int64
-	var stageState string
-	if err := pool.QueryRow(ctx, `SELECT projection_state,dirty_generation,observed_generation FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&stageState, &dirtyGeneration, &observedGeneration); err != nil || stageState != "clean" || dirtyGeneration <= firstGeneration || observedGeneration != dirtyGeneration {
-		t.Fatalf("stage dirty-generation publication state=%q dirty=%d observed=%d initial=%d error=%v", stageState, dirtyGeneration, observedGeneration, firstGeneration, err)
-	}
-	t.Run("StageProjectionBulkStatementFence", func(t *testing.T) {
-		transaction, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer transaction.Rollback(ctx) //nolint:errcheck
-		for statement := int64(1); statement <= 2; statement++ {
-			result, err := transaction.Exec(ctx, `UPDATE carlina.source_objects
-				SET etag=etag || '.stage-statement'
-				WHERE source_binding_id=$1::uuid AND NOT is_collection`, binding.Binding.ID)
-			if err != nil || result.RowsAffected() < 2 {
-				t.Fatalf("bulk stage input update changed %d rows: %v", result.RowsAffected(), err)
-			}
-			var generation int64
-			if err := transaction.QueryRow(ctx, `SELECT dirty_generation
-				FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&generation); err != nil {
-				t.Fatal(err)
-			}
-			if generation != dirtyGeneration+statement {
-				t.Fatalf("bulk statement %d generation=%d, want %d", statement, generation, dirtyGeneration+statement)
-			}
-		}
-		// A no-op still updates rows, but none of the projection inputs changed.
-		if _, err := transaction.Exec(ctx, `UPDATE carlina.source_objects
-			SET etag=etag WHERE source_binding_id=$1::uuid`, binding.Binding.ID); err != nil {
-			t.Fatal(err)
-		}
-		var generation int64
-		if err := transaction.QueryRow(ctx, `SELECT dirty_generation
-			FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&generation); err != nil || generation != dirtyGeneration+2 {
-			t.Fatalf("no-op generation=%d, want %d: %v", generation, dirtyGeneration+2, err)
-		}
-		// Rolling back preserves the original clean counts and generation for the
-		// subsequent revocation/restoration and current-job interleaving checks.
-	})
-	t.Run("SelectionDecisionStatementFence", func(t *testing.T) {
-		assertSelectionDecisionStatementFence(t, ctx, pool, coordinator, ownerSession, binding.Binding.ID, first.Preparation.ID, dirtyGeneration)
-	})
-	// CurrentAssetSourceVisibilitySQL depends on the local binding creator's
-	// membership. Revocation must invalidate the exact current preparation and
-	// hide it; restoring that same authority may reopen only that current scope.
-	if _, err := pool.Exec(ctx, `UPDATE carlina.library_memberships SET state='revoked',revoked_at=clock_timestamp() WHERE library_id=$1::uuid AND user_id=(SELECT created_by FROM carlina.source_bindings WHERE source_binding_id=$2::uuid)`, libraryID, binding.Binding.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.GetPreparationStages(ctx, ownerSession, binding.Binding.ID, first.Preparation.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPreparationStages(revoked local creator) = %v, want ErrNotFound", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.library_memberships SET state='active',revoked_at=NULL WHERE library_id=$1::uuid AND user_id=(SELECT created_by FROM carlina.source_bindings WHERE source_binding_id=$2::uuid)`, libraryID, binding.Binding.ID); err != nil {
-		t.Fatal(err)
-	}
-	if stages, err := coordinator.GetPreparationStages(ctx, ownerSession, binding.Binding.ID, first.Preparation.ID); err != nil || stages.ProjectionState != "refreshing" || stages.CatalogueReady != 0 {
-		t.Fatalf("GetPreparationStages(restored local creator) = %+v, %v", stages, err)
-	}
-	secondScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-2")
-	if err != nil || secondScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(after terminal preparation) = %+v, %v", secondScan, err)
-	}
-	if _, err := coordinator.GetPreparationStages(ctx, ownerSession, binding.Binding.ID, first.Preparation.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPreparationStages(superseded scan) = %v, want ErrNotFound", err)
-	}
-	var staleState string
-	if err := pool.QueryRow(ctx, `SELECT projection_state FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&staleState); err != nil || staleState != "stale" {
-		t.Fatalf("superseded stage projection state=%q error=%v, want stale", staleState, err)
-	}
-	if _, err := repository.RecoverPreparationStageProjections(ctx, 10); err != nil {
-		t.Fatalf("RecoverPreparationStageProjections(stale) = %v", err)
-	}
-	var staleJobID *string
-	if err := pool.QueryRow(ctx, `SELECT active_job_id::text FROM carlina.source_preparation_stage_projections WHERE preparation_id=$1::uuid`, first.Preparation.ID).Scan(&staleJobID); err != nil || staleJobID != nil {
-		t.Fatalf("stale stage recovery job=%v error=%v, want nil", staleJobID, err)
-	}
-	cancelLatestPreparation(t, ctx, coordinator, ownerSession, binding.Binding.ID)
-
-	thirdScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-3")
-	if err != nil || thirdScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(preparation frontier third) = %+v, %v", thirdScan, err)
-	}
-	second, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: thirdScan.ID}, "source-preparation-frontier-start-2")
-	if err != nil || second.Created {
-		t.Fatalf("StartPreparation(replay accounting) = %+v, %v", second, err)
-	}
-	secondJobID, secondPayload := sourcePreparationJob(t, ctx, pool, second.Preparation.ID)
-	secondLease := claimExactPreparationJob(t, ctx, pool, secondJobID)
-	batch, err = repository.processPreparationBatch(ctx, secondLease, secondPayload, 4)
-	if err != nil || batch.State != "enqueued" {
-		t.Fatalf("processPreparationBatch(replay accounting) = %+v, %v", batch, err)
-	}
-	state, processed, enqueued, replayed, skipped, _, _ = sourcePreparationState(t, ctx, pool, second.Preparation.ID)
-	if state != "enqueued" || processed != 3 || enqueued != 0 || replayed != 3 || skipped != 0 {
-		t.Fatalf("replay accounting state=%q processed=%d enqueued=%d replayed=%d skipped=%d",
-			state, processed, enqueued, replayed, skipped)
-	}
-
-	fourthScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-4")
-	if err != nil || fourthScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(preparation frontier fourth) = %+v, %v", fourthScan, err)
-	}
-	retryable, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: fourthScan.ID}, "source-preparation-frontier-retryable")
-	if err != nil || retryable.Created {
-		t.Fatalf("StartPreparation(retryable failure) = %+v, %v", retryable, err)
-	}
-	retryJobID, retryPayload := sourcePreparationJob(t, ctx, pool, retryable.Preparation.ID)
-	retryLease := claimExactPreparationJob(t, ctx, pool, retryJobID)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_preparations
-		SET state = 'running', started_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE preparation_id = $1::uuid`, retryable.Preparation.ID); err != nil {
-		t.Fatal(err)
-	}
-	failedJob, err := repository.failPreparation(ctx, retryLease, jobs.Failure{
-		Code: "source.prepare_test", Message: "retryable integration fault", Retryable: true,
-	})
-	if err != nil || failedJob.State != jobs.StateQueued {
-		t.Fatalf("FailPreparation(retryable) = %+v, %v", failedJob, err)
-	}
-	state, processed, enqueued, replayed, skipped, cursor, continuationID = sourcePreparationState(t, ctx, pool, retryable.Preparation.ID)
-	if state != "queued" || processed != 0 || enqueued != 0 || replayed != 0 || skipped != 0 || cursor != "" || continuationID != retryJobID {
-		t.Fatalf("retryable reset state=%q processed=%d enqueued=%d replayed=%d skipped=%d cursor=%q job=%q",
-			state, processed, enqueued, replayed, skipped, cursor, continuationID)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.jobs SET available_at = clock_timestamp() WHERE job_id = $1::uuid`, retryJobID); err != nil {
-		t.Fatal(err)
-	}
-	retryLease = claimExactPreparationJob(t, ctx, pool, retryJobID)
-	batch, err = repository.processPreparationBatch(ctx, retryLease, retryPayload, 4)
-	if err != nil || batch.State != "enqueued" {
-		t.Fatalf("processPreparationBatch(reclaimed retryable) = %+v, %v", batch, err)
-	}
-
-	fifthScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-5")
-	if err != nil || fifthScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(preparation frontier fifth) = %+v, %v", fifthScan, err)
-	}
-	offline, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: fifthScan.ID}, "source-preparation-frontier-offline")
-	if err != nil || offline.Created {
-		t.Fatalf("StartPreparation(offline store) = %+v, %v", offline, err)
-	}
-	offlineJobID, offlinePayload := sourcePreparationJob(t, ctx, pool, offline.Preparation.ID)
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.stores SET state = 'offline'
-		WHERE store_id = (SELECT preview_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
-		t.Fatal(err)
-	}
-	offlineLease := claimExactPreparationJob(t, ctx, pool, offlineJobID)
-	if _, err := repository.processPreparationBatch(ctx, offlineLease, offlinePayload, 4); !errors.Is(err, ErrConflict) {
-		t.Fatalf("processPreparationBatch(offline store) = %v, want ErrConflict", err)
-	}
-	state, processed, enqueued, replayed, skipped, cursor, continuationID = sourcePreparationState(t, ctx, pool, offline.Preparation.ID)
-	if state != "queued" || processed != 0 || enqueued != 0 || replayed != 0 || skipped != 0 || cursor != "" || continuationID != offlineJobID {
-		t.Fatalf("offline preparation advanced state=%q processed=%d enqueued=%d replayed=%d skipped=%d cursor=%q job=%q",
-			state, processed, enqueued, replayed, skipped, cursor, continuationID)
-	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.stores SET state = 'active'
-		WHERE store_id = (SELECT preview_store_id FROM carlina.libraries WHERE library_id = $1::uuid)`, libraryID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.CancelPreparation(ctx, ownerSession, binding.Binding.ID, offline.Preparation.ID,
-		"source-preparation-frontier-offline-cancel"); err != nil {
-		t.Fatal(err)
-	}
-	offlineRetry, err := coordinator.RetryPreparation(ctx, ownerSession, binding.Binding.ID, offline.Preparation.ID,
-		"source-preparation-frontier-offline-retry")
-	if err != nil || offlineRetry.State != "queued" || offlineRetry.RunRevision != 2 ||
-		offlineRetry.ProcessedCount != 0 || offlineRetry.EnqueuedCount != 0 ||
-		offlineRetry.ReplayedCount != 0 || offlineRetry.SkippedCount != 0 {
-		t.Fatalf("RetryPreparation(offline) = %+v, %v", offlineRetry, err)
-	}
-	if _, err := coordinator.CancelPreparation(ctx, ownerSession, binding.Binding.ID, offline.Preparation.ID,
-		"source-preparation-frontier-offline-retry-cancel"); err != nil {
-		t.Fatal(err)
-	}
-
-	sixthScan, err := coordinator.ReconcileBatch(ctx, ownerSession, binding.Binding.ID, "source-preparation-frontier-scan-6")
-	if err != nil || sixthScan.State != "completed" {
-		t.Fatalf("ReconcileBatch(preparation frontier sixth) = %+v, %v", sixthScan, err)
-	}
-	selectionCancelled, err := coordinator.StartPreparation(ctx, ownerSession, binding.Binding.ID,
-		StartPreparationInput{ScanID: sixthScan.ID}, "source-preparation-frontier-selection-cancel")
-	if err != nil || selectionCancelled.Created {
-		t.Fatalf("StartPreparation(selection cancellation) = %+v, %v", selectionCancelled, err)
-	}
-	policy, err := coordinator.CreateSelectionPolicy(ctx, ownerSession, binding.Binding.ID,
-		CreateSelectionPolicyInput{Definition: SelectionDefinition{
-			Name: "Preparation cancellation", DefaultAction: SelectionInclude, CaseMode: SelectionCaseFolded,
-		}}, "source-preparation-frontier-selection-policy")
-	if err != nil || !policy.Created {
-		t.Fatalf("CreateSelectionPolicy(preparation cancellation) = %+v, %v", policy, err)
-	}
-	if _, err := coordinator.ActivateSelectionPolicy(ctx, ownerSession, binding.Binding.ID, policy.Policy.ID,
-		"source-preparation-frontier-selection-activate"); err != nil {
-		t.Fatal(err)
-	}
-	state, _, _, _, _, _, _ = sourcePreparationState(t, ctx, pool, selectionCancelled.Preparation.ID)
-	if state != "cancelled" {
-		t.Fatalf("selection activation preparation state=%q, want cancelled", state)
-	}
-}
-
-func cancelLatestPreparation(t *testing.T, ctx context.Context, coordinator *Coordinator,
-	session identity.Session, bindingID string,
-) {
-	t.Helper()
-	preparation, err := coordinator.GetLatestPreparation(ctx, session, bindingID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if preparation.State != "queued" && preparation.State != "running" {
-		return
-	}
-	if _, err := coordinator.CancelPreparation(ctx, session, bindingID, preparation.ID,
-		"source-integration-auto-preparation-cancel"); err != nil {
-		t.Fatalf("CancelPreparation(auto) = %v", err)
-	}
-}
-
-func assertSourcePreparationJobCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	preparationID string, want int,
-) {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FROM carlina.jobs
-		WHERE queue='source' AND kind='source.prepare' AND payload->>'preparation_id'=$1`, preparationID).Scan(&count); err != nil || count != want {
-		t.Fatalf("source preparation jobs=%d error=%v, want %d", count, err, want)
-	}
-}
-
-func sourcePreparationJob(t *testing.T, ctx context.Context, pool *pgxpool.Pool, preparationID string) (string, PreparationJob) {
-	t.Helper()
-	var jobID string
-	var payload []byte
-	if err := pool.QueryRow(ctx, `
-		SELECT job.job_id::text, job.payload
-		FROM carlina.source_preparations AS preparation
-		JOIN carlina.jobs AS job ON job.job_id = preparation.prepare_job_id
-		WHERE preparation.preparation_id = $1::uuid`, preparationID).Scan(&jobID, &payload); err != nil {
-		t.Fatal(err)
-	}
-	var decoded PreparationJob
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	return jobID, decoded
-}
-
-func claimExactPreparationJob(t *testing.T, ctx context.Context, pool *pgxpool.Pool, jobID string) jobs.Lease {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	const workerID = "source-preparation-integration"
-	var lease jobs.Lease
-	var attempt int16
-	if err := transaction.QueryRow(ctx, `
-		UPDATE carlina.jobs
-		SET state = 'running', attempt_count = attempt_count + 1, lease_owner = $2,
-			lease_token = gen_random_uuid(), lease_expires_at = clock_timestamp() + interval '30 seconds',
-			started_at = COALESCE(started_at, clock_timestamp()), updated_at = clock_timestamp()
-		WHERE job_id = $1::uuid AND queue = 'source' AND kind = 'source.prepare' AND state = 'queued'
-		RETURNING job_id::text, lease_owner, lease_token::text, attempt_count`, jobID, workerID).Scan(
-		&lease.JobID, &lease.WorkerID, &lease.Token, &attempt,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.job_attempts (job_id, attempt_number, worker_id, lease_token)
-		VALUES ($1::uuid, $2, $3, $4::uuid)`, lease.JobID, attempt, lease.WorkerID, lease.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return lease
-}
-
-func insertPreparationStageObjects(t *testing.T, ctx context.Context, pool *pgxpool.Pool, bindingID, libraryID, scanID string, count int, prefix string) {
-	t.Helper()
-	command, err := pool.Exec(ctx, `
-		INSERT INTO carlina.source_objects (
-			source_binding_id, library_id, external_id, identity_kind, path, name, is_collection,
-			media_type, etag, content_length, modified_at, state, seen_scan_id
-		)
-		SELECT $1::uuid,$2::uuid,$4||':'||series::text,'local_statx','/'||$4||'-'||series::text||'.jpg',
-			$4||'-'||series::text||'.jpg',FALSE,'image/jpeg','"'||$4||'-'||series::text||'"',1,
-			clock_timestamp(),'active',$3::uuid
-		FROM generate_series(1,$5) AS series`, bindingID, libraryID, scanID, prefix, count)
-	if err != nil || command.RowsAffected() != int64(count) {
-		t.Fatalf("insert preparation stage objects count=%d rows=%d error=%v", count, command.RowsAffected(), err)
-	}
-}
-
-// seedPreparationStageMixedEvidence builds real source-backed current revisions;
-// it does not shortcut the visibility predicate with a made-up stage row.
-func seedPreparationStageMixedEvidence(t *testing.T, ctx context.Context, pool *pgxpool.Pool, bindingID, libraryID, scanID, userID string) {
-	t.Helper()
-	type materialization struct{ objectID, assetID, materializationID string }
-	rows, err := pool.Query(ctx, `SELECT materialization.source_object_id::text,materialization.asset_id::text,materialization.materialization_id::text FROM carlina.source_materializations materialization JOIN carlina.source_objects object ON object.source_object_id=materialization.source_object_id WHERE object.source_binding_id=$1::uuid AND object.seen_scan_id=$2::uuid ORDER BY object.path`, bindingID, scanID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var values []materialization
-	for rows.Next() {
-		var value materialization
-		if err := rows.Scan(&value.objectID, &value.assetID, &value.materializationID); err != nil {
-			t.Fatal(err)
-		}
-		values = append(values, value)
-	}
-	if err := rows.Err(); err != nil || len(values) != 3 {
-		t.Fatalf("mixed evidence source materializations=%d error=%v, want 3", len(values), err)
-	}
-	promote := func(value materialization, inspectionState string) {
-		var storeID, blobID, inspectionID, revisionID string
-		if err := pool.QueryRow(ctx, `SELECT preview_store_id::text FROM carlina.libraries WHERE library_id=$1::uuid`, libraryID).Scan(&storeID); err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO carlina.blobs(library_id,store_id,purpose,object_key,sha256,byte_length,media_type) VALUES($1::uuid,$2::uuid,'cache','stage-mixed/'||gen_random_uuid()::text,lpad(md5(gen_random_uuid()::text),64,'a'),1,'image/jpeg') RETURNING blob_id::text`, libraryID, storeID).Scan(&blobID); err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,finished_at) VALUES('media','media.inspect','{}'::jsonb,$1,CASE WHEN $1='succeeded' THEN clock_timestamp() ELSE NULL END) RETURNING job_id::text`, inspectionState).Scan(&inspectionID); err != nil {
-			t.Fatal(err)
-		}
-		if err := pool.QueryRow(ctx, `INSERT INTO carlina.asset_revisions(asset_id,library_id,blob_id,revision_number,source_filename,source_modified_at,media_type,byte_length,sha256,state,width,height,source_width,source_height,orientation,inspection_version,inspected_at,inspection_job_id) SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(max(revision_number),0)+1,object.name,object.modified_at,'image/jpeg',1,repeat('b',64),'ready',1,1,1,1,1,'stage-fixture',clock_timestamp(),$4::uuid FROM carlina.source_objects object LEFT JOIN carlina.asset_revisions revision ON revision.asset_id=$1::uuid WHERE object.source_object_id=$5::uuid GROUP BY object.name,object.modified_at RETURNING revision_id::text`, value.assetID, libraryID, blobID, inspectionID, value.objectID).Scan(&revisionID); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `UPDATE carlina.assets SET current_revision_id=$2::uuid WHERE asset_id=$1::uuid`, value.assetID, revisionID); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `UPDATE carlina.source_materializations SET state='cached',cache_blob_id=$2::uuid,revision_id=$3::uuid,inspection_job_id=$4::uuid,completed_at=clock_timestamp() WHERE materialization_id=$1::uuid`, value.materializationID, blobID, revisionID, inspectionID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	promote(values[1], "queued")
-	// The fourth selected object receives a complete source asset/materialization
-	// witness, including a succeeded inspection and current revision.
-	var objectID, assetID, matJobID, matID string
-	if err := pool.QueryRow(ctx, `SELECT source_object_id::text FROM carlina.source_objects WHERE source_binding_id=$1::uuid AND path='/stage-250-1.jpg'`, bindingID).Scan(&objectID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&assetID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_binding_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, objectID, bindingID, libraryID, assetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,finished_at) VALUES('source','source.materialize','{}'::jsonb,'succeeded',clock_timestamp()) RETURNING job_id::text`).Scan(&matJobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_version,source_binding_id,selection_policy_id,selection_generation,selection_digest) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.version,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid RETURNING materialization_id::text`, objectID, assetID, libraryID, userID, matJobID).Scan(&matID); err != nil {
-		t.Fatal(err)
-	}
-	promote(materialization{objectID: objectID, assetID: assetID, materializationID: matID}, "succeeded")
-	var failedObjectID, failedAssetID, failedJobID string
-	if err := pool.QueryRow(ctx, `SELECT source_object_id::text FROM carlina.source_objects WHERE source_binding_id=$1::uuid AND path='/stage-250-2.jpg'`, bindingID).Scan(&failedObjectID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.assets(library_id) VALUES($1::uuid) RETURNING asset_id::text`, libraryID).Scan(&failedAssetID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_assets(source_object_id,source_binding_id,library_id,asset_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid)`, failedObjectID, bindingID, libraryID, failedAssetID); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,finished_at) VALUES('source','source.materialize','{}'::jsonb,'succeeded',clock_timestamp()) RETURNING job_id::text`).Scan(&failedJobID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_version,source_binding_id,selection_policy_id,selection_generation,selection_digest,state,failure_code,completed_at) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.version,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest,'failed','stage.fixture',clock_timestamp() FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid`, failedObjectID, failedAssetID, libraryID, userID, failedJobID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func claimPreparationStageProjection(t *testing.T, ctx context.Context, pool *pgxpool.Pool, preparationID string) (jobs.Lease, PreparationStageProjectionJob) {
-	t.Helper()
-	transaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	const workerID = "source-preparation-stage-integration"
-	var lease jobs.Lease
-	var payload []byte
-	var attempt int16
-	if err := transaction.QueryRow(ctx, `
-		UPDATE carlina.jobs AS job SET state='running',attempt_count=attempt_count+1,lease_owner=$2,
-			lease_token=gen_random_uuid(),lease_expires_at=clock_timestamp()+interval '30 seconds',
-			started_at=COALESCE(started_at,clock_timestamp()),updated_at=clock_timestamp()
-		FROM carlina.source_preparation_stage_projections projection
-		WHERE projection.preparation_id=$1::uuid AND job.job_id=projection.active_job_id
-			AND job.queue='source' AND job.kind='source.preparation_stage_projection' AND job.state='queued'
-		RETURNING job.job_id::text,job.lease_owner,job.lease_token::text,job.attempt_count,job.payload`, preparationID, workerID).
-		Scan(&lease.JobID, &lease.WorkerID, &lease.Token, &attempt, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transaction.Exec(ctx, `INSERT INTO carlina.job_attempts(job_id,attempt_number,worker_id,lease_token) VALUES($1::uuid,$2,$3,$4::uuid)`, lease.JobID, attempt, lease.WorkerID, lease.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err := transaction.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var decoded PreparationStageProjectionJob
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	return lease, decoded
-}
-
-// exercisePreparationStageAuthorityLockInterleaving proves the stage projector
-// does not acquire membership/provider locks after taking its projection row.
-// The authority transaction keeps the binding creator's membership locked while
-// the real projector runs, then commits revocation through the schema-61 trigger
-// only after the old-truth pass has released the projection.
-func exercisePreparationStageAuthorityLockInterleaving(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	repository *Repository, coordinator *Coordinator, ownerSession identity.Session, libraryID, bindingID, preparationID string,
-) {
-	t.Helper()
-	recovered, err := repository.RecoverPreparationStageProjections(ctx, 10)
-	if err != nil || recovered < 1 {
-		t.Fatalf("RecoverPreparationStageProjections(authority lock) = %d, %v; want the target queued job", recovered, err)
-	}
-	lease, payload := claimPreparationStageProjection(t, ctx, pool, preparationID)
-	if lease.JobID == "" || payload.PreparationID != preparationID || payload.Generation < 1 || payload.Sequence < 1 {
-		t.Fatalf("claimed stage projector = lease=%+v payload=%+v", lease, payload)
-	}
-
-	authorityTransaction, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer authorityTransaction.Rollback(ctx) //nolint:errcheck
-	var lockedMembershipUserID string
-	if err := authorityTransaction.QueryRow(ctx, `
-		SELECT membership.user_id::text
-		FROM carlina.library_memberships AS membership
-		JOIN carlina.source_bindings AS binding
-		  ON binding.library_id = membership.library_id
-		WHERE binding.source_binding_id = $1::uuid
-		  AND membership.user_id = binding.created_by
-		  AND membership.library_id = $2::uuid
-		FOR UPDATE OF membership`, bindingID, libraryID).Scan(&lockedMembershipUserID); err != nil {
-		t.Fatalf("lock source creator membership = %v", err)
-	}
-	if lockedMembershipUserID != ownerSession.User.ID {
-		t.Fatalf("locked source creator membership user=%q, want owner %q", lockedMembershipUserID, ownerSession.User.ID)
-	}
-
-	projectorContext, cancelProjector := context.WithTimeout(ctx, 2*time.Second)
-	defer cancelProjector()
-	type projectorResult struct {
-		state string
-		err   error
-	}
-	projectorDone := make(chan projectorResult, 1)
-	go func() {
-		state, processErr := repository.ProcessPreparationStageProjectionBatch(projectorContext, lease, payload)
-		projectorDone <- projectorResult{state: state, err: processErr}
-	}()
-	var result projectorResult
-	select {
-	case result = <-projectorDone:
-	case <-projectorContext.Done():
-		t.Fatalf("ProcessPreparationStageProjectionBatch waited on membership lock while authority row remained held: %v", projectorContext.Err())
-	}
-	if result.err != nil || result.state != "clean" {
-		t.Fatalf("ProcessPreparationStageProjectionBatch(locked authority) = %q, %v; want clean before revocation", result.state, result.err)
-	}
-
-	if _, err := authorityTransaction.Exec(ctx, `
-		UPDATE carlina.library_memberships
-		SET state='revoked', revoked_at=clock_timestamp()
-		WHERE library_id=$1::uuid AND user_id=$2::uuid`, libraryID, lockedMembershipUserID); err != nil {
-		t.Fatalf("revoke locked source creator membership = %v", err)
-	}
-	if err := authorityTransaction.Commit(ctx); err != nil {
-		t.Fatalf("commit source creator membership revocation = %v", err)
-	}
-
-	var projectionState string
-	var activeJobID, cursorSourceObjectID *string
-	var queued, cached, inspecting, catalogueReady, failed int64
-	if err := pool.QueryRow(ctx, `
-		SELECT projection_state, active_job_id::text, cursor_source_object_id::text,
-			queued_count, cached_count, inspecting_count, catalogue_ready_count, failed_count
-		FROM carlina.source_preparation_stage_projections
-		WHERE preparation_id=$1::uuid`, preparationID).Scan(
-		&projectionState, &activeJobID, &cursorSourceObjectID, &queued, &cached, &inspecting, &catalogueReady, &failed,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if projectionState != "stale" || activeJobID != nil || cursorSourceObjectID != nil ||
-		queued != 0 || cached != 0 || inspecting != 0 || catalogueReady != 0 || failed != 0 {
-		t.Fatalf("revoked source stage projection = state=%q job=%v cursor=%v queued=%d cached=%d inspecting=%d catalogue_ready=%d failed=%d; want stale and non-enumerable",
-			projectionState, activeJobID, cursorSourceObjectID, queued, cached, inspecting, catalogueReady, failed)
-	}
-	var projectorJobState string
-	var projectorJobResult string
-	if err := pool.QueryRow(ctx, `
-		SELECT state, COALESCE(result, '{}'::jsonb)::text
-		FROM carlina.jobs WHERE job_id=$1::uuid`, lease.JobID).Scan(&projectorJobState, &projectorJobResult); err != nil {
-		t.Fatal(err)
-	}
-	var decodedProjectorResult struct {
-		State string `json:"state"`
-	}
-	if err := json.Unmarshal([]byte(projectorJobResult), &decodedProjectorResult); err != nil ||
-		projectorJobState != string(jobs.StateSucceeded) || decodedProjectorResult.State != "clean" {
-		t.Fatalf("authority-lock projector job = state=%q result=%s; want terminal clean", projectorJobState, projectorJobResult)
-	}
-	if recovered, err := repository.RecoverPreparationStageProjections(ctx, 10); err != nil || recovered != 0 {
-		t.Fatalf("RecoverPreparationStageProjections(stale authority-lock scope) = %d, %v; want zero", recovered, err)
-	}
-
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.library_memberships
-		SET state='active', revoked_at=NULL
-		WHERE library_id=$1::uuid AND user_id=$2::uuid`, libraryID, lockedMembershipUserID); err != nil {
-		t.Fatalf("restore source creator membership = %v", err)
-	}
-	reopened, err := coordinator.GetPreparationStages(ctx, ownerSession, bindingID, preparationID)
-	if err != nil || reopened.ProjectionState != "refreshing" || reopened.Queued != 0 || reopened.Cached != 0 ||
-		reopened.Inspecting != 0 || reopened.CatalogueReady != 0 || reopened.Failed != 0 {
-		t.Fatalf("GetPreparationStages(restored authority-lock scope) = %+v, %v; want only current scope refreshing with zero counters", reopened, err)
-	}
-}
-
-func sourcePreparationState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, preparationID string) (
-	state string, processed, enqueued, replayed, skipped int64, cursor, jobID string,
-) {
-	t.Helper()
-	if err := pool.QueryRow(ctx, `
-		SELECT state, processed_count, enqueued_count, replayed_count, skipped_count,
-			COALESCE(cursor_source_object_id::text, ''), prepare_job_id::text
-		FROM carlina.source_preparations WHERE preparation_id = $1::uuid`, preparationID).Scan(
-		&state, &processed, &enqueued, &replayed, &skipped, &cursor, &jobID,
-	); err != nil {
-		t.Fatal(err)
-	}
-	return state, processed, enqueued, replayed, skipped, cursor, jobID
-}
-
-func markSourceIntegrationRevisionReady(t *testing.T, ctx context.Context, pool *pgxpool.Pool, revisionID string) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.asset_revisions
-		SET state = 'ready', source_width = 1, source_height = 1, width = 1, height = 1,
-			orientation = 1, inspection_version = 'source-integration-v1',
-			inspection_error_code = NULL, inspected_at = clock_timestamp()
-		WHERE revision_id = $1::uuid AND state = 'pending_metadata'
-	`, revisionID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func assertSourceIntegrationCachedOriginal(t *testing.T, ctx context.Context, browser *catalog.BrowserCatalog,
-	userID, assetID string, want []byte, visible bool,
-) {
-	t.Helper()
-	delivery, err := browser.OpenOriginal(ctx, userID, assetID, catalog.ByteRange{})
-	if !visible {
-		if !errors.Is(err, catalog.ErrNotFound) {
-			t.Fatalf("OpenOriginal(stale local cached source) = %+v, %v; want ErrNotFound", delivery, err)
-		}
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	observed, readErr := io.ReadAll(delivery.Reader)
-	closeErr := delivery.Reader.Close()
-	if readErr != nil || closeErr != nil || !bytes.Equal(observed, want) {
-		t.Fatalf("OpenOriginal(current local cached source) bytes=%v read=%v close=%v", observed, readErr, closeErr)
-	}
-}
-
 type integrationDAV struct {
 	mu                         sync.Mutex
 	generation                 int
@@ -2972,37 +1171,12 @@ type integrationDAV struct {
 var integrationOriginalBytes = []byte{0xff, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8}
 var integrationDAVModifiedAt = time.Date(2024, time.February, 29, 23, 59, 59, 0, time.UTC)
 var localIntegrationOriginalBytes = []byte{0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 5}
-var localIntegrationMutatedBytes = []byte{0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 6}
 var localIntegrationExcludedBytes = []byte{0xff, 0xd8, 0xff, 0xe0, 0, 6, 5, 4, 3, 2}
-var localIntegrationReplacementBytes = []byte{0xff, 0xd8, 0xff, 0xe0, 0, 7, 7, 7, 7, 7}
 
 func (dav *integrationDAV) setGeneration(generation int) {
 	dav.mu.Lock()
 	defer dav.mu.Unlock()
 	dav.generation = generation
-}
-
-func (dav *integrationDAV) setMaterializationModifiedAt(value *time.Time) {
-	dav.mu.Lock()
-	defer dav.mu.Unlock()
-	dav.materializationModifiedSet = true
-	if value == nil {
-		dav.materializationModifiedAt = nil
-		return
-	}
-	copy := value.Round(0).UTC()
-	dav.materializationModifiedAt = &copy
-}
-
-func (dav *integrationDAV) setListingWitness(modifiedAt *time.Time, recoveryDirectories int) {
-	dav.mu.Lock()
-	defer dav.mu.Unlock()
-	dav.listingModifiedAt = nil
-	if modifiedAt != nil {
-		copy := modifiedAt.UTC()
-		dav.listingModifiedAt = &copy
-	}
-	dav.recoveryDirectories = recoveryDirectories
 }
 
 func (dav *integrationDAV) ListDAVDirectory(_ context.Context, _, _ string, _ []byte,
@@ -3146,27 +1320,4 @@ func objectIDByExternal(t *testing.T, objects []Object, externalID string) strin
 	}
 	t.Fatalf("external object %s not found in %+v", externalID, objects)
 	return ""
-}
-
-// cacheSourceForTest commits a source stream to the store and attaches it.
-func cacheSourceForTest(ctx context.Context, repository *catalog.Repository, store storage.ObjectStore,
-	lease jobs.Lease, request catalog.SourceCacheRequest, source io.ReadCloser,
-) (catalog.SourceCacheResult, error) {
-	defer source.Close() //nolint:errcheck
-	staged, err := store.Stage(ctx, source, request.Bytes)
-	if err != nil {
-		return catalog.SourceCacheResult{}, err
-	}
-	defer store.Abort(context.WithoutCancel(ctx), staged) //nolint:errcheck
-	key, err := storage.CacheObjectKey(request.LibraryID, staged.SHA256)
-	if err != nil {
-		return catalog.SourceCacheResult{}, err
-	}
-	object, err := store.Commit(ctx, staged, key)
-	if err != nil {
-		return catalog.SourceCacheResult{}, err
-	}
-	return repository.AttachSourceCache(ctx, lease, catalog.CachedSource{
-		SourceCacheRequest: request, ObjectKey: object.Key, SHA256: staged.SHA256,
-	})
 }

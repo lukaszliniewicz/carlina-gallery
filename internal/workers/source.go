@@ -11,14 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 const (
@@ -28,27 +26,12 @@ const (
 )
 
 var (
-	preparationPayloadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	sourceInputPayloadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	selectionPayloadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
 type sourceMaterializer interface {
-	OpenMaterialization(context.Context, jobs.Lease, string) (gallerysource.MaterializationOriginal, error)
-	FailMaterialization(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 	ReconcileScheduledBatch(context.Context, jobs.Lease, gallerysource.ScheduledReconcile) (gallerysource.Scan, error)
-	ProcessPreparationBatch(context.Context, jobs.Lease, gallerysource.PreparationJob) (gallerysource.PreparationBatch, error)
-	FailPreparation(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 }
-
-// Narrow test doubles may omit stage projection work, but the production
-// coordinator must always provide recovery, processing and failure handling.
-type preparationStageProjectionProcessor interface {
-	RecoverPreparationStageProjections(context.Context, int) (int, error)
-	ProcessPreparationStageProjectionBatch(context.Context, jobs.Lease, gallerysource.PreparationStageProjectionJob) (string, error)
-	FailPreparationStageProjection(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
-}
-
-var _ preparationStageProjectionProcessor = (*gallerysource.Coordinator)(nil)
 
 // Optional to preserve existing narrow sourceMaterializer implementations.
 type selectionActivationProcessor interface {
@@ -62,29 +45,11 @@ type selectionActivationRecoverer interface {
 var _ selectionActivationProcessor = (*gallerysource.Coordinator)(nil)
 
 type sourceJobRepository interface {
-	Claim(context.Context, string, string) (jobs.Job, bool, error)
+	ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error)
 	Heartbeat(context.Context, jobs.Lease, json.RawMessage) (jobs.Job, error)
 	Complete(context.Context, jobs.Lease, jobs.Completion) (jobs.Job, error)
 	Fail(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 	AcknowledgeCancellation(context.Context, jobs.Lease) (jobs.Job, error)
-}
-
-type sourceCacher interface {
-	// Cache consumes and closes source on every return path.
-	Cache(context.Context, jobs.Lease, catalog.SourceCacheRequest, io.ReadCloser) (catalog.SourceCacheResult, error)
-}
-
-type sourceInputOpener interface {
-	OpenSourceInput(context.Context, jobs.Lease, string) (gallerysource.SourceInputOriginal, error)
-}
-
-type sourceInputReacquirer interface {
-	// Reacquire consumes and closes source on every return path.
-	Reacquire(context.Context, jobs.Lease, catalog.SourceInputRequest, io.ReadCloser) error
-}
-
-type sourceInputReclaimer interface {
-	Reclaim(context.Context) (int, error)
 }
 
 type sourceJobDeferrer interface {
@@ -117,23 +82,19 @@ type SourceOptions struct {
 }
 
 type SourceSummary struct {
-	Claimed               int `json:"claimed"`
-	Succeeded             int `json:"succeeded"`
-	Retried               int `json:"retried"`
-	Dead                  int `json:"dead"`
-	Cancelled             int `json:"cancelled"`
-	InputsReclaimed       int `json:"inputs_reclaimed"`
-	InputCleanupFailed    int `json:"input_cleanup_failed"`
-	InputCapacityDeferred int `json:"input_capacity_deferred"`
+	Claimed   int `json:"claimed"`
+	Succeeded int `json:"succeeded"`
+	Retried   int `json:"retried"`
+	Dead      int `json:"dead"`
+	Cancelled int `json:"cancelled"`
 }
 
-// SourceWorker consumes durable source.materialize and source.reconcile jobs.
-// It reports only aggregate outcomes and never logs source paths, names,
-// ETags, or credentials.
+// SourceWorker consumes the jobs of the source queue except imports, which have
+// lanes of their own. It reports only aggregate outcomes and never logs source
+// paths, names, ETags, or credentials.
 type SourceWorker struct {
 	jobs         sourceJobRepository
 	materializer sourceMaterializer
-	cacher       sourceCacher
 	mutations    sourceMutationProcessor
 	purges       managedPurgeProcessor
 	options      SourceOptions
@@ -146,22 +107,30 @@ func (worker *SourceWorker) SetManagedPurgeProcessor(processor managedPurgeProce
 	worker.purges = processor
 }
 
-func NewSource(jobRepository *jobs.Repository, materializer sourceMaterializer, cacher sourceCacher,
+func NewSource(jobRepository *jobs.Repository, materializer sourceMaterializer,
 	options SourceOptions, mutations sourceMutationProcessor) (*SourceWorker, error) {
-	if jobRepository == nil || materializer == nil || cacher == nil || mutations == nil {
-		return nil, fmt.Errorf("source worker requires jobs, materializer, cacher, and source mutation dependencies")
+	if jobRepository == nil || materializer == nil || mutations == nil {
+		return nil, fmt.Errorf("source worker requires jobs, materializer, and source mutation dependencies")
 	}
+	options, err := options.normalized()
+	if err != nil {
+		return nil, err
+	}
+	return &SourceWorker{jobs: jobRepository, materializer: materializer, mutations: mutations, options: options}, nil
+}
+
+func (options SourceOptions) normalized() (SourceOptions, error) {
 	options.WorkerID = strings.TrimSpace(options.WorkerID)
 	if options.WorkerID == "" || len(options.WorkerID) > 200 {
-		return nil, fmt.Errorf("source worker ID must contain between 1 and 200 bytes")
+		return options, fmt.Errorf("source worker ID must contain between 1 and 200 bytes")
 	}
 	if options.JobTimeout == 0 {
 		options.JobTimeout = defaultSourceJobTimeout
 	}
 	if options.JobTimeout < time.Second || options.JobTimeout > 23*time.Hour {
-		return nil, fmt.Errorf("source job timeout must be between 1s and 23h")
+		return options, fmt.Errorf("source job timeout must be between 1s and 23h")
 	}
-	return &SourceWorker{jobs: jobRepository, materializer: materializer, cacher: cacher, mutations: mutations, options: options}, nil
+	return options, nil
 }
 
 func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (SourceSummary, error) {
@@ -169,27 +138,9 @@ func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (Sourc
 		return SourceSummary{}, fmt.Errorf("source maximum jobs must be between 1 and 10000")
 	}
 	summary := SourceSummary{}
-	if reclaimer, ok := worker.cacher.(sourceInputReclaimer); ok {
-		reclaimed, err := reclaimer.Reclaim(ctx)
-		summary.InputsReclaimed += reclaimed
-		if err != nil {
-			summary.InputCleanupFailed++
-			if ctx.Err() != nil {
-				return summary, ctx.Err()
-			}
-		} else if ctx.Err() != nil {
-			return summary, ctx.Err()
-		}
-	}
-
 	if recoverer, ok := worker.materializer.(selectionActivationRecoverer); ok {
 		if _, err := recoverer.RecoverSelectionActivations(ctx, maximumJobs); err != nil {
 			return summary, fmt.Errorf("recover source selection activations: %w", err)
-		}
-	}
-	if projector, ok := worker.materializer.(preparationStageProjectionProcessor); ok {
-		if _, err := projector.RecoverPreparationStageProjections(ctx, maximumJobs); err != nil {
-			return summary, fmt.Errorf("recover source preparation stage projections: %w", err)
 		}
 	}
 	// NewSource requires this dependency in production. Keeping the guard here
@@ -224,7 +175,7 @@ func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (Sourc
 			return summary, err
 		}
 		claimContext, finishClaim := observability.Start(ctx, observability.JobClaim)
-		job, found, err := worker.jobs.Claim(claimContext, "source", worker.options.WorkerID)
+		job, found, err := worker.jobs.ClaimChoice(claimContext, "source", jobs.Choice{NotKinds: importKinds}, worker.options.WorkerID)
 		finishClaim(observability.OutcomeForError(err))
 		if err != nil {
 			return summary, fmt.Errorf("claim source job: %w", err)
@@ -235,9 +186,6 @@ func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (Sourc
 		summary.Claimed++
 		if err := worker.process(ctx, job, &summary); err != nil {
 			return summary, err
-		}
-		if summary.InputCapacityDeferred > 0 {
-			return summary, nil
 		}
 	}
 	return summary, nil
@@ -268,18 +216,10 @@ func (worker *SourceWorker) process(ctx context.Context, job jobs.Job, summary *
 
 	lease := job.CurrentLease()
 	switch job.Kind {
-	case "source.materialize":
-		return worker.processMaterialization(jobContext, job, summary)
-	case "source.input":
-		return worker.processSourceInput(jobContext, job, summary)
 	case "source.reconcile":
 		return worker.processReconciliation(jobContext, job, summary)
 	case "source.selection_activate":
 		return worker.processSelectionActivation(jobContext, job, summary)
-	case "source.prepare":
-		return worker.processPreparation(jobContext, job, summary)
-	case "source.preparation_stage_projection":
-		return worker.processPreparationStageProjection(jobContext, job, summary)
 	case "source.mutation":
 		return worker.processMutation(jobContext, job, summary)
 	case sourcemutation.BatchJobKind:
@@ -291,49 +231,6 @@ func (worker *SourceWorker) process(ctx context.Context, job jobs.Job, summary *
 			Code: "source.unsupported_job", Message: "unsupported source job kind", Retryable: false,
 		}, summary)
 	}
-}
-
-func (worker *SourceWorker) processPreparationStageProjection(ctx context.Context, job jobs.Job, summary *SourceSummary) error {
-	projector, ok := worker.materializer.(preparationStageProjectionProcessor)
-	if !ok {
-		return worker.recordJobFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "source.preparation_stage_unavailable", Message: "source preparation stage projection is unavailable", Retryable: true}, summary)
-	}
-	payload, err := decodePreparationStageProjectionPayload(job.Payload)
-	if err != nil {
-		return worker.recordPreparationStageProjectionFailure(ctx, projector, job.CurrentLease(), jobs.Failure{Code: "source.preparation_stage_invalid", Message: "source preparation stage payload is invalid", Retryable: false}, summary)
-	}
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	state, err := projector.ProcessPreparationStageProjectionBatch(jobContext, job.CurrentLease(), payload)
-	if err != nil {
-		if ctx.Err() != nil || jobContext.Err() != nil || errors.Is(err, jobs.ErrCancellationRequested) {
-			cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cleanupCancel()
-			return worker.recordPreparationStageProjectionFailure(cleanupContext, projector, job.CurrentLease(), jobs.Failure{
-				Code: "source.worker_stopped", Message: "source worker stopped before preparation stage projection completed", Retryable: true,
-			}, summary)
-		}
-		failure := jobs.Failure{Code: "source.preparation_stage_failed", Message: "source preparation stage projection failed", Retryable: true}
-		if errors.Is(err, gallerysource.ErrInvalidInput) || errors.Is(err, gallerysource.ErrConflict) {
-			failure = jobs.Failure{Code: "source.preparation_stage_stale", Message: "source preparation stage scope is no longer current", Retryable: false}
-		}
-		return worker.recordPreparationStageProjectionFailure(ctx, projector, job.CurrentLease(), failure, summary)
-	}
-	switch state {
-	case "refreshing", "clean", "stale":
-		summary.Succeeded++
-		return nil
-	default:
-		return worker.recordPreparationStageProjectionFailure(ctx, projector, job.CurrentLease(), jobs.Failure{Code: "source.preparation_stage_invalid_state", Message: "source preparation stage projection returned an invalid state", Retryable: false}, summary)
-	}
-}
-
-func (worker *SourceWorker) recordPreparationStageProjectionFailure(ctx context.Context, projector preparationStageProjectionProcessor, lease jobs.Lease, failure jobs.Failure, summary *SourceSummary) error {
-	job, err := projector.FailPreparationStageProjection(ctx, lease, failure)
-	if err != nil {
-		return fmt.Errorf("record source preparation stage projection failure: %w", err)
-	}
-	return recordSourceJobState(job, summary)
 }
 
 func (worker *SourceWorker) processManagedPurge(ctx context.Context, job jobs.Job, summary *SourceSummary) error {
@@ -402,243 +299,6 @@ func (worker *SourceWorker) processMutation(ctx context.Context, job jobs.Job, s
 
 var _ sourceMutationProcessor = (*sourcemutation.Repository)(nil)
 
-func (worker *SourceWorker) processPreparation(ctx context.Context, job jobs.Job, summary *SourceSummary) error {
-	lease := job.CurrentLease()
-	payload, err := decodePreparationPayload(job.Payload)
-	if err != nil {
-		return worker.recordPreparationFailure(ctx, lease, jobs.Failure{
-			Code: "source.prepare_invalid", Message: "source preparation payload is invalid", Retryable: false,
-		}, summary)
-	}
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	batch, err := worker.materializer.ProcessPreparationBatch(jobContext, lease, payload)
-	if err != nil {
-		if ctx.Err() != nil || jobContext.Err() != nil || errors.Is(err, jobs.ErrCancellationRequested) {
-			return worker.recordPreparationInterruption(lease, summary)
-		}
-		return worker.recordPreparationFailure(ctx, lease, classifyPreparationFailure(err), summary)
-	}
-	switch batch.State {
-	case "queued", "enqueued":
-		summary.Succeeded++
-		return nil
-	case "cancelled":
-		summary.Cancelled++
-		return nil
-	default:
-		return worker.recordPreparationFailure(ctx, lease, jobs.Failure{
-			Code: "source.prepare_invalid_state", Message: "source preparation returned an invalid state", Retryable: false,
-		}, summary)
-	}
-}
-
-func (worker *SourceWorker) recordPreparationInterruption(lease jobs.Lease, summary *SourceSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return worker.recordPreparationFailure(cleanupContext, lease, jobs.Failure{
-		Code: "source.worker_stopped", Message: "source worker stopped before preparation completed", Retryable: true,
-	}, summary)
-}
-
-func (worker *SourceWorker) recordPreparationFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure,
-	summary *SourceSummary,
-) error {
-	job, err := worker.materializer.FailPreparation(ctx, lease, failure)
-	if err != nil {
-		return fmt.Errorf("record source preparation failure: %w", err)
-	}
-	return recordSourceJobState(job, summary)
-}
-
-func (worker *SourceWorker) processMaterialization(ctx context.Context, job jobs.Job,
-	summary *SourceSummary) error {
-	lease := job.CurrentLease()
-	payload, err := decodeSourcePayload(job.Payload)
-	if err != nil {
-		return worker.recordMaterializationFailure(ctx, lease, jobs.Failure{
-			Code: "source.invalid_payload", Message: "source materialization payload is invalid", Retryable: false,
-		}, summary)
-	}
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	original, err := worker.materializer.OpenMaterialization(jobContext, lease, payload.MaterializationID)
-	if err != nil {
-		if ctx.Err() != nil || jobContext.Err() != nil {
-			return worker.recordMaterializationInterruption(lease, summary)
-		}
-		if errors.Is(err, catalog.ErrSourceInputCapacity) {
-			return worker.deferSourceInputCapacity(ctx, lease, summary)
-		}
-		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
-		}
-		return worker.recordMaterializationFailure(ctx, lease, classifySourceFailure(err), summary)
-	}
-	cacheRequest := catalog.SourceCacheRequest{
-		MaterializationID: original.MaterializationID, SourceObjectID: original.SourceObjectID,
-		AssetID: original.AssetID, LibraryID: original.LibraryID, BackendKey: original.BackendKey,
-		Version: original.Version, Bytes: original.Bytes, MediaType: original.MediaType, Filename: original.Name,
-	}
-	// A zero source publication is the local-source representation. Do not
-	// box it into the catalog interface: a non-nil interface would make local
-	// materialization look like a remote publication whose validation failed.
-	// Catalog independently rejects an absent witness once its durable binding
-	// fence establishes that this is a Nextcloud materialization.
-	if original.Publication.Valid() {
-		cacheRequest.Publication = original.Publication
-	}
-	_, err = worker.cacher.Cache(jobContext, lease, cacheRequest, original.Body)
-	if errors.Is(err, catalog.ErrSourceInputCapacity) {
-		if ctx.Err() != nil || jobContext.Err() != nil {
-			return worker.recordMaterializationInterruption(lease, summary)
-		}
-		return worker.deferSourceInputCapacity(ctx, lease, summary)
-	}
-	if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-		return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
-	}
-	if errors.Is(err, catalog.ErrSourceAuthorityLost) {
-		// Cache publication revalidated source authority after consuming and
-		// closing the stream. It may have left an unreferenced immutable cache
-		// object for GC, but it must never produce a retry/dead materialization.
-		return worker.cancelMaterializationForLostSourceAuthority(lease, summary)
-	}
-	if errors.Is(err, jobs.ErrCancellationRequested) {
-		return worker.recordMaterializationFailure(ctx, lease, jobs.Failure{
-			Code: "source.cancelled", Message: "source materialization was cancelled", Retryable: false,
-		}, summary)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return worker.recordMaterializationInterruption(lease, summary)
-		}
-		return worker.recordMaterializationFailure(ctx, lease, classifySourceFailure(err), summary)
-	}
-	summary.Succeeded++
-	return nil
-}
-
-type sourceInputPayload struct {
-	RevisionID string `json:"revision_id"`
-}
-
-func decodeSourceInputPayload(document json.RawMessage) (sourceInputPayload, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload sourceInputPayload
-	if err := decoder.Decode(&payload); err != nil || !sourceInputPayloadUUID.MatchString(payload.RevisionID) {
-		return sourceInputPayload{}, fmt.Errorf("invalid source input payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return sourceInputPayload{}, fmt.Errorf("invalid source input payload")
-	}
-	return payload, nil
-}
-
-func (worker *SourceWorker) processSourceInput(ctx context.Context, job jobs.Job,
-	summary *SourceSummary,
-) error {
-	lease := job.CurrentLease()
-	payload, err := decodeSourceInputPayload(job.Payload)
-	if err != nil {
-		return worker.recordJobFailure(ctx, lease, jobs.Failure{
-			Code: "source.input_invalid", Message: "source input payload is invalid", Retryable: false,
-		}, summary)
-	}
-	opener, canOpen := worker.materializer.(sourceInputOpener)
-	reacquirer, canReacquire := worker.cacher.(sourceInputReacquirer)
-	if !canOpen || !canReacquire {
-		return worker.recordJobFailure(ctx, lease, jobs.Failure{
-			Code: "source.input_unavailable", Message: "source input processing is unavailable", Retryable: true,
-		}, summary)
-	}
-	jobContext, cancel := context.WithTimeout(ctx, worker.options.JobTimeout)
-	defer cancel()
-	original, err := opener.OpenSourceInput(jobContext, lease, payload.RevisionID)
-	if err != nil {
-		if errors.Is(err, jobs.ErrCancellationRequested) {
-			return worker.acknowledgeJobCancellation(lease, summary)
-		}
-		if ctx.Err() != nil || jobContext.Err() != nil {
-			return worker.recordSourceInputInterruption(lease, summary)
-		}
-		if errors.Is(err, catalog.ErrSourceInputCapacity) {
-			return worker.deferSourceInputCapacity(ctx, lease, summary)
-		}
-		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
-		}
-		return worker.recordJobFailure(ctx, lease, classifySourceInputFailure(err), summary)
-	}
-	if original.RevisionID != payload.RevisionID {
-		if original.Body != nil {
-			_ = original.Body.Close()
-		}
-		return worker.recordJobFailure(ctx, lease, jobs.Failure{
-			Code: "source.input_stale", Message: "source input is no longer current", Retryable: false,
-		}, summary)
-	}
-	request := catalog.SourceInputRequest{
-		SourceCacheRequest:  sourceCacheRequestFromOriginal(original.MaterializationOriginal),
-		RevisionID:          original.RevisionID,
-		SHA256:              original.ExpectedSHA256,
-		SelectionPolicyID:   original.SelectionPolicyID,
-		SelectionGeneration: original.SelectionGeneration,
-		SelectionDigest:     original.SelectionDigest,
-	}
-	if err := reacquirer.Reacquire(jobContext, lease, request, original.Body); err != nil {
-		if errors.Is(err, jobs.ErrCancellationRequested) {
-			return worker.acknowledgeJobCancellation(lease, summary)
-		}
-		if ctx.Err() != nil || jobContext.Err() != nil {
-			return worker.recordSourceInputInterruption(lease, summary)
-		}
-		if errors.Is(err, catalog.ErrSourceInputCapacity) {
-			return worker.deferSourceInputCapacity(ctx, lease, summary)
-		}
-		if errors.Is(err, nextcloudsettings.ErrSwitchedOff) {
-			return worker.deferUntilNextcloudIsOn(ctx, lease, summary)
-		}
-		return worker.recordJobFailure(ctx, lease, classifySourceInputFailure(err), summary)
-	}
-	// The catalog publication atomically completed this lease with the exact
-	// reacquired input. Do not attempt a second jobs.Complete transition here.
-	summary.Succeeded++
-	return nil
-}
-
-func sourceCacheRequestFromOriginal(original gallerysource.MaterializationOriginal) catalog.SourceCacheRequest {
-	request := catalog.SourceCacheRequest{
-		MaterializationID: original.MaterializationID,
-		SourceObjectID:    original.SourceObjectID,
-		AssetID:           original.AssetID,
-		LibraryID:         original.LibraryID,
-		BackendKey:        original.BackendKey,
-		Version:           original.Version,
-		Bytes:             original.Bytes,
-		MediaType:         original.MediaType,
-		Filename:          original.Name,
-	}
-	if original.Publication.Valid() {
-		request.Publication = original.Publication
-	}
-	return request
-}
-
-func (worker *SourceWorker) deferSourceInputCapacity(ctx context.Context, lease jobs.Lease,
-	summary *SourceSummary,
-) error {
-	job, err := worker.deferJob(ctx, lease, jobs.Failure{
-		Code: "source.input_capacity", Message: "temporary source input capacity is exhausted", Retryable: true,
-	}, sourceInputRetryDelay, summary)
-	if err == nil && job.State == jobs.StateQueued {
-		summary.InputCapacityDeferred++
-	}
-	return err
-}
-
 // deferUntilNextcloudIsOn keeps work for the time after an administrator has
 // saved an address again. It does not count as a failed attempt.
 func (worker *SourceWorker) deferUntilNextcloudIsOn(ctx context.Context, lease jobs.Lease,
@@ -665,62 +325,6 @@ func (worker *SourceWorker) deferJob(ctx context.Context, lease jobs.Lease, reas
 		return jobs.Job{}, fmt.Errorf("defer source job: %w", err)
 	}
 	return job, recordSourceJobState(job, summary)
-}
-
-func (worker *SourceWorker) recordSourceInputInterruption(lease jobs.Lease, summary *SourceSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return worker.recordJobFailure(cleanupContext, lease, jobs.Failure{
-		Code: "source.worker_stopped", Message: "source worker stopped before input reacquisition completed", Retryable: true,
-	}, summary)
-}
-
-func (worker *SourceWorker) cancelMaterializationForLostSourceAuthority(lease jobs.Lease,
-	summary *SourceSummary,
-) error {
-	// The source domain repository atomically fences the materialization row
-	// and cancels its job. Keeping the transition there prevents cancellation
-	// from bypassing source accounting or leaving the row nonterminal.
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cancelled, err := worker.materializer.FailMaterialization(cleanupContext, lease, jobs.Failure{
-		Code: "source.cancelled", Message: "source materialization source authority was lost", Retryable: false,
-	})
-	if err != nil {
-		return fmt.Errorf("cancel source materialization after source authority loss: %w", err)
-	}
-	if cancelled.State != jobs.StateCancelled {
-		return fmt.Errorf("source materialization source-authority cancellation returned state %q", cancelled.State)
-	}
-	summary.Cancelled++
-	return nil
-}
-
-func (worker *SourceWorker) recordMaterializationInterruption(lease jobs.Lease, summary *SourceSummary) error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return worker.recordMaterializationFailure(cleanupContext, lease, jobs.Failure{
-		Code: "source.worker_stopped", Message: "source worker stopped before completion", Retryable: true,
-	}, summary)
-}
-
-func (worker *SourceWorker) recordMaterializationFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure,
-	summary *SourceSummary) error {
-	job, err := worker.materializer.FailMaterialization(ctx, lease, failure)
-	if err != nil {
-		return fmt.Errorf("record source materialization failure: %w", err)
-	}
-	switch job.State {
-	case jobs.StateQueued:
-		summary.Retried++
-	case jobs.StateDead:
-		summary.Dead++
-	case jobs.StateCancelled:
-		summary.Cancelled++
-	default:
-		return fmt.Errorf("record source materialization failure returned state %q", job.State)
-	}
-	return nil
 }
 
 func (worker *SourceWorker) processReconciliation(ctx context.Context, job jobs.Job,
@@ -866,40 +470,6 @@ func recordSourceJobState(job jobs.Job, summary *SourceSummary) error {
 	return nil
 }
 
-func classifySourceFailure(err error) jobs.Failure {
-	switch {
-	case errors.Is(err, gallerysource.ErrNotFound):
-		return jobs.Failure{Code: "source.target_invalid", Message: "source materialization target is no longer available", Retryable: false}
-	case errors.Is(err, gallerysource.ErrChanged), errors.Is(err, catalog.ErrSourceVersionChanged):
-		return jobs.Failure{Code: "source.version_changed", Message: "source version changed during materialization", Retryable: false}
-	case errors.Is(err, gallerysource.ErrTooLarge), errors.Is(err, storage.ErrObjectTooLarge):
-		return jobs.Failure{Code: "source.object_too_large", Message: "source object exceeds the configured cache limit", Retryable: false}
-	case errors.Is(err, gallerysource.ErrConflict), errors.Is(err, catalog.ErrInvalidMedia):
-		return jobs.Failure{Code: "source.object_invalid", Message: "source object is not a supported immutable image", Retryable: false}
-	case errors.Is(err, catalog.ErrNotFound):
-		return jobs.Failure{Code: "source.target_changed", Message: "source authorization changed before catalog attachment", Retryable: false}
-	case errors.Is(err, context.DeadlineExceeded):
-		return jobs.Failure{Code: "source.timeout", Message: "source materialization exceeded its deadline", Retryable: true}
-	case errors.Is(err, catalog.ErrStoreMismatch):
-		return jobs.Failure{Code: "source.store_unavailable", Message: "source cache store configuration is unavailable", Retryable: true}
-	default:
-		return jobs.Failure{Code: "source.remote_unavailable", Message: "source materialization could not be completed", Retryable: true}
-	}
-}
-
-func classifySourceInputFailure(err error) jobs.Failure {
-	switch {
-	case errors.Is(err, catalog.ErrSourceAuthorityLost), errors.Is(err, catalog.ErrSourceVersionChanged),
-		errors.Is(err, catalog.ErrNotFound), errors.Is(err, gallerysource.ErrNotFound),
-		errors.Is(err, gallerysource.ErrForbidden), errors.Is(err, gallerysource.ErrChanged):
-		return jobs.Failure{Code: "source.input_stale", Message: "source input is no longer current", Retryable: false}
-	case errors.Is(err, catalog.ErrSourceInputUnavailable):
-		return jobs.Failure{Code: "source.input_unavailable", Message: "temporary source input is unavailable", Retryable: true}
-	default:
-		return classifySourceFailure(err)
-	}
-}
-
 func classifyReconcileFailure(err error) jobs.Failure {
 	switch {
 	case errors.Is(err, gallerysource.ErrInvalidInput):
@@ -917,24 +487,6 @@ func classifyReconcileFailure(err error) jobs.Failure {
 	default:
 		return jobs.Failure{Code: "source.reconcile_failed", Message: "source reconciliation could not be completed", Retryable: true}
 	}
-}
-
-type sourcePayload struct {
-	MaterializationID string `json:"materialization_id"`
-}
-
-func decodeSourcePayload(document json.RawMessage) (sourcePayload, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload sourcePayload
-	if err := decoder.Decode(&payload); err != nil || strings.TrimSpace(payload.MaterializationID) == "" {
-		return sourcePayload{}, fmt.Errorf("invalid source materialization payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return sourcePayload{}, fmt.Errorf("invalid source materialization payload")
-	}
-	return payload, nil
 }
 
 func decodeReconcilePayload(document json.RawMessage) (gallerysource.ScheduledReconcile, error) {
@@ -965,49 +517,11 @@ func decodeReconcilePayload(document json.RawMessage) (gallerysource.ScheduledRe
 	return payload, nil
 }
 
-func decodePreparationPayload(document json.RawMessage) (gallerysource.PreparationJob, error) {
-	decoder := json.NewDecoder(strings.NewReader(string(document)))
-	decoder.DisallowUnknownFields()
-	var payload gallerysource.PreparationJob
-	if err := decoder.Decode(&payload); err != nil || !preparationPayloadUUID.MatchString(payload.PreparationID) ||
-		payload.RunRevision < 1 || payload.Sequence < 1 {
-		return gallerysource.PreparationJob{}, fmt.Errorf("invalid source preparation payload")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return gallerysource.PreparationJob{}, fmt.Errorf("invalid source preparation payload")
-	}
-	return payload, nil
-}
-
-func decodePreparationStageProjectionPayload(document json.RawMessage) (gallerysource.PreparationStageProjectionJob, error) {
-	decoder := json.NewDecoder(bytes.NewReader(document))
-	decoder.DisallowUnknownFields()
-	var payload gallerysource.PreparationStageProjectionJob
-	if err := decoder.Decode(&payload); err != nil || decoder.More() || !preparationPayloadUUID.MatchString(payload.PreparationID) || payload.Generation < 1 || payload.Sequence < 1 {
-		return gallerysource.PreparationStageProjectionJob{}, fmt.Errorf("invalid source preparation stage payload")
-	}
-	return payload, nil
-}
-
-func classifyPreparationFailure(err error) jobs.Failure {
-	switch {
-	case errors.Is(err, gallerysource.ErrInvalidInput):
-		return jobs.Failure{Code: "source.prepare_invalid", Message: "source preparation is invalid", Retryable: false}
-	case errors.Is(err, gallerysource.ErrForbidden), errors.Is(err, gallerysource.ErrNotFound), errors.Is(err, gallerysource.ErrConflict):
-		return jobs.Failure{Code: "source.prepare_snapshot_invalid", Message: "source preparation snapshot is no longer current", Retryable: false}
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return jobs.Failure{Code: "source.prepare_timeout", Message: "source preparation exceeded its deadline", Retryable: true}
-	default:
-		return jobs.Failure{Code: "source.prepare_failed", Message: "source preparation could not be completed", Retryable: true}
-	}
-}
-
 func decodeSelectionActivationPayload(document json.RawMessage) (gallerysource.SelectionActivationJob, error) {
 	decoder := json.NewDecoder(bytes.NewReader(document))
 	decoder.DisallowUnknownFields()
 	var payload gallerysource.SelectionActivationJob
-	if err := decoder.Decode(&payload); err != nil || !preparationPayloadUUID.MatchString(payload.WorkID) || payload.Sequence < 1 {
+	if err := decoder.Decode(&payload); err != nil || !selectionPayloadUUID.MatchString(payload.WorkID) || payload.Sequence < 1 {
 		return payload, fmt.Errorf("invalid source selection activation payload")
 	}
 	var trailing any
@@ -1030,7 +544,7 @@ func (worker *SourceWorker) processSelectionActivation(ctx context.Context, job 
 		batch, processErr := processor.ProcessSelectionActivationBatch(jobContext, job.CurrentLease(), payload)
 		if processErr == nil {
 			switch batch.State {
-			case "running", "cleaning", "completed":
+			case "running", "completed":
 				summary.Succeeded++
 				return nil
 			}

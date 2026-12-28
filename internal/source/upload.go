@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"golang.org/x/text/unicode/norm"
@@ -224,8 +222,7 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 		currentTarget.FinalPath); err != nil {
 		return NextcloudUploadReconcileResult{}, err
 	}
-	materialization, created, requeued, err := repository.requestTargetedMaterialization(ctx, transaction,
-		authority, session, objectID, verified)
+	requested, err := repository.requestImport(ctx, transaction, objectID, priorityWaited)
 	if err != nil {
 		return NextcloudUploadReconcileResult{}, err
 	}
@@ -241,7 +238,7 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 		return NextcloudUploadReconcileResult{}, fmt.Errorf("commit Nextcloud upload reconciliation: %w", err)
 	}
 	return NextcloudUploadReconcileResult{
-		SourceObjectID: objectID, Materialization: materialization, Created: created, Requeued: requeued,
+		SourceObjectID: objectID, Materialization: requested.Materialization, Created: requested.Created, Requeued: requested.Requeued,
 	}, nil
 }
 
@@ -661,116 +658,6 @@ func (repository *Repository) upsertTargetedNextcloudUploadSelectionDecision(ctx
 		return fmt.Errorf("persist targeted Nextcloud upload selection decision: %w", err)
 	}
 	return nil
-}
-
-func (repository *Repository) requestTargetedMaterialization(ctx context.Context, transaction pgx.Tx,
-	authority nextcloudUploadAuthority, session identity.Session, objectID string,
-	object normalizedVerifiedNextcloudUploadObject,
-) (Materialization, bool, bool, error) {
-	var previewBackend, previewKind, previewState string
-	err := transaction.QueryRow(ctx, `
-		SELECT store.backend_key, store.kind, store.state
-		FROM carlina.libraries AS library
-		JOIN carlina.stores AS store ON store.store_id = library.preview_store_id
-		WHERE library.library_id = $1::uuid
-		FOR KEY SHARE OF library, store
-	`, authority.libraryID).Scan(&previewBackend, &previewKind, &previewState)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Materialization{}, false, false, ErrConflict
-	}
-	if err != nil {
-		return Materialization{}, false, false, fmt.Errorf("lock targeted source materialization store: %w", err)
-	}
-	if previewKind != "local" || previewState != "active" || strings.TrimSpace(previewBackend) == "" {
-		return Materialization{}, false, false, ErrConflict
-	}
-	var version string
-	if err := transaction.QueryRow(ctx, `
-		SELECT version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, objectID).Scan(&version); err != nil {
-		return Materialization{}, false, false, fmt.Errorf("read uploaded source version: %w", err)
-	}
-	assetID, err := ensureSourceAsset(ctx, transaction, objectID, authority.sourceBindingID, authority.grantID,
-		authority.connectorID, authority.libraryID)
-	if err != nil {
-		return Materialization{}, false, false, err
-	}
-	if existing, found, replayable, err := queryMaterialization(ctx, transaction, objectID, version); err != nil {
-		return Materialization{}, false, false, err
-	} else if found && !replayable {
-		return Materialization{}, false, false, fmt.Errorf("%w: targeted source materialization replay is no longer valid", ErrConflict)
-	} else if found && existing.State != "failed" {
-		if err := activateCachedMaterializationReplay(ctx, transaction, existing); err != nil {
-			return Materialization{}, false, false, err
-		}
-		return existing, false, false, nil
-	} else if found {
-		nextRevision := existing.RequestRevision + 1
-		payload, err := json.Marshal(map[string]string{"materialization_id": existing.ID})
-		if err != nil {
-			return Materialization{}, false, false, fmt.Errorf("encode retried targeted source materialization job: %w", err)
-		}
-		job, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
-			Queue: "source", Kind: "source.materialize", Payload: payload, Priority: 20,
-			IdempotencyKey: materializationJobKey(existing.ID, nextRevision), MaxAttempts: 5,
-		})
-		if err != nil {
-			return Materialization{}, false, false, fmt.Errorf("requeue targeted source materialization: %w", err)
-		}
-		existing, err = scanMaterialization(transaction.QueryRow(ctx, `
-			UPDATE carlina.source_materializations
-			SET materialization_job_id = $2::uuid, request_revision = $3, requested_by = $4::uuid,
-				state = 'requested', failure_code = NULL, completed_at = NULL,
-				source_binding_id = $5::uuid, selection_policy_id = $6::uuid,
-				selection_generation = $7, selection_digest = $8, updated_at = clock_timestamp()
-			WHERE materialization_id = $1::uuid AND state IN ('failed', 'requested')
-			RETURNING materialization_id::text, source_object_id::text, asset_id::text, library_id::text,
-				materialization_job_id::text, request_revision, source_byte_length, source_media_type,
-				state, cache_blob_id::text, revision_id::text, inspection_job_id::text, ''::text,
-				failure_code, created_at, updated_at, completed_at
-		`, existing.ID, job.Job.ID, nextRevision, session.User.ID, authority.sourceBindingID,
-			authority.selectionPolicyID, authority.selectionGeneration, authority.selectionDigest))
-		if err != nil {
-			return Materialization{}, false, false, fmt.Errorf("restart targeted source materialization: %w", err)
-		}
-		return existing, false, true, nil
-	}
-
-	var materializationID string
-	if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&materializationID); err != nil {
-		return Materialization{}, false, false, fmt.Errorf("allocate targeted source materialization identity: %w", err)
-	}
-	payload, err := json.Marshal(map[string]string{"materialization_id": materializationID})
-	if err != nil {
-		return Materialization{}, false, false, fmt.Errorf("encode targeted source materialization job: %w", err)
-	}
-	job, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
-		Queue: "source", Kind: "source.materialize", Payload: payload, Priority: 20,
-		IdempotencyKey: materializationJobKey(materializationID, 1), MaxAttempts: 5,
-	})
-	if err != nil {
-		return Materialization{}, false, false, fmt.Errorf("enqueue targeted source materialization: %w", err)
-	}
-	var materialization Materialization
-	err = transaction.QueryRow(ctx, `
-		INSERT INTO carlina.source_materializations (
-			materialization_id, source_object_id, asset_id, library_id, requested_by,
-			materialization_job_id, source_etag, source_byte_length, source_media_type,
-			source_name, source_modified_at, source_version
-		)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::timestamptz, $12)
-		RETURNING materialization_id::text, source_object_id::text, asset_id::text, library_id::text,
-			materialization_job_id::text, request_revision, source_byte_length, source_media_type,
-			state, created_at, updated_at
-	`, materializationID, objectID, assetID, authority.libraryID, session.User.ID, job.Job.ID,
-		object.etag, object.bytes, object.mediaType, object.name, object.modifiedAt, version).Scan(
-		&materialization.ID, &materialization.SourceObjectID, &materialization.AssetID, &materialization.LibraryID,
-		&materialization.JobID, &materialization.RequestRevision, &materialization.Bytes, &materialization.MediaType,
-		&materialization.State, &materialization.CreatedAt, &materialization.UpdatedAt,
-	)
-	if err != nil {
-		return Materialization{}, false, false, fmt.Errorf("record targeted source materialization: %w", err)
-	}
-	return materialization, true, false, nil
 }
 
 func publishNextcloudUpload(ctx context.Context, publisher davUploadPublisher,

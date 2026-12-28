@@ -145,7 +145,7 @@ func (repository *Repository) Get(ctx context.Context, jobID string) (Job, error
 // the highest-priority available row using SKIP LOCKED. The bool is false when
 // no work is currently available.
 func (repository *Repository) Claim(ctx context.Context, queue, workerID string) (Job, bool, error) {
-	return repository.claim(ctx, queue, "", "", workerID)
+	return repository.claim(ctx, queue, Choice{}, workerID)
 }
 
 // ClaimQueueTx claims the next eligible job in queue using the caller-owned
@@ -165,7 +165,7 @@ func (repository *Repository) ClaimQueueTx(ctx context.Context, transaction pgx.
 	if transaction == nil {
 		return Job{}, false, fmt.Errorf("claim requires a caller-owned transaction")
 	}
-	return repository.claimNextTx(ctx, transaction, queue, "", "", workerID)
+	return repository.claimNextTx(ctx, transaction, queue, Choice{}, workerID)
 }
 
 // ClaimKind recovers expired work in the requested queue, then atomically
@@ -177,7 +177,7 @@ func (repository *Repository) ClaimKind(ctx context.Context, queue, kind, worker
 	if err := validateIdentifier("kind", kind); err != nil {
 		return Job{}, false, err
 	}
-	return repository.claim(ctx, queue, kind, "", workerID)
+	return repository.claim(ctx, queue, Choice{Kinds: []string{kind}}, workerID)
 }
 
 // ClaimExcludingKind has Claim's exact priority, lease, and recovery semantics
@@ -188,10 +188,24 @@ func (repository *Repository) ClaimExcludingKind(ctx context.Context, queue, exc
 	if err := validateIdentifier("kind", excludedKind); err != nil {
 		return Job{}, false, err
 	}
-	return repository.claim(ctx, queue, "", excludedKind, workerID)
+	return repository.claim(ctx, queue, Choice{NotKinds: []string{excludedKind}}, workerID)
 }
 
-func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKind, workerID string) (Job, bool, error) {
+// Choice narrows down which jobs of a queue a worker takes.
+type Choice struct {
+	Kinds    []string
+	NotKinds []string
+	// NotSources leaves out the jobs of these sources. The payload of a job names
+	// its source as source_id.
+	NotSources []string
+}
+
+// ClaimChoice is Claim for a part of a queue.
+func (repository *Repository) ClaimChoice(ctx context.Context, queue string, choice Choice, workerID string) (Job, bool, error) {
+	return repository.claim(ctx, queue, choice, workerID)
+}
+
+func (repository *Repository) claim(ctx context.Context, queue string, choice Choice, workerID string) (Job, bool, error) {
 	if err := validateIdentifier("queue", queue); err != nil {
 		return Job{}, false, err
 	}
@@ -205,7 +219,7 @@ func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKi
 		return Job{}, false, fmt.Errorf("begin claim transaction: %w", err)
 	}
 	defer rollback(transaction)
-	job, found, err := repository.claimNextTx(ctx, transaction, queue, kind, excludedKind, workerID)
+	job, found, err := repository.claimNextTx(ctx, transaction, queue, choice, workerID)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -218,26 +232,18 @@ func (repository *Repository) claim(ctx context.Context, queue, kind, excludedKi
 	return repository.commitClaim(ctx, transaction, job)
 }
 
-func (repository *Repository) claimNextTx(ctx context.Context, transaction pgx.Tx, queue, kind, excludedKind, workerID string) (Job, bool, error) {
+func (repository *Repository) claimNextTx(ctx context.Context, transaction pgx.Tx, queue string, choice Choice, workerID string) (Job, bool, error) {
 	if _, err := repository.reapExpiredJobsTx(ctx, transaction, queue, repository.options.ReapLimit); err != nil {
 		return Job{}, false, err
 	}
-	var kindFilter any
-	if kind != "" {
-		kindFilter = kind
-	}
-	var excludedKindFilter any
-	if excludedKind != "" {
-		excludedKindFilter = excludedKind
-	}
-
 	job, err := scanJob(transaction.QueryRow(ctx, `
 		WITH candidate AS (
 			SELECT job_id
 			FROM carlina.jobs
 			WHERE queue = $1
-			  AND ($2::text IS NULL OR kind = $2)
-			  AND ($3::text IS NULL OR kind <> $3)
+			  AND (cardinality($2::text[]) IS NULL OR kind = ANY($2))
+			  AND (cardinality($3::text[]) IS NULL OR kind <> ALL($3))
+			  AND (cardinality($6::text[]) IS NULL OR COALESCE(payload ->> 'source_id', '') <> ALL($6))
 			  AND state = 'queued'
 			  AND available_at <= clock_timestamp()
 			  AND failure_count < max_attempts
@@ -257,10 +263,11 @@ func (repository *Repository) claimNextTx(ctx context.Context, transaction pgx.T
 		WHERE job.job_id = candidate.job_id
 		RETURNING `+qualifiedJobColumns("job"),
 		queue,
-		kindFilter,
-		excludedKindFilter,
+		choice.Kinds,
+		choice.NotKinds,
 		workerID,
 		repository.options.LeaseDuration.Milliseconds(),
+		choice.NotSources,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, false, nil
@@ -871,6 +878,18 @@ func (repository *Repository) reapExpiredJobsTx(ctx context.Context, transaction
 				SET state = 'cancelled',
 					lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
 					finished_at = clock_timestamp(), updated_at = clock_timestamp()
+				WHERE job_id = $1::uuid
+			`, job.ID)
+		case job.Queue == "source":
+			// Fetching a file cannot bring a worker down, unlike decoding it. Whatever
+			// killed this one, the job is not to blame.
+			_, updateErr = transaction.Exec(ctx, `
+				UPDATE carlina.jobs
+				SET state = 'queued', available_at = clock_timestamp(),
+					lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
+					last_error_code = 'lease_expired',
+					last_error_message = 'worker lease expired before a terminal acknowledgement',
+					updated_at = clock_timestamp()
 				WHERE job_id = $1::uuid
 			`, job.ID)
 		case job.FailureCount < job.MaxAttempts-1:

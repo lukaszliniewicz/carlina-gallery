@@ -159,7 +159,7 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 		}, want: ErrUnsupported},
 		{name: "file edited", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=clock_timestamp() WHERE source_object_id=$1::uuid`, f.ObjectID)
-		}, want: ErrNotFound},
+		}, want: ErrUnsupported},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := insertNextcloudMutationFixture(t, ctx, pool, "authority-"+strings.ReplaceAll(test.name, " ", "-"))
@@ -997,14 +997,12 @@ func (a *acceptanceNextcloudAdapter) PlanRestoredMaterialization(ctx context.Con
 	if err := tx.QueryRow(ctx, `SELECT state FROM carlina.source_objects WHERE source_object_id=$1::uuid`, request.SourceObjectID).Scan(&a.restoredObjectState); err != nil {
 		return err
 	}
-	var rootPath, bindingID, policyID, selectionDigest string
-	var selectionGeneration int64
-	if err := tx.QueryRow(ctx, `SELECT sg.root_path,binding.source_binding_id::text,binding.active_policy_id::text,binding.selection_generation,policy.definition_digest
+	var rootPath, bindingID, policyID string
+	if err := tx.QueryRow(ctx, `SELECT sg.root_path,binding.source_binding_id::text,binding.active_policy_id::text
 		FROM carlina.source_bindings binding
 		JOIN carlina.source_grants sg ON sg.source_grant_id=binding.nextcloud_source_grant_id
-		JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id AND policy.source_binding_id=binding.source_binding_id
 		WHERE binding.source_binding_id=$1::uuid AND sg.source_grant_id=$2::uuid AND sg.connector_account_id=$3::uuid
-		  AND binding.state='active' AND sg.state='active'`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID, &selectionGeneration, &selectionDigest); err != nil {
+		  AND binding.state='active' AND sg.state='active'`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -1036,18 +1034,7 @@ func (a *acceptanceNextcloudAdapter) PlanRestoredMaterialization(ctx context.Con
 	}
 	a.restoredObjectState = "active"
 	var current bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(
-		SELECT 1
-		FROM carlina.source_materializations sm
-		JOIN carlina.assets asset ON asset.asset_id=sm.asset_id AND asset.library_id=sm.library_id
-		JOIN carlina.asset_revisions revision ON revision.revision_id=sm.revision_id AND revision.asset_id=asset.asset_id AND revision.library_id=asset.library_id
-		JOIN carlina.blobs blob ON blob.blob_id=revision.blob_id AND blob.library_id=revision.library_id
-		WHERE sm.source_object_id=$1::uuid AND sm.asset_id=asset.asset_id AND sm.state='cached'
-		  AND sm.revision_id=asset.current_revision_id AND revision.state='ready' AND blob.state='available'
-		  AND sm.source_etag=$2 AND sm.source_byte_length=$3 AND sm.source_media_type=$4
-		  AND sm.source_name=$5 AND sm.source_modified_at IS NOT DISTINCT FROM $6::timestamptz
-		  AND revision.source_filename=$5 AND revision.source_modified_at IS NOT DISTINCT FROM $6::timestamptz
-	)`, request.SourceObjectID, evidence.ObservedETag, evidence.ObservedBytes, evidence.ObservedMediaType, evidence.ObservedName, evidence.ObservedModifiedAt).Scan(&current); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT handled_version IS NOT DISTINCT FROM version FROM carlina.source_objects WHERE source_object_id=$1::uuid`, request.SourceObjectID).Scan(&current); err != nil {
 		return err
 	}
 	if current {
@@ -1064,7 +1051,7 @@ func (a *acceptanceNextcloudAdapter) PlanRestoredMaterialization(ctx context.Con
 	if err = tx.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,priority,max_attempts) VALUES('source','source.materialize',$1::jsonb,20,5) RETURNING job_id::text`, payload).Scan(&jobID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(materialization_id,source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_binding_id,selection_policy_id,selection_generation,selection_digest) SELECT $1::uuid,sa.source_object_id,sa.asset_id,sa.library_id,$2::uuid,$3::uuid,$4,$5,$6,$7,$8::timestamptz,$9::uuid,$10::uuid,$11,$12 FROM carlina.source_assets sa WHERE sa.source_object_id=$13::uuid AND sa.asset_id=(SELECT i.asset_id FROM carlina.source_mutation_intents i WHERE i.mutation_id=$14::uuid)`, materializationID, request.ActorUserID, jobID, evidence.ObservedETag, evidence.ObservedBytes, evidence.ObservedMediaType, evidence.ObservedName, evidence.ObservedModifiedAt, bindingID, policyID, selectionGeneration, selectionDigest, request.SourceObjectID, request.MutationID); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO carlina.source_materializations(materialization_id,source_object_id,source_binding_id,source_version,asset_id,library_id,materialization_job_id) SELECT $1::uuid,file.source_object_id,file.source_binding_id,file.version,sa.asset_id,sa.library_id,$2::uuid FROM carlina.source_objects file JOIN carlina.source_assets sa ON sa.source_object_id=file.source_object_id WHERE file.source_object_id=$3::uuid`, materializationID, jobID, request.SourceObjectID); err != nil {
 		return err
 	}
 	a.plannedMaterializations++
@@ -1210,7 +1197,7 @@ func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nex
 			t.Fatal(err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"etag"',11,'image/jpeg','cached',$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::uuid,(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=$9::uuid),(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=$10::uuid),(SELECT source_filename FROM carlina.asset_revisions WHERE revision_id=$7::uuid),(SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id=$7::uuid),clock_timestamp())`, objectID, photo.AssetID, photo.LibraryID, photo.UserID, jobIDs[0], photo.BlobID, photo.RevisionID, jobIDs[1], photo.BindingID, photo.SelectionID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,source_binding_id,source_version,asset_id,library_id,materialization_job_id,state,cache_blob_id,revision_id,inspection_job_id,completed_at) SELECT source_object_id,source_binding_id,version,$2::uuid,$3::uuid,$4::uuid,'cached',$5::uuid,$6::uuid,$7::uuid,clock_timestamp() FROM carlina.source_objects WHERE source_object_id=$1::uuid`, objectID, photo.AssetID, photo.LibraryID, jobIDs[0], photo.BlobID, photo.RevisionID, jobIDs[1]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET handled_version=version WHERE source_object_id=$1::uuid`, objectID); err != nil {

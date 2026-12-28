@@ -9,43 +9,18 @@ import {
   continueNextcloudDirectories,
   createSource,
   createSourceSelectionPolicy,
-  cancelSourcePreparation,
-  getLatestSourcePreparation,
-  getSourceIntakeActivity,
-  getSourcePreparation,
-  getSourcePreparationStages,
   getSourceSelectionState,
   listConfiguredLocalRoots,
-  listSourceMaterializations,
   listSourceObjects,
   previewSourceSelection,
   removeSource,
   requestSourceMaterialization,
-  retrySourcePreparation,
   scanSource,
-  startSourcePreparation,
   sourcePermissions,
   type SourceSelectionDefinition
 } from './sources';
 
 describe('source API client', () => {
-  it('reads the aggregate intake activity without identifiers or a mutation credential', async () => {
-    const controller = new AbortController();
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify({ state: 'partial_ready' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    await getSourceIntakeActivity(fetcher, controller.signal);
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe('/api/v1/source-intake-activity');
-    expect(init?.method).toBeUndefined();
-    expect(init?.cache).toBe('no-store');
-    expect(init?.signal).toBe(controller.signal);
-    expect((init?.headers as Record<string, string>)['Accept']).toBe('application/json');
-  });
-
   it('keeps the DAV provider scope in JSON and binds every mutation to CSRF', async () => {
     const fetcher: Fetcher = vi.fn(async () =>
       new Response(JSON.stringify({ grant: { id: 'source/id' }, created: true }), {
@@ -423,128 +398,18 @@ describe('source API client', () => {
 
   it('encodes materialization identities and protects the request with CSRF', async () => {
     const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify({ materializations: [], materialization: {}, created: true }), {
+      new Response(JSON.stringify({ materialization: {}, created: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       })
     );
-    await listSourceMaterializations('source/id', 'object/id', 7, fetcher);
-    const [url] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe(
-      '/api/v1/sources/source%2Fid/objects/object%2Fid/materializations?limit=7'
-    );
-
     await requestSourceMaterialization('source/id', 'object/id', 'csrf-cache', fetcher);
-    const [requestURL, init] = vi.mocked(fetcher).mock.calls[1];
+    const [requestURL, init] = vi.mocked(fetcher).mock.calls[0];
     expect(String(requestURL)).toBe(
       '/api/v1/sources/source%2Fid/objects/object%2Fid/materializations'
     );
     expect(init?.method).toBe('POST');
     expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-cache');
-  });
-
-  it('uses the aggregate-only source preparation contract with encoded identities and CSRF', async () => {
-    const preparation = {
-      id: 'preparation/id',
-      scan_id: 'scan/id',
-      state: 'queued' as const,
-      eligible_count: 250,
-      processed_count: 0,
-      enqueued_count: 0,
-      replayed_count: 0,
-      skipped_count: 0,
-      run_revision: 1,
-      created_at: '2026-08-14T00:00:00Z',
-      updated_at: '2026-08-14T00:00:00Z'
-    };
-    const responses = [
-      { preparation, created: true },
-      preparation,
-      preparation,
-      { ...preparation, state: 'cancelled' },
-      { ...preparation, state: 'queued', run_revision: 2 }
-    ];
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(responses.shift()), {
-        status: 202,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-
-    await startSourcePreparation('source/id', 'scan/id', 'csrf-start', fetcher);
-    let [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations');
-    expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(JSON.stringify({ scan_id: 'scan/id' }));
-    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-start');
-
-    await getSourcePreparation('source/id', 'preparation/id', fetcher);
-    [url, init] = vi.mocked(fetcher).mock.calls[1];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations/preparation%2Fid');
-    expect(init?.method).toBeUndefined();
-
-    await getLatestSourcePreparation('source/id', fetcher);
-    [url, init] = vi.mocked(fetcher).mock.calls[2];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations/latest');
-    expect(init?.method).toBeUndefined();
-
-    await cancelSourcePreparation('source/id', 'preparation/id', 'csrf-cancel', fetcher);
-    [url, init] = vi.mocked(fetcher).mock.calls[3];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations/preparation%2Fid/cancel');
-    expect(init?.method).toBe('POST');
-    expect(init?.body).toBeUndefined();
-    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-cancel');
-
-    await retrySourcePreparation('source/id', 'preparation/id', 'csrf-retry', fetcher);
-    [url, init] = vi.mocked(fetcher).mock.calls[4];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations/preparation%2Fid/retry');
-    expect(init?.method).toBe('POST');
-    expect(init?.body).toBeUndefined();
-    expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-retry');
-  });
-
-  it('reads exact source preparation stages with an encoded path, no body/query, no-store, and abort support', async () => {
-    const preparation = {
-      id: 'preparation/id',
-      scan_id: 'scan/id',
-      state: 'enqueued' as const,
-      eligible_count: 3,
-      processed_count: 3,
-      enqueued_count: 3,
-      replayed_count: 0,
-      skipped_count: 0,
-      run_revision: 1,
-      created_at: '2026-08-14T00:00:00Z',
-      updated_at: '2026-08-14T00:00:00Z'
-    };
-    const response = {
-      preparation,
-      projection_state: 'clean' as const,
-      queued: 1,
-      cached: 2,
-      inspecting: 1,
-      catalogue_ready: 1,
-      failed: 0
-    };
-    const fetcher: Fetcher = vi.fn(async () =>
-      new Response(JSON.stringify(response), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
-    const controller = new AbortController();
-
-    await expect(
-      getSourcePreparationStages('source/id', 'preparation/id', fetcher, { signal: controller.signal })
-    ).resolves.toEqual(response);
-
-    const [url, init] = vi.mocked(fetcher).mock.calls[0];
-    expect(String(url)).toBe('/api/v1/sources/source%2Fid/preparations/preparation%2Fid/stages');
-    expect(init?.method).toBeUndefined();
-    expect(init?.body).toBeUndefined();
-    expect(init?.signal).toBe(controller.signal);
-    expect(init?.cache).toBe('no-store');
-    expect(String(url)).not.toContain('?');
   });
 
   it('uses encoded source and policy identifiers for selection state and mutations', async () => {

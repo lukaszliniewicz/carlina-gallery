@@ -229,12 +229,6 @@ func (repository *Repository) SyncLocalRootRuntime(ctx context.Context, roots *L
 			WHERE source_binding_id = $1::uuid AND state = 'running'`, binding.id, now); err != nil {
 			return fmt.Errorf("cancel unavailable local source scans: %w", err)
 		}
-		if err := cancelSourceMaterializationJobs(ctx, transaction, binding.id, now); err != nil {
-			return fmt.Errorf("cancel unavailable local source materializations: %w", err)
-		}
-		if err := cancelSourcePreparationJobs(ctx, transaction, binding.id, now); err != nil {
-			return fmt.Errorf("cancel unavailable local source preparations: %w", err)
-		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit local root runtime synchronization: %w", err)
@@ -416,12 +410,6 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		WHERE source_binding_id = $1::uuid AND state = 'running'
 	`, bindingID, now); err != nil {
 		return fmt.Errorf("cancel revoked local source scans: %w", err)
-	}
-	if err := cancelSourceMaterializationJobs(ctx, transaction, bindingID, now); err != nil {
-		return fmt.Errorf("cancel revoked local source materializations: %w", err)
-	}
-	if err := cancelSourcePreparationJobs(ctx, transaction, bindingID, now); err != nil {
-		return fmt.Errorf("cancel revoked local source preparations: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects SET state = 'missing', missing_at = $2, updated_at = $2
@@ -686,12 +674,6 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 			lease_token = NULL, lease_expires_at = NULL
 		WHERE source_grant_id = $1::uuid AND state = 'running'`, grantID, now); err != nil {
 		return fmt.Errorf("cancel revoked source scans: %w", err)
-	}
-	if err := cancelSourceMaterializationJobs(ctx, transaction, grantID, now); err != nil {
-		return fmt.Errorf("cancel revoked DAV source materializations: %w", err)
-	}
-	if err := cancelSourcePreparationJobs(ctx, transaction, grantID, now); err != nil {
-		return fmt.Errorf("cancel revoked DAV source preparations: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects
@@ -1216,7 +1198,7 @@ func (repository *Repository) activateSelectionPolicy(ctx context.Context, sessi
 	if err := repository.activateSelectionDecisions(ctx, transaction, authorization, policy, compiled, &result.Evaluation); err != nil {
 		return SelectionActivationResult{}, err
 	}
-	authorization, err = repository.flipSelectionAuthority(ctx, transaction, session, authorization, policy, requestID, result.Evaluation, true)
+	authorization, err = repository.flipSelectionAuthority(ctx, transaction, session, authorization, policy, requestID, result.Evaluation)
 	if err != nil {
 		return SelectionActivationResult{}, err
 	}
@@ -1528,7 +1510,7 @@ func (repository *Repository) activateSelectionDecisionPage(ctx context.Context,
 
 func (repository *Repository) flipSelectionAuthority(ctx context.Context, transaction pgx.Tx,
 	session identity.Session, authorization selectionAuthorization, policy SelectionPolicyVersion,
-	requestID string, evaluation SelectionEvaluation, eagerCleanup bool,
+	requestID string, evaluation SelectionEvaluation,
 ) (selectionAuthorization, error) {
 	now := repository.now().UTC()
 	newGeneration := authorization.SelectionGeneration + 1
@@ -1559,55 +1541,6 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 		  AND job.state = 'running'
 	`, authorization.SourceBindingID, now); err != nil {
 		return selectionAuthorization{}, fmt.Errorf("request cancellation of running source reconciliation: %w", err)
-	}
-	if eagerCleanup {
-		if _, err := transaction.Exec(ctx, `
-		WITH cancelled AS (
-			UPDATE carlina.jobs AS job
-			SET state = 'cancelled', cancel_requested_at = $2, finished_at = $2, updated_at = $2
-			FROM carlina.source_materializations AS materialization
-			JOIN carlina.source_objects AS object
-			  ON object.source_object_id = materialization.source_object_id
-			WHERE job.job_id = materialization.materialization_job_id
-			  AND object.source_binding_id = $1::uuid
-			  AND materialization.state = 'requested'
-			  AND materialization.source_binding_id = $3::uuid
-			  AND (materialization.selection_policy_id <> $4::uuid
-				OR materialization.selection_generation <> $5
-				OR materialization.selection_digest <> $6)
-			  AND job.queue = 'source' AND job.kind = 'source.materialize'
-			  AND job.state IN ('queued', 'waiting')
-			RETURNING job.job_id
-		)
-		UPDATE carlina.source_materializations AS materialization
-		SET state = 'failed', failure_code = 'source.cancelled', completed_at = $2, updated_at = $2
-		FROM cancelled
-		WHERE materialization.materialization_job_id = cancelled.job_id
-		  AND materialization.state = 'requested'
-	`, authorization.SourceBindingID, now, authorization.SourceBindingID, policy.ID, newGeneration, policy.Digest); err != nil {
-			return selectionAuthorization{}, fmt.Errorf("cancel queued superseded source materializations: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs AS job
-		SET cancel_requested_at = COALESCE(cancel_requested_at, $2), updated_at = $2
-		FROM carlina.source_materializations AS materialization
-		JOIN carlina.source_objects AS object
-		  ON object.source_object_id = materialization.source_object_id
-		WHERE job.job_id = materialization.materialization_job_id
-		  AND object.source_binding_id = $1::uuid
-		  AND materialization.state = 'requested'
-		  AND materialization.source_binding_id = $3::uuid
-		  AND (materialization.selection_policy_id <> $4::uuid
-			OR materialization.selection_generation <> $5
-			OR materialization.selection_digest <> $6)
-		  AND job.queue = 'source' AND job.kind = 'source.materialize'
-		  AND job.state = 'running'
-	`, authorization.SourceBindingID, now, authorization.SourceBindingID, policy.ID, newGeneration, policy.Digest); err != nil {
-			return selectionAuthorization{}, fmt.Errorf("request cancellation of running superseded source materializations: %w", err)
-		}
-		if err := cancelSourcePreparationJobs(ctx, transaction, authorization.SourceBindingID, now); err != nil {
-			return selectionAuthorization{}, fmt.Errorf("cancel superseded source preparations: %w", err)
-		}
 	}
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.source_selection_activations (
@@ -1784,9 +1717,6 @@ func (repository *Repository) acquireStep(ctx context.Context, session identity.
 	if err := repository.loadStepSelection(ctx, transaction, &step); err != nil {
 		return scanStep{}, err
 	}
-	if err := repository.requireNoActivePreparation(ctx, transaction, step.SourceBindingID); err != nil {
-		return scanStep{}, err
-	}
 	return repository.acquireScanLease(ctx, transaction, step, "")
 }
 
@@ -1900,9 +1830,6 @@ func (repository *Repository) acquireScheduledStep(ctx context.Context, lease jo
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return scanStep{}, fmt.Errorf("load scheduled source scan: %w", err)
-	}
-	if err := repository.requireNoActivePreparation(ctx, transaction, step.SourceBindingID); err != nil {
-		return scanStep{}, err
 	}
 	return repository.acquireScanLease(ctx, transaction, step, lease.JobID)
 }
@@ -2443,13 +2370,6 @@ func (repository *Repository) applyStep(ctx context.Context, step scanStep, obje
 			map[string]any{"directories": directories, "objects": objectsSeen, "ignored": ignoredSeen}); err != nil {
 			return Scan{}, err
 		}
-		if _, err := repository.startPreparationTx(ctx, transaction, step.ScanID, preparationSnapshot{
-			BindingID: step.SourceBindingID, LibraryID: step.LibraryID, Kind: "nextcloud_dav",
-			PolicyID: step.SelectionPolicyID, SelectionGeneration: step.SelectionGeneration,
-			SelectionDigest: step.SelectionDigest, AuthorityRevision: authorityRevision,
-		}, identity.Session{ID: step.ActorSessionID, User: identity.User{ID: step.ActorUserID}}, step.RequestID); err != nil {
-			return Scan{}, fmt.Errorf("start automatic DAV source preparation: %w", err)
-		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return Scan{}, fmt.Errorf("commit source scan reconciliation: %w", err)
@@ -2537,9 +2457,6 @@ func (repository *Repository) denyDAVAuthority(ctx context.Context, transaction 
 			if err := cancelSourceJob(ctx, transaction, *grant.jobID, now); err != nil {
 				return err
 			}
-		}
-		if err := cancelSourcePreparationJobs(ctx, transaction, grant.id, now); err != nil {
-			return err
 		}
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_scans SET state = 'failed', failure_code = 'source_inaccessible',
@@ -2656,115 +2573,67 @@ func (repository *Repository) recordStepFailure(ctx context.Context, step scanSt
 	return nil
 }
 
-func (repository *Repository) listObjects(ctx context.Context, session identity.Session, grantID string,
+// listObjects lists the photos of a source. A folder on the server belongs to the
+// library, so that its members see them. Those of a Nextcloud source are only
+// listed for its owner.
+func (repository *Repository) listObjects(ctx context.Context, session identity.Session, sourceID string,
 	limit int) ([]Object, error) {
-	if !uuidPattern.MatchString(grantID) || limit < 1 || limit > 500 {
+	if !uuidPattern.MatchString(sourceID) || limit < 1 || limit > 500 {
 		return nil, ErrInvalidInput
 	}
-	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("begin source object listing: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.validateSession(ctx, transaction, session); err != nil {
-		return nil, err
-	}
-	rows, err := transaction.Query(ctx, `
-		SELECT o.source_object_id::text, o.source_grant_id::text, binding.source_binding_id::text, o.library_id::text,
-			o.external_id, o.identity_kind, o.path, o.name, o.is_collection,
-			COALESCE(o.media_type, ''), COALESCE(o.etag, ''), o.content_length, o.modified_at,
-			COALESCE(o.permissions, ''), COALESCE(o.owner_id, ''), COALESCE(o.mount_type, ''),
-			o.encrypted, o.state, o.first_seen_at, o.updated_at,
-			(
-				SELECT jsonb_strip_nulls(jsonb_build_object(
-					'id', sm.materialization_id::text,
-					'source_object_id', sm.source_object_id::text,
-					'asset_id', sm.asset_id::text,
-					'library_id', sm.library_id::text,
-					'job_id', sm.materialization_job_id::text,
-					'request_revision', sm.request_revision,
-					'bytes', sm.source_byte_length,
-					'media_type', sm.source_media_type,
-					'state', sm.state,
-					'blob_id', sm.cache_blob_id::text,
-					'revision_id', sm.revision_id::text,
-					'inspection_job_id', sm.inspection_job_id::text,
-					'inspection_state', (
-						SELECT inspection.state FROM carlina.jobs AS inspection
-						WHERE inspection.job_id = sm.inspection_job_id
-					),
-					'failure_code', sm.failure_code,
-					'created_at', sm.created_at,
-					'updated_at', sm.updated_at,
-					'completed_at', sm.completed_at
-				))
-				FROM carlina.source_materializations AS sm
-				WHERE sm.source_object_id = o.source_object_id
-				  AND sm.source_binding_id = binding.source_binding_id
-				  AND sm.selection_policy_id = policy.policy_id
-				  AND sm.selection_generation = binding.selection_generation
-				  AND sm.selection_digest = policy.definition_digest
-				ORDER BY sm.created_at DESC, sm.materialization_id DESC
-				LIMIT 1
-			) AS materialization
-		FROM carlina.source_objects AS o
-		JOIN carlina.source_grants AS g ON g.source_grant_id = o.source_grant_id
-		JOIN carlina.source_bindings AS binding
-		  ON binding.nextcloud_source_grant_id = g.source_grant_id
-		 AND binding.source_binding_id = g.source_grant_id
-		 AND binding.kind = 'nextcloud_dav'
-		JOIN carlina.source_selection_policies AS policy
-		  ON policy.policy_id = binding.active_policy_id
-		 AND policy.source_binding_id = binding.source_binding_id
-		JOIN carlina.source_selection_decisions AS decision
-		  ON decision.source_object_id = o.source_object_id
-		 AND decision.policy_id = policy.policy_id
-		 AND decision.source_binding_id = binding.source_binding_id
-		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		JOIN carlina.library_memberships AS m ON m.library_id = g.library_id AND m.user_id = c.user_id
-		WHERE o.source_grant_id = $1::uuid AND c.user_id = $2::uuid
-		  AND g.state = 'active' AND binding.state = 'active' AND c.state = 'active' AND m.state = 'active'
-		  AND decision.action = 'include'
-		  AND o.state = 'active' AND o.mutation_state = 'active' AND o.is_collection = false
-		  AND EXISTS (
-			SELECT 1 FROM carlina.connector_credentials AS credential
-			WHERE credential.connector_account_id = c.connector_account_id
-			  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
-		  )
-		ORDER BY o.path, o.source_object_id
-		LIMIT $3`, grantID, session.User.ID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list source objects: %w", err)
-	}
-	defer rows.Close()
 	objects := make([]Object, 0)
-	for rows.Next() {
-		var object Object
-		var materializationDocument []byte
-		if err := rows.Scan(&object.ID, &object.GrantID, &object.SourceBindingID, &object.LibraryID, &object.ExternalID,
-			&object.IdentityKind, &object.Path, &object.Name, &object.IsCollection, &object.MediaType,
-			&object.ETag, &object.ContentLength, &object.ModifiedAt, &object.Permissions, &object.OwnerID,
-			&object.MountType, &object.Encrypted, &object.State, &object.FirstSeenAt, &object.UpdatedAt,
-			&materializationDocument); err != nil {
-			return nil, fmt.Errorf("scan source object: %w", err)
+	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		if err := repository.validateSession(ctx, transaction, session); err != nil {
+			return err
 		}
-		if len(materializationDocument) > 0 {
-			var materialization Materialization
-			if err := json.Unmarshal(materializationDocument, &materialization); err != nil {
-				return nil, fmt.Errorf("decode source object materialization: %w", err)
-			}
-			object.Materialization = &materialization
+		rows, err := transaction.Query(ctx, `
+			SELECT file.source_object_id::text, COALESCE(file.source_grant_id::text, ''), file.source_binding_id::text, file.library_id::text,
+				file.external_id, file.identity_kind, file.path, file.name, file.is_collection,
+				COALESCE(file.media_type, ''), COALESCE(file.etag, ''), file.content_length, file.modified_at,
+				COALESCE(file.permissions, ''), COALESCE(file.owner_id, ''), COALESCE(file.mount_type, ''),
+				file.encrypted, file.state, file.first_seen_at, file.updated_at,
+				(
+					SELECT jsonb_strip_nulls(jsonb_build_object(
+						'id', import.materialization_id, 'source_object_id', import.source_object_id,
+						'asset_id', import.asset_id, 'library_id', import.library_id,
+						'job_id', import.materialization_job_id, 'state', import.state,
+						'blob_id', import.cache_blob_id, 'revision_id', import.revision_id,
+						'inspection_job_id', import.inspection_job_id, 'inspection_state', inspection.state,
+						'failure_code', import.failure_code, 'created_at', import.created_at,
+						'updated_at', import.updated_at, 'completed_at', import.completed_at
+					))
+					FROM carlina.source_materializations AS import
+					LEFT JOIN carlina.jobs AS inspection ON inspection.job_id = import.inspection_job_id
+					WHERE import.source_object_id = file.source_object_id AND import.source_version = file.version
+				)
+			FROM carlina.source_objects AS file
+			JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
+			JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid
+			WHERE source.source_binding_id = $1::uuid AND member.state = 'active'
+			  AND (source.kind = 'local_readonly' OR source.created_by = member.user_id) AND `+readableSource+`
+			  AND file.state = 'active' AND file.mutation_state = 'active' AND NOT file.is_collection AND `+selectedFile+`
+			ORDER BY file.path, file.source_object_id
+			LIMIT $3`, sourceID, session.User.ID, limit)
+		if err != nil {
+			return err
 		}
-		objects = append(objects, object)
-	}
-	if err := rows.Err(); err != nil {
+		objects, err = pgx.CollectRows(rows, scanObject)
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("list source objects: %w", err)
-	}
-	rows.Close()
-	if err := transaction.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit source object listing: %w", err)
 	}
 	return objects, nil
+}
+
+func scanObject(row pgx.CollectableRow) (Object, error) {
+	var object Object
+	err := row.Scan(&object.ID, &object.GrantID, &object.SourceBindingID, &object.LibraryID, &object.ExternalID,
+		&object.IdentityKind, &object.Path, &object.Name, &object.IsCollection, &object.MediaType,
+		&object.ETag, &object.ContentLength, &object.ModifiedAt, &object.Permissions, &object.OwnerID,
+		&object.MountType, &object.Encrypted, &object.State, &object.FirstSeenAt, &object.UpdatedAt,
+		&object.Materialization)
+	return object, err
 }
 
 type originalTarget struct {

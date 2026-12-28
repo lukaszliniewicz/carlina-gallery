@@ -37,6 +37,9 @@ func (repository *Repository) ReapExpiredInspections(ctx context.Context, limit 
 		_, err = func() (jobs.Job, error) {
 			defer rollback(tx)
 
+			if err := lockInspectedSource(ctx, tx, candidate.ID); err != nil {
+				return jobs.Job{}, err
+			}
 			if _, err := repository.jobs.LockExpiredDomainJobTx(ctx, tx, candidate.ID, "media", "media.inspect", candidate.IdempotencyKey); err != nil {
 				return jobs.Job{}, err
 			}
