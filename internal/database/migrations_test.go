@@ -22,8 +22,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	if len(migrations) != 123 {
-		t.Fatalf("len(migrations) = %d, want 123", len(migrations))
+	if len(migrations) != 124 {
+		t.Fatalf("len(migrations) = %d, want 124", len(migrations))
 	}
 	want := []struct {
 		version  int64
@@ -154,6 +154,7 @@ func TestLoadMigrations(t *testing.T) {
 		{121, "remove_preview_policies", "553c809e15b047578522fefe9712c27bae2d41056d93ef97d7ce5a989657683a", "DROP COLUMN derivative_policy_id"},
 		{122, "remove_focal_point", "e076ff191f54e356abb7193f436021084e54476323d3fb980a519d769e9cc7b7", "DROP COLUMN focal_x"},
 		{123, "name_preview_store", "5559e2c3fa2dcf109f72e61e067e10cb669a4b56bd803bde99d46d42c66c4b5b", "preview_store_id"},
+		{124, "photo_versions", "11119aa91a02696dd01ac3704715e6a6271ae615788e2789ced391946c10e4c0", "carlina.asset_source_permitted"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]
@@ -175,8 +176,8 @@ func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 123 || current[122].Version != 123 {
-		t.Fatalf("current migration count = %d, want 123 ending at schema 123", len(current))
+	if len(current) != 124 || current[123].Version != 124 {
+		t.Fatalf("current migration count = %d, want 124 ending at schema 124", len(current))
 	}
 	legacyBinary := append([]Migration(nil), current[:29]...)
 	applied := make([]AppliedMigration, 0, len(current))

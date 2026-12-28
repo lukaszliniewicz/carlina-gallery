@@ -95,8 +95,8 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 			COALESCE(connector.connector_account_id::text, ''),
 			COALESCE(connector.updated_at, 'epoch'::timestamptz),
 			COALESCE(connector.external_subject, ''), object.path,
-		revision.source_filename, revision.media_type, COALESCE(object.etag, ''),
-			COALESCE(object.content_length, -1), revision.source_modified_at,
+			object.name, revision.media_type, COALESCE(object.etag, ''), object.version,
+			COALESCE(object.content_length, -1), object.modified_at,
 			binding.kind, binding.source_binding_id::text,
 			COALESCE(binding.root_reference, ''), COALESCE(binding.root_fingerprint, ''),
 			COALESCE(object.external_id, ''), revision.revision_id::text,
@@ -174,13 +174,6 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 		  AND current_revision_blob.sha256 = revision.sha256
 		  AND preview_store.kind = 'local' AND preview_store.state = 'active'
 		  AND sm.state = 'cached' AND sm.revision_id = revision.revision_id
-		  AND sm.source_etag = object.etag
-		  AND sm.source_byte_length = object.content_length
-		  AND sm.source_media_type = object.media_type
-		  AND sm.source_name = object.name
-		  AND sm.source_modified_at IS NOT DISTINCT FROM object.modified_at
-		  AND revision.source_filename = object.name
-		  AND revision.source_modified_at IS NOT DISTINCT FROM object.modified_at
 		  AND revision.byte_length = object.content_length
 		  AND revision.media_type = object.media_type
 		  AND binding.state = 'active' AND decision.action = 'include'
@@ -205,7 +198,7 @@ func (repository *Repository) loadSourceInputTarget(ctx context.Context, lease j
 		&target.MaterializationID, &target.SourceObjectID, &target.GrantID,
 		&target.AssetID, &target.LibraryID, &target.BackendKey,
 		&target.ConnectorID, &target.ConnectorUpdated, &target.CanonicalUserID,
-		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Bytes,
+		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Version, &target.Bytes,
 		&target.ModifiedAt, &target.Kind, &target.SourceBindingID,
 		&target.RootID, &target.RootFingerprint, &target.ExternalID,
 		&target.RevisionID, &target.ExpectedSHA256, &target.SelectionPolicyID,

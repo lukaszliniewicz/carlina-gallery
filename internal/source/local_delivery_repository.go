@@ -314,7 +314,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 		SELECT sm.materialization_id::text, o.source_object_id::text, ''::text,
 			sm.asset_id::text, sm.library_id::text, d.backend_key,
 			''::text, clock_timestamp(), ''::text,
-			o.path, sm.source_name, sm.source_media_type, sm.source_etag, sm.source_byte_length, sm.source_modified_at,
+			o.path, o.name, o.media_type, o.etag, o.version, o.content_length, o.modified_at,
 			binding.kind, binding.source_binding_id::text, binding.root_reference, binding.root_fingerprint,
 			o.external_id
 		FROM carlina.source_materializations AS sm
@@ -337,9 +337,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 		JOIN carlina.jobs AS job ON job.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.materialization_job_id = $2::uuid
 		  AND sm.state = 'requested' AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection
-		  AND o.etag = sm.source_etag AND o.content_length = sm.source_byte_length
-		  AND o.media_type = sm.source_media_type AND o.name = sm.source_name
-		  AND o.modified_at IS NOT DISTINCT FROM sm.source_modified_at
+		  AND o.version = sm.source_version
 		  AND binding.state = 'active' AND binding.runtime_available
 		  AND decision.action = 'include' AND sm.source_binding_id = binding.source_binding_id
 		  AND sa.source_binding_id = binding.source_binding_id
@@ -356,7 +354,7 @@ func (repository *Repository) loadLocalMaterializationTarget(ctx context.Context
 		&target.MaterializationID, &target.SourceObjectID, &target.GrantID,
 		&target.AssetID, &target.LibraryID, &target.BackendKey,
 		&target.ConnectorID, &target.ConnectorUpdated, &target.CanonicalUserID,
-		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Bytes, &target.ModifiedAt,
+		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Version, &target.Bytes, &target.ModifiedAt,
 		&target.Kind, &target.SourceBindingID, &target.RootID, &target.RootFingerprint, &target.ExternalID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return materializationTarget{}, ErrNotFound

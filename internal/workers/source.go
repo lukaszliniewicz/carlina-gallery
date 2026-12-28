@@ -478,8 +478,7 @@ func (worker *SourceWorker) processMaterialization(ctx context.Context, job jobs
 	cacheRequest := catalog.SourceCacheRequest{
 		MaterializationID: original.MaterializationID, SourceObjectID: original.SourceObjectID,
 		AssetID: original.AssetID, LibraryID: original.LibraryID, BackendKey: original.BackendKey,
-		ETag: original.ETag, Bytes: original.Bytes, MediaType: original.MediaType, Filename: original.Name,
-		SourceModifiedAt: original.SourceModifiedAt,
+		Version: original.Version, Bytes: original.Bytes, MediaType: original.MediaType, Filename: original.Name,
 	}
 	// A zero source publication is the local-source representation. Do not
 	// box it into the catalog interface: a non-nil interface would make local
@@ -617,11 +616,10 @@ func sourceCacheRequestFromOriginal(original gallerysource.MaterializationOrigin
 		AssetID:           original.AssetID,
 		LibraryID:         original.LibraryID,
 		BackendKey:        original.BackendKey,
-		ETag:              original.ETag,
+		Version:           original.Version,
 		Bytes:             original.Bytes,
 		MediaType:         original.MediaType,
 		Filename:          original.Name,
-		SourceModifiedAt:  original.SourceModifiedAt,
 	}
 	if original.Publication.Valid() {
 		request.Publication = original.Publication

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,7 +20,7 @@ func TestNormalizeSourceCacheAllowsNextcloudLengthBasenames(t *testing.T) {
 		AssetID:           "00000000-0000-4000-8000-000000000003",
 		LibraryID:         "00000000-0000-4000-8000-000000000004",
 		BackendKey:        "source.cache",
-		ETag:              `"version-1"`,
+		Version:           "version-1",
 		Bytes:             2,
 		MediaType:         "image/jxl",
 		Filename:          filename,
@@ -39,7 +38,7 @@ func TestNormalizeSourceCacheCanonicalizesAndRejectsFormatConflicts(t *testing.T
 		SourceObjectID:    "00000000-0000-4000-8000-000000000002",
 		AssetID:           "00000000-0000-4000-8000-000000000003",
 		LibraryID:         "00000000-0000-4000-8000-000000000004",
-		BackendKey:        "source.cache", ETag: `"version-1"`, Bytes: 2,
+		BackendKey:        "source.cache", Version: "version-1", Bytes: 2,
 		Filename: "Camera.RAF", MediaType: "image/x-dcraw",
 	}
 	normalized, err := normalizeSourceCacheRequest(request)
@@ -57,24 +56,6 @@ func TestNormalizeSourceCacheCanonicalizesAndRejectsFormatConflicts(t *testing.T
 	}
 }
 
-func TestNormalizeSourceCacheCopiesSourceModifiedSnapshot(t *testing.T) {
-	t.Parallel()
-
-	modifiedAt := time.Date(2024, time.February, 29, 23, 59, 59, 123_000_000, time.FixedZone("source", 2*60*60))
-	normalized, err := normalizeSourceCacheRequest(SourceCacheRequest{
-		MaterializationID: "00000000-0000-4000-8000-000000000001",
-		SourceObjectID:    "00000000-0000-4000-8000-000000000002",
-		AssetID:           "00000000-0000-4000-8000-000000000003",
-		LibraryID:         "00000000-0000-4000-8000-000000000004",
-		BackendKey:        "source.cache", ETag: `"version-1"`, Bytes: 2,
-		Filename: "Camera.jpg", MediaType: "image/jpeg", SourceModifiedAt: &modifiedAt,
-	})
-	if err != nil || normalized.SourceModifiedAt == nil || normalized.SourceModifiedAt == &modifiedAt ||
-		!normalized.SourceModifiedAt.Equal(modifiedAt.UTC()) || normalized.SourceModifiedAt.Location() != time.UTC {
-		t.Fatalf("normalizeSourceCacheRequest() source modified = %+v, %v", normalized.SourceModifiedAt, err)
-	}
-}
-
 func TestNormalizeSourceCachePreservesOpaquePublicationWithoutSerializingIt(t *testing.T) {
 	t.Parallel()
 
@@ -84,7 +65,7 @@ func TestNormalizeSourceCachePreservesOpaquePublicationWithoutSerializingIt(t *t
 		SourceObjectID:    "00000000-0000-4000-8000-000000000002",
 		AssetID:           "00000000-0000-4000-8000-000000000003",
 		LibraryID:         "00000000-0000-4000-8000-000000000004",
-		BackendKey:        "source.cache", ETag: `"version-1"`, Bytes: 2,
+		BackendKey:        "source.cache", Version: "version-1", Bytes: 2,
 		Filename: "Camera.jpg", MediaType: "image/jpeg", Publication: publication,
 	})
 	if err != nil {

@@ -272,8 +272,8 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		CachedSource: catalog.CachedSource{SourceCacheRequest: catalog.SourceCacheRequest{
 			MaterializationID: materialized.MaterializationID, SourceObjectID: materialized.SourceObjectID,
 			AssetID: materialized.AssetID, LibraryID: materialized.LibraryID, BackendKey: materialized.BackendKey,
-			ETag: materialized.ETag, Bytes: materialized.Bytes, MediaType: materialized.MediaType,
-			Filename: materialized.Name, SourceModifiedAt: materialized.SourceModifiedAt,
+			Version: materialized.Version, Bytes: materialized.Bytes, MediaType: materialized.MediaType,
+			Filename: materialized.Name,
 		}, ObjectKey: witnessKey, SHA256: staged.SHA256}, Reservation: reservation,
 	})
 	if err != nil || attached.RevisionID == "" {
@@ -495,20 +495,15 @@ func TestOpenSourceInputFencesAndReopensCurrentRevisionPostgreSQL(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	var sourceETag string
-	if err := pool.QueryRow(ctx, `SELECT etag FROM carlina.source_objects WHERE source_object_id = $1::uuid`,
-		attached.SourceObjectID).Scan(&sourceETag); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET etag = '"changed"' WHERE source_object_id = $1::uuid`,
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at = modified_at + interval '1 second' WHERE source_object_id = $1::uuid`,
 		attached.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := coordinator.OpenSourceInput(ctx, readyJob.CurrentLease(), attached.RevisionID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenSourceInput(changed observation) = %v, want ErrNotFound", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET etag = $2 WHERE source_object_id = $1::uuid`,
-		attached.SourceObjectID, sourceETag); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at = modified_at - interval '1 second' WHERE source_object_id = $1::uuid`,
+		attached.SourceObjectID); err != nil {
 		t.Fatal(err)
 	}
 	deadProducer, err := jobRepository.Fail(ctx, readyJob.CurrentLease(), jobs.Failure{

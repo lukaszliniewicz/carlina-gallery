@@ -505,10 +505,11 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 				source_object_id, asset_id, library_id, requested_by, materialization_job_id,
 				source_etag, source_byte_length, source_media_type, source_name, source_modified_at,
 				state, cache_blob_id, revision_id, inspection_job_id, source_binding_id,
-				selection_policy_id, selection_generation, selection_digest, completed_at
+				selection_policy_id, selection_generation, selection_digest, completed_at, source_version
 			)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10,
-				'cached', $11::uuid, $12::uuid, $13::uuid, $14::uuid, $15::uuid, 1, $16, clock_timestamp())
+				'cached', $11::uuid, $12::uuid, $13::uuid, $14::uuid, $15::uuid, 1, $16, clock_timestamp(),
+				(SELECT version FROM carlina.source_objects WHERE source_object_id = $1::uuid))
 			RETURNING materialization_id::text`, fixture.objectID, fixture.assetID, fixture.libraryID,
 			fixture.userID, materializationJobID, fixture.etag, fixture.bytes, fixture.mediaType, fixture.name,
 			fixture.modifiedAt, historicalBlobID, fixture.historicalRevisionID, historicalInspectionJobID,
@@ -528,10 +529,11 @@ func createMaterializationReplayFixtureWithMutation(t *testing.T, ctx context.Co
 			INSERT INTO carlina.source_materializations (
 				source_object_id, asset_id, library_id, requested_by, materialization_job_id,
 				source_etag, source_byte_length, source_media_type, source_name, source_modified_at,
-				source_binding_id, selection_policy_id, selection_generation, selection_digest
+				source_binding_id, selection_policy_id, selection_generation, selection_digest, source_version
 			)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10,
-				$11::uuid, $12::uuid, 1, $13)
+				$11::uuid, $12::uuid, 1, $13,
+				(SELECT version FROM carlina.source_objects WHERE source_object_id = $1::uuid))
 			RETURNING materialization_id::text`, fixture.objectID, fixture.assetID, fixture.libraryID,
 			fixture.userID, materializationJobID, fixture.etag, fixture.bytes, fixture.mediaType, fixture.name,
 			fixture.modifiedAt, fixture.sourceBindingID, fixture.selectionPolicyID, fixture.selectionDigest).Scan(&fixture.materializationID); err != nil {

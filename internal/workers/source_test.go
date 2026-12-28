@@ -39,7 +39,6 @@ func TestSourceWorkerProcessesMaterializationWithoutExposingSourceFacts(t *testi
 	t.Parallel()
 
 	body := io.NopCloser(strings.NewReader("source bytes"))
-	modifiedAt := time.Date(2024, time.February, 29, 23, 59, 59, 0, time.FixedZone("source", 2*60*60))
 	materializer := &sourceMaterializerTestDouble{original: gallerysource.MaterializationOriginal{
 		MaterializationID: "00000000-0000-4000-8000-000000000001",
 		SourceObjectID:    "00000000-0000-4000-8000-000000000002",
@@ -48,9 +47,8 @@ func TestSourceWorkerProcessesMaterializationWithoutExposingSourceFacts(t *testi
 		BackendKey:        "source.cache",
 		Name:              "carlina.jxl",
 		MediaType:         "image/jxl",
-		ETag:              `"version-1"`,
+		Version:           "version-1",
 		Bytes:             12,
-		SourceModifiedAt:  &modifiedAt,
 		Body:              body,
 	}}
 	cacher := &sourceCacherTestDouble{}
@@ -68,8 +66,7 @@ func TestSourceWorkerProcessesMaterializationWithoutExposingSourceFacts(t *testi
 	}
 	if cacher.request.MaterializationID != materializer.original.MaterializationID ||
 		cacher.request.Filename != materializer.original.Name || cacher.body != "source bytes" ||
-		cacher.request.SourceModifiedAt == nil ||
-		!cacher.request.SourceModifiedAt.Equal(modifiedAt.UTC()) {
+		cacher.request.Version != "version-1" {
 		t.Fatalf("source cache request = %+v, body=%q", cacher.request, cacher.body)
 	}
 	if cacher.request.Publication != nil {
@@ -109,7 +106,7 @@ func TestSourceWorkerCancelsMaterializationWhenCacheLosesSourceAuthority(t *test
 		BackendKey:        "source.cache",
 		Name:              "carlina.jxl",
 		MediaType:         "image/jxl",
-		ETag:              `"version-1"`,
+		Version:           "version-1",
 		Bytes:             12,
 		Body:              body,
 	}}

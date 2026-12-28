@@ -114,6 +114,10 @@ func TestCompleteInspectionAppendsFrozenFilenameAndSourceCandidates(t *testing.T
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version=version WHERE source_object_id=$1::uuid`, fixture.SourceObjectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_materializations
 		SET source_name='private-marker_2024-02-29_23-59-59.jpg', source_modified_at=$2
 		WHERE materialization_id=$1::uuid`, fixture.SourceMaterializationID, snapshot); err != nil {

@@ -25,7 +25,7 @@ func TestCompleteInspectionRequiresCurrentSourceAuthorityPostgreSQL(t *testing.T
 		{
 			name: "revoked source grant",
 			withdraw: func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture catalogSourceVisibilityFixture) {
-				mustCatalogVisibilityFixtureExec(t, ctx, pool, `
+				mustCatalogVisibilityExec(t, ctx, pool, `
 					UPDATE carlina.source_grants
 					SET state='revoked', revoked_at=clock_timestamp()
 					WHERE source_grant_id=$1::uuid`, fixture.SourceGrantID)

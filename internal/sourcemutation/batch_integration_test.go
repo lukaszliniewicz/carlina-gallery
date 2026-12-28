@@ -444,9 +444,20 @@ func TestSeveralNextcloudPhotosGoToTheTrashTogether(t *testing.T) {
 			return err
 		}
 		second.ObjectID = attachNextcloudFile(t, ctx, tx, second, scanID, "remote-file-18", "b.jpg")
-		return nil
+		// Another name since the import is no obstacle.
+		_, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET name='c.jpg',path='/Photos/c.jpg' WHERE source_object_id=$1::uuid`, second.ObjectID)
+		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	visible := func(photo nextcloudMutationFixture) (visible bool) {
+		if err := pool.QueryRow(ctx, `SELECT carlina.asset_source_permitted($1::uuid)`, photo.AssetID).Scan(&visible); err != nil {
+			t.Fatal(err)
+		}
+		return visible
+	}
+	if !visible(first) || !visible(second) {
+		t.Fatal("a photo is hidden before it goes to the trash")
 	}
 
 	started, err := repository.StartBatch(ctx, first.Actor, BatchInput{IdempotencyKey: "batch-nextcloud-start", Items: []BatchItemInput{
@@ -472,6 +483,9 @@ func TestSeveralNextcloudPhotosGoToTheTrashTogether(t *testing.T) {
 		operations.run(mutationID, holdTerminalAdapter{})
 		if got := directLifecycleState(t, ctx, pool, photo.AssetID); got.state != string(Trashed) {
 			t.Fatalf("a photo of the batch is %s, want trashed", got.state)
+		}
+		if visible(photo) {
+			t.Fatal("a photo in the trash is still visible")
 		}
 	}
 }

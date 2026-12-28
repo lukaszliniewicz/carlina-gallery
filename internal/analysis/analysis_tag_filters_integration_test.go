@@ -165,7 +165,7 @@ func TestGalleryAnalysisTagFiltersAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMatches(plant, 3)
-	if _, err := f.pool.Exec(f.ctx, `UPDATE carlina.source_bindings SET runtime_available=false WHERE source_binding_id=$1::uuid`, binding); err != nil {
+	if _, err := f.pool.Exec(f.ctx, `UPDATE carlina.source_bindings SET state='revoked' WHERE source_binding_id=$1::uuid`, binding); err != nil {
 		t.Fatal(err)
 	}
 	page, err := browser.Timeline(f.ctx, f.fx.Actor.UserID, catalog.TimelineOptions{LibraryIDs: []string{f.fx.LibraryID}, Filter: plant})

@@ -145,14 +145,14 @@ func TestInspectionSettlementPostgreSQL(t *testing.T) {
 	}
 }
 
-// A connector that is revoked while the inspection waits for it must win:
+// A folder that is disconnected while the inspection waits for it must win:
 // nothing that was read through it may be published afterwards.
 func TestCompleteInspectionChecksSourceAuthorityAfterWaitingPostgreSQL(t *testing.T) {
 	ctx, pool := openInspectionAuthorityTestDatabase(t)
 	for _, revoke := range []bool{false, true} {
-		t.Run(fmt.Sprintf("connector revoked=%t", revoke), func(t *testing.T) {
+		t.Run(fmt.Sprintf("folder disconnected=%t", revoke), func(t *testing.T) {
 			fixture, prepared := newInspectionSettlementFixture(t, ctx, pool)
-			holder := holdPublicationRow(t, ctx, pool, `SELECT connector_account_id FROM carlina.connector_accounts WHERE connector_account_id=$1::uuid FOR UPDATE`, fixture.ConnectorAccountID)
+			holder := holdPublicationRow(t, ctx, pool, `SELECT source_binding_id FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR UPDATE`, fixture.SourceGrantID)
 			done := startPublicationOperation(t, ctx, func(action context.Context) error {
 				_, err := prepared.repository.CompleteInspection(action, prepared.lease, prepared.target, media.Inspection{
 					Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24, Width: 32, Height: 24, Orientation: 1,
@@ -167,9 +167,9 @@ func TestCompleteInspectionChecksSourceAuthorityAfterWaitingPostgreSQL(t *testin
 			})
 			waitPublicationBlockedBy(t, ctx, pool, holder)
 			if revoke {
-				if _, err := holder.Exec(ctx, `UPDATE carlina.connector_accounts
+				if _, err := holder.Exec(ctx, `UPDATE carlina.source_grants
 					SET state='revoked', revoked_at=clock_timestamp(), updated_at=clock_timestamp()
-					WHERE connector_account_id=$1::uuid`, fixture.ConnectorAccountID); err != nil {
+					WHERE source_grant_id=$1::uuid`, fixture.SourceGrantID); err != nil {
 					t.Fatal(err)
 				}
 			}

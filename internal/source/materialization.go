@@ -38,6 +38,7 @@ type materializationTarget struct {
 	Name              string
 	MediaType         string
 	ETag              string
+	Version           string
 	Bytes             int64
 	ModifiedAt        *time.Time
 	Kind              string
@@ -101,14 +102,14 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 	}
 
 	var kind, objectLibraryID, connectorID, bindingID, policyID, selectionDigest, sourceName string
-	var etag, mediaType, previewBackend, previewKind, previewState string
+	var etag, version, mediaType, previewBackend, previewKind, previewState string
 	var bytes, selectionGeneration int64
 	var sourceModifiedAt *time.Time
 	// Membership is a read witness already held by the preparation guard. Keep
 	// it shared to fence revocation without upgrading against publication.
 	err = transaction.QueryRow(ctx, `
 		SELECT binding.kind, o.library_id::text, COALESCE(o.connector_account_id::text, ''), COALESCE(o.etag, ''),
-			COALESCE(o.content_length, -1), COALESCE(o.media_type, ''), o.name, o.modified_at,
+			o.version, COALESCE(o.content_length, -1), COALESCE(o.media_type, ''), o.name, o.modified_at,
 			COALESCE(d.backend_key, ''), COALESCE(d.kind, ''), COALESCE(d.state, ''),
 			binding.source_binding_id::text, policy.policy_id::text,
 			binding.selection_generation, policy.definition_digest
@@ -148,7 +149,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 		  )
 		FOR UPDATE OF o, binding, policy
 		FOR SHARE OF m, l`, grantID, objectID, session.User.ID).Scan(
-		&kind, &objectLibraryID, &connectorID, &etag, &bytes, &mediaType, &sourceName, &sourceModifiedAt,
+		&kind, &objectLibraryID, &connectorID, &etag, &version, &bytes, &mediaType, &sourceName, &sourceModifiedAt,
 		&previewBackend, &previewKind, &previewState,
 		&bindingID, &policyID, &selectionGeneration, &selectionDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -215,7 +216,7 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 	if err != nil {
 		return MaterializationResult{}, err
 	}
-	if existing, found, replayable, err := queryMaterialization(ctx, transaction, objectID, etag, bytes, mediaType, sourceName, sourceModifiedAt); err != nil {
+	if existing, found, replayable, err := queryMaterialization(ctx, transaction, objectID, version); err != nil {
 		return MaterializationResult{}, err
 	} else if found && !replayable {
 		return MaterializationResult{}, fmt.Errorf("%w: %w: an earlier attempt cannot be used again", ErrConflict, errSourceObjectNotMaterializable)
@@ -286,14 +287,14 @@ func (repository *Repository) requestMaterializationTx(ctx context.Context, tran
 		INSERT INTO carlina.source_materializations (
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
-			source_name, source_modified_at
+			source_name, source_modified_at, source_version
 		)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::timestamptz)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::timestamptz, $12)
 		RETURNING materialization_id::text, source_object_id::text, asset_id::text,
 			library_id::text, materialization_job_id::text, request_revision, source_byte_length,
 			source_media_type, state, created_at, updated_at
 	`, materializationID, objectID, assetID, libraryID, session.User.ID, job.Job.ID,
-		etag, bytes, mediaType, sourceName, sourceModifiedAt).Scan(
+		etag, bytes, mediaType, sourceName, sourceModifiedAt, version).Scan(
 		&materialization.ID, &materialization.SourceObjectID, &materialization.AssetID,
 		&materialization.LibraryID, &materialization.JobID, &materialization.RequestRevision, &materialization.Bytes,
 		&materialization.MediaType, &materialization.State, &materialization.CreatedAt,
@@ -425,7 +426,7 @@ func (repository *Repository) loadMaterializationTarget(ctx context.Context, lea
 		SELECT sm.materialization_id::text, o.source_object_id::text, g.source_grant_id::text, g.grant_revision,
 			sm.asset_id::text, sm.library_id::text, d.backend_key,
 			c.connector_account_id::text, c.updated_at, c.external_subject,
-			o.path, sm.source_name, sm.source_media_type, sm.source_etag, sm.source_byte_length, sm.source_modified_at
+			o.path, o.name, o.media_type, o.etag, o.version, o.content_length, o.modified_at
 		FROM carlina.source_materializations AS sm
 		JOIN carlina.source_assets AS sa
 		  ON sa.source_object_id = sm.source_object_id AND sa.asset_id = sm.asset_id
@@ -452,10 +453,7 @@ func (repository *Repository) loadMaterializationTarget(ctx context.Context, lea
 		JOIN carlina.jobs AS j ON j.job_id = sm.materialization_job_id
 		WHERE sm.materialization_id = $1::uuid AND sm.materialization_job_id = $2::uuid
 		  AND sm.state = 'requested' AND o.state = 'active' AND o.mutation_state = 'active' AND NOT o.is_collection
-			AND o.etag = sm.source_etag AND o.content_length = sm.source_byte_length
-			AND o.media_type = sm.source_media_type
-			AND o.name = sm.source_name
-			AND o.modified_at IS NOT DISTINCT FROM sm.source_modified_at
+		  AND o.version = sm.source_version
 		  AND g.state = 'active' AND c.state = 'active' AND u.state = 'active'
 		  AND binding.state = 'active' AND decision.action = 'include'
 		  AND sm.source_binding_id = binding.source_binding_id
@@ -475,7 +473,7 @@ func (repository *Repository) loadMaterializationTarget(ctx context.Context, lea
 		&target.MaterializationID, &target.SourceObjectID, &target.GrantID, &target.GrantRevision,
 		&target.AssetID, &target.LibraryID, &target.BackendKey,
 		&target.ConnectorID, &target.ConnectorUpdated, &target.CanonicalUserID,
-		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Bytes, &target.ModifiedAt)
+		&target.Path, &target.Name, &target.MediaType, &target.ETag, &target.Version, &target.Bytes, &target.ModifiedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return materializationTarget{}, ErrNotFound
 	}
@@ -570,8 +568,7 @@ func ensureSourceAsset(ctx context.Context, transaction pgx.Tx, objectID, bindin
 	return assetID, nil
 }
 
-func queryMaterialization(ctx context.Context, transaction pgx.Tx, objectID, etag string,
-	bytes int64, mediaType, sourceName string, sourceModifiedAt *time.Time) (Materialization, bool, bool, error) {
+func queryMaterialization(ctx context.Context, transaction pgx.Tx, objectID, version string) (Materialization, bool, bool, error) {
 	materialization, err := scanMaterialization(transaction.QueryRow(ctx, `
 		SELECT materialization.materialization_id::text, materialization.source_object_id::text,
 			materialization.asset_id::text, materialization.library_id::text,
@@ -582,13 +579,8 @@ func queryMaterialization(ctx context.Context, transaction pgx.Tx, objectID, eta
 			materialization.created_at, materialization.updated_at, materialization.completed_at
 		FROM carlina.source_materializations AS materialization
 		LEFT JOIN carlina.jobs AS inspection ON inspection.job_id = materialization.inspection_job_id
-		WHERE materialization.source_object_id = $1::uuid AND materialization.source_etag = $2
-		  AND materialization.source_byte_length = $3 AND materialization.source_media_type = $4
-		  AND materialization.source_name = $5
-		  AND materialization.source_modified_at IS NOT DISTINCT FROM $6::timestamptz
-		ORDER BY materialization.created_at DESC, materialization.materialization_id DESC
-	LIMIT 1
-	`, objectID, etag, bytes, mediaType, sourceName, sourceModifiedAt))
+		WHERE materialization.source_object_id = $1::uuid AND materialization.source_version = $2
+	`, objectID, version))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Materialization{}, false, false, nil
 	}
@@ -608,8 +600,6 @@ func queryMaterialization(ctx context.Context, transaction pgx.Tx, objectID, eta
 			 AND asset.state = 'active'
 			 AND (revision.state = 'ready' OR
 				 (cache_blob.purpose = 'source' AND revision.state = 'pending_metadata'))
-			 AND revision.source_filename = materialization.source_name
-			 AND revision.source_modified_at IS NOT DISTINCT FROM materialization.source_modified_at
 			 AND revision.blob_id = cache_blob.blob_id
 			 AND cache_blob.state = 'available' AND cache_blob.purpose IN ('cache','source') THEN TRUE
 			ELSE FALSE END
@@ -633,10 +623,9 @@ func queryMaterialization(ctx context.Context, transaction pgx.Tx, objectID, eta
 	return materialization, true, replayable, nil
 }
 
-// A complete cached observation is immutable evidence that may safely become
-// current again when a source returns to the exact same full witness. This is
-// a projection update only: it never rewrites the historical materialization
-// or revision, and callers already hold the canonical binding/object fence.
+// activateCachedMaterializationReplay shows a photo that was imported before
+// and whose file has the same content again. Callers already hold the canonical
+// binding/object fence.
 func activateCachedMaterializationReplay(ctx context.Context, transaction pgx.Tx, materialization Materialization) error {
 	if materialization.State != "cached" {
 		return nil
@@ -651,6 +640,28 @@ func activateCachedMaterializationReplay(ctx context.Context, transaction pgx.Tx
 	}
 	if command.RowsAffected() != 1 {
 		return fmt.Errorf("%w: %w: its asset is not active", ErrConflict, errSourceObjectNotMaterializable)
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.source_objects SET handled_version = version WHERE source_object_id = $1::uuid`,
+		materialization.SourceObjectID); err != nil {
+		return fmt.Errorf("mark source version as imported: %w", err)
+	}
+	return followRenames(ctx, transaction, []string{materialization.SourceObjectID})
+}
+
+// followRenames gives photos the present names of their files. Nothing else
+// about a photo changes with its name.
+func followRenames(ctx context.Context, transaction pgx.Tx, objectIDs []string) error {
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.asset_revisions AS revision
+		SET source_filename = object.name
+		FROM carlina.source_objects AS object
+		JOIN carlina.source_assets AS source_asset ON source_asset.source_object_id = object.source_object_id
+		JOIN carlina.assets AS asset ON asset.asset_id = source_asset.asset_id
+		WHERE object.source_object_id = ANY($1::uuid[]) AND object.handled_version = object.version
+		  AND revision.revision_id = asset.current_revision_id AND revision.source_filename <> object.name`,
+		objectIDs); err != nil {
+		return fmt.Errorf("rename photos: %w", err)
 	}
 	return nil
 }

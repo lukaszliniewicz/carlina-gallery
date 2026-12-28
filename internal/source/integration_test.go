@@ -535,11 +535,10 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		t.Fatalf("OpenMaterialization() = %+v, %v", materializationOriginal, err)
 	}
 	var expectedDAVModifiedAt *time.Time
-	if err := pool.QueryRow(ctx, `SELECT modified_at FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).
-		Scan(&expectedDAVModifiedAt); err != nil || expectedDAVModifiedAt == nil || materializationOriginal.SourceModifiedAt == nil ||
-		!materializationOriginal.SourceModifiedAt.Equal(*expectedDAVModifiedAt) || !materializationOriginal.SourceModifiedAt.Equal(davSnapshot) {
-		t.Fatalf("DAV materialization source modified snapshot = %v, want %v, error=%v",
-			materializationOriginal.SourceModifiedAt, expectedDAVModifiedAt, err)
+	var expectedVersion string
+	if err := pool.QueryRow(ctx, `SELECT modified_at, version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).
+		Scan(&expectedDAVModifiedAt, &expectedVersion); err != nil || materializationOriginal.Version != expectedVersion {
+		t.Fatalf("DAV materialization version = %q, want %q, error=%v", materializationOriginal.Version, expectedVersion, err)
 	}
 	cacheStore, err := storage.NewLocalStore(previewStoreKey, t.TempDir())
 	if err != nil {
@@ -555,11 +554,10 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		AssetID:           materializationOriginal.AssetID,
 		LibraryID:         materializationOriginal.LibraryID,
 		BackendKey:        materializationOriginal.BackendKey,
-		ETag:              materializationOriginal.ETag,
+		Version:           materializationOriginal.Version,
 		Bytes:             materializationOriginal.Bytes,
 		MediaType:         materializationOriginal.MediaType,
 		Filename:          materializationOriginal.Name,
-		SourceModifiedAt:  materializationOriginal.SourceModifiedAt,
 		Publication:       materializationOriginal.Publication,
 	}, materializationOriginal.Body)
 	expectedDigest := fmt.Sprintf("%x", sha256.Sum256(integrationOriginalBytes))
@@ -571,6 +569,11 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, cacheResult.RevisionID).
 		Scan(&cachedDAVModifiedAt); err != nil || cachedDAVModifiedAt == nil || !cachedDAVModifiedAt.Equal(*expectedDAVModifiedAt) {
 		t.Fatalf("DAV revision source modified snapshot = %v, want %v, error=%v", cachedDAVModifiedAt, expectedDAVModifiedAt, err)
+	}
+	var handledVersion string
+	if err := pool.QueryRow(ctx, `SELECT handled_version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).
+		Scan(&handledVersion); err != nil || handledVersion != expectedVersion {
+		t.Fatalf("version of the imported photo = %q, %v, want %q", handledVersion, err, expectedVersion)
 	}
 	readCache, err := cacheStore.Open(ctx, cacheResult.ObjectKey, 0, cacheResult.Bytes)
 	if err != nil {
@@ -632,7 +635,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
-		SET etag = '"101-terminal-test"', updated_at = clock_timestamp()
+		SET etag = '"101-terminal-test"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
 		WHERE source_object_id = $1::uuid`, firstID); err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +791,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
-		SET etag = '"101-selection-running"', updated_at = clock_timestamp()
+		SET etag = '"101-selection-running"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
 		WHERE source_object_id = $1::uuid`, firstID); err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +807,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
-		SET etag = '"101-selection-queued"', updated_at = clock_timestamp()
+		SET etag = '"101-selection-queued"', modified_at = clock_timestamp(), updated_at = clock_timestamp()
 		WHERE source_object_id = $1::uuid`, firstID); err != nil {
 		t.Fatal(err)
 	}
@@ -941,20 +944,12 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		OriginalRequest{Method: http.MethodGet}); !errors.Is(err, ErrChanged) {
 		t.Fatalf("OpenOriginal(changed ETag) = %v", err)
 	}
-	objects, err = coordinator.ListObjects(ctx, session, created.Grant.ID, 100)
-	if err != nil || len(objects) != 0 {
-		t.Fatalf("stale original remained visible = %+v, %v", objects, err)
-	}
-	dav.setGeneration(2)
-	scan, err = coordinator.ReconcileBatch(ctx, session, created.Grant.ID, "source-integration")
-	if err != nil || scan.State != "completed" {
-		t.Fatalf("ReconcileBatch(after changed original) = %+v, %v", scan, err)
-	}
+	// The next scan finds out what has become of the file.
 	objects, err = coordinator.ListObjects(ctx, session, created.Grant.ID, 100)
 	if err != nil || len(objects) != 1 || objects[0].ID != firstID {
-		t.Fatalf("changed original recovery = %+v, %v", objects, err)
+		t.Fatalf("a download that failed hid a photo = %+v, %v", objects, err)
 	}
-	cancelLatestPreparation(t, ctx, coordinator, session, created.Grant.ID)
+	dav.setGeneration(2)
 	var supersededCredentialID string
 	if err := pool.QueryRow(ctx, `
 		UPDATE carlina.connector_credentials
@@ -997,23 +992,6 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE carlina.source_objects
-		SET path = '/Photos/concurrent.jxl', name = 'concurrent.jxl', etag = '"101-v2"', updated_at = now()
-		WHERE source_object_id = $1::uuid`, firstID); err != nil {
-		t.Fatal(err)
-	}
-	if err := repository.invalidateOriginal(ctx, staleObjectTarget, false, testDAVBinding{}); err != nil {
-		t.Fatal(err)
-	}
-	var concurrentObjectState, concurrentObjectETag string
-	if err := pool.QueryRow(ctx, `
-		SELECT state, etag FROM carlina.source_objects WHERE source_object_id = $1::uuid`, firstID).Scan(
-		&concurrentObjectState, &concurrentObjectETag); err != nil || concurrentObjectState != "active" ||
-		concurrentObjectETag != `"101-v2"` {
-		t.Fatalf("stale object invalidation overwrote concurrent scan: state=%q etag=%q error=%v",
-			concurrentObjectState, concurrentObjectETag, err)
-	}
 	credential, err := identities.LoadNextcloudCredential(ctx, session, created.Grant.ConnectorAccountID)
 	if err != nil {
 		t.Fatal(err)
@@ -1025,7 +1003,7 @@ func TestNextcloudSourceReconciliationAgainstPostgreSQL(t *testing.T) {
 		WHERE connector_account_id = $1::uuid`, created.Grant.ConnectorAccountID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.invalidateOriginal(ctx, staleObjectTarget, true, testDAVBinding{}); err != nil {
+	if err := repository.rejectOriginalPassword(ctx, staleObjectTarget, testDAVBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	var concurrentConnectorState string
@@ -1889,10 +1867,16 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	defer restartedRoots.Close() //nolint:errcheck
-	// Force this restart verification to span more than one durable batch.  A
-	// later directory is turned into an unsafe symlink after the first batch,
-	// proving that neither the previously cached objects nor the partially
-	// rediscovered objects become visible before the complete scan commits.
+	// This scan spans more than one batch, and a later directory is turned into
+	// an unsafe symlink after the first one. Whether it succeeds or not, nothing
+	// that was listed before disappears once the folder is back.
+	assertListed := func(when string, want int) {
+		t.Helper()
+		if objects, listErr := coordinator.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(objects) != want {
+			t.Fatalf("ListObjects(%s) = %+v, %v; want %d", when, objects, listErr, want)
+		}
+	}
+	assertListed("local folder away", 0)
 	for index := 0; index < maximumDirectoriesPerBatch+1; index++ {
 		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("verify-%02d", index)), 0o700); err != nil {
 			t.Fatal(err)
@@ -1912,19 +1896,12 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hidden, listErr := restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(hidden) != 0 {
-		t.Fatalf("ListObjects(local re-enabled before reconciliation) = %+v, %v; want invisible", hidden, listErr)
-	}
-	if _, err := restarted.OpenOriginal(ctx, adminSession, created.Binding.ID, includeID, OriginalRequest{Method: http.MethodGet}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("OpenOriginal(local re-enabled before reconciliation) = %v, want ErrNotFound", err)
-	}
+	assertListed("local folder back", 2)
 	partialScan, err := restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-partial")
 	if err != nil || partialScan.State != "running" || partialScan.PendingDirectories == 0 {
 		t.Fatalf("ReconcileBatch(local restart partial) = %+v, %v", partialScan, err)
 	}
-	if hidden, listErr := restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(hidden) != 0 {
-		t.Fatalf("ListObjects(local partial verification) = %+v, %v; want invisible", hidden, listErr)
-	}
+	assertListed("half a scan", 2)
 	var pendingPaths []string
 	if err := pool.QueryRow(ctx, `SELECT pending_paths FROM carlina.source_scans WHERE scan_id = $1::uuid`, partialScan.ID).
 		Scan(&pendingPaths); err != nil || len(pendingPaths) == 0 {
@@ -1940,9 +1917,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if _, err := restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-terminal"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("ReconcileBatch(local restart terminal fault) = %v, want ErrConflict", err)
 	}
-	if hidden, listErr := restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(hidden) != 0 {
-		t.Fatalf("ListObjects(local failed verification) = %+v, %v; want invisible", hidden, listErr)
-	}
+	assertListed("local folder away after a failed scan", 0)
 	if err := os.Remove(faultPath); err != nil {
 		t.Fatal(err)
 	}
@@ -1952,9 +1927,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err := repository.SyncLocalRootRuntime(ctx, restartedRoots); err != nil {
 		t.Fatal(err)
 	}
-	if hidden, listErr := restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(hidden) != 0 {
-		t.Fatalf("ListObjects(local restart re-enabled before clean scan) = %+v, %v; want invisible", hidden, listErr)
-	}
+	assertListed("local folder back after a failed scan", 2)
 	var restartedScan Scan
 	for attempt := 0; attempt < 4; attempt++ {
 		restartedScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-restart-reconcile")
@@ -1965,9 +1938,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	if err != nil || restartedScan.State != "completed" {
 		t.Fatalf("ReconcileBatch(local matching restart) = %+v, %v", restartedScan, err)
 	}
-	if visible, listErr := restarted.ListObjects(ctx, adminSession, created.Binding.ID, 20); listErr != nil || len(visible) != 2 {
-		t.Fatalf("ListObjects(local re-enabled after reconciliation) = %+v, %v; want visible", visible, listErr)
-	}
+	assertListed("a complete scan", 2)
 	original, err := restarted.OpenOriginal(ctx, adminSession, created.Binding.ID, includeID, OriginalRequest{Method: http.MethodGet})
 	if err != nil {
 		t.Fatal(err)
@@ -1996,13 +1967,11 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	var expectedLocalModifiedAt *time.Time
-	if err := pool.QueryRow(ctx, `SELECT modified_at FROM carlina.source_objects WHERE source_object_id = $1::uuid`, includeID).
-		Scan(&expectedLocalModifiedAt); err != nil || expectedLocalModifiedAt == nil || materialized.SourceModifiedAt == nil ||
-		!materialized.SourceModifiedAt.Equal(*expectedLocalModifiedAt) || !materialized.SourceModifiedAt.Equal(localSnapshot) {
-		t.Fatalf("local materialization source modified snapshot = %v, want %v, error=%v",
-			materialized.SourceModifiedAt, expectedLocalModifiedAt, err)
+	var localOriginalVersion, localOriginalETag string
+	if err := pool.QueryRow(ctx, `SELECT modified_at, version, etag FROM carlina.source_objects WHERE source_object_id = $1::uuid`, includeID).
+		Scan(&expectedLocalModifiedAt, &localOriginalVersion, &localOriginalETag); err != nil || materialized.Version != localOriginalVersion {
+		t.Fatalf("local materialization version = %q, want %q, error=%v", materialized.Version, localOriginalVersion, err)
 	}
-	localOriginalETag := materialized.ETag
 	localCacheStore, err := storage.NewLocalStore(materialized.BackendKey, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -2014,8 +1983,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	cacheA, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimed.CurrentLease(), catalog.SourceCacheRequest{
 		MaterializationID: materialized.MaterializationID, SourceObjectID: materialized.SourceObjectID,
 		AssetID: materialized.AssetID, LibraryID: materialized.LibraryID, BackendKey: materialized.BackendKey,
-		ETag: materialized.ETag, Bytes: materialized.Bytes, MediaType: materialized.MediaType, Filename: materialized.Name,
-		SourceModifiedAt: materialized.SourceModifiedAt,
+		Version: materialized.Version, Bytes: materialized.Bytes, MediaType: materialized.MediaType, Filename: materialized.Name,
 	}, materialized.Body)
 	if err != nil || cacheA.AssetID != materialization.Materialization.AssetID || cacheA.RevisionID == "" {
 		t.Fatalf("Cache(local A materialization) = %+v, %v", cacheA, err)
@@ -2033,8 +2001,8 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
 		localIntegrationOriginalBytes, true)
 
-	// Keep a queued job to prove a root-loss fence also cancels work while the
-	// already cached A revision is hidden from central delivery.
+	// Keep a queued job to prove that losing the folder also cancels work. The
+	// cached revision A stays visible.
 	pendingMaterialization, err := restarted.RequestMaterialization(ctx, adminSession, created.Binding.ID, excludeID,
 		"source-local-runtime-fence")
 	if err != nil || !pendingMaterialization.Created {
@@ -2076,10 +2044,11 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatalf("local fingerprint mismatch fence available=%t job=%s cancelled=%v materialization=%s error=%v",
 			mismatchedAvailable, mismatchJobState, mismatchCancellationRequested, mismatchMaterializationState, err)
 	}
-	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID, nil, false)
+	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
+		localIntegrationOriginalBytes, true)
 	// Same-path in-place mutation keeps local external identity and its stable
-	// source asset, but produces a new opaque content pin. A must stay hidden
-	// after the safe rescan until B receives its own cached revision.
+	// source asset, but produces a new version. A is hidden after the rescan
+	// until B receives its own cached revision.
 	if err := os.WriteFile(filepath.Join(root, "renamed.jpg"), localIntegrationMutatedBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2091,6 +2060,8 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 		created.Binding.ID).Scan(&reenabledAfterMismatch); err != nil || !reenabledAfterMismatch {
 		t.Fatalf("matching root re-enable availability = %t, %v; want true", reenabledAfterMismatch, err)
 	}
+	assertSourceIntegrationCachedOriginal(t, ctx, localBrowser, adminSession.User.ID, cacheA.AssetID,
+		localIntegrationOriginalBytes, true)
 	var mutationScan Scan
 	for attempt := 0; attempt < 4; attempt++ {
 		mutationScan, err = restarted.ReconcileBatch(ctx, adminSession, created.Binding.ID, "source-local-mutation-reconcile")
@@ -2137,8 +2108,7 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	cacheB, err := cacheSourceForTest(ctx, localCatalog, localCacheStore, claimedB.CurrentLease(), catalog.SourceCacheRequest{
 		MaterializationID: materializedB.MaterializationID, SourceObjectID: materializedB.SourceObjectID,
 		AssetID: materializedB.AssetID, LibraryID: materializedB.LibraryID, BackendKey: materializedB.BackendKey,
-		ETag: materializedB.ETag, Bytes: materializedB.Bytes, MediaType: materializedB.MediaType, Filename: materializedB.Name,
-		SourceModifiedAt: materializedB.SourceModifiedAt,
+		Version: materializedB.Version, Bytes: materializedB.Bytes, MediaType: materializedB.MediaType, Filename: materializedB.Name,
 	}, materializedB.Body)
 	if err != nil || cacheB.AssetID != cacheA.AssetID || cacheB.RevisionID == cacheA.RevisionID {
 		t.Fatalf("Cache(local B materialization) = %+v, %v", cacheB, err)
@@ -2244,9 +2214,6 @@ func exerciseLocalSourceLifecycle(t *testing.T, ctx context.Context, pool *pgxpo
 	duplicatePartial, err := restarted.ReconcileBatch(ctx, adminSession, duplicated.Binding.ID, "source-local-duplicates-partial")
 	if err != nil || duplicatePartial.State != "running" {
 		t.Fatalf("ReconcileBatch(duplicate alias partial) = %+v, %v", duplicatePartial, err)
-	}
-	if duplicateObjects, err = restarted.ListObjects(ctx, adminSession, duplicated.Binding.ID, 20); err != nil || len(duplicateObjects) != 0 {
-		t.Fatalf("ListObjects(duplicate alias partial) = %+v, %v; want hidden", duplicateObjects, err)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		_, err = restarted.ReconcileBatch(ctx, adminSession, duplicated.Binding.ID, "source-local-duplicates-terminal")
@@ -2889,7 +2856,7 @@ func seedPreparationStageMixedEvidence(t *testing.T, ctx context.Context, pool *
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,finished_at) VALUES('source','source.materialize','{}'::jsonb,'succeeded',clock_timestamp()) RETURNING job_id::text`).Scan(&matJobID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_binding_id,selection_policy_id,selection_generation,selection_digest) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid RETURNING materialization_id::text`, objectID, assetID, libraryID, userID, matJobID).Scan(&matID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_version,source_binding_id,selection_policy_id,selection_generation,selection_digest) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.version,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid RETURNING materialization_id::text`, objectID, assetID, libraryID, userID, matJobID).Scan(&matID); err != nil {
 		t.Fatal(err)
 	}
 	promote(materialization{objectID: objectID, assetID: assetID, materializationID: matID}, "succeeded")
@@ -2906,7 +2873,7 @@ func seedPreparationStageMixedEvidence(t *testing.T, ctx context.Context, pool *
 	if err := pool.QueryRow(ctx, `INSERT INTO carlina.jobs(queue,kind,payload,state,finished_at) VALUES('source','source.materialize','{}'::jsonb,'succeeded',clock_timestamp()) RETURNING job_id::text`).Scan(&failedJobID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_binding_id,selection_policy_id,selection_generation,selection_digest,state,failure_code,completed_at) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest,'failed','stage.fixture',clock_timestamp() FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid`, failedObjectID, failedAssetID, libraryID, userID, failedJobID); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,source_name,source_modified_at,source_version,source_binding_id,selection_policy_id,selection_generation,selection_digest,state,failure_code,completed_at) SELECT object.source_object_id,$2::uuid,$3::uuid,$4::uuid,$5::uuid,object.etag,object.content_length,object.media_type,object.name,object.modified_at,object.version,object.source_binding_id,binding.active_policy_id,binding.selection_generation,policy.definition_digest,'failed','stage.fixture',clock_timestamp() FROM carlina.source_objects object JOIN carlina.source_bindings binding ON binding.source_binding_id=object.source_binding_id JOIN carlina.source_selection_policies policy ON policy.policy_id=binding.active_policy_id WHERE object.source_object_id=$1::uuid`, failedObjectID, failedAssetID, libraryID, userID, failedJobID); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -108,13 +108,11 @@ type SourceCacheRequest struct {
 	AssetID           string
 	LibraryID         string
 	BackendKey        string
-	ETag              string
-	Bytes             int64
-	MediaType         string
-	Filename          string
-	// SourceModifiedAt is a nullable exact source-object snapshot carried from
-	// a fenced source.materialize target. It never contains a source path.
-	SourceModifiedAt *time.Time
+	// Version is carlina.source_objects.version of the file when it was opened.
+	Version   string
+	Bytes     int64
+	MediaType string
+	Filename  string
 	// Publication has to be published before anything that was read from a
 	// Nextcloud server is stored. A local file has none. AttachSourceCache
 	// checks that it fits the kind of the binding.

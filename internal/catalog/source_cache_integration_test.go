@@ -80,14 +80,15 @@ func TestAttachSourceCacheRejectsActivationAfterOpenBeforeCatalogPublication(t *
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '"catalog-v2"', 128, 'image/jpeg',
 			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
 			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)))
+			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
+			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
 		)
 	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
 		fixture.SourceOwnerID, queued.Job.ID); err != nil {
@@ -116,7 +117,7 @@ func TestAttachSourceCacheRejectsActivationAfterOpenBeforeCatalogPublication(t *
 			AssetID:           fixture.SourceAssetID,
 			LibraryID:         fixture.LibraryID,
 			BackendKey:        store.BackendKey(),
-			ETag:              `"catalog-v2"`,
+			Version:           sourceVersionOf(t, ctx, pool, fixture.SourceObjectID),
 			Bytes:             128,
 			MediaType:         "image/jpeg",
 			Filename:          "source.jpg",
@@ -183,7 +184,7 @@ func TestAttachSourceCacheRejectsMissingOrFailedNextcloudPublication(t *testing.
 			AssetID:           fixture.SourceAssetID,
 			LibraryID:         fixture.LibraryID,
 			BackendKey:        store.BackendKey(),
-			ETag:              `"catalog-v2"`,
+			Version:           sourceVersionOf(t, ctx, pool, fixture.SourceObjectID),
 			Bytes:             128,
 			MediaType:         "image/jpeg",
 			Filename:          "source.jpg",
@@ -266,14 +267,15 @@ func TestAttachSourceCacheRejectsRescanModifiedAtChangeBeforePublication(t *test
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '"catalog-v2"', 128, 'image/jpeg',
 			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
 			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)))
+			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
+			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
 		)
 	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
 		fixture.SourceOwnerID, queued.Job.ID); err != nil {
@@ -284,10 +286,9 @@ func TestAttachSourceCacheRejectsRescanModifiedAtChangeBeforePublication(t *test
 		t.Fatalf("Claim(source materialization) = %+v, found=%t, error=%v", claimed, found, err)
 	}
 
-	// This models inventory/rescan winning after OpenMaterialization observed
-	// the old witness and before Cache can publish. ETag, byte length, and media
-	// type remain unchanged, so the exact modification witness is the only
-	// fence that can reject the stale revision.
+	version := sourceVersionOf(t, ctx, pool, fixture.SourceObjectID)
+	// A scan finds that the file was edited after it was opened and before Cache
+	// can publish it.
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_objects
 		SET modified_at = $2, updated_at = clock_timestamp()
@@ -309,12 +310,11 @@ func TestAttachSourceCacheRejectsRescanModifiedAtChangeBeforePublication(t *test
 			AssetID:           fixture.SourceAssetID,
 			LibraryID:         fixture.LibraryID,
 			BackendKey:        store.BackendKey(),
-			ETag:              `"catalog-v2"`,
+			Version:           version,
 			Bytes:             128,
 			MediaType:         "image/jpeg",
 			Filename:          "source.jpg",
 			Publication:       &sourceCachePublicationTestDouble{},
-			SourceModifiedAt:  &snapshot,
 		},
 		ObjectKey: objectKey,
 		SHA256:    cacheDigest,
@@ -394,14 +394,15 @@ func TestAttachSourceCacheLocksBindingBeforeRevocationGraph(t *testing.T) {
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, '"catalog-v2"', 128, 'image/jpeg',
 			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
 			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)))
+			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
+			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
 		)
 	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
 		fixture.SourceOwnerID, queued.Job.ID); err != nil {
@@ -490,7 +491,7 @@ func TestAttachSourceCacheLocksBindingBeforeRevocationGraph(t *testing.T) {
 				AssetID:           fixture.SourceAssetID,
 				LibraryID:         fixture.LibraryID,
 				BackendKey:        store.BackendKey(),
-				ETag:              `"catalog-v2"`,
+				Version:           sourceVersionOf(t, ctx, pool, fixture.SourceObjectID),
 				Bytes:             128,
 				MediaType:         "image/jpeg",
 				Filename:          "source.jpg",
@@ -691,6 +692,15 @@ func sourceCachePublicationEffects(t *testing.T, ctx context.Context, pool *pgxp
 	return effects
 }
 
+func sourceVersionOf(t *testing.T, ctx context.Context, pool *pgxpool.Pool, objectID string) (version string) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `
+		SELECT version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, objectID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return version
+}
+
 func enqueueCatalogSourceCacheMaterialization(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	fixture catalogSourceVisibilityFixture, idempotencyKey, etag string,
 ) (jobs.Job, string) {
@@ -719,14 +729,15 @@ func enqueueCatalogSourceCacheMaterialization(t *testing.T, ctx context.Context,
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
 			source_name, source_modified_at, source_binding_id, selection_policy_id,
-			selection_generation, selection_digest
+			selection_generation, selection_digest, source_version
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, 128, 'image/jpeg',
 			(SELECT name FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT modified_at FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid),
 			(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
 			(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)),
-			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid)))
+			(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=(SELECT active_policy_id FROM carlina.source_bindings WHERE source_binding_id=(SELECT source_binding_id FROM carlina.source_objects WHERE source_object_id=$2::uuid))),
+			(SELECT version FROM carlina.source_objects WHERE source_object_id=$2::uuid)
 		)
 	`, materializationID, fixture.SourceObjectID, fixture.SourceAssetID, fixture.LibraryID,
 		fixture.SourceOwnerID, queued.Job.ID, etag); err != nil {

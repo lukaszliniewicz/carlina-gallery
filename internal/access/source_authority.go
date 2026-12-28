@@ -170,8 +170,7 @@ func lockCurrentSourceAuthority(ctx context.Context, transaction pgx.Tx, assetID
 	}
 	var locked bool
 	var err error
-	switch bindingKind {
-	case "":
+	if bindingKind == "" {
 		if revisionState == readySourceRevision {
 			return nil
 		}
@@ -197,59 +196,21 @@ func lockCurrentSourceAuthority(ctx context.Context, transaction pgx.Tx, assetID
 			  )
 			FOR SHARE OF asset
 		`, assetID, libraryID, string(revisionState)).Scan(&locked)
-	case "nextcloud_dav":
+	} else {
 		err = transaction.QueryRow(ctx, `
 			SELECT TRUE
 			FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-			JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id AND source_asset.library_id = asset.library_id
-			JOIN carlina.source_objects AS source_object ON source_object.source_object_id = source_asset.source_object_id AND source_object.source_grant_id = source_asset.source_grant_id AND source_object.connector_account_id = source_asset.connector_account_id AND source_object.library_id = source_asset.library_id
-			JOIN carlina.source_materializations AS source_materialization ON source_materialization.source_object_id = source_object.source_object_id AND source_materialization.source_binding_id = source_asset.source_binding_id AND source_materialization.asset_id = source_asset.asset_id AND source_materialization.library_id = source_asset.library_id
-			JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = source_asset.source_grant_id AND source_grant.connector_account_id = source_asset.connector_account_id AND source_grant.library_id = source_asset.library_id
-			JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id AND source_binding.nextcloud_source_grant_id = source_grant.source_grant_id AND source_binding.source_binding_id = source_grant.source_grant_id AND source_binding.kind = 'nextcloud_dav'
-			JOIN carlina.source_selection_policies AS source_policy ON source_policy.policy_id = source_binding.active_policy_id AND source_policy.source_binding_id = source_binding.source_binding_id
-			JOIN carlina.source_selection_decisions AS source_decision ON source_decision.source_object_id = source_object.source_object_id AND source_decision.policy_id = source_policy.policy_id AND source_decision.source_binding_id = source_binding.source_binding_id
-			JOIN carlina.connector_accounts AS connector_account ON connector_account.connector_account_id = source_asset.connector_account_id
-			JOIN carlina.users AS source_owner ON source_owner.user_id = connector_account.user_id
-			JOIN carlina.library_memberships AS source_membership ON source_membership.library_id = source_asset.library_id AND source_membership.user_id = connector_account.user_id
-			JOIN carlina.connector_credentials AS source_credential ON source_credential.connector_account_id = connector_account.connector_account_id AND source_credential.secret_kind = 'app_password'
+			JOIN carlina.asset_revisions AS revision
+			  ON revision.revision_id = asset.current_revision_id
+			 AND revision.asset_id = asset.asset_id
+			 AND revision.library_id = asset.library_id
+			CROSS JOIN (`+permittedSourceFrom+`)
 			WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
 			  AND asset.state = 'active' AND revision.state = $3
-			  AND source_materialization.state = 'cached' AND source_materialization.revision_id = asset.current_revision_id
-			  AND source_materialization.source_etag = source_object.etag AND source_materialization.source_byte_length = source_object.content_length AND source_materialization.source_media_type = source_object.media_type
-			  AND revision.source_filename = source_object.name AND revision.source_modified_at IS NOT DISTINCT FROM source_object.modified_at
-			  AND source_object.state = 'active' AND source_object.mutation_state = 'active' AND NOT source_object.is_collection
-			  AND source_grant.state = 'active' AND source_binding.state = 'active' AND source_decision.action = 'include'
-			  AND connector_account.state = 'active' AND source_owner.state = 'active' AND source_membership.state = 'active' AND source_credential.state = 'active'
-			`+inspectionAttachmentFence+`
-			FOR SHARE OF source_asset, source_object, source_materialization, source_grant, source_binding, source_policy, source_decision, connector_account, source_owner, source_membership, source_credential
+			  AND `+permittedSourceWhere+inspectionAttachmentFence+`
+			FOR SHARE OF source_asset, source_object, source_binding, source_selection_decision,
+				source_owner, source_owner_membership
 		`, assetID, libraryID, string(revisionState)).Scan(&locked)
-	case "local_readonly":
-		err = transaction.QueryRow(ctx, `
-			SELECT TRUE
-			FROM carlina.assets AS asset
-			JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id AND revision.asset_id = asset.asset_id AND revision.library_id = asset.library_id
-			JOIN carlina.source_assets AS source_asset ON source_asset.asset_id = asset.asset_id AND source_asset.library_id = asset.library_id
-			JOIN carlina.source_objects AS source_object ON source_object.source_object_id = source_asset.source_object_id AND source_object.source_binding_id = source_asset.source_binding_id AND source_object.library_id = source_asset.library_id
-			JOIN carlina.source_materializations AS source_materialization ON source_materialization.source_object_id = source_object.source_object_id AND source_materialization.source_binding_id = source_asset.source_binding_id AND source_materialization.asset_id = source_asset.asset_id AND source_materialization.library_id = source_asset.library_id
-			JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id AND source_binding.library_id = source_asset.library_id AND source_binding.kind = 'local_readonly'
-			JOIN carlina.source_selection_policies AS source_policy ON source_policy.policy_id = source_binding.active_policy_id AND source_policy.source_binding_id = source_binding.source_binding_id
-			JOIN carlina.source_selection_decisions AS source_decision ON source_decision.source_object_id = source_object.source_object_id AND source_decision.policy_id = source_policy.policy_id AND source_decision.source_binding_id = source_binding.source_binding_id
-			JOIN carlina.users AS source_creator ON source_creator.user_id = source_binding.created_by
-			JOIN carlina.library_memberships AS source_membership ON source_membership.library_id = source_binding.library_id AND source_membership.user_id = source_binding.created_by
-			WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
-			  AND asset.state = 'active' AND revision.state = $3
-			  AND source_materialization.state = 'cached' AND source_materialization.revision_id = asset.current_revision_id
-			  AND source_materialization.source_etag = source_object.etag AND source_materialization.source_byte_length = source_object.content_length AND source_materialization.source_media_type = source_object.media_type
-			  AND revision.source_filename = source_object.name AND revision.source_modified_at IS NOT DISTINCT FROM source_object.modified_at
-			  AND source_object.state = 'active' AND source_object.mutation_state = 'active' AND NOT source_object.is_collection
-			  AND source_binding.state = 'active' AND source_binding.runtime_available AND source_decision.action = 'include' AND source_creator.state = 'active'
-			  AND source_membership.state = 'active' AND source_membership.role IN ('owner', 'manager', 'contributor')
-			`+inspectionAttachmentFence+`
-			FOR SHARE OF source_asset, source_object, source_materialization, source_binding, source_policy, source_decision, source_creator, source_membership
-		`, assetID, libraryID, string(revisionState)).Scan(&locked)
-	default:
-		return ErrSourceAuthorityLost
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSourceAuthorityLost

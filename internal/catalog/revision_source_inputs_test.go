@@ -17,7 +17,7 @@ func TestRevisionSourceInputRequestValidation(t *testing.T) {
 			AssetID:           "123e4567-e89b-42d3-a456-426614174002",
 			LibraryID:         "123e4567-e89b-42d3-a456-426614174003",
 			BackendKey:        "source-local",
-			ETag:              `"v1"`,
+			Version:           "128 v1 image/jpeg",
 			Bytes:             128,
 			MediaType:         "image/jpeg",
 			Filename:          "source.jpg",

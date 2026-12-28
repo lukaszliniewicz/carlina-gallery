@@ -449,7 +449,7 @@ func (coordinator *Coordinator) openLocalMaterializationTarget(ctx context.Conte
 	return MaterializationOriginal{
 		MaterializationID: target.MaterializationID, SourceObjectID: target.SourceObjectID,
 		AssetID: target.AssetID, LibraryID: target.LibraryID, BackendKey: target.BackendKey,
-		Name: target.Name, MediaType: target.MediaType, ETag: target.ETag, Bytes: target.Bytes,
-		SourceModifiedAt: target.ModifiedAt, Body: response.Body,
+		Name: target.Name, MediaType: target.MediaType, Version: target.Version, Bytes: target.Bytes,
+		Body: response.Body,
 	}, nil
 }

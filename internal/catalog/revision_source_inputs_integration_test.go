@@ -847,18 +847,17 @@ func revisionSourceInputRequestFromDB(
 ) SourceInputRequest {
 	t.Helper()
 	request := SourceInputRequest{}
-	var sourceModifiedAt sql.NullTime
 	err := pool.QueryRow(ctx, `
 		SELECT materialization.materialization_id::text, materialization.source_object_id::text,
 			materialization.asset_id::text, materialization.library_id::text,
-			store.backend_key, materialization.source_etag, materialization.source_byte_length,
-			materialization.source_media_type, materialization.source_name,
-			materialization.source_modified_at, revision.revision_id::text, revision.sha256,
+			store.backend_key, source_object.version, materialization.source_byte_length,
+			materialization.source_media_type, materialization.source_name, revision.revision_id::text, revision.sha256,
 			binding.active_policy_id::text, binding.selection_generation, selection_policy.definition_digest
 		FROM carlina.source_materializations AS materialization
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id=materialization.revision_id
 		JOIN carlina.blobs AS blob ON blob.blob_id=revision.blob_id
 		JOIN carlina.stores AS store ON store.store_id=blob.store_id
+		JOIN carlina.source_objects AS source_object ON source_object.source_object_id=materialization.source_object_id
 		JOIN carlina.source_assets AS source_asset ON source_asset.source_object_id=materialization.source_object_id
 		 AND source_asset.asset_id=materialization.asset_id AND source_asset.library_id=materialization.library_id
 		JOIN carlina.source_bindings AS binding ON binding.source_binding_id=source_asset.source_binding_id
@@ -868,16 +867,12 @@ func revisionSourceInputRequestFromDB(
 		WHERE materialization.materialization_id=$1::uuid AND revision.revision_id=$2::uuid
 	`, fixture.SourceMaterializationID, fixture.RevisionID).Scan(
 		&request.MaterializationID, &request.SourceObjectID, &request.AssetID, &request.LibraryID,
-		&request.BackendKey, &request.ETag, &request.Bytes, &request.MediaType, &request.Filename,
-		&sourceModifiedAt, &request.RevisionID, &request.SHA256,
+		&request.BackendKey, &request.Version, &request.Bytes, &request.MediaType, &request.Filename,
+		&request.RevisionID, &request.SHA256,
 		&request.SelectionPolicyID, &request.SelectionGeneration, &request.SelectionDigest,
 	)
 	if err != nil {
 		t.Fatalf("build exact current source input request: %v", err)
-	}
-	if sourceModifiedAt.Valid {
-		value := sourceModifiedAt.Time
-		request.SourceModifiedAt = &value
 	}
 	return request
 }

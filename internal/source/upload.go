@@ -558,14 +558,7 @@ func sameStoredNextcloudUploadObject(stored storedNextcloudUploadObject,
 	return stored.externalID == verified.externalID && stored.identityKind == verified.identityKind &&
 		stored.path == verified.path && stored.name == verified.name && stored.mediaType == verified.mediaType &&
 		stored.etag == verified.etag && stored.bytes == verified.bytes && stored.permissions == verified.permissions &&
-		sameNextcloudUploadTime(stored.modifiedAt, verified.modifiedAt)
-}
-
-func sameNextcloudUploadTime(left, right *time.Time) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return left.UTC().Equal(right.UTC())
+		sameModified(stored.modifiedAt, verified.modifiedAt)
 }
 
 func (repository *Repository) activeNextcloudUploadPathConflict(ctx context.Context, transaction pgx.Tx,
@@ -690,12 +683,17 @@ func (repository *Repository) requestTargetedMaterialization(ctx context.Context
 	if previewKind != "local" || previewState != "active" || strings.TrimSpace(previewBackend) == "" {
 		return Materialization{}, false, false, ErrConflict
 	}
+	var version string
+	if err := transaction.QueryRow(ctx, `
+		SELECT version FROM carlina.source_objects WHERE source_object_id = $1::uuid`, objectID).Scan(&version); err != nil {
+		return Materialization{}, false, false, fmt.Errorf("read uploaded source version: %w", err)
+	}
 	assetID, err := ensureSourceAsset(ctx, transaction, objectID, authority.sourceBindingID, authority.grantID,
 		authority.connectorID, authority.libraryID)
 	if err != nil {
 		return Materialization{}, false, false, err
 	}
-	if existing, found, replayable, err := queryMaterialization(ctx, transaction, objectID, object.etag, object.bytes, object.mediaType, object.name, object.modifiedAt); err != nil {
+	if existing, found, replayable, err := queryMaterialization(ctx, transaction, objectID, version); err != nil {
 		return Materialization{}, false, false, err
 	} else if found && !replayable {
 		return Materialization{}, false, false, fmt.Errorf("%w: targeted source materialization replay is no longer valid", ErrConflict)
@@ -756,14 +754,14 @@ func (repository *Repository) requestTargetedMaterialization(ctx context.Context
 		INSERT INTO carlina.source_materializations (
 			materialization_id, source_object_id, asset_id, library_id, requested_by,
 			materialization_job_id, source_etag, source_byte_length, source_media_type,
-			source_name, source_modified_at
+			source_name, source_modified_at, source_version
 		)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::timestamptz)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::timestamptz, $12)
 		RETURNING materialization_id::text, source_object_id::text, asset_id::text, library_id::text,
 			materialization_job_id::text, request_revision, source_byte_length, source_media_type,
 			state, created_at, updated_at
 	`, materializationID, objectID, assetID, authority.libraryID, session.User.ID, job.Job.ID,
-		object.etag, object.bytes, object.mediaType, object.name, object.modifiedAt).Scan(
+		object.etag, object.bytes, object.mediaType, object.name, object.modifiedAt, version).Scan(
 		&materialization.ID, &materialization.SourceObjectID, &materialization.AssetID, &materialization.LibraryID,
 		&materialization.JobID, &materialization.RequestRevision, &materialization.Bytes, &materialization.MediaType,
 		&materialization.State, &materialization.CreatedAt, &materialization.UpdatedAt,

@@ -431,12 +431,9 @@ type MaterializationOriginal struct {
 	BackendKey        string
 	Name              string
 	MediaType         string
-	ETag              string
-	Bytes             int64
-	// SourceModifiedAt is the nullable source-object instant revalidated by the
-	// materialization target. It is copied to the immutable revision; a DAV
-	// response header must not replace this persisted source fact.
-	SourceModifiedAt *time.Time
+	// Version is carlina.source_objects.version of the opened file.
+	Version string
+	Bytes   int64
 	// Publication has to be published before anything that was read from Body is
 	// stored. Local sources carry its zero value.
 	Publication NextcloudPublication

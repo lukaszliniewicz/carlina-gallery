@@ -147,7 +147,7 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 	}{
 		{name: "connector owner revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_accounts SET state='revoked',revoked_at=clock_timestamp() WHERE connector_account_id=$1::uuid`, f.ConnectorID)
-		}, want: ErrNotFound},
+		}, want: ErrUnsupported},
 		{name: "grant revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.source_grants SET state='revoked',revoked_at=clock_timestamp(),grant_revision=grant_revision+1 WHERE source_grant_id=$1::uuid`, f.GrantID)
 		}, want: ErrNotFound},
@@ -156,9 +156,9 @@ func TestNextcloudMutationAuthorityFencesPostgreSQL(t *testing.T) {
 		}, want: ErrNotFound},
 		{name: "credential revoked", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
 			_, _ = pool.Exec(ctx, `UPDATE carlina.connector_credentials SET state='revoked',revoked_at=clock_timestamp(),nonce=NULL,ciphertext=NULL WHERE credential_id=$1::uuid`, f.CredentialID)
-		}, want: ErrNotFound},
-		{name: "materialization failed", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
-			_, _ = pool.Exec(ctx, `UPDATE carlina.source_materializations SET state='failed',cache_blob_id=NULL,revision_id=NULL,inspection_job_id=NULL,failure_code='acceptance.failed',completed_at=clock_timestamp() WHERE source_object_id=$1::uuid`, f.ObjectID)
+		}, want: ErrUnsupported},
+		{name: "file edited", mutate: func(ctx context.Context, pool *pgxpool.Pool, f nextcloudMutationFixture) {
+			_, _ = pool.Exec(ctx, `UPDATE carlina.source_objects SET modified_at=clock_timestamp() WHERE source_object_id=$1::uuid`, f.ObjectID)
 		}, want: ErrNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1211,6 +1211,9 @@ func attachNextcloudFile(t *testing.T, ctx context.Context, tx pgx.Tx, photo nex
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO carlina.source_materializations(source_object_id,asset_id,library_id,requested_by,materialization_job_id,source_etag,source_byte_length,source_media_type,state,cache_blob_id,revision_id,inspection_job_id,source_binding_id,selection_policy_id,selection_generation,selection_digest,source_name,source_modified_at,completed_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'"etag"',11,'image/jpeg','cached',$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::uuid,(SELECT selection_generation FROM carlina.source_bindings WHERE source_binding_id=$9::uuid),(SELECT definition_digest FROM carlina.source_selection_policies WHERE policy_id=$10::uuid),(SELECT source_filename FROM carlina.asset_revisions WHERE revision_id=$7::uuid),(SELECT source_modified_at FROM carlina.asset_revisions WHERE revision_id=$7::uuid),clock_timestamp())`, objectID, photo.AssetID, photo.LibraryID, photo.UserID, jobIDs[0], photo.BlobID, photo.RevisionID, jobIDs[1], photo.BindingID, photo.SelectionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET handled_version=version WHERE source_object_id=$1::uuid`, objectID); err != nil {
 		t.Fatal(err)
 	}
 	return objectID
