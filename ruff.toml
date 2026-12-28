@@ -1,4 +1,4 @@
-# Development harness policy; the OpenCLIP service owns its stricter config.
+# Development harness policy.
 target-version = "py312"
 line-length = 100
 

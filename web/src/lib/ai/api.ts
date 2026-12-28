@@ -4,7 +4,7 @@ import { settingsProblem } from '../settings-api';
 import { t } from '../text';
 
 /** `own` is the model that the gallery runs itself. */
-export type Kind = 'own' | 'openclip' | 'vertex' | 'llama_cpp' | 'openai_multimodal' | 'openai_compatible';
+export type Kind = 'own' | 'vertex' | 'llama_cpp' | 'openai_multimodal' | 'openai_compatible';
 
 /** `problem` is empty, or a key of the texts about problems. */
 export type Provider = {

@@ -10,9 +10,6 @@
 !db/**
 !internal/
 !internal/**
-!services/
-!services/openclip/
-!services/openclip/**
 !web/
 !web/**
 web/.svelte-kit

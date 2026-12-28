@@ -148,7 +148,6 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY db/ db/
 COPY internal/ internal/
-COPY services/ services/
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${REVISION} -X main.buildTime=${BUILD_TIME}" \
