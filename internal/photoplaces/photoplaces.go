@@ -42,17 +42,18 @@ func Refresh(ctx context.Context, tx pgx.Tx, assetIDs []string) error {
 				LEFT JOIN carlina.asset_revision_location_facts AS fact ON fact.revision_id = asset.current_revision_id
 				WHERE asset.asset_id = ANY($1::uuid[])
 			) AS known WHERE point IS NOT NULL AND release_policy <> 'hidden'
+		), town AS MATERIALIZED (
+			-- Many photos can be at the same place, for example if somebody has put them there.
+			SELECT point, release_policy, `+placenames.PhotoPlaceSQL+` AS place_id FROM (SELECT DISTINCT point, release_policy FROM location) AS location
 		), gone AS (
 			DELETE FROM carlina.asset_locations WHERE asset_id = ANY($1::uuid[]) AND revision_id NOT IN (SELECT revision_id FROM location)
 		)
-		INSERT INTO carlina.asset_locations AS present (revision_id, asset_id, library_id, source, source_revision, point, release_policy, location_revision, place_id)
+		INSERT INTO carlina.asset_locations AS present (revision_id, asset_id, library_id, source, source_revision, point, release_policy, place_id)
 		SELECT revision_id, asset_id, library_id, CASE WHEN by_person THEN 'manual' ELSE 'exif' END,
-			CASE WHEN by_person THEN 'location-authority-v1' ELSE 'exif-location-v1' END, point, release_policy,
-			(SELECT COALESCE(max(before.location_revision), 0) + 1 FROM carlina.asset_locations AS before WHERE before.asset_id = location.asset_id),
-			`+placenames.PhotoPlaceSQL+`
-		FROM location
+			CASE WHEN by_person THEN 'location-authority-v1' ELSE 'exif-location-v1' END, point, release_policy, place_id
+		FROM location JOIN town USING (point, release_policy)
 		ON CONFLICT (revision_id) DO UPDATE SET source = EXCLUDED.source, source_revision = EXCLUDED.source_revision, point = EXCLUDED.point,
-			release_policy = EXCLUDED.release_policy, location_revision = EXCLUDED.location_revision, place_id = EXCLUDED.place_id,
+			release_policy = EXCLUDED.release_policy, place_id = EXCLUDED.place_id,
 			updated_at = clock_timestamp()`, assetIDs)
 	if err != nil {
 		return fmt.Errorf("put photos on the map: %w", err)
