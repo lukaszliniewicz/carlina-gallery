@@ -19,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
 var (
@@ -316,6 +317,9 @@ func runMigrate(args []string, stdout io.Writer, stderr io.Writer) error {
 
 	result, err := database.ApplyMigrations(migrationContext, pool)
 	if err != nil {
+		return err
+	}
+	if err := placenames.Fill(migrationContext, pool); err != nil {
 		return err
 	}
 	if *jsonOutput {
