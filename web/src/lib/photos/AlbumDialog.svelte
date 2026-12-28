@@ -52,6 +52,8 @@
 
   const create = () => run(async () => {
     const album = await createAlbum({ name, library: library.library_id, private: !shared });
+    // If the photos do not get into it, a second try must not make another one.
+    known = [album, ...(known ?? [])];
     await add(album, () => void deleteAlbum(album.id).catch(() => {}));
   });
 

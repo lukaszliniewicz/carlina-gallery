@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fakeServer, type RecordedRequest } from '../../test/fake-server';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { session } from '../session.svelte';
@@ -15,6 +15,8 @@ const photos = monthOfPhotos('2024-07', 4);
 
 let server: ReturnType<typeof fakeServer>;
 let list: PhotoList;
+const madeAlbum = ({ body }: RecordedRequest) => ({ id: 'new', photos: 0, cover: [], may: { change: true, hide: false }, ...(body as object) });
+
 /** What the server remembers of all four */
 let favourite: boolean;
 
@@ -61,13 +63,30 @@ describe('chosen photos', () => {
   it('make a new album', async () => {
     const { chosen, user } = await show();
     server.on('GET /api/v1/albums', { albums: [] });
-    server.on('POST /api/v1/albums', ({ body }: RecordedRequest) => ({ id: 'new', ...(body as object) }));
+    server.on('POST /api/v1/albums', madeAlbum);
     chosen.mark(photos.slice(0, 2), true);
     await user.click(await screen.findByRole('button', { name: 'Add to an album' }));
     await user.type(await screen.findByRole('textbox'), 'Hel');
     await user.click(await screen.findByRole('button', { name: 'Create “Hel”', hidden: true }));
     await waitFor(() => expect(last()).toEqual({ photos: photos.slice(0, 2).map(({ id }) => id), change: { add_to_album: 'new' } }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('go into the album that was made before when the first try has failed', async () => {
+    const { chosen, user } = await show();
+    server.on('GET /api/v1/albums', { albums: [] });
+    server.on('POST /api/v1/albums', madeAlbum);
+    chosen.mark(photos.slice(0, 2), true);
+    server.on('POST /api/v1/photos/changes', status(500));
+    await user.click(await screen.findByRole('button', { name: 'Add to an album' }));
+    await user.type(await screen.findByRole('textbox'), 'Hel');
+    await user.click(await screen.findByRole('button', { name: 'Create “Hel”', hidden: true }));
+    const made = await screen.findByRole('button', { name: /^Hel/, hidden: true });
+    expect(screen.queryByRole('button', { name: 'Create “Hel”', hidden: true })).toBeNull();
+    server.on('POST /api/v1/photos/changes', { changed: 2, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    await user.click(made);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.calls('POST /api/v1/albums')).toHaveLength(1);
   });
 
   it('lose their hearts also when all are chosen', async () => {
