@@ -454,11 +454,11 @@ func TestDeepZoomReclaimLastSharedDetacherDeletesRetainedBlob(t *testing.T) {
 			INSERT INTO carlina.deep_zoom_pyramids (
 				revision_id, asset_id, library_id, source_blob_id, source_sha256,
 				representation_contract, render_contract, tile_size, tile_overlap,
-				width, height, maximum_scale_factor, tile_count, memory_mib, generation, job_id
+				width, height, maximum_scale_factor, tile_count, generation, job_id
 			) VALUES (
 				$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5,
 				'iiif3-jpeg-v1', 'libvips-v1', 512, 0,
-				1, 1, 1, 1, 1, 1, $6::uuid
+				1, 1, 1, 1, 1, $6::uuid
 			) RETURNING pyramid_id::text
 		`, revision.revisionID, revision.assetID, fixture.LibraryID, revision.blobID, revision.sha256, generationJobID).Scan(&pyramidID); err != nil {
 			t.Fatal(err)

@@ -118,7 +118,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			Code: "media.store_unavailable", Message: "media preview store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
-	releaseMemory, err := worker.reserveMemory(jobContext, job, target.MemoryEstimateBytes)
+	releaseMemory, err := worker.reserveMemory(jobContext, job, media.PhotoMemory(target.SourceFormat, target.SourceWidth, target.SourceHeight, false))
 	if err != nil {
 		return worker.recordDeepZoomPyramidInterruption(lease, summary)
 	}

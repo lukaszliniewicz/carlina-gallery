@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
@@ -70,7 +69,6 @@ type DeepZoomPyramidTarget struct {
 	SourceHeight          int
 	SourceFormat          imageformat.Format
 	DestinationBackendKey string
-	MemoryEstimateBytes   int64
 	Generation            int
 	Plan                  media.DeepZoomPlan
 	TotalTiles            int
@@ -143,7 +141,6 @@ type deepZoomPyramidState struct {
 	Height          int
 	MaximumScale    int
 	TileCount       int
-	MemoryMiB       int
 	Generation      int
 	JobID           string
 	JobState        string
@@ -230,14 +227,10 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 	if err != nil || !deepZoomMediaPlanMatchesCatalogPlan(plan, workerPlan) {
 		return DeepZoomInfo{}, ErrConfigurationConflict
 	}
-	memoryBytes, memoryMiB, err := deepZoomMemoryEstimate(preparation.SourceWidth, preparation.SourceHeight)
-	if err != nil {
-		return DeepZoomInfo{}, err
-	}
 
 	generation := 1
 	if previousFound {
-		if err := validateStoredDeepZoomPyramid(previous, preparation, plan, memoryMiB); err != nil {
+		if err := validateStoredDeepZoomPyramid(previous, preparation, plan); err != nil {
 			return DeepZoomInfo{}, err
 		}
 		switch previous.JobState {
@@ -302,13 +295,13 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 		INSERT INTO carlina.deep_zoom_pyramids (
 			pyramid_id, revision_id, asset_id, library_id, source_blob_id, source_sha256,
 			representation_contract, render_contract, tile_size, tile_overlap,
-			width, height, maximum_scale_factor, tile_count, memory_mib, generation, job_id
+			width, height, maximum_scale_factor, tile_count, generation, job_id
 		)
 		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6,
-			$7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::uuid)
+			$7, $8, $9, $10, $11, $12, $13, $14, $15, $16::uuid)
 	`, pyramidID, preparation.RevisionID, preparation.AssetID, preparation.LibraryID,
 		preparation.SourceBlobID, preparation.SourceSHA256, DeepZoomRepresentationContract, DeepZoomRenderContract,
-		DeepZoomTileSize, DeepZoomTileOverlap, plan.Width, plan.Height, plan.MaximumScale, len(plan.Tiles), memoryMiB,
+		DeepZoomTileSize, DeepZoomTileOverlap, plan.Width, plan.Height, plan.MaximumScale, len(plan.Tiles),
 		generation, job.Job.ID,
 	); err != nil {
 		return DeepZoomInfo{}, fmt.Errorf("create deep zoom pyramid: %w", err)
@@ -336,7 +329,7 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 		PyramidID: pyramidID, RevisionID: preparation.RevisionID, AssetID: preparation.AssetID,
 		LibraryID: preparation.LibraryID, SourceBlobID: preparation.SourceBlobID, SourceSHA256: preparation.SourceSHA256,
 		Width: plan.Width, Height: plan.Height, MaximumScale: plan.MaximumScale, TileCount: len(plan.Tiles),
-		MemoryMiB: memoryMiB, Generation: generation, JobID: job.Job.ID, JobState: string(jobs.StateQueued),
+		Generation: generation, JobID: job.Job.ID, JobState: string(jobs.StateQueued),
 		StoredTileCount: len(plan.Tiles),
 	}
 	info, err := deepZoomInfoFromPyramid(state, plan)
@@ -347,20 +340,7 @@ func (catalog *BrowserCatalog) PrepareDeepZoom(ctx context.Context, userID, asse
 	if err := transaction.Commit(ctx); err != nil {
 		return DeepZoomInfo{}, fmt.Errorf("commit deep zoom preparation: %w", err)
 	}
-	_ = memoryBytes // validates the same estimate stored in worker targets.
 	return info, nil
-}
-
-func deepZoomMemoryEstimate(width, height int) (int64, int, error) {
-	estimate, err := media.EstimateDeepZoomMemory(width, height)
-	if err != nil || estimate < 1 || estimate > math.MaxInt64-(1<<20)+1 {
-		return 0, 0, ErrUnsupportedDeepZoom
-	}
-	mib := (estimate + (1 << 20) - 1) / (1 << 20)
-	if mib < 1 || mib > math.MaxInt {
-		return 0, 0, ErrUnsupportedDeepZoom
-	}
-	return estimate, int(mib), nil
 }
 
 func loadDeepZoomPreparation(ctx context.Context, transaction pgx.Tx, userID, assetID, revisionID string) (deepZoomPreparation, error) {
@@ -415,7 +395,7 @@ func loadLatestDeepZoomPyramid(ctx context.Context, transaction pgx.Tx, revision
 	err := transaction.QueryRow(ctx, `
 		SELECT pyramid.pyramid_id::text, pyramid.revision_id::text, pyramid.asset_id::text, pyramid.library_id::text,
 			pyramid.source_blob_id::text, pyramid.source_sha256, pyramid.width, pyramid.height,
-			pyramid.maximum_scale_factor, pyramid.tile_count, pyramid.memory_mib, pyramid.generation,
+			pyramid.maximum_scale_factor, pyramid.tile_count, pyramid.generation,
 			pyramid.job_id::text, job.state, COALESCE(eviction.state, ''),
 			(SELECT COUNT(*) FROM carlina.deep_zoom_tiles AS tile WHERE tile.pyramid_id = pyramid.pyramid_id AND tile.blob_id IS NOT NULL),
 			(SELECT COUNT(*) FROM carlina.deep_zoom_tiles AS tile WHERE tile.pyramid_id = pyramid.pyramid_id)
@@ -429,7 +409,7 @@ func loadLatestDeepZoomPyramid(ctx context.Context, transaction pgx.Tx, revision
 	`, revisionID).Scan(
 		&state.PyramidID, &state.RevisionID, &state.AssetID, &state.LibraryID,
 		&state.SourceBlobID, &state.SourceSHA256, &state.Width, &state.Height,
-		&state.MaximumScale, &state.TileCount, &state.MemoryMiB, &state.Generation,
+		&state.MaximumScale, &state.TileCount, &state.Generation,
 		&state.JobID, &state.JobState, &state.EvictionState, &state.ReadyTileCount, &state.StoredTileCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -441,7 +421,7 @@ func loadLatestDeepZoomPyramid(ctx context.Context, transaction pgx.Tx, revision
 	return state, true, nil
 }
 
-func validateStoredDeepZoomPyramid(state deepZoomPyramidState, preparation deepZoomPreparation, plan DeepZoomPlan, memoryMiB int) error {
+func validateStoredDeepZoomPyramid(state deepZoomPyramidState, preparation deepZoomPreparation, plan DeepZoomPlan) error {
 	if state.RevisionID != preparation.RevisionID || state.AssetID != preparation.AssetID || state.LibraryID != preparation.LibraryID ||
 		state.SourceBlobID != preparation.SourceBlobID || state.SourceSHA256 != preparation.SourceSHA256 ||
 		state.Width != plan.Width || state.Height != plan.Height || state.MaximumScale != plan.MaximumScale ||
@@ -449,7 +429,6 @@ func validateStoredDeepZoomPyramid(state deepZoomPyramidState, preparation deepZ
 		// Clearing deletes the tiles that were made. Those still to do stay behind,
 		// and do not matter: a cleared pyramid is made again from the start.
 		(state.EvictionState == "" && state.StoredTileCount != state.TileCount) ||
-		state.MemoryMiB != memoryMiB ||
 		state.Generation < 1 || state.TileCount < 1 || state.TileCount > maximumDeepZoomTiles {
 		return ErrConfigurationConflict
 	}
@@ -503,7 +482,7 @@ func (catalog *BrowserCatalog) DeepZoomInfo(ctx context.Context, userID, assetID
 	err := catalog.pool.QueryRow(ctx, `
 		SELECT pyramid.pyramid_id::text, pyramid.revision_id::text, pyramid.asset_id::text, pyramid.library_id::text,
 			pyramid.source_blob_id::text, pyramid.source_sha256, pyramid.width, pyramid.height,
-			pyramid.maximum_scale_factor, pyramid.tile_count, pyramid.memory_mib, pyramid.generation,
+			pyramid.maximum_scale_factor, pyramid.tile_count, pyramid.generation,
 			pyramid.job_id::text, job.state,
 			(SELECT COUNT(*) FROM carlina.deep_zoom_tiles AS tile WHERE tile.pyramid_id = pyramid.pyramid_id AND tile.blob_id IS NOT NULL),
 			(SELECT COUNT(*) FROM carlina.deep_zoom_tiles AS tile WHERE tile.pyramid_id = pyramid.pyramid_id)
@@ -533,7 +512,7 @@ func (catalog *BrowserCatalog) DeepZoomInfo(ctx context.Context, userID, assetID
 	`, assetID, userID).Scan(
 		&state.PyramidID, &state.RevisionID, &state.AssetID, &state.LibraryID,
 		&state.SourceBlobID, &state.SourceSHA256, &state.Width, &state.Height,
-		&state.MaximumScale, &state.TileCount, &state.MemoryMiB, &state.Generation,
+		&state.MaximumScale, &state.TileCount, &state.Generation,
 		&state.JobID, &state.JobState, &state.ReadyTileCount, &state.StoredTileCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -546,7 +525,7 @@ func (catalog *BrowserCatalog) DeepZoomInfo(ctx context.Context, userID, assetID
 	if err != nil {
 		return DeepZoomInfo{}, ErrConfigurationConflict
 	}
-	if state.MaximumScale != plan.MaximumScale || state.TileCount != len(plan.Tiles) || state.MemoryMiB < 1 {
+	if state.MaximumScale != plan.MaximumScale || state.TileCount != len(plan.Tiles) {
 		return DeepZoomInfo{}, ErrConfigurationConflict
 	}
 	return deepZoomInfoFromPyramid(state, plan)

@@ -747,10 +747,10 @@ func newRevisionSourceInputPyramidLease(
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO carlina.deep_zoom_pyramids (
 			revision_id, asset_id, library_id, source_blob_id, source_sha256, representation_contract, render_contract,
-			tile_size, tile_overlap, width, height, maximum_scale_factor, tile_count, memory_mib, generation, job_id
+			tile_size, tile_overlap, width, height, maximum_scale_factor, tile_count, generation, job_id
 		)
 		SELECT revision_id, asset_id, library_id, blob_id, sha256, 'iiif3-jpeg-v1', 'libvips-v1',
-			512, 0, width, height, 1, 1, 512, $2, $3::uuid
+			512, 0, width, height, 1, 1, $2, $3::uuid
 		FROM carlina.asset_revisions WHERE revision_id=$1::uuid
 	`, fixture.RevisionID, generation, claimed.JobID); err != nil {
 		t.Fatalf("insert pyramid of the current revision: %v", err)
