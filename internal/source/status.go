@@ -25,8 +25,12 @@ type Status struct {
 	// Checking is there while a scan runs.
 	Checking *Checking `json:"checking,omitempty"`
 	// CheckedAt is when the last scan ended that went through the whole source.
-	CheckedAt   *time.Time   `json:"checked_at,omitempty"`
-	Unavailable *Unavailable `json:"unavailable,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	// ChangesAfterSeconds is after how long the gallery looks whether others have changed
+	// something there. It is zero if the system says so at once, and missing before the
+	// first scan.
+	ChangesAfterSeconds *int         `json:"changes_after_seconds,omitempty"`
+	Unavailable         *Unavailable `json:"unavailable,omitempty"`
 	// Paused is true while the account of whoever added the source is switched off.
 	// Its photos stay, and nothing new comes in.
 	Paused bool `json:"paused,omitempty"`

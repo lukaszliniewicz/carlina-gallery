@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
+	"golang.org/x/sys/unix"
 )
 
 // What follows is for the tests in package source_test, which use the workers.
@@ -61,6 +62,20 @@ func CountNow(t *testing.T, coordinator *Coordinator) {
 	if err := coordinator.CountPhotos(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// WatchAtMost lowers the number of folders that the system lets anybody watch.
+func WatchAtMost(t *testing.T, folders int) {
+	before := addWatch
+	watched := make(map[int]bool)
+	addWatch = func(fd int, path string, mask uint32) (int, error) {
+		watch, err := before(fd, path, mask)
+		if watched[watch] = true; err == nil && len(watched) > folders {
+			return 0, unix.ENOSPC
+		}
+		return watch, err
+	}
+	t.Cleanup(func() { addWatch = before })
 }
 
 // WriteLessPerTransaction makes the transactions of scans small.

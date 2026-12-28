@@ -64,6 +64,21 @@ docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_
   --entrypoint chown gallery --recursive 1001:1001 /data
 ```
 
+If you add, change, move or delete photos in these folders with other programs, the gallery
+shows that within a few seconds. In a library with 100,000 photos, it can take half a minute
+if there was another change just before.
+
+On network drives and in the folders of Docker Desktop on Windows and macOS, the gallery
+does not hear of changes. It looks for them every ten seconds there, or less often if that
+takes long. The settings say which of the two applies to a folder. If the gallery has to look
+although the folder is on a disk of the server, there are more folders in it than Linux lets
+a program watch. This allows more of them:
+
+```sh
+echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/90-gallery.conf
+sudo sysctl --system
+```
+
 ### Folders that the gallery may change
 
 If the gallery is to put new photos into a folder, and to move, rename and delete photos

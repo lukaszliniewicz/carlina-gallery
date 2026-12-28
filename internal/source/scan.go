@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,6 +62,11 @@ type scan struct {
 	// it. If it breaks, the lock is free and this scan cannot write any more.
 	connection *pgxpool.Conn
 	interval   time.Duration
+	// lookout is nil if no other scan follows by itself.
+	lookout *lookout
+	began   time.Time
+	writing time.Duration
+	copying bool // somebody else, at the moment
 
 	libraryID string
 	source    sourceAccess
@@ -89,23 +96,36 @@ type scan struct {
 func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration, once bool, errorOutput io.Writer) error {
 	type result struct {
 		sourceID string
+		lookout  *lookout
 		err      error
 	}
 	results := make(chan result)
 	running := make(map[string]bool)
+	news, lookouts := make(chan struct{}, 1), make(lookouts)
 	retry := make(map[string]time.Time)
 	limit := min(maximumScans, max(1, int(coordinator.repository.pool.Config().MaxConns)/2))
 	var counted time.Time
 	var pause time.Duration
 	var changing bool
-	var chosen string
+	var chosen map[string]string
 	defer func() {
 		for range running {
-			<-results
+			(<-results).lookout.close()
+		}
+		for _, lookout := range lookouts {
+			lookout.close()
 		}
 	}()
 	for {
-		interval, due, err := coordinator.scansDue(ctx)
+		changed, rest := lookouts.changed(running)
+		if err := coordinator.askForScans(ctx, changed); err != nil && ctx.Err() == nil {
+			return err
+		}
+		var scanned []string
+		if !once {
+			scanned = slices.AppendSeq([]string{}, maps.Keys(lookouts))
+		}
+		interval, due, err := coordinator.scansDue(ctx, scanned)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -120,7 +140,14 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 				continue
 			}
 			running[sourceID] = true
-			go func() { results <- result{sourceID, coordinator.scanSource(ctx, sourceID, interval)} }()
+			looking := lookouts[sourceID]
+			if looking == nil && !once {
+				looking = &lookout{news: news}
+			}
+			if looking != nil {
+				looking.changed.Store(false)
+			}
+			go func() { results <- result{sourceID, looking, coordinator.scanSource(ctx, sourceID, interval, looking)} }()
 		}
 		if once && len(running) == 0 {
 			return nil
@@ -130,7 +157,8 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		if err != nil && ctx.Err() == nil {
 			return err
 		}
-		if choices != chosen {
+		if !maps.Equal(choices, chosen) {
+			lookouts.follow(chosen, choices, running)
 			chosen, changing = choices, true
 		}
 		if since := time.Since(counted); since > countAtRest || (since > pause && (changing || len(running) > 0)) {
@@ -149,30 +177,43 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 			changing = true
 			delete(running, finished.sourceID)
 			delete(retry, finished.sourceID)
+			if _, exists := chosen[finished.sourceID]; !exists {
+				finished.lookout.close()
+			} else if finished.lookout != nil && !errors.Is(finished.err, errScannedElsewhere) {
+				lookouts[finished.sourceID] = finished.lookout
+			}
 			if finished.err != nil {
 				retry[finished.sourceID] = time.Now().Add(scanRetry)
 			}
 			if finished.err != nil && !errors.Is(finished.err, errScannedElsewhere) {
 				fmt.Fprintf(errorOutput, "a scan failed: %s\n", observability.Cause(finished.err)) //nolint:errcheck
 			}
-		case <-time.After(poll):
+		case <-news:
+		case <-time.After(min(poll, rest)):
 		case <-ctx.Done():
 		}
 	}
 }
 
-// choices changes when somebody chooses other folders of a source.
-func (coordinator *Coordinator) choices(ctx context.Context) (choices string, err error) {
-	err = coordinator.repository.pool.QueryRow(ctx, `
-		SELECT COALESCE(string_agg(active_policy_id::text, ' ' ORDER BY source_binding_id), '') FROM carlina.source_bindings
-		WHERE state = 'active'`).Scan(&choices)
-	if err != nil {
-		return "", fmt.Errorf("read which folders are chosen: %w", err)
+// choices gives the rules of each source. They change when somebody chooses other folders.
+func (coordinator *Coordinator) choices(ctx context.Context) (map[string]string, error) {
+	rows, _ := coordinator.repository.pool.Query(ctx, `
+		SELECT source_binding_id::text, COALESCE(active_policy_id::text, '') FROM carlina.source_bindings WHERE state = 'active'`)
+	choices := make(map[string]string)
+	var sourceID, policyID string
+	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &policyID}, func() error {
+		choices[sourceID] = policyID
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which folders are chosen: %w", err)
 	}
 	return choices, nil
 }
 
-func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []string, error) {
+// scansDue lists the sources to scan now. A process that goes on looking says which ones it
+// has scanned. It begins with all other folders on this server, because something can have
+// changed there while nobody was looking.
+func (coordinator *Coordinator) scansDue(ctx context.Context, scanned []string) (time.Duration, []string, error) {
 	limits, err := coordinator.limits(ctx)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read how often to scan: %w", err)
@@ -190,8 +231,9 @@ func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []
 		WHERE `+ownedSource+` AND open.moving IS NOT TRUE AND (source.next_scan_at <= clock_timestamp()
 			OR (source.unavailable_since IS NULL AND source.scan_finished_at < clock_timestamp() - $1::interval)
 			OR (source.unavailable_since IS NULL AND open.moving IS FALSE)
+			OR (source.kind = 'local_readonly' AND source.source_binding_id <> ALL($2::uuid[]))
 			OR (source.unavailable_reason IN ('`+unavailablePassword+`', '`+unavailableOff+`') AND `+nextcloudsettings.ConnectedSourceSQL+`))
-		ORDER BY source.next_scan_at, source.source_binding_id`, limits.RescanInterval())
+		ORDER BY source.next_scan_at, source.source_binding_id`, limits.RescanInterval(), scanned)
 	if err != nil {
 		return 0, nil, fmt.Errorf("find sources to scan: %w", err)
 	}
@@ -203,7 +245,7 @@ func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []
 }
 
 // scanSource does one scan, unless another process is at it.
-func (coordinator *Coordinator) scanSource(ctx context.Context, sourceID string, interval time.Duration) error {
+func (coordinator *Coordinator) scanSource(ctx context.Context, sourceID string, interval time.Duration, lookout *lookout) error {
 	connection, err := coordinator.repository.pool.Acquire(ctx)
 	if err != nil {
 		return ignoreEnd(ctx, fmt.Errorf("connect for a scan: %w", err))
@@ -223,8 +265,11 @@ func (coordinator *Coordinator) scanSource(ctx context.Context, sourceID string,
 			_ = connection.Conn().Close(unlock)
 		}
 	}()
-	scan := &scan{coordinator: coordinator, sourceID: sourceID, connection: connection, interval: interval}
+	scan := &scan{coordinator: coordinator, sourceID: sourceID, connection: connection, interval: interval, lookout: lookout, began: time.Now()}
 	err = scan.run(ctx)
+	if lookout != nil {
+		lookout.restsUntil = time.Now().Add(scan.rest())
+	}
 	if scan.tree != nil {
 		scan.tree.Close()
 	}
@@ -320,6 +365,9 @@ func (scan *scan) walk(ctx context.Context) error {
 	if err := scan.enter(ctx, root); err != nil {
 		return err
 	}
+	if local, ok := scan.tree.(*localTree); ok && scan.lookout != nil {
+		scan.lookout.begin(local.folder)
+	}
 	var heldBack []scanFolder
 	looked := make(map[string]bool)
 	for {
@@ -335,6 +383,7 @@ func (scan *scan) walk(ctx context.Context) error {
 			// Now that everything else has been looked at, it is clearer whether a file
 			// or folder was replaced by another one or has only moved.
 			if len(heldBack) == 0 {
+				scan.lookout.end()
 				return nil
 			}
 			folder, heldBack, last = heldBack[0], heldBack[1:], true
@@ -441,6 +490,7 @@ func (scan *scan) progress(ctx context.Context) error {
 // write changes something about the source while it still belongs to it: the
 // Nextcloud server is the one that was asked, and its owner may add photos.
 func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
+	defer func(began time.Time) { scan.writing += time.Since(began) }(time.Now())
 	return pgx.BeginFunc(ctx, scan.connection, func(tx pgx.Tx) error {
 		if scan.binding != nil {
 			if err := publish(ctx, tx, scan.binding); err != nil {
@@ -579,6 +629,7 @@ func (scan *scan) finish(ctx context.Context) error {
 			return fmt.Errorf("record files that are gone: %w", err)
 		}
 	}
+	next, unnoticed := scan.nextLook()
 	err := scan.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM carlina.source_folders WHERE folder_id IN (`+goneFolders+`)`, scan.sourceID, scan.lastEnd); err != nil {
@@ -605,13 +656,13 @@ func (scan *scan) finish(ctx context.Context) error {
 		// interrupted scan may also have left something that is not decided yet.
 		_, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings AS source
-			SET scan_finished_at = clock_timestamp(), folders_left = NULL,
+			SET scan_finished_at = clock_timestamp(), folders_left = NULL, changes_after_seconds = $5,
 				next_scan_at = CASE WHEN $4 OR source.next_scan_at > source.scan_started_at
 					OR EXISTS (SELECT FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND absent_since >= $2)
 					OR EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid
 						AND state = 'active' AND mutation_state = 'active' AND absent_since >= $2)
 					THEN clock_timestamp() ELSE clock_timestamp() + $3::interval END
-			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.lastEnd, scan.interval, scan.again)
+			WHERE source_binding_id = $1::uuid`, scan.sourceID, scan.lastEnd, next, scan.again, int(unnoticed.Seconds()))
 		return err
 	})
 	if err != nil {
@@ -621,7 +672,7 @@ func (scan *scan) finish(ctx context.Context) error {
 }
 
 // giveUp records that the source cannot be read. Everything about its photos
-// stays as it is.
+// stays as it is. Nobody says when a drive is back, but it costs little to try.
 func (scan *scan) giveUp(ctx context.Context, problem *unavailable) error {
 	return pgx.BeginFunc(ctx, scan.connection, func(tx pgx.Tx) error {
 		// Without a binding, Nextcloud has not been asked.
@@ -633,8 +684,9 @@ func (scan *scan) giveUp(ctx context.Context, problem *unavailable) error {
 		if _, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings
 			SET unavailable_since = COALESCE(unavailable_since, clock_timestamp()), unavailable_reason = $2, folders_left = NULL,
-				next_scan_at = clock_timestamp() + LEAST(interval '15 minutes', GREATEST(interval '1 minute',
-					clock_timestamp() - COALESCE(unavailable_since, clock_timestamp())))
+				next_scan_at = clock_timestamp() + CASE WHEN kind = 'local_readonly' THEN interval '1 minute'
+					ELSE LEAST(interval '15 minutes', GREATEST(interval '1 minute',
+						clock_timestamp() - COALESCE(unavailable_since, clock_timestamp()))) END
 			WHERE source_binding_id = $1::uuid`, scan.sourceID, problem.reason); err != nil {
 			return fmt.Errorf("record that a source is not available: %w", err)
 		}

@@ -1587,7 +1587,7 @@ const bindingSelect = `
 		COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
 		binding.library_id::text, library.library_key, library.name,
 		COALESCE(binding.local_root_path, binding.root_reference), binding.root_reference, binding.state, binding.authority_revision,
-		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
+		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at, binding.changes_after_seconds,
 		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
 		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text, binding.may_change,
 		EXISTS (SELECT FROM carlina.users AS creator WHERE creator.user_id = binding.created_by AND creator.state = 'disabled')
@@ -1627,7 +1627,7 @@ func scanBinding(row rowScanner) (Binding, error) {
 		&binding.ConnectorDisplayName, &binding.ConnectorLoginName,
 		&binding.LibraryID, &binding.LibraryKey, &binding.LibraryName,
 		&binding.RootPath, &binding.RootReference, &binding.State, &binding.AuthorityRevision,
-		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
+		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt, &binding.Status.ChangesAfterSeconds,
 		&unavailableSince, &unavailableReason,
 		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy, &binding.MayChange, &binding.Status.Paused); err != nil {
 		return Binding{}, err

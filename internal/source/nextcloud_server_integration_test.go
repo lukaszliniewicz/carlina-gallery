@@ -93,7 +93,7 @@ func TestAnAnswerFromBeforeAChangeIsNotStored(t *testing.T) {
 			}
 			cloud.Fault = nil
 			person.save(address)
-			if _, due, err := coordinator.scansDue(ctx); err != nil || len(due) != 1 {
+			if _, due, err := coordinator.scansDue(ctx, nil); err != nil || len(due) != 1 {
 				t.Fatalf("due after switching on again: %v, %v, want the folder", due, err)
 			}
 		})
