@@ -325,6 +325,15 @@ export async function forgetNextcloudFolder(sourceID: string, csrfToken: string,
   return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/nextcloud-folder`, mutation('DELETE', csrfToken));
 }
 
+export type Comparison = { looked_at: number; same: number; missing: number; different: number };
+
+/** Reads a folder from Nextcloud from the disk of the server from now on. With `onlyLook`, the gallery just says how many files are the same there. */
+export async function changeOver(sourceID: string, root: string, path: string, onlyLook: boolean, csrfToken: string, fetcher: Fetcher = fetch): Promise<Comparison> {
+  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/change-over`, {
+    ...mutation('POST', csrfToken), body: JSON.stringify({ root_id: root, path, only_look: onlyLook })
+  });
+}
+
 /** The last ones first. Only the owner of a source may see them. */
 export async function listFailedPhotos(sourceID: string, fetcher: Fetcher = fetch): Promise<{ failed: FailedPhoto[] }> {
   return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}/failed`);

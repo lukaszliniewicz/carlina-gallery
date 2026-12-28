@@ -137,6 +137,40 @@ export const settingsTexts = {
     } as Record<string, string>
   },
 
+  /** For a folder in Nextcloud that is on a disk of this server */
+  fromDisk: {
+    title: 'Is this folder on this server too?',
+    help: 'Then the gallery can read it from the disk instead of through Nextcloud. This is faster, new photos appear within seconds, and it works while Nextcloud is off. Your photos keep their albums, tags, favourites and people.',
+    choose: 'Read it from the disk',
+    question: (folder: string) => `Where on this server is “${folder}”?`,
+    where: 'Place',
+    whereHelp: 'Open the folder in which Nextcloud keeps these files. The gallery compares up to a thousand of them, and nothing changes yet.',
+    compare: (folder: string) => `Compare with “${folder}”`,
+    comparing: 'Comparing…',
+    sure: (folder: string) => `Read “${folder}” from the disk?`,
+    same: (looked: number) => `The gallery has compared ${many('one file', 'files')(looked)}, and all are the same.`,
+    mostly: (looked: number, others: number) =>
+      `The gallery has compared ${many('one file', 'files')(looked)}. ${others === 1 ? 'One is' : `${number(others)} are`} missing or different on the disk. Afterwards the gallery shows what is on the disk.`,
+    means: [
+      'The gallery goes through the whole folder once. Until then you see all photos, but some cannot be opened in full size.',
+      'It only looks at first. If you want to rename, move or delete photos from here again, you can allow it afterwards, and it tells Nextcloud of each change.',
+      'It no longer sends photos from this folder to AI services until the owner of the library allows it.',
+      'You cannot switch back. You could only remove the folder and add it from Nextcloud again, and its photos would be new ones.'
+    ],
+    take: 'Read from the disk',
+    changing: 'Changing over…',
+    done: 'The gallery reads this folder from the disk now.',
+    problem: 'This did not work, and nothing has changed. Try again.',
+    problems: {
+      not_the_same: 'This is another folder, or Nextcloud encrypts its files. Too many of them are missing or different.',
+      nothing_to_compare: 'The gallery knows no photo in this folder yet, so it has nothing to compare. Try again when the first ones are here.',
+      still_busy: 'The gallery is still moving, deleting or uploading something in this folder. Try again in a few minutes.',
+      trash_not_empty: 'Some photos from this folder are in the trash. Restore them, or empty the trash in Nextcloud, and try again after the gallery has looked through the folder.',
+      unusable_names: 'Some names in this folder contain a character that the gallery cannot use on a disk, such as “\\”. Rename these files or folders in Nextcloud first.',
+      source_conflict: 'This library already has this folder, one inside it or one around it from the disk.'
+    } as Record<string, string>
+  },
+
   /** For a folder on the server that Nextcloud shows as well */
   tellNextcloud: {
     title: 'Does Nextcloud show this folder too?',

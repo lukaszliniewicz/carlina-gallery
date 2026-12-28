@@ -420,4 +420,52 @@ describe('what the gallery may do in a folder', () => {
     expect(card.getByText(/^It does what you ask it to do, as far as Nextcloud lets you/)).toBeTruthy();
     expect(card.queryByRole('radio')).toBeNull();
   });
+
+  it('reads a folder from the disk instead of Nextcloud, after it has compared both', async () => {
+    const mine = { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, connector_display_name: 'Ada', root_path: '/Holidays' };
+    const post = `POST /api/v1/sources/${source.id}/change-over`;
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [mine] },
+      'GET /api/v1/sources/local-roots': { roots: [{ id: 'other', label: 'Scans' }, { id: 'cloud', label: 'Nextcloud data' }] },
+      'GET /api/v1/connectors': { connectors: [account] },
+      'POST /api/v1/sources/local-roots/other/directories': { path: '/', directories: [] },
+      'POST /api/v1/sources/local-roots/cloud/directories': ({ body }: { body: { path: string } }) =>
+        ({ path: body.path, directories: body.path === '/' ? [{ name: 'Pictures', path: '/Pictures' }] : [] }),
+      [post]: status(409, { error: { code: 'not_the_same', message: '' } })
+    });
+    const user = userEvent.setup();
+    show('admin', true);
+    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    await user.click(await card.findByText('What the gallery may do here'));
+    await user.click(await card.findByRole('button', { name: 'Read it from the disk' }));
+    const question = within(await screen.findByRole('dialog', { name: 'Where on this server is “Holidays”?' }));
+    await user.selectOptions(question.getByLabelText('Place'), 'Nextcloud data');
+    await user.click(await question.findByRole('button', { name: /Pictures/ }));
+    await user.click(await question.findByRole('button', { name: 'Compare with “Pictures”' }));
+    expect((await question.findByRole('alert')).textContent).toContain('This is another folder');
+
+    server.on(post, { looked_at: 1000, same: 995, missing: 4, different: 1 });
+    await user.click(question.getByRole('button', { name: 'Compare with “Pictures”' }));
+    const sure = within(await screen.findByRole('dialog', { name: 'Read “Holidays” from the disk?' }));
+    expect(sure.getByText(/compared 1,000 files\. 5 are missing or different/)).toBeTruthy();
+    expect(sure.getByText(/^You cannot switch back/)).toBeTruthy();
+    expect(sure.queryByRole('alert')).toBeNull();
+    expect(server.calls(post).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures', only_look: true });
+
+    server.on('GET /api/v1/sources', { sources: [source] });
+    await user.click(sure.getByRole('button', { name: 'Read from the disk' }));
+    expect(await card.findByText('The gallery reads this folder from the disk now.')).toBeTruthy();
+    expect(server.calls(post).at(-1)?.body).toEqual({ root_id: 'cloud', path: '/Pictures', only_look: false });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(card.getAllByRole<HTMLInputElement>('radio')[0].checked).toBe(true);
+  });
+
+  it('offers the disk only to administrators whose server has folders to choose from', async () => {
+    const mine = { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, connector_display_name: 'Ada', root_path: '/Holidays' };
+    fakeServer({ 'GET /api/v1/sources': { sources: [mine] }, 'GET /api/v1/sources/local-roots': { roots: [] }, 'GET /api/v1/connectors': { connectors: [account] } });
+    show('admin', true);
+    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    await userEvent.click(await card.findByText('What the gallery may do here'));
+    expect(card.queryByRole('button', { name: 'Read it from the disk' })).toBeNull();
+  });
 });
