@@ -630,7 +630,15 @@ export const en = {
       too_many_photos: 'There are too many photos in it. Move the folders in it to the trash one by one.',
       other_drive: 'The gallery only moves files within one chosen folder.',
       changed_since: 'Something has changed since then, so this cannot be undone.',
-      not_allowed: 'Only owners and managers of the library can do this.'
+      not_allowed: 'Only owners and managers of the library can do this, and in Nextcloud only the person whose account it is.',
+      folder_refused: 'Nextcloud did not allow this. Either you may not change this folder there, or it does not take such a name.',
+      folder_locked: 'Somebody else is working on a file in this folder in Nextcloud at the moment. Try again later.',
+      folder_no_room: 'There is no space left in this Nextcloud account.',
+      folder_unreachable: 'Nextcloud does not answer at the moment. Try again later.',
+      folder_no_answer: 'Nextcloud did not say whether it has done this. The gallery looks again in about a quarter of an hour, so wait until then.',
+      folder_password_refused: 'Nextcloud does not accept the password of the gallery any more. Connect your account once more in the settings, under “My account”.',
+      folder_no_trash:
+        'Nextcloud would delete this folder for good, so it stays where it is. This happens if somebody else shares it with you, if it is in external storage, or if the trash there is switched off.'
     } as Record<string, string>
   },
 
@@ -933,7 +941,15 @@ export const en = {
       changed: (photos: string) => `${photos} stayed as before, because somebody has just changed or moved the files.`,
       away: (photos: string) => `The folder is not there at the moment, so ${photos} stayed as before. Perhaps its drive is not connected.`,
       disk_full: (photos: string) => `The disk is full, so ${photos} stayed in place.`,
-      not_permitted: (photos: string) => `${photos} stayed as before, because the gallery runs as a user who may not change these files.`
+      not_permitted: (photos: string) => `${photos} stayed as before, because the gallery runs as a user who may not change these files.`,
+      drive_unsuitable: (photos: string) => `${photos} stayed as before, because the drive cannot move a file without the risk of replacing another one.`,
+      refused: (photos: string) => `Nextcloud did not allow this, so ${photos} stayed as before.`,
+      locked: (photos: string) => `${photos} stayed as before, because somebody else is working on the files in Nextcloud at the moment.`,
+      no_room: (photos: string) => `There is no space left in this Nextcloud account, so ${photos} stayed as before.`,
+      unreachable: (photos: string) => `Nextcloud does not answer at the moment, so ${photos} stayed as before.`,
+      no_answer: (photos: string) => `Nextcloud did not say what became of ${photos}. The gallery looks again in about a quarter of an hour.`,
+      password_refused: (photos: string) =>
+        `${photos} stayed as before, because Nextcloud does not accept the password of the gallery any more. Connect your account once more in the settings, under “My account”.`
     }
   },
 
@@ -955,6 +971,10 @@ export const en = {
       not_permitted: 'The gallery runs as a user who may not change this file.',
       disk_full: 'The disk with its folder is full.',
       drive_unsuitable: 'Its drive cannot move a file without the risk of replacing another one.',
+      locked: 'Somebody else is working on its file in Nextcloud.',
+      no_room: 'There is no space left in the Nextcloud account.',
+      unreachable: 'Nextcloud did not answer.',
+      password_refused: 'Nextcloud does not accept the password of the gallery any more. Connect the account once more in the settings, under “My account”.',
       failed: 'Something went wrong on the way.'
     },
     all: (photos: number) => `Show all ${photos}`

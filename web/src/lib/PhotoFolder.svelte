@@ -148,12 +148,11 @@
       {#if status.unavailable}<p>{t.sources.chooseLater}</p>
       {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
-    {#if source.kind === 'local_readonly'}
-      <details>
-        <summary><Icon name="right" />{t.mayChange.title}</summary>
-        <MayChange {source} name={folder.name} {csrfToken} {onchanged} />
-      </details>
-    {/if}
+    <details>
+      <summary><Icon name="right" />{t.mayChange.title}</summary>
+      {#if source.kind === 'local_readonly'}<MayChange {source} name={folder.name} {csrfToken} {onchanged} />
+      {:else}<p>{t.mayChange.inNextcloud}</p>{/if}
+    </details>
   {/if}
 </li>
 {#if removing}

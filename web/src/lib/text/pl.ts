@@ -615,7 +615,15 @@ export const pl: Text = {
       too_many_photos: 'Jest w nim zbyt wiele zdjęć. Przenieś do kosza po kolei foldery, które w nim są.',
       other_drive: 'Galeria przenosi pliki tylko w obrębie jednego wybranego folderu.',
       changed_since: 'Od tamtej pory coś się zmieniło, więc nie można tego cofnąć.',
-      not_allowed: 'Mogą to zrobić tylko właściciele i zarządzający biblioteką.'
+      not_allowed: 'Mogą to zrobić tylko właściciele i zarządzający biblioteką, a w Nextcloud tylko osoba, do której należy konto.',
+      folder_refused: 'Nextcloud na to nie pozwolił. Albo nie możesz tam zmieniać tego folderu, albo nie przyjmuje on takiej nazwy.',
+      folder_locked: 'Ktoś inny pracuje teraz w Nextcloud nad plikiem w tym folderze. Spróbuj ponownie później.',
+      folder_no_room: 'Na tym koncie Nextcloud nie ma już miejsca.',
+      folder_unreachable: 'Nextcloud teraz nie odpowiada. Spróbuj ponownie później.',
+      folder_no_answer: 'Nextcloud nie potwierdził, czy to zrobił. Galeria sprawdzi to za około kwadrans, więc zaczekaj do tego czasu.',
+      folder_password_refused: 'Nextcloud nie przyjmuje już hasła galerii. Połącz swoje konto jeszcze raz w ustawieniach, na stronie „Moje konto”.',
+      folder_no_trash:
+        'Nextcloud usunąłby ten folder na dobre, więc zostaje on na swoim miejscu. Dzieje się tak, gdy udostępnia Ci go ktoś inny, gdy jest w zewnętrznym magazynie albo gdy kosz jest tam wyłączony.'
     }
   },
 
@@ -908,7 +916,15 @@ export const pl: Text = {
       changed: (photos) => `Bez zmian: ${photos}. Ktoś właśnie zmienił lub przeniósł te pliki.`,
       away: (photos) => `Bez zmian: ${photos}. Folderu teraz nie ma, może jego dysk nie jest podłączony.`,
       disk_full: (photos) => `Nie przeniesiono: ${photos}. Dysk jest pełny.`,
-      not_permitted: (photos) => `Bez zmian: ${photos}. Galeria działa jako użytkownik, który nie może zmieniać tych plików.`
+      not_permitted: (photos) => `Bez zmian: ${photos}. Galeria działa jako użytkownik, który nie może zmieniać tych plików.`,
+      drive_unsuitable: (photos) => `Bez zmian: ${photos}. Na tym dysku nie można przenieść pliku bez ryzyka, że zastąpi inny.`,
+      refused: (photos) => `Bez zmian: ${photos}. Nextcloud na to nie pozwolił.`,
+      locked: (photos) => `Bez zmian: ${photos}. Ktoś inny pracuje teraz nad tymi plikami w Nextcloud.`,
+      no_room: (photos) => `Bez zmian: ${photos}. Na tym koncie Nextcloud nie ma już miejsca.`,
+      unreachable: (photos) => `Bez zmian: ${photos}. Nextcloud teraz nie odpowiada.`,
+      no_answer: (photos) => `Nie wiadomo, co się stało: ${photos}. Nextcloud tego nie potwierdził. Galeria sprawdzi to za około kwadrans.`,
+      password_refused: (photos) =>
+        `Bez zmian: ${photos}. Nextcloud nie przyjmuje już hasła galerii. Połącz swoje konto jeszcze raz w ustawieniach, na stronie „Moje konto”.`
     }
   },
 
@@ -929,6 +945,10 @@ export const pl: Text = {
       not_permitted: 'Galeria działa jako użytkownik, który nie może zmienić tego pliku.',
       disk_full: 'Dysk z jego folderem jest pełny.',
       drive_unsuitable: 'Na jego dysku nie można przenieść pliku bez ryzyka, że zastąpi inny.',
+      locked: 'Ktoś inny pracuje nad tym plikiem w Nextcloud.',
+      no_room: 'Na koncie Nextcloud nie ma już miejsca.',
+      unreachable: 'Nextcloud nie odpowiedział.',
+      password_refused: 'Nextcloud nie przyjmuje już hasła galerii. Połącz konto jeszcze raz w ustawieniach, na stronie „Moje konto”.',
       failed: 'Coś poszło nie tak po drodze.'
     },
     all: (photos) => `Pokaż wszystkie: ${number(photos)}`

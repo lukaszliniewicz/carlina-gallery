@@ -30,7 +30,9 @@ export type Change =
   | { restore: true };
 
 export type Refusal = 'gone' | 'not_allowed' | 'not_yours' | 'other_nextcloud' | 'other_library' | 'new_tag' | 'read_only' | 'not_in_trash' | 'busy' | 'changed_since'
-  | 'taken' | 'other_drive' | 'left_out' | 'changed' | 'away' | 'disk_full' | 'not_permitted';
+  | 'taken' | 'other_drive' | 'left_out' | 'changed' | 'away' | 'disk_full' | 'not_permitted' | 'drive_unsuitable'
+  // by Nextcloud
+  | 'refused' | 'locked' | 'no_room' | 'unreachable' | 'no_answer' | 'password_refused';
 
 export type Outcome = {
   changed: number;
@@ -113,10 +115,11 @@ export function applied(photo: Photo, change: Change, question: Question): Photo
   return photo;
 }
 
-/** Why a file could not be moved. The second line is about folders on the server. */
+/** Why a file could not be moved. The second line is about folders on the server, the third about photos that come out of a folder in the trash of Nextcloud. */
 type MoveProblem =
   | 'refused' | 'busy' | 'no_trash' | 'not_allowed' | 'unknown' | 'failed'
-  | 'changed' | 'away' | 'read_only' | 'not_permitted' | 'disk_full' | 'drive_unsuitable';
+  | 'changed' | 'away' | 'read_only' | 'not_permitted' | 'disk_full' | 'drive_unsuitable'
+  | 'locked' | 'no_room' | 'unreachable' | 'password_refused';
 
 /** What this person has moved to the trash or back, as far as it is not simply done. */
 export type Moves = {

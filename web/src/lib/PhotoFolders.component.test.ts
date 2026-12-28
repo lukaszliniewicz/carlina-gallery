@@ -357,4 +357,14 @@ describe('what the gallery may do in a folder', () => {
     const { card } = await open(fakeServer({ 'GET /api/v1/sources': { sources: [source] } }), 'user');
     expect(card.queryByText('What the gallery may do here')).toBeNull();
   });
+
+  it('is for Nextcloud to say in its folders', async () => {
+    const mine = { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, connector_display_name: 'Ada', root_path: '/Holidays' };
+    fakeServer({ 'GET /api/v1/sources': { sources: [mine] }, 'GET /api/v1/connectors': { connectors: [account] } });
+    show('user', true);
+    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    await userEvent.click(await card.findByText('What the gallery may do here'));
+    expect(card.getByText(/^It does what you ask it to do, as far as Nextcloud lets you/)).toBeTruthy();
+    expect(card.queryByRole('radio')).toBeNull();
+  });
 });

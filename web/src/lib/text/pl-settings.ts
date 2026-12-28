@@ -120,6 +120,8 @@ export const polishSettingsTexts: typeof settingsTexts = {
     nextcloud: 'Czy ten folder należy do Nextcloud?',
     nextcloudHelp:
       'Wtedy Nextcloud zauważa zmiany dopiero po przeskanowaniu folderu. Przeniesione zdjęcie jest dla niego nowym plikiem, bez udostępnień i ulubionych, a tego, co usuniesz tutaj, nie ma w koszu Nextcloud. Jeśli zamiast tego połączysz swoje konto Nextcloud i tam dodasz ten folder, nic takiego się nie dzieje.',
+    inNextcloud:
+      'Robi to, o co ją poprosisz, o ile Nextcloud Ci na to pozwala: tworzy foldery oraz zmienia nazwy zdjęć i folderów, przenosi je lub usuwa. Nikt inny nie może stąd zmieniać tych plików. Udostępnienia i ulubione pozostają, a to, co usuniesz, trafia do kosza w Nextcloud.',
     allow: 'Pozwól zmieniać pliki',
     trying: 'Galeria sprawdza, czy potrafi…',
     on: 'Galeria może teraz zmieniać pliki w tym folderze.',

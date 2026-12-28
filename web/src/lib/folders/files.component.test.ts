@@ -69,6 +69,10 @@ describe('managing folders', () => {
     await person.click(dialog.getByRole('button', { name: 'Rename' }));
     expect(await dialog.findByText('There is already something with this name.')).toBeTruthy();
 
+    server.on('PATCH /api/v1/folders/h', () => status(409, { error: { code: 'folder_no_answer', message: '' } }));
+    await person.click(dialog.getByRole('button', { name: 'Rename' }));
+    expect(await dialog.findByText(/^Nextcloud did not say whether it has done this\./)).toBeTruthy();
+
     // The same folder can get a new page, and otherwise its page is brought up to date.
     server.on('PATCH /api/v1/folders/h', { folder: 'h', change: 'c2' });
     await person.type(name, ' still');
