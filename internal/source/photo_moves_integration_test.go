@@ -354,6 +354,20 @@ func TestAnotherFileTakesTheOldPlace(t *testing.T) {
 	}
 }
 
+// A photo is where it is to go when the gallery looks, and has left when it writes that
+// down. So the gallery looks again.
+func TestAPhotoLeavesTheFolderMeanwhile(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+	g.work(t)
+	photo, in, target := g.photo("to/b.jpg"), g.at("in"), g.at("to")
+	g.before("same_files($1::uuid)) ORDER BY source_binding_id FOR UPDATE", func() {
+		g.filed(to(in), 1, 0, map[string]string{}, photo)
+	})
+	g.filed(to(target), 1, 0, map[string]string{}, photo)
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+}
+
 func TestManyPhotosMove(t *testing.T) {
 	g := newChanging(t)
 	const pairs = 80
