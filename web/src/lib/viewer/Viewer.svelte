@@ -172,7 +172,8 @@
 
   function keys(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (dialog?.querySelector('dialog[open]') || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
+    // Above the photo there can be a question, or the list of all keys.
+    if ([...document.querySelectorAll('dialog[open]')].some((other) => other !== dialog) || (event.target instanceof Element && event.target.closest('input, textarea, select'))) return;
     const way = marking ? 20 : 80;
     const moves = enlarged || marking;
     const inFrame: Record<string, (() => void) | undefined> = {

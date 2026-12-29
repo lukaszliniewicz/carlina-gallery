@@ -1016,10 +1016,11 @@ export const pl: Text = {
     groups: [
       { name: 'Wśród zdjęć', keys: [
         ['← → ↑ ↓', 'Od zdjęcia do zdjęcia, gdy Tab dojdzie do jednego z nich'], ['Enter', 'Otwórz'], ['X', 'Zaznacz'], ['Shift X', 'Zaznacz cały dzień'], ['Ctrl A', 'Zaznacz wszystkie'],
-        ['Delete', 'Przenieś zaznaczone do kosza'], ['Esc', 'Usuń zaznaczenie']
+        ['Delete', 'Przenieś zaznaczone do kosza, ale nie w albumie'], ['Esc', 'Usuń zaznaczenie']
       ] },
       { name: 'W zdjęciu', keys: [
-        ['← →', 'Poprzednie i następne'], ['+ −', 'Bliżej i dalej'], ['F', 'Ulubione'], ['I', 'Szczegóły'], ['Delete', 'Przenieś do kosza'], ['Esc', 'Wróć']
+        ['← →', 'Poprzednie i następne'], ['+ −', 'Bliżej i dalej'], ['← → ↑ ↓', 'Przesuwanie powiększonego zdjęcia'],
+        ['PgUp PgDn', 'Poprzednie i następne, także przy powiększeniu'], ['F', 'Ulubione'], ['I', 'Szczegóły'], ['Delete', 'Przenieś do kosza'], ['Esc', 'Wróć']
       ] },
       { name: 'Wszędzie', keys: [['/', 'Szukaj'], ['?', 'Ta lista']] }
     ]

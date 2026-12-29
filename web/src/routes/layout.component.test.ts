@@ -129,6 +129,16 @@ describe('opening the gallery', () => {
     expect(server.calls('POST /api/v1/auth/logout')[0].headers.get('X-CSRF-Token')).toBe('test-csrf-token');
   });
 
+  it('lists the keys on every page, also on one without a bar', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.history.replaceState({}, '', '/photo/1');
+    const { user } = open();
+    await screen.findByText('A settings page');
+    await user.keyboard('?');
+    expect(await screen.findByRole('dialog', { name: 'Keys' })).toBeTruthy();
+    window.history.replaceState({}, '', '/');
+  });
+
   it('lets an administrator without a library into the settings, and nobody else', async () => {
     window.history.replaceState({}, '', '/settings/accounts');
     open({ session: session({ memberships: [] }) });

@@ -1,21 +1,36 @@
-<!-- What can be done with the keyboard. -->
+<!-- What can be done with the keyboard. “?” shows it on every page, also above a photo. -->
+<script module lang="ts">
+  let open = $state(false);
+
+  export const showKeys = () => void (open = true);
+</script>
+
 <script lang="ts">
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
 
-  let { onclose }: { onclose: () => void } = $props();
+  // Whoever signs in next has not asked for it.
+  $effect(() => () => void (open = false));
+
+  function asked(event: KeyboardEvent) {
+    if (event.key === '?' && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) showKeys();
+  }
 </script>
 
-<Dialog title={t.keys.title} {onclose}>
-  {#each t.keys.groups as { name, keys } (name)}
-    <h3>{name}</h3>
-    <dl>
-      {#each keys as [pressed, meaning] (pressed)}
-        <div><dt>{#each pressed.split(' ') as one (one)}<kbd>{one}</kbd>{/each}</dt><dd>{meaning}</dd></div>
-      {/each}
-    </dl>
-  {/each}
-</Dialog>
+<svelte:window onkeydown={asked} />
+
+{#if open}
+  <Dialog title={t.keys.title} onclose={() => (open = false)}>
+    {#each t.keys.groups as { name, keys } (name)}
+      <h3>{name}</h3>
+      <dl>
+        {#each keys as [pressed, meaning] (pressed)}
+          <div><dt>{#each pressed.split(' ') as one (one)}<kbd>{one}</kbd>{/each}</dt><dd>{meaning}</dd></div>
+        {/each}
+      </dl>
+    {/each}
+  </Dialog>
+{/if}
 
 <style>
   h3 {
