@@ -58,11 +58,14 @@ type Texts struct{ program *media.ModelProgram }
 
 // NewTexts starts nothing yet. It works with this many threads.
 func NewTexts(command, file string, threads int) Texts {
-	return Texts{media.NewModelProgram("search", textsIdle, command, "texts", file, strconv.Itoa(threads))}
+	program := media.NewModelProgram("search", textsIdle, command, "texts", file, strconv.Itoa(threads))
+	program.FinishAnswers = true
+	return Texts{program}
 }
 
 // Embed returns the numbers for a text. If the caller leaves, the program still comes to
-// its end with the text, because it would have to load the model again otherwise.
+// its end with the text, because it would have to load the model again otherwise. A text
+// that has not had its turn by then is left out.
 func (texts Texts) Embed(ctx context.Context, text string) ([]float32, error) {
 	question := make([]byte, 0, 4*textPieces)
 	for _, number := range numbersOf(text) {
@@ -73,7 +76,7 @@ func (texts Texts) Embed(ctx context.Context, text string) ([]float32, error) {
 	answered := make(chan struct{})
 	go func() {
 		defer close(answered)
-		numbers, err = ask(context.WithoutCancel(ctx), texts.program, question)
+		numbers, err = ask(ctx, texts.program, question)
 	}()
 	select {
 	case <-answered:
