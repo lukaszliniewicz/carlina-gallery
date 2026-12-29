@@ -27,6 +27,9 @@ var ErrPicture = errors.New("the picture for the search model is damaged or too 
 //
 // It is the bicubic filter of Pillow 12, with the same whole numbers, so that every
 // computer comes to the same result.
+//
+// It reads only previews, which the gallery has made itself from the photos, in a process
+// with limits. That is why it does without another one.
 func shrink(contents []byte) ([]byte, error) {
 	config, _, err := image.DecodeConfig(bytes.NewReader(contents))
 	if err != nil || max(config.Width, config.Height) > largestPreview {
