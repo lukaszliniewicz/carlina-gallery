@@ -222,6 +222,24 @@ func TestEachChangeNeedsItsScope(t *testing.T) {
 	if known := slices.Sorted(maps.Keys(changes)); !slices.Equal(known, slices.Sorted(maps.Keys(changeScopes))) {
 		t.Errorf("not every change has been tried: %q", known)
 	}
+	for _, change := range []string{`{"move":{"to":"` + authTestUUID(1) + `"}}`, `{"rename":{"name":"Beach"}}`} {
+		for name, test := range map[string]struct {
+			request func(method, target, body string) *http.Request
+			status  int
+		}{
+			"a person": {func(method, target, body string) *http.Request {
+				return authenticatedRequest(method, target, body, true)
+			}, http.StatusOK},
+			"a program": {programRequest, http.StatusForbidden},
+		} {
+			stub, response := &stubPhotoChanges{}, httptest.NewRecorder()
+			New(Dependencies{Identity: programStub(identity.SystemRoleUser, identity.Scopes...), PhotoChanges: stub, Logger: slog.New(slog.DiscardHandler)}).
+				ServeHTTP(response, test.request(http.MethodPost, "/api/v1/photos/changes", `{"photos":["a"],"change":`+change+`}`))
+			if response.Code != test.status || (stub.last != "") != (test.status == http.StatusOK) || test.status != http.StatusOK && !strings.Contains(response.Body.String(), `"not_for_programs"`) {
+				t.Errorf("%s asks for %s: status %d, %s", name, change, response.Code, response.Body)
+			}
+		}
+	}
 }
 
 func TestAProgramOnlyChangesWhatCanBeTakenBack(t *testing.T) {

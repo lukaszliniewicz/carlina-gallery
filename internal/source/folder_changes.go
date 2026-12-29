@@ -138,6 +138,11 @@ func (coordinator *Coordinator) ManagesFiles(ctx context.Context) (manages bool,
 // changeableFolder finds a folder for somebody who may make, rename, move and delete
 // folders there: whoever may delete every photo in it.
 func (coordinator *Coordinator) changeableFolder(ctx context.Context, tx pgx.Tx, session identity.Session, folderID string) (storedFolder, error) {
+	return coordinator.usableFolder(ctx, tx, session, folderID, false)
+}
+
+// usableFolder is changeableFolder, or with onlyPhotos for somebody who puts photos there.
+func (coordinator *Coordinator) usableFolder(ctx context.Context, tx pgx.Tx, session identity.Session, folderID string, onlyPhotos bool) (storedFolder, error) {
 	folder := storedFolder{ID: folderID}
 	if !uuidPattern.MatchString(folderID) {
 		return folder, ErrNotFound
@@ -147,13 +152,13 @@ func (coordinator *Coordinator) changeableFolder(ctx context.Context, tx pgx.Tx,
 	}
 	var allowed bool
 	err := tx.QueryRow(ctx, `
-		SELECT folder.source_binding_id::text, source.root_reference, COALESCE(folder.parent_id::text, ''), folder.path, source.may_change AND member.role IN ('owner', 'manager')
+		SELECT folder.source_binding_id::text, source.root_reference, COALESCE(folder.parent_id::text, ''), folder.path, source.may_change AND (member.role IN ('owner', 'manager') OR $3 AND member.role = 'contributor')
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_bindings AS source USING (source_binding_id)
 		JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid AND member.state = 'active'
 		JOIN carlina.users AS person ON person.user_id = member.user_id AND person.state = 'active'
 		WHERE folder.folder_id = $1::uuid AND source.state = 'active' AND NOT folder.in_trash
-		FOR SHARE OF member`, folderID, session.User.ID).Scan(&folder.SourceID, &folder.RootID, &folder.AboveID, &folder.Path, &allowed)
+		FOR SHARE OF member`, folderID, session.User.ID, onlyPhotos).Scan(&folder.SourceID, &folder.RootID, &folder.AboveID, &folder.Path, &allowed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return folder, ErrNotFound
 	}
@@ -164,6 +169,12 @@ func (coordinator *Coordinator) changeableFolder(ctx context.Context, tx pgx.Tx,
 		return folder, ErrForbidden
 	}
 	return folder, nil
+}
+
+// IsName says whether a file or folder can have a name.
+func IsName(name string) bool {
+	_, err := checkName(name)
+	return err == nil
 }
 
 // checkName returns a name for a file or folder in the form that most programs write.
@@ -801,7 +812,7 @@ func (coordinator *Coordinator) putFolderBack(ctx context.Context, session ident
 	if err != nil {
 		return err
 	}
-	above, err := coordinator.folderAgain(ctx, session, undo.Source, undo.OldAbove, path.Dir(undo.OldPath))
+	above, err := coordinator.folderAgain(ctx, session, undo.Source, undo.OldAbove, path.Dir(undo.OldPath), false)
 	if err != nil {
 		return err
 	}
@@ -811,7 +822,7 @@ func (coordinator *Coordinator) putFolderBack(ctx context.Context, session ident
 
 // returnFolder brings a folder back from the trash, if all its photos are still in there.
 func (coordinator *Coordinator) returnFolder(ctx context.Context, session identity.Session, undo folderUndo, requestID string) error {
-	above, err := coordinator.folderAgain(ctx, session, undo.Source, undo.OldAbove, path.Dir(undo.OldPath))
+	above, err := coordinator.folderAgain(ctx, session, undo.Source, undo.OldAbove, path.Dir(undo.OldPath), false)
 	if err != nil {
 		return err
 	}
@@ -858,12 +869,13 @@ func (coordinator *Coordinator) returnFolder(ctx context.Context, session identi
 }
 
 // folderAgain finds a folder by its ID, wherever it is now. If it is gone, it makes it
-// again at the place where it was, and what was above it too.
-func (coordinator *Coordinator) folderAgain(ctx context.Context, session identity.Session, sourceID, folderID, place string) (storedFolder, error) {
+// again at the place where it was, and what was above it too. onlyPhotos is as in
+// usableFolder.
+func (coordinator *Coordinator) folderAgain(ctx context.Context, session identity.Session, sourceID, folderID, place string, onlyPhotos bool) (storedFolder, error) {
 	var folder storedFolder
 	var top, chosen string
 	find := func(tx pgx.Tx) (err error) {
-		if folder, err = coordinator.changeableFolder(ctx, tx, session, folderID); !errors.Is(err, ErrNotFound) {
+		if folder, err = coordinator.usableFolder(ctx, tx, session, folderID, onlyPhotos); !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		err = tx.QueryRow(ctx, `
@@ -875,7 +887,7 @@ func (coordinator *Coordinator) folderAgain(ctx context.Context, session identit
 		if err != nil {
 			return fmt.Errorf("find the folder of a source: %w", err)
 		}
-		folder, err = coordinator.changeableFolder(ctx, tx, session, top)
+		folder, err = coordinator.usableFolder(ctx, tx, session, top, onlyPhotos)
 		return err
 	}
 	if err := coordinator.inTransaction(ctx, find); err != nil || chosen == "" {
@@ -905,7 +917,7 @@ func (coordinator *Coordinator) folderAgain(ctx context.Context, session identit
 			}
 			id, err := coordinator.storeFolder(ctx, tx, folder, made)
 			if err == nil {
-				folder, err = coordinator.changeableFolder(ctx, tx, session, id)
+				folder, err = coordinator.usableFolder(ctx, tx, session, id, onlyPhotos)
 			}
 			return err
 		}); err != nil {

@@ -702,7 +702,13 @@ func TestTwoWorkersChooseAPlaceAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	both.Wait()
-	g.wantFiles(map[string]string{trash + "a.jpg": "a"})
+	// Each of them has a place of its own, and whoever is faster takes the file there.
+	files, place := source.ContentOf(t, g.folder), g.text(`
+		SELECT COALESCE(string_agg(ltrim(file.trash_path, '/'), ' and '), '') FROM carlina.source_objects AS file
+		JOIN carlina.source_assets USING (source_object_id) JOIN carlina.assets AS photo USING (asset_id) WHERE photo.state = 'trashed'`)
+	if len(files) != 1 || files[place] != jpegHeader+"a" {
+		t.Errorf("the folder has %v, and the photo in the trash is at %q", files, place)
+	}
 	if count := number(t, g.gallery, `SELECT count(*) FROM carlina.assets WHERE state = 'trashed'`); count != 1 {
 		t.Errorf("%d photos are in the trash with one file", count)
 	}

@@ -92,6 +92,12 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 	case "trash", "restore":
 		moving := &move{restore: name == "restore"}
 		parsed, target = moving, &moving.yes
+	case "move":
+		moving := &filing{}
+		parsed, target = moving, &moving.into
+	case "rename":
+		moving := &filing{}
+		parsed, target = moving, &moving.called
 	default:
 		return nil, photolist.InputError(fmt.Sprintf("there is no change %.40q", name))
 	}
