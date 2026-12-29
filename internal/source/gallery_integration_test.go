@@ -285,7 +285,7 @@ func (g *gallery) fetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := importer.Run(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+	if err := importer.Run(t.Context(), time.Millisecond, nil, true, io.Discard); err != nil {
 		t.Fatalf("import photos: %v", err)
 	}
 }

@@ -93,6 +93,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
 	var previewSettings api.PreviewSettings
+	var previewSamples api.PreviewSamples
 	var faceSettings api.FaceSettings
 	var identityService identity.Service
 	var firstAdministratorService api.FirstAdministratorService
@@ -176,6 +177,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		galleryService = browserCatalog
 		previewRepository := previews.New(pool, jobRepository)
 		previewSettings = previewRepository
+		previewSamples = media.NewSampleMaker(converter)
 		faceSettings = faces.New(pool, jobRepository, previewRepository)
 		catalogRepository, repositoryErr := catalog.New(pool)
 		if repositoryErr != nil {
@@ -348,7 +350,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		Handler: api.New(api.Dependencies{
 			Config: cfg, Version: build.Version, Readiness: checker, Settings: settingRecords, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
-			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, FaceSettings: faceSettings, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, PreviewSamples: previewSamples, FaceSettings: faceSettings, Logger: logger,
 			Sources:       sourceService,
 			Gallery:       galleryService,
 			LibrarySearch: librarySearch,

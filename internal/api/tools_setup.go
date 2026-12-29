@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,8 +28,8 @@ const (
 	megabyte = 1 << 20
 	gigabyte = 1 << 30
 
-	// What the previews of a photo take, measured with 142,000 photos: the two small
-	// ones, and the large one.
+	// What the previews of a photo take in a gallery without photos: the two small ones,
+	// and the large one.
 	smallPreviewBytes = 155_000
 	largePreviewBytes = 720_000
 )
@@ -42,12 +43,14 @@ type setup struct {
 	Computer  shownComputer  `json:"computer"`
 	Settings  shownSettings  `json:"settings"`
 	Previews  backlog        `json:"previews"`
+	Choices   shownChoices   `json:"preview_choices"`
 	Faces     backlog        `json:"faces"`
 	Models    []shownModel   `json:"models"`
 	Libraries []shownLibrary `json:"libraries"`
 	People    []shownPerson  `json:"people"`
 
 	// What follows is only for the advice.
+	small, large float64 // bytes of the previews of a photo
 	seesFolders  bool
 	signedIn     bool // to a Nextcloud
 	searchModels search.SearchModels
@@ -66,6 +69,7 @@ type shownSettings struct {
 	LargestFileMB  int64                `json:"largest_file_mb"`
 	TemporaryMB    int64                `json:"temporary_space_mb"`
 	RescanMinutes  int                  `json:"rescan_minutes"`
+	Pace           importsettings.Pace  `json:"pace"`
 	PreviewFormat  media.PreviewFormat  `json:"preview_format"`
 	PreviewQuality media.PreviewQuality `json:"preview_quality"`
 	LargeInAdvance bool                 `json:"large_previews_in_advance"`
@@ -74,6 +78,26 @@ type shownSettings struct {
 	Nextcloud      string               `json:"nextcloud"`
 	OwnNetwork     bool                 `json:"own_network,omitempty"`
 	SearchModel    string               `json:"search_model"`
+}
+
+// shownChoices is what each choice for previews would mean, for all photos that are here
+// or on their way.
+type shownChoices struct {
+	Photos int `json:"photos"`
+	// Measured says that the numbers come from enough photos of this gallery.
+	Measured bool          `json:"measured"`
+	Choices  []shownChoice `json:"choices"`
+}
+
+type shownChoice struct {
+	Format         media.PreviewFormat  `json:"preview_format"`
+	Quality        media.PreviewQuality `json:"preview_quality"`
+	LargeInAdvance bool                 `json:"large_previews_in_advance"`
+	GB             float64              `json:"gb"`
+	Hours          float64              `json:"hours"`
+	// These are the times until a large preview is on the screen.
+	OpensMS      int `json:"opens_ms"`
+	FirstOpensMS int `json:"first_opens_ms"`
 }
 
 type backlog struct {
@@ -135,6 +159,7 @@ func (visit *visit) setup() (setup, error) {
 		here      computer.Computer
 		limits    importsettings.Limits
 		pictures  previews.Status
+		choices   previews.Choices
 		faceState faces.Status
 		chosenMap mapsettings.Map
 		nextcloud nextcloudsettings.Server
@@ -144,7 +169,7 @@ func (visit *visit) setup() (setup, error) {
 		libraries struct{ Libraries []identity.LibraryDirectory }
 	)
 	for address, answer := range map[string]any{
-		"computer": &here, "settings/importing": &limits, "settings/previews": &pictures, "settings/faces": &faceState,
+		"computer": &here, "settings/importing": &limits, "settings/previews": &pictures, "settings/previews/choices": &choices, "settings/faces": &faceState,
 		"settings/map": &chosenMap, "settings/nextcloud": &nextcloud, "settings/ai": &services, "settings/ai/search": &found.searchModels,
 		"users": &people, "libraries": &libraries,
 	} {
@@ -155,11 +180,12 @@ func (visit *visit) setup() (setup, error) {
 	found.Photos = pictures.Photos
 	found.Computer = shownComputer{here.Processors, gigabytes(here.MemoryBytes), gigabytes(here.FreeMemoryBytes), gigabytes(here.DiskBytes), gigabytes(here.FreeDiskBytes)}
 	found.Settings = shownSettings{
-		LargestFileMB: limits.LargestFileBytes / megabyte, TemporaryMB: limits.TemporarySpaceBytes / megabyte, RescanMinutes: limits.RescanMinutes,
+		LargestFileMB: limits.LargestFileBytes / megabyte, TemporaryMB: limits.TemporarySpaceBytes / megabyte, RescanMinutes: limits.RescanMinutes, Pace: limits.Pace,
 		PreviewFormat: pictures.Format, PreviewQuality: pictures.Quality, LargeInAdvance: pictures.LargeInAdvance, Faces: faceState.Enabled, MapStyle: chosenMap.StyleURL, Nextcloud: nextcloud.URL, OwnNetwork: nextcloud.OwnNetwork,
 		SearchModel: cmp.Or(found.searchModels.NextSpaceID, found.searchModels.SpaceID),
 	}
 	found.Previews, found.Faces = backlog{pictures.Waiting, pictures.Failed}, backlog{faceState.Waiting, faceState.Failed}
+	found.weigh(choices)
 	found.Models = modelsOf(services.Providers)
 	for _, person := range people.Users {
 		found.People = append(found.People, shownPerson{person.ID, person.DisplayName, person.SystemRole == identity.SystemRoleAdmin, person.State != "active"})
@@ -184,6 +210,26 @@ func (visit *visit) setup() (setup, error) {
 		found.signedIn = len(accounts.Connectors) > 0
 	}
 	return found, nil
+}
+
+func (found *setup) weigh(choices previews.Choices) {
+	found.small, found.large = smallPreviewBytes, largePreviewBytes
+	found.Choices = shownChoices{Photos: choices.Photos, Measured: choices.Measured}
+	for _, choice := range choices.Choices {
+		hours := math.Round(float64(choice.Seconds)/360) / 10
+		found.Choices.Choices = append(found.Choices.Choices, shownChoice{choice.Format, choice.Quality, choice.LargeInAdvance, gigabytes(choice.Bytes), hours, choice.OpensMS, choice.FirstOpensMS})
+		if choices.Photos == 0 || choice.Format != found.Settings.PreviewFormat || choice.Quality != found.Settings.PreviewQuality {
+			continue
+		}
+		if each := float64(choice.Bytes) / float64(choices.Photos); choice.LargeInAdvance {
+			found.large = each
+		} else {
+			found.small = each
+		}
+	}
+	if choices.Photos > 0 {
+		found.large -= found.small
+	}
 }
 
 // modelsOf leaves out the addresses of services and what else is sent to them.
@@ -313,16 +359,16 @@ func (found setup) advice(page func(string) string) []string {
 }
 
 func (found setup) adviseOnSpace(say func(string, ...any)) {
-	free, large := found.Computer.FreeDiskGB, float64(found.Photos)*largePreviewBytes/gigabyte
-	each := smallPreviewBytes
+	free, large := found.Computer.FreeDiskGB, float64(found.Photos)*found.large/gigabyte
+	each := found.small
 	if found.Settings.LargeInAdvance {
-		each += largePreviewBytes
+		each += found.large
 	}
 	switch {
 	case found.Photos == 0:
 		say("The disk has room for the previews of about %.0f photos, or of %.0f with large_previews_in_advance, with which photos open faster.",
-			free*gigabyte/smallPreviewBytes, free*gigabyte/(smallPreviewBytes+largePreviewBytes))
-	case float64(found.Previews.Waiting*each)/gigabyte > free:
+			free*gigabyte/found.small, free*gigabyte/(found.small+found.large))
+	case float64(found.Previews.Waiting)*each/gigabyte > free:
 		say("The previews that are still to be made do not fit on the disk. Without large_previews_in_advance they take a fifth.")
 	case found.Settings.LargeInAdvance:
 	case large < free/2:
@@ -406,6 +452,7 @@ type settingsInput struct {
 	LargestFileMB    *int64               `json:"largest_file_mb,omitempty" jsonschema:"larger files stay out"`
 	TemporarySpaceMB *int64               `json:"temporary_space_mb,omitempty" jsonschema:"for copies while photos come in, at least largest_file_mb"`
 	RescanMinutes    *int                 `json:"rescan_minutes,omitempty" jsonschema:"how often the folders are looked through"`
+	Pace             importsettings.Pace  `json:"pace,omitempty" jsonschema:"full reads a photo for each processor, as far as the memory goes. background leaves most of the computer to other programs"`
 	PreviewFormat    media.PreviewFormat  `json:"preview_format,omitempty" jsonschema:"jpeg, or jxl, which takes less space. Who cannot read JPEG XL gets a JPEG that is made at that moment"`
 	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine"`
 	LargeInAdvance   *bool                `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
@@ -460,7 +507,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 	}
-	if input.LargestFileMB != nil || input.TemporarySpaceMB != nil || input.RescanMinutes != nil {
+	if input.LargestFileMB != nil || input.TemporarySpaceMB != nil || input.RescanMinutes != nil || input.Pace != "" {
 		var limits importsettings.Limits
 		if err := visit.ask(http.MethodGet, settings+"importing", nil, &limits); err != nil {
 			return nil, err
@@ -474,6 +521,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 		if input.RescanMinutes != nil {
 			limits.RescanMinutes = *input.RescanMinutes
 		}
+		limits.Pace = cmp.Or(input.Pace, limits.Pace)
 		if err := change("importing", http.MethodPut, "importing", limits); err != nil {
 			return nil, err
 		}

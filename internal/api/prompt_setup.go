@@ -24,7 +24,7 @@ Begin with check_setup, and tell me in a few sentences how far it is. Leave out 
 
 1. Folders. Look with check_folders at what there is, and ask which folders have my photos.
 2. What stays out. Settle this before you add a folder, because everything else in it comes in. Look for security cameras, screenshots, covers of music and films, pictures from messengers, scans of documents, and folders of programs, and ask me about each kind that you find. Try the rules on real paths before you use them. Then add the folder together with its rules.
-3. This computer. Say what it has and what suits it: large previews in advance or not, the largest file, the space for copies while photos come in, how often to look for new photos.
+3. This computer. Say what it has and what suits it: the format and quality of previews, large ones in advance or not, how much of the computer to use while photos come in, the largest file, the space for copies while photos come in, how often to look for new photos.
 4. The time zone of my library, and a map. A map from the internet tells its server which areas we look at.
 5. Search by meaning, faces and descriptions. Say what each of them is good for, what it asks of this computer, and whether photos leave the house. I decide that, on a page of the gallery.
 6. Who else uses the gallery, which libraries they see, whether they may change something, and whether they see where photos were taken.

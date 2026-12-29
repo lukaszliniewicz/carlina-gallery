@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -31,6 +33,8 @@ type PreviewSettings interface {
 	Remake(context.Context, settings.Actor) error
 	RetryFailed(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
+	Choices(ctx context.Context, atOnce int, searchFaces bool) (previews.Choices, error)
+	PhotoToCompare(ctx context.Context, userID, assetID string, not []string, memory int64) (string, media.Original, error)
 }
 
 func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
@@ -87,6 +91,31 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		if _, ok := requireAdministrator(writer, request, dependencies); ok {
 			writePreviewStatus(writer, request, dependencies)
 		}
+	})
+	mux.HandleFunc("GET "+settingsPath+"/choices", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
+			return
+		}
+		here, err := computer.Look(dependencies.Config.PreviewDirectory)
+		if err != nil {
+			dependencies.Logger.Warn("look at the computer", "request_id", requestID(request), "error", observability.Cause(err))
+		}
+		limits, err := dependencies.ImportSettings.Limits(request.Context())
+		var searchFaces bool
+		if err == nil {
+			searchFaces, err = dependencies.FaceSettings.Enabled(request.Context())
+		}
+		var choices previews.Choices
+		if err == nil {
+			choices, err = dependencies.PreviewSettings.Choices(request.Context(), limits.Pace.AtOnce(here), searchFaces)
+		}
+		if err != nil {
+			writePreviewSettingsUnavailable(writer, request, dependencies, err)
+			return
+		}
+		choices.FreeBytes = here.FreeDiskBytes
+		writeJSON(writer, http.StatusOK, choices)
 	})
 	mux.HandleFunc("PUT "+settingsPath, func(writer http.ResponseWriter, request *http.Request) {
 		actor, ok := settingsAdministrator(writer, request, dependencies)

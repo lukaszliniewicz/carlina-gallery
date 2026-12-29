@@ -298,7 +298,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	// The upkeep does not wait for a moment without photos, and no photo waits for it.
 	group, groupContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		return runMediaWorkerBatches(groupContext, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
+		return runMediaWorkerBatches(groupContext, worker, *maximumJobs, *watch, *pollInterval, jobRepository.Urgent(groupContext, "media"), *jsonOutput, stdout)
 	})
 	if *watch {
 		group.Go(func() error { return keepPreviewsUp(groupContext, worker, *pollInterval, stderr) })
@@ -463,7 +463,9 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 			return runSourceWorkerBatches(ctx, worker, *maximumJobs, *watch, *pollInterval, *jsonOutput, stdout)
 		},
 		func(ctx context.Context) error { return materializer.RunScans(ctx, *pollInterval, !*watch, stderr) },
-		func(ctx context.Context) error { return imports.Run(ctx, *pollInterval, !*watch, stderr) },
+		func(ctx context.Context) error {
+			return imports.Run(ctx, *pollInterval, jobRepository.Urgent(ctx, "source"), !*watch, stderr)
+		},
 	}
 	if !*watch {
 		for _, step := range steps {
@@ -486,7 +488,7 @@ type mediaWorkerBatchRunner interface {
 }
 
 func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, maximumJobs int, watch bool,
-	pollInterval time.Duration, jsonOutput bool, stdout io.Writer) error {
+	pollInterval time.Duration, urgent <-chan struct{}, jsonOutput bool, stdout io.Writer) error {
 	for {
 		summary, err := worker.RunOnce(ctx, maximumJobs)
 		if err != nil {
@@ -513,7 +515,7 @@ func runMediaWorkerBatches(ctx context.Context, worker mediaWorkerBatchRunner, m
 		if !watch {
 			return nil
 		}
-		if summary.Claimed < maximumJobs && !waitForWorkerPoll(ctx, pollInterval) {
+		if summary.Claimed < maximumJobs && !waitForJobs(ctx, pollInterval, urgent) {
 			return nil
 		}
 	}
@@ -612,11 +614,18 @@ func runSourceWorkerBatches(ctx context.Context, worker sourceWorkerBatchRunner,
 }
 
 func waitForWorkerPoll(ctx context.Context, interval time.Duration) bool {
+	return waitForJobs(ctx, interval, nil)
+}
+
+// waitForJobs also ends when there is a job that somebody waits for.
+func waitForJobs(ctx context.Context, interval time.Duration, urgent <-chan struct{}) bool {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
+	case <-urgent:
+		return true
 	case <-timer.C:
 		return true
 	}

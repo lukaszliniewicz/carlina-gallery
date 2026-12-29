@@ -49,6 +49,12 @@ const (
 	QualityFine     PreviewQuality = "fine"
 )
 
+// The formats and qualities that people can choose.
+var (
+	PreviewFormats = []PreviewFormat{PreviewJPEG, PreviewJXL}
+	Qualities      = []PreviewQuality{QualityCompact, QualityBalanced, QualityFine}
+)
+
 // PreviewEncoding is how previews are written.
 type PreviewEncoding struct {
 	Format  PreviewFormat  `json:"format"`

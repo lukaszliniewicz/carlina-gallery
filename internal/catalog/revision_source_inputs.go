@@ -385,6 +385,9 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 			FROM carlina.asset_revisions AS revision
 			JOIN carlina.jobs AS waiting ON waiting.idempotency_key IN ('preview:' || revision.asset_id, 'faces:' || revision.asset_id)
 			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
+			UNION
+			SELECT job_id, 'media.deep_zoom_pyramid' FROM carlina.deep_zoom_pyramids
+			WHERE revision_id = $1::uuid AND library_id = $2::uuid
 		), locked_jobs AS MATERIALIZED (
 			SELECT job.job_id
 			FROM candidates

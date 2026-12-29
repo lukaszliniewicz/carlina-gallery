@@ -248,6 +248,50 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 	})
 	assertEmptyDirectory(t, root)
 
+	t.Run("samples", func(t *testing.T) {
+		contents, photo := facePicture(t, "group.jpg")
+		size := photo.Bounds().Size()
+		for _, format := range PreviewFormats {
+			samples, err := renderer.RenderSamples(t.Context(), previewSource(contents, size.X, size.Y, imageformat.FormatJPEG), format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original, err := png.Decode(bytes.NewReader(samples.Original))
+			if err != nil || original.Bounds().Size() != image.Pt(samples.Width, samples.Height) || max(samples.Width, samples.Height) != min(max(size.X, size.Y), 2560) {
+				t.Fatalf("original of %d x %d, %v", samples.Width, samples.Height, err)
+			}
+			if bytes.Contains(samples.Original, []byte("eXIf")) || bytes.Contains(samples.Original, []byte("tEXt")) {
+				t.Error("the original without loss has metadata")
+			}
+			smaller := 0
+			for _, quality := range Qualities {
+				sample := samples.Pictures[quality]
+				if len(sample) <= smaller || len(sample) >= len(samples.Original) {
+					t.Errorf("%s as %s has %d bytes after %d", quality, format, len(sample), smaller)
+				}
+				smaller = len(sample)
+				var picture image.Image
+				if format == PreviewJXL {
+					if sample, err = NewSampleMaker(NewConverter(0)).PNG(t.Context(), sample); err == nil {
+						picture, err = png.Decode(bytes.NewReader(sample))
+					}
+				} else {
+					picture, err = jpeg.Decode(bytes.NewReader(sample))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, place := range []image.Point{{X: 5, Y: 5}, {X: samples.Width / 2, Y: samples.Height / 2}, {X: samples.Width - 6, Y: samples.Height - 6}} {
+					got, want := color.NRGBAModel.Convert(picture.At(place.X, place.Y)).(color.NRGBA), color.NRGBAModel.Convert(original.At(place.X, place.Y)).(color.NRGBA)
+					if picture.Bounds() != original.Bounds() || !colorNear(got, want, 40) {
+						t.Errorf("%s as %s: %v at %v, want about %v", quality, format, got, place, want)
+					}
+				}
+			}
+		}
+	})
+	assertEmptyDirectory(t, root)
+
 	// Galleries have fingerprints of small previews that libjpeg-turbo wrote.
 	t.Run("fingerprints", func(t *testing.T) {
 		for _, name := range []string{"colour.jpg", "group.jpg"} {

@@ -75,7 +75,7 @@ func writeImportSettings(writer http.ResponseWriter, request *http.Request, depe
 func writeImportSettingsError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	switch {
 	case errors.Is(err, importsettings.ErrInvalidLimits):
-		writeError(writer, request, http.StatusBadRequest, "invalid_import_limits", "one of the limits for importing is out of range")
+		writeError(writer, request, http.StatusBadRequest, "invalid_import_limits", "one of the limits for importing is out of range, or pace is neither full nor background")
 	case errors.Is(err, settings.ErrForbidden):
 		writeError(writer, request, http.StatusForbidden, "administrator_required", "administrator access is required")
 	default:
