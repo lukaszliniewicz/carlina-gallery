@@ -664,6 +664,9 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, ser
 			return ConnectorAccount{}, nil, fmt.Errorf("store Nextcloud credential: %w", err)
 		}
 	}
+	if err := repository.keepNextcloudPassword(ctx, transaction, accountInput, appPassword, now); err != nil {
+		return ConnectorAccount{}, nil, err
+	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.nextcloud_login_flows
 		SET state = 'completed', completed_at = $2, failure_code = NULL, nonce = NULL,
@@ -839,6 +842,49 @@ func (repository *Repository) RecordRejectedNextcloudPassword(ctx context.Contex
 		}
 		return nil
 	})
+}
+
+// keepNextcloudPassword makes sure that the password with which somebody has just connected
+// an account is not deleted from Nextcloud as an old one. They can have used it before, or
+// somebody else for the same account, and the gallery could not delete it yet.
+func (repository *Repository) keepNextcloudPassword(ctx context.Context, transaction pgx.Tx, account NextcloudAccountInput,
+	appPassword []byte, now time.Time) error {
+	type retired struct {
+		ID, ConnectorID   string
+		Nonce, Ciphertext []byte
+	}
+	rows, _ := transaction.Query(ctx, `
+		SELECT credential.credential_id::text, credential.connector_account_id::text, credential.nonce, credential.ciphertext
+		FROM carlina.connector_credentials AS credential
+		JOIN carlina.connector_accounts AS account ON account.connector_account_id = credential.connector_account_id
+		WHERE account.provider = 'nextcloud' AND account.server_url = $1 AND account.external_subject = $2
+		  AND credential.secret_kind = 'app_password' AND credential.state = 'superseded'
+		ORDER BY credential.credential_id FOR UPDATE OF credential`, account.ServerURL, account.UserID)
+	old, err := pgx.CollectRows(rows, pgx.RowToStructByPos[retired])
+	if err != nil {
+		return fmt.Errorf("read earlier Nextcloud passwords: %w", err)
+	}
+	var same []string
+	for _, credential := range old {
+		// One that cannot be read cannot be deleted from Nextcloud either.
+		password, err := repository.credentialCipher.Open(nextcloudCredentialPurpose(credential.ConnectorID), credential.Nonce, credential.Ciphertext)
+		if err == nil && subtle.ConstantTimeCompare(password, appPassword) == 1 {
+			same = append(same, credential.ID)
+		}
+		wipeSecretBytes(password)
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.connector_credentials
+		SET state = 'revoked', revoked_at = $2, nonce = NULL, ciphertext = NULL
+		WHERE credential_id = ANY($1::uuid[])`, same, now); err != nil {
+		return fmt.Errorf("keep a Nextcloud password that is used again: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		DELETE FROM carlina.nextcloud_credential_cleanups
+		WHERE secret_hash = $1 AND server_url = $2 AND state = 'pending'`, hashSecretBytes(appPassword), account.ServerURL); err != nil {
+		return fmt.Errorf("keep a Nextcloud password that was to be deleted: %w", err)
+	}
+	return nil
 }
 
 func (repository *Repository) openNextcloudCredential(ctx context.Context, row pgx.Row, connectorID string,
