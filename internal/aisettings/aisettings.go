@@ -30,12 +30,14 @@ const (
 	topic = "ai"
 
 	maximumNameLength        = 100
-	maximumModelIDLength     = 200
 	maximumInstructionLength = 2000
 
-	// TestTimeout limits a whole test of a provider, which takes several requests.
+	// testTimeout limits a whole test of a provider, which takes several requests.
 	// A model on a slow computer may first have to be loaded.
-	TestTimeout = 5 * time.Minute
+	testTimeout = 5 * time.Minute
+	// LongestTest is for a model that describes photos and may take as long as possible for
+	// each of the two pictures.
+	LongestTest = 2 * providers.LongestDescribingTimeout
 )
 
 var (
@@ -456,7 +458,7 @@ func (service *Service) check(ctx context.Context, key string) ([]providers.Prob
 			result := providers.ProbeResult{ProviderKey: space.ProviderKey, Kind: space.ProviderKind, Code: "provider.unusable"}
 			problem, broken := current.problems[space.ProviderKey]
 			if !broken {
-				testContext, cancel := context.WithTimeout(groupContext, TestTimeout)
+				testContext, cancel := context.WithTimeout(groupContext, testTimeout)
 				result = current.registry.Probe(testContext, space)
 				cancel()
 				problem = problemFor(result.Code)
@@ -488,7 +490,7 @@ func (input NewProvider) normalized() (providers.ProviderConfig, error) {
 	}
 	if !builtin {
 		id := strings.TrimSpace(input.Model.ID)
-		if id == "" || len(id) > maximumModelIDLength || !printable(id) {
+		if id == "" || len(id) > providers.MaximumModelNameLength || !printable(id) {
 			return providers.ProviderConfig{}, ErrInvalid
 		}
 		config = providers.ProviderConfig{Kind: input.Kind, DisplayName: shortened(id, maximumNameLength), RequestTimeout: "60s"}

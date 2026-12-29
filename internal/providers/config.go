@@ -144,11 +144,14 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 	return provider, nil
 }
 
-// LongestTimeout limits how long a provider may take for one answer. A computer without
-// a graphics card can need many minutes to describe a photo.
+// LongestDescribingTimeout is for a computer without a graphics card, which can need many
+// minutes to describe a photo.
+const LongestDescribingTimeout = time.Hour
+
+// LongestTimeout limits how long a provider may take for one answer.
 func LongestTimeout(kind search.ProviderKind) time.Duration {
 	if kind == search.ProviderOpenAICompatible {
-		return time.Hour
+		return LongestDescribingTimeout
 	}
 	return 5 * time.Minute
 }

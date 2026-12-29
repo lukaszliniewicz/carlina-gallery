@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,6 +42,11 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 	}
 	if config.Describes != nil {
 		config.Key = newProviderKey(config.Kind, config.Describes.ID, config.Endpoint)
+		// A provider keeps its key when it moves to another address, so the key of this
+		// address can be taken.
+		for number := 2; current.record.find(config.Key) >= 0; number++ {
+			config.Key = newProviderKey(config.Kind, config.Describes.ID, fmt.Sprintf("%s\x00%d", config.Endpoint, number))
+		}
 		if config, err = described(ctx, config, []byte(credential)); err != nil {
 			return Provider{}, err
 		}
@@ -267,9 +273,16 @@ func (service *Service) recognised(ctx context.Context, config providers.Provide
 	return measured(ctx, config, credential, remembered)
 }
 
+// describingTestTimeout lets a model take as long for each of the two pictures as it may
+// for a photo.
+func describingTestTimeout(config providers.ProviderConfig) time.Duration {
+	forOne, _ := time.ParseDuration(config.RequestTimeout)
+	return max(testTimeout, 2*forOne)
+}
+
 // verified tries a provider whose model is known, or was measured before.
 func verified(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
-	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
 	config, err := providers.Verify(ctx, config, credential)
 	return config, testOutcome(err)
@@ -277,7 +290,7 @@ func verified(ctx context.Context, config providers.ProviderConfig, credential [
 
 // described tries a provider that describes photos and finds out how to ask it.
 func described(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
-	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, describingTestTimeout(config))
 	defer cancel()
 	config, err := providers.MeasureDescribing(ctx, config, credential)
 	return config, testOutcome(err)
@@ -289,7 +302,7 @@ func described(ctx context.Context, config providers.ProviderConfig, credential 
 func measured(ctx context.Context, config providers.ProviderConfig, credential []byte,
 	remembered []search.RememberedSpace,
 ) (providers.ProviderConfig, error) {
-	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
 	space, err := providers.Measure(ctx, config, credential)
 	if err != nil {
