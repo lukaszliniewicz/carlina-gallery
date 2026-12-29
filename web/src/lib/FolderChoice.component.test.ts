@@ -144,6 +144,38 @@ describe('choosing folders', () => {
     expect(server.calls(`POST ${base}/selection`)[0].body).toMatchObject({ definition: { default_action: 'exclude', rules: [pictures] } });
   });
 
+  it('says only what is true of the path and the rules that one sees', async () => {
+    const decision = (path: string, included: boolean) => ({ evaluation: {}, leaving: [], coming: [], caller_decisions: [{ path, action: 'include', included }] });
+    const answers: Record<string, (answer: object) => void> = {};
+    serve({
+      [`GET ${base}/selection`]: present(policy('include', rule('exclude', '/Work', 'exact'))),
+      [`POST ${base}/selection/preview`]: ({ body }: RecordedRequest) => new Promise((resolve) => { answers[(body as { samples: string[] }).samples[0]] = resolve; })
+    });
+    const person = userEvent.setup();
+    show();
+    await person.click(await screen.findByText('Advanced'));
+    const field = screen.getByRole('textbox', { name: 'Try a path' });
+    const ask = async (path: string) => {
+      await person.clear(field);
+      await person.type(field, `${path}{Enter}`);
+      await vi.waitFor(() => expect(answers[path]).toBeTruthy());
+    };
+    await ask('/a.jpg');
+    await ask('/b.jpg');
+    answers['/b.jpg'](decision('/b.jpg', false));
+    expect(await screen.findByText('This file stays out. No rule fits it.')).toBeTruthy();
+    answers['/a.jpg'](decision('/a.jpg', true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText('This file stays out. No rule fits it.')).toBeTruthy();
+
+    await ask('/c.jpg');
+    expect(screen.queryByText(/^This file/)).toBeNull();
+    await person.click(screen.getByRole('button', { name: 'Remove rule 1' }));
+    answers['/c.jpg'](decision('/c.jpg', true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText(/^This file/)).toBeNull();
+  });
+
   it('leaves finer rules alone until somebody starts again with ticks', async () => {
     serve({ [`GET ${base}/selection`]: present(policy('include', rule('exclude', '**/*.tmp', 'glob'))) });
     const person = userEvent.setup();
@@ -163,6 +195,7 @@ describe('choosing folders', () => {
       [`GET ${base}/selection`]: present(policy('include', rule('exclude', '/Work'))),
       [`GET ${ai}`]: present(null, { selection_generation: 3 }),
       [`POST ${ai}`]: { policy: chosen, created: true },
+      [`POST ${ai}/preview`]: { evaluation: {}, leaving: [], coming: [], caller_decisions: [{ path: '/Work/a.jpg', action: 'include', included: false, general_included: false, purpose_included: true, winning_rule: { ...rule('include', '/Work'), ordinal: 0 } }] },
       [`POST ${ai}/activate`]: ({ body }: RecordedRequest) => ({ state: present((body as { follow_general?: boolean }).follow_general ? null : chosen, { selection_generation: 4 }), activated: true })
     });
     const person = userEvent.setup();
@@ -176,6 +209,9 @@ describe('choosing folders', () => {
     await person.click(await box('Photos'));
     await person.click(await box('Photos'));
     await person.click(await box('2024'));
+    await person.click(screen.getByText('Advanced'));
+    await person.type(screen.getByRole('textbox', { name: 'Try a path' }), '/Work/a.jpg{Enter}');
+    expect(await screen.findByText('This file stays out, because it is left out of the whole gallery.')).toBeTruthy();
     await person.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('The folders are saved.');
     expect(server.calls(`POST ${ai}`)[0].body).toMatchObject({ definition: { default_action: 'exclude', rules: [rule('include', '/2024')] } });

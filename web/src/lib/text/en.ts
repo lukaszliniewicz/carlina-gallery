@@ -714,6 +714,7 @@ export const en = {
     tryIt: 'Try',
     answer: (included: boolean, rule?: number) =>
       `This file ${included ? 'comes in' : 'stays out'}${rule ? `, because of rule ${rule}.` : '. No rule fits it.'}`,
+    notInGallery: 'This file stays out, because it is left out of the whole gallery.',
     invalid: (reason: string) => `The gallery does not understand one of the rules: ${reason}`
   },
 

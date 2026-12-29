@@ -698,6 +698,7 @@ export const pl: Text = {
     tryIt: 'Sprawdź',
     answer: (included, rule) =>
       `Ten plik ${included ? 'trafi do galerii' : 'zostanie pominięty'}${rule ? `, bo tak mówi reguła ${rule}.` : '. Nie pasuje do niego żadna reguła.'}`,
+    notInGallery: 'Ten plik zostanie pominięty, bo jest pominięty w całej galerii.',
     invalid: (reason) => `Galeria nie rozumie jednej z reguł: ${reason}`
   },
 
