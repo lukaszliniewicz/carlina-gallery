@@ -34,8 +34,8 @@ func TestDAVUploadErrorUsesOnlyClosedStageAndFamily(t *testing.T) {
 		if !errors.Is(err, test.cause) {
 			t.Fatalf("classified error %v does not preserve %v", err, test.cause)
 		}
-		if strings.Contains(err.Error(), string(test.stage)) {
-			t.Fatalf("classified error exposes stage detail: %v", err)
+		if text := err.Error(); !strings.Contains(text, string(test.stage)) || !strings.Contains(text, test.cause.Error()) {
+			t.Fatalf("the error does not say what happened: %v", err)
 		}
 	}
 }
@@ -46,8 +46,5 @@ func TestDAVUploadErrorRejectsUnknownValues(t *testing.T) {
 	}
 	if DAVUploadStage("private/path").Valid() || DAVUploadConflictFamily("private family").Valid() {
 		t.Fatal("unknown classification value accepted")
-	}
-	if err := wrapDAVUploadError(DAVUploadStageParentProbe, errors.New("private response body")); strings.Contains(err.Error(), "private response body") {
-		t.Fatalf("raw cause leaked through classified error: %v", err)
 	}
 }

@@ -376,7 +376,7 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 		if errors.Is(listErr, nextcloud.ErrDAVNotFound) {
 			return BrowseNextcloudDirectoryResult{}, ErrNotFound
 		}
-		return BrowseNextcloudDirectoryResult{}, fmt.Errorf("%w: browse Nextcloud directory", ErrRemote)
+		return BrowseNextcloudDirectoryResult{}, fmt.Errorf("%w: browse Nextcloud directory: %w", ErrRemote, listErr)
 	}
 
 	directories := make([]NextcloudDirectory, 0, min(len(entries), browseDirectoryCapacityHint))
@@ -783,7 +783,7 @@ func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Contex
 	}
 	if err != nil {
 		_ = coordinator.rejected(ctx, credential, binding, err)
-		return object, NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
+		return object, NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload: %w", ErrRemote, err)
 	}
 	same := stat.FileID == object.FileID
 	if object.FileID == "" { // some uploads only learn the ETag
@@ -903,7 +903,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		case errors.Is(err, context.Canceled):
 			return Original{}, context.Canceled
 		default:
-			return Original{}, fmt.Errorf("%w: Nextcloud original request failed", ErrRemote)
+			return Original{}, fmt.Errorf("%w: %w", ErrRemote, err)
 		}
 	}
 	release := newOriginalRelease(cancelRemote, coordinator.releaseRemote)

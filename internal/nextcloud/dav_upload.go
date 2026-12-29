@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
 const (
@@ -544,7 +547,7 @@ func (client *Client) propfindDAVUploadObject(ctx context.Context, userID, login
 	case http.StatusMultiStatus:
 	default:
 		client.discardDAVUploadBody(response.Body)
-		return davUploadObject{}, ErrDAVUnavailable
+		return davUploadObject{}, davUnavailable(response.StatusCode)
 	}
 	document, err := io.ReadAll(io.LimitReader(response.Body, maxDAVResponseBytes+1))
 	if err != nil || len(document) > maxDAVResponseBytes {
@@ -638,7 +641,7 @@ func (client *Client) putDAVUploadObject(ctx context.Context, userID, loginName 
 		// staging object was overwritten, so it is never a safe success.
 		return ErrDAVConflict
 	default:
-		return ErrDAVUnavailable
+		return davUnavailable(response.StatusCode)
 	}
 }
 
@@ -745,7 +748,7 @@ func (client *Client) moveDAVUploadObject(ctx context.Context, userID, loginName
 	case http.StatusConflict, http.StatusPreconditionFailed, http.StatusNoContent:
 		return ErrDAVConflict
 	default:
-		return ErrDAVUnavailable
+		return davUnavailable(response.StatusCode)
 	}
 }
 
@@ -935,7 +938,11 @@ func davUploadTransportError(ctx context.Context, err error) error {
 		}
 		return context.DeadlineExceeded
 	}
-	return ErrDAVUnavailable
+	return fmt.Errorf("%w: %s", ErrDAVUnavailable, observability.Cause(err))
+}
+
+func davUnavailable(status int) error {
+	return fmt.Errorf("%w: HTTP status %d", ErrDAVUnavailable, status)
 }
 
 type davUploadReader struct {

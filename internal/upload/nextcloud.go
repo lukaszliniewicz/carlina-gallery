@@ -289,12 +289,15 @@ func (repository *Repository) prepareNextcloudIntent(ctx context.Context, sessio
 				"membership_revision": membershipRevision, "transport": transport}); err != nil {
 			return nextcloudPreparedIntent{}, err
 		}
-	} else if prepared.State == StateFailed {
+	} else if prepared.State == StateFailed && prepared.FailureCode != failureExpired {
 		return nextcloudPreparedIntent{}, storedFailure(prepared.FailureCode)
 	} else if prepared.State == StateConflict || prepared.State == StateCancelled {
 		return nextcloudPreparedIntent{}, ErrConflict
 	} else {
 		prepared.Resume = true
+		if err := goOn(ctx, transaction, prepared.UploadID); err != nil {
+			return nextcloudPreparedIntent{}, err
+		}
 		if err := insertAudit(ctx, transaction, session, target.LibraryID, "upload.intent_replayed",
 			prepared.UploadID, request.RequestID, map[string]any{
 				"destination_kind": DestinationKindNextcloudDAV, "membership_revision": membershipRevision,
@@ -350,6 +353,7 @@ func (repository *Repository) recordNextcloudStage(ctx context.Context, session 
 			detected_media_type = COALESCE(detected_media_type, $4), updated_at = clock_timestamp()
 		WHERE upload_id = $1::uuid AND actor_user_id = $5::uuid AND destination_kind = 'nextcloud_dav'
 		  AND spool_token = $6 AND remote_upload_id = $7 AND remote_final_path = $8
+		  AND state NOT IN ('failed', 'conflict', 'cancelled')
 		  AND (byte_length IS NULL OR byte_length = $2)
 		  AND (sha256 IS NULL OR sha256 = $3)
 		  AND (detected_media_type IS NULL OR detected_media_type = $4)
@@ -387,7 +391,7 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 		return prepared, Status{}, ErrFailed
 	}
 	if err := verified.Publication.Publish(ctx, transaction); err != nil {
-		return prepared, Status{}, ErrFailed
+		return prepared, Status{}, failed(err)
 	}
 	status, err := scanStatus(transaction.QueryRow(ctx, `
 		UPDATE carlina.upload_intents
@@ -494,7 +498,7 @@ func (repository *Repository) handleNextcloudPublishError(ctx context.Context, s
 		if !verified.Publication.Valid() {
 			status, err := repository.Get(ctx, session, prepared.UploadID)
 			if err != nil {
-				return Status{}, ErrFailed
+				return Status{}, failed(err)
 			}
 			return status, ErrConflict
 		}
@@ -514,12 +518,12 @@ func (repository *Repository) handleNextcloudPublishError(ctx context.Context, s
 		}
 		status, err := repository.Get(ctx, session, prepared.UploadID)
 		if err != nil {
-			return Status{}, ErrFailed
+			return Status{}, failed(err)
 		}
 		// Publication ambiguity is durable and recoverable only when the client
 		// repeats this exact idempotent POST. Do not acknowledge it as accepted,
 		// because a status poll alone cannot drive remote reconciliation.
-		return status, ErrFailed
+		return status, failed(publishErr)
 	}
 	if errors.Is(publishErr, nextcloud.ErrUnauthorized) || errors.Is(publishErr, nextcloud.ErrDAVForbidden) {
 		return Status{}, ErrForbidden
@@ -554,7 +558,7 @@ func (repository *Repository) markNextcloudTerminal(ctx context.Context, uploadI
 		}
 		// This has to come before every other lock, as in recordNextcloudVerified.
 		if err := publication.Publish(ctx, transaction); err != nil {
-			return Status{}, ErrFailed
+			return Status{}, failed(err)
 		}
 	}
 	if err := repository.requireCurrentSession(ctx, transaction, session, true); err != nil {
@@ -624,6 +628,6 @@ func mapSourceError(err error) error {
 	case errors.Is(err, source.ErrTooLarge):
 		return ErrTooLarge
 	default:
-		return ErrFailed
+		return failed(err)
 	}
 }

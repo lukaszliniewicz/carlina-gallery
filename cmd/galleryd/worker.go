@@ -417,6 +417,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare nextcloud source mutation processor: %w", err)
 	}
+	mutationProcessor.ErrorOutput = stderr
 	workerOptions := workers.SourceOptions{WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout}
 	worker, err := workers.NewSource(jobRepository, materializer, workerOptions, mutationProcessor)
 	if err != nil {

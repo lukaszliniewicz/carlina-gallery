@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -158,6 +162,33 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 		}).ServeHTTP(response, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "one", true))
 		if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.wantCode) {
 			t.Errorf("error %v status=%d body=%s", test.err, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestTheLogSaysWhyAnUploadFailed(t *testing.T) {
+	t.Parallel()
+	full := &fs.PathError{Op: "write", Path: "/originals/anna/half", Err: errors.New("no space left on device")}
+	for name, test := range map[string]struct {
+		err    error
+		status int
+		logged string
+	}{
+		"a full disk":           {fmt.Errorf("%w: %w", upload.ErrFailed, full), http.StatusInternalServerError, "no space left on device"},
+		"a slow server":         {fmt.Errorf("%w: %w", upload.ErrFailed, context.DeadlineExceeded), http.StatusInternalServerError, "deadline exceeded"},
+		"the browser is closed": {upload.ErrInterrupted, http.StatusServiceUnavailable, ""},
+	} {
+		var log strings.Builder
+		response := httptest.NewRecorder()
+		New(Dependencies{Config: config.Config{BrowserUploadTimeout: time.Minute}, Identity: authenticatedStub(identity.SystemRoleUser),
+			Uploads: &stubUploadService{createErr: test.err}, Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})),
+			ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 16}},
+		}).ServeHTTP(response, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "one", true))
+		if response.Code != test.status || strings.Contains(response.Body.String(), "device") {
+			t.Errorf("%s: status %d, %s", name, response.Code, response.Body)
+		}
+		if line := log.String(); (line == "") != (test.logged == "") || !strings.Contains(line, test.logged) || strings.Contains(line, "anna") {
+			t.Errorf("%s: the log says %q, want %q", name, line, test.logged)
 		}
 	}
 }

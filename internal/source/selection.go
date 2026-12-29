@@ -329,7 +329,9 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 	case SelectionMatchGlob:
 		compiled.regex, err = compileSelectionGlob(pattern)
 	case SelectionMatchRegex:
-		compiled.regex, err = regexp.Compile("(?s)" + pattern) // a name can contain a line break
+		if compiled.regex, err = regexp.Compile("(?s)" + pattern); err == nil { // a name can contain a line break
+			compiled.regex.Longest() // or "tif|tiff" would never reach the end of ".tiff"
+		}
 	}
 	if err != nil {
 		return SelectionRule{}, compiledSelectionRule{}, fmt.Errorf("%w: selection %s pattern is invalid: %v", ErrInvalidInput, matcher, err)

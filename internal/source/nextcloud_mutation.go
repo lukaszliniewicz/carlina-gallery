@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
@@ -38,7 +39,7 @@ func preflightNextcloudMutation(ctx context.Context, client davMutationClient, c
 			return uncertain(err)
 		}
 		if !unchangedSince(request, stat) {
-			return sourcemutation.ErrRemoteTruthUncertain
+			return uncertain(errors.New("the file has changed, or may not be deleted"))
 		}
 		// The last question before the DELETE, because the answer can change.
 		keeps, err := client.KeepsDeletedFiles(ctx, credential.LoginName, credential.AppPassword)
@@ -58,15 +59,18 @@ func preflightNextcloudMutation(ctx context.Context, client davMutationClient, c
 	return sourcemutation.ErrRemoteTruthUncertain
 }
 
-// uncertain keeps the causes that decide what happens next. The error of a
-// request can name a private address or path, so nothing else of it is passed on.
-func uncertain(err error) error {
+func uncertain(err error) error { return because(sourcemutation.ErrRemoteTruthUncertain, err) }
+
+// because adds the reason to an outcome. The error of a request can name a private
+// address or path, so only its text without them is passed on, and the causes that
+// decide what happens next.
+func because(outcome, err error) error {
 	for _, cause := range []error{nextcloudsettings.ErrSwitchedOff, nextcloud.ErrUnauthorized} {
 		if errors.Is(err, cause) {
-			return fmt.Errorf("%w: %w", sourcemutation.ErrRemoteTruthUncertain, cause)
+			return fmt.Errorf("%w: %w", outcome, cause)
 		}
 	}
-	return sourcemutation.ErrRemoteTruthUncertain
+	return fmt.Errorf("%w: %s", outcome, observability.Cause(err))
 }
 
 // unchangedSince reports whether a file is still exactly the one that somebody
@@ -236,15 +240,19 @@ func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context,
 		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
 	}
 	credential, err := pinnedLoader.LoadNextcloudCredentialForPinnedMutation(ctx, request.ConnectorID, request.CredentialID)
-	if err != nil || credential.Account.ID != request.ConnectorID || credential.Account.Provider != "nextcloud" || credential.Account.State != "active" || credential.Account.ExternalSubject == "" {
+	if err != nil {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, uncertain(err)
+	}
+	if credential.Account.ID != request.ConnectorID || credential.Account.Provider != "nextcloud" || credential.Account.State != "active" || credential.Account.ExternalSubject == "" {
+		clearBytes(credential.AppPassword)
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, uncertain(errors.New("the account needs to be connected again"))
 	}
 	// A new password may look for the effect of an old request, but it must not
 	// send a request that somebody made before the account was connected again.
 	if credential.Replaced && !request.Reconcile {
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, uncertain(errors.New("the account has been connected again since"))
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
@@ -260,7 +268,7 @@ func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context,
 	if err = coordinator.acquireRemote(remoteCtx); err != nil {
 		cancel()
 		clearBytes(credential.AppPassword)
-		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, sourcemutation.ErrRemoteTruthUncertain
+		return nil, nil, identity.ConnectorCredential{}, NextcloudPublication{}, func() {}, uncertain(fmt.Errorf("wait for a turn: %w", err))
 	}
 	// The returned context preserves caller cancellation while also bounding the
 	// credential-bearing DAV call and its slot reservation.
@@ -307,14 +315,12 @@ func refusal(err error) error {
 		status = remote.StatusCode
 	}
 	switch {
-	case errors.Is(err, nextcloud.ErrUnauthorized):
-		return fmt.Errorf("%w: %w", sourcemutation.ErrRefused, nextcloud.ErrUnauthorized)
-	case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVPrecondition),
+	case errors.Is(err, nextcloud.ErrUnauthorized), errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVPrecondition),
 		errors.Is(err, nextcloud.ErrDAVInsufficientStorage), status == http.StatusBadRequest,
 		status == http.StatusMethodNotAllowed, status == http.StatusConflict, status == http.StatusUnsupportedMediaType:
-		return sourcemutation.ErrRefused
+		return because(sourcemutation.ErrRefused, err)
 	case status == http.StatusLocked, status == http.StatusTooManyRequests:
-		return sourcemutation.ErrBusy
+		return because(sourcemutation.ErrBusy, err)
 	default:
 		return uncertain(err)
 	}

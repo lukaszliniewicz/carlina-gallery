@@ -99,6 +99,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var analysisService analysis.Service
 	var directAnalysisService analysis.DirectService
 	var repairPhotoList func(context.Context) (int, error)
+	var uploads *upload.Repository
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var givenConsents *consents.Service
@@ -274,14 +275,14 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			if spoolErr != nil {
 				return fmt.Errorf("prepare browser upload spool: %w", spoolErr)
 			}
-			uploadRepository, uploadErr := upload.NewWithOptions(pool, managedUploadIngestor, upload.Options{
+			uploads, err = upload.NewWithOptions(pool, managedUploadIngestor, upload.Options{
 				Nextcloud: sourceCoordinator, Spool: spool,
 				ChunkThreshold: cfg.BrowserUploadChunkThreshold,
 			})
-			if uploadErr != nil {
-				return fmt.Errorf("prepare browser upload service: %w", uploadErr)
+			if err != nil {
+				return fmt.Errorf("prepare browser upload service: %w", err)
 			}
-			uploadService = uploadRepository
+			uploadService = uploads
 		}
 	}
 	if nextcloudCoordinator != nil {
@@ -327,6 +328,19 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 				}
 			})
 		})()
+	}
+
+	if uploads != nil {
+		expiryContext, expiryCancel := context.WithCancel(context.Background())
+		expiryDone := make(chan struct{})
+		go func() {
+			defer close(expiryDone)
+			runUploadExpiry(expiryContext, uploads, browserStores, time.Hour, logger)
+		}()
+		defer func() {
+			expiryCancel()
+			<-expiryDone
+		}()
 	}
 
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
@@ -475,6 +489,30 @@ func runPhotoListRepairs(ctx context.Context, repair func(context.Context) (int,
 			logger.Warn("the list of photos was wrong and has been corrected", "photos", repaired)
 		}
 	})
+}
+
+// runUploadExpiry ends the uploads that nobody finishes, and deletes the files
+// that a stopped gallery has left half written.
+func runUploadExpiry(ctx context.Context, uploads *upload.Repository, stores []storage.ObjectStore, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		ended, err := uploads.Expire(ctx)
+		for _, store := range stores {
+			_, storeErr := store.CleanupStaging(ctx, time.Now().Add(-upload.UnfinishedFor), 1000)
+			err = errors.Join(err, storeErr)
+		}
+		if err != nil && ctx.Err() == nil {
+			logger.Error("clean up after uploads", "error", err)
+		}
+		if ended > 0 {
+			logger.Info("uploads that nobody finished have expired", "uploads", ended)
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
 }
 
 type managedPurgeConfirmationCleaner interface {

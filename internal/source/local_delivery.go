@@ -69,6 +69,6 @@ func localDeliveryError(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	default:
-		return fmt.Errorf("%w: local source delivery failed", ErrRemote)
+		return fmt.Errorf("%w: %w", ErrRemote, err)
 	}
 }

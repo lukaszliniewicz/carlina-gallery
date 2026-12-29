@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -60,7 +62,7 @@ func (stub *sourceOriginalIdentityStub) ResolveSession(_ context.Context, token 
 
 func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"full", "range", "head", "revoked_after_open", "session_revoked_after_open", "session_replaced_after_open", "revision_replaced", "content_replaced", "etag_changed", "name_changed", "size_changed", "mtime_changed", "provider_error"} {
+	for _, scenario := range []string{"full", "range", "head", "revoked_after_open", "session_revoked_after_open", "session_replaced_after_open", "revision_replaced", "content_replaced", "etag_changed", "name_changed", "size_changed", "mtime_changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			body := &sourceOriginalBody{Reader: strings.NewReader("original")}
 			authorization := catalog.SourceOriginalAuthorization{
@@ -110,9 +112,6 @@ func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 				if binding != authorization.SourceID || object != authorization.ObjectID || input.Method != method || input.Range != header {
 					t.Fatal("source delivery crossed provider identity, method or range")
 				}
-				if scenario == "provider_error" {
-					return source.Original{}, errors.New("private provider path and response")
-				}
 				original := source.Original{Body: body, Name: "fixture.jpg", MediaType: "image/jpeg", ETag: `"v1"`,
 					StatusCode: http.StatusOK, ContentLength: 8, TotalLength: 8}
 				switch scenario {
@@ -141,10 +140,46 @@ func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 					t.Fatalf("authorized source original was not delivered: %v", err)
 				}
 				_ = delivery.Reader.Close()
-			} else if err == nil || (scenario != "provider_error" && !body.closed) || strings.Contains(err.Error(), "private") {
-				t.Fatalf("stale or private upstream delivery escaped: %v closed=%t", err, body.closed)
+			} else if !errors.Is(err, catalog.ErrNotFound) || !body.closed {
+				t.Fatalf("a stale delivery escaped: %v closed=%t", err, body.closed)
 			}
 		})
+	}
+}
+
+func TestAnOriginalOfASourceThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	silence := &url.Error{Op: "Get", URL: "https://cloud.example.com/remote.php/dav/files/anna/a.jpg", Err: errors.New("connection refused")}
+	for name, test := range map[string]struct {
+		err    error
+		status int
+		logged string
+	}{
+		"down":      {fmt.Errorf("%w: %w", source.ErrRemote, silence), http.StatusBadGateway, "connection refused"},
+		"slow":      {context.DeadlineExceeded, http.StatusGatewayTimeout, "deadline exceeded"},
+		"unknown":   {errors.New("something else"), http.StatusInternalServerError, "something else"},
+		"cancelled": {context.Canceled, http.StatusServiceUnavailable, ""},
+		"changed":   {source.ErrChanged, http.StatusNotFound, ""},
+		"forbidden": {source.ErrForbidden, http.StatusNotFound, ""},
+	} {
+		var log strings.Builder
+		path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/original"
+		response := httptest.NewRecorder()
+		New(Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser),
+			Gallery: &sourceOriginalGalleryStub{authorize: func(context.Context, string, string, catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error) {
+				return catalog.SourceOriginalAuthorization{}, true, nil
+			}},
+			Sources: &sourceOriginalProviderStub{open: func(context.Context, identity.Session, string, string, source.OriginalRequest) (source.Original, error) {
+				return source.Original{}, test.err
+			}},
+			Logger: slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})), Now: func() time.Time { return authTestNow },
+		}).ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
+		if response.Code != test.status || strings.Contains(response.Body.String(), "refused") || strings.Contains(response.Body.String(), "something") {
+			t.Errorf("%s: status %d, %s", name, response.Code, response.Body)
+		}
+		if line := log.String(); (line == "") != (test.logged == "") || !strings.Contains(line, test.logged) || strings.Contains(line, "anna") {
+			t.Errorf("%s: the log says %q, want %q", name, line, test.logged)
+		}
 	}
 }
 

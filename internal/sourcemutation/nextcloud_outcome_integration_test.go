@@ -5,6 +5,9 @@ package sourcemutation
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -179,6 +182,28 @@ func TestARefusedRequestLeavesThePhotoWhereItWas(t *testing.T) {
 			}
 			operations.assertDisconnects()
 		})
+	}
+}
+
+// The request is only looked up again later, so nobody else would say why.
+func TestTheLogSaysWhyAnOutcomeIsUncertain(t *testing.T) {
+	operations := openPhotoOperations(t, "why")
+	mutation := operations.start(Trash)
+	silence := &url.Error{Op: "Delete", URL: "https://cloud.example.com/remote.php/dav/files/anna/Family/a.jpg", Err: errors.New("no answer")}
+	processor, err := NewProcessor(operations.repository, &answeringNextcloud{publication: testNextcloudMutationPublication{},
+		answers: []error{fmt.Errorf("%w: %w", ErrRemoteTruthUncertain, silence)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	processor.ErrorOutput = &log
+	job := claimNextcloudMutationJob(t, operations.ctx, operations.pool, operations.jobs, mutation, "why")
+	if err := processor.ProcessSourceMutation(operations.ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	assertNextcloudRemoteState(t, operations.ctx, operations.pool, mutation, "reconcile_required")
+	if line := log.String(); !strings.Contains(line, job.ID) || !strings.Contains(line, "no answer") || strings.Contains(line, "anna") {
+		t.Fatalf("the log says %q", line)
 	}
 }
 

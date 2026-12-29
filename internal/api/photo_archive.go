@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
@@ -132,7 +133,7 @@ func registerPhotoArchiveRoutes(mux *routes, dependencies Dependencies) {
 		headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
 			"filename": "photos-" + dependencies.Now().UTC().Format(time.DateOnly) + ".zip"}))
 		if err := sendArchive(writer, request, dependencies, session, photos); err != nil {
-			dependencies.Logger.Warn("an archive of photos ended early", "request_id", requestID(request), "error", err)
+			dependencies.Logger.Warn("an archive of photos ended early", "request_id", requestID(request), "error", observability.Cause(err))
 			// The browser has to see that the file is not complete.
 			panic(http.ErrAbortHandler)
 		}
@@ -168,7 +169,7 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 				continue
 			}
 			if !errors.Is(err, catalog.ErrNotFound) {
-				dependencies.Logger.Warn("an original is missing in an archive", "request_id", requestID(request), "photo", photo.ID, "error", err)
+				dependencies.Logger.Warn("an original is missing in an archive", "request_id", requestID(request), "photo", photo.ID, "error", observability.Cause(err))
 			}
 			missing = append(missing, photo.Name)
 			continue
@@ -185,7 +186,7 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 			return receiver.err
 		}
 		if err != nil || sent != original.Length {
-			dependencies.Logger.Warn("an original broke off in an archive", "request_id", requestID(request), "photo", photo.ID, "error", err)
+			dependencies.Logger.Warn("an original broke off in an archive", "request_id", requestID(request), "photo", photo.ID, "error", observability.Cause(err))
 			missing = append(missing, name+" (only the beginning is here)")
 		}
 	}

@@ -85,6 +85,7 @@ func TestSelectionMatchersAndPrecedence(t *testing.T) {
 			{Action: SelectionExclude, Matcher: SelectionMatchGlob, Pattern: "/archive/**"},
 			{Action: SelectionExclude, Matcher: SelectionMatchRegex, Pattern: `/regex/[0-9]+\.jpg`},
 			{Action: SelectionInclude, Matcher: SelectionMatchExact, Pattern: "/family/keep.jpg"},
+			{Action: SelectionExclude, Matcher: SelectionMatchRegex, Pattern: `/diary|/diary/.*|/scan\.(tif|tiff)`},
 		},
 	})
 	for _, test := range []struct {
@@ -106,6 +107,10 @@ func TestSelectionMatchersAndPrecedence(t *testing.T) {
 		{path: "/regex/123.jpg", included: false, winningRule: pointer(4)},
 		{path: "/other/regex/123.jpg", included: true},
 		{path: "/regex/123.jpg.bak", included: true},
+		{path: "/diary/2026/page.jpg", included: false, winningRule: pointer(6)},
+		{path: "/scan.tiff", included: false, winningRule: pointer(6)},
+		{path: "/scan.tiffs", included: true},
+		{path: "/old/diary", included: true},
 	} {
 		decision, err := compiled.Decide(test.path)
 		if err != nil {

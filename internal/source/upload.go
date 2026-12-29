@@ -739,10 +739,10 @@ func verifyPublishedNextcloudUpload(ctx context.Context, reader davReader,
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return VerifiedNextcloudUploadObject{}, ctxErr
 		}
-		return VerifiedNextcloudUploadObject{}, fmt.Errorf("%w: verify uploaded Nextcloud content", ErrRemote)
+		return VerifiedNextcloudUploadObject{}, fmt.Errorf("%w: verify uploaded Nextcloud content: %w", ErrRemote, readErr)
 	}
 	if closeErr != nil {
-		return VerifiedNextcloudUploadObject{}, fmt.Errorf("%w: close uploaded Nextcloud content", ErrRemote)
+		return VerifiedNextcloudUploadObject{}, fmt.Errorf("%w: close uploaded Nextcloud content: %w", ErrRemote, closeErr)
 	}
 	if bytesRead != published.Bytes || extraRead != 0 || !errors.Is(extraErr, io.EOF) ||
 		subtle.ConstantTimeCompare(digest, expected) != 1 {
@@ -777,7 +777,7 @@ func classifyNextcloudUploadFinalReadError(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	default:
-		return fmt.Errorf("%w: reopen uploaded Nextcloud object", ErrRemote)
+		return fmt.Errorf("%w: reopen uploaded Nextcloud object: %w", ErrRemote, err)
 	}
 }
 

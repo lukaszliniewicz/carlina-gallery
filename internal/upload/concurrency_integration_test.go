@@ -4,12 +4,18 @@ package upload
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 )
 
 func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
@@ -59,6 +65,56 @@ func TestRefusedUploadKeepsItsReasonPostgreSQL(t *testing.T) {
 			t.Fatalf("%s attempt = %v, want ErrInvalidContent", attempt, err)
 		}
 	}
+}
+
+func TestAnUploadThatHasExpiredGoesOnPostgreSQL(t *testing.T) {
+	fixture := newInspectionLeaseFixture(t)
+	content := uploadPNGFixture(t, color.NRGBA{R: 200, G: 90, B: 7, A: 255})
+	request := CreateManagedRequest{
+		MaximumBytes:  1 << 20,
+		DestinationID: fixture.destination(t), Filename: "late.png", DeclaredMedia: "image/png",
+		IdempotencyKey: "late", RequestID: "late",
+	}
+	half := io.MultiReader(bytes.NewReader(content[:20]), iotest.ErrReader(errors.New("the connection is gone")))
+	if _, err := fixture.uploads.Create(fixture.ctx, fixture.actor, request, half); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("half a file = %v, want ErrInterrupted", err)
+	}
+	if _, err := fixture.pool.Exec(fixture.ctx, `UPDATE carlina.upload_intents SET updated_at = updated_at - interval '25 hours'
+		WHERE actor_user_id = $1::uuid`, fixture.actor.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := fixture.uploads.Expire(fixture.ctx); err != nil || ended != 1 {
+		t.Fatalf("Expire() = %d, %v; want only the upload that has no photo yet", ended, err)
+	}
+	status, err := fixture.uploads.CreateManaged(fixture.ctx, fixture.actor, request, bytes.NewReader(content))
+	if err != nil || status.State != StateInspecting {
+		t.Fatalf("the upload was sent again = %+v, %v", status, err)
+	}
+}
+
+func TestAFailedUploadKeepsItsCausePostgreSQL(t *testing.T) {
+	fixture := newInspectionLeaseFixture(t)
+	full := &fs.PathError{Op: "write", Path: "/originals/half", Err: errors.New("no space left on device")}
+	uploads, err := NewWithOptions(fixture.pool, brokenIngestor{full}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = uploads.Create(fixture.ctx, fixture.actor, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
+		DestinationID: fixture.destination(t), Filename: "full.png", DeclaredMedia: "image/png",
+		IdempotencyKey: "full", RequestID: "full",
+	}, strings.NewReader("a photo"))
+	if !errors.Is(err, ErrFailed) || !errors.Is(err, full) {
+		t.Fatalf("Create() = %v, want ErrFailed with its cause", err)
+	}
+}
+
+type brokenIngestor struct{ err error }
+
+func (brokenIngestor) BackendKey() string { return "broken" }
+
+func (ingestor brokenIngestor) Ingest(context.Context, catalog.UploadRequest, io.Reader) (catalog.IngestResult, error) {
+	return catalog.IngestResult{}, ingestor.err
 }
 
 func (f inspectionLeaseFixture) destination(t *testing.T) string {
