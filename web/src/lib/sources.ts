@@ -408,7 +408,7 @@ export async function activateSourceSelectionPolicy(
     fetcher,
     options.purpose ? `${sourceSelectionURL(sourceID, options.purpose)}/activate` : `${sourceSelectionURL(sourceID)}/${encodeURIComponent(policyID)}/activate`,
     { ...mutation('POST', csrfToken), signal: options.signal,
-      ...(options.purpose ? { body: JSON.stringify({ policy_id: policyID, expected_generation: options.expectedGeneration }) } : {}) }
+      body: JSON.stringify({ policy_id: options.purpose && policyID, expected_generation: options.expectedGeneration }) }
   );
 }
 

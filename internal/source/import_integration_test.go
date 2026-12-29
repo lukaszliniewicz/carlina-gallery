@@ -410,7 +410,7 @@ func TestAPhotoThatIsNoLongerWantedDoesNotComeIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+		if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -186,7 +186,7 @@ func TestWhatNeedsNoScan(t *testing.T) {
 		policy, err := g.sources.CreateSelectionPolicy(t.Context(), g.session, g.server, source.CreateSelectionPolicyInput{
 			Definition: source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive, Rules: rules}}, "test")
 		if err == nil {
-			_, err = g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test")
+			_, err = g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", nil)
 		}
 		if err != nil {
 			t.Fatal(err)

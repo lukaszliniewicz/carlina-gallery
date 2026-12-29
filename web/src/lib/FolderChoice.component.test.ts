@@ -249,6 +249,20 @@ describe('choosing folders', () => {
     expect(screen.queryByRole('checkbox', { name: 'Party' })).toBeNull();
   });
 
+  it('tells the server which rules somebody has seen', async () => {
+    const server = serve({
+      [`GET ${base}/selection`]: present(policy('exclude')),
+      [`POST ${base}/selection`]: { policy: policy('exclude', rule('include', '/Work')), created: true },
+      [`POST ${base}/selection/${uuid(500)}/activate`]: () => status(409, { error: { code: 'source_conflict', message: 'x' } })
+    });
+    const person = userEvent.setup();
+    show();
+    await person.click(await box('Work'));
+    await person.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Somebody else has just changed the folders.');
+    expect(server.calls(`POST ${base}/selection/${uuid(500)}/activate`)[0].body).toEqual({ expected_generation: 7 });
+  });
+
   it('shows what somebody else has saved in the meantime', async () => {
     const server = serve({
       [`GET ${base}/selection`]: present(policy('exclude')),

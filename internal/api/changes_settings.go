@@ -120,7 +120,7 @@ func putBack(ctx context.Context, dependencies Dependencies, session identity.Se
 	case changelog.Rules:
 		selection, err := dependencies.Sources.GetSelection(ctx, session, step.ID)
 		return change(step, selection.ActivePolicy.ID, err, func(before string) error {
-			_, err := dependencies.Sources.ActivateSelectionPolicy(ctx, session, step.ID, before, requestID)
+			_, err := dependencies.Sources.ActivateSelectionPolicy(ctx, session, step.ID, before, requestID, &selection.SelectionGeneration)
 			return err
 		})
 	case changelog.Folder:

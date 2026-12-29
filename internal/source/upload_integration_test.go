@@ -239,7 +239,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.Grant.ID, policy.Policy.ID, "source-upload-test"); err != nil {
+	if _, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.Grant.ID, policy.Policy.ID, "source-upload-test", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test"); !errors.Is(err, ErrConflict) {
@@ -252,7 +252,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.Grant.ID, policy.Policy.ID, "source-upload-test"); err != nil {
+	if _, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.Grant.ID, policy.Policy.ID, "source-upload-test", nil); err != nil {
 		t.Fatal(err)
 	}
 	moveTo(moved)

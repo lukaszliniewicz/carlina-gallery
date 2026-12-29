@@ -87,7 +87,7 @@ func TestTheStatusOfASource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, sourceID, policy.Policy.ID, "test"); err != nil {
+		if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, sourceID, policy.Policy.ID, "test", nil); err != nil {
 			t.Fatal(err)
 		}
 		want("without a folder", `{"photos":1,"waiting":0,"failed":0,"skipped":[{"reason":"unsupported","count":2,"examples":["movie.mp4","trip/note.txt"]}]}`)
@@ -196,7 +196,7 @@ func TestARetryLeavesOutWhatIsNotChosen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.sources.RetryFailed(t.Context(), g.session, g.server); err != nil {

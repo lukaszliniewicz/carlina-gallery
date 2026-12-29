@@ -467,10 +467,14 @@ func TestSourceSelectionRoutesRequireSessionCSRFAndPlumbArguments(t *testing.T) 
 	handler.ServeHTTP(activated, authenticatedRequest(http.MethodPost, activatePath, "", true))
 	if activated.Code != http.StatusOK || activated.Header().Get("Cache-Control") != "no-store" ||
 		service.activateSelectionGrantID != sourceID || service.activateSelectionPolicyID != policyID ||
-		service.activateSelectionRequestID == "" || !strings.Contains(activated.Body.String(), `"activated":true`) {
+		service.activateSelectionRequestID == "" || service.activateSelectionExpected != nil || !strings.Contains(activated.Body.String(), `"activated":true`) {
 		t.Fatalf("activate status=%d headers=%v source=%q policy=%q requestID=%q body=%s", activated.Code,
 			activated.Header(), service.activateSelectionGrantID, service.activateSelectionPolicyID,
 			service.activateSelectionRequestID, activated.Body.String())
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), authenticatedRequest(http.MethodPost, activatePath, `{"expected_generation":7}`, true))
+	if expected := service.activateSelectionExpected; expected == nil || *expected != 7 {
+		t.Fatalf("the rules that somebody has seen: %v", expected)
 	}
 }
 
@@ -579,6 +583,7 @@ type stubSourceService struct {
 	activateSelectionGrantID   string
 	activateSelectionPolicyID  string
 	activateSelectionRequestID string
+	activateSelectionExpected  *int64
 	changeOverRuns             func(context.Context)
 	changeOverLook             source.ChangeOverLook
 	changeOverBinding          source.Binding
@@ -724,8 +729,9 @@ func (service *stubSourceService) PreviewSelection(_ context.Context, _ identity
 }
 
 func (service *stubSourceService) ActivateSelectionPolicy(_ context.Context, _ identity.Session, grantID, policyID,
-	requestID string,
+	requestID string, expected *int64,
 ) (source.SelectionActivationResult, error) {
+	service.activateSelectionExpected = expected
 	service.activateSelectionCalls++
 	service.activateSelectionGrantID = grantID
 	service.activateSelectionPolicyID = policyID

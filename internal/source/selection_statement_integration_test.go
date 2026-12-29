@@ -46,7 +46,7 @@ func assertSelectionActivationLatePageRollback(t *testing.T, ctx context.Context
 	if _, err := pool.Exec(ctx, `CREATE TRIGGER zz_source_selection_page_fault AFTER INSERT ON carlina.source_selection_decisions REFERENCING NEW TABLE AS selection_fault_new FOR EACH STATEMENT EXECUTE FUNCTION carlina.source_selection_page_test_fault()`); err != nil {
 		t.Fatal(err)
 	}
-	result, err := coordinator.ActivateSelectionPolicy(ctx, session, bindingID, policyID, "source-selection-late-page-fault")
+	result, err := coordinator.ActivateSelectionPolicy(ctx, session, bindingID, policyID, "source-selection-late-page-fault", nil)
 	if err != nil || result.Activation == nil || result.Activated {
 		t.Fatalf("enqueue late-page activation: %+v error=%v", result, err)
 	}

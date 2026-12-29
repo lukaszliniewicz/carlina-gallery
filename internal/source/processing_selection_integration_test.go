@@ -80,7 +80,7 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.activateSelectionPolicy(ctx, session, bindingID, general.Policy.ID, "processing-general-activate"); err != nil {
+	if _, err := repository.activateSelectionPolicy(ctx, session, bindingID, general.Policy.ID, "processing-general-activate", nil); err != nil {
 		t.Fatal(err)
 	}
 	var generalGeneration, authorityRevision int64
