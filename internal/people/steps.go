@@ -438,7 +438,7 @@ func (step *step) undo(ctx context.Context) error {
 			AND NOT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = ANY($3::uuid[]) AND step_id IS DISTINCT FROM $1::uuid)
 			AND (SELECT count(*) FROM carlina.person_faces WHERE face_id = ANY(COALESCE($5::uuid[], '{}'::uuid[])) AND step_id = $1::uuid) = cardinality(COALESCE($5::uuid[], '{}'::uuid[]))
 			AND (SELECT count(*) FROM carlina.person_faces WHERE face_id = ANY(COALESCE($6::uuid[], '{}'::uuid[])) AND step_id = $1::uuid) = cardinality(COALESCE($6::uuid[], '{}'::uuid[]))
-			AND (SELECT count(*) FROM carlina.faces WHERE face_id = ANY(COALESCE($7::uuid[], '{}'::uuid[]))) = cardinality(COALESCE($7::uuid[], '{}'::uuid[]))
+			AND (SELECT count(*) FROM carlina.faces WHERE by_hand AND face_id = ANY(COALESCE($7::uuid[], '{}'::uuid[]))) = cardinality(COALESCE($7::uuid[], '{}'::uuid[]))
 			AND NOT EXISTS (SELECT FROM carlina.faces WHERE face_id = ANY(COALESCE($8::uuid[], '{}'::uuid[])))`,
 		step.id, each(changed, func(person person) string { return person.ID }), step.faces(),
 		step.before.AddedPeople, step.before.AddedMembers, addedMarks, addedMarks, removedMarks).Scan(&same); err != nil {

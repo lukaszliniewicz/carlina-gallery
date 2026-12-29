@@ -26,6 +26,17 @@ func (g *gallery) two(t *testing.T) (one, other string) {
 	return g.of(t, "a1"), g.of(t, "b1")
 }
 
+// photoOf returns the photo with a face.
+func (g *gallery) photoOf(t *testing.T, name string) testsupport.Photo {
+	t.Helper()
+	var photo testsupport.Photo
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT asset_id::text, revision_id::text FROM carlina.person_faces JOIN carlina.faces USING (face_id) WHERE face_id = $1::uuid`, g.ids[name]).Scan(&photo.AssetID, &photo.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	return photo
+}
+
 func (g *gallery) questions(t *testing.T) string {
 	t.Helper()
 	return g.text(t, `SELECT count(*)::text FROM carlina.people_pairs WHERE NOT different`)
@@ -476,6 +487,40 @@ func TestAStepIsTakenBackAfterAPhotoHasGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
+}
+
+// Another search finds the same face again, under another number.
+func TestAStepIsTakenBackAfterAnotherSearch(t *testing.T) {
+	g := newGallery(t)
+	one, _ := g.two(t)
+	check := func(faces Faces) string {
+		t.Helper()
+		undo, err := g.Check(t.Context(), g.by(t, g.UserID), one, faces, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return undo
+	}
+	is, isNot := check(Faces{Are: g.faces("a1")}), check(Faces{AreNot: g.faces("a1")})
+	g.expect(t, "a1 | a2 a3 a4 | b1 b2 b3")
+	g.searchAgain(t, g.photoOf(t, "a1"), seen{name: "a1"})
+	g.in(t, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, seen{name: "a1"}) })
+	g.sort(t)
+	g.expect(t, "a1 | a2 a3 a4 | b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), is); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("the first of two steps: %v", err)
+	}
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), isNot); err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "a1* a2 a3 a4 | b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), is); err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
+	if taken := g.text(t, `SELECT count(*)::text FROM carlina.faces_taken_away`); taken != "0" {
+		t.Error("the face is still taken away from somebody")
+	}
 }
 
 // Two people open the same page. One takes a face away, and the other one says a
