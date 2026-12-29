@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
@@ -85,21 +85,133 @@ describe('folders', () => {
     expect(questionIn('?folder=d')).toEqual({ selection: { folder: 'd', subfolders: true } });
   });
 
+  describe('that are left out', () => {
+    const above = (photos: number) => ({ id: 'c', name: '2024', path: [{ id: 'a', name: 'Photos' }], folders: photos ? [{ id: 'd', name: 'Hel', photos }] : [], photos: 0, source: 's' });
+    const now = (id: string, generation: number) => ({
+      selection_generation: generation, policies: [], active_policy: { id, name: 'Folders', default_action: 'include', case_mode: 'sensitive', rules: [] }
+    });
+    const activate = 'POST /api/v1/sources/s/selection/new/activate';
+    const back = 'POST /api/v1/sources/s/selection/old/activate';
+    const serve = (routes: Record<string, unknown>) => fakeServer({
+      'GET /api/v1/folders/d': { id: 'd', name: 'Hel', path: [{ id: 'a', name: 'Photos' }, { id: 'c', name: '2024' }], folders: [{ id: 'e', name: 'Beach', photos: 3 }], photos: 0, source: 's' },
+      'GET /api/v1/folders/a': { id: 'a', name: 'Photos', path: [], folders: [{ id: 'c', name: '2024', photos: 3 }, { id: 'f', name: '2023', photos: 2 }], photos: 0, source: 's' },
+      'GET /api/v1/folders/c': above(3), 'GET /api/v1/folders': { folders: [source] },
+      'GET /api/v1/sources/s/selection': now('old', 4),
+      'POST /api/v1/sources/s/selection/preview': { evaluation: { hidden: 3 }, leaving: [], coming: [] },
+      'POST /api/v1/sources/s/selection': { policy: { id: 'new' }, created: true },
+      ...routes
+    });
+    async function ask() {
+      session.config = { ...session.config!, source_management_enabled: true };
+      goto.mockClear();
+      message.close();
+      const person = userEvent.setup();
+      render(FolderPage, { id: 'd' });
+      await person.click(await screen.findByRole('button', { name: 'Leave this folder out' }));
+      const question = within(await screen.findByRole('dialog'));
+      await question.findByText(/^3 photos will leave/);
+      return { person, question, confirm: () => person.click(question.getByRole('button', { name: 'Leave it out' })) };
+    }
+
+    it('come back also while the gallery still goes through many photos, or after that', async () => {
+      const activation = { id: 'w', state: 'queued' };
+      const server = serve({
+        [activate]: status(202, { state: now('old', 4), activated: false, activation }),
+        'POST /api/v1/sources/s/selection/activations/w/cancel': now('old', 4),
+        [back]: status(202, { state: now('new', 5), activated: false, activation: { id: 'x', state: 'queued' } })
+      });
+      const { confirm } = await ask();
+      await confirm();
+      await vi.waitFor(() => expect(message.text).toBe('The photos in “Hel” leave the gallery in a moment'));
+      // They are still in the folder above, which has no others.
+      expect(goto).toHaveBeenLastCalledWith('/folders/a');
+      const [undo] = message.actions;
+      undo.run();
+      await vi.waitFor(() => expect(goto).toHaveBeenLastCalledWith('/folders/d'));
+      expect(server.calls(back)).toHaveLength(0);
+
+      server.on('POST /api/v1/sources/s/selection/activations/w/cancel', () => status(409));
+      server.on('GET /api/v1/sources/s/selection', now('new', 5));
+      undo.run();
+      await vi.waitFor(() => expect(message.text).toBe('The photos in “Hel” come back in a moment'));
+      expect(server.calls(back)[0].body).toEqual({ expected_generation: 5 });
+    });
+
+    it('stay as somebody else has chosen since', async () => {
+      const server = serve({ [activate]: { state: now('new', 5), activated: true } });
+      const { confirm } = await ask();
+      await confirm();
+      await vi.waitFor(() => expect(message.text).toBe('“Hel” is left out'));
+      server.on('GET /api/v1/sources/s/selection', now('another', 6));
+      message.actions[0].run();
+      await vi.waitFor(() => expect(message.text).toBe('Somebody else has changed what is left out since then, so it stays as it is now.'));
+      expect(server.calls(back)).toHaveLength(0);
+    });
+
+    it('are counted again when somebody else has changed the rules in between', async () => {
+      const server = serve({ [activate]: () => status(409) });
+      const { question, confirm } = await ask();
+      server.on('GET /api/v1/sources/s/selection', now('another', 5));
+      server.on('POST /api/v1/sources/s/selection/preview', { evaluation: { hidden: 2 }, leaving: [], coming: [] });
+      await confirm();
+      expect((await question.findByRole('alert')).textContent).toBe('Somebody else has just changed what is left out. Look at the number again before you go on.');
+      expect(question.getByText(/^2 photos will leave/)).toBeTruthy();
+      expect(server.calls(activate)[0].body).toEqual({ expected_generation: 4 });
+      server.on(activate, { state: now('new', 6), activated: true });
+      await confirm();
+      await vi.waitFor(() => expect(message.text).toBe('“Hel” is left out'));
+      expect(server.calls(activate)[1].body).toEqual({ expected_generation: 5 });
+    });
+
+    it('stay if somebody closes the question in time, and lead nowhere if it is too late', async () => {
+      const saved = Promise.withResolvers<unknown>();
+      const server = serve({ 'POST /api/v1/sources/s/selection': () => saved.promise, [activate]: { state: now('new', 5), activated: true } });
+      const first = await ask();
+      await first.confirm();
+      await first.person.click(first.question.getByRole('button', { name: 'Cancel' }));
+      saved.resolve({ policy: { id: 'new' }, created: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.calls(activate)).toHaveLength(0);
+      cleanup();
+
+      const done = Promise.withResolvers<unknown>();
+      server.on('POST /api/v1/sources/s/selection', { policy: { id: 'new' }, created: true });
+      server.on(activate, () => done.promise);
+      const second = await ask();
+      await second.confirm();
+      await vi.waitFor(() => expect(server.calls(activate)).toHaveLength(1));
+      await second.person.click(second.question.getByRole('button', { name: 'Cancel' }));
+      done.resolve({ state: now('new', 5), activated: true });
+      await vi.waitFor(() => expect(message.text).toBe('“Hel” is left out'));
+      expect(goto).not.toHaveBeenCalled();
+    });
+  });
+
   it('can be left out, with a way back, by those who may', async () => {
     session.config = { ...session.config!, source_management_enabled: true };
     const inside = { id: 'd', name: 'Hel', path: [{ id: 'a', name: 'Photos' }, { id: 'c', name: '2024' }], folders: [{ id: 'e', name: 'Beach', photos: 3 }], photos: 0 };
     const rules = [{ action: 'exclude', matcher: 'prefix', pattern: '/Work' }];
-    const state = { active_policy: { id: 'old', name: 'Folders', default_action: 'include', case_mode: 'sensitive', rules }, policies: [] };
+    const state = { active_policy: { id: 'old', name: 'Folders', default_action: 'include', case_mode: 'sensitive', rules }, policies: [], selection_generation: 4 };
+    const top = (photos: number) => ({ id: 'a', name: 'Photos', path: [], folders: [...(photos ? [{ id: 'c', name: '2024', photos }] : []), { id: 'f', name: '2023', photos: 2 }], photos: 0, source: 's' });
     const server = fakeServer({
       'GET /api/v1/folders/d': { ...inside, source: 's' },
-      'GET /api/v1/folders/a': { id: 'a', name: 'Photos', path: [], folders: [{ id: 'c', name: '2024', photos: 3 }, { id: 'f', name: '2023', photos: 2 }], photos: 0, source: 's' },
+      'GET /api/v1/folders/a': top(3),
       'GET /api/v1/folders/c': { id: 'c', name: '2024', path: [{ id: 'a', name: 'Photos' }], folders: [{ id: 'd', name: 'Hel', photos: 3 }], photos: 0, source: 's' },
       'GET /api/v1/folders': { folders: [source] },
       'GET /api/v1/sources/s/selection': state,
       'POST /api/v1/sources/s/selection/preview': { evaluation: { hidden: 3 }, leaving: [], coming: [] },
       'POST /api/v1/sources/s/selection': { policy: { id: 'new' }, created: true },
-      'POST /api/v1/sources/s/selection/new/activate': { state, activated: true },
-      'POST /api/v1/sources/s/selection/old/activate': { state, activated: true }
+      'POST /api/v1/sources/s/selection/new/activate': () => {
+        // A folder without photos is not in the list, and has no page.
+        server.on('GET /api/v1/folders/a', top(0));
+        server.on('GET /api/v1/folders/c', () => status(404));
+        server.on('GET /api/v1/sources/s/selection', { ...state, active_policy: { ...state.active_policy, id: 'new' }, selection_generation: 5 });
+        return { state, activated: true };
+      },
+      'POST /api/v1/sources/s/selection/old/activate': () => {
+        server.on('GET /api/v1/folders/a', top(3));
+        return { state, activated: true };
+      }
     });
     const person = userEvent.setup();
     const page = render(FolderPage, { id: 'd' });
@@ -110,19 +222,20 @@ describe('folders', () => {
     await person.click(question.getByRole('button', { name: 'Leave it out' }));
     // Nothing is left in the folder above, so it goes one further.
     await vi.waitFor(() => expect(goto).toHaveBeenCalledWith('/folders/a'));
+    expect(server.calls('GET /api/v1/folders/c')).toHaveLength(0);
     expect(server.calls('POST /api/v1/sources/s/selection')[0].body).toMatchObject({ definition: { rules: [rules[0], { ...rules[0], pattern: '/2024/Hel' }] } });
 
     await vi.waitFor(() => expect(message.text).toBe('“Hel” is left out'));
     message.actions[0].run();
     await vi.waitFor(() => expect(goto).toHaveBeenLastCalledWith('/folders/d'));
-    expect(server.calls('POST /api/v1/sources/s/selection/old/activate')).toHaveLength(1);
+    expect(server.calls('POST /api/v1/sources/s/selection/old/activate').map(({ body }) => body)).toEqual([{ expected_generation: 5 }]);
 
     // The whole of it is taken away in the settings.
     page.unmount();
-    const top = render(FolderPage, { id: 'a' });
+    const above = render(FolderPage, { id: 'a' });
     expect(await screen.findByRole('link', { name: /^2024/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Leave this folder out' })).toBeNull();
-    top.unmount();
+    above.unmount();
     server.on('GET /api/v1/folders/d', inside);
     render(FolderPage, { id: 'd' });
     expect(await screen.findByRole('link', { name: /^Beach/ })).toBeTruthy();

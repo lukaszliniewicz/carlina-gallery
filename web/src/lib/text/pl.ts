@@ -570,7 +570,10 @@ export const pl: Text = {
     counting: 'Liczę zdjęcia…',
     leaveItOut: 'Pomiń',
     leftOut: (folder) => `Folder „${folder}” jest teraz pomijany`,
-    leavesSoon: (folder) => `Zdjęcia z folderu „${folder}” za chwilę znikną z galerii`
+    leavesSoon: (folder) => `Zdjęcia z folderu „${folder}” za chwilę znikną z galerii`,
+    returnsSoon: (folder) => `Zdjęcia z folderu „${folder}” za chwilę wrócą do galerii`,
+    othersMeanwhile: 'Ktoś inny właśnie zmienił, co jest pomijane. Zanim to zrobisz, sprawdź jeszcze raz liczbę zdjęć.',
+    othersSince: 'Ktoś inny zmienił od tego czasu, co jest pomijane, więc pozostaje tak, jak jest teraz.'
   },
 
   files: {
