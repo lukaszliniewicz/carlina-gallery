@@ -243,6 +243,38 @@ func TestSpoolRemovesOnlyWhatNobodyUses(t *testing.T) {
 	}
 }
 
+// Somebody sends a file again just when it is about to be deleted.
+func TestSpoolKeepsWhatIsUsedAgain(t *testing.T) {
+	spool, token := newTestSpool(t), newTestSpoolToken(t)
+	if _, err := spool.Receive(context.Background(), token, strings.NewReader("a photo"), 1024); err != nil {
+		t.Fatal(err)
+	}
+	path, yesterday := filepath.Join(spool.root, token), time.Now().Add(-24*time.Hour)
+	if err := os.Chtimes(path, yesterday, yesterday); err != nil {
+		t.Fatal(err)
+	}
+	spool.unused.RLock()
+	removed := make(chan error)
+	go func() { removed <- spool.RemoveUnused(context.Background(), time.Now().Add(-time.Hour)) }()
+	select {
+	case err := <-removed:
+		t.Errorf("nobody has waited: %v", err)
+		spool.unused.RUnlock()
+		return
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := os.Chtimes(path, time.Time{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	spool.unused.RUnlock()
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the file is gone: %v", err)
+	}
+}
+
 func newTestSpool(t *testing.T) *Spool {
 	t.Helper()
 	spool, err := NewSpool(filepath.Join(t.TempDir(), "spool"))
