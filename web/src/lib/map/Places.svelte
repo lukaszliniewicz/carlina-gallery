@@ -21,6 +21,7 @@
   let known = $state.raw<Town[]>();
   /** On a phone, whether the names are there instead of the map */
   let named = $state(false);
+  let whole = $state.raw<number[]>([]);
   let camera = $state.raw<Camera>();
   let seen = $state.raw<{ photos: number; box: Box }>();
   let map = $state<ReturnType<typeof PhotoMap>>();
@@ -38,8 +39,10 @@
     known = found;
   }, () => (problems.towns = true)));
 
-  // The way back leads to the same part of the world.
-  snapshot<{ camera?: Camera; named: boolean }>({ id: 'map', capture: () => ({ camera, named }), restore: (before) => ({ camera, named } = before) });
+  // The way back leads to the same part of the world, and to the same names.
+  snapshot<{ camera?: Camera; named: boolean; whole?: number[] }>({
+    id: 'map', capture: () => ({ camera, named, whole }), restore: (before) => ({ camera, named, whole = [] } = before)
+  });
 
   const addressOfBox = (box: Box) => addressOf('/', [['area', box.join()]]);
 
@@ -85,7 +88,7 @@
   {/if}
   {#if known && (style !== undefined || problems.style)}
     <div class="names">
-      {#if known.length}<PlaceNames towns={known} />{:else}<h2>{t.places.nowhere}</h2><p>{t.places.nowhereHelp}</p>{/if}
+      {#if known.length}<PlaceNames towns={known} bind:whole />{:else}<h2>{t.places.nowhere}</h2><p>{t.places.nowhereHelp}</p>{/if}
     </div>
   {/if}
   {#if style}

@@ -7,6 +7,7 @@ import { monthOfPhotos } from '../../test/photos';
 import { questionIn } from '../photos/question';
 import { conditionsIn } from '../search/labels';
 import { session } from '../session.svelte';
+import { snapshots } from '../../test/app-navigation';
 import { around, boxOf, boxOnScreen, type Group } from './api';
 import Places from './Places.svelte';
 
@@ -58,6 +59,16 @@ describe('places', () => {
     expect(screen.queryByRole('link', { name: 'Village 19' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: 'and 9 more' }));
     expect(screen.getByRole('link', { name: 'Village 19' })).toBeTruthy();
+  });
+
+  it('are all there again on the way back from one of them', async () => {
+    const first = render(Places);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'and 9 more' }));
+    const before = snapshots.get('map')!.capture();
+    first.unmount();
+    render(Places);
+    snapshots.get('map')!.restore(before);
+    expect(await screen.findByRole('link', { name: 'Village 19' })).toBeTruthy();
   });
 
   it('appear by themselves when the connection is back', async () => {

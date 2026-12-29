@@ -1,16 +1,18 @@
 <!-- All countries, regions and towns with photos. Each name leads to its photos. -->
 <script lang="ts">
-  import { SvelteSet } from 'svelte/reactivity';
   import { countryName } from '../photos/places-by-hand';
   import { addressOf } from '../search/labels';
   import { locale, t } from '../text';
   import type { Town } from './api';
 
-  let { towns }: { towns: Town[] } = $props();
+  let { towns, whole = $bindable([]) }: {
+    towns: Town[];
+    /** The regions of which somebody wants to see all towns */
+    whole?: number[];
+  } = $props();
 
   /** A region has often a few towns with most of the photos, and many with one or two. */
   const first = 12;
-  const whole = new SvelteSet<number>();
 
   const sum = (some: Town[]) => some.reduce((photos, town) => photos + town.photos, 0);
   // Whoever may only know rough places has the photos in the region itself.
@@ -33,7 +35,7 @@
     <h2><a href={addressOf('/', [['country', code]])}>{countryName(code)}</a> <small>{number(photos)}</small></h2>
     <ul>
       {#each regions as region (region.id)}
-        {@const all = whole.has(region.id) || region.towns.length <= first + 1}
+        {@const all = whole.includes(region.id) || region.towns.length <= first + 1}
         <li>
           <h3><a href={addressOf('/', [['place', String(region.id)]])}>{region.name}</a> <small>{number(region.photos)}</small></h3>
           {#if region.towns.length}
@@ -41,7 +43,7 @@
               {#each all ? region.towns : region.towns.slice(0, first) as town (town.id)}
                 <span><a href={addressOf('/', [['place', String(town.id)]])}>{town.name}</a> <small>{number(town.photos)}</small></span>
               {/each}
-              {#if !all}<button class="text-action" type="button" onclick={() => whole.add(region.id)}>{t.places.more(region.towns.length - first)}</button>{/if}
+              {#if !all}<button class="text-action" type="button" onclick={() => (whole = [...whole, region.id])}>{t.places.more(region.towns.length - first)}</button>{/if}
             </p>
           {/if}
         </li>
