@@ -1,9 +1,47 @@
 package media
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestAProgramWritesInTheFolderForAPhoto(t *testing.T) {
+	t.Parallel()
+	folder, err := privateFolder(t.TempDir(), "inspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options, temporary := limitsFor([]string{filepath.Join(folder, "source.jpg")}); !slices.Equal(options, []string{"-w", folder}) || temporary != folder {
+		t.Errorf("limits = %q with %q for temporary files, want %s", options, temporary, folder)
+	}
+}
+
+// Whatever keeps a program from starting, it says nothing about the photo.
+func TestAProgramThatDoesNotStart(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	program := filepath.Join(folder, "program")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"it is gone": filepath.Join(folder, "gone"), "nobody may run it": program, "it was never there": "carlina-nothing"} {
+		err := exec.CommandContext(t.Context(), path).Run()
+		for what, classify := range map[string]func(context.Context, error, []byte) error{
+			"an inspection": func(ctx context.Context, err error, output []byte) error {
+				return classifyCommandFailure(ctx, err, output, "media.decode_failed", "broken", false)
+			},
+			"a preview": classifyRenderCommandFailure, "zooming": classifyDeepZoomCommandFailure,
+		} {
+			if code, _, retryable := ClassifyRenderError(classify(t.Context(), err, nil)); code != "media.tool_unavailable" || !retryable {
+				t.Errorf("%s: %s ends with %s, retryable %t", name, what, code, retryable)
+			}
+		}
+	}
+}
 
 func TestAProgramGetsTheFilesThatItsArgumentsName(t *testing.T) {
 	t.Parallel()
