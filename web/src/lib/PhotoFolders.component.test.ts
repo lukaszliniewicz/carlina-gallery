@@ -214,6 +214,52 @@ describe('folders with photos', () => {
     expect(answers).toHaveLength(4);
   });
 
+  it('leaves folders out before anything of a new folder is read', async () => {
+    const folders: Record<string, unknown> = {
+      '/Photos': { path: '/Photos', directories: [{ name: 'Camera', path: '/Photos/Camera' }, { name: 'Summer', path: '/Photos/Summer' }] },
+      '/Photos/Summer': { path: '/Photos/Summer', directories: [] }
+    };
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [] },
+      'GET /api/v1/connectors': { connectors: [account] },
+      [`POST /api/v1/connectors/nextcloud/${account.id}/directories`]: ({ body }: { body: unknown }) => folders[(body as { path: string }).path],
+      'POST /api/v1/sources': status(201, { created: true, grant: { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, root_path: '/Photos' } })
+    });
+    const person = userEvent.setup();
+    show('user', true);
+    await person.click(await screen.findByRole('button', { name: 'Add a folder' }));
+    const picker = () => within(screen.getByRole('group', { name: 'Folder' }));
+    await picker().findByRole('button', { name: 'Camera' });
+    await person.click(screen.getByRole('button', { name: 'Leave folders out' }));
+
+    const all = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Photos' });
+    expect(document.activeElement).toBe(all);
+    expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Camera' })).checked).toBe(true);
+    // Without any folder there is nothing to add.
+    await person.click(all);
+    const add = screen.getByRole<HTMLButtonElement>('button', { name: 'Add what is ticked' });
+    expect(add.disabled).toBe(true);
+    await person.click(all);
+
+    // The ticks belong to the folder. Another one starts with all of its own.
+    await person.click(screen.getByRole('checkbox', { name: 'Summer' }));
+    await person.click(screen.getByRole('button', { name: 'Choose another folder' }));
+    await person.click(await picker().findByRole('button', { name: 'Summer' }));
+    await person.click(await picker().findByRole('button', { name: 'Photos' }));
+    await picker().findByRole('button', { name: 'Camera' });
+    await person.click(screen.getByRole('button', { name: 'Leave folders out' }));
+    expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Summer' })).checked).toBe(true);
+
+    await person.click(screen.getByRole('checkbox', { name: 'Camera' }));
+    await person.click(add);
+    await waitFor(() => expect(server.calls('POST /api/v1/sources').map(({ body }) => body)).toEqual([
+      {
+        kind: 'nextcloud_dav', library_id: library.library_id, connector_account_id: account.id, root_path: '/Photos',
+        selection: { name: 'Folders', default_action: 'include', case_mode: 'sensitive', rules: [{ action: 'exclude', matcher: 'prefix', pattern: '/Camera' }] }
+      }
+    ]));
+  });
+
   it('removes a folder only after a question', async () => {
     const server = fakeServer({
       'GET /api/v1/sources': { sources: [source] },

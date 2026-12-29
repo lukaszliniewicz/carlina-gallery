@@ -73,12 +73,15 @@ export type CreateSourceInput =
       connector_account_id: string;
       library_id: string;
       root_path: string;
+      /** What of it comes in. Without this, everything does. */
+      selection?: SourceSelectionDefinition;
     }
   | {
       kind: 'local_readonly';
       library_id: string;
       root_id: string;
       root_path: string;
+      selection?: SourceSelectionDefinition;
     };
 
 export type CreateSourceResult =
