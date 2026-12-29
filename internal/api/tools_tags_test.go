@@ -51,12 +51,16 @@ func TestChangesOfTagsBecomeSteps(t *testing.T) {
 		`{"tag":"boat","below":"scene","hidden":false}`:                `[` + node("reactivate", boat) + `,{"node_id":"` + boat + `","operation":"move","parent_node_id":"` + scene + `"}]`,
 		`{"tag":"żaba","below":"scene","hidden":false}`:                `[{"node_id":"` + frog + `","operation":"move","parent_node_id":"` + scene + `"},` + node("reactivate", frog) + `]`,
 
-		`{"tag":"ship"}`:                      "say what is to change",
-		`{"name":"Harbour"}`:                  `and "below" for`,
-		`{"below":"ship"}`:                    `a new tag needs a "name"`,
-		`{"tag":"whale","hidden":true}`:       `there is no tag "whale"`,
-		`{"tag":"ship","below":"Orange"}`:     `there are 2 tags with the name "Orange"`,
-		`{"tag":"ship","merge_into":"whale"}`: `there is no tag "whale"`,
+		`{"tag":"ship"}`:                "say what is to change",
+		`{"name":"Harbour"}`:            `and "below" for`,
+		`{"below":"ship"}`:              `a new tag needs a "name"`,
+		`{"tag":"whale","hidden":true}`: `there is no tag "whale"`,
+
+		`{"name":"Harbour","below":"ship","hidden":false}`:      `[{"label":"Harbour","operation":"create","parent_node_id":"` + ship + `"}]`,
+		`{"name":"Harbour","below":"ship","hidden":true}`:       "a new tag cannot be hidden or a part of another one",
+		`{"name":"Harbour","below":"ship","merge_into":"ship"}`: "a new tag cannot be hidden or a part of another one",
+		`{"tag":"ship","below":"Orange"}`:                       `there are 2 tags with the name "Orange"`,
+		`{"tag":"ship","merge_into":"whale"}`:                   `there is no tag "whale"`,
 	} {
 		var input tagChange
 		if err := json.Unmarshal([]byte(change), &input); err != nil {

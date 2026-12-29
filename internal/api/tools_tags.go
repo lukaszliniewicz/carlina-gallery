@@ -72,6 +72,9 @@ func (change tagChange) steps(list tagList) (steps []map[string]any, err error) 
 		if name == "" || above.ID == "" {
 			return nil, errors.New(`a new tag needs a "name", and "below" for the group or tag above it`)
 		}
+		if into.ID != "" || change.Hidden != nil && *change.Hidden {
+			return nil, errors.New("a new tag cannot be hidden or a part of another one from the start. Make it first, and change it after that")
+		}
 		step := map[string]any{"operation": tags.TaxonomyCreate, "parent_node_id": above.ID, "label": name}
 		if change.Description != nil {
 			step["description"] = *change.Description
