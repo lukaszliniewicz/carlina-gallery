@@ -1,6 +1,6 @@
 <!-- One group of photos on the map. -->
 <script lang="ts">
-  import { t } from '../text';
+  import { locale, t } from '../text';
   import Picture from '../ui/Picture.svelte';
   import type { Group } from './api';
 
@@ -9,7 +9,7 @@
 
 <button type="button" aria-label={t.places.group(group.photo.place, group.photos)} onclick={() => onopen(group)}>
   <span><Picture photo={group.photo} width={52} alt="" /></span>
-  {#if group.photos > 1}<b>{group.photos.toLocaleString('en-GB')}</b>{/if}
+  {#if group.photos > 1}<b>{group.photos.toLocaleString(locale)}</b>{/if}
 </button>
 
 <style>

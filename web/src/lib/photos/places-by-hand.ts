@@ -1,8 +1,8 @@
 import { locale } from '../text';
 
-const countries = new Intl.DisplayNames([locale], { type: 'region' });
+let countries: Intl.DisplayNames | undefined;
 
-export const countryName = (code: string) => countries.of(code) ?? code;
+export const countryName = (code: string) => (countries ??= new Intl.DisplayNames([locale], { type: 'region' })).of(code) ?? code;
 
 /** A position as people copy it from a map: latitude first, both in degrees. */
 export function positionIn(text: string): { latitude: number; longitude: number } | undefined {

@@ -137,14 +137,14 @@ describe('choosing folders', () => {
     show();
     await person.click(await box('Photos'));
     await person.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText(/^Carlina is going through the photos/)).toBeTruthy();
+    expect(await screen.findByText(/^The gallery is going through the photos/)).toBeTruthy();
     await person.click(screen.getByRole('button', { name: 'Stop' }));
     await screen.findByText('Nothing was changed.');
     expect((await box('Photos')).checked).toBe(false);
 
     await person.click(await box('Photos'));
     await person.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText(/^Carlina is going through the photos/)).toBeTruthy();
+    expect(await screen.findByText(/^The gallery is going through the photos/)).toBeTruthy();
     server.on(`GET ${base}/selection`, present(policy('include'), { activation: { ...running, state: 'completed' } }));
     await vi.advanceTimersByTimeAsync(3_000);
     await screen.findByText('The folders are saved.');

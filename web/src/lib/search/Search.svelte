@@ -6,7 +6,7 @@
   import { questionIn } from '../photos/question';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
-  import { addressOf, conditionOf, conditionsIn, icons, names, remember, type Condition } from './labels';
+  import { addressOf, conditionOf, conditionsIn, icons, nameOf, names, remember, type Condition } from './labels';
 
   /** Two folders or albums can have the same name, so each choice has a key of its own. */
   type Choice = { key: string; icon: IconName; label: string; photos?: number; go: () => string };
@@ -35,7 +35,7 @@
       const { kind, label, photos, condition } = suggestion;
       if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ key: String(found), icon: icons[found[0]], label: kind === 'meaning' ? t.search.showing(label) : kind === 'person' ? t.search.addedBy(label) : label, photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
+      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (kind === 'person' ? t.search.addedBy(label) : label), photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
     }),
     ...names.filter((name) => (wanted ? folded(t.search.named[name]).includes(folded(wanted)) : name === 'recent' && !present.length))
       .map((name): Choice => ({ key: `is ${name}`, icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))

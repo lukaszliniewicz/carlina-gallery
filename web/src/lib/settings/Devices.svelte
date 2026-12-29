@@ -48,7 +48,7 @@
         <li>
           <p><strong>{name}</strong><span>{device.current ? t.devices.current : t.devices.lastSeen(time.format(new Date(device.last_seen)))}</span></p>
           {#if !device.current}
-            <button class="secondary-action" type="button" disabled={busy} aria-label={t.devices.signOutOf(name)} onclick={() => end(device)}>{t.account.signOut}</button>
+            <button class="secondary-action" type="button" disabled={busy} aria-label={t.devices.signOutOf(name)} onclick={() => end(device)}>{t.devices.signOut}</button>
           {/if}
         </li>
       {/each}
