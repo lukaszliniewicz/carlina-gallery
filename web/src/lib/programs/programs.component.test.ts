@@ -97,11 +97,11 @@ describe('what programs have done', () => {
   it('is told in sentences and can be undone', async () => {
     const user = userEvent.setup();
     server.on('GET /api/v1/changes', {
-      changes: [deed({ sample: [photo] }), deed({ id: 'e', about: 'setting', change: { what: 'changed', name: 'Previews' }, undo: 'impossible' } as Partial<Deed>)], next: 'e'
+      changes: [deed({ sample: [photo] }), deed({ id: 'e', about: 'setting', change: { of: 'member', what: 'deleted', name: 'Family: Ben' }, undo: 'impossible' } as Partial<Deed>)], next: 'e'
     });
     render(Programs);
     expect(await screen.findByText('24 photos added to Hel 2026')).toBeTruthy();
-    expect(screen.getByText('Setting “Previews” changed')).toBeTruthy();
+    expect(screen.getByText('Access “Family: Ben” taken away')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Show earlier ones' })).toBeTruthy();
 
     server.on('POST /api/v1/changes/d/undo', status(409, { error: { code: 'changed_since', message: 'something newer is in the way' } }));

@@ -352,8 +352,22 @@ export const pl: Text = {
     undone: 'Cofnięto',
     notUndone: 'Nie udało się tego cofnąć, bo od tamtej pory coś się znów zmieniło.',
     deed: (about, what, name) => {
-      const thing = { album: 'Album', tag: 'Tag', file: 'Plik', setting: 'Ustawienie', description: 'Opisy' }[about];
+      const thing = { album: 'Album', tag: 'Tag', file: 'Plik', description: 'Opisy' }[about];
       return `${thing} „${name}”: ${{ created: 'utworzono', changed: 'zmieniono', deleted: 'usunięto', ignored: 'pominięto' }[what]}`;
+    },
+    setting: {
+      folder: (name, what) => `Folder „${name}”: ${what === 'created' ? 'dodano' : 'usunięto z galerii'}`,
+      rules: (name) => `Folder „${name}”: zmieniono to, co jest pomijane`,
+      importing: () => 'Zmieniono ustawienia importu',
+      previews: () => 'Zmieniono ustawienia podglądów',
+      faces: () => 'Zmieniono ustawienie twarzy',
+      map: () => 'Zmieniono mapę',
+      nextcloud: () => 'Zmieniono adres Nextcloud',
+      search_model: (name) => `Wybrano model „${name}” do szukania według treści`,
+      library: (name, what) => (what === 'created' ? `Utworzono bibliotekę „${name}”` : `Zmieniono nazwę biblioteki na „${name}”`),
+      time_zone: (name) => `Zmieniono strefę czasową biblioteki „${name}”`,
+      search: (name) => `Włączono lub wyłączono szukanie według treści w bibliotece „${name}”`,
+      member: (name, what) => `Dostęp „${name}”: ${{ created: 'przyznano', changed: 'zmieniono', deleted: 'odebrano' }[what]}`
     }
   },
 

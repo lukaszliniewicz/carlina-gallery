@@ -28,6 +28,9 @@ export const connect = (program: { name: string; scopes: Scope[]; days: number }
 
 export const disconnect = (id: string) => ask<void>(`/api/v1/account/programs/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+type SettingKind =
+  | 'folder' | 'rules' | 'importing' | 'previews' | 'faces' | 'map' | 'nextcloud' | 'search_model' | 'library' | 'time_zone' | 'search' | 'member';
+
 /** Something that a program has changed. */
 export type Deed = {
   id: string;
@@ -39,7 +42,8 @@ export type Deed = {
   undo: 'possible' | 'done' | 'impossible';
 } & (
   | { about: 'photos'; change: Change; /** Of the albums and tags in the change */ names: Record<string, string> }
-  | { about: 'album' | 'tag' | 'file' | 'setting' | 'description'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; name: string } }
+  | { about: 'album' | 'tag' | 'file' | 'description'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; name: string } }
+  | { about: 'setting'; change: { of: SettingKind; what: 'created' | 'changed' | 'deleted'; name: string } }
 );
 
 export const deeds = (before?: string, signal?: AbortSignal) =>
