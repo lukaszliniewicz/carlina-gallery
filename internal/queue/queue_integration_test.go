@@ -3,6 +3,7 @@
 package queue_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -394,6 +397,41 @@ func TestNobodyWorksForSomebodyElse(t *testing.T) {
 		t.Errorf("a claim is kept without a session: %v", err)
 	}
 	f.same("descriptions", f.caption(photos[0])+f.caption(photos[1])+f.caption(photos[2]), "")
+}
+
+// A result can wait for the photo while another one is stored that began later.
+func TestTheResultBeforeComesBack(t *testing.T) {
+	f := open(t)
+	photo := f.photos(1)[0]
+	version := f.query(`SELECT current_revision_id::text FROM carlina.assets WHERE asset_id = $1::uuid`, photo)
+	store := func(transaction pgx.Tx, model string) string {
+		t.Helper()
+		entry := f.add(order())
+		f.must(descriptions.Store(t.Context(), transaction, []descriptions.Result{
+			{PhotoID: photo, Version: version, Detail: descriptions.Caption, Entry: &entry, Text: "Seen", Model: model}}))
+		return entry
+	}
+	begun := func() pgx.Tx {
+		t.Helper()
+		transaction, err := f.pool.Begin(t.Context())
+		f.must(err)
+		t.Cleanup(func() { _ = transaction.Rollback(context.Background()) })
+		_, err = transaction.Exec(t.Context(), `SELECT now()`)
+		f.must(err)
+		return transaction
+	}
+	waits := begun()
+	other := begun()
+	store(other, "began later")
+	f.must(other.Commit(t.Context()))
+	store(waits, "stored later")
+	f.must(waits.Commit(t.Context()))
+	last := begun()
+	entry := store(last, "last")
+	f.must(last.Commit(t.Context()))
+	f.same("the caption", f.caption(photo), "last: Seen")
+	f.must(f.queue.Remove(t.Context(), f.owner, entry, true))
+	f.same("the caption before it", f.caption(photo), "stored later: Seen")
 }
 
 // rules say which folders of the server AI may describe.

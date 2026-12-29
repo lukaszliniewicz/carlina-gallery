@@ -49,7 +49,8 @@ func Names(text string) []string {
 
 // Store shows these results from now on. Those before them stay, except one of the
 // same entry. The caller has locked the photos, and these are their present
-// versions.
+// versions. Their time is that of the clock and not of the transaction, which may have
+// begun before another one that had the photo first.
 func Store(ctx context.Context, transaction pgx.Tx, results []Result) error {
 	if len(results) == 0 {
 		return nil
@@ -67,8 +68,8 @@ func Store(ctx context.Context, transaction pgx.Tx, results []Result) error {
 		UPDATE carlina.photo_descriptions AS before SET shown = FALSE
 		FROM jsonb_populate_recordset(NULL::carlina.photo_descriptions, $1) AS result
 		WHERE before.asset_id = result.asset_id AND before.detail = result.detail AND before.shown`, `
-		INSERT INTO carlina.photo_descriptions AS result (asset_id, revision_id, detail, entry_id, shown, text, tag_ids, proposed, model)
-		SELECT asset_id, revision_id, detail, entry_id, TRUE, text, tag_ids, proposed, model
+		INSERT INTO carlina.photo_descriptions AS result (asset_id, revision_id, detail, entry_id, shown, text, tag_ids, proposed, model, made_at)
+		SELECT asset_id, revision_id, detail, entry_id, TRUE, text, tag_ids, proposed, model, clock_timestamp()
 		FROM jsonb_populate_recordset(NULL::carlina.photo_descriptions, $1)
 		ON CONFLICT (asset_id, detail, entry_id) DO UPDATE SET revision_id = excluded.revision_id, shown = TRUE, text = excluded.text,
 			tag_ids = excluded.tag_ids, proposed = excluded.proposed, model = excluded.model, made_at = excluded.made_at`,
