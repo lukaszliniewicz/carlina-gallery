@@ -175,22 +175,27 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		input.LibraryID+":"+input.RootID, grantAdvisorySeed); err != nil {
 		return CreateBindingResult{}, fmt.Errorf("lock local source binding namespace: %w", err)
 	}
-	var existingID, existingRootPath string
-	err = transaction.QueryRow(ctx, `
+	rows, _ := transaction.Query(ctx, `
 		SELECT source_binding_id::text, local_root_path
 		FROM carlina.source_bindings
 		WHERE library_id = $1::uuid AND kind = 'local_readonly' AND root_reference = $2 AND state = 'active'
-		FOR UPDATE
-	`, input.LibraryID, input.RootID).Scan(&existingID, &existingRootPath)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return CreateBindingResult{}, fmt.Errorf("inspect local source binding: %w", err)
+		FOR UPDATE`, input.LibraryID, input.RootID)
+	var bindingID, otherID, otherPath string
+	overlaps := false
+	if _, err := pgx.ForEachRow(rows, []any{&otherID, &otherPath}, func() error {
+		if otherPath == canonicalRootPath {
+			bindingID = otherID
+		}
+		overlaps = overlaps || pathsOverlap(otherPath, canonicalRootPath)
+		return nil
+	}); err != nil {
+		return CreateBindingResult{}, fmt.Errorf("look for folders of the library on the same disk: %w", err)
 	}
 	created := false
-	bindingID := existingID
-	if existingID != "" {
-		if existingRootPath != canonicalRootPath {
-			return CreateBindingResult{}, ErrConflict
-		}
+	if bindingID != "" {
+		// It is there already.
+	} else if overlaps {
+		return CreateBindingResult{}, fmt.Errorf("%w: this folder, or one above or below it, is already in the library", ErrConflict)
 	} else if bindingID, err = reviveLocalBinding(ctx, transaction, input); err != nil {
 		return CreateBindingResult{}, err
 	} else if bindingID != "" {

@@ -194,6 +194,39 @@ func TestAddingSources(t *testing.T) {
 		t.Errorf("another folder = %+v, %v", other, err)
 	}
 
+	// The same for folders of this server. The fixture has the whole disk.
+	addLocal := func(folder string) (source.CreateBindingResult, error) {
+		return g.sources.CreateLocalBinding(t.Context(), g.session,
+			source.CreateLocalBindingInput{LibraryID: g.library, RootID: "photos", RootPath: folder}, "test")
+	}
+	if err := os.MkdirAll(g.folder+"/family/inside", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(g.folder+"/family and friends", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addLocal("/family"); !errors.Is(err, source.ErrConflict) {
+		t.Errorf("a folder of a disk that is there already = %v", err)
+	}
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	family, err := addLocal("/family")
+	if err != nil || !family.Created {
+		t.Fatalf("a folder of this server = %+v, %v", family, err)
+	}
+	if beside, err := addLocal("/family and friends"); err != nil || !beside.Created || beside.Binding.ID == family.Binding.ID {
+		t.Errorf("the folder beside it = %+v, %v", beside, err)
+	}
+	if again, err := addLocal("/family"); err != nil || again.Created || again.Binding.ID != family.Binding.ID {
+		t.Errorf("the same folder again = %+v, %v", again, err)
+	}
+	for _, folder := range []string{"/family/inside", "/"} {
+		if _, err := addLocal(folder); !errors.Is(err, source.ErrConflict) {
+			t.Errorf("%s, which overlaps = %v", folder, err)
+		}
+	}
+
 	// Whoever may not add folders of the server does not find out which exist.
 	if err := os.Mkdir(g.folder+"/exists", 0o700); err != nil {
 		t.Fatal(err)
