@@ -186,7 +186,7 @@ func (repository *Repository) FinishChange(ctx context.Context) (finished bool, 
 		if waiting, err := librariesToAllow(ctx, transaction, next, permissions); err != nil || waiting != 0 {
 			return err
 		}
-		uploads, sources := permissions.lists()
+		uploads, sources := permissions.Lists()
 		// A photo without a preview cannot be sent. If the present model finds it,
 		// the change waits until it has one again.
 		const comes = `(` + hasPicture + ` OR NOT ` + previews.FailedSQL + ` AND EXISTS (

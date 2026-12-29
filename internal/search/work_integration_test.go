@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -215,7 +216,7 @@ func TestAnExternalModelGetsOnlyWhatWasAllowed(t *testing.T) {
 	allow := func(actor Actor, uploaded bool, sources ...string) error {
 		return f.repository.Allow(t.Context(), actor, f.LibraryID, f.space.ID, uploaded, append([]string{}, sources...))
 	}
-	approvals := func(viewer string) []Approval {
+	approvals := func(viewer string) []consents.Approval {
 		t.Helper()
 		status, err := f.repository.Library(t.Context(), viewer, f.LibraryID)
 		if err != nil || len(status.Models) != 1 || !status.Models[0].External {
@@ -249,7 +250,7 @@ func TestAnExternalModelGetsOnlyWhatWasAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.missing(t, f.space, 0, 1)
-	want := []Approval{{Allowed: true, Yours: true}, {SourceID: f.nextcloud.SourceGrantID, Allowed: true, Yours: true}, {SourceID: f.localFolder(t), Allowed: true}}
+	want := []consents.Approval{{Allowed: true, Yours: true}, {SourceID: f.nextcloud.SourceGrantID, Allowed: true, Yours: true}, {SourceID: f.localFolder(t), Allowed: true}}
 	if got := approvals(manager.UserID); !slices.Equal(got, want) {
 		t.Fatalf("approvals = %+v, want %+v", got, want)
 	}

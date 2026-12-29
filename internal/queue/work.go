@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 const (
@@ -35,7 +36,9 @@ const (
 // Reasons of the queue itself why it is over with a photo. Others are the words of a
 // model.
 const (
-	NoAccess  = "no_access"
+	NoAccess = "no_access"
+	// LeftOut is for a photo in a folder that AI is not to describe.
+	LeftOut   = "left_out"
 	NoPicture = "no_picture"
 	NoAnswer  = "no_answer"
 	// Elsewhere is for a photo that is done because another entry or a person has
@@ -236,7 +239,11 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 	if err != nil {
 		return nil, "", err
 	}
-	var gone, done, broken, later []string
+	leftOut, err := source.LeftOut(ctx, transaction, source.ProcessingVisualAnalysis, waiting)
+	if err != nil {
+		return nil, "", err
+	}
+	var gone, excluded, done, broken, later []string
 	for _, id := range waiting {
 		index := slices.IndexFunc(photos, func(photo photolist.Photo) bool { return photo.ID == id })
 		allowed := slices.ContainsFunc(seen, func(photo photolist.Seen) bool {
@@ -252,6 +259,8 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 			picture = photo.Previews.Large
 		}
 		switch {
+		case leftOut[id]:
+			excluded = append(excluded, id)
 		case len(lacks[id]) == 0:
 			done = append(done, id)
 		case picture == nil && photo.Previews.Failed:
@@ -266,7 +275,7 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 	for _, end := range []struct {
 		photos        []string
 		state, reason string
-	}{{gone, "skipped", NoAccess}, {done, "done", Elsewhere}, {broken, "failed", NoPicture}} {
+	}{{gone, "skipped", NoAccess}, {excluded, "skipped", LeftOut}, {done, "done", Elsewhere}, {broken, "failed", NoPicture}} {
 		if err := finish(ctx, transaction, entry.ID, end.photos, end.state, end.reason); err != nil {
 			return nil, "", err
 		}

@@ -85,9 +85,9 @@ func searchedLibraries(ctx context.Context, database querier, space Space, userI
 		  ON membership.library_id = setting.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
 		JOIN carlina.users AS actor ON actor.user_id = membership.user_id AND actor.state = 'active'
 		WHERE setting.enabled AND (NOT $2 OR EXISTS (
-			SELECT FROM carlina.search_approvals AS approval
-			WHERE approval.library_id = setting.library_id AND approval.space_id = $3::uuid AND approval.provider_config_digest = $4))`,
-		userID, space.External, space.ID, space.ProviderConfigDigest)
+			SELECT FROM carlina.consents AS consent
+			WHERE consent.library_id = setting.library_id AND consent.provider_id = $3::uuid AND consent.provider_config_digest = $4))`,
+		userID, space.External, space.ProviderID, space.ProviderConfigDigest)
 	if err != nil {
 		return nil, fmt.Errorf("list libraries to search: %w", err)
 	}

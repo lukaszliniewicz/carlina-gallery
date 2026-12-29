@@ -211,7 +211,8 @@ type queueWriter struct {
 	Provider string   `json:"provider"`
 	Name     string   `json:"name"`
 	Models   []string `json:"models"`
-	// Allowed says for each library whether the provider may have photos of it.
+	// Allowed says for each library whether the provider may have photos of it, all of
+	// them or some.
 	Allowed map[string]bool `json:"allowed"`
 }
 
@@ -220,12 +221,15 @@ func writersFor(ctx context.Context, dependencies Dependencies, person describer
 	if err != nil {
 		return nil, err
 	}
+	allowed, err := dependencies.Consents.MayDescribe(ctx, keysOf(describers), person.libraries)
+	if err != nil {
+		return nil, err
+	}
 	writers := make([]queueWriter, len(describers))
 	for index, provider := range describers {
 		writers[index] = queueWriter{provider.Key, provider.DisplayName, provider.Models, map[string]bool{}}
 		for _, library := range person.libraries {
-			// Nobody can allow it yet.
-			writers[index].Allowed[library] = false
+			writers[index].Allowed[library] = slices.Contains(allowed[provider.Key], library)
 		}
 	}
 	return writers, nil

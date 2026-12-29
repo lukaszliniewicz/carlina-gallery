@@ -77,7 +77,7 @@ func askQueue(t *testing.T, stub *stubQueue, person *stubIdentityService, method
 	t.Helper()
 	handler := New(Dependencies{
 		Config:   config.Config{Environment: "test", WebDirectory: t.TempDir()},
-		Identity: person, Photos: &stubPhotoLists{}, Queue: stub, AISettings: &stubAISettings{},
+		Identity: person, Photos: &stubPhotoLists{}, Queue: stub, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return authTestNow },
 	})
 	response := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestTheQueueDoesWhatThePageAsks(t *testing.T) {
 	)
 	programs, provider := fmt.Sprintf(order, `"programs"`), fmt.Sprintf(order, `{"provider":"far","model":"flash"}`)
 	for _, test := range []struct{ method, address, body, want, answer string }{
-		{"GET", "", "", "entries", `{"entries":[],"writers":[{"provider":"far","name":"Example","models":["flash"],"allowed":{"l":false}}]}`},
+		{"GET", "", "", "entries", `{"entries":[],"writers":[{"provider":"far","name":"Example","models":["flash"],"allowed":{"l":true}}]}`},
 		{"GET", "/tags", "", "", `{"tags":[]}`},
 		{"GET", "/1/photos?state=done&after=x", "", "results 1 done x", `{"photos":[],"next":"more"}`},
 		{"POST", "", "{" + programs + "}", "forecast Hel", `{"photos":300,"finished":40,"samples":[]}`},
