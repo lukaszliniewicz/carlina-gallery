@@ -37,11 +37,10 @@
   const fitting = $derived((answer?.suggestions ?? []).filter(({ kind, label }) => answer?.text === wanted || (kind !== 'meaning' && folded(label).includes(folded(wanted)))));
   const choices = $derived<Choice[]>([
     ...(wanted ? [{ key: 'words', icon: 'search', label: t.search.words(wanted), go: more(['words', wanted]) } satisfies Choice] : []),
-    ...fitting.flatMap((suggestion): Choice[] => {
-      const { kind, label, photos, condition } = suggestion;
+    ...fitting.flatMap(({ kind, label, photos, condition }): Choice[] => {
       if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
+      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: more(found) }] : [];
     }),
     ...libraries.filter(({ library_name }) => (wanted ? folded(library_name).includes(folded(wanted)) : !present.length))
       .map(({ library_id, library_name }): Choice => ({ key: `library ${library_id}`, icon: icons.library, label: t.search.allIn(library_name), go: more(['library', library_id]) })),
@@ -58,7 +57,9 @@
     const under = new AbortController();
     const soon = setTimeout(async () => {
       try {
-        answer = { text: words, suggestions: await suggestions(words, { selection }, under.signal) };
+        const found = await suggestions(words, { selection }, under.signal);
+        found.forEach(remember);
+        answer = { text: words, suggestions: found };
       } catch {
         if (!under.signal.aborted) answer = undefined;
       }

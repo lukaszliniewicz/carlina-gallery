@@ -62,7 +62,12 @@ describe('page with photos', () => {
     fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'POST /api/v1/previews/requests': { photos: [] } });
     render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
     expect(await screen.findByText(/^1,204 photos are not ready for this kind of search yet/)).toBeTruthy();
-    expect(screen.getAllByRole('link', { name: /^Photo/ })).toHaveLength(3);
+    const links = screen.getAllByRole('link', { name: /^Photo/ });
+    expect(links).toHaveLength(3);
+    // They are not in the order of days, so no key can be for one.
+    links[0].focus();
+    await userEvent.keyboard('{Shift>}X{/Shift}');
+    expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
   it('leads from an empty gallery to the folders', async () => {
