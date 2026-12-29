@@ -115,6 +115,11 @@ func TestSuggestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	viewer := gallery.AddMember(t, "viewer", "viewer")
+	// A library begins with some tags that no photo has yet. "Animals" is one of them.
+	var group string
+	if err := pool.QueryRow(t.Context(), `SELECT label FROM carlina.active_tags WHERE library_id = $1::uuid AND facet = 'subject' AND ancestors = '{}'`, gallery.LibraryID).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, test := range []struct{ userID, text, kind, within, want string }{
 		{gallery.UserID, "sea", "", "", "tag Sea 3, album Search 1, album Seaside 1, tag Black Sea 2"},
@@ -141,6 +146,10 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "zoom", "", "", "album Zoom 2"},
 		{viewer, "", "album", "", "album Seaside 1, album Zoom 2"},
 		{viewer, "seagull", "", "", ""},
+		{viewer, "seagull", "tag", "", ""},
+		{viewer, "animals", "", "", ""},
+		{viewer, "animals", "tag", "", "tag Animals 0"},
+		{viewer, group, "tag", "", ""},
 		{viewer, "%", "", "", ""},
 		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},
 		{viewer, "", "tag", `{"camera":"Canon EOS 5D"}`, "tag Black Sea 1"},
@@ -188,6 +197,16 @@ func TestSuggestions(t *testing.T) {
 }
 
 // Most sources have a folder for the year.
+func TestAWinterBeginsInTheYearBefore(t *testing.T) {
+	pool, gallery := openGallery(t)
+	photo := gallery.AddPhoto(t, testsupport.Original{Name: "snow.jpg"})
+	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions SET captured_local = '2024-01-15 12:00' WHERE revision_id = $1::uuid`, photo.RevisionID)
+	testsupport.Relist(t, pool, photo.AssetID)
+	if got := suggested(t, pool, gallery.UserID, "winter", "", ""); got != "date Winter 2023/24 1" {
+		t.Errorf("winter: %s", got)
+	}
+}
+
 func TestFoldersOfTheSameNameSayWhereTheyAre(t *testing.T) {
 	library := testlibrary.New(t, 3000)
 	same := 0

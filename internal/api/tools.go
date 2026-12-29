@@ -168,6 +168,7 @@ func lookUp(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 				Label     string
 				Condition selection
 				Photos    int
+				Unused    bool
 			}
 		}
 		query := url.Values{"kind": {input.Kind}, "text": {input.Text}}
@@ -175,7 +176,9 @@ func lookUp(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 		for _, found := range answer.Suggestions {
-			things = append(things, thing{found.Label, found.Photos, found.Condition})
+			if !found.Unused { // Without a number, it would look like one with very many photos.
+				things = append(things, thing{found.Label, found.Photos, found.Condition})
+			}
 		}
 	}
 	shown := min(len(things), maximumThings)
