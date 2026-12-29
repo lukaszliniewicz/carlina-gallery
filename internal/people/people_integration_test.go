@@ -486,6 +486,57 @@ func TestAFaceArrivesWhileSomebodyMovesIt(t *testing.T) {
 	}
 }
 
+// Two processes look at the same time for jobs that have failed long ago. The first one
+// calls the job again, and it fails once more before the second one gets to it.
+func TestAJobThatHasJustFailedRests(t *testing.T) {
+	g := newGallery(t)
+	g.photo(t, seen{name: "a1"})
+	const fail = `UPDATE carlina.jobs SET state = 'dead', finished_at = statement_timestamp() - $1::interval, failure_count = 5 WHERE kind = 'media.people'`
+	testsupport.Exec(t, g.pool, fail, "11 minutes")
+
+	first, err := g.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(t.Context()) //nolint:errcheck
+	if err := Resume(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		second <- pgx.BeginFunc(t.Context(), g.pool, func(tx pgx.Tx) error { return Resume(t.Context(), tx) })
+	}()
+	for waiting := false; !waiting && len(second) == 0; time.Sleep(10 * time.Millisecond) {
+		if err := g.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state := queryIn(t, first, `SELECT state || ' ' || failure_count FROM carlina.jobs WHERE kind = 'media.people'`); state != "queued 0" {
+		t.Errorf("the job is %s after the first call", state)
+	}
+	if _, err := first.Exec(t.Context(), fail, "0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if state := g.text(t, `SELECT state || ' ' || failure_count FROM carlina.jobs WHERE kind = 'media.people'`); state != "dead 5" {
+		t.Errorf("the job is %s, and has not rested", state)
+	}
+}
+
+func queryIn(t *testing.T, tx pgx.Tx, query string) (text string) {
+	t.Helper()
+	if err := tx.QueryRow(t.Context(), query).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
 func TestAnotherModelComparesTheSamePeople(t *testing.T) {
 	g := newGallery(t)
 	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 10}, seen{name: "a3", degrees: 20}, seen{name: "b1", looks: 1})
