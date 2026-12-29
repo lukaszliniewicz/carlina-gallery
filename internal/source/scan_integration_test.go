@@ -1183,6 +1183,38 @@ func TestAFolderThatIsConnectedAgainWithRules(t *testing.T) {
 	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a"})
 }
 
+// Whoever only adds photos can leave folders out while they add one of their own, and add
+// it again later. What is in the library after that is for others to say.
+func TestAContributorAddsAFolderWithRules(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.save(t, "cloud:camera/b.jpg", "b", 0)
+	g.work(t)
+	g.exec(t, `UPDATE carlina.library_memberships SET role = 'contributor' WHERE library_id = $1::uuid AND user_id = $2::uuid`, g.library, g.session.User.ID)
+	without := source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: "sensitive",
+		Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/camera"}}}
+	for _, test := range []struct {
+		selection *source.SelectionDefinition
+		want      map[string]string
+	}{
+		{&without, map[string]string{"cloud:a.jpg": "a"}},
+		{nil, map[string]string{"cloud:a.jpg": "a", "cloud:camera/b.jpg": "b"}},
+	} {
+		if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+			ConnectorAccountID: g.account, LibraryID: g.library, RootPath: cloudFolder, Selection: test.selection}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		g.work(t)
+		g.wantPhotos(t, test.want)
+	}
+	if _, err := g.sources.CreateSelectionPolicy(t.Context(), g.session, g.nextcloud, source.CreateSelectionPolicyInput{Definition: without}, "test"); !errors.Is(err, source.ErrForbidden) {
+		t.Errorf("a contributor chooses other folders later: %v", err)
+	}
+}
+
 // Somebody else can use a Nextcloud account after it was disconnected. Until then it
 // is taken, and what the one had stays theirs.
 func TestANextcloudAccountForTheNextPerson(t *testing.T) {

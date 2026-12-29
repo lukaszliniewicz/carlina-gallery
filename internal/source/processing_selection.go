@@ -48,6 +48,10 @@ func (coordinator *Coordinator) GetProcessingSelection(ctx context.Context, sess
 // lockProcessingSelection retains the existing selection authorization and
 // fences its mutable actor/connector witnesses after locking the binding first.
 func (repository *Repository) lockProcessingSelection(ctx context.Context, tx pgx.Tx, session identity.Session, bindingID string) (selectionAuthorization, error) {
+	return repository.lockSelectionFor(ctx, tx, session, bindingID, false)
+}
+
+func (repository *Repository) lockSelectionFor(ctx context.Context, tx pgx.Tx, session identity.Session, bindingID string, adding bool) (selectionAuthorization, error) {
 	var locked, libraryID, grantID, kind string
 	err := tx.QueryRow(ctx, `SELECT source_binding_id::text,library_id::text,COALESCE(nextcloud_source_grant_id::text,''),kind
 		FROM carlina.source_bindings WHERE source_binding_id=$1::uuid FOR UPDATE`, bindingID).Scan(&locked, &libraryID, &grantID, &kind)
@@ -85,7 +89,7 @@ func (repository *Repository) lockProcessingSelection(ctx context.Context, tx pg
 			return selectionAuthorization{}, fmt.Errorf("lock processing selection connector: %w", err)
 		}
 	}
-	return repository.authorizeSelection(ctx, tx, session, bindingID, true)
+	return repository.authorizeSelectionFor(ctx, tx, session, bindingID, true, adding)
 }
 
 func (coordinator *Coordinator) CreateProcessingSelectionPolicy(ctx context.Context, session identity.Session, bindingID string, purpose ProcessingPurpose, input CreateSelectionPolicyInput, requestID string) (CreateSelectionPolicyResult, error) {

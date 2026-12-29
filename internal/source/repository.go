@@ -785,6 +785,14 @@ type selectionAuthorization struct {
 func (repository *Repository) authorizeSelection(ctx context.Context, transaction pgx.Tx,
 	session identity.Session, grantID string, lock bool,
 ) (selectionAuthorization, error) {
+	return repository.authorizeSelectionFor(ctx, transaction, session, grantID, lock, false)
+}
+
+// authorizeSelectionFor also lets somebody through who only adds photos, if adding says
+// that the choice is a part of adding a folder of their own Nextcloud account.
+func (repository *Repository) authorizeSelectionFor(ctx context.Context, transaction pgx.Tx,
+	session identity.Session, grantID string, lock, adding bool,
+) (selectionAuthorization, error) {
 	if !uuidPattern.MatchString(grantID) {
 		return selectionAuthorization{}, ErrInvalidInput
 	}
@@ -838,7 +846,8 @@ func (repository *Repository) authorizeSelection(ctx context.Context, transactio
 	if err != nil {
 		return selectionAuthorization{}, fmt.Errorf("authorize source selection: %w", err)
 	}
-	if role != identity.MembershipRoleOwner && role != identity.MembershipRoleManager {
+	if role != identity.MembershipRoleOwner && role != identity.MembershipRoleManager &&
+		!(adding && authorization.Kind == "nextcloud_dav" && roleMayContribute(role)) {
 		return selectionAuthorization{}, ErrForbidden
 	}
 	if lock && authorization.Kind == "nextcloud_dav" {
@@ -1034,7 +1043,7 @@ func (repository *Repository) selectFromNew(ctx context.Context, transaction pgx
 	if requestID, err = normalizeSelectionRequestID(requestID); err != nil {
 		return err
 	}
-	authorization, err := repository.lockProcessingSelection(ctx, transaction, session, sourceID)
+	authorization, err := repository.lockSelectionFor(ctx, transaction, session, sourceID, true)
 	if err != nil {
 		return err
 	}
