@@ -370,6 +370,9 @@ func (found *fileInTrash) Delete() error {
 	if err != nil {
 		return err
 	}
+	// Some network drives do not delete a file that is open. It is closed before the last
+	// look, so that nothing comes between that and the deletion.
+	_ = found.file.Close()
 	now, err := statLocal(found.parent, path.Base(filePath))
 	if errors.Is(err, ErrNotFound) {
 		return nil
@@ -380,15 +383,13 @@ func (found *fileInTrash) Delete() error {
 	if now.Ino != read.Ino || now.Ctime != found.file.changedAt || found.folder.entry(filePath, now).ETag != found.file.entry.ETag {
 		return ErrChanged
 	}
-	// Some network drives do not delete a file that is open.
-	_ = found.file.Close()
 	if err := unix.Unlinkat(found.parent, path.Base(filePath), 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
 	}
 	found.deleted = true
-	if err := syncFolder(found.parent); err != nil {
-		return err
-	}
+	// The file is gone, also if the disk has a problem with writing that down. Whoever
+	// tried again would find no file, so an error here would only say that it is there.
+	_ = syncFolder(found.parent)
 	found.folder.tidyTrash(filePath)
 	return nil
 }
