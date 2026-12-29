@@ -70,13 +70,12 @@ const (
 		)))`
 
 	importColumns = `import.materialization_id::text, import.asset_id::text, import.state, COALESCE(import.revision_id::text, ''),
-		COALESCE(import.inspection_job_id::text, ''),
-		COALESCE((SELECT job.state FROM carlina.jobs AS job WHERE job.job_id = import.inspection_job_id), '')`
+		COALESCE(import.inspection_job_id::text, '')`
 )
 
 func (materialization *Materialization) columns() []any {
 	return []any{&materialization.ID, &materialization.AssetID, &materialization.State, &materialization.RevisionID,
-		&materialization.InspectionJobID, &materialization.InspectionState}
+		&materialization.InspectionJobID}
 }
 
 // TopUpImports gives every source that has photos to import some work, the

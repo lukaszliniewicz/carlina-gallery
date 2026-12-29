@@ -16,6 +16,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
@@ -32,6 +33,8 @@ type uploading struct {
 	written func(part string) error
 	// named comes after that, and recorded instead of the record of the photo.
 	named, recorded func() error
+	// known comes when the gallery has the photo and before the upload knows it.
+	known func()
 }
 
 type noStore struct{}
@@ -78,7 +81,11 @@ func (g *uploading) RecordFolderUpload(ctx context.Context, session identity.Ses
 			return source.UploadReconcileResult{}, err
 		}
 	}
-	return g.FolderUploads.RecordFolderUpload(ctx, session, target, etag, requestID)
+	result, err := g.FolderUploads.RecordFolderUpload(ctx, session, target, etag, requestID)
+	if err == nil && g.known != nil {
+		g.known()
+	}
+	return result, err
 }
 
 func (g *uploading) request(folder, name, key, content string) upload.CreateRequest {
@@ -172,6 +179,39 @@ func TestUploadsIntoAFolder(t *testing.T) {
 	g.wantFiles(files)
 	g.work(t)
 	g.wantPhotos(t, files)
+}
+
+// A scan and the imports can be faster than an upload that is just coming to its end. It
+// says all the same what has become of the photo.
+func TestAPhotoThatIsReadyBeforeItsUpload(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	work := func() { g.work(t) }
+	for name, set := range map[string]func(){
+		"found.jpg":    func() { g.recorded = func() error { work(); return nil } },
+		"imported.jpg": func() { g.known = work },
+	} {
+		for prefix, want := range map[string]string{"": upload.StateReady, "broken-": upload.StateFailed} {
+			g.inspect = func(string) error {
+				if prefix != "" {
+					return &media.InspectionError{Code: "media.decode_failed"}
+				}
+				return nil
+			}
+			set()
+			status, err := g.upload("/", prefix+name, prefix+name, prefix+name)
+			g.recorded, g.known = nil, nil
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A photo that could not be read before the upload was recorded is tried again.
+			g.work(t)
+			if status, err = g.uploads.Get(t.Context(), g.person, status.UploadID); err != nil || status.State != want {
+				t.Errorf("%s: the upload is %+v, %v, want it to be %s", prefix+name, status, err, want)
+			}
+		}
+	}
 }
 
 // Whatever moment an upload stops at and a scan comes by, there is one file and one
