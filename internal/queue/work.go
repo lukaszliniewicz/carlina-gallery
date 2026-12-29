@@ -358,7 +358,8 @@ func checkClaim(claim string) error {
 
 // Keep lets a worker keep the photos of a claim that it has not finished for so many
 // minutes from now. With none, it gives them back, which counts against nobody. The
-// answer is how many photos these are.
+// answer is how many photos these are. One that the person may not describe any more goes
+// back, so that nobody else has to wait for it.
 func (service *Service) Keep(ctx context.Context, worker Worker, claim string, minutes int) (photos int, err error) {
 	if minutes < 0 || minutes > maximumMinutes {
 		return 0, photolist.InputError(fmt.Sprintf("a claim lasts at most %d minutes", maximumMinutes))
@@ -366,26 +367,45 @@ func (service *Service) Keep(ctx context.Context, worker Worker, claim string, m
 	if err := checkClaim(claim); err != nil {
 		return 0, err
 	}
-	err = pgx.BeginFunc(ctx, service.pool, func(transaction pgx.Tx) error {
-		if err := worker.signedIn(ctx, transaction); err != nil {
+	return database.Retry(ctx, func() (photos int, err error) {
+		err = pgx.BeginFunc(ctx, service.pool, func(transaction pgx.Tx) error {
+			photos, err = keep(ctx, transaction, worker, claim, minutes)
 			return err
-		}
-		// A photo whose time is over can be kept if nobody else has it yet.
-		changed, err := transaction.Exec(ctx, `
-			UPDATE carlina.queue_photos AS photo SET not_before = now(),
-				state = CASE WHEN $3 > 0 THEN 'claimed' ELSE 'waiting' END,
-				claim_id = CASE WHEN $3 > 0 THEN claim_id END,
-				claimed_until = now() + $3 * interval '1 minute'
-			FROM carlina.queue_entries AS entry
-			WHERE photo.claim_id = $1::uuid AND photo.state IN ('claimed', 'waiting')
-			  AND entry.entry_id = photo.entry_id AND entry.user_id = $2::uuid`, claim, worker.UserID, minutes)
-		if err != nil {
-			return fmt.Errorf("keep photos of the queue: %w", err)
-		}
-		photos = int(changed.RowsAffected())
-		return nil
+		})
+		return photos, err
 	})
-	return photos, err
+}
+
+func keep(ctx context.Context, transaction pgx.Tx, worker Worker, claim string, minutes int) (photos int, err error) {
+	rows, _ := transaction.Query(ctx, `
+		SELECT photo.asset_id::text FROM carlina.queue_photos AS photo JOIN carlina.queue_entries AS entry USING (entry_id)
+		WHERE photo.claim_id = $1::uuid AND photo.state IN ('claimed', 'waiting') AND entry.user_id = $2::uuid`, claim, worker.UserID)
+	claimed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("find the photos of a claim: %w", err)
+	}
+	if len(claimed) == 0 {
+		return 0, worker.signedIn(ctx, transaction)
+	}
+	// Everybody locks photos before the queue.
+	allowed, err := photochanges.Lock(ctx, transaction, worker.Actor, worker.Provider != "", claimed)
+	if err != nil {
+		return 0, err
+	}
+	// A photo whose time is over can be kept if the entry has not given it to somebody else.
+	if err := transaction.QueryRow(ctx, `
+		WITH changed AS (
+			UPDATE carlina.queue_photos SET not_before = now(),
+				state = CASE WHEN $2 > 0 AND asset_id = ANY($4::uuid[]) THEN 'claimed' ELSE 'waiting' END,
+				claim_id = CASE WHEN $2 > 0 AND asset_id = ANY($4::uuid[]) THEN claim_id END,
+				claimed_until = now() + $2 * interval '1 minute'
+			WHERE claim_id = $1::uuid AND state IN ('claimed', 'waiting') AND asset_id = ANY($3::uuid[])
+			RETURNING asset_id
+		)
+		SELECT count(*) FROM changed WHERE asset_id = ANY($4::uuid[])`, claim, minutes, claimed, idsOf(allowed)).Scan(&photos); err != nil {
+		return 0, fmt.Errorf("keep photos of the queue: %w", err)
+	}
+	return photos, nil
 }
 
 // GiveBack returns photos of a claim to the queue, where they wait for some minutes.
@@ -460,8 +480,9 @@ type Outcome struct {
 }
 
 // HandIn stores what a model has seen, for programs and for the gallery itself. Each
-// photo has a transaction of its own. An answer can come twice, and late if nobody
-// else has taken the photo in the meantime.
+// photo has a transaction of its own. An answer can come twice, and late if the entry has
+// not given the photo to somebody else in the meantime. If another entry has it by now,
+// the answer that is there counts, and not the one that may never come.
 func (service *Service) HandIn(ctx context.Context, worker Worker, claim string, answers []Answer) ([]Outcome, error) {
 	if len(answers) > MaximumPhotos {
 		return nil, photolist.InputError(fmt.Sprintf("a claim has at most %d photos", MaximumPhotos))
