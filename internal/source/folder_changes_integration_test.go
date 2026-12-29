@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -933,4 +934,32 @@ func TestWhoSeesWhichFolders(t *testing.T) {
 	want("somebody who looks", viewer, photolist.FolderRights{}, false, "in")
 	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
 	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, false, "in")
+}
+
+// A photo that cannot be fetched is tried again after its folder has moved, and then given
+// up as before.
+func TestAPhotoFailsAgainInItsNewFolder(t *testing.T) {
+	g := newChanging(t)
+	g.source = g.nextcloud
+	g.fill(map[string]string{"in/bad.jpg": "bad", "in/good.jpg": "good"})
+	tries := 0
+	g.cloud.Fault = func(request, path string) error {
+		if request == "open" && strings.HasSuffix(path, "/bad.jpg") {
+			tries++
+			return nextcloud.ErrDAVForbidden
+		}
+		return nil
+	}
+	g.work(t)
+	g.wantFailures(t, map[string]string{"bad.jpg": "not_permitted"})
+	g.made(g.changeFolder(g.at("in"), "out", ""))
+	g.scan(t)
+	for range 3 {
+		g.later(t)
+		g.fetch(t)
+	}
+	g.wantFailures(t, map[string]string{"bad.jpg": "not_permitted"})
+	if tries != 2 {
+		t.Errorf("the gallery has asked for the photo %d times, want 2", tries)
+	}
 }

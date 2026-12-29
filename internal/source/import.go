@@ -359,8 +359,7 @@ func (repository *Repository) endImport(ctx context.Context, lease jobs.Lease, e
 				SET failed_etag = $4, failure = $2, failed_at = clock_timestamp()
 				WHERE source_object_id = $1::uuid AND version = $3 AND COALESCE(etag, '') = $4
 				  -- The gallery itself can have moved the file while the import looked for it.
-				  AND NOT carlina.is_moving(source_binding_id, path, (
-					SELECT created_at FROM carlina.source_materializations WHERE materialization_job_id = $7::uuid))
+				  AND NOT carlina.is_moving(source_binding_id, path, (SELECT created_at FROM carlina.jobs WHERE job_id = $7::uuid))
 				RETURNING folder_id
 			), folder AS (
 				UPDATE carlina.source_folders AS folder SET listed_etag = `+sourcemutation.LookAgainSQL+`
