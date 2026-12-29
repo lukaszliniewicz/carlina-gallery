@@ -267,6 +267,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		inspector,
 		workers.MediaOptions{
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
+			Logger:                newLogger(cfg.LogFormat, stderr),
 			MaximumConcurrentJobs: parallelImageJobs,
 			Previews:              previews.New(pool, jobRepository), PreviewRenderer: renderer,
 			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,

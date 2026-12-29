@@ -446,7 +446,9 @@ func validateStoredDeepZoomPyramid(state deepZoomPyramidState, preparation deepZ
 		state.SourceBlobID != preparation.SourceBlobID || state.SourceSHA256 != preparation.SourceSHA256 ||
 		state.Width != plan.Width || state.Height != plan.Height || state.MaximumScale != plan.MaximumScale ||
 		state.TileCount != len(plan.Tiles) ||
-		(state.StoredTileCount != state.TileCount && !(state.EvictionState == "completed" && state.StoredTileCount == 0)) ||
+		// Clearing deletes the tiles that were made. Those still to do stay behind,
+		// and do not matter: a cleared pyramid is made again from the start.
+		(state.EvictionState == "" && state.StoredTileCount != state.TileCount) ||
 		state.MemoryMiB != memoryMiB ||
 		state.Generation < 1 || state.TileCount < 1 || state.TileCount > maximumDeepZoomTiles {
 		return ErrConfigurationConflict

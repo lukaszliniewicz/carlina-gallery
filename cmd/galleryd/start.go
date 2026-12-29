@@ -52,7 +52,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if cfg.DatabaseURL == "" || cfg.CredentialKeyFile == "" {
 		return errors.New("start needs CARLINA_DATABASE_URL and CARLINA_CREDENTIAL_KEY_FILE")
 	}
-	logger := newLogger(cfg.LogFormat)
+	logger := newLogger(cfg.LogFormat, os.Stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

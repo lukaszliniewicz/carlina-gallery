@@ -167,6 +167,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
 		}
 		code, message, retryable := media.ClassifyRenderError(beginErr)
+		summary.cause = media.Cause(beginErr)
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{Code: code, Message: message, Retryable: retryable}, summary)
 	}
 	if !validDeepZoomWorkerPyramid(pyramid, plan) {

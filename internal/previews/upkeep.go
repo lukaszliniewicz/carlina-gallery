@@ -20,8 +20,11 @@ const (
 	// leaves out those whose source is withdrawn. Checking that for a whole
 	// library would take seconds, every time the page refreshes its number.
 	permissionCheckLimit = 5000
-	// cleanUpBatch is how many files or jobs one transaction removes.
+	// cleanUpBatch is how many files one transaction removes, and jobBatch how many
+	// jobs. To find the last jobs takes a second in a large library, so there are few
+	// searches.
 	cleanUpBatch = 100
+	jobBatch     = 1000
 )
 
 // incomplete selects active photos that lack a picture they should have. $1 is
@@ -178,7 +181,7 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Ac
 }
 
 // CleanUp removes files that nothing refers to any more once they are due, and
-// finished jobs after a day. deleteFile returns no error for a file that is
+// finished jobs of every kind after a week. deleteFile returns no error for a file that is
 // already gone. Files that cannot be deleted stay on the list for another hour.
 //
 // It stops at the end of its time and reports whether it was done by then. After
@@ -194,9 +197,9 @@ func (repository *Repository) CleanUp(
 		}
 		postponed += failed
 	}
-	for deleted := cleanUpBatch; deleted == cleanUpBatch && time.Now().Before(end); {
-		if deleted, err = repository.deleteJobs(ctx); err != nil {
-			return false, fmt.Errorf("delete finished preview jobs: %w", err)
+	for deleted := jobBatch; deleted == jobBatch && time.Now().Before(end); {
+		if deleted, err = repository.jobs.DeleteFinished(ctx, JobKind, jobBatch); err != nil {
+			return false, err
 		}
 	}
 	complete = time.Now().Before(end)
@@ -242,19 +245,4 @@ func (repository *Repository) deleteFiles(
 		return nil
 	})
 	return seen, failed, err
-}
-
-// deleteJobs leaves a failed job in place as long as its photo exists, because
-// it is the record of the failure.
-func (repository *Repository) deleteJobs(ctx context.Context) (int, error) {
-	deleted, err := repository.pool.Exec(ctx, `
-		DELETE FROM carlina.jobs WHERE job_id IN (
-			SELECT job.job_id FROM carlina.jobs AS job
-			WHERE job.kind = '`+JobKind+`' AND job.updated_at < now() - interval '1 day'
-			  AND (job.state IN ('succeeded', 'cancelled') OR (job.state = 'dead' AND job.idempotency_key IS NULL))
-			  AND NOT EXISTS (SELECT FROM carlina.source_input_holds AS hold WHERE hold.job_id = job.job_id)
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED
-		)`, cleanUpBatch)
-	return int(deleted.RowsAffected()), err
 }

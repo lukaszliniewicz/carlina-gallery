@@ -293,16 +293,16 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 	}
 	versionOutput, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand, "--version")
 	if err != nil {
-		return nil, classifyDeepZoomCommandFailure(ctx, err)
+		return nil, classifyDeepZoomCommandFailure(ctx, err, versionOutput)
 	}
 	encoderVersion, err := normalizeEncoderVersion(string(versionOutput))
 	if err != nil {
 		return nil, deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool reported an invalid version", true)
 	}
 	orientedPath := filepath.Join(directory, "oriented.v")
-	if _, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
+	if output, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
 		"autorot", sourceLoadSpec(inputPath, descriptor.Raw), orientedPath); err != nil {
-		return nil, classifyDeepZoomCommandFailure(ctx, err)
+		return nil, classifyDeepZoomCommandFailure(ctx, err, output)
 	}
 	profilePath := filepath.Join(directory, "srgb.icc")
 	if err := writePrivateFile(profilePath, renderer.profile); err != nil {
@@ -312,16 +312,16 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 	// previews do. A plain colourspace conversion ignores it, and photos from
 	// phones with a wide gamut turn pale when zoomed.
 	normalizedPath := filepath.Join(directory, "normalized-srgb.v")
-	if _, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
+	if output, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
 		"thumbnail", orientedPath, normalizedPath, strconv.Itoa(plan.Width), "--height", strconv.Itoa(plan.Height),
 		"--size", "down", "--output-profile", profilePath); err != nil {
-		return nil, classifyDeepZoomCommandFailure(ctx, err)
+		return nil, classifyDeepZoomCommandFailure(ctx, err, output)
 	}
 	pyramidDirectory := filepath.Join(directory, "pyramid")
 	// Transparent parts become white, as in the previews.
 	dzContext, cancelDZSave := context.WithCancel(ctx)
 	monitor := startDeepZoomOutputMonitor(pyramidDirectory, DeepZoomMaximumPyramidOutputBytes, cancelDZSave)
-	_, dzErr := renderer.deepZoomRunner.RunDeepZoom(dzContext, directory, renderer.options.VIPSCommand,
+	dzOutput, dzErr := renderer.deepZoomRunner.RunDeepZoom(dzContext, directory, renderer.options.VIPSCommand,
 		"dzsave", normalizedPath, pyramidDirectory,
 		"--layout", "iiif3", "--tile-size", strconv.Itoa(DeepZoomTileSize),
 		"--overlap", strconv.Itoa(DeepZoomTileOverlap), "--depth", "onetile",
@@ -332,7 +332,7 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 		return nil, deepZoomFailure("media.deep_zoom_output", "media deep-zoom pyramid exceeds the output budget", false)
 	}
 	if dzErr != nil {
-		return nil, classifyDeepZoomCommandFailure(ctx, dzErr)
+		return nil, classifyDeepZoomCommandFailure(ctx, dzErr, dzOutput)
 	}
 	files, err := validateDeepZoomPyramidTree(pyramidDirectory, plan, tiles, renderer.options.MaximumOutputBytes, DeepZoomMaximumPyramidOutputBytes)
 	if err != nil {
@@ -790,15 +790,15 @@ func nextJPEGMarker(reader io.Reader) (byte, error) {
 	}
 }
 
-func classifyDeepZoomCommandFailure(ctx context.Context, err error) error {
+func classifyDeepZoomCommandFailure(ctx context.Context, err error, output []byte) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	var executableError *exec.Error
 	if errors.As(err, &executableError) {
-		return deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true)
+		return withCause(deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true), err, output)
 	}
-	return deepZoomFailure("media.deep_zoom_render", "media deep-zoom pyramid could not be rendered", true)
+	return withCause(deepZoomFailure("media.deep_zoom_render", "media deep-zoom pyramid could not be rendered", true), err, output)
 }
 
 func deepZoomFailure(code, message string, retryable bool) error {

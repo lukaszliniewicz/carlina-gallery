@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -192,7 +193,8 @@ func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {
 			if recovered := recover(); recovered == http.ErrAbortHandler {
 				panic(recovered) // the server closes the connection
 			} else if recovered != nil {
-				logger.Error("http handler panic", "request_id", requestID(request), "panic", recovered)
+				logger.Error("http handler panic", "request_id", requestID(request), "panic", recovered,
+					"stack", string(debug.Stack()))
 				writeError(writer, request, http.StatusInternalServerError, "internal_error", "the request could not be completed")
 			}
 		}()

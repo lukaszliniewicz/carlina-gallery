@@ -207,7 +207,7 @@ func writeTaxonomyServiceError(writer http.ResponseWriter, request *http.Request
 	case errors.Is(err, tags.ErrGeneration), errors.Is(err, tags.ErrReplayConflict):
 		writeError(writer, request, http.StatusConflict, "taxonomy_conflict", "the taxonomy changed; reload its status")
 	default:
-		dependencies.Logger.Error(operation, "request_id", requestID(request))
+		dependencies.Logger.Error(operation, "request_id", requestID(request), "error", err)
 		writeError(writer, request, http.StatusInternalServerError, "taxonomy_failed", "the taxonomy operation could not be completed")
 	}
 }

@@ -603,3 +603,91 @@ func TestDeepZoomReclaimLastSharedDetacherDeletesRetainedBlob(t *testing.T) {
 		t.Fatalf("last shared cache object stat error = %v, want ErrObjectNotFound", err)
 	}
 }
+
+// Clearing a pyramid removes the tiles that were made, not those still to do.
+// What is left must not stand in the way of making the pyramid again.
+func TestDeepZoomIsMadeAgainAfterAHalfFinishedPyramidWasCleared(t *testing.T) {
+	ctx := t.Context()
+	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	store, err := storage.NewLocalStore("deep.zoom.half", filepath.Join(t.TempDir(), "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "deep.zoom.half", store.BackendKey())
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustCatalogVisibilityExec(t, ctx, pool, `UPDATE carlina.asset_revisions SET width = 1025, height = 513
+		WHERE revision_id = $1::uuid`, fixture.SourceRevisionID)
+	if _, err := browser.PrepareDeepZoom(ctx, fixture.UserID, fixture.SourceAssetID); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := New(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := jobs.New(pool, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(kind string) jobs.Job {
+		t.Helper()
+		job, found, err := queue.ClaimKind(ctx, "media", kind, "half")
+		if err != nil || !found {
+			t.Fatalf("ClaimKind(%s) = %t, %v", kind, found, err)
+		}
+		return job
+	}
+
+	// One tile is made, and then the job is given up.
+	job := claim(deepZoomJobKind)
+	var pyramidID string
+	if err := pool.QueryRow(ctx, `SELECT pyramid_id::text FROM carlina.deep_zoom_pyramids`).Scan(&pyramidID); err != nil {
+		t.Fatal(err)
+	}
+	target, err := repository.LoadDeepZoomPyramidTarget(ctx, job.CurrentLease(), pyramidID)
+	if err != nil || len(target.Tiles) < 2 {
+		t.Fatalf("LoadDeepZoomPyramidTarget() = %+v, %v", target, err)
+	}
+	if _, err := repository.PublishDeepZoomTile(ctx, job.CurrentLease(), target, target.Tiles[0],
+		deepZoomFixtureArtifact(t, ctx, store, target, target.Tiles[0], 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.FailDeepZoomPyramid(ctx, job.CurrentLease(), jobs.Failure{Code: "media.deep_zoom_render"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := browser.ReclaimDeepZoomCache(ctx, fixture.UserID, fixture.SourceAssetID); err != nil {
+		t.Fatal(err)
+	}
+	job = claim(deepZoomReclaimJobKind)
+	var payload deepZoomReclaimPayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for step, done := 0, false; !done; step++ {
+		action, err := repository.NextDeepZoomReclaimAction(ctx, job.CurrentLease(), payload.EvictionID)
+		if err != nil || step > 32 {
+			t.Fatalf("NextDeepZoomReclaimAction(%d) = %+v, %v", step, action, err)
+		}
+		if action.Delete {
+			if err := store.Delete(ctx, action.ObjectKey); err != nil {
+				t.Fatal(err)
+			}
+			if err := repository.MarkDeepZoomReclaimObjectDeleted(ctx, job.CurrentLease(), payload.EvictionID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		done = action.Completed
+	}
+
+	again, err := browser.PrepareDeepZoom(ctx, fixture.UserID, fixture.SourceAssetID)
+	if err != nil || !again.Created || again.State != "queued" || again.TilesReady != 0 {
+		t.Fatalf("PrepareDeepZoom() = %+v, %v", again, err)
+	}
+}

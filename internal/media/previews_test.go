@@ -207,6 +207,9 @@ func TestRenderPreviewsReportsFailuresWithoutDetails(t *testing.T) {
 	if code, message, retryable := ClassifyRenderError(err); code != "media.preview_encode" || !retryable || strings.Contains(message, "secret") {
 		t.Errorf("a broken photo: %s, %q, retryable %t", code, message, retryable)
 	}
+	if got := Cause(err); got != "exit status 1: secret detail of the decoder" {
+		t.Errorf("cause for the log = %q", got)
+	}
 	assertEmptyDirectory(t, root)
 
 	runner := &previewRunner{}
