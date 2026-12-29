@@ -1,8 +1,8 @@
 # PostgreSQL with the extensions for maps and for search by meaning.
-FROM postgres:16-bookworm
+FROM postgres:18-trixie
 RUN apt-get update \
     && apt-get install --no-install-recommends --yes \
-      postgresql-16-pgvector postgresql-16-postgis-3 \
+      postgresql-18-pgvector postgresql-18-postgis-3 \
     && rm -rf /var/lib/apt/lists/*
 COPY docker/init-database.sql /docker-entrypoint-initdb.d/10-gallery.sql
 

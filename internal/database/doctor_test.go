@@ -13,7 +13,7 @@ func TestWriteDoctorText(t *testing.T) {
 		Status:    "ok",
 		CheckedAt: time.Now(),
 		Server: ServerReport{
-			Version: "16.14", Database: "carlina_gallery", User: "nc-gallery",
+			Version: "18.7", Database: "carlina_gallery", User: "nc-gallery",
 		},
 		Extensions: []ExtensionReport{
 			{Name: "vector", Version: "0.6.0", Status: "ok"},
@@ -28,7 +28,7 @@ func TestWriteDoctorText(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"Database doctor: ok",
-		"PostgreSQL: 16.14",
+		"PostgreSQL: 18.7",
 		"vector: ok (0.6.0)",
 		"schema: ok (version 1)",
 	} {
