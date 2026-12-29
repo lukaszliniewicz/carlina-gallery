@@ -92,8 +92,8 @@ func (service *Service) Add(ctx context.Context, actor Actor, order Order, expec
 	} {
 		arguments[name] = value
 	}
-	if order.Writer != nil {
-		arguments["provider"], arguments["model"] = order.Writer.Name, order.Writer.Model
+	if order.Writer != (Writer{}) {
+		arguments["provider"], arguments["model"] = order.Writer.Provider, order.Writer.Model
 	}
 	var id string
 	err = pgx.BeginFunc(ctx, service.pool, func(transaction pgx.Tx) error {

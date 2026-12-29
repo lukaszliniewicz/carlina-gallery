@@ -33,6 +33,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
@@ -102,6 +103,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var tagsService tags.Service
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
+	var describing *queue.Service
 	var retentionService retention.Service
 	var managedPurgeService managedpurge.Service
 	var managedUploadIngestor *catalog.Ingestor
@@ -225,7 +227,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		lists := photolist.New(pool)
 		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
 		photoLists = lists
-		photoChanges = photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
+		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
+		photoChanges = changes
+		describing = queue.New(pool, lists, changes)
 		repairPhotoList = func(ctx context.Context) (int, error) { return photos.Repair(ctx, pool) }
 		librarySearch = searchRepository
 		chosenNextcloud := nextcloudsettings.New(settingRecords, identityRepository)
@@ -274,16 +278,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 	}
 	if nextcloudCoordinator != nil {
-		cleanupContext, cleanupCancel := context.WithCancel(context.Background())
-		cleanupDone := make(chan struct{})
-		go func() {
-			defer close(cleanupDone)
-			nextcloudCoordinator.RunCredentialCleanup(cleanupContext, cfg.NextcloudCleanupInterval)
-		}()
-		defer func() {
-			cleanupCancel()
-			<-cleanupDone
-		}()
+		defer inBackground(func(ctx context.Context) {
+			nextcloudCoordinator.RunCredentialCleanup(ctx, cfg.NextcloudCleanupInterval)
+		})()
 	}
 	if directAnalysisService != nil {
 		workerContext, workerCancel := context.WithCancel(ctx)
@@ -297,40 +294,29 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		defer func() { workerCancel(); <-workerDone }()
 	}
 	if managedPurgeService != nil {
-		purgeCleanupContext, purgeCleanupCancel := context.WithCancel(context.Background())
-		purgeCleanupDone := make(chan struct{})
-		go func() {
-			defer close(purgeCleanupDone)
-			runManagedPurgeCleanupLoop(purgeCleanupContext, managedPurgeService, time.Minute, logger)
-		}()
-		defer func() {
-			purgeCleanupCancel()
-			<-purgeCleanupDone
-		}()
+		defer inBackground(func(ctx context.Context) {
+			runManagedPurgeCleanupLoop(ctx, managedPurgeService, time.Minute, logger)
+		})()
 	}
 	if aiSettings != nil {
-		probeContext, probeCancel := context.WithCancel(context.Background())
-		probeDone := make(chan struct{})
-		go func() {
-			defer close(probeDone)
-			runAIProviderChecks(probeContext, aiSettings, cfg.EmbeddingProbeInterval, logger)
-		}()
-		defer func() {
-			probeCancel()
-			<-probeDone
-		}()
+		defer inBackground(func(ctx context.Context) {
+			runAIProviderChecks(ctx, aiSettings, cfg.EmbeddingProbeInterval, logger)
+		})()
 	}
 	if repairPhotoList != nil {
-		repairContext, repairCancel := context.WithCancel(context.Background())
-		repairDone := make(chan struct{})
-		go func() {
-			defer close(repairDone)
-			runPhotoListRepairs(repairContext, repairPhotoList, 24*time.Hour, logger)
-		}()
-		defer func() {
-			repairCancel()
-			<-repairDone
-		}()
+		defer inBackground(func(ctx context.Context) {
+			runPhotoListRepairs(ctx, repairPhotoList, 24*time.Hour, logger)
+		})()
+	}
+	if describing != nil {
+		defer inBackground(func(ctx context.Context) {
+			// How often each entry looks for new photos, the queue decides.
+			every(ctx, time.Minute, func() {
+				if err := describing.LookForPhotos(ctx); err != nil && ctx.Err() == nil {
+					logger.Error("look for new photos for the queue", "error", err)
+				}
+			})
+		})()
 	}
 
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
@@ -358,6 +344,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			Tags:         tagsService,
 			Albums:       albumChanges,
 			PhotoChanges: photoChanges,
+			Queue:        describing,
 
 			Retention:    retentionService,
 			ManagedPurge: managedPurgeService,
@@ -414,6 +401,35 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	return nil
 }
 
+// inBackground runs something beside the server. The function that it returns stops
+// it and waits for its end.
+func inBackground(run func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// every runs something at once and then again after each interval, until the context
+// ends.
+func every(ctx context.Context, interval time.Duration, run func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		run()
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
 type aiProviderChecker interface {
 	CheckAll(context.Context) ([]providers.ProbeResult, error)
 }
@@ -421,9 +437,7 @@ type aiProviderChecker interface {
 // runAIProviderChecks tries the connected providers now and then every interval.
 // A provider that somebody connects in between was tested when it was saved.
 func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interval time.Duration, logger *slog.Logger) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
+	every(ctx, interval, func() {
 		results, err := checker.CheckAll(ctx)
 		if err != nil && ctx.Err() == nil {
 			logger.Error("check the AI providers", "error", err)
@@ -437,29 +451,19 @@ func runAIProviderChecks(ctx context.Context, checker aiProviderChecker, interva
 					"kind", result.Kind, "code", result.Code, "latency_ms", result.LatencyMS)
 			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 // runPhotoListRepairs compares the list of photos with the photos at the start and
 // once a day. Nothing should be wrong, so a number in the log is a bug.
 func runPhotoListRepairs(ctx context.Context, repair func(context.Context) (int, error), interval time.Duration, logger *slog.Logger) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
+	every(ctx, interval, func() {
 		if repaired, err := repair(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("compare the list of photos", "error", err)
 		} else if repaired != 0 {
 			logger.Warn("the list of photos was wrong and has been corrected", "photos", repaired)
 		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 type managedPurgeConfirmationCleaner interface {

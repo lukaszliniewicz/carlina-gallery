@@ -48,10 +48,34 @@ func New(pool *pgxpool.Pool, lists *photolist.Repository, changes *photochanges.
 	return &Service{pool, lists, changes}
 }
 
-// Provider is an AI service that the gallery asks itself, with one of its models.
-type Provider struct {
-	Name  string `json:"provider"`
-	Model string `json:"model"`
+// Writer is an AI service that the gallery asks itself, with one of its models. An
+// empty one stands for the programs of the person. In JSON, they are "programs".
+type Writer struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+func (writer Writer) MarshalJSON() ([]byte, error) {
+	if writer == (Writer{}) {
+		return []byte(`"programs"`), nil
+	}
+	type plain Writer
+	return json.Marshal(plain(writer))
+}
+
+func (writer *Writer) UnmarshalJSON(text []byte) error {
+	*writer = Writer{}
+	if string(text) == `"programs"` {
+		return nil
+	}
+	type plain Writer
+	if err := json.Unmarshal(text, (*plain)(writer)); err != nil {
+		return err
+	}
+	if *writer == (Writer{}) {
+		return errors.New(`the writer is "programs", or a provider with a model`)
+	}
+	return nil
 }
 
 // Order is what somebody wants to have described.
@@ -61,8 +85,7 @@ type Order struct {
 	Selection json.RawMessage `json:"selection"`
 	// Details are those of the package descriptions.
 	Details []string `json:"details"`
-	// Writer is missing if programs of the person do the work.
-	Writer *Provider `json:"writer"`
+	Writer  Writer   `json:"writer"`
 	// Language is that of the captions, for example "en" or "pl".
 	Language     string `json:"language"`
 	Instructions string `json:"instructions,omitempty"`
@@ -139,15 +162,15 @@ func asSelection(given json.RawMessage) string {
 	return ""
 }
 
-func (provider *Provider) check() error {
-	if provider == nil {
+func (writer *Writer) check() error {
+	if *writer == (Writer{}) {
 		return nil
 	}
-	if provider.Name == "" {
+	if writer.Provider == "" {
 		return photolist.InputError("say which provider is to describe the photos")
 	}
 	var err error
-	provider.Model, err = tidy("the name of the model", provider.Model, 1, 128)
+	writer.Model, err = tidy("the name of the model", writer.Model, 1, 128)
 	return err
 }
 

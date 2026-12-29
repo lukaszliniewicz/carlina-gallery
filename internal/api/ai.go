@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
@@ -18,6 +19,7 @@ type AISettings interface {
 	Change(context.Context, settings.Actor, string, aisettings.ProviderChange) (aisettings.Provider, error)
 	Remove(context.Context, settings.Actor, string) error
 	Check(context.Context, string) (aisettings.Provider, error)
+	Describers(context.Context) ([]providers.VisionProvider, error)
 	SearchModels(context.Context) (search.SearchModels, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
 }

@@ -51,6 +51,9 @@ type May struct {
 // Working is a model that has photos of an entry now.
 type Working struct {
 	Model string `json:"model"`
+	// Program is the name that the person has given to the key of the program. Without
+	// keys for programs, nothing has one.
+	Program string `json:"program,omitempty"`
 	// Session is that of the program, and empty for the gallery itself.
 	Session string `json:"-"`
 	Photos  int    `json:"photos"`
@@ -65,7 +68,23 @@ type Last struct {
 // Entries returns the entries of a person in their order, and after them those of
 // all others if the person is an administrator.
 func (service *Service) Entries(ctx context.Context, userID string) ([]Entry, error) {
-	entries := []Entry{}
+	return service.entries(ctx, "TRUE", pgx.NamedArgs{"person": userID})
+}
+
+// Entry returns one of the entries that Entries has.
+func (service *Service) Entry(ctx context.Context, userID, id string) (Entry, error) {
+	entries, err := service.entries(ctx, "entry.entry_id::text = @entry", pgx.NamedArgs{"person": userID, "entry": id})
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(entries) == 0 {
+		return Entry{}, ErrNotFound
+	}
+	return entries[0], nil
+}
+
+func (service *Service) entries(ctx context.Context, which string, arguments pgx.NamedArgs) ([]Entry, error) {
+	var entries []Entry
 	err := pgx.BeginTxFunc(ctx, service.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
 		rows, _ := transaction.Query(ctx, `
 			SELECT entry.entry_id::text, entry.name, entry.selection, entry.details, entry.provider, entry.model, entry.language, entry.instructions,
@@ -84,8 +103,8 @@ func (service *Service) Entries(ctx context.Context, userID string) ([]Entry, er
 				SELECT count(*) AS photos, min(finished_at) AS since FROM carlina.queue_photos
 				WHERE entry_id = entry.entry_id AND finished_at > now() - interval '30 minutes' AND reason IS DISTINCT FROM '`+Elsewhere+`'
 			) AS lately
-			WHERE entry.removed_at IS NULL AND `+mayChangeSQL+`
-			ORDER BY entry.user_id <> @person::uuid, person.display_name, entry.user_id, entry.turn, entry.created_at`, pgx.NamedArgs{"person": userID})
+			WHERE entry.removed_at IS NULL AND `+which+` AND `+mayChangeSQL+`
+			ORDER BY entry.user_id <> @person::uuid, person.display_name, entry.user_id, entry.turn, entry.created_at`, arguments)
 		var err error
 		if entries, err = pgx.CollectRows(rows, readEntry); err != nil {
 			return fmt.Errorf("read the queue: %w", err)
@@ -124,7 +143,7 @@ func readEntry(row pgx.CollectableRow) (Entry, error) {
 		return Entry{}, err
 	}
 	if provider != nil {
-		entry.Writer = &Provider{*provider, *model}
+		entry.Writer = Writer{*provider, *model}
 	}
 	if lastAt != nil {
 		entry.Last = &Last{lastAt.UTC(), *lastModel}
@@ -156,9 +175,8 @@ type Change struct {
 	// GoOn ends the trial, so that all photos are described.
 	GoOn bool
 	// Place is "first" or "last" among the entries of its person.
-	Place string
-	// Writer is a provider, or an empty one for the programs of the person.
-	Writer *Provider
+	Place  string
+	Writer *Writer
 }
 
 // Change changes an entry. Who has photos of it now can still hand them in.
@@ -182,12 +200,12 @@ func (service *Service) Change(ctx context.Context, actor Actor, id string, chan
 		}
 	}
 	if change.Writer != nil {
-		if *change.Writer == (Provider{}) {
+		if *change.Writer == (Writer{}) {
 			arguments["programs"] = true
 		} else if err := change.Writer.check(); err != nil {
 			return err
 		} else {
-			arguments["provider"], arguments["model"] = change.Writer.Name, change.Writer.Model
+			arguments["provider"], arguments["model"] = change.Writer.Provider, change.Writer.Model
 		}
 	}
 	return service.write(ctx, actor, func(transaction pgx.Tx) error {

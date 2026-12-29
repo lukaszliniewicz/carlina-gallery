@@ -248,6 +248,15 @@ func (service *Service) Registry(ctx context.Context) (*providers.Registry, erro
 	return current.registry, nil
 }
 
+// Describers returns the providers that can describe photos now.
+func (service *Service) Describers(ctx context.Context) ([]providers.VisionProvider, error) {
+	registry, err := service.Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return registry.VisionProviders(), nil
+}
+
 // EmbedText turns a query into a vector with the providers as they are now.
 func (service *Service) EmbedText(ctx context.Context, space search.Space, text string) ([]float32, error) {
 	registry, err := service.Registry(ctx)
