@@ -597,7 +597,7 @@ export const pl: Text = {
     numberHelp: 'W przeciwnym razie takie zdjęcie zostaje na swoim miejscu.',
     created: (folder) => `Utworzono folder „${folder}”`,
     renamed: (old, now) => `„${old}” nazywa się teraz „${now}”`,
-    movedFolder: (folder, to) => `„${folder}” jest teraz w „${to}”`,
+    movedFolder: (folder, to, name) => `„${folder}” jest teraz w „${to}”${name ? ` i nazywa się „${name}”` : ''}`,
     trashed: (folder) => `Folder „${folder}” jest w koszu`,
     trashTitle: (folder) => `Przenieść „${folder}” do kosza?`,
     trashHelp: (photos, folders) =>

@@ -1,3 +1,4 @@
+import { endingOf } from '../photos/changes';
 import { t } from '../text';
 import type { Deed } from './api';
 
@@ -6,9 +7,9 @@ export function sentence(deed: Deed): string {
   if (deed.about === 'setting') return t.programs.setting[deed.change.of](deed.change.name, deed.change.what);
   if (deed.about === 'person' && !deed.change.name) return t.programs.nameless;
   if (deed.about === 'folder') {
-    const { what, name, to = '' } = deed.change;
+    const { what, name, to = '', new_name } = deed.change;
     if (what === 'renamed') return t.files.renamed(name, to);
-    if (what === 'moved') return t.files.movedFolder(name, to);
+    if (what === 'moved') return t.files.movedFolder(name, to, new_name);
     return what === 'created' ? t.files.created(name) : t.files.trashed(name);
   }
   if (deed.about !== 'photos') return t.programs.deed(deed.about, deed.change.what, deed.change.name);
@@ -25,6 +26,7 @@ export function sentence(deed: Deed): string {
   if ('text' in change) return t.done.text(photos);
   if ('landmarks' in change) return t.done.landmarks(photos);
   if ('move' in change) return t.done.move(photos, names[change.move.to] ?? t.picker.folder, 0);
-  if ('rename' in change) return t.done.rename(change.rename.name);
+  // The log has the name without its ending, which stays the same.
+  if ('rename' in change) return t.done.rename(change.rename.name + endingOf(deed.sample[0]?.name ?? ''));
   return 'trash' in change ? t.done.trash(photos) : t.done.restore(photos);
 }

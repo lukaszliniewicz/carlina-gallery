@@ -186,13 +186,16 @@ describe('what has happened to files', () => {
     server.on('GET /api/v1/changes', { changes: [
       folder('1', { what: 'created', name: 'Evening' }), folder('2', { what: 'renamed', name: 'Hel', to: 'Hel 2026' }),
       folder('3', { what: 'moved', name: 'Hel', to: 'Older' }), folder('4', { what: 'trashed', name: 'Blurred' }, { undo: 'done' }),
-      deed({ id: '5', photos: 2, change: { move: { to: 'o', number: true } }, names: { o: 'Older' } } as Partial<Deed>)
+      deed({ id: '5', photos: 2, change: { move: { to: 'o', number: true } }, names: { o: 'Older' } } as Partial<Deed>),
+      folder('6', { what: 'moved', name: '2024', to: 'Trips', new_name: 'Last year' }),
+      deed({ id: '7', photos: 1, change: { rename: { name: 'beach' } }, sample: [{ ...photo, name: 'beach.jpg' }] } as Partial<Deed>)
     ] });
     render(Deeds, { files: true });
     expect(await screen.findByText('Folder “Evening” created')).toBeTruthy();
-    for (const words of ['“Hel” is now called “Hel 2026”', '“Hel” is now in “Older”', '“Blurred” is in the trash', '2 photos moved to “Older”'])
+    for (const words of ['“Hel” is now called “Hel 2026”', '“Hel” is now in “Older”', '“Blurred” is in the trash', '2 photos moved to “Older”',
+      '“2024” is now in “Trips” and called “Last year”', 'The file is now called “beach.jpg”'])
       expect(screen.getByText(words)).toBeTruthy();
-    expect(screen.getAllByText(/Claude on my laptop/)).toHaveLength(1);
+    expect(screen.getAllByText(/Claude on my laptop/)).toHaveLength(2);
     expect(server.calls('GET /api/v1/changes')[0].query.get('files')).toBe('true');
 
     server.on('POST /api/v1/changes/2/undo', status(409, { error: { code: 'name_taken', message: '' } }));
