@@ -28,6 +28,7 @@
       const code = error instanceof APIError ? error.code : '';
       // Somebody else has created the administrator in the meantime.
       if (code === 'setup_complete') session.phase = 'signed out';
+      else if (code === 'setup_closed') session.phase = 'closed';
       else problem = code === 'invalid_identity_input' ? t.welcome.invalidAccount : t.welcome.createProblem;
     } finally {
       busy = false;

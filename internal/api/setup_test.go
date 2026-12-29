@@ -54,7 +54,7 @@ func TestSetupStatusSaysWhetherAnAdministratorIsNeeded(t *testing.T) {
 	t.Parallel()
 	for _, needed := range []bool{true, false} {
 		response := setupTestRequest(t, &stubFirstAdministrator{needed: needed}, http.MethodGet, "/api/v1/setup", "", "https://gallery.example.test")
-		if want := fmt.Sprintf(`{"administrator_needed":%t}`, needed); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+		if want := fmt.Sprintf(`{"administrator_needed":%t,"closed":false}`, needed); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
 			t.Fatalf("status=%d body=%s, want %s", response.Code, response.Body.String(), want)
 		}
 	}
@@ -116,5 +116,36 @@ func TestFirstAdministratorRefusals(t *testing.T) {
 				t.Fatal("the response shows an internal error")
 			}
 		})
+	}
+}
+
+func TestNobodyTakesOverAGalleryThatWasForgotten(t *testing.T) {
+	t.Parallel()
+	now := authTestNow
+	service := &stubFirstAdministrator{needed: true}
+	handler := New(Dependencies{
+		Config:   config.Config{Environment: "test", WebDirectory: t.TempDir(), PublicURL: "https://gallery.example.test", AuthCookieSecure: true},
+		Identity: authenticatedStub(identity.SystemRoleAdmin), FirstAdministrator: service,
+		Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return now },
+	})
+	ask := func(method, path, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "https://gallery.example.test"+path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "https://gallery.example.test")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	now = now.Add(time.Hour + time.Second)
+	if response := ask(http.MethodGet, "/api/v1/setup", ""); strings.TrimSpace(response.Body.String()) != `{"administrator_needed":true,"closed":true}` {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	response := ask(http.MethodPost, "/api/v1/setup/administrator", firstAdministratorBody)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "setup_closed") || service.username != "" {
+		t.Fatalf("status=%d body=%s, created %q", response.Code, response.Body.String(), service.username)
+	}
+	service.needed = false
+	if response := ask(http.MethodGet, "/api/v1/setup", ""); strings.TrimSpace(response.Body.String()) != `{"administrator_needed":false,"closed":false}` {
+		t.Fatalf("a gallery with an administrator: %s", response.Body.String())
 	}
 }

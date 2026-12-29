@@ -134,10 +134,10 @@ export async function getSession(fetcher: Fetcher = fetch): Promise<SessionState
   return requestJSON<SessionState>(fetcher, '/api/v1/auth/session');
 }
 
-/** A new gallery has no accounts, so nobody can sign in yet. */
-export async function administratorNeeded(fetcher: Fetcher = fetch): Promise<boolean> {
-  const setup = await requestJSON<{ administrator_needed?: unknown }>(fetcher, '/api/v1/setup');
-  return setup.administrator_needed === true;
+/** A new gallery has no accounts, so nobody can sign in yet. The first one can be created for an hour after a start. */
+export async function firstAccount(fetcher: Fetcher = fetch): Promise<'there' | 'needed' | 'closed'> {
+  const setup = await requestJSON<{ administrator_needed: boolean; closed: boolean }>(fetcher, '/api/v1/setup');
+  return !setup.administrator_needed ? 'there' : setup.closed ? 'closed' : 'needed';
 }
 
 export async function createFirstAdministrator(

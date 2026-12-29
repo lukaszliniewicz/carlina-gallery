@@ -19,7 +19,7 @@
   onMount(() => void session.open());
 
   $effect(() => {
-    if (session.phase !== 'unreachable') return;
+    if (session.phase !== 'unreachable' && session.phase !== 'closed') return;
     const again = setInterval(() => void session.open(), 5000);
     return () => clearInterval(again);
   });
@@ -35,6 +35,12 @@
   <SignIn />
 {:else if session.phase === 'setup'}
   <SetUp />
+{:else if session.phase === 'closed'}
+  <Welcome title={t.welcome.closed}>
+    <p>{t.welcome.closedHelp}</p>
+    <pre>docker compose restart gallery</pre>
+    <p>{t.welcome.closedThen}</p>
+  </Welcome>
 {:else if session.phase === 'unreachable'}
   <Welcome title={t.welcome.unreachable}>
     <p>{t.welcome.unreachableHelp}</p>
@@ -46,6 +52,13 @@
 {/if}
 
 <style>
+  pre {
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: var(--panel);
+    white-space: pre-wrap;
+  }
+
   .opening {
     display: grid;
     min-height: 100dvh;

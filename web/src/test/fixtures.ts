@@ -64,7 +64,7 @@ export function appRoutes(
     'GET /api/v1/health/ready': { status: 'ready', checks: [] },
     'GET /api/v1/config/public': { ...config, ...options.config },
     'GET /api/v1/auth/session': options.session ?? session(),
-    'GET /api/v1/setup': { administrator_needed: false },
+    'GET /api/v1/setup': { administrator_needed: false, closed: false },
     'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
     'GET /api/v1/photos': { photos, next: null },
     'POST /api/v1/previews/requests': { photos: [] },

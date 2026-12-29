@@ -15,7 +15,9 @@ The first start builds the image and takes several minutes. Then open
 <http://localhost:8088>, or the same port on a server in your home, and create your
 account.
 
-Do this right away: whoever opens a new gallery first becomes its administrator.
+Do this right away: whoever opens a new gallery first becomes its administrator. An
+hour after the start that is no longer possible. `docker compose restart gallery` then
+gives you another hour.
 
 **On a server that the internet can reach**, close the port before the first start, so
 that nobody is faster than you and your password does not travel unprotected:
