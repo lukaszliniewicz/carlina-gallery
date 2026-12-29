@@ -1,0 +1,7 @@
+The model for search by meaning is SigLIP 2 ViT-B/16 for 224 pixels, copyright 2025
+Google LLC, https://huggingface.co/google/siglip2-base-patch16-224, in the ONNX format
+by onnx-community, https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX,
+under the Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0.
+
+It was changed for Carlina Gallery: its weights are stored as 8-bit numbers, and its
+vocabulary as a plain list. scripts/make_search_model.py shows how.

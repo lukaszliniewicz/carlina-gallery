@@ -23,13 +23,9 @@
  * of the same person. */
 #define _POSIX_C_SOURCE 200809L
 
-#include <onnxruntime_c_api.h>
+#include "onnx.h"
 
 #include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #define MAX_SIDE 4096
 /* The model halves a picture up to five times. */
@@ -49,24 +45,6 @@ static const char *const outputs[OUTPUTS] = {
 	"kps_8", "kps_16", "kps_32",
 };
 static const size_t numbers[KINDS] = {1, 1, 4, 10};
-
-static const OrtApi *api;
-
-static void
-check(OrtStatus *status)
-{
-	if (status != NULL) {
-		(void) fprintf(stderr, "%s\n", api->GetErrorMessage(status));
-		exit(EXIT_FAILURE);
-	}
-}
-
-static void
-fail(const char *message)
-{
-	(void) fprintf(stderr, "%s\n", message);
-	exit(EXIT_FAILURE);
-}
 
 static void *
 allocate(size_t count, size_t size)
@@ -118,9 +96,8 @@ print_places(float *const *values, size_t width, size_t height, float minimum)
 			(void) printf(",%.4f]", (double) score);
 		}
 	}
-	(void) printf("%s]\n", printed > 0 ? "" : "[");
-	if (fflush(stdout) != 0)
-		fail("the answer could not be written");
+	(void) printf("%s]", printed > 0 ? "" : "[");
+	end_answer();
 }
 
 /* A picture as the models want it: one colour after the other, as floats. */
@@ -160,40 +137,19 @@ read_picture(struct picture *picture, size_t multiple, int blue_first)
 	return 1;
 }
 
+/* The caller releases what was found. */
 static void
-run_model(OrtSession *session, OrtMemoryInfo *memory, const struct picture *picture, const char *input,
+show_picture(struct model model, const struct picture *picture, const char *input,
 	const char *const *names, size_t count, OrtValue **found)
 {
-	OrtValue *tensor = NULL;
-
-	check(api->CreateTensorWithDataAsOrtValue(memory, picture->values,
+	run_model(model, input, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, picture->values,
 		3 * picture->width * picture->height * sizeof(float),
-		(const int64_t[]){1, 3, (int64_t) picture->height, (int64_t) picture->width}, 4,
-		ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &tensor));
-	check(api->Run(session, NULL, &input, (const OrtValue *const *) &tensor, 1, names, count, found));
-	api->ReleaseValue(tensor);
-}
-
-/* Returns the numbers in a result, which has to have as many as expected. */
-static float *
-numbers_in(OrtValue *found, size_t expected)
-{
-	OrtTensorTypeAndShapeInfo *shape;
-	size_t count;
-	float *values;
-
-	check(api->GetTensorTypeAndShape(found, &shape));
-	check(api->GetTensorShapeElementCount(shape, &count));
-	api->ReleaseTensorTypeAndShapeInfo(shape);
-	if (count != expected)
-		fail("the model is another one");
-	check(api->GetTensorMutableData(found, (void **) &values));
-	return values;
+		(const int64_t[]){1, 3, (int64_t) picture->height, (int64_t) picture->width}, 4, names, count, found);
 }
 
 /* Returns 0 at the end of the input, like describe_face. */
 static int
-find_faces(OrtSession *session, OrtMemoryInfo *memory, float minimum)
+find_faces(struct model model, float minimum)
 {
 	struct picture picture;
 	OrtValue *found[OUTPUTS] = {NULL};
@@ -201,7 +157,7 @@ find_faces(OrtSession *session, OrtMemoryInfo *memory, float minimum)
 
 	if (!read_picture(&picture, MULTIPLE, 1))
 		return 0;
-	run_model(session, memory, &picture, "input", outputs, OUTPUTS, found);
+	show_picture(model, &picture, "input", outputs, OUTPUTS, found);
 	for (size_t index = 0; index < OUTPUTS; index++) {
 		size_t square = (size_t) 8 << index % STEPS;
 
@@ -216,22 +172,16 @@ find_faces(OrtSession *session, OrtMemoryInfo *memory, float minimum)
 }
 
 static int
-describe_face(OrtSession *session, OrtMemoryInfo *memory)
+describe_face(struct model model)
 {
 	static const char *const names[] = {"fc1"};
 	struct picture picture;
 	OrtValue *found = NULL;
-	const float *values;
 
 	if (!read_picture(&picture, 1, 0))
 		return 0;
-	run_model(session, memory, &picture, "data", names, 1, &found);
-	values = numbers_in(found, DESCRIPTION);
-	for (size_t index = 0; index < DESCRIPTION; index++)
-		(void) printf("%c%.6g", index == 0 ? '[' : ',', (double) values[index]);
-	(void) printf("]\n");
-	if (fflush(stdout) != 0)
-		fail("the answer could not be written");
+	show_picture(model, &picture, "data", names, 1, &found);
+	print_numbers(numbers_in(found, DESCRIPTION), DESCRIPTION);
 	api->ReleaseValue(found);
 	free(picture.values);
 	return 1;
@@ -240,10 +190,7 @@ describe_face(OrtSession *session, OrtMemoryInfo *memory)
 int
 main(int argc, char **argv)
 {
-	OrtEnv *environment;
-	OrtSessionOptions *options;
-	OrtSession *session;
-	OrtMemoryInfo *memory;
+	struct model model;
 	int find = argc == 4 && strcmp(argv[1], "find") == 0;
 	float minimum = 0;
 	char *end;
@@ -256,15 +203,8 @@ main(int argc, char **argv)
 			fail("the score must be a number up to 1");
 	}
 
-	api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
-	if (api == NULL)
-		fail("ONNX Runtime is too old");
-	check(api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "faces", &environment));
-	check(api->CreateSessionOptions(&options));
-	check(api->SetIntraOpNumThreads(options, 1));
-	check(api->CreateSession(environment, argv[2], options, &session));
-	check(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory));
-	while (find ? find_faces(session, memory, minimum) : describe_face(session, memory))
+	model = load_model(argv[2], 1, 0);
+	while (find ? find_faces(model, minimum) : describe_face(model))
 		;
 	return EXIT_SUCCESS;
 }

@@ -103,10 +103,11 @@ RUN gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror helpers/confine.c -o /usr/l
     && strip --strip-unneeded /out/lib/*.so.* /out/bin/*
 
 # Finds the faces in photos with YuNet and tells them apart with SFace, two models
-# from the collection of OpenCV.
+# from the collection of OpenCV. The model for search by meaning is so large that the
+# gallery fetches it when somebody wants it.
 # Microsoft's current builds of ONNX Runtime send reports to Microsoft unless they
 # are told not to. That of Debian has no code for a network.
-FROM debian:${DEBIAN}-slim AS faces
+FROM debian:${DEBIAN}-slim AS models
 RUN apt-get update && apt-get install --no-install-recommends --yes gcc libc6-dev libonnxruntime-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
@@ -119,10 +120,12 @@ ADD --checksum=sha256:0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087
   https://media.githubusercontent.com/media/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/face_recognition_sface_2021dec.onnx sface.onnx
 ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 \
   https://raw.githubusercontent.com/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_recognition_sface/LICENSE sface-licence
-COPY scripts/faces.c ./
-RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic faces.c -o carlina-faces \
-      -I/usr/include/onnxruntime -lonnxruntime -lm \
-    && install -D --strip --target-directory=/out/bin carlina-faces \
+COPY scripts/onnx.h scripts/faces.c scripts/search.c ./
+RUN for name in faces search; do \
+      gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic "${name}.c" -o "carlina-${name}" \
+        -I/usr/include/onnxruntime -lonnxruntime -lm || exit 1; \
+    done \
+    && install -D --strip --target-directory=/out/bin carlina-faces carlina-search \
     && install -D --mode=0644 --target-directory=/out/share/carlina-gallery yunet.onnx sface.onnx \
     && install -D --mode=0644 yunet-licence /out/share/licences/yunet/LICENSE \
     && install -D --mode=0644 sface-licence /out/share/licences/sface/LICENSE \
@@ -155,6 +158,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # its licences.md.
 RUN install -D --mode=0644 "$(go env GOROOT)/LICENSE" /out/licences/go/LICENSE \
     && install -D --mode=0644 internal/placenames/NOTICE /out/licences/geonames/NOTICE \
+    && install -D --mode=0644 internal/searchmodel/NOTICE /out/licences/siglip2/NOTICE \
+    && install -D --mode=0644 /usr/share/common-licenses/Apache-2.0 /out/licences/siglip2/LICENSE \
     && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go list -deps \
       -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/galleryd > /tmp/modules \
     && sort --unique /tmp/modules | while read -r module folder; do \
@@ -173,13 +178,14 @@ RUN apt-get update && apt-get install --no-install-recommends --yes \
       libwebp7 libwebpdemux2 libwebpmux3 rsync zlib1g \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=libvips /out/ /usr/local/
-COPY --from=faces /out/ /usr/local/
+COPY --from=models /out/ /usr/local/
 RUN ldconfig \
     && vips --vips-version \
     && carlina-libraw-capabilities > /dev/null \
     && carlina-vipsheader-fields --inspection-contract > /dev/null \
     && carlina-faces find /usr/local/share/carlina-gallery/yunet.onnx 0.6 < /dev/null 2> /dev/null \
     && carlina-faces describe /usr/local/share/carlina-gallery/sface.onnx < /dev/null 2> /dev/null \
+    && carlina-search 2>&1 | grep --quiet usage \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /data gallery \
     && install --directory --owner=gallery --group=gallery --mode=0750 /data
 
